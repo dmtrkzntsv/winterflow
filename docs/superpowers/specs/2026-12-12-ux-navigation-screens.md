@@ -34,16 +34,19 @@ active server's page on a desktop (round 2 ruling).
    active server changes, as on Inbox and Templates).
 4. **Account in the user menu.** The account menu gets **Account settings** (Password or Set a
    password), beside Theme and Log out.
-5. **One New app.** Every entry (Apps button, sidebar, palette) opens the `/new` page; the chooser
-   dialog goes.
+5. **New app stays a chooser dialog** (round 1 ruling: a quick modal over the current page); `/new`
+   stays for deep links and ⌘K. Codex suggested one page for every entry; declined as churn
+   without a user-visible gain.
 6. **Phone app tabs.** Below `sm`, Overview, Logs and Configuration show; Backups, Metrics and
    Settings sit in a labelled **More** menu that shows the active item's name.
-7. **Palette.** A template result opens the template's page; deploying is its own command.
+7. **Palette.** A template result still opens the create form when a server is active (the fast
+   path) and now says so ("Create app"); settings entries carry synonyms (volumes, PAT, S3…).
 
 ## Screens
 
-- **Apps home:** apps that need attention (failed deploy, restarting, problem) come first under
-  "Needs attention"; an app with no status report reads **No status yet** instead of Unknown.
+- **Apps home:** apps that need attention (failed deploy, restarting, problem, idle) come first
+  under "Needs attention"; the agent's Unknown (an app without containers) reads **No
+  containers**, and an app no report covers yet reads **No status yet**.
 - **Failed deploys survive a reload:** the deploy failure is remembered per app version in the
   browser (localStorage) until a later status report shows containers or the app changes.
 - **Overview:** the Backups card offers "Set up a backup" only when the app has something to back

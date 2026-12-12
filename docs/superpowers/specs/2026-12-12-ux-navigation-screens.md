@@ -47,8 +47,9 @@ active server's page on a desktop (round 2 ruling).
 - **Apps home:** apps that need attention (failed deploy, restarting, problem, idle) come first
   under "Needs attention"; the agent's Unknown (an app without containers) reads **No
   containers**, and an app no report covers yet reads **No status yet**.
-- **Failed deploys survive a reload:** the deploy failure is remembered per app version in the
-  browser (localStorage) until a later status report shows containers or the app changes.
+- **Failed deploys survive a reload:** a create's deploy failure is remembered in the browser
+  (localStorage) until a status report shows the app running, a later save or start clears it,
+  or a week passes.
 - **Overview:** the Backups card offers "Set up a backup" only when the app has something to back
   up (same rule as the Backups tab).
 - **Templates and the template picker:** search first, a result count, the first 24 results with

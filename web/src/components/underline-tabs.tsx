@@ -29,7 +29,9 @@ export type UnderlineTabsProps<T extends string> = {
   // An item marked more sits in a "More" menu on a phone (below sm) and is
   // a tab from sm up; name is its plain-text name for that menu (label
   // when that is a string).
-  items: { value: T; label: ReactNode; more?: boolean; name?: string }[];
+  // flag is a small mark (an icon with its own label) shown beside the More
+  // button while a folded item has it, so the button's text stays short.
+  items: { value: T; label: ReactNode; more?: boolean; name?: string; flag?: ReactNode }[];
   // children are the panels (TabsContent from components/ui/tabs).
   children: ReactNode;
   // label names the tab list for assistive tech.
@@ -82,7 +84,11 @@ export function UnderlineTabs<T extends string>({
   // when the tabs sit below the fold).
   useEffect(() => {
     const strip = bar.current;
-    const tab = strip?.querySelector<HTMLElement>('[role="tab"][data-state="active"]');
+    // The active tab, or the More button standing for it on a phone (a
+    // folded tab is display:none there, so it has no box to scroll to).
+    const active = strip?.querySelector<HTMLElement>('[role="tab"][data-state="active"]');
+    const folded = active ? getComputedStyle(active).display === "none" : false;
+    const tab = folded ? strip?.querySelector<HTMLElement>("[data-more-tabs]") : active;
     if (!strip || !tab) return;
     const within = strip.getBoundingClientRect();
     const at = tab.getBoundingClientRect();
@@ -117,10 +123,12 @@ export function UnderlineTabs<T extends string>({
           {more.length > 0 ? (
             <DropdownMenu>
               <DropdownMenuTrigger
+                data-more-tabs=""
                 data-state={picked ? "active" : "inactive"}
                 className={cn(triggerClass, "inline-flex items-center gap-1 text-sm font-medium sm:hidden")}
               >
                 {picked ? nameOf(picked) : "More"}
+                {more.map((item) => (item.flag ? <span key={item.value}>{item.flag}</span> : null))}
                 <ChevronDown className="size-3.5" aria-hidden />
                 {picked ? <span className="sr-only"> (more sections)</span> : null}
               </DropdownMenuTrigger>
@@ -129,6 +137,7 @@ export function UnderlineTabs<T extends string>({
                   {more.map((item) => (
                     <DropdownMenuRadioItem key={item.value} value={item.value} className="min-h-10">
                       {nameOf(item)}
+                      {item.flag}
                     </DropdownMenuRadioItem>
                   ))}
                 </DropdownMenuRadioGroup>

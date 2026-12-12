@@ -58,9 +58,9 @@ describe("BackupStorageDialog", () => {
     expect(await screen.findByLabelText("Storage")).toHaveValue("disk");
   });
 
-  it("points to Settings → Storages when there are none", async () => {
+  it("points to Settings → Storage when there are none", async () => {
     renderDialog(async () => []);
-    const link = await screen.findByRole("link", { name: "Add a storage in Settings → Storages" });
+    const link = await screen.findByRole("link", { name: "Add a storage in Settings → Storage" });
     expect(link).toHaveAttribute("href", "/server/srv-1/settings/storages");
     expect(screen.getByRole("button", { name: "Turn on" })).toBeDisabled();
   });

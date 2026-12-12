@@ -160,6 +160,8 @@ describe("OrgTemplatesPage", () => {
     expect(within(screen.getByRole("list", { name: "Your templates" })).getByRole("link", { name: /mine/ })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Show more" }));
     expect(within(grid).getAllByRole("listitem")).toHaveLength(48);
+    // Focus lands on the first card added, not past the new ones.
+    await waitFor(() => expect(within(grid).getAllByRole("listitem")[24]).toContainElement(document.activeElement as HTMLElement));
     await user.click(screen.getByRole("button", { name: "Show more" }));
     expect(within(grid).getAllByRole("listitem")).toHaveLength(60);
     expect(screen.queryByRole("button", { name: "Show more" })).not.toBeInTheDocument();

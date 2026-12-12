@@ -12,7 +12,7 @@ import { returnFocusTo } from "@/lib/focus";
 import { serverSettingsSub } from "@/lib/routes";
 
 // BackupStorageDialog picks one of the server's storages (load lists their
-// names), or points to Settings → Storages when there are none. It turns a
+// names), or points to Settings → Storage when there are none. It turns a
 // backup on (a compose-declared one that has no storage yet: Set up), or,
 // with turnOn false, only changes the storage of a backup that has one. The
 // parent remounts it per opening.
@@ -90,7 +90,7 @@ export function BackupStorageDialog({
           <p className="text-sm text-muted-foreground">
             This server has no storage yet.{" "}
             <Link to={toServer(serverSettingsSub("storages"))} className="font-medium text-foreground underline underline-offset-4">
-              Add a storage in Settings → Storages
+              Add a storage in Settings → Storage
             </Link>
             , then come back.
           </p>

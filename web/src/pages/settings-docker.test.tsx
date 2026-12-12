@@ -104,7 +104,7 @@ describe("DockerSettings", () => {
     expect(within(notes).getByText("default")).toHaveAttribute("title", "wf-a1_default · id n2");
     // With an app's networks listed, the rest wait behind the disclosure.
     expect(within(section).queryByRole("list", { name: "Other" })).not.toBeInTheDocument();
-    await user.click(within(section).getByRole("button", { name: "Other networks (2)" }));
+    await user.click(within(section).getByRole("button", { name: "Other networks (1 + 1 built-in)" }));
     expect(within(within(section).getByRole("list", { name: "Other" })).getByRole("button", { name: "Remove network proxy" })).toBeInTheDocument();
     // A leftover app network can be removed, after a confirmation that says
     // a deploy that still uses it creates it again.

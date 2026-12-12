@@ -1,20 +1,34 @@
 import { afterEach, describe, expect, it } from "vitest";
 
-import { DEPLOY_FAILURES_KEY, FAILURE_TTL_MS, loadDeployFailures, saveDeployFailures } from "@/lib/deploy-failures";
+import {
+  DEPLOY_FAILURES_KEY,
+  FAILURE_TTL_MS,
+  forgetDeployFailures,
+  loadDeployFailures,
+  rememberDeployFailure,
+} from "@/lib/deploy-failures";
 
 describe("deploy failures", () => {
   afterEach(() => localStorage.clear());
 
   it("remembers failures across a reload and forgets them once cleared", () => {
-    saveDeployFailures({ a1: "image not found" }, 1000);
+    rememberDeployFailure("a1", "image not found", 1000);
     expect(loadDeployFailures(2000)).toEqual({ a1: "image not found" });
-    saveDeployFailures({}, 3000);
+    forgetDeployFailures(["a1"]);
     expect(localStorage.getItem(DEPLOY_FAILURES_KEY)).toBeNull();
   });
 
-  it("keeps when a failure was first seen, and drops it after the TTL", () => {
-    saveDeployFailures({ a1: "boom" }, 1000);
-    saveDeployFailures({ a1: "boom", a2: "other" }, 5000);
+  it("touches only its own app's entry, so two tabs don't overwrite each other", () => {
+    rememberDeployFailure("a1", "one", 1000);
+    // Another tab (same storage) notes a second app, then clears the first.
+    rememberDeployFailure("a2", "two", 2000);
+    forgetDeployFailures(["a1"]);
+    expect(loadDeployFailures(3000)).toEqual({ a2: "two" });
+  });
+
+  it("drops a failure after the TTL", () => {
+    rememberDeployFailure("a1", "boom", 1000);
+    rememberDeployFailure("a2", "other", 5000);
     expect(loadDeployFailures(1000 + FAILURE_TTL_MS + 1)).toEqual({ a2: "other" });
   });
 

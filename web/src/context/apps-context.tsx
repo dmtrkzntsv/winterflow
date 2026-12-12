@@ -16,7 +16,7 @@ import { apiFetch, dispatchCommand } from "@/lib/api";
 import type { BackupHealth } from "@/lib/backups";
 import { forgetAppDetail } from "@/hooks/use-app-detail";
 import { settleLateCreate } from "@/lib/held-creates";
-import { loadDeployFailures, saveDeployFailures } from "@/lib/deploy-failures";
+import { DEPLOY_FAILURES_KEY, forgetDeployFailures, loadDeployFailures, rememberDeployFailure } from "@/lib/deploy-failures";
 import { forgetRevisions } from "@/lib/revisions";
 import { createSharedVariablesApi, type VarsReloaded } from "@/lib/shared-variables";
 import { splitStatus, type AppStatusWire, type ContainerStatusWire } from "@/lib/app-status";
@@ -110,11 +110,13 @@ export function AppsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const noteDeployFailure = useCallback((appId: string, error: string) => {
+    rememberDeployFailure(appId, error);
     setDeployFailures((prev) => ({ ...prev, [appId]: error }));
   }, []);
   // clearDeployFailure drops an app's failed deploy: it runs now, or a
   // later deploy of it went through.
   const clearDeployFailure = useCallback((appId: string) => {
+    forgetDeployFailures([appId]);
     setDeployFailures((prev) => {
       if (!(appId in prev)) return prev;
       const next = { ...prev };
@@ -122,17 +124,25 @@ export function AppsProvider({ children }: { children: ReactNode }) {
       return next;
     });
   }, []);
-  useEffect(() => saveDeployFailures(deployFailures), [deployFailures]);
+  // Another tab noted or cleared one: read them again.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === null || e.key === DEPLOY_FAILURES_KEY) setDeployFailures(loadDeployFailures());
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
   // A status report showing a failed app running ends its failure.
   useEffect(() => {
+    const done = Object.keys(deployFailures).filter((id) => statusByApp[id] === AppStatusCode.Active);
+    if (done.length === 0) return;
+    forgetDeployFailures(done);
     setDeployFailures((prev) => {
-      const done = Object.keys(prev).filter((id) => statusByApp[id] === AppStatusCode.Active);
-      if (done.length === 0) return prev;
       const next = { ...prev };
       for (const id of done) delete next[id];
       return next;
     });
-  }, [statusByApp]);
+  }, [statusByApp, deployFailures]);
 
   // loadApps reads the DB-backed list synchronously (no agent hop).
   const loadApps = useCallback(async (): Promise<App[]> => {

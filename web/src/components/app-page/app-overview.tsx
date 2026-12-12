@@ -228,8 +228,9 @@ function BackupsWidget({ app, read, className }: { app: App; read: AppDetailRead
     );
   } else if (list === null) {
     body = <Spinner aria-label="Loading backups" />;
-  } else if (set.length === 0 && noPlaces) {
-    // The same rule as the Backups tab: no volume or bind mount, no backup.
+  } else if (set.length === 0 && noPlaces && list.length === 0) {
+    // The same rule as the Backups tab: no volume or bind mount and no
+    // declared backup (one waiting for a storage still offers Set up).
     body = <p className="text-sm text-muted-foreground">This app keeps no data on disk.</p>;
   } else if (set.length === 0) {
     body = (

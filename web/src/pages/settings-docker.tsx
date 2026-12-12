@@ -356,7 +356,7 @@ function NetworksSection({ docker, onCount }: { docker: Docker; onCount?: (count
             </div>
           ))}
           {folded > 0 ? (
-            <Disclosure label={`Other networks (${folded})`} defaultOpen={appGroups.length === 0}>
+            <Disclosure label={builtin.length > 0 ? `Other networks (${other.length} + ${builtin.length} built-in)` : `Other networks (${other.length})`} defaultOpen={appGroups.length === 0}>
               {builtin.length > 0 ? (
                 <div className="flex items-center justify-end gap-2 text-sm">
                   <Switch id="net-show-builtin" checked={showBuiltin} onCheckedChange={setShowBuiltin} />

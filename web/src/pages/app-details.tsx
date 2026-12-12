@@ -306,7 +306,14 @@ export default function AppDetailsPage() {
           {
             value: "backups",
             more: true,
-            name: needsAttention(backupsByApp?.[app.id]) ? "Backups (needs attention)" : "Backups",
+            name: "Backups",
+            flag: needsAttention(backupsByApp?.[app.id]) ? (
+              <TriangleAlert
+                role="img"
+                aria-label="A backup is late or failing"
+                className="inline size-3.5 text-status-warn"
+              />
+            ) : undefined,
             label: (
               <>
                 Backups

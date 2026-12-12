@@ -132,6 +132,15 @@ describe("AppGrid", () => {
     expect(within(screen.getByRole("list", { name: "All apps" })).getAllByRole("listitem")).toHaveLength(2);
   });
 
+  it("counts a failing backup as needing attention", () => {
+    renderGrid({
+      apps: [app("a1", "Shop"), app("a2", "Blog")],
+      statusByApp: { a1: 1, a2: 1 },
+      backupsByApp: { a2: [{ name: "db", state: "failing" } as never] },
+    });
+    expect(within(screen.getByRole("list", { name: "Needs attention" })).getByText("Blog")).toBeInTheDocument();
+  });
+
   it("shows one plain grid when nothing needs a look", () => {
     renderGrid({ apps: [app("a1", "Shop"), app("a2", "Blog")], statusByApp: { a1: 1, a2: 5 } });
     expect(screen.getByRole("list", { name: "Apps" })).toBeInTheDocument();

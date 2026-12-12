@@ -186,9 +186,14 @@ export function AppGrid() {
   const filtering = apps.length > FILTER_THRESHOLD;
   const shown = filtering ? filterApps(apps, query) : apps;
   // Apps that need a look (a failed deploy, a problem or restarting
-  // container, some containers down) come first under their own heading;
+  // container, some containers down, or the card's warning chip: a failing
+  // backup, shared variables to reload) come first under their own heading;
   // the rest follow as "All apps". With nothing to look at, one plain grid.
-  const attention = shown.filter((app) => needsLook(statusByApp[app.id], Boolean(deployFailures?.[app.id])));
+  const attention = shown.filter(
+    (app) =>
+      needsLook(statusByApp[app.id], Boolean(deployFailures?.[app.id])) ||
+      appWarning(backupsByApp?.[app.id], staleVarsByApp?.[app.id], statusByApp[app.id]) !== null,
+  );
   const groups =
     attention.length === 0
       ? [{ key: "all", title: null as string | null, apps: shown }]

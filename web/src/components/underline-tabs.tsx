@@ -10,6 +10,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useIsPhone } from "@/hooks/use-is-phone";
 import { cn } from "@/lib/utils";
 
 // FADE masks the edge of the strip where more tabs hide, so a cut-off
@@ -52,6 +53,11 @@ export function UnderlineTabs<T extends string>({
   className,
 }: UnderlineTabsProps<T>) {
   const bar = useRef<HTMLDivElement | null>(null);
+  const phone = useIsPhone();
+  const more = items.filter((item) => item.more);
+  const picked = more.find((item) => item.value === value);
+  // folded: the open tab is in the More menu, its own trigger hidden.
+  const folded = phone && !!picked;
   // hidden says on which side tabs are scrolled out of view.
   const [hidden, setHidden] = useState<keyof typeof FADE | null>(null);
   const measure = useCallback(() => {
@@ -81,54 +87,56 @@ export function UnderlineTabs<T extends string>({
     };
   }, [measure, tabs]);
   // Only the strip scrolls (scrollIntoView would scroll the page as well
-  // when the tabs sit below the fold).
+  // when the tabs sit below the fold). A folded tab has no box in it: the
+  // More button standing for it sits beside the strip, always in view.
   useEffect(() => {
     const strip = bar.current;
-    // The active tab, or the More button standing for it on a phone (a
-    // folded tab is display:none there, so it has no box to scroll to).
-    const active = strip?.querySelector<HTMLElement>('[role="tab"][data-state="active"]');
-    const folded = active ? getComputedStyle(active).display === "none" : false;
-    const tab = folded ? strip?.querySelector<HTMLElement>("[data-more-tabs]") : active;
-    if (!strip || !tab) return;
+    const tab = strip?.querySelector<HTMLElement>('[role="tab"][data-state="active"]');
+    if (!strip || !tab || getComputedStyle(tab).display === "none") return;
     const within = strip.getBoundingClientRect();
     const at = tab.getBoundingClientRect();
     if (at.left < within.left) strip.scrollLeft -= within.left - at.left;
     else if (at.right > within.right) strip.scrollLeft += at.right - within.right;
   }, [value]);
-
-  const more = items.filter((item) => item.more);
-  const picked = more.find((item) => item.value === value);
-
   return (
-    // While a folded tab is open its trigger is hidden on phones, so focus
-    // entering the strip lands on another tab: with manual activation that
-    // only moves focus, it doesn't switch the open tab.
+    // While a tab is folded the menu's items are hidden triggers: disabled,
+    // Radix skips them, so the Tab key enters the strip on a shown tab
+    // (not on the hidden open one) and arrows move between shown tabs.
+    // Activation is manual then, so moving focus doesn't switch away from
+    // the open tab. From sm up nothing is folded.
     <Tabs
       value={value}
       onValueChange={(next) => onValueChange(next as T)}
-      activationMode={picked ? "manual" : "automatic"}
+      activationMode={folded ? "manual" : "automatic"}
       className={className}
     >
-      <div
-        ref={bar}
-        data-testid="tab-strip"
-        onScroll={measure}
-        className={cn("-mx-1 max-w-full shrink-0 overflow-x-auto px-1", hidden && FADE[hidden])}
-      >
-        <TabsList
-          aria-label={label}
-          className="h-auto w-max min-w-full justify-start gap-6 rounded-none border-b bg-transparent p-0"
+      <div className="flex min-w-0 items-stretch">
+        <div
+          ref={bar}
+          data-testid="tab-strip"
+          onScroll={measure}
+          className={cn("-mx-1 min-w-0 max-w-full flex-1 shrink-0 overflow-x-auto px-1", hidden && FADE[hidden])}
         >
-          {items.map((item) => (
-            <TabsTrigger
-              key={item.value}
-              value={item.value}
-              className={cn(triggerClass, item.more && "max-sm:hidden")}
-            >
-              {item.label}
-            </TabsTrigger>
-          ))}
-          {more.length > 0 ? (
+          <TabsList
+            aria-label={label}
+            className="h-auto w-max min-w-full justify-start gap-6 rounded-none border-b bg-transparent p-0"
+          >
+            {items.map((item) => (
+              <TabsTrigger
+                key={item.value}
+                value={item.value}
+                className={cn(triggerClass, item.more && "max-sm:hidden")}
+                disabled={folded && item.more}
+              >
+                {item.label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </div>
+        {more.length > 0 ? (
+          // Beside the strip, not in it: on a narrow phone the menu is
+          // never scrolled out of sight.
+          <div className="flex shrink-0 items-stretch border-b pl-4 sm:hidden">
             <DropdownMenu>
               <DropdownMenuTrigger
                 data-more-tabs=""
@@ -151,8 +159,8 @@ export function UnderlineTabs<T extends string>({
                 </DropdownMenuRadioGroup>
               </DropdownMenuContent>
             </DropdownMenu>
-          ) : null}
-        </TabsList>
+          </div>
+        ) : null}
       </div>
       {children}
     </Tabs>

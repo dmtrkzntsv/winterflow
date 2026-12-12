@@ -268,12 +268,13 @@ describe("DockerSettings", () => {
     expect(other).toHaveTextContent("web");
   });
 
-  it("still says No networks yet with only Docker's built-in ones", async () => {
+  it("says No networks yet with only Docker's built-in ones, until they're shown", async () => {
     const user = setupUser();
     renderPage(fakeDocker({ listNetworks: vi.fn().mockResolvedValue([{ id: "n1", name: "bridge", driver: "bridge", scope: "local" }]) }));
     expect(await screen.findByText("No networks yet.")).toBeInTheDocument();
     await user.click(screen.getByRole("switch", { name: "Show 1 built-in" }));
     expect(screen.getByRole("list", { name: "Built-in" })).toHaveTextContent("bridge");
+    expect(screen.queryByText("No networks yet.")).not.toBeInTheDocument();
   });
 
   it("says so when a list is empty or can't be loaded", async () => {

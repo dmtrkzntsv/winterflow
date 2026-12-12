@@ -196,7 +196,9 @@ export function AppGrid() {
   );
   const groups =
     attention.length === 0
-      ? [{ key: "all", title: null as string | null, apps: shown }]
+      ? // Same key as "All apps": a card keeps its place (and focus) when
+        // the first app comes to need attention or the last one stops.
+        [{ key: "rest", title: null as string | null, apps: shown }]
       : [
           { key: "attention", title: "Needs attention", apps: attention },
           ...(attention.length < shown.length

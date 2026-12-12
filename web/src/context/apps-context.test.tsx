@@ -75,7 +75,10 @@ describe("AppsProvider commands", () => {
 
 describe("AppsProvider backups", () => {
   beforeEach(() => vi.stubGlobal("fetch", fetchMock));
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
 
   it("keeps each app's containers from the status and its pushes", async () => {
     const { result } = renderHook(() => useApps(), { wrapper });
@@ -363,6 +366,20 @@ describe("AppsProvider failed deploys", () => {
     expect(result.current.deployFailures).toEqual({ a3: "bang" });
     await act(() => result.current.control("a3", "start"));
     expect(result.current.deployFailures).toEqual({});
+  });
+
+  it("holds a failure noted while the last report read the app running, until a new report", async () => {
+    const { result } = renderHook(() => useApps(), { wrapper });
+    await waitUntil(() => expect(result.current.statusByApp).toEqual({ a1: 1, a2: 5 }));
+    // A failed create can leave containers up: a1 reads running already.
+    act(() => result.current.noteDeployFailure("a1", "boom"));
+    expect(result.current.deployFailures).toEqual({ a1: "boom" });
+    // Storage keeps the time only, never the error text.
+    expect(JSON.stringify({ ...localStorage })).not.toContain("boom");
+    act(() => {
+      for (const h of handlers) h({ type: "apps_status", payload: { server_id: "srv-1", apps: [{ app_id: "a1", status_code: 1 }] } });
+    });
+    await waitUntil(() => expect(result.current.deployFailures).toEqual({}));
   });
 
   it("ends a noted failure when a save of the app goes through", async () => {

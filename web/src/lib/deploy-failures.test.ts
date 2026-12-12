@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
-  DEPLOY_FAILURES_KEY,
+  DEPLOY_FAILURE_PREFIX,
   FAILURE_TTL_MS,
   forgetDeployFailures,
+  isExpired,
   loadDeployFailures,
   rememberDeployFailure,
 } from "@/lib/deploy-failures";
@@ -11,31 +12,35 @@ import {
 describe("deploy failures", () => {
   afterEach(() => localStorage.clear());
 
-  it("remembers failures across a reload and forgets them once cleared", () => {
-    rememberDeployFailure("a1", "image not found", 1000);
-    expect(loadDeployFailures(2000)).toEqual({ a1: "image not found" });
+  it("remembers when a failure happened across a reload, never its error, and forgets it once cleared", () => {
+    rememberDeployFailure("a1", 1000);
+    expect(loadDeployFailures(2000)).toEqual({ a1: { at: 1000 } });
+    expect(localStorage.getItem(DEPLOY_FAILURE_PREFIX + "a1")).toBe("1000");
     forgetDeployFailures(["a1"]);
-    expect(localStorage.getItem(DEPLOY_FAILURES_KEY)).toBeNull();
+    expect(localStorage.length).toBe(0);
   });
 
-  it("touches only its own app's entry, so two tabs don't overwrite each other", () => {
-    rememberDeployFailure("a1", "one", 1000);
-    // Another tab (same storage) notes a second app, then clears the first.
-    rememberDeployFailure("a2", "two", 2000);
+  it("keeps each app under its own key, so two tabs don't overwrite each other", () => {
+    rememberDeployFailure("a1", 1000);
+    rememberDeployFailure("a2", 2000);
     forgetDeployFailures(["a1"]);
-    expect(loadDeployFailures(3000)).toEqual({ a2: "two" });
+    expect(loadDeployFailures(3000)).toEqual({ a2: { at: 2000 } });
   });
 
-  it("drops a failure after the TTL", () => {
-    rememberDeployFailure("a1", "boom", 1000);
-    rememberDeployFailure("a2", "other", 5000);
-    expect(loadDeployFailures(1000 + FAILURE_TTL_MS + 1)).toEqual({ a2: "other" });
+  it("drops, and removes, a failure past the TTL", () => {
+    rememberDeployFailure("a1", 1000);
+    rememberDeployFailure("a2", 5000);
+    const now = 1000 + FAILURE_TTL_MS + 1;
+    expect(loadDeployFailures(now)).toEqual({ a2: { at: 5000 } });
+    expect(localStorage.getItem(DEPLOY_FAILURE_PREFIX + "a1")).toBeNull();
+    expect(isExpired({ at: 1000 }, now)).toBe(true);
+    expect(isExpired({ at: 5000 }, now)).toBe(false);
   });
 
-  it("ignores what it can't read", () => {
-    localStorage.setItem(DEPLOY_FAILURES_KEY, "{not json");
+  it("removes the old single key that held error text, and ignores what it can't read", () => {
+    localStorage.setItem("winterflow.deployFailures", JSON.stringify({ a1: { error: "pw=secret", at: 1 } }));
+    localStorage.setItem(DEPLOY_FAILURE_PREFIX + "a2", "not a number");
     expect(loadDeployFailures()).toEqual({});
-    localStorage.setItem(DEPLOY_FAILURES_KEY, JSON.stringify({ a1: { error: 1 }, a2: "x" }));
-    expect(loadDeployFailures()).toEqual({});
+    expect(localStorage.getItem("winterflow.deployFailures")).toBeNull();
   });
 });

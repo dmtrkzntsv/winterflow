@@ -1,66 +1,66 @@
 // Deploy failures are known to the browser only (a create's error arrives
-// over SSE and the API keeps no per-app record of it), so they are kept in
-// localStorage: a reload, or a second tab, still shows the app as Failed
-// with its error until a status report shows it running. Each change
-// touches only its own app's entry (two tabs never overwrite each other's),
-// and a failure is forgotten after FAILURE_TTL_MS, so a stale one can't
-// stick to an app forever.
+// over SSE and the API keeps no per-app record of it), so a marker is kept
+// in localStorage: a reload, or a second tab, still shows the app as Failed
+// until a status report shows it running. Only the time is stored, never
+// the error: compose output can carry an interpolated secret, and storage
+// outlives sign-out. The error text stays in the tab that saw it; elsewhere
+// the failure reads as FAILED_ELSEWHERE.
+//
+// Each app has its own key, so two tabs writing at once never drop each
+// other's entries. A marker is forgotten after FAILURE_TTL_MS: the app may
+// have been fixed from another browser or the API, and a report other than
+// Running (a stop, say) would never clear it.
 
-export const DEPLOY_FAILURES_KEY = "winterflow.deployFailures";
-export const FAILURE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const DEPLOY_FAILURE_PREFIX = "winterflow.deployFailed.";
+export const FAILURE_TTL_MS = 24 * 60 * 60 * 1000;
+export const FAILED_ELSEWHERE = "The last deploy failed. Open the app's logs for the details.";
+// Earlier builds kept every app's failure, error text included, under one
+// key; it is removed on the first read.
+const LEGACY_KEY = "winterflow.deployFailures";
 
-type Stored = Record<string, { error: string; at: number }>;
+// Failure is one app's remembered failure: when it was noted.
+export type Failure = { at: number };
 
-function readStored(): Stored {
+// loadDeployFailures reads the remembered failures (app id → when),
+// leaving out, and removing, those older than FAILURE_TTL_MS.
+export function loadDeployFailures(now = Date.now()): Record<string, Failure> {
+  const out: Record<string, Failure> = {};
   try {
-    const raw = localStorage.getItem(DEPLOY_FAILURES_KEY);
-    if (!raw) return {};
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null) return {};
-    const out: Stored = {};
-    for (const [id, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (typeof v !== "object" || v === null) continue;
-      const { error, at } = v as Record<string, unknown>;
-      if (typeof error === "string" && typeof at === "number") out[id] = { error, at };
+    localStorage.removeItem(LEGACY_KEY);
+    const expired: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key?.startsWith(DEPLOY_FAILURE_PREFIX)) continue;
+      const at = Number(localStorage.getItem(key));
+      if (!Number.isFinite(at) || now - at > FAILURE_TTL_MS) expired.push(key);
+      else out[key.slice(DEPLOY_FAILURE_PREFIX.length)] = { at };
     }
-    return out;
+    for (const key of expired) localStorage.removeItem(key);
   } catch {
-    return {};
+    // Storage unavailable: nothing remembered.
   }
+  return out;
 }
 
-function writeStored(next: Stored): void {
+// rememberDeployFailure stores one app's failure (its time only).
+export function rememberDeployFailure(appId: string, now = Date.now()): void {
   try {
-    if (Object.keys(next).length === 0) localStorage.removeItem(DEPLOY_FAILURES_KEY);
-    else localStorage.setItem(DEPLOY_FAILURES_KEY, JSON.stringify(next));
+    localStorage.setItem(DEPLOY_FAILURE_PREFIX + appId, String(now));
   } catch {
     // Storage full or unavailable: the failure still shows in this tab.
   }
 }
 
-// loadDeployFailures reads the remembered failures (app id → error),
-// leaving out those older than FAILURE_TTL_MS.
-export function loadDeployFailures(now = Date.now()): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [id, v] of Object.entries(readStored())) {
-    if (now - v.at <= FAILURE_TTL_MS) out[id] = v.error;
-  }
-  return out;
-}
-
-// rememberDeployFailure stores one app's failure; the other apps' entries,
-// written by this tab or another, are left as they are (expired ones go).
-export function rememberDeployFailure(appId: string, error: string, now = Date.now()): void {
-  const next: Stored = {};
-  for (const [id, v] of Object.entries(readStored())) if (now - v.at <= FAILURE_TTL_MS) next[id] = v;
-  next[appId] = { error, at: now };
-  writeStored(next);
-}
-
 // forgetDeployFailures drops the given apps' failures and nothing else.
 export function forgetDeployFailures(appIds: readonly string[]): void {
-  const stored = readStored();
-  if (!appIds.some((id) => id in stored)) return;
-  for (const id of appIds) delete stored[id];
-  writeStored(stored);
+  try {
+    for (const id of appIds) localStorage.removeItem(DEPLOY_FAILURE_PREFIX + id);
+  } catch {
+    // Storage unavailable: nothing to forget.
+  }
+}
+
+// isExpired says whether a failure noted at `at` is past FAILURE_TTL_MS.
+export function isExpired(failure: Failure, now = Date.now()): boolean {
+  return now - failure.at > FAILURE_TTL_MS;
 }

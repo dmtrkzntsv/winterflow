@@ -16,7 +16,15 @@ import { apiFetch, dispatchCommand } from "@/lib/api";
 import type { BackupHealth } from "@/lib/backups";
 import { forgetAppDetail } from "@/hooks/use-app-detail";
 import { settleLateCreate } from "@/lib/held-creates";
-import { DEPLOY_FAILURES_KEY, forgetDeployFailures, loadDeployFailures, rememberDeployFailure } from "@/lib/deploy-failures";
+import {
+  DEPLOY_FAILURE_PREFIX,
+  FAILED_ELSEWHERE,
+  forgetDeployFailures,
+  isExpired,
+  loadDeployFailures,
+  rememberDeployFailure,
+  type Failure,
+} from "@/lib/deploy-failures";
 import { forgetRevisions } from "@/lib/revisions";
 import { createSharedVariablesApi, type VarsReloaded } from "@/lib/shared-variables";
 import { splitStatus, type AppStatusWire, type ContainerStatusWire } from "@/lib/app-status";
@@ -94,7 +102,14 @@ export function AppsProvider({ children }: { children: ReactNode }) {
   const [backupsByApp, setBackupsByApp] = useState<Record<string, BackupHealth[]>>({});
   const [containersByApp, setContainersByApp] = useState<Record<string, ContainerStatusWire[]>>({});
   // Remembered across reloads (lib/deploy-failures): the API keeps none.
-  const [deployFailures, setDeployFailures] = useState<Record<string, string>>(loadDeployFailures);
+  // error is known only in the tab that saw the failure; storage keeps the time.
+  const [failures, setFailures] = useState<Record<string, Failure & { error?: string }>>(loadDeployFailures);
+  const deployFailures = useMemo(
+    () => Object.fromEntries(Object.entries(failures).map(([id, f]) => [id, f.error || FAILED_ELSEWHERE])),
+    [failures],
+  );
+  const failuresRef = useRef(failures);
+  failuresRef.current = failures;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(false);
@@ -110,39 +125,50 @@ export function AppsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const noteDeployFailure = useCallback((appId: string, error: string) => {
-    rememberDeployFailure(appId, error);
-    setDeployFailures((prev) => ({ ...prev, [appId]: error }));
+    const at = Date.now();
+    rememberDeployFailure(appId, at);
+    setFailures((prev) => ({ ...prev, [appId]: { at, error } }));
   }, []);
-  // clearDeployFailure drops an app's failed deploy: it runs now, or a
-  // later deploy of it went through.
-  const clearDeployFailure = useCallback((appId: string) => {
-    forgetDeployFailures([appId]);
-    setDeployFailures((prev) => {
-      if (!(appId in prev)) return prev;
+  // dropFailures forgets the given apps' failures, here and in storage.
+  const dropFailures = useCallback((ids: readonly string[]) => {
+    if (ids.length === 0) return;
+    forgetDeployFailures(ids);
+    setFailures((prev) => {
+      if (!ids.some((id) => id in prev)) return prev;
       const next = { ...prev };
-      delete next[appId];
+      for (const id of ids) delete next[id];
       return next;
     });
   }, []);
-  // Another tab noted or cleared one: read them again.
+  // clearDeployFailure drops an app's failed deploy: it runs now, or a
+  // later deploy of it went through.
+  const clearDeployFailure = useCallback((appId: string) => dropFailures([appId]), [dropFailures]);
+  // Another tab noted or cleared one: read them again, keeping the error
+  // text this tab knows for a failure that is still there.
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
-      if (e.key === null || e.key === DEPLOY_FAILURES_KEY) setDeployFailures(loadDeployFailures());
+      if (e.key !== null && !e.key.startsWith(DEPLOY_FAILURE_PREFIX)) return;
+      setFailures((prev) => {
+        const next: Record<string, Failure & { error?: string }> = loadDeployFailures();
+        for (const [id, f] of Object.entries(next)) if (prev[id]?.at === f.at) next[id] = prev[id];
+        return next;
+      });
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
   }, []);
-  // A status report showing a failed app running ends its failure.
+  // A status report showing a failed app running ends its failure; each
+  // report also lets go of failures past their expiry in a tab that stays
+  // open. Only a new report counts: a failure noted while the last report
+  // read the app as running (a failed create can leave containers up)
+  // holds until the next one.
   useEffect(() => {
-    const done = Object.keys(deployFailures).filter((id) => statusByApp[id] === AppStatusCode.Active);
-    if (done.length === 0) return;
-    forgetDeployFailures(done);
-    setDeployFailures((prev) => {
-      const next = { ...prev };
-      for (const id of done) delete next[id];
-      return next;
-    });
-  }, [statusByApp, deployFailures]);
+    const now = Date.now();
+    const done = Object.entries(failuresRef.current)
+      .filter(([id, f]) => statusByApp[id] === AppStatusCode.Active || isExpired(f, now))
+      .map(([id]) => id);
+    dropFailures(done);
+  }, [statusByApp, dropFailures]);
 
   // loadApps reads the DB-backed list synchronously (no agent hop).
   const loadApps = useCallback(async (): Promise<App[]> => {

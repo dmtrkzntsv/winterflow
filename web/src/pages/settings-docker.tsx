@@ -357,7 +357,9 @@ function NetworksSection({ docker, onCount }: { docker: Docker; onCount?: (count
         <ListPlaceholder loading={loading} failed="Couldn't load networks." onRetry={() => void reload()} />
       ) : (
         <div className="space-y-3">
-          {appGroups.length === 0 && other.length === 0 ? <EmptyState title="No networks yet." /> : null}
+          {appGroups.length === 0 && other.length === 0 && !(showBuiltin && builtin.length > 0) ? (
+            <EmptyState title="No networks yet." />
+          ) : null}
           {appGroups.map((g) => (
             <div key={g.appId} className="space-y-1.5">
               <h3 className="px-1 text-xs font-medium text-muted-foreground">{g.label}</h3>

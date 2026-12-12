@@ -305,6 +305,8 @@ export default function AppDetailsPage() {
           { value: "configuration", label: "Configuration" },
           {
             value: "backups",
+            more: true,
+            name: needsAttention(backupsByApp?.[app.id]) ? "Backups (needs attention)" : "Backups",
             label: (
               <>
                 Backups
@@ -318,8 +320,8 @@ export default function AppDetailsPage() {
               </>
             ),
           },
-          { value: "metrics", label: "Metrics" },
-          { value: "settings", label: "Settings" },
+          { value: "metrics", label: "Metrics", more: true },
+          { value: "settings", label: "Settings", more: true },
         ]}
       >
         <TabsContent value="overview" className="mt-6">

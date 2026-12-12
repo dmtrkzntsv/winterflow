@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
+import { ChevronDown } from "lucide-react";
+
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 
@@ -17,7 +26,10 @@ const triggerClass =
 export type UnderlineTabsProps<T extends string> = {
   value: T;
   onValueChange: (value: T) => void;
-  items: { value: T; label: ReactNode }[];
+  // An item marked more sits in a "More" menu on a phone (below sm) and is
+  // a tab from sm up; name is its plain-text name for that menu (label
+  // when that is a string).
+  items: { value: T; label: ReactNode; more?: boolean; name?: string }[];
   // children are the panels (TabsContent from components/ui/tabs).
   children: ReactNode;
   // label names the tab list for assistive tech.
@@ -27,7 +39,8 @@ export type UnderlineTabsProps<T extends string> = {
 
 // UnderlineTabs is the app's one tab style: an underline bar that scrolls
 // inside itself on a phone (and brings the selected tab into view), over
-// the caller's panels. Pair it with useTabParam to keep the tab in ?tab=.
+// the caller's panels; items marked more fold into a "More" menu on a phone
+// (it reads the picked item's name while that one is open). Pair it with useTabParam to keep the tab in ?tab=.
 export function UnderlineTabs<T extends string>({
   value,
   onValueChange,
@@ -77,6 +90,9 @@ export function UnderlineTabs<T extends string>({
     else if (at.right > within.right) strip.scrollLeft += at.right - within.right;
   }, [value]);
 
+  const more = items.filter((item) => item.more);
+  const picked = more.find((item) => item.value === value);
+
   return (
     <Tabs value={value} onValueChange={(next) => onValueChange(next as T)} className={className}>
       <div
@@ -90,13 +106,42 @@ export function UnderlineTabs<T extends string>({
           className="h-auto w-max min-w-full justify-start gap-6 rounded-none border-b bg-transparent p-0"
         >
           {items.map((item) => (
-            <TabsTrigger key={item.value} value={item.value} className={triggerClass}>
+            <TabsTrigger
+              key={item.value}
+              value={item.value}
+              className={cn(triggerClass, item.more && "max-sm:hidden")}
+            >
               {item.label}
             </TabsTrigger>
           ))}
+          {more.length > 0 ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                data-state={picked ? "active" : "inactive"}
+                className={cn(triggerClass, "inline-flex items-center gap-1 text-sm font-medium sm:hidden")}
+              >
+                {picked ? nameOf(picked) : "More"}
+                <ChevronDown className="size-3.5" aria-hidden />
+                {picked ? <span className="sr-only"> (more sections)</span> : null}
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuRadioGroup value={value} onValueChange={(next) => onValueChange(next as T)}>
+                  {more.map((item) => (
+                    <DropdownMenuRadioItem key={item.value} value={item.value} className="min-h-10">
+                      {nameOf(item)}
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : null}
         </TabsList>
       </div>
       {children}
     </Tabs>
   );
+}
+
+function nameOf(item: { value: string; label: ReactNode; name?: string }): string {
+  return item.name ?? (typeof item.label === "string" ? item.label : item.value);
 }

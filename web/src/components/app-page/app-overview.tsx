@@ -212,6 +212,8 @@ function BackupsWidget({ app, read, className }: { app: App; read: AppDetailRead
   const restoring = restoringBackup(activity);
   const set = (list ?? []).filter((b) => b.storage);
   const backupsTab = toServer(appSub(app.id, "backups"));
+  const targets = mine?.detail?.backup_targets ?? null;
+  const noPlaces = targets !== null && targets.volumes.length === 0 && targets.services.every((t) => t.mounts.length === 0);
 
   let body: ReactNode;
   if (error) {
@@ -226,6 +228,9 @@ function BackupsWidget({ app, read, className }: { app: App; read: AppDetailRead
     );
   } else if (list === null) {
     body = <Spinner aria-label="Loading backups" />;
+  } else if (set.length === 0 && noPlaces) {
+    // The same rule as the Backups tab: no volume or bind mount, no backup.
+    body = <p className="text-sm text-muted-foreground">This app keeps no data on disk.</p>;
   } else if (set.length === 0) {
     body = (
       <div className="space-y-2">

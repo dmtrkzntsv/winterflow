@@ -294,6 +294,14 @@ describe("AppOverview", () => {
     );
   });
 
+  it("offers no backup for an app that keeps no data on disk", async () => {
+    ctx.getApp.mockResolvedValue({ backups: [], backup_targets: { volumes: [], services: [{ name: "web", mounts: [] }] } });
+    renderOverview();
+    const region = screen.getByRole("region", { name: "Backups" });
+    expect(await within(region).findByText("This app keeps no data on disk.")).toBeInTheDocument();
+    expect(within(region).queryByRole("link", { name: "Set up a backup" })).not.toBeInTheDocument();
+  });
+
   it("says the backups can't be read, not that none is set up, and retries", async () => {
     const user = userEvent.setup();
     ctx.getApp

@@ -16,6 +16,7 @@ import { apiFetch, dispatchCommand } from "@/lib/api";
 import type { BackupHealth } from "@/lib/backups";
 import { forgetAppDetail } from "@/hooks/use-app-detail";
 import { settleLateCreate } from "@/lib/held-creates";
+import { loadDeployFailures, saveDeployFailures } from "@/lib/deploy-failures";
 import { forgetRevisions } from "@/lib/revisions";
 import { createSharedVariablesApi, type VarsReloaded } from "@/lib/shared-variables";
 import { splitStatus, type AppStatusWire, type ContainerStatusWire } from "@/lib/app-status";
@@ -92,7 +93,8 @@ export function AppsProvider({ children }: { children: ReactNode }) {
   const [staleVarsByApp, setStaleVarsByApp] = useState<Record<string, string[]>>({});
   const [backupsByApp, setBackupsByApp] = useState<Record<string, BackupHealth[]>>({});
   const [containersByApp, setContainersByApp] = useState<Record<string, ContainerStatusWire[]>>({});
-  const [deployFailures, setDeployFailures] = useState<Record<string, string>>({});
+  // Remembered across reloads (lib/deploy-failures): the API keeps none.
+  const [deployFailures, setDeployFailures] = useState<Record<string, string>>(loadDeployFailures);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(false);
@@ -120,6 +122,7 @@ export function AppsProvider({ children }: { children: ReactNode }) {
       return next;
     });
   }, []);
+  useEffect(() => saveDeployFailures(deployFailures), [deployFailures]);
   // A status report showing a failed app running ends its failure.
   useEffect(() => {
     setDeployFailures((prev) => {

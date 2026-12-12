@@ -135,6 +135,13 @@ function AppCard({
 
 // AppGrid is the active server's apps as cards (a filter box once there
 // are more than FILTER_THRESHOLD), or the invitation to run the first one.
+// needsLook says whether an app's tile belongs under "Needs attention": a
+// failed deploy, or a status that is neither running, stopped nor unknown.
+function needsLook(code: number | undefined, failed: boolean): boolean {
+  const tone = appStatus(code, failed).tone;
+  return tone === "bad" || tone === "warn";
+}
+
 export function AppGrid() {
   const { apps, statusByApp, backupsByApp, staleVarsByApp, deployFailures, loading, error } = useApps();
   const { activeServerId } = useServers();
@@ -178,6 +185,19 @@ export function AppGrid() {
   // Only an app list long enough to show the filter box is filtered by it.
   const filtering = apps.length > FILTER_THRESHOLD;
   const shown = filtering ? filterApps(apps, query) : apps;
+  // Apps that need a look (a failed deploy, a problem or restarting
+  // container, some containers down) come first under their own heading;
+  // the rest follow as "All apps". With nothing to look at, one plain grid.
+  const attention = shown.filter((app) => needsLook(statusByApp[app.id], Boolean(deployFailures?.[app.id])));
+  const groups =
+    attention.length === 0
+      ? [{ key: "all", title: null as string | null, apps: shown }]
+      : [
+          { key: "attention", title: "Needs attention", apps: attention },
+          ...(attention.length < shown.length
+            ? [{ key: "rest", title: "All apps" as string | null, apps: shown.filter((app) => !attention.includes(app)) }]
+            : []),
+        ];
   return (
     <div className="space-y-3">
       {filtering ? (
@@ -193,21 +213,28 @@ export function AppGrid() {
       {shown.length === 0 ? (
         <p className="text-sm text-muted-foreground">No app matches “{query.trim()}”.</p>
       ) : (
-        <ul aria-label="Apps" className={TILE_GRID}>
-          {shown.map((app, index) => (
-            <AppCard
-              key={app.id}
-              app={app}
-              code={statusByApp[app.id]}
-              failed={Boolean(deployFailures?.[app.id])}
-              warning={appWarning(backupsByApp?.[app.id], staleVarsByApp?.[app.id], statusByApp[app.id])}
-              registrations={registrations}
-              index={index}
-              template={currentCatalog.templates.find((t) => t.id === app.templateId)}
-              instance={currentCatalog.instances.find((i) => i.app_id === app.id && i.template_id === app.templateId)}
-            />
-          ))}
-        </ul>
+        groups.map((group) => (
+          <section key={group.key} className="space-y-2">
+            {group.title ? (
+              <h2 className="text-sm font-medium text-muted-foreground">{group.title}</h2>
+            ) : null}
+            <ul aria-label={group.title ?? "Apps"} className={TILE_GRID}>
+              {group.apps.map((app, index) => (
+                <AppCard
+                  key={app.id}
+                  app={app}
+                  code={statusByApp[app.id]}
+                  failed={Boolean(deployFailures?.[app.id])}
+                  warning={appWarning(backupsByApp?.[app.id], staleVarsByApp?.[app.id], statusByApp[app.id])}
+                  registrations={registrations}
+                  index={index}
+                  template={currentCatalog.templates.find((t) => t.id === app.templateId)}
+                  instance={currentCatalog.instances.find((i) => i.app_id === app.id && i.template_id === app.templateId)}
+                />
+              ))}
+            </ul>
+          </section>
+        ))
       )}
     </div>
   );

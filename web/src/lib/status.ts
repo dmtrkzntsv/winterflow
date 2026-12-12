@@ -31,19 +31,25 @@ const APP: Record<number, StatusInfo> = {
   [AppStatusCode.Restarting]: { tone: "warn", label: "Restarting", pulse: true },
   [AppStatusCode.Problematic]: { tone: "bad", label: "Problematic" },
   [AppStatusCode.Stopped]: { tone: "idle", label: "Stopped" },
-  [AppStatusCode.Unknown]: { tone: "idle", label: "Unknown" },
+  // The agent reports Unknown for an app without containers (a deploy that
+  // never started any, or one taken down).
+  [AppStatusCode.Unknown]: { tone: "idle", label: "No containers" },
 };
+
+// NO_REPORT is an app no status report has covered yet.
+const NO_REPORT: StatusInfo = { tone: "idle", label: "No status yet" };
 
 // FAILED is an app whose deploy failed (its create's error), until a later
 // report shows it running.
 export const FAILED: StatusInfo = { tone: "bad", label: "Failed" };
 
 // appStatus maps a container status code to its tone and word; failed (a
-// failed deploy the apps context holds) reads Failed. A missing code is
-// Unknown: the UI never infers "down" from missing data.
+// failed deploy the apps context holds) reads Failed. A missing code reads
+// No status yet: the UI never infers "down" from missing data.
 export function appStatus(code: number | undefined, failed = false): StatusInfo {
   if (failed) return FAILED;
-  return APP[code ?? AppStatusCode.Unknown] ?? APP[AppStatusCode.Unknown];
+  if (code === undefined) return NO_REPORT;
+  return APP[code] ?? APP[AppStatusCode.Unknown];
 }
 
 // serverStatus says whether a server's agent is connected: live liveness

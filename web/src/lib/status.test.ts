@@ -10,20 +10,20 @@ describe("appStatus", () => {
     [AppStatusCode.Restarting, "warn", "Restarting"],
     [AppStatusCode.Problematic, "bad", "Problematic"],
     [AppStatusCode.Stopped, "idle", "Stopped"],
-    [AppStatusCode.Unknown, "idle", "Unknown"],
+    [AppStatusCode.Unknown, "idle", "No containers"],
   ])("maps code %i to %s %s", (code, tone, label) => {
     expect(appStatus(code)).toMatchObject({ tone, label });
   });
 
   it("reads a missing or unknown code as Unknown, never as down", () => {
-    expect(appStatus(undefined)).toEqual({ tone: "idle", label: "Unknown" });
-    expect(appStatus(42)).toEqual({ tone: "idle", label: "Unknown" });
+    expect(appStatus(undefined)).toEqual({ tone: "idle", label: "No status yet" });
+    expect(appStatus(42)).toEqual({ tone: "idle", label: "No containers" });
   });
 
   it("reads a failed deploy as Failed, whatever the code says", () => {
     expect(appStatus(AppStatusCode.Unknown, true)).toEqual({ tone: "bad", label: "Failed" });
     expect(appStatus(AppStatusCode.Idle, true)).toEqual({ tone: "bad", label: "Failed" });
-    expect(appStatus(undefined, false)).toEqual({ tone: "idle", label: "Unknown" });
+    expect(appStatus(undefined, false)).toEqual({ tone: "idle", label: "No status yet" });
   });
 
   it("pulses only while restarting", () => {

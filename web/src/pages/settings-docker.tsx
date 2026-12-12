@@ -277,21 +277,23 @@ function CreateNetworkDialog({
 // volumes: each app's under its name (its compose project's networks: a
 // leftover one can be removed, Docker refuses one still in use) first, the
 // rest folded under "Other networks (N)" (open by itself when no app has a
-// network): Other, then Docker's built-in ones behind a switch, never
-// removable. Rows name a network without its project prefix; the full name
+// network, and opened when one is added, so a new network is in sight).
+// Docker's built-in ones are behind a switch beside Add network, listed
+// last and never removable. Rows name a network without its project prefix; the full name
 // and id are on hover.
 function NetworksSection({ docker, onCount }: { docker: Docker; onCount?: (count: number | null) => void }) {
   const { apps } = useApps();
   const { items, loading, reload } = useResourceList<Network>(docker.listNetworks, "networks");
   const [creating, setCreating] = useState(false);
   const [showBuiltin, setShowBuiltin] = useState(false);
+  // null: the disclosure follows its default (open without app networks).
+  const [otherOpen, setOtherOpen] = useState<boolean | null>(null);
   const removal = useConfirmTarget<Network>();
   const opener = useRef<HTMLElement | null>(null);
   const addButton = useRef<HTMLButtonElement | null>(null);
   const { groups, builtin } = useMemo(() => groupNetworks(items ?? [], apps), [items, apps]);
   const appGroups = groups.filter((g) => g.appId);
   const other = groups.find((g) => !g.appId)?.networks ?? [];
-  const folded = other.length + builtin.length;
   // The count beside the page's jump link: the networks one can manage
   // (Docker's built-in ones left out, like the list does by default).
   const manageable = items === null ? null : items.length - builtin.length;
@@ -337,6 +339,14 @@ function NetworksSection({ docker, onCount }: { docker: Docker; onCount?: (count
       description="Docker networks on this server."
       actions={
         <>
+          {builtin.length > 0 ? (
+            <div className="flex items-center gap-2 text-sm">
+              <Switch id="net-show-builtin" checked={showBuiltin} onCheckedChange={setShowBuiltin} />
+              <Label htmlFor="net-show-builtin" className="font-normal text-muted-foreground">
+                Show {builtin.length} built-in
+              </Label>
+            </div>
+          ) : null}
           <Button ref={addButton} size="sm" variant="outline" onClick={() => setCreating(true)}>
             <Plus className="size-4" /> Add network
           </Button>
@@ -345,43 +355,38 @@ function NetworksSection({ docker, onCount }: { docker: Docker; onCount?: (count
     >
       {items === null ? (
         <ListPlaceholder loading={loading} failed="Couldn't load networks." onRetry={() => void reload()} />
-      ) : appGroups.length === 0 && folded === 0 ? (
-        <EmptyState title="No networks yet." />
       ) : (
         <div className="space-y-3">
+          {appGroups.length === 0 && other.length === 0 ? <EmptyState title="No networks yet." /> : null}
           {appGroups.map((g) => (
             <div key={g.appId} className="space-y-1.5">
               <h3 className="px-1 text-xs font-medium text-muted-foreground">{g.label}</h3>
               <RowList label={g.label}>{g.networks.map((n) => row(n, true))}</RowList>
             </div>
           ))}
-          {folded > 0 ? (
-            <Disclosure label={builtin.length > 0 ? `Other networks (${other.length} + ${builtin.length} built-in)` : `Other networks (${other.length})`} defaultOpen={appGroups.length === 0}>
-              {builtin.length > 0 ? (
-                <div className="flex items-center justify-end gap-2 text-sm">
-                  <Switch id="net-show-builtin" checked={showBuiltin} onCheckedChange={setShowBuiltin} />
-                  <Label htmlFor="net-show-builtin" className="font-normal text-muted-foreground">
-                    Show {builtin.length} built-in
-                  </Label>
-                </div>
-              ) : null}
-              {other.length > 0 ? (
-                <div className="space-y-1.5">
-                  <h3 className="px-1 text-xs font-medium text-muted-foreground">Other</h3>
-                  <RowList label="Other">{other.map((n) => row(n, true))}</RowList>
-                </div>
-              ) : null}
-              {showBuiltin && builtin.length > 0 ? (
-                <div className="space-y-1.5">
-                  <h3 className="px-1 text-xs font-medium text-muted-foreground">Built-in</h3>
-                  <RowList label="Built-in">{builtin.map((n) => row({ network: n, short: n.name }, false))}</RowList>
-                </div>
-              ) : null}
+          {other.length > 0 ? (
+            <Disclosure
+              label={`Other networks (${other.length})`}
+              open={otherOpen ?? appGroups.length === 0}
+              onOpenChange={setOtherOpen}
+            >
+              <RowList label="Other">{other.map((n) => row(n, true))}</RowList>
             </Disclosure>
+          ) : null}
+          {showBuiltin && builtin.length > 0 ? (
+            <div className="space-y-1.5">
+              <h3 className="px-1 text-xs font-medium text-muted-foreground">Built-in</h3>
+              <RowList label="Built-in">{builtin.map((n) => row({ network: n, short: n.name }, false))}</RowList>
+            </div>
           ) : null}
         </div>
       )}
-      <CreateNetworkDialog docker={docker} open={creating} onOpenChange={setCreating} onCreated={reload} />
+      <CreateNetworkDialog docker={docker} open={creating} onOpenChange={setCreating} onCreated={async () => {
+          // A created network has no app, so it lands under Other: open it.
+          setOtherOpen(true);
+          await reload();
+        }}
+      />
       <ConfirmDialog
         open={removal.open}
         onOpenChange={removal.onOpenChange}
@@ -411,7 +416,8 @@ const JUMPS: { key: keyof Counts; label: string }[] = [
 const anchor = (key: keyof Counts) => `docker-${key}`;
 
 // JumpLinks is the page's short contents: each section with how many it
-// lists (once read), a click scrolls to it.
+// lists (once read), a click scrolls to it and moves focus there, so the
+// keyboard goes on from the section and a screen reader announces it.
 function JumpLinks({ counts }: { counts: Counts }) {
   return (
     <nav aria-label="Sections" className="flex flex-wrap items-center gap-x-1 text-sm text-muted-foreground">
@@ -424,7 +430,9 @@ function JumpLinks({ counts }: { counts: Counts }) {
             onClick={(e) => {
               // Scroll without touching the router's URL.
               e.preventDefault();
-              document.getElementById(anchor(key))?.scrollIntoView?.({ block: "start" });
+              const target = document.getElementById(anchor(key));
+              target?.scrollIntoView?.({ block: "start" });
+              target?.focus({ preventScroll: true });
             }}
           >
             {label}{" "}
@@ -449,13 +457,13 @@ export function DockerSettings({ docker }: { docker: Docker }) {
         <PageHeader title="Docker" subtitle="Registries, networks and volumes on this server." />
         <JumpLinks counts={counts} />
       </div>
-      <div id={anchor("registries")} className="scroll-mt-6">
+      <div id={anchor("registries")} tabIndex={-1} className="scroll-mt-6 rounded-md focus:outline-none">
         <RegistriesSection docker={docker} onCount={setRegistries} />
       </div>
-      <div id={anchor("networks")} className="scroll-mt-6">
+      <div id={anchor("networks")} tabIndex={-1} className="scroll-mt-6 rounded-md focus:outline-none">
         <NetworksSection docker={docker} onCount={setNetworks} />
       </div>
-      <div id={anchor("volumes")} className="scroll-mt-6">
+      <div id={anchor("volumes")} tabIndex={-1} className="scroll-mt-6 rounded-md focus:outline-none">
         <VolumesSection docker={docker} onCount={setVolumes} />
       </div>
     </div>

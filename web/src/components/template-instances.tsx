@@ -129,7 +129,8 @@ export function TemplateInstances({
                       <StatusPill status={{ tone: "warn", label: "Not created yet" }} />
                     </span>
                   ) : (
-                    <StatusPill status={appStatus(inst.status_code)} />
+                    // 0 is also what the API sends with no report: say No status yet.
+                    <StatusPill status={appStatus(inst.status_code || undefined)} />
                   )}
                   {old ? (
                     <Button size="sm" variant="outline" className="ml-1" onClick={() => setUpgrading(inst)}>

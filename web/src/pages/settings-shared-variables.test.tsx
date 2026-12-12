@@ -75,11 +75,11 @@ function fakeApi() {
 }
 
 // a4 is stale but stopped: the agent skips it, so it is not counted.
-const STALE = { a1: ["SMTP_PASS"], a2: ["SMTP_HOST"], a3: [], a4: ["SMTP_HOST"] };
+const STALE = { a1: ["SMTP_PASS"], a2: ["SMTP_HOST"], a3: [], a4: ["SMTP_HOST"], b1: ["SMTP_HOST"] };
 
 function renderPage(
   api: ReturnType<typeof fakeApi>,
-  opts: { standalone?: boolean; stale?: Record<string, string[]>; running?: Rollout[] } = {},
+  opts: { standalone?: boolean; stale?: Record<string, string[]>; running?: Rollout[]; apps?: { id: string; serverId: string }[] } = {},
 ) {
   const rollouts = { list: vi.fn().mockResolvedValue(opts.running ?? []), stop: vi.fn(), upgradeAll: vi.fn() };
   // Every subscriber hears each event (the page and its rollout strip).
@@ -96,8 +96,13 @@ function renderPage(
   };
   const emit = (n: Notification) => act(() => handlers.forEach((h) => h(n)));
   const apps = {
+    // a1..a4 on the active server; b1 is a stale app of another server.
+    apps: opts.apps ?? [
+      ...["a1", "a2", "a3", "a4"].map((id) => ({ id, serverId: "srv-a" })),
+      { id: "b1", serverId: "srv-b" },
+    ],
     staleVarsByApp: opts.stale ?? STALE,
-    statusByApp: { a1: 1, a2: 2, a3: 1, a4: 5 },
+    statusByApp: { a1: 1, a2: 2, a3: 1, a4: 5, b1: 1 },
   } as unknown as AppsContextValue;
   render(
     <MemoryRouter>

@@ -72,9 +72,12 @@ function Enter() {
   );
 }
 
-// itemValue is the group, the label and the hint ("Settings: General (Organization)").
+// itemValue is the group, the label and the hint ("Settings: Profile
+// (Organization)"). A template's hint ("Create app") is shown, not searched:
+// it would make "app" or "create" match every catalog template.
 function itemValue(entry: PaletteNavEntry, prefix = ""): string {
-  return withId(`${prefix}${entry.group}: ${entry.label}${entry.hint ? ` (${entry.hint})` : ""}`, entry.id);
+  const hint = entry.hint && entry.group !== "Templates" ? ` (${entry.hint})` : "";
+  return withId(`${prefix}${entry.group}: ${entry.label}${hint}`, entry.id);
 }
 
 // CommandPalette is ⌘K (spec §2): jump to an app on this server, a page, a

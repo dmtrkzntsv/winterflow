@@ -82,7 +82,7 @@ export default function SharedVariablesSettingsPage({
   const { activeServer, statusByServer, servers, loaded } = useServers();
   // One server only once the servers are read (no flash of one-server words).
   const single = standalone || (loaded && (servers ?? []).length <= 1);
-  const { staleVarsByApp, statusByApp } = useApps();
+  const { apps, staleVarsByApp, statusByApp } = useApps();
   const page = useSharedVariablesSettings(api, activeServer?.id ?? null);
   const serverName = activeServer?.name ?? "";
   const server = activeServer ? { id: activeServer.id, name: activeServer.name } : null;
@@ -90,7 +90,16 @@ export default function SharedVariablesSettingsPage({
   const rows = page.org ? variableRows(page.org.variables, page.server?.variables ?? [], serverName) : null;
   const failed = failedServers(page.sync, page.serverNames);
   // Stopped stale apps apply on their next start; the agent skips them.
-  const staleCount = activeServer ? reloadableStaleCount(staleVarsByApp, statusByApp) : 0;
+  // Only the active server's apps count: right after a server switch the
+  // stale map may still hold the previous server's entries.
+  const staleCount = useMemo(() => {
+    if (!activeServer) return 0;
+    const here = new Set(apps.filter((a) => a.serverId === activeServer.id).map((a) => a.id));
+    return reloadableStaleCount(
+      Object.fromEntries(Object.entries(staleVarsByApp).filter(([id]) => here.has(id))),
+      statusByApp,
+    );
+  }, [activeServer, apps, staleVarsByApp, statusByApp]);
   const missing = page.server?.missing_org_secrets ?? [];
   const firstMissing = page.server?.inherited.find((v) => missing.includes(v.name));
   const builtins = page.server?.builtins ?? [];

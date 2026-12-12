@@ -122,6 +122,8 @@ describe("UserIdentitiesPage", () => {
     const { unmount } = renderPage();
     expect(await screen.findByText("Not available on this server")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+    // Nothing to link where the route is missing, even if providers are listed.
+    expect(screen.queryByRole("button", { name: /^Link / })).not.toBeInTheDocument();
     unmount();
     vi.unstubAllGlobals();
     resetAuthStateCache();

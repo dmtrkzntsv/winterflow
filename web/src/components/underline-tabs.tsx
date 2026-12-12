@@ -100,7 +100,15 @@ export function UnderlineTabs<T extends string>({
   const picked = more.find((item) => item.value === value);
 
   return (
-    <Tabs value={value} onValueChange={(next) => onValueChange(next as T)} className={className}>
+    // While a folded tab is open its trigger is hidden on phones, so focus
+    // entering the strip lands on another tab: with manual activation that
+    // only moves focus, it doesn't switch the open tab.
+    <Tabs
+      value={value}
+      onValueChange={(next) => onValueChange(next as T)}
+      activationMode={picked ? "manual" : "automatic"}
+      className={className}
+    >
       <div
         ref={bar}
         data-testid="tab-strip"

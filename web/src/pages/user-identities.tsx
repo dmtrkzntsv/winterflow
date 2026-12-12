@@ -86,7 +86,7 @@ export default function UserIdentitiesPage() {
 
   const known = providers ?? [];
   const linked = new Set(identities.map((i) => i.provider));
-  const linkable = loading ? [] : known.filter((p) => !linked.has(p.id));
+  const linkable = loading || notFound ? [] : known.filter((p) => !linked.has(p.id));
   // Nothing to show or link: the route is missing, or no provider is set up
   // here and none is linked (one linked earlier still lists, to unlink it).
   const unavailable = notFound || (!loading && !error && identities.length === 0 && providers?.length === 0);
@@ -147,7 +147,7 @@ export default function UserIdentitiesPage() {
         ) : unavailable ? (
           <div className="space-y-1 rounded-xl border border-dashed p-4 text-sm text-muted-foreground">
             <p className="font-medium text-foreground">Not available on this server</p>
-            <p>No sign-in provider (Google, Apple or single sign-on) is set up here. You sign in with your email and password.</p>
+            <p>No sign-in provider (Google, Apple or single sign-on) can be linked here.</p>
           </div>
         ) : error ? (
           <ListPlaceholder loading={false} failed={error} onRetry={() => void refresh()} />

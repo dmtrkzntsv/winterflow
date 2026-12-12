@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { AppStatusCode } from "@/context/apps-context-base";
-import { appStatus, backupStatus, RESTORING, serverStatus } from "@/lib/status";
+import { appStatus, containerStatus, backupStatus, RESTORING, serverStatus } from "@/lib/status";
 
 describe("appStatus", () => {
   it.each([
@@ -17,7 +17,9 @@ describe("appStatus", () => {
 
   it("reads a missing or unknown code as Unknown, never as down", () => {
     expect(appStatus(undefined)).toEqual({ tone: "idle", label: "No status yet" });
-    expect(appStatus(42)).toEqual({ tone: "idle", label: "No containers" });
+    expect(appStatus(42)).toEqual({ tone: "idle", label: "Unknown" });
+    expect(containerStatus(AppStatusCode.Unknown)).toEqual({ tone: "idle", label: "Unknown" });
+    expect(containerStatus(undefined)).toEqual({ tone: "idle", label: "Unknown" });
   });
 
   it("reads a failed deploy as Failed, whatever the code says", () => {

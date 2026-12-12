@@ -27,7 +27,7 @@ import type { RegisteredDomain } from "@/lib/domains";
 import { revisionLabel } from "@/lib/revision-labels";
 import { revisionFlags } from "@/lib/revisions";
 import { appSub } from "@/lib/routes";
-import { appStatus, backupStatus, RESTORING } from "@/lib/status";
+import { backupStatus, containerStatus, RESTORING } from "@/lib/status";
 import { cn, relativeTime } from "@/lib/utils";
 
 const CARD = "min-w-0 rounded-xl border bg-card p-4";
@@ -65,7 +65,7 @@ function StatusWidget({ app, status, className }: { app: App; status: number | u
       {containers.length > 0 && !stopped ? (
         <ul aria-label="Containers" className="space-y-1.5">
           {containers.map((c, i) => {
-            const info = appStatus(c.status_code);
+            const info = containerStatus(c.status_code);
             const hint = containerHint(c);
             return (
               <li key={c.container_id || c.name} className="flex min-w-0 items-start gap-2">

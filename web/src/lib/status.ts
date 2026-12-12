@@ -31,25 +31,34 @@ const APP: Record<number, StatusInfo> = {
   [AppStatusCode.Restarting]: { tone: "warn", label: "Restarting", pulse: true },
   [AppStatusCode.Problematic]: { tone: "bad", label: "Problematic" },
   [AppStatusCode.Stopped]: { tone: "idle", label: "Stopped" },
-  // The agent reports Unknown for an app without containers (a deploy that
-  // never started any, or one taken down).
-  [AppStatusCode.Unknown]: { tone: "idle", label: "No containers" },
+  [AppStatusCode.Unknown]: { tone: "idle", label: "Unknown" },
 };
 
-// NO_REPORT is an app no status report has covered yet.
+// NO_REPORT is an app no status report has covered yet; NO_CONTAINERS one
+// the agent reported Unknown for, which at the app level means it has no
+// containers (a deploy that never started any, or one taken down).
 const NO_REPORT: StatusInfo = { tone: "idle", label: "No status yet" };
+const NO_CONTAINERS: StatusInfo = { tone: "idle", label: "No containers" };
 
 // FAILED is an app whose deploy failed (its create's error), until a later
 // report shows it running.
 export const FAILED: StatusInfo = { tone: "bad", label: "Failed" };
 
-// appStatus maps a container status code to its tone and word; failed (a
-// failed deploy the apps context holds) reads Failed. A missing code reads
-// No status yet: the UI never infers "down" from missing data.
+// appStatus maps an app's status code (the aggregate of its containers) to
+// its tone and word; failed (a failed deploy the apps context holds) reads
+// Failed. A missing code reads No status yet, never "down": the UI doesn't
+// infer that from missing data. A code the UI doesn't know reads Unknown.
 export function appStatus(code: number | undefined, failed = false): StatusInfo {
   if (failed) return FAILED;
   if (code === undefined) return NO_REPORT;
+  if (code === AppStatusCode.Unknown) return NO_CONTAINERS;
   return APP[code] ?? APP[AppStatusCode.Unknown];
+}
+
+// containerStatus maps one container's status code: Unknown is a state the
+// agent couldn't place (removing, …), not a missing container.
+export function containerStatus(code: number | undefined): StatusInfo {
+  return APP[code ?? AppStatusCode.Unknown] ?? APP[AppStatusCode.Unknown];
 }
 
 // serverStatus says whether a server's agent is connected: live liveness

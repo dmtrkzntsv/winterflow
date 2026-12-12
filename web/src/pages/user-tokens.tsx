@@ -29,6 +29,17 @@ const EXPIRY_OPTIONS = [
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : undefined);
 
+// TokenUsage says how a token is sent: below the list, and in the dialog
+// that shows a new one.
+function TokenUsage({ className }: { className?: string }) {
+  return (
+    <p className={cn("text-sm text-muted-foreground", className)}>
+      Send a token as <code className="font-mono text-foreground">Authorization: Bearer wfp_…</code>, or as the
+      password in Basic auth.
+    </p>
+  );
+}
+
 // GenerateTokenDialog names a new token and its expiry, then shows the
 // token once (only its hash is kept) with Copy. The page mounts it per
 // opening, so the token does not outlive the dialog.
@@ -74,7 +85,10 @@ function GenerateTokenDialog({
           </Button>
         }
       >
-        <CopyField value={created.token} label="Token" />
+        <div className="space-y-3">
+          <CopyField value={created.token} label="Token" />
+          <TokenUsage />
+        </div>
       </ResponsiveDialog>
     );
   }
@@ -145,9 +159,9 @@ function GenerateTokenDialog({
 }
 
 // UserTokensPage is Settings → Account → API tokens: personal access
-// tokens for scripts and CI (sent as "Authorization: Bearer wfp_…", or as
-// the Basic-auth password); generate one, or revoke one after a
-// confirmation.
+// tokens for scripts, CI and MCP clients; generate one, or revoke one after
+// a confirmation. How to send one comes after the list (and with a new
+// token), not as the page's lead.
 export default function UserTokensPage() {
   const { tokens, loading, error, create, remove, refresh } = useTokens();
   const [generating, setGenerating] = useState(false);
@@ -172,12 +186,7 @@ export default function UserTokensPage() {
     <div className="space-y-6">
       <PageHeader
         title="API tokens"
-        subtitle={
-          <>
-            Let scripts and CI call the API as you: send a token as{" "}
-            <code className="font-mono">Authorization: Bearer wfp_…</code>.
-          </>
-        }
+        subtitle="A token lets scripts, CI and MCP clients use Winterflow as you."
         actions={
           <Button ref={generateButton} onClick={() => setGenerating(true)}>
             <Plus className="size-4" /> Generate token
@@ -221,6 +230,7 @@ export default function UserTokensPage() {
       ) : (
         <EmptyState icon={KeyRound} title="No tokens yet. Generate one to call the API from a script." />
       )}
+      <TokenUsage />
       {generating ? <GenerateTokenDialog onOpenChange={setGenerating} create={create} /> : null}
       <ConfirmDialog
         open={revokeConfirm.open}

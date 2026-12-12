@@ -92,6 +92,16 @@ describe("UserTokensPage", () => {
     await waitFor(() => expect(api.posted("/api/v1/user/get-tokens")).toHaveLength(2));
   });
 
+  it("leads with what a token is for and says how to send one below the list", async () => {
+    fakeAPI({ "/api/v1/user/get-tokens": [TOKEN] });
+    render(<UserTokensPage />);
+    expect(screen.getByText("A token lets scripts, CI and MCP clients use Winterflow as you.")).toBeInTheDocument();
+    const list = await screen.findByRole("list", { name: "API tokens" });
+    const usage = screen.getByText("Authorization: Bearer wfp_…");
+    // The usage example follows the list in the page.
+    expect(list.compareDocumentPosition(usage) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("generates a token with an expiry and shows it once with Copy", async () => {
     const api = fakeAPI({
       "/api/v1/user/get-tokens": [],
@@ -108,6 +118,7 @@ describe("UserTokensPage", () => {
     await user.click(within(dialog).getByRole("radio", { name: "1 year" }));
     await user.click(within(dialog).getByRole("button", { name: "Generate" }));
     expect(await screen.findByLabelText("Token")).toHaveValue("wfp_SECRET");
+    expect(within(screen.getByRole("dialog")).getByText(/as the\s+password in Basic auth/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Copy token" })).toBeInTheDocument();
     expect(api.posted("/api/v1/user/create-token")).toEqual([{ name: "Backup script", expires_in_days: 365 }]);
     // The token is gone once the dialog closes.

@@ -16,7 +16,7 @@ describe("serverFacts", () => {
       { label: "IP address", value: "203.0.113.7" },
       { label: "CPU", value: "4 cores" },
       { label: "Memory", value: "16.0 GB" },
-      { label: "Disk", value: "512.0 GB" },
+      { label: "Disk (data folder)", value: "512.0 GB", hint: "Size of the filesystem the agent keeps its data on." },
     ]);
   });
 

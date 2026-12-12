@@ -90,6 +90,9 @@ describe("server settings pages", () => {
     expect(screen.getByText("4 cores")).toBeInTheDocument();
     expect(screen.getByText("16.0 GB")).toBeInTheDocument();
     expect(screen.getByText("512.0 GB")).toBeInTheDocument();
+    // The disk is the data folder's filesystem, not necessarily the root disk.
+    expect(screen.getByText("Disk (data folder)")).toBeInTheDocument();
+    expect(screen.getByText("Size of the filesystem the agent keeps its data on.")).toBeInTheDocument();
     expect(screen.getByText("Running v1.2.3")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /See releases/ })).toHaveAttribute(
       "href",

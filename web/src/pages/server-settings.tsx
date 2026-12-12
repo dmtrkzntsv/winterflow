@@ -31,12 +31,15 @@ function NoServer() {
   return <p className="text-sm text-muted-foreground">Select a server to manage its settings.</p>;
 }
 
-// Fact is one line of the server's facts: the label left, the value right;
-// stacked on a phone.
-function Fact({ label, children }: { label: string; children: ReactNode }) {
+// Fact is one line of the server's facts: the label left (with an optional
+// hint under it), the value right; stacked on a phone.
+function Fact({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-0.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-      <dt className="text-sm text-muted-foreground">{label}</dt>
+      <dt className="text-sm text-muted-foreground">
+        {label}
+        {hint ? <span className="block text-xs text-muted-foreground/80">{hint}</span> : null}
+      </dt>
       <dd className="text-sm font-medium sm:text-right">{children}</dd>
     </div>
   );
@@ -185,7 +188,7 @@ export function ServerGeneralPage() {
             <StatusPill status={status} />
           </Fact>
           {serverFacts(caps).map((f) => (
-            <Fact key={f.label} label={f.label}>
+            <Fact key={f.label} label={f.label} hint={f.hint}>
               {f.value}
             </Fact>
           ))}

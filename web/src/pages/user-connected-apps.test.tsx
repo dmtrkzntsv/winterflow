@@ -71,9 +71,19 @@ describe("UserConnectedAppsPage", () => {
     expect(await screen.findByText(/No connected apps/)).toBeInTheDocument();
   });
 
-  it("says when connecting apps is off on this server", async () => {
+  it("says calmly when connecting apps is off on this server, with nothing to retry", async () => {
     fakeAPI({ "/api/v1/user/get-connected-apps": new ApiError("not found", 404) });
     render(<UserConnectedAppsPage />);
-    expect(await screen.findByText("Connecting apps isn't available on this Winterflow.")).toBeInTheDocument();
+    expect(await screen.findByText("Not available on this server")).toBeInTheDocument();
+    expect(screen.getByText(/needs this Winterflow on an https address/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+  });
+
+  it("offers to try again when the read fails", async () => {
+    fakeAPI({ "/api/v1/user/get-connected-apps": new ApiError("database is down", 500) });
+    render(<UserConnectedAppsPage />);
+    expect(await screen.findByText("database is down")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(screen.queryByText("Not available on this server")).not.toBeInTheDocument();
   });
 });

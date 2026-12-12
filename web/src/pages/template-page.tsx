@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input";
 import { TabsContent } from "@/components/ui/tabs";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CatalogLogo } from "@/components/catalog-logo";
+import { Disclosure } from "@/components/disclosure";
 import { StickyActionBar } from "@/components/editor-section";
 import { InlineError } from "@/components/inline-error";
 import { NotFound } from "@/components/not-found";
@@ -73,17 +74,23 @@ function CatalogTemplatePage({
   const catalog = view.catalog;
   // The repository link already asks for a star; a sponsorship entry pointing at it would repeat it.
   const sponsorship = (catalog?.sponsorship ?? []).filter((s) => s.url !== catalog?.repository_url);
+  const supported = !!catalog && (!!catalog.repository_url || sponsorship.length > 0);
+  const details = !!catalog?.license || !!catalog?.repository_url || supported;
+  const [filesOpen, setFilesOpen] = useState(false);
   return (
     <div className="space-y-6">
       <Link to={BACK.to} className="inline-flex min-h-9 items-center gap-2 text-sm text-muted-foreground hover:text-foreground">
         <ArrowLeft className="size-4" aria-hidden /> Back to {BACK.label}
       </Link>
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
+      <div className={details ? "grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]" : undefined}>
         <div className="space-y-6">
           <header className="flex flex-col gap-5 sm:flex-row sm:items-start">
             <CatalogLogo template={view} className="size-28 shrink-0 rounded-xl border bg-card p-2 text-3xl shadow-sm" />
             <div className="min-w-0 space-y-3">
-              <h1 ref={heading} className="text-3xl font-semibold tracking-tight">{view.name}</h1>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <h1 ref={heading} className="min-w-0 text-3xl font-semibold tracking-tight">{view.name}</h1>
+                {!view.withdrawn_at ? <CreateAppButton templateId={view.id} servers={servers} activeServerId={activeServerId} /> : null}
+              </div>
               {catalog?.summary ? <p className="text-base text-muted-foreground">{catalog.summary}</p> : null}
               {catalog?.tags?.length ? (
                 <div className="flex flex-wrap gap-2">
@@ -107,7 +114,7 @@ function CatalogTemplatePage({
             </section>
           ) : null}
         </div>
-        <aside className="self-start rounded-xl border bg-card p-5 text-sm">
+        {details ? <aside className="self-start rounded-xl border bg-card p-5 text-sm">
           <h2 className="mb-4 text-base font-semibold">Details</h2>
           {catalog?.license ? (
             <div className="flex items-center justify-between gap-3 py-2">
@@ -121,9 +128,8 @@ function CatalogTemplatePage({
               {catalog.stars != null ? <span className="inline-flex items-center gap-1 font-medium"><Star className="size-4 fill-amber-400 text-amber-400" aria-hidden /> {catalog.stars.toLocaleString()}</span> : <a href={catalog.repository_url} target="_blank" rel="noreferrer" className="text-primary hover:underline">See on GitHub</a>}
             </div>
           ) : null}
-          {!view.withdrawn_at ? <div className="mt-5"><CreateAppButton templateId={view.id} servers={servers} activeServerId={activeServerId} /></div> : null}
-          {catalog && (catalog.repository_url || sponsorship.length > 0) ? (
-            <div className="mt-5 border-t pt-4">
+          {catalog && supported ? (
+            <div className={catalog.license || catalog.repository_url ? "mt-5 border-t pt-4" : ""}>
               <h3 className="mb-2 font-medium">Support this project</h3>
               <div className="flex flex-col gap-2 text-primary">
                 {catalog.repository_url ? <a href={catalog.repository_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 hover:underline"><Github className="size-4" aria-hidden /> Add a star on GitHub ↗</a> : null}
@@ -131,7 +137,7 @@ function CatalogTemplatePage({
               </div>
             </div>
           ) : null}
-        </aside>
+        </aside> : null}
       </div>
       {view.withdrawn_at ? (
         <div role="note" className="rounded-md border bg-muted/30 px-4 py-3 text-sm">
@@ -147,12 +153,17 @@ function CatalogTemplatePage({
       ) : null}
       <section aria-labelledby="catalog-files-heading" className="space-y-3">
         <h2 id="catalog-files-heading" className="text-lg font-semibold">Files</h2>
-        {files.length ? files.map(([filename, content]) => (
-          <div key={filename} className="overflow-hidden rounded-md border">
-            <h3 className="border-b bg-muted/40 px-3 py-2 font-mono text-xs">{filename}</h3>
-            <pre aria-label={`Content of ${filename}`} className="max-h-96 overflow-auto p-3 font-mono text-xs leading-5">{/\.ya?ml$/i.test(filename) ? catalogComposeExample(content) : content}</pre>
-          </div>
-        )) : <p className="text-sm text-muted-foreground">No files in this version.</p>}
+        {files.length ? (
+          // Folded: a long compose file would push Versions and the apps out of sight.
+          <Disclosure label={filesOpen ? "Hide files" : `Show files (${files.length})`} open={filesOpen} onOpenChange={setFilesOpen}>
+            {files.map(([filename, content]) => (
+              <div key={filename} className="overflow-hidden rounded-md border">
+                <h3 className="border-b bg-muted/40 px-3 py-2 font-mono text-xs">{filename}</h3>
+                <pre aria-label={`Content of ${filename}`} className="max-h-96 overflow-auto p-3 font-mono text-xs leading-5">{/\.ya?ml$/i.test(filename) ? catalogComposeExample(content) : content}</pre>
+              </div>
+            ))}
+          </Disclosure>
+        ) : <p className="text-sm text-muted-foreground">No files in this version.</p>}
       </section>
       <section aria-labelledby="catalog-versions-heading" className="space-y-3">
         <h2 id="catalog-versions-heading" className="text-lg font-semibold">Versions</h2>

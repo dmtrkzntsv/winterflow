@@ -120,7 +120,7 @@ describe("OrgTemplatesPage", () => {
     expect(await screen.findByRole("link", { name: "Actual" })).toBeInTheDocument();
     expect(screen.getByText("Withdrawn from the catalog")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Create app" })).not.toBeInTheDocument();
-    const search = screen.getByRole("textbox", { name: "Search catalog" });
+    const search = screen.getByRole("searchbox", { name: "Search catalog" });
     for (const term of ["finances", "budget", "ynab"]) {
       await user.clear(search);
       await user.type(search, term);
@@ -128,8 +128,45 @@ describe("OrgTemplatesPage", () => {
     }
     await user.clear(search);
     await user.type(search, "unmatched");
-    expect(screen.getByText("No catalog templates match your search.")).toBeInTheDocument();
+    expect(screen.getByText("No templates match “unmatched”.")).toBeInTheDocument();
+    expect(screen.getByText("0 matches for “unmatched”")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Ghost" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(search).toHaveValue("");
+    expect(search).toHaveFocus();
+    expect(screen.getByText("1 template")).toBeInTheDocument();
+    expect(within(screen.getByRole("list", { name: "Catalog templates" })).getByRole("link", { name: "Actual" })).toBeInTheDocument();
+  });
+
+  it("shows the catalog 24 at a time, starting over when the search changes", async () => {
+    const user = userEvent.setup();
+    const catalog = Array.from({ length: 60 }, (_, i) => ({
+      id: `c${i}`, source: "catalog", name: `App ${String(i).padStart(2, "0")}`, latest_revision: 1, instances: 0, behind: 0,
+      withdrawn_at: null, catalog: { summary: i % 2 ? "odd one" : "even one" },
+    }));
+    fakeAPI({
+      "/api/v1/template/get-templates": {
+        templates: [
+          { id: "t1", source: "org", name: "mine", latest_revision: 1, instances: 0, behind: 0, updated_at: "2026-10-12T10:00:00Z" },
+          ...catalog,
+        ],
+      },
+    });
+    renderPage();
+    const grid = await screen.findByRole("list", { name: "Catalog templates" });
+    expect(screen.getByText("60 templates")).toBeInTheDocument();
+    expect(within(grid).getAllByRole("listitem")).toHaveLength(24);
+    // The org's own templates are listed in full above the catalog.
+    expect(within(screen.getByRole("list", { name: "Your templates" })).getByRole("link", { name: /mine/ })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+    expect(within(grid).getAllByRole("listitem")).toHaveLength(48);
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+    expect(within(grid).getAllByRole("listitem")).toHaveLength(60);
+    expect(screen.queryByRole("button", { name: "Show more" })).not.toBeInTheDocument();
+    await user.type(screen.getByRole("searchbox", { name: "Search catalog" }), "odd");
+    expect(screen.getByText("30 matches for “odd”")).toBeInTheDocument();
+    expect(within(screen.getByRole("list", { name: "Catalog templates" })).getAllByRole("listitem")).toHaveLength(24);
+    expect(screen.getByRole("button", { name: "Show more" })).toBeInTheDocument();
   });
 
   it("confirms Upgrade all and refreshes used counts as rollout progresses", async () => {

@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -201,6 +201,29 @@ describe("TemplateFlow", () => {
     await user.clear(search);
     await user.type(search, "mint");
     expect(screen.getByRole("button", { name: /Actual Budget/ })).toBeInTheDocument();
+  });
+
+  it("pages the catalog 24 at a time, counts results, and clears a search that found nothing", async () => {
+    const user = userEvent.setup();
+    const many = Array.from({ length: 30 }, (_, i) => ({ ...CATALOG, id: `c${i}`, name: `Catalog ${String(i).padStart(2, "0")}` }));
+    fakeAPI(routes({ "/api/v1/template/get-templates": { templates: [SUMMARY, ...many] } }));
+    renderFlow("");
+    const search = await screen.findByRole("searchbox", { name: "Search templates" });
+    expect(screen.getByText("31 templates")).toBeInTheDocument();
+    const catalog = () => within(screen.getByRole("region", { name: "Catalog" })).getAllByRole("button", { name: /Catalog \d+/ });
+    expect(catalog()).toHaveLength(24);
+    // The org's own templates are listed in full.
+    expect(screen.getByRole("button", { name: /twillingate/ })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+    expect(catalog()).toHaveLength(30);
+    expect(screen.queryByRole("button", { name: "Show more" })).not.toBeInTheDocument();
+    await user.type(search, "nothing like it");
+    expect(screen.getByText("No templates match “nothing like it”.")).toBeInTheDocument();
+    expect(screen.getByText("0 matches for “nothing like it”")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(search).toHaveValue("");
+    expect(search).toHaveFocus();
+    expect(catalog()).toHaveLength(24);
   });
 
   it("installs a catalog template using current metadata and the selected revision's form", async () => {

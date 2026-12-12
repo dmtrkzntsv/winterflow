@@ -19,6 +19,7 @@ import { settleLateCreate } from "@/lib/held-creates";
 import {
   DEPLOY_FAILURE_PREFIX,
   FAILED_ELSEWHERE,
+  FAILURE_TTL_MS,
   forgetDeployFailures,
   isExpired,
   loadDeployFailures,
@@ -98,6 +99,9 @@ export function AppsProvider({ children }: { children: ReactNode }) {
   const { subscribe, waitFor, connected } = useNotifications();
   const [apps, setApps] = useState<App[]>([]);
   const [statusByApp, setStatusByApp] = useState<Record<string, number>>({});
+  // When the latest status report arrived: set on every report, even one
+  // that changes nothing (statusByApp then keeps its identity).
+  const [reportAt, setReportAt] = useState(0);
   const [staleVarsByApp, setStaleVarsByApp] = useState<Record<string, string[]>>({});
   const [backupsByApp, setBackupsByApp] = useState<Record<string, BackupHealth[]>>({});
   const [containersByApp, setContainersByApp] = useState<Record<string, ContainerStatusWire[]>>({});
@@ -157,18 +161,28 @@ export function AppsProvider({ children }: { children: ReactNode }) {
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
   }, []);
-  // A status report showing a failed app running ends its failure; each
-  // report also lets go of failures past their expiry in a tab that stays
-  // open. Only a new report counts: a failure noted while the last report
-  // read the app as running (a failed create can leave containers up)
-  // holds until the next one.
+  // A status report received after a failure was noted, showing the app
+  // running, ends it. A failure noted while the last report read the app as
+  // running (a failed create can leave containers up) holds until the next
+  // report, changed or not.
   useEffect(() => {
-    const now = Date.now();
     const done = Object.entries(failuresRef.current)
-      .filter(([id, f]) => statusByApp[id] === AppStatusCode.Active || isExpired(f, now))
+      .filter(([id, f]) => reportAt > f.at && statusByApp[id] === AppStatusCode.Active)
       .map(([id]) => id);
     dropFailures(done);
-  }, [statusByApp, dropFailures]);
+  }, [reportAt, statusByApp, dropFailures]);
+  // A failure lets go once past its expiry, in a tab that stays open too
+  // (one timer, for the soonest).
+  useEffect(() => {
+    const ats = Object.values(failures).map((f) => f.at);
+    if (ats.length === 0) return;
+    const wait = Math.max(0, Math.min(...ats) + FAILURE_TTL_MS - Date.now()) + 1000;
+    const timer = window.setTimeout(() => {
+      const now = Date.now();
+      dropFailures(Object.entries(failuresRef.current).filter(([, f]) => isExpired(f, now)).map(([id]) => id));
+    }, Math.min(wait, 2 ** 31 - 1));
+    return () => window.clearTimeout(timer);
+  }, [failures, dropFailures]);
 
   // loadApps reads the DB-backed list synchronously (no agent hop).
   const loadApps = useCallback(async (): Promise<App[]> => {
@@ -252,6 +266,7 @@ export function AppsProvider({ children }: { children: ReactNode }) {
       if (!mounted.current) return;
       const { status, stale, backups, containers } = splitStatus(result.data?.apps);
       setStatusByApp(keepIfSame(status));
+      setReportAt(Date.now());
       setStaleVarsByApp(keepIfSame(stale));
       setBackupsByApp(keepIfSame(backups));
       setContainersByApp(keepIfSame(containers));
@@ -317,6 +332,7 @@ export function AppsProvider({ children }: { children: ReactNode }) {
       if (!p?.server_id || p.server_id !== activeServerId) return;
       const { status, stale, backups, containers } = splitStatus(p.apps);
       setStatusByApp(keepIfSame(status));
+      setReportAt(Date.now());
       setStaleVarsByApp(keepIfSame(stale));
       setBackupsByApp(keepIfSame(backups));
       setContainersByApp(keepIfSame(containers));

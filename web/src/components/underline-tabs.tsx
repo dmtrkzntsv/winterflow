@@ -99,9 +99,9 @@ export function UnderlineTabs<T extends string>({
     else if (at.right > within.right) strip.scrollLeft += at.right - within.right;
   }, [value]);
   return (
-    // While a tab is folded the menu's items are hidden triggers: disabled,
-    // Radix skips them, so the Tab key enters the strip on a shown tab
-    // (not on the hidden open one) and arrows move between shown tabs.
+    // On a phone the menu's items are hidden triggers: disabled, Radix
+    // skips them, so the Tab key enters the strip on a shown tab (not on a
+    // hidden open one) and arrows move between shown tabs only.
     // Activation is manual then, so moving focus doesn't switch away from
     // the open tab. From sm up nothing is folded.
     <Tabs
@@ -126,7 +126,7 @@ export function UnderlineTabs<T extends string>({
                 key={item.value}
                 value={item.value}
                 className={cn(triggerClass, item.more && "max-sm:hidden")}
-                disabled={folded && item.more}
+                disabled={phone && item.more}
               >
                 {item.label}
               </TabsTrigger>

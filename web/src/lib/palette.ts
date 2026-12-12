@@ -74,6 +74,8 @@ export function paletteNavEntries({
     entries.push({
       id: `template:${template.id}`, group: "Templates", label: template.name,
       to: serverId ? newAppFromTemplatePath(serverId, template.id) : templatePath(template.id),
+      // With a server, Enter opens the create form: say so.
+      hint: serverId ? "Create app" : undefined,
       keywords: [templateSummaries[template.id] ?? template.catalog?.summary ?? "", ...(template.catalog?.keywords ?? []), ...(template.catalog?.alternative_to ?? [])].filter(Boolean),
       templateId: template.id,
     });
@@ -86,7 +88,7 @@ export function paletteNavEntries({
         label: item.label,
         to: item.to,
         hint: section.title,
-        keywords: ["settings", section.title],
+        keywords: ["settings", section.title, ...(item.keywords ?? [])],
         icon: item.icon,
       });
     }

@@ -127,11 +127,12 @@ describe("server-scoped URLs", () => {
     expect(at()).toBe("/server/s3/settings/domains");
   });
 
-  it("opens the server's General page when switching from the organization's settings", async () => {
+  it("stays on the organization's settings and only changes the active server", async () => {
     renderAt("/settings/members");
     await screen.findByText("Alpha");
     act(() => screen.getByText("switch").click());
-    expect(at()).toBe("/server/s2/settings/general");
+    expect(at()).toBe("/settings/members");
+    expect(server()).toBe("Beta");
   });
 
   it("lands on the new server's Apps when switching from an app or the new-app page", async () => {

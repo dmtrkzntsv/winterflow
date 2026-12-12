@@ -83,7 +83,7 @@ describe("server settings pages", () => {
 
   it("shows the server's facts and status on General", () => {
     renderPage(<ServerGeneralPage />);
-    expect(screen.getByRole("heading", { level: 1, name: "General" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Overview" })).toBeInTheDocument();
     expect(screen.getByText("Alpha")).toBeInTheDocument();
     expect(screen.getByText("Online")).toBeInTheDocument();
     expect(screen.getByText("203.0.113.7")).toBeInTheDocument();

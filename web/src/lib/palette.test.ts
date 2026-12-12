@@ -45,10 +45,10 @@ describe("paletteNavEntries", () => {
       ["Inbox", "/inbox"],
       ["Templates", "/templates"],
     ]);
-    const general = entries.filter((e) => e.group === "Settings" && e.label === "General");
-    expect(general.map((e) => [e.hint, e.to])).toEqual([
-      ["Server · Alpha", "/server/s1/settings/general"],
-      ["Organization", "/settings/organization"],
+    const scoped = entries.filter((e) => e.group === "Settings" && ["Overview", "Profile"].includes(e.label));
+    expect(scoped.map((e) => [e.label, e.hint, e.to])).toEqual([
+      ["Overview", "Server · Alpha", "/server/s1/settings/general"],
+      ["Profile", "Organization", "/settings/organization"],
     ]);
     expect(entries.filter((e) => e.group === "Servers").map((e) => [e.label, e.to])).toEqual([["Beta", "/server/s2"]]);
     expect(entries.filter((e) => e.group === "Actions").map((e) => [e.label, e.to])).toEqual([["New app", "/server/s1/new"]]);

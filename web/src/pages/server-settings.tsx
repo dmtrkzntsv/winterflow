@@ -177,7 +177,7 @@ export function ServerGeneralPage() {
   });
   return (
     <div className="space-y-8">
-      <PageHeader title="General" subtitle="This server and the agent that runs it." />
+      <PageHeader title="Overview" subtitle="This server and the agent that runs it." />
       <Section title="Server">
         <dl className="divide-y divide-border/70 rounded-xl border bg-card">
           <Fact label="Name">{activeServer.name}</Fact>

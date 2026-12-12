@@ -114,7 +114,7 @@ describe("StoragesSettings", () => {
 
   it("lists name, kind, location and the apps using each", async () => {
     renderCard(fakeDocker());
-    expect(screen.getByRole("heading", { level: 1, name: "Storages" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Storage" })).toBeInTheDocument();
     expect(await screen.findByText("hetzner")).toHaveClass("font-mono");
     expect(screen.getByText("S3 bucket · https://fsn1.example.com/tenants/wf/")).toBeInTheDocument();
     expect(screen.getByText("Folder on this server · /mnt/usb")).toBeInTheDocument();

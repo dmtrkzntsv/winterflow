@@ -1,6 +1,7 @@
-import { ChevronsUpDown, LogOut, MonitorX } from "lucide-react";
+import { ChevronsUpDown, LogOut, MonitorX, UserCog } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { SidebarLink } from "@/components/sidebar-link";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import {
   DropdownMenu,
@@ -18,13 +19,14 @@ import { useAuth } from "@/context/use-auth";
 import { useUser } from "@/context/use-user";
 import { useThemePreference } from "@/hooks/use-theme";
 import { initials } from "@/lib/members";
+import { settingsPath } from "@/lib/routes";
 import { THEME_OPTIONS } from "@/lib/theme-options";
 import type { ThemePreference } from "@/lib/theme";
 
-// NavUser is the account footer of the sidebar: who is signed in, the
-// theme, Sign out, and Sign out everywhere (every browser's session; API
-// tokens and connected apps keep working). The organization's and the
-// account's pages are in Settings.
+// NavUser is the account footer of the sidebar: who is signed in, Account
+// settings (the account's pages in Settings: password, sign-in methods, API
+// tokens, connected apps), the theme, Sign out, and Sign out everywhere
+// (every browser's session; API tokens and connected apps keep working).
 export function NavUser() {
   const { isMobile } = useSidebar();
   const { logout, logoutAll } = useAuth();
@@ -69,6 +71,13 @@ export function NavUser() {
             <DropdownMenuLabel className="p-0 font-normal">
               <div className="flex items-center gap-2 px-1 py-1.5 text-left text-sm">{identity}</div>
             </DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem asChild className="min-h-10">
+              <SidebarLink to={settingsPath("password")}>
+                <UserCog />
+                Account settings
+              </SidebarLink>
+            </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Theme</DropdownMenuLabel>
             <DropdownMenuRadioGroup value={theme} onValueChange={(v) => setTheme(v as ThemePreference)}>

@@ -93,4 +93,12 @@ describe("NavUser", () => {
       expect(screen.queryByRole("menuitem", { name })).not.toBeInTheDocument();
     }
   });
+
+  it("links to the account's settings", async () => {
+    const user = userEvent.setup();
+    renderNav();
+    await user.click(screen.getByRole("button", { name: /Ann/ }));
+    const item = await screen.findByRole("menuitem", { name: "Account settings" });
+    expect(item).toHaveAttribute("href", "/settings/password");
+  });
 });

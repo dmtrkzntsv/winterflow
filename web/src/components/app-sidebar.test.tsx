@@ -99,10 +99,13 @@ describe("AppSidebar", () => {
     toggleSidebar.mockClear();
   });
 
-  it("has a visible control that collapses and expands the sidebar", async () => {
+  it("has a visible control beside the switcher that collapses and expands the sidebar", async () => {
     const user = userEvent.setup();
     const { unmount } = renderAt("/server/s1");
-    await user.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+    const collapse = screen.getByRole("button", { name: "Collapse sidebar" });
+    // In the header, next to the switcher, not down by the account.
+    expect(collapse.closest('[data-sidebar="header"]')).not.toBeNull();
+    await user.click(collapse);
     expect(toggleSidebar).toHaveBeenCalledTimes(1);
     unmount();
     renderAt("/server/s1", false, "collapsed");

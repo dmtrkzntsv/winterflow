@@ -11,7 +11,6 @@ import {
   SidebarContent,
   SidebarFooter,
   SidebarGroup,
-  SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
   SidebarMenuBadge,
@@ -44,12 +43,12 @@ function CollapseButton() {
 }
 
 // AppSidebar is the shell's navigation (spec §2, round 3): the server
-// switcher with the collapse toggle beside it, and search, on top; the server's Apps (with the live app list)
-// and Monitoring; then the organization's Inbox (unread badge) and
-// Templates; Settings above the account footer. Collapsible to
+// switcher with the collapse toggle beside it, and search, on top; Apps
+// with the live app list; Monitoring, Inbox (unread badge), Templates and
+// Settings together at the bottom, above the account footer. Collapsible to
 // icons on a desktop, a sheet below 1024px.
 export function AppSidebar({ onAddServer }: { onAddServer?: () => void }) {
-  const { activeServerId, servers } = useServers();
+  const { activeServerId } = useServers();
   const { pathname } = useLocation();
   const { count } = useInboxUnread();
   const nav = useMemo(() => sidebarNav(activeServerId), [activeServerId]);
@@ -105,20 +104,15 @@ export function AppSidebar({ onAddServer }: { onAddServer?: () => void }) {
       </SidebarHeader>
       <SidebarContent>
         <SidebarGroup>
+          <SidebarMenu>{entry(nav.apps, <NavApps />)}</SidebarMenu>
+        </SidebarGroup>
+        {/* The other pages sit together at the bottom, by Settings: the
+            space above is the app list's. */}
+        <SidebarGroup className="mt-auto border-t border-sidebar-border" data-testid="bottom-nav">
           <SidebarMenu>
-            {entry(nav.apps, <NavApps />)}
-            {nav.pages.filter((item) => item.scope === "server").map((item) => entry(item))}
+            {nav.pages.map((item) => entry(item))}
+            {entry(nav.settings)}
           </SidebarMenu>
-        </SidebarGroup>
-        {/* The organization's pages, apart from the server's above. Named
-            only when there are several servers: one server needs no word
-            for the difference. */}
-        <SidebarGroup className="border-t border-sidebar-border/60" data-testid="org-nav">
-          {servers.length > 1 ? <SidebarGroupLabel>Organization</SidebarGroupLabel> : null}
-          <SidebarMenu>{nav.pages.filter((item) => item.scope === "org").map((item) => entry(item))}</SidebarMenu>
-        </SidebarGroup>
-        <SidebarGroup className="mt-auto border-t border-sidebar-border">
-          <SidebarMenu>{entry(nav.settings)}</SidebarMenu>
         </SidebarGroup>
       </SidebarContent>
       <SidebarFooter>

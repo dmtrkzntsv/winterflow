@@ -10,9 +10,6 @@ export type NavItem = {
   isActive: (pathname: string) => boolean;
   // badge names the count shown beside the entry.
   badge?: "inbox";
-  // scope is whose page it is: the active server's (Apps, Monitoring) or
-  // the organization's (Inbox, Templates). The sidebar groups them apart.
-  scope: "server" | "org";
 };
 
 // SidebarNav is the sidebar (spec §2): Apps (with the live app list under
@@ -27,21 +24,20 @@ export function sidebarNav(serverId: string | null): SidebarNav {
   const pages: NavItem[] = [];
   if (serverId) {
     const monitoring = monitoringPath(serverId);
-    pages.push({ title: "Monitoring", url: monitoring, icon: Activity, scope: "server", isActive: (p) => isNavActive(p, monitoring) });
+    pages.push({ title: "Monitoring", url: monitoring, icon: Activity, isActive: (p) => isNavActive(p, monitoring) });
   }
   pages.push(
-    { title: "Inbox", url: INBOX_PATH, icon: Inbox, badge: "inbox", scope: "org", isActive: (p) => isNavActive(p, INBOX_PATH) },
-    { title: "Templates", url: TEMPLATES_PATH, icon: LayoutTemplate, scope: "org", isActive: (p) => isNavActive(p, TEMPLATES_PATH) },
+    { title: "Inbox", url: INBOX_PATH, icon: Inbox, badge: "inbox", isActive: (p) => isNavActive(p, INBOX_PATH) },
+    { title: "Templates", url: TEMPLATES_PATH, icon: LayoutTemplate, isActive: (p) => isNavActive(p, TEMPLATES_PATH) },
   );
   const serverSettings = serverId ? serverPath(serverId, "/settings") : null;
   return {
-    apps: { title: "Apps", url: apps, icon: LayoutGrid, scope: "server", isActive: (p) => p === apps },
+    apps: { title: "Apps", url: apps, icon: LayoutGrid, isActive: (p) => p === apps },
     pages,
     settings: {
       title: "Settings",
       url: SETTINGS_PATH,
       icon: Settings,
-      scope: "org",
       isActive: (p) => isNavActive(p, SETTINGS_PATH) || (serverSettings !== null && isNavActive(p, serverSettings)),
     },
   };

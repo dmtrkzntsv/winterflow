@@ -127,15 +127,17 @@ describe("AppSidebar", () => {
     expect(screen.queryByText("Dashboard")).not.toBeInTheDocument();
   });
 
-  it("sets the organization's pages apart, naming the group only with several servers", () => {
-    const { unmount } = renderAt("/server/s1");
-    const org = screen.getByTestId("org-nav");
-    expect(within(org).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["/inbox", "/templates"]);
-    expect(within(org).queryByText("Organization")).not.toBeInTheDocument();
-    unmount();
+  it("keeps Monitoring, Inbox and Templates together with Settings at the bottom", () => {
     otherServers = [{ ...ALPHA, id: "s2", name: "Beta" }];
     renderAt("/server/s1");
-    expect(within(screen.getByTestId("org-nav")).getByText("Organization")).toBeInTheDocument();
+    const bottom = screen.getByTestId("bottom-nav");
+    expect(within(bottom).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual([
+      "/server/s1/monitoring",
+      "/inbox",
+      "/templates",
+      "/settings",
+    ]);
+    expect(screen.queryByText("Organization")).not.toBeInTheDocument();
   });
 
   it("lists the first apps, the open one wherever it sits, and All apps (N) for the rest", () => {

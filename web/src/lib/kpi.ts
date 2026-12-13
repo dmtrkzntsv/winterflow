@@ -16,6 +16,18 @@ export function latestValue(rows: ChartRow[], field: string): number | undefined
   return undefined;
 }
 
+// A disk this full is worth a look (amber), this full a problem (red).
+export const DISK_WARN = 80;
+export const DISK_BAD = 90;
+
+// diskTone is how worrying a disk this full is.
+export function diskTone(pct: number | undefined): "warn" | "bad" | undefined {
+  if (pct === undefined) return undefined;
+  if (pct >= DISK_BAD) return "bad";
+  if (pct >= DISK_WARN) return "warn";
+  return undefined;
+}
+
 export type KpiNow = {
   cpu?: number;
   mem_pct?: number;

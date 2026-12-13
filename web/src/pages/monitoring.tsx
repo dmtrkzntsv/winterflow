@@ -5,10 +5,9 @@ import { FiringBanner } from "@/components/alerts/firing-banner";
 import { TargetAlertsCard } from "@/components/alerts/target-alerts-card";
 import { ChartEmpty } from "@/components/chart-parts";
 import { DataFreshness } from "@/components/data-freshness";
-import { Disclosure } from "@/components/disclosure";
 import { EmptyState } from "@/components/empty-state";
-import { KpiTile, KpiTileSkeleton } from "@/components/kpi-tile";
 import { ChartCardSkeleton, MetricChartCard, type ChartSeries } from "@/components/metric-chart";
+import { AppsNowCard, DisksCard, NowStrip, type NowItem } from "@/components/monitoring/overview-cards";
 import { ProcessesTab } from "@/components/monitoring/processes-tab";
 import { PageHeader } from "@/components/page-header";
 import { RangeMenu } from "@/components/range-menu";
@@ -20,7 +19,7 @@ import { useApps } from "@/context/use-apps";
 import { useServers } from "@/context/use-servers";
 import { useMetricsOverview, useServerMetrics } from "@/hooks/use-metrics";
 import { useTabParam } from "@/hooks/use-tab-param";
-import { appLabel, kpiNow, latestValue, withNetTotal } from "@/lib/kpi";
+import { appLabel, diskTone, kpiNow, latestValue, withNetTotal } from "@/lib/kpi";
 import {
   chartColor,
   dockerDiskUsage,
@@ -33,10 +32,12 @@ import {
   stackApps,
   temperatureChart,
   toChartRows,
+  type ChartRow,
   type DockerDF,
   type MetricPoint,
   type MetricsMode,
   type MetricsRange,
+  type ServerSample,
 } from "@/lib/metrics";
 
 // withPercents adds memory and swap as percentages of their totals (avg and
@@ -56,6 +57,34 @@ function withPercents(points: MetricPoint[]): MetricPoint[] {
   });
 }
 
+// withDiskIO adds read + write as one figure, for the Disk I/O headline.
+function withDiskIO(points: MetricPoint[]): MetricPoint[] {
+  return points.map((p) =>
+    typeof p.disk_read_bps === "number" || typeof p.disk_write_bps === "number"
+      ? { ...p, disk_io_bps: (p.disk_read_bps ?? 0) + (p.disk_write_bps ?? 0) }
+      : p,
+  );
+}
+
+// hottest is the live sample's hottest sensor.
+function hottest(latest: ServerSample | undefined): number | undefined {
+  const vals = Object.values(latest?.temps ?? {}).filter((v) => Number.isFinite(v));
+  if (vals.length) return Math.max(...vals);
+  return latest?.temp;
+}
+
+// hottestRow is the range's newest temperature row's hottest sensor, the
+// stand-in when the live sample has none.
+function hottestRow(rows: ChartRow[]): number | undefined {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const vals = Object.entries(rows[i])
+      .filter(([k, v]) => k !== "t" && typeof v === "number" && Number.isFinite(v))
+      .map(([, v]) => v as number);
+    if (vals.length) return Math.max(...vals);
+  }
+  return undefined;
+}
+
 function s(key: string, label: string, i: number): ChartSeries {
   return { key, label, color: chartColor(i) };
 }
@@ -63,15 +92,14 @@ function s(key: string, label: string, i: number): ChartSeries {
 const TABS = ["overview", "processes"] as const;
 type Tab = (typeof TABS)[number];
 
-// Two compact tiles per row on a phone, four from lg.
-const KPI_GRID = "grid grid-cols-2 gap-3 lg:grid-cols-4";
-// One chart per row below md, two from md. Fixed rows with plots that fill
-// them: cards in a row end level whether or not they carry a legend.
+// One card per row below md, two from md. Fixed rows with plots that
+// fill them: cards in a row end level whether or not they carry a
+// legend.
 const CHART_GRID = "grid auto-rows-[18.5rem] gap-3 md:grid-cols-2";
-const HOST_CHARTS = ["CPU", "Memory", "Disk usage", "Network"];
+const HOST_CHARTS = ["CPU", "Memory", "Network", "Disk I/O"];
 
 // DockerDisk is the hourly Docker disk scan: one proportion bar of images,
-// volumes and build cache, then the figures, reclaimable last.
+// volumes and build cache, then the figures; what can be reclaimed sits beside the total.
 function DockerDisk({ df }: { df: DockerDF | undefined }) {
   const parts = df
     ? [
@@ -86,7 +114,9 @@ function DockerDisk({ df }: { df: DockerDF | undefined }) {
       <div className="flex min-h-5 items-center gap-2">
         <h3 className="truncate text-sm font-medium text-muted-foreground">Docker disk usage</h3>
         {df ? (
-          <span className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">{formatSize(total)} total</span>
+          <span className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">
+            {formatSize(total)} total · {formatSize(df.reclaimable)} reclaimable
+          </span>
         ) : null}
       </div>
       {df ? (
@@ -100,7 +130,7 @@ function DockerDisk({ df }: { df: DockerDF | undefined }) {
               )}
             </div>
           ) : null}
-          <dl className="grid grid-cols-2 gap-x-3 gap-y-3 sm:grid-cols-4" data-testid="docker-df">
+          <dl className="grid grid-cols-3 gap-x-3 gap-y-3" data-testid="docker-df">
             {parts.map((p) => (
               <div key={p.label} className="min-w-0">
                 <dt className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -110,12 +140,6 @@ function DockerDisk({ df }: { df: DockerDF | undefined }) {
                 <dd className="mt-1 text-xl font-semibold tracking-tight tabular-nums">{formatSize(p.value)}</dd>
               </div>
             ))}
-            <div className="min-w-0">
-              <dt className="text-xs text-muted-foreground">Reclaimable</dt>
-              <dd className="mt-1 text-xl font-semibold tracking-tight text-muted-foreground tabular-nums">
-                {formatSize(df.reclaimable)}
-              </dd>
-            </div>
           </dl>
         </>
       ) : (
@@ -126,11 +150,12 @@ function DockerDisk({ df }: { df: DockerDF | undefined }) {
 }
 
 // MonitoringPage shows the active server in two tabs (spec §5), the firing
-// alerts on top of both. Overview: four KPI tiles, the four host charts,
-// what each app uses, then Load, Disk I/O, Temperature and Docker's disk
-// usage under "More details" (not drawn until opened), and the server's
-// alert rules collapsed. Processes: the live process list, polled only
-// while that tab is open.
+// alerts on top of both. Overview, everything in sight (nothing folded):
+// one line of live figures (CPU, memory, fullest disk, load, temperature,
+// network, disk I/O), then the four host charts; Storage (each disk's usage, Docker's disk use); Apps
+// (what each uses now, then CPU and memory by app); System (Load, and
+// Temperature where there are sensors); the server's alert rules.
+// Processes: the live process list, polled only while that tab is open.
 export default function MonitoringPage() {
   const { activeServer, activeServerId } = useServers();
   const { apps } = useApps();
@@ -142,7 +167,8 @@ export default function MonitoringPage() {
   const { data, loading, error, updatedAt, refresh } = useServerMetrics(activeServerId, range);
   const { data: overview, refresh: refreshOverview } = useMetricsOverview();
 
-  const points = useMemo(() => withNetTotal(withPercents(data?.points ?? [])), [data]);
+  const points = useMemo(() => withDiskIO(withNetTotal(withPercents(data?.points ?? []))), [data]);
+  const names = useMemo(() => new Map(apps.map((a) => [a.id, a.name])), [apps]);
 
   if (!activeServerId) {
     return (
@@ -157,9 +183,7 @@ export default function MonitoringPage() {
   const interval = data?.interval_seconds ?? 60;
   const rows = (fields: string[]) => toChartRows(points, interval, fields, mode);
   const temps = temperatureChart(points, interval, mode);
-  const appSeries = (data?.apps ?? []).map((a, i) =>
-    s(a.app_id, appLabel(apps.find((x) => x.id === a.app_id)?.name), i),
-  );
+  const appSeries = (data?.apps ?? []).map((a, i) => s(a.app_id, appLabel(names.get(a.app_id)), i));
   // The disk scan is hourly: take the latest sample's, not the range's.
   const latest = overview?.servers?.find((o) => o.server_id === activeServerId)?.latest?.server;
   const df = dockerDiskUsage(latest?.docker_df, points);
@@ -169,17 +193,15 @@ export default function MonitoringPage() {
 
   const initial = loading && !data;
   const last = lastPoint(points);
-  const disk = fullestDisk(latest?.disks);
   const cpuRows = rows(["cpu", "load1"]);
   const memRows = rows(["mem_pct"]);
-  const diskRows = rows(["disk_pct"]);
   const netRows = rows(["net_bps", "net_rx_bps", "net_tx_bps"]);
+  const ioRows = rows(["disk_io_bps", "disk_read_bps", "disk_write_bps"]);
   // Headline figures are live (the overview's latest sample) on every range;
-  // the charts below carry the trend.
+  // the charts carry the trend.
   const now = kpiNow(latest, {
     cpu: latestValue(cpuRows, "cpu"),
     mem_pct: latestValue(memRows, "mem_pct"),
-    disk_pct: latestValue(diskRows, "disk_pct"),
     net_bps: latestValue(netRows, "net_bps"),
     net_rx_bps: latestValue(netRows, "net_rx_bps"),
     net_tx_bps: latestValue(netRows, "net_tx_bps"),
@@ -187,6 +209,30 @@ export default function MonitoringPage() {
   });
   const memTotal = latest?.mem_total ?? last?.mem_total;
   const memUsed = latest?.mem_total ? latest.mem_used : last?.mem_used;
+  const hasLiveIO = typeof latest?.disk_read_bps === "number" || typeof latest?.disk_write_bps === "number";
+  const ioRead = hasLiveIO ? (latest?.disk_read_bps ?? 0) : latestValue(ioRows, "disk_read_bps");
+  const ioWrite = hasLiveIO ? (latest?.disk_write_bps ?? 0) : latestValue(ioRows, "disk_write_bps");
+  const ioTotal = hasLiveIO ? (ioRead ?? 0) + (ioWrite ?? 0) : latestValue(ioRows, "disk_io_bps");
+  const disk = fullestDisk(latest?.disks);
+  const tempNow = hottest(latest) ?? hottestRow(temps.rows);
+  const strip: NowItem[] = [
+    { label: "CPU", value: formatPercent(now.cpu) },
+    {
+      label: "Memory",
+      value: formatPercent(now.mem_pct),
+      detail: memTotal ? formatSize(memUsed) + " of " + formatSize(memTotal) : undefined,
+    },
+    {
+      label: "Disk",
+      value: formatPercent(now.disk_pct),
+      detail: disk && (latest?.disks?.length ?? 0) > 1 ? disk.mount : undefined,
+      tone: diskTone(now.disk_pct),
+    },
+    { label: "Load", value: now.load1 !== undefined ? now.load1.toFixed(2) : "–" },
+    ...(tempNow !== undefined ? [{ label: "Temp", value: formatTemp(tempNow) }] : []),
+    { label: "Network", value: formatRate(now.net_bps) },
+    { label: "Disk I/O", value: formatRate(ioTotal) },
+  ];
 
   return (
     <div className="space-y-6">
@@ -219,58 +265,18 @@ export default function MonitoringPage() {
           { value: "processes", label: "Processes" },
         ]}
       >
-        <TabsContent value="overview" className="mt-6 space-y-6">
+        <TabsContent value="overview" className="mt-6 space-y-8">
           {error ? <p className="text-sm text-destructive">{error}</p> : null}
 
+          {initial ? null : <NowStrip items={strip} />}
           {initial ? (
-            <>
-              <div className={KPI_GRID}>
-                {["CPU", "Memory", "Disk", "Network"].map((l) => (
-                  <KpiTileSkeleton key={l} label={l} />
-                ))}
-              </div>
-              <div className={CHART_GRID}>
-                {HOST_CHARTS.map((t) => (
-                  <ChartCardSkeleton key={t} title={t} className="h-full" />
-                ))}
-              </div>
-            </>
+            <div className={CHART_GRID}>
+              {HOST_CHARTS.map((t) => (
+                <ChartCardSkeleton key={t} title={t} className="h-full" />
+              ))}
+            </div>
           ) : (
             <>
-              <div className={KPI_GRID} data-testid="kpi-grid">
-                <KpiTile
-                  label="CPU"
-                  value={formatPercent(now.cpu)}
-                  sub={now.load1 !== undefined ? `Load ${now.load1.toFixed(2)}` : undefined}
-                />
-                <KpiTile
-                  label="Memory"
-                  value={formatPercent(now.mem_pct)}
-                  sub={memTotal ? `${formatSize(memUsed)} of ${formatSize(memTotal)}` : undefined}
-                />
-                <KpiTile
-                  label="Disk"
-                  value={formatPercent(now.disk_pct)}
-                  sub={
-                    disk ? (
-                      <>
-                        {formatSize(disk.used)} of {formatSize(disk.total)}
-                        {disk.mount ? <span className="text-muted-foreground/70"> · {disk.mount}</span> : null}
-                      </>
-                    ) : undefined
-                  }
-                />
-                <KpiTile
-                  label="Network"
-                  value={formatRate(now.net_bps)}
-                  sub={
-                    now.net_bps !== undefined
-                      ? `In ${formatRate(now.net_rx_bps)} · Out ${formatRate(now.net_tx_bps)}`
-                      : undefined
-                  }
-                />
-              </div>
-
               <div className={CHART_GRID} data-testid="host-charts">
                 <MetricChartCard
                   height="fill"
@@ -290,68 +296,71 @@ export default function MonitoringPage() {
                 />
                 <MetricChartCard
                   height="fill"
-                  title="Disk usage"
-                  description="Fullest filesystem"
-                  rows={diskRows}
-                  series={[s("disk_pct", "Used", 2)]}
-                  format={formatPercent}
-                  range={range}
-                />
-                <MetricChartCard
-                  height="fill"
                   title="Network"
                   rows={rows(["net_rx_bps", "net_tx_bps"])}
                   series={[s("net_rx_bps", "In", 1), s("net_tx_bps", "Out", 3)]}
                   format={formatRate}
                   range={range}
                 />
+                <MetricChartCard
+                  height="fill"
+                  title="Disk I/O"
+                  rows={rows(["disk_read_bps", "disk_write_bps"])}
+                  series={[s("disk_read_bps", "Read", 0), s("disk_write_bps", "Write", 2)]}
+                  format={formatRate}
+                  range={range}
+                />
               </div>
 
-              <Section title="Apps">
-                <div className={CHART_GRID} data-testid="app-charts">
-                  <MetricChartCard
-                    height="fill"
-                    title="CPU by app"
-                    rows={stackApps(data?.apps ?? [], "cpu", mode)}
-                    series={appSeries}
-                    format={formatPercent}
-                    range={range}
-                    stacked={!peak}
-                    lines={peak}
-                  />
-                  <MetricChartCard
-                    height="fill"
-                    title="Memory by app"
-                    rows={stackApps(data?.apps ?? [], "mem_used", mode)}
-                    series={appSeries}
-                    format={formatSize}
-                    range={range}
-                    stacked={!peak}
-                    lines={peak}
-                  />
+              <Section title="Storage">
+                <div className="grid gap-3 md:grid-cols-2" data-testid="storage">
+                  <DisksCard disks={latest?.disks} />
+                  <DockerDisk df={df} />
                 </div>
               </Section>
 
-              {/* Collapsed by default: these charts are not drawn until opened. */}
-              <Disclosure label="More details">
-                <div className={CHART_GRID}>
+              <Section title="Apps">
+                <div className="space-y-3">
+                  <AppsNowCard serverId={activeServerId} series={data?.apps ?? []} names={names} />
+                  <div className={CHART_GRID} data-testid="app-charts">
+                    <MetricChartCard
+                      height="fill"
+                      title="CPU by app"
+                      rows={stackApps(data?.apps ?? [], "cpu", mode)}
+                      series={appSeries}
+                      format={formatPercent}
+                      range={range}
+                      stacked={!peak}
+                      lines={peak}
+                    />
+                    <MetricChartCard
+                      height="fill"
+                      title="Memory by app"
+                      rows={stackApps(data?.apps ?? [], "mem_used", mode)}
+                      series={appSeries}
+                      format={formatSize}
+                      range={range}
+                      stacked={!peak}
+                      lines={peak}
+                    />
+                  </div>
+                </div>
+              </Section>
+
+              <Section title="System">
+                <div className={CHART_GRID} data-testid="system-charts">
                   <MetricChartCard
                     height="fill"
                     title="Load"
+                    description="Processes running or waiting for the CPU, averaged over 1, 5 and 15 minutes."
                     rows={rows(["load1", "load5", "load15"])}
                     series={[s("load1", "1 min", 0), s("load5", "5 min", 1), s("load15", "15 min", 2)]}
                     format={(v) => v.toFixed(2)}
                     scale="integer"
                     range={range}
                     lines
-                  />
-                  <MetricChartCard
-                    height="fill"
-                    title="Disk I/O"
-                    rows={rows(["disk_read_bps", "disk_write_bps"])}
-                    series={[s("disk_read_bps", "Read", 0), s("disk_write_bps", "Write", 1)]}
-                    format={formatRate}
-                    range={range}
+                    // Alone (no sensors), it takes the whole row.
+                    className={temps.series.length > 0 ? undefined : "md:col-span-2"}
                   />
                   {/* No temperature sensors: the chart is hidden, not empty. */}
                   {temps.series.length > 0 ? (
@@ -363,12 +372,10 @@ export default function MonitoringPage() {
                       format={formatTemp}
                       range={range}
                       lines
-                      className="md:col-span-2"
                     />
                   ) : null}
                 </div>
-                <DockerDisk df={df} />
-              </Disclosure>
+              </Section>
             </>
           )}
 

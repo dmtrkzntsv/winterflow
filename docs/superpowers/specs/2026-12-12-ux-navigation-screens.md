@@ -23,11 +23,12 @@ autonomously overnight. Inputs: screenshots of a live standalone instance (4 dem
 Kept: one Settings area, the live app list under Apps, the six app tabs, `/settings` opening the
 active server's page on a desktop (round 2 ruling).
 
-1. **Sidebar scopes.** The server switcher heads a server group: Apps (live list) and Monitoring.
-   A divider, then the organization group: Inbox and Templates (labelled "Organization" when there
-   is more than one server, so standalone stays quiet). Settings stays pinned at the bottom.
-   The live app list is capped (first 8, then "All apps (N)") so a big server doesn't push the
-   rest of the sidebar away.
+1. **Sidebar.** The server switcher and the collapse toggle share the top row (the toggle sits
+   under the logo once folded). Apps with its live list fill the top; Monitoring, Inbox, Templates
+   and Settings sit together at the bottom, above the account (user ruling, 2026-12-12 evening:
+   the earlier server/organization split with an "Organization" label was dropped). The live app
+   list is capped (first 8, then "All apps (N)"). In standalone the switcher is a menu naming this
+   server and offering Winterflow Cloud; hovering the switcher spins the logo.
 2. **Settings labels.** No two "General"s: the server's first page is **Overview**, the
    organization's is **Profile**; "Storages" reads **Storage**.
 3. **Switching servers keeps you in place** on organization and account settings pages (only the
@@ -58,11 +59,20 @@ active server's page on a desktop (round 2 ruling).
   **Show more**; the template page puts **Create app** beside the title and folds the files.
 - **Inbox:** one link to notification settings; distinct empty states per filter.
 - **Server Docker page:** section counts and jump links; "Other networks" folded with a count.
+- **Monitoring (user request):** nothing folded ("More details" is gone). One compact line of
+  live figures leads (CPU, memory used of total, the fullest disk with a dot past 80%/90%, load,
+  the hottest sensor, network, disk I/O; it wraps on a phone), and every widget follows: the four
+  host charts (CPU, Memory, Network, Disk I/O, with no figures of their own), replacing the tile
+  row that repeated the charts; **Storage** (each disk with a usage bar, amber past 80%, red past
+  90%; Docker disk usage with the reclaimable figure beside the total) replaces the flat Disk
+  usage chart; **Apps** opens with a table of what each app uses (latest in range: CPU as a
+  figure, memory as a figure over a bar against the hungriest app; names open the app) above CPU
+  and memory by app; **System** holds Load and Temperature (Load takes the row alone without
+  sensors). The alert rules stay collapsed.
 - **Small:** server Overview labels the disk as the data folder's; Connected apps / Sign-in
   methods tell "not available here" apart from a failed read; API tokens lead with what a token
   is for.
 
 ## Out of scope tonight
 
-Cross-server search in ⌘K, a server-scoped variables route, Monitoring layout changes, Logs on
-phones, dark-mode token tuning, login illustration. Listed in the PR as follow-ups.
+Cross-server search in ⌘K, a server-scoped variables route, Logs on phones, dark-mode token tuning, login illustration. Listed in the PR as follow-ups.

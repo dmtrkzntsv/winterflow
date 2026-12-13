@@ -13,6 +13,7 @@ const refreshServer = vi.fn(async () => {});
 const refreshOverview = vi.fn(async () => {});
 let data: ServerSeries | null = null;
 let loading = false;
+let appsLoading = false;
 let latestDF: DockerDF | undefined;
 let latestServer: Partial<ServerSample> | undefined;
 
@@ -31,7 +32,14 @@ vi.mock("@/context/use-servers", () => ({
   useServers: () => ({ activeServer: { id: "s1", name: "prod-1" }, activeServerId: "s1" }),
 }));
 vi.mock("@/context/use-apps", () => ({
-  useApps: () => ({ apps: [{ id: "app-1", name: "Nextcloud" }, { id: "app-2-unnamed", name: "" }] }),
+  useApps: () => ({
+    apps: [
+      { id: "app-1", serverId: "s1", name: "Nextcloud" },
+      { id: "app-2-unnamed", serverId: "s1", name: "" },
+    ],
+    loading: appsLoading,
+    error: null,
+  }),
 }));
 // The alert components have their own tests; here they only have to be placed.
 vi.mock("@/components/alerts/target-alerts-card", () => ({
@@ -88,6 +96,7 @@ describe("MonitoringPage", { timeout: 20_000 }, () => {
     refreshServer.mockClear();
     refreshOverview.mockClear();
     loading = false;
+    appsLoading = false;
     latestDF = undefined;
     latestServer = undefined;
     data = {
@@ -324,6 +333,15 @@ describe("MonitoringPage", { timeout: 20_000 }, () => {
     expect(strip).toHaveTextContent("Disk I/O2.0 KB/s");
     await userEvent.click(screen.getByRole("radio", { name: "Peak" }));
     expect(screen.getByTestId("now-strip")).toHaveTextContent("Disk I/O2.0 KB/s");
+  });
+
+  it("names no app removed until the app list has loaded", () => {
+    appsLoading = true;
+    data!.apps = [{ app_id: "gone", points: [{ t: 0, cpu: 1, mem_used: 1024 }] }];
+    renderPage();
+    const card = screen.getByTestId("apps-now");
+    expect(card).not.toHaveTextContent("Removed app");
+    expect(within(card).getByRole("link")).toHaveAttribute("href", "/server/s1/app/gone");
   });
 
   it("states freshness and re-fetches on refresh", async () => {

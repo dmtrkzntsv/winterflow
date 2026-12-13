@@ -151,7 +151,7 @@ function DockerDisk({ df }: { df: DockerDF | undefined }) {
 // Processes: the live process list, polled only while that tab is open.
 export default function MonitoringPage() {
   const { activeServer, activeServerId } = useServers();
-  const { apps } = useApps();
+  const { apps, loading: appsLoading, error: appsError } = useApps();
   // 1h is served from raw samples, so it has data from the first minute;
   // coarser ranges fill in once their rollup buckets close.
   const [range, setRange] = useState<MetricsRange>("1h");
@@ -161,7 +161,12 @@ export default function MonitoringPage() {
   const { data: overview, refresh: refreshOverview } = useMetricsOverview();
 
   const points = useMemo(() => withDiskIO(withNetTotal(withPercents(data?.points ?? []))), [data]);
-  const names = useMemo(() => new Map(apps.map((a) => [a.id, a.name])), [apps]);
+  const names = useMemo(
+    () => new Map(apps.filter((a) => a.serverId === activeServerId).map((a) => [a.id, a.name])),
+    [apps, activeServerId],
+  );
+  // Until this server's app list has loaded, a missing name proves nothing.
+  const appsKnown = !appsLoading && !appsError;
 
   if (!activeServerId) {
     return (
@@ -306,7 +311,7 @@ export default function MonitoringPage() {
 
               <Section title="Apps">
                 <div className="space-y-3">
-                  <AppsNowCard serverId={activeServerId} series={data?.apps ?? []} names={names} />
+                  <AppsNowCard serverId={activeServerId} series={data?.apps ?? []} names={names} namesComplete={appsKnown} />
                   <div className={CHART_GRID} data-testid="app-charts">
                     <MetricChartCard
                       height="fill"

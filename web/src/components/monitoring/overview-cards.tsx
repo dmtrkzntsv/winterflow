@@ -94,16 +94,27 @@ export function AppsNowCard({
   serverId,
   series,
   names,
+  namesComplete,
 }: {
   serverId: string;
   series: AppSeries[];
   names: Map<string, string>;
+  // namesComplete is true once the server's app list has loaded: only then
+  // does a missing name mean the app was removed.
+  namesComplete: boolean;
 }) {
   const rows: AppNow[] = series
     .map((a) => {
       const p = lastPoint(a.points);
       const name = names.get(a.app_id);
-      return { id: a.app_id, name: name !== undefined ? appLabel(name) : "Removed app", known: name !== undefined, cpu: p?.cpu, mem: p?.mem_used };
+      const removed = name === undefined && namesComplete;
+      return {
+        id: a.app_id,
+        name: removed ? "Removed app" : appLabel(name),
+        known: !removed,
+        cpu: p?.cpu,
+        mem: p?.mem_used,
+      };
     })
     .sort((a, b) => (b.mem ?? -1) - (a.mem ?? -1));
   const maxMem = Math.max(0, ...rows.map((r) => r.mem ?? 0));

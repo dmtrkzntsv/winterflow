@@ -16,7 +16,8 @@ export function NowList({ items, className }: { items: NowItem[]; className?: st
             {it.label}
             {it.tone ? <span className="sr-only">{it.tone === "bad" ? "(critical)" : "(high)"}</span> : null}
           </dt>
-          <dd className="font-semibold tabular-nums">
+          {/* A long mount path breaks anywhere rather than overflow. */}
+          <dd className="min-w-0 font-semibold tabular-nums [overflow-wrap:anywhere]">
             {it.value}
             {it.detail ? (
               <span className="ml-1.5 text-xs font-normal text-muted-foreground">{it.detail}</span>

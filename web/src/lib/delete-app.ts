@@ -36,7 +36,7 @@ export function deleteOutcome(choice: DeleteChoice, res: DeleteAppResult, opts: 
   const named = items.length ? `${items.join(", ")} and ${last}` : last;
   const title = `${named![0].toUpperCase()}${named!.slice(1)} deleted`;
   if (opts.hadBackups && !choice.withBackups) {
-    return { level: "success", title, description: "Its backups are kept in their storages: see Server Settings → Storages → Other apps' backups." };
+    return { level: "success", title, description: "Its backups are kept in their storages: see Settings → Storage → Other apps' backups." };
   }
   return { level: "success", title };
 }

@@ -246,7 +246,7 @@ export function AddBackupDialog({
                 <Link to={toServer(serverSettingsSub("storages"))} className="font-medium text-foreground underline underline-offset-4">
                   Add storage
                 </Link>{" "}
-                in Settings → Storages, then add the backup.
+                in Settings → Storage, then add the backup.
               </p>
             ) : (
               <NativeSelect id="add-backup-storage" value={storage} onChange={(e) => setPicked(e.target.value)}>

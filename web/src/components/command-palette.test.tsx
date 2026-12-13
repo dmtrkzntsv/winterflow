@@ -118,7 +118,7 @@ describe("CommandPalette", () => {
     expect(screen.queryByRole("option")).not.toBeInTheDocument();
     await user.clear(box);
     await user.type(box, "logs");
-    expect(screen.queryByRole("option", { name: /Storages/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /Storage/ })).not.toBeInTheDocument();
     await user.clear(box);
     await user.type(box, "Web");
     expect(screen.getByRole("option", { name: /Website/ })).toBeInTheDocument();

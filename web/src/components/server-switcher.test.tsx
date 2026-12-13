@@ -2,7 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ServerSwitcher } from "@/components/server-switcher";
+import { ServerSwitcher, WINTERFLOW_CLOUD_URL } from "@/components/server-switcher";
 import { SidebarContext, type SidebarContextProps } from "@/components/ui/use-sidebar";
 import type { Server, ServerLiveness } from "@/context/servers-context-base";
 
@@ -114,11 +114,30 @@ describe("ServerSwitcher", () => {
     expect(onAddServer).toHaveBeenCalled();
   });
 
-  it("is just the server's name on a standalone install", () => {
-    standalone = true;
+  it("spins the logo when the pointer enters anywhere on the switcher", async () => {
+    const user = userEvent.setup();
     renderSwitcher();
-    expect(screen.getByText("Alpha")).toBeInTheDocument();
-    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    const button = screen.getAllByRole("button")[0];
+    const spinner = button.querySelector(".logo-spin-hover")!;
+    expect(spinner).not.toHaveClass("logo-spin-active");
+    await user.hover(within(button).getByText("Alpha"));
+    expect(spinner).toHaveClass("logo-spin-active");
+  });
+
+  it("names the one server on a standalone install and offers Winterflow Cloud in its menu", async () => {
+    standalone = true;
+    const user = userEvent.setup();
+    const onAddServer = renderSwitcher();
     expect(screen.queryByText("Online")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Alpha/ }));
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getByRole("img", { name: "Current server" })).toBeInTheDocument();
+    expect(within(menu).queryByText("Beta")).not.toBeInTheDocument();
+    expect(within(menu).queryByText("Add server")).not.toBeInTheDocument();
+    const cloud = within(menu).getByRole("menuitem", { name: /Winterflow Cloud/ });
+    expect(WINTERFLOW_CLOUD_URL).toBe("https://winterflow.io/");
+    expect(cloud).toHaveAttribute("href", WINTERFLOW_CLOUD_URL);
+    expect(cloud).toHaveAttribute("target", "_blank");
+    expect(onAddServer).not.toHaveBeenCalled();
   });
 });

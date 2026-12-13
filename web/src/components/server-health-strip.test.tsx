@@ -69,12 +69,18 @@ describe("ServerHealthStrip", () => {
     overview = [sample];
   });
 
-  it("shows CPU, memory and the fullest disk now, and leads to Monitoring", () => {
+  it("shows the same live line as Monitoring, and leads to Monitoring", () => {
     renderStrip(server("2026-10-13T10:00:00Z"));
     const strip = screen.getByRole("region", { name: "Server health" });
-    expect(strip).toHaveTextContent("CPU 42%");
-    expect(strip).toHaveTextContent("Memory 38%");
-    expect(strip).toHaveTextContent("Disk 55%");
+    expect(strip).toHaveTextContent("CPU42%");
+    expect(strip).toHaveTextContent("Memory38%3 B of 8 B");
+    // The fullest disk, named since there are several.
+    expect(strip).toHaveTextContent("Disk55%/");
+    expect(strip).toHaveTextContent("Load0.40");
+    expect(strip).toHaveTextContent("Network–");
+    expect(strip).toHaveTextContent("Disk I/O–");
+    // No sensors: no temperature.
+    expect(strip).not.toHaveTextContent("Temp");
     const link = screen.getByRole("link", { name: "Monitoring" });
     expect(link).toHaveAttribute("href", "/server/s1/monitoring");
     // The whole strip is the link; a phone shows only its "›".
@@ -102,15 +108,15 @@ describe("ServerHealthStrip", () => {
   it("takes liveness from the overview when the servers context has none", () => {
     statusByServer = {};
     renderStrip(server("2026-10-13T10:00:00Z"));
-    expect(screen.getByRole("region", { name: "Server health" })).toHaveTextContent("CPU 42%");
+    expect(screen.getByRole("region", { name: "Server health" })).toHaveTextContent("CPU42%");
   });
 
   it("leaves out the Disk figure when the sample has no disk", () => {
     overview = [{ ...sample, latest: { ...sample.latest, server: { ...sample.latest.server, disks: [] } } }];
     renderStrip(server("2026-10-13T10:00:00Z"));
     const strip = screen.getByRole("region", { name: "Server health" });
-    expect(strip).toHaveTextContent("CPU 42%");
-    expect(strip).not.toHaveTextContent("Disk");
+    expect(strip).toHaveTextContent("CPU42%");
+    expect(strip).not.toHaveTextContent(/Disk\d/);
   });
 
   it("treats a standalone server as online without any liveness entry", () => {

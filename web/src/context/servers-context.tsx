@@ -204,9 +204,9 @@ export function ServersProvider({ children }: { children: ReactNode }) {
 
   // selectServer moves the tab to another server. Server settings keep the
   // section when the new server has it (Domains only with ingress), else
-  // open its General page; Monitoring stays Monitoring, the organization's
-  // Settings go to the server's General page, and Inbox and Templates (organization-wide) stay where they
-  // are with only the active server changing. Every other page (Apps, an
+  // open its Overview; Monitoring stays Monitoring, and the organization's
+  // pages (Inbox, Templates, the organization's and the account's Settings)
+  // stay where they are with only the active server changing. Every other page (Apps, an
   // app, New app) belongs to one server: the new server's Apps.
   // Its identity is stable: the current place (and navigate, whose identity
   // follows the location in a non-data router) is read through a ref, so
@@ -223,7 +223,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     (id: string) => {
       const { pathname: at, urlServerId: inServer, activeServerId: active, navigate, servers: known } = placeRef.current;
       if (id === active) return;
-      if (!inServer && (isNavActive(at, INBOX_PATH) || isNavActive(at, TEMPLATES_PATH))) {
+      if (!inServer && (isNavActive(at, INBOX_PATH) || isNavActive(at, TEMPLATES_PATH) || isNavActive(at, SETTINGS_PATH))) {
         setLastServerId(id);
         return;
       }
@@ -233,8 +233,6 @@ export function ServersProvider({ children }: { children: ReactNode }) {
         const hasIngress = Boolean(known.find((s) => s.id === id)?.features?.ingress);
         const keep: ServerSettingsSection[] = hasIngress ? ["domains", "storages", "docker"] : ["storages", "docker"];
         navigate(serverSettingsPath(id, keep.find((k) => k === section)));
-      } else if (!inServer && isNavActive(at, SETTINGS_PATH)) {
-        navigate(serverSettingsPath(id));
       } else if (isNavActive(sub, "/monitoring")) {
         navigate(monitoringPath(id));
       } else {

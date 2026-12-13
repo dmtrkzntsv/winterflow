@@ -121,6 +121,32 @@ describe("AppGrid", () => {
     expect(within(card("Blog")).getByText("Running")).toBeInTheDocument();
   });
 
+  it("puts apps that need a look first under Needs attention, the rest under All apps", () => {
+    renderGrid({
+      apps: [app("a1", "Shop"), app("a2", "Blog"), app("a3", "Wiki")],
+      statusByApp: { a1: 1, a2: 1, a3: 1 },
+      deployFailures: { a3: "image not found" },
+    });
+    expect(within(screen.getByRole("list", { name: "Needs attention" })).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(screen.getByRole("list", { name: "Needs attention" })).getByText("Failed")).toBeInTheDocument();
+    expect(within(screen.getByRole("list", { name: "All apps" })).getAllByRole("listitem")).toHaveLength(2);
+  });
+
+  it("counts a failing backup as needing attention", () => {
+    renderGrid({
+      apps: [app("a1", "Shop"), app("a2", "Blog")],
+      statusByApp: { a1: 1, a2: 1 },
+      backupsByApp: { a2: [{ name: "db", state: "failing" } as never] },
+    });
+    expect(within(screen.getByRole("list", { name: "Needs attention" })).getByText("Blog")).toBeInTheDocument();
+  });
+
+  it("shows one plain grid when nothing needs a look", () => {
+    renderGrid({ apps: [app("a1", "Shop"), app("a2", "Blog")], statusByApp: { a1: 1, a2: 5 } });
+    expect(screen.getByRole("list", { name: "Apps" })).toBeInTheDocument();
+    expect(screen.queryByText("Needs attention")).not.toBeInTheDocument();
+  });
+
   it("carries one warning chip, for a late or failing backup or shared variables to reload", () => {
     renderGrid({
       backupsByApp: { a1: [{ name: "db", state: "failing", last_error: "disk full" }], a2: [{ name: "db", state: "ok" }] },

@@ -9,6 +9,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { CatalogLogo } from "@/components/catalog-logo";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
+import { NoMatches, ResultCount, ShowMore } from "@/components/templates/template-results";
 import { InlineError } from "@/components/inline-error";
 import { PageHeader } from "@/components/page-header";
 import { RolloutStrip } from "@/components/rollout-strip";
@@ -17,6 +18,7 @@ import { useRollout } from "@/hooks/use-rollout";
 import { useRolloutsApi } from "@/hooks/use-rollouts-api";
 import { useTemplatesApi } from "@/hooks/use-templates-api";
 import { NEW_TEMPLATE_PATH, templatePath } from "@/lib/routes";
+import { resultCount, usePaged } from "@/lib/paged";
 import { isActive } from "@/lib/rollouts";
 import { templateSearch } from "@/lib/template-search";
 import { usageLabel, type TemplateSummary } from "@/lib/templates";
@@ -101,6 +103,12 @@ export default function OrgTemplatesPage() {
   const used = catalog.filter((t) => t.instances > 0);
   const available = catalog.filter((t) => t.instances === 0 && !t.withdrawn_at);
   const matches = templateSearch(available, query);
+  const page = usePaged(matches, query.trim());
+  const searchRef = useRef<HTMLInputElement>(null);
+  const clearSearch = () => {
+    setQuery("");
+    searchRef.current?.focus();
+  };
 
   return (
     <div className="space-y-8">
@@ -150,13 +158,17 @@ export default function OrgTemplatesPage() {
                 <div className="space-y-3">
                   <div className="relative max-w-md">
                     <Search aria-hidden className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-                    <Input aria-label="Search catalog" placeholder="Search catalog" value={query} onChange={(e) => setQuery(e.target.value)} className="pl-9" />
+                    <Input ref={searchRef} type="search" aria-label="Search catalog" placeholder="Search catalog" value={query} onChange={(e) => setQuery(e.target.value)} className="pl-9" />
                   </div>
+                  <ResultCount>{resultCount(matches.length, query)}</ResultCount>
                   {matches.length ? (
-                    <ul aria-label="Catalog templates" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                      {matches.map((t) => <CatalogCard key={t.id} template={t} onProgress={refresh} />)}
-                    </ul>
-                  ) : <p className="text-sm text-muted-foreground">No catalog templates match your search.</p>}
+                    <>
+                      <ul aria-label="Catalog templates" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                        {page.visible.map((t) => <CatalogCard key={t.id} template={t} onProgress={refresh} />)}
+                      </ul>
+                      {page.hasMore ? <ShowMore onClick={page.showMore} /> : null}
+                    </>
+                  ) : <NoMatches query={query} onClear={clearSearch} />}
                 </div>
               ) : null}
             </section>

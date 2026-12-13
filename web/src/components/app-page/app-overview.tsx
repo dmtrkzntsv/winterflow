@@ -27,7 +27,7 @@ import type { RegisteredDomain } from "@/lib/domains";
 import { revisionLabel } from "@/lib/revision-labels";
 import { revisionFlags } from "@/lib/revisions";
 import { appSub } from "@/lib/routes";
-import { appStatus, backupStatus, RESTORING } from "@/lib/status";
+import { backupStatus, containerStatus, RESTORING } from "@/lib/status";
 import { cn, relativeTime } from "@/lib/utils";
 
 const CARD = "min-w-0 rounded-xl border bg-card p-4";
@@ -65,7 +65,7 @@ function StatusWidget({ app, status, className }: { app: App; status: number | u
       {containers.length > 0 && !stopped ? (
         <ul aria-label="Containers" className="space-y-1.5">
           {containers.map((c, i) => {
-            const info = appStatus(c.status_code);
+            const info = containerStatus(c.status_code);
             const hint = containerHint(c);
             return (
               <li key={c.container_id || c.name} className="flex min-w-0 items-start gap-2">
@@ -212,6 +212,8 @@ function BackupsWidget({ app, read, className }: { app: App; read: AppDetailRead
   const restoring = restoringBackup(activity);
   const set = (list ?? []).filter((b) => b.storage);
   const backupsTab = toServer(appSub(app.id, "backups"));
+  const targets = mine?.detail?.backup_targets ?? null;
+  const noPlaces = targets !== null && targets.volumes.length === 0 && targets.services.every((t) => t.mounts.length === 0);
 
   let body: ReactNode;
   if (error) {
@@ -226,6 +228,10 @@ function BackupsWidget({ app, read, className }: { app: App; read: AppDetailRead
     );
   } else if (list === null) {
     body = <Spinner aria-label="Loading backups" />;
+  } else if (set.length === 0 && noPlaces && list.length === 0) {
+    // The same rule as the Backups tab: no volume or bind mount and no
+    // declared backup (one waiting for a storage still offers Set up).
+    body = <p className="text-sm text-muted-foreground">This app keeps no data on disk.</p>;
   } else if (set.length === 0) {
     body = (
       <div className="space-y-2">

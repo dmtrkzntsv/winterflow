@@ -16,7 +16,8 @@ import {
 
 import { serverSettingsPath, settingsPath } from "@/lib/routes";
 
-export type SettingsItem = { label: string; to: string; icon: LucideIcon };
+// keywords are the other words a search for the item may use (⌘K).
+export type SettingsItem = { label: string; to: string; icon: LucideIcon; keywords?: string[] };
 export type SettingsSection = { title: string; items: SettingsItem[] };
 
 // settingsSections is the Settings sub-menu (spec §6): the active server's
@@ -38,27 +39,27 @@ export function settingsSections({
 }): SettingsSection[] {
   const sections: SettingsSection[] = [];
   if (server) {
-    const items: SettingsItem[] = [{ label: "General", to: serverSettingsPath(server.id, "general"), icon: Server }];
-    if (server.hasIngress) items.push({ label: "Domains", to: serverSettingsPath(server.id, "domains"), icon: Globe });
+    const items: SettingsItem[] = [{ label: "Overview", to: serverSettingsPath(server.id, "general"), icon: Server, keywords: ["general", "agent", "version", "update"] }];
+    if (server.hasIngress) items.push({ label: "Domains", to: serverSettingsPath(server.id, "domains"), icon: Globe, keywords: ["hostname", "tls", "https", "certificate", "ingress"] });
     items.push(
-      { label: "Storages", to: serverSettingsPath(server.id, "storages"), icon: HardDrive },
-      { label: "Docker", to: serverSettingsPath(server.id, "docker"), icon: Container },
+      { label: "Storage", to: serverSettingsPath(server.id, "storages"), icon: HardDrive, keywords: ["storages", "s3", "bucket", "backup", "folder"] },
+      { label: "Docker", to: serverSettingsPath(server.id, "docker"), icon: Container, keywords: ["volumes", "networks", "registries", "images"] },
     );
     sections.push({ title: `Server · ${server.name}`, items });
   }
   sections.push({
     title: "Organization",
     items: [
-      { label: "General", to: settingsPath("organization"), icon: Building2 },
+      { label: "Profile", to: settingsPath("organization"), icon: Building2, keywords: ["general", "organization", "name"] },
       { label: "Members", to: settingsPath("members"), icon: Users },
-      { label: "Shared variables", to: settingsPath("variables"), icon: Braces },
-      { label: "Notifications", to: settingsPath("notifications"), icon: BellRing },
+      { label: "Shared variables", to: settingsPath("variables"), icon: Braces, keywords: ["env", "environment", "secrets"] },
+      { label: "Notifications", to: settingsPath("notifications"), icon: BellRing, keywords: ["alerts", "rules", "channels", "email", "telegram"] },
     ],
   });
   const account: SettingsItem[] = [];
   account.push({ label: hasPassword ? "Password" : "Set a password", to: settingsPath("password"), icon: LockKeyhole });
   if (hasProviders) account.push({ label: "Sign-in methods", to: settingsPath("identities"), icon: LogIn });
-  account.push({ label: "API tokens", to: settingsPath("tokens"), icon: KeyRound });
+  account.push({ label: "API tokens", to: settingsPath("tokens"), icon: KeyRound, keywords: ["pat", "token", "api", "mcp"] });
   if (oauthServer) account.push({ label: "Connected apps", to: settingsPath("connected-apps"), icon: Plug });
   sections.push({ title: "Account", items: account });
   return sections;

@@ -112,4 +112,68 @@ describe("UnderlineTabs", () => {
     // @ts-expect-error restoring jsdom's lack of scrollIntoView
     delete Element.prototype.scrollIntoView;
   });
+
+  it("folds items marked more into a More menu on a phone, named after the open one", async () => {
+    const onValueChange = vi.fn();
+    const items = [
+      { value: "overview", label: "Overview" },
+      { value: "metrics", label: "Metrics", more: true },
+      { value: "settings", label: "Settings", more: true, name: "App settings" },
+    ];
+    const { rerender } = render(
+      <UnderlineTabs value="overview" onValueChange={onValueChange} items={items}>
+        <TabsContent value="overview">overview panel</TabsContent>
+      </UnderlineTabs>,
+    );
+    // From sm up the folded items are plain tabs; below sm they hide.
+    expect(screen.getByRole("tab", { name: "Metrics" })).toHaveClass("max-sm:hidden");
+    expect(screen.getByRole("tab", { name: "Overview" })).not.toHaveClass("max-sm:hidden");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "More" }));
+    await user.click(await screen.findByRole("menuitemradio", { name: "App settings" }));
+    expect(onValueChange).toHaveBeenCalledWith("settings");
+    rerender(
+      <UnderlineTabs value="settings" onValueChange={onValueChange} items={items}>
+        <TabsContent value="settings">settings panel</TabsContent>
+      </UnderlineTabs>,
+    );
+    expect(screen.getByRole("button", { name: /App settings/ })).toHaveAttribute("data-state", "active");
+    // The menu sits beside the scrolling strip, never inside it.
+    expect(screen.getByTestId("tab-strip")).not.toContainElement(screen.getByRole("button", { name: /App settings/ }));
+    // On a desktop the folded items are plain tabs: arrows switch at once.
+    expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("tabindex", "-1");
+  });
+
+  it("on a phone, enters the strip on a shown tab while one is folded, and arrows only move focus", async () => {
+    const matchMedia = vi.fn((query: string) => ({
+      matches: true,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+    vi.stubGlobal("matchMedia", matchMedia);
+    try {
+      const onValueChange = vi.fn();
+      const items = [
+        { value: "overview", label: "Overview" },
+        { value: "logs", label: "Logs" },
+        { value: "settings", label: "Settings", more: true },
+      ];
+      render(
+        <UnderlineTabs value="settings" onValueChange={onValueChange} items={items}>
+          <TabsContent value="settings">settings panel</TabsContent>
+        </UnderlineTabs>,
+      );
+      const overview = screen.getByRole("tab", { name: "Overview" });
+      const user = userEvent.setup();
+      await user.tab();
+      expect(overview).toHaveFocus();
+      await user.keyboard("{ArrowRight}");
+      expect(screen.getByRole("tab", { name: "Logs" })).toHaveFocus();
+      expect(onValueChange).not.toHaveBeenCalled();
+      expect(screen.getByText("settings panel")).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

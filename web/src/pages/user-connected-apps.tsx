@@ -25,6 +25,9 @@ export default function UserConnectedAppsPage() {
   const [apps, setApps] = useState<ConnectedApp[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // The API's authorization server is off here (its routes answer 404):
+  // nothing failed, so nothing to try again.
+  const [unavailable, setUnavailable] = useState(false);
   const revokeConfirm = useConfirmTarget<ConnectedApp>();
   const opener = useRef<HTMLElement | null>(null);
   const now = useNow();
@@ -34,12 +37,10 @@ export default function UserConnectedAppsPage() {
     setError(null);
     try {
       setApps(await api.connectedApps());
+      setUnavailable(false);
     } catch (e) {
-      setError(
-        e instanceof ApiError && e.status === 404
-          ? "Connecting apps isn't available on this Winterflow."
-          : (errorText(e) ?? "Couldn't load the connected apps."),
-      );
+      if (e instanceof ApiError && e.status === 404) setUnavailable(true);
+      else setError(errorText(e) ?? "Couldn't load the connected apps.");
     } finally {
       setLoading(false);
     }
@@ -88,6 +89,13 @@ export default function UserConnectedAppsPage() {
         </RowList>
       ) : loading ? (
         <ListPlaceholder loading failed="" />
+      ) : unavailable ? (
+        <div className="space-y-1 rounded-xl border border-dashed p-4 text-sm text-muted-foreground">
+          <p className="font-medium text-foreground">Not available on this server</p>
+          <p>
+            Connecting apps needs this Winterflow on an https address. An MCP client can still use an API token.
+          </p>
+        </div>
       ) : error ? (
         <ListPlaceholder loading={false} failed={error} onRetry={() => void refresh()} />
       ) : (

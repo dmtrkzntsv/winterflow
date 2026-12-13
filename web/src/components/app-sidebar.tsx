@@ -28,7 +28,8 @@ import { navItemClass, sidebarNav, type NavItem } from "@/lib/nav";
 import { cn } from "@/lib/utils";
 
 // CollapseButton folds the sidebar to icons and back on a desktop (Ctrl/⌘+B
-// does the same); the phone's sheet has its own menu button.
+// does the same); it sits beside the switcher, under it once folded. The
+// phone's sheet has its own menu button.
 function CollapseButton() {
   const { state } = useSidebar();
   const label = state === "expanded" ? "Collapse sidebar" : "Expand sidebar";
@@ -41,9 +42,10 @@ function CollapseButton() {
   );
 }
 
-// AppSidebar is the shell's navigation (spec §2): the server switcher and
-// search on top; Apps with the live app list, Monitoring, Inbox (unread
-// badge), Templates; Settings above the account footer. Collapsible to
+// AppSidebar is the shell's navigation (spec §2, round 3): the server
+// switcher with the collapse toggle beside it, and search, on top; Apps
+// with the live app list; Monitoring, Inbox (unread badge), Templates and
+// Settings together at the bottom, above the account footer. Collapsible to
 // icons on a desktop, a sheet below 1024px.
 export function AppSidebar({ onAddServer }: { onAddServer?: () => void }) {
   const { activeServerId } = useServers();
@@ -92,27 +94,29 @@ export function AppSidebar({ onAddServer }: { onAddServer?: () => void }) {
   return (
     <Sidebar collapsible="icon">
       <SidebarHeader>
-        <ServerSwitcher onAddServer={onAddServer} />
+        <div className="flex items-center gap-1 group-data-[collapsible=icon]:flex-col">
+          <div className="min-w-0 flex-1 group-data-[collapsible=icon]:flex-none">
+            <ServerSwitcher onAddServer={onAddServer} />
+          </div>
+          <CollapseButton />
+        </div>
         <SidebarSearch />
       </SidebarHeader>
       <SidebarContent>
         <SidebarGroup>
-          <SidebarMenu>
-            {entry(nav.apps, <NavApps />)}
-            {nav.pages.map((item) => entry(item))}
-          </SidebarMenu>
+          <SidebarMenu>{entry(nav.apps, <NavApps />)}</SidebarMenu>
         </SidebarGroup>
-        <SidebarGroup className="mt-auto border-t border-sidebar-border">
-          <SidebarMenu>{entry(nav.settings)}</SidebarMenu>
+        {/* The other pages sit together at the bottom, by Settings: the
+            space above is the app list's. */}
+        <SidebarGroup className="mt-auto border-t border-sidebar-border" data-testid="bottom-nav">
+          <SidebarMenu>
+            {nav.pages.map((item) => entry(item))}
+            {entry(nav.settings)}
+          </SidebarMenu>
         </SidebarGroup>
       </SidebarContent>
       <SidebarFooter>
-        <div className="flex items-center gap-1 group-data-[collapsible=icon]:flex-col">
-          <div className="min-w-0 flex-1 group-data-[collapsible=icon]:flex-none">
-            <NavUser />
-          </div>
-          <CollapseButton />
-        </div>
+        <NavUser />
       </SidebarFooter>
       <SidebarRail />
     </Sidebar>

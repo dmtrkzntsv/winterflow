@@ -83,13 +83,16 @@ describe("server settings pages", () => {
 
   it("shows the server's facts and status on General", () => {
     renderPage(<ServerGeneralPage />);
-    expect(screen.getByRole("heading", { level: 1, name: "General" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Overview" })).toBeInTheDocument();
     expect(screen.getByText("Alpha")).toBeInTheDocument();
     expect(screen.getByText("Online")).toBeInTheDocument();
     expect(screen.getByText("203.0.113.7")).toBeInTheDocument();
     expect(screen.getByText("4 cores")).toBeInTheDocument();
     expect(screen.getByText("16.0 GB")).toBeInTheDocument();
     expect(screen.getByText("512.0 GB")).toBeInTheDocument();
+    // The disk is the data folder's filesystem, not necessarily the root disk.
+    expect(screen.getByText("Disk (data folder)")).toBeInTheDocument();
+    expect(screen.getByText("Size of the filesystem the agent keeps its data on.")).toBeInTheDocument();
     expect(screen.getByText("Running v1.2.3")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /See releases/ })).toHaveAttribute(
       "href",

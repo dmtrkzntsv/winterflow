@@ -13,6 +13,7 @@ const refreshServer = vi.fn(async () => {});
 const refreshOverview = vi.fn(async () => {});
 let data: ServerSeries | null = null;
 let loading = false;
+let appsLoading = false;
 let latestDF: DockerDF | undefined;
 let latestServer: Partial<ServerSample> | undefined;
 
@@ -31,7 +32,14 @@ vi.mock("@/context/use-servers", () => ({
   useServers: () => ({ activeServer: { id: "s1", name: "prod-1" }, activeServerId: "s1" }),
 }));
 vi.mock("@/context/use-apps", () => ({
-  useApps: () => ({ apps: [{ id: "app-1", name: "Nextcloud" }, { id: "app-2-unnamed", name: "" }] }),
+  useApps: () => ({
+    apps: [
+      { id: "app-1", serverId: "s1", name: "Nextcloud" },
+      { id: "app-2-unnamed", serverId: "s1", name: "" },
+    ],
+    loading: appsLoading,
+    error: null,
+  }),
 }));
 // The alert components have their own tests; here they only have to be placed.
 vi.mock("@/components/alerts/target-alerts-card", () => ({
@@ -81,8 +89,6 @@ function renderPage() {
   );
 }
 
-const openDetails = () => userEvent.click(screen.getByRole("button", { name: "More details" }));
-
 // Rendering every chart through recharts is slow on a busy CI box.
 describe("MonitoringPage", { timeout: 20_000 }, () => {
   beforeEach(() => {
@@ -90,6 +96,7 @@ describe("MonitoringPage", { timeout: 20_000 }, () => {
     refreshServer.mockClear();
     refreshOverview.mockClear();
     loading = false;
+    appsLoading = false;
     latestDF = undefined;
     latestServer = undefined;
     data = {
@@ -123,29 +130,68 @@ describe("MonitoringPage", { timeout: 20_000 }, () => {
     expect(within(header).getByRole("button", { name: "Range: Last hour" })).toBeInTheDocument();
     const banner = screen.getByTestId("firing-banner");
     expect(banner).toHaveTextContent("s1");
-    expect(banner.compareDocumentPosition(screen.getByTestId("kpi-CPU")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(banner.compareDocumentPosition(screen.getByTestId("chart-CPU")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("shows four tiles, the four host charts and the apps, with the rest behind More details", async () => {
+  it("shows everything at once: four host cards, Storage, Apps and System, nothing folded", () => {
     renderPage();
     expect(useServerMetrics).toHaveBeenLastCalledWith("s1", "1h");
-    for (const label of ["CPU", "Memory", "Disk", "Network"]) expect(screen.getByTestId(`kpi-${label}`)).toBeInTheDocument();
     const host = screen.getByTestId("host-charts");
-    for (const title of ["CPU", "Memory", "Disk usage", "Network"]) {
+    for (const title of ["CPU", "Memory", "Network", "Disk I/O"]) {
       expect(within(host).getByTestId(`chart-${title}`)).toBeInTheDocument();
     }
+    const storage = screen.getByRole("region", { name: "Storage" });
+    expect(within(storage).getByTestId("disks-card")).toBeInTheDocument();
+    expect(within(storage).getByTestId("docker-df")).toHaveTextContent("Images1.0 GB");
+    expect(storage).toHaveTextContent("512 B reclaimable");
     const apps = screen.getByRole("region", { name: "Apps" });
+    expect(within(apps).getByTestId("apps-now")).toBeInTheDocument();
     for (const title of ["CPU by app", "Memory by app"]) expect(within(apps).getByTestId(`chart-${title}`)).toBeInTheDocument();
-    for (const title of ["Load", "Disk I/O", "Temperature"]) expect(screen.queryByTestId(`chart-${title}`)).not.toBeInTheDocument();
-    expect(screen.queryByTestId("docker-df")).not.toBeInTheDocument();
+    const system = screen.getByRole("region", { name: "System" });
+    for (const title of ["Load", "Temperature"]) expect(within(system).getByTestId(`chart-${title}`)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "More details" })).not.toBeInTheDocument();
     // Rates were never reported: that chart says so instead of drawing zeros.
     expect(screen.getByTestId("chart-Network")).toHaveTextContent("No data yet");
     expect(screen.getByTestId("alerts-card")).toHaveTextContent("s1/");
+  });
 
-    await openDetails();
-    for (const title of ["Load", "Disk I/O", "Temperature"]) expect(screen.getByTestId(`chart-${title}`)).toBeInTheDocument();
-    expect(screen.getByTestId("docker-df")).toHaveTextContent("Images1.0 GB");
-    expect(screen.getByTestId("docker-df")).toHaveTextContent("Reclaimable512 B");
+  it("lists each disk fullest first, amber past 80% and red past 90%", () => {
+    latestServer = {
+      disks: [
+        { mount: "/", used: 50, total: 100 },
+        { mount: "/mnt/usb", used: 95, total: 100 },
+        { mount: "/srv", used: 85, total: 100 },
+      ],
+    };
+    renderPage();
+    const meters = within(screen.getByTestId("disks-card")).getAllByRole("meter");
+    expect(meters.map((m) => m.getAttribute("aria-label"))).toEqual(["/mnt/usb used", "/srv used", "/ used"]);
+    expect(meters.map((m) => m.getAttribute("aria-valuenow"))).toEqual(["95", "85", "50"]);
+    const fill = (m: HTMLElement) => (m.firstElementChild as HTMLElement).className;
+    expect(fill(meters[0])).not.toBe(fill(meters[1]));
+    expect(fill(meters[2])).toContain("bg-primary");
+    expect(screen.getByTestId("disks-card")).toHaveTextContent("95 B of 100 B");
+  });
+
+  it("says what each app uses now, the hungriest first, each opening its app", () => {
+    data!.apps = [
+      { app_id: "app-2-unnamed", points: [{ t: 0, cpu: 0.04, mem_used: 2048 }] },
+      { app_id: "app-1", points: [{ t: 0, cpu: 12, mem_used: 4096 }] },
+      { app_id: "gone", points: [{ t: 0, cpu: 1, mem_used: 1024 }] },
+    ];
+    renderPage();
+    const card = screen.getByTestId("apps-now");
+    // An app deleted within the range is listed but opens nothing.
+    expect(card).toHaveTextContent("Removed app");
+    const links = within(card).getAllByRole("link");
+    expect(links.map((l) => l.textContent)).toEqual(["Nextcloud", appLabel("")]);
+    expect(links[0]).toHaveAttribute("href", "/server/s1/app/app-1");
+    expect(card).toHaveTextContent("12%");
+    expect(card).toHaveTextContent("4.0 KB");
+    // An idle app reads under a tenth of a percent, not zero.
+    expect(card).toHaveTextContent("<0.1%");
+    expect(card).toHaveTextContent("Latest in range");
+    expect(within(card).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["App", "CPU", expect.stringContaining("Memory")]);
   });
 
   it("stacks the charts in one column on a phone", () => {
@@ -156,13 +202,12 @@ describe("MonitoringPage", { timeout: 20_000 }, () => {
     }
   });
 
-  it("colors temperature series through CSS-safe keys", async () => {
+  it("colors temperature series through CSS-safe keys", () => {
     data!.points = [
       { t: 0, "temp:Core 0": 40, "temp:nvme Composite": 30 },
       { t: 60, "temp:Core 0": 41, "temp:nvme Composite": 31 },
     ];
     renderPage();
-    await openDetails();
     const css = screen.getByTestId("chart-Temperature").querySelector("style")?.textContent ?? "";
     expect(css).toContain("--color-temp0:");
     expect(css).toContain("--color-temp1:");
@@ -170,31 +215,32 @@ describe("MonitoringPage", { timeout: 20_000 }, () => {
     expect(css).not.toContain("temp:");
   });
 
-  it("explains a fresh server in plain words: no sensors, no disk scan yet, no app samples", async () => {
+  it("explains a fresh server in plain words: no sensors, no disk scan yet, no app samples", () => {
     data = { interval_seconds: 60, points: [{ t: 0, cpu: 1 }], apps: [] };
     renderPage();
     expect(screen.getByTestId("chart-CPU by app")).toHaveTextContent("No data yet");
-    await openDetails();
+    expect(screen.getByTestId("apps-now")).toHaveTextContent("No app samples yet.");
+    expect(screen.getByTestId("disks-card")).toHaveTextContent("No disk figures yet.");
     expect(screen.queryByTestId("chart-Temperature")).not.toBeInTheDocument();
+    // Load takes the row alone without sensors.
+    expect(screen.getByTestId("chart-Load")).toHaveClass("md:col-span-2");
     expect(screen.getByText("No disk scan yet. It runs once an hour.")).toBeInTheDocument();
     expect(document.body).not.toHaveTextContent(/[A-Z]{3,}_[A-Z]{3,}/);
   });
 
-  it("shows the latest Docker disk scan whatever the range", async () => {
+  it("shows the latest Docker disk scan whatever the range", () => {
     data!.points = [{ t: 0, cpu: 1 }]; // a coarse range without the scan
     latestDF = { images: 2 * 1024 ** 3, volumes: 0, build_cache: 0, reclaimable: 0 };
     renderPage();
-    await openDetails();
     expect(screen.getByTestId("docker-df")).toHaveTextContent("Images2.0 GB");
   });
 
-  it("draws temperatures and load as lines", async () => {
+  it("draws temperatures and load as lines", () => {
     data!.points = [
       { t: 0, load1: 1, load5: 1, load15: 1, "temp:a": 40, "temp:b": 30 },
       { t: 60, load1: 2, load5: 1, load15: 1, "temp:a": 41, "temp:b": 31 },
     ];
     renderPage();
-    await openDetails();
     for (const title of ["Temperature", "Load"]) {
       expect(fills(title).length).toBeGreaterThan(0);
       for (const f of fills(title)) expect(f).toBe("none");
@@ -226,45 +272,76 @@ describe("MonitoringPage", { timeout: 20_000 }, () => {
     expect(useServerMetrics).toHaveBeenLastCalledWith("s1", "7d");
   });
 
-  it("leads with KPI tiles: the newest value and what it is out of, no sparkline or trend pill", () => {
+  it("puts every live figure on one line above the widgets, the charts carrying the trend", () => {
     data!.points = Array.from({ length: 60 }, (_, i) =>
       i < 30
         ? { t: i * 60, cpu: 10, mem_used: 1, mem_total: 4, net_rx_bps: 100, net_tx_bps: 100 }
         : { t: i * 60, cpu: 20, mem_used: 2, mem_total: 4, net_rx_bps: 1024, net_tx_bps: 1024 },
     );
     renderPage();
-    const cpu = screen.getByTestId("kpi-CPU");
-    expect(cpu).toHaveTextContent("20%");
-    // The charts below carry the trend.
-    expect(screen.getByTestId("kpi-grid").querySelector("[data-tone], [data-testid^=sparkline]")).toBeNull();
-    expect(screen.getByTestId("kpi-Memory")).toHaveTextContent("50%");
-    expect(screen.getByTestId("kpi-Memory")).toHaveTextContent("2 B of 4 B");
-    expect(screen.getByTestId("kpi-Network")).toHaveTextContent("2.0 KB/s");
-    expect(screen.getByTestId("kpi-Network")).toHaveTextContent("In 1.0 KB/s · Out 1.0 KB/s");
-    // No disk series at all: no figure rather than a wild one.
-    expect(screen.getByTestId("kpi-Disk")).toHaveTextContent("–");
+    const strip = screen.getByTestId("now-strip");
+    // The strip comes before the first chart.
+    expect(strip.compareDocumentPosition(screen.getByTestId("host-charts")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(strip).toHaveTextContent("CPU20%");
+    expect(strip).toHaveTextContent("Memory50%2 B of 4 B");
+    expect(strip).toHaveTextContent("Network2.0 KB/s");
+    // No disk I/O series at all: no figure rather than a wild one.
+    expect(strip).toHaveTextContent("Disk I/O–");
+    // No sensors: no temperature.
+    expect(strip).not.toHaveTextContent("Temp");
+    // The charts carry no figures of their own.
+    expect(screen.getByTestId("host-charts").querySelector("[data-testid=headline]")).toBeNull();
   });
 
-  it("takes headline figures from the live sample, not the range's last bucket", () => {
+  it("takes the line's figures from the live sample, not the range's last bucket", () => {
     latestServer = {
       cpu: 42,
       mem_used: 3,
       mem_total: 4,
       load1: 0.5,
-      disks: [{ mount: "/", used: 1, total: 4 }],
+      disks: [
+        { mount: "/", used: 1, total: 4 },
+        { mount: "/srv", used: 85, total: 100 },
+      ],
       net_rx_bps: 2048,
       net_tx_bps: 0,
+      disk_read_bps: 1024,
+      disk_write_bps: 3072,
+      temps: { "Core 0": 51, nvme: 38 },
     };
     renderPage();
-    expect(screen.getByTestId("kpi-CPU")).toHaveTextContent("42%");
-    expect(screen.getByTestId("kpi-CPU")).toHaveTextContent("Load 0.50");
-    expect(screen.getByTestId("kpi-Memory")).toHaveTextContent("75%");
-    expect(screen.getByTestId("kpi-Memory")).toHaveTextContent("3 B of 4 B");
-    expect(screen.getByTestId("kpi-Disk")).toHaveTextContent("25%");
-    // Used of total, then the mount point, quieter.
-    expect(screen.getByTestId("kpi-Disk")).toHaveTextContent(/1 B of 4 B · \/$/);
-    expect(within(screen.getByTestId("kpi-Disk")).getByText("· /", { exact: false })).toHaveClass("text-muted-foreground/70");
-    expect(screen.getByTestId("kpi-Network")).toHaveTextContent("2.0 KB/s");
+    const strip = screen.getByTestId("now-strip");
+    expect(strip).toHaveTextContent("CPU42%");
+    expect(strip).toHaveTextContent("Memory75%3 B of 4 B");
+    // The fullest disk, named when there are several, flagged past 80%.
+    expect(strip).toHaveTextContent("Disk(high)85%/srv");
+    expect(strip).toHaveTextContent("Load0.50");
+    expect(strip).toHaveTextContent("Temp51°C");
+    expect(strip).toHaveTextContent("Network2.0 KB/s");
+    expect(strip).toHaveTextContent("Disk I/O4.0 KB/s");
+    expect(screen.getByTestId("disks-card")).toHaveTextContent("1 B of 4 B");
+    expect(screen.getByTestId("disks-card")).toHaveTextContent("25%");
+  });
+
+  it("falls back to the range for disk and disk I/O when there is no live sample, in either mode", async () => {
+    data!.points = [
+      { t: 0, disk_pct: 70, disk_read_bps: 1024, disk_write_bps: 1024, disk_read_bps_max: 9999, disk_write_bps_max: 9999 },
+    ];
+    renderPage();
+    const strip = screen.getByTestId("now-strip");
+    expect(strip).toHaveTextContent("Disk70%");
+    expect(strip).toHaveTextContent("Disk I/O2.0 KB/s");
+    await userEvent.click(screen.getByRole("radio", { name: "Peak" }));
+    expect(screen.getByTestId("now-strip")).toHaveTextContent("Disk I/O2.0 KB/s");
+  });
+
+  it("names no app removed until the app list has loaded", () => {
+    appsLoading = true;
+    data!.apps = [{ app_id: "gone", points: [{ t: 0, cpu: 1, mem_used: 1024 }] }];
+    renderPage();
+    const card = screen.getByTestId("apps-now");
+    expect(card).not.toHaveTextContent("Removed app");
+    expect(within(card).getByRole("link")).toHaveAttribute("href", "/server/s1/app/gone");
   });
 
   it("states freshness and re-fetches on refresh", async () => {
@@ -290,15 +367,15 @@ describe("MonitoringPage", { timeout: 20_000 }, () => {
     await waitFor(() => expect(button).toHaveAttribute("aria-busy", "false"));
   });
 
-  it("shows skeletons shaped like the tiles and charts while loading", () => {
+  it("shows skeletons shaped like the host cards while loading", () => {
     data = null;
     loading = true;
     renderPage();
-    // The CPU tile and the CPU chart.
-    expect(screen.getAllByRole("status", { name: "Loading CPU" })).toHaveLength(2);
-    expect(screen.getAllByRole("status").length).toBeGreaterThan(4);
+    for (const name of ["Loading CPU", "Loading memory", "Loading network", "Loading disk I/O"]) {
+      expect(screen.getByRole("status", { name })).toBeInTheDocument();
+    }
     expect(screen.queryByTestId("chart-CPU")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "More details" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Storage" })).not.toBeInTheDocument();
     expect(screen.getByTestId("data-as-of")).toHaveTextContent("Loading data");
   });
 

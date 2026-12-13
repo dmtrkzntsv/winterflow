@@ -1,6 +1,7 @@
 import { formatBytes } from "@/lib/utils";
 
-export type ServerFact = { label: string; value: string };
+// hint, when set, is a short line under the label saying what it measures.
+export type ServerFact = { label: string; value: string; hint?: string };
 
 // serverFacts lists what a server's agent reported about its machine, in
 // the order Settings → Server → General shows them; an unreported fact is
@@ -15,7 +16,11 @@ export function serverFacts(caps: Record<string, string>): ServerFact[] {
   const memory = formatBytes(caps.system_memory_total);
   if (memory) facts.push({ label: "Memory", value: memory });
   const disk = formatBytes(caps.system_disk_total);
-  if (disk) facts.push({ label: "Disk", value: disk });
+  // The agent measures the filesystem its data folder is on, which need not
+  // be the root disk Monitoring charts.
+  if (disk) {
+    facts.push({ label: "Disk (data folder)", value: disk, hint: "Size of the filesystem the agent keeps its data on." });
+  }
   return facts;
 }
 

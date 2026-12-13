@@ -9,6 +9,7 @@ import { useApps } from "@/context/use-apps";
 import { keepRevisions, keptRevisions, resetRevisionsCache, revisionsEpoch } from "@/lib/revisions";
 import { readAppDetail } from "@/hooks/use-app-detail";
 import { claimCreate, holdCreate, onUnattendedCreate, pendingCreates } from "@/lib/held-creates";
+import { DEPLOY_FAILURE_PREFIX, FAILED_ELSEWHERE, FAILURE_TTL_MS } from "@/lib/deploy-failures";
 
 vi.mock("@/context/use-auth", () => ({ useAuth: () => ({ isAuthenticated: true }) }));
 vi.mock("@/context/use-servers", () => ({ useServers: () => ({ activeServerId: "srv-1" }) }));
@@ -75,7 +76,10 @@ describe("AppsProvider commands", () => {
 
 describe("AppsProvider backups", () => {
   beforeEach(() => vi.stubGlobal("fetch", fetchMock));
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
 
   it("keeps each app's containers from the status and its pushes", async () => {
     const { result } = renderHook(() => useApps(), { wrapper });
@@ -363,6 +367,33 @@ describe("AppsProvider failed deploys", () => {
     expect(result.current.deployFailures).toEqual({ a3: "bang" });
     await act(() => result.current.control("a3", "start"));
     expect(result.current.deployFailures).toEqual({});
+  });
+
+  it("holds a failure noted while the last report read the app running, until a new report", async () => {
+    const { result } = renderHook(() => useApps(), { wrapper });
+    await waitUntil(() => expect(result.current.statusByApp).toEqual({ a1: 1, a2: 5 }));
+    // A failed create can leave containers up: a1 reads running already.
+    act(() => result.current.noteDeployFailure("a1", "boom"));
+    expect(result.current.deployFailures).toEqual({ a1: "boom" });
+    // Storage keeps the time only, never the error text.
+    expect(JSON.stringify({ ...localStorage })).not.toContain("boom");
+    // The next report is the same as the last one: it still counts.
+    act(() => {
+      for (const h of handlers)
+        h({
+          type: "apps_status",
+          payload: { server_id: "srv-1", apps: [{ app_id: "a1", status_code: 1 }, { app_id: "a2", status_code: 5 }] },
+        });
+    });
+    await waitUntil(() => expect(result.current.deployFailures).toEqual({}));
+  });
+
+  it("lets a remembered failure go once it expires, in a tab that stays open", async () => {
+    localStorage.setItem(DEPLOY_FAILURE_PREFIX + "a2", String(Date.now() - FAILURE_TTL_MS + 100));
+    const { result } = renderHook(() => useApps(), { wrapper });
+    expect(result.current.deployFailures).toEqual({ a2: FAILED_ELSEWHERE });
+    await waitUntil(() => expect(result.current.deployFailures).toEqual({}), { timeout: 3000 });
+    expect(localStorage.getItem(DEPLOY_FAILURE_PREFIX + "a2")).toBeNull();
   });
 
   it("ends a noted failure when a save of the app goes through", async () => {

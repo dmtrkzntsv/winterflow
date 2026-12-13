@@ -102,4 +102,34 @@ describe("UserIdentitiesPage", () => {
     await user.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
+
+  it("says calmly that sign-in providers aren't set up here, with nothing to retry", async () => {
+    fakeAPI({ "/api/v1/auth/state": { ...STATE, providers: [] }, "/api/v1/user/get-identities": [] });
+    renderPage();
+    expect(await screen.findByText("Not available on this server")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+  });
+
+  it("still lists an account linked before the providers went away", async () => {
+    fakeAPI({ "/api/v1/auth/state": { ...STATE, providers: [] }, "/api/v1/user/get-identities": [GOOGLE] });
+    renderPage();
+    expect(await screen.findByRole("list", { name: "Linked accounts" })).toBeInTheDocument();
+    expect(screen.queryByText("Not available on this server")).not.toBeInTheDocument();
+  });
+
+  it("reads a missing identities route as not available, and a failed read as one to try again", async () => {
+    fakeAPI({ "/api/v1/auth/state": STATE, "/api/v1/user/get-identities": new ApiError("not found", 404) });
+    const { unmount } = renderPage();
+    expect(await screen.findByText("Not available on this server")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+    // Nothing to link where the route is missing, even if providers are listed.
+    expect(screen.queryByRole("button", { name: /^Link / })).not.toBeInTheDocument();
+    unmount();
+    vi.unstubAllGlobals();
+    resetAuthStateCache();
+    fakeAPI({ "/api/v1/auth/state": STATE, "/api/v1/user/get-identities": new ApiError("boom", 500) });
+    renderPage();
+    expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(screen.queryByText("Not available on this server")).not.toBeInTheDocument();
+  });
 });

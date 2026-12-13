@@ -177,11 +177,18 @@ describe("TemplatePage", () => {
     expect(screen.getByText("11,155")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Open Collective/ })).toHaveAttribute("href", "https://example.org/sponsor");
     expect(screen.getAllByRole("link", { name: /Add a star on GitHub/ })).toHaveLength(1);
-    expect(screen.getByLabelText("Content of compose.yml")).toHaveTextContent("image: actual:old");
-    expect(screen.getByLabelText("Content of compose.yml")).not.toHaveTextContent("x-winterflow");
+    // The files are folded, so Versions and the apps show without scrolling past them.
+    expect(screen.queryByLabelText("Content of compose.yml")).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Versions" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Apps using it" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Create app" })).toHaveAttribute("href", "/server/s1/new?from=template&template=c1");
+    await userEvent.setup().click(screen.getByRole("button", { name: "Show files (1)" }));
+    expect(screen.getByLabelText("Content of compose.yml")).toHaveTextContent("image: actual:old");
+    expect(screen.getByLabelText("Content of compose.yml")).not.toHaveTextContent("x-winterflow");
+    expect(screen.getByRole("button", { name: "Hide files" })).toHaveAttribute("aria-expanded", "true");
+    // Create app sits beside the title, once.
+    const create = screen.getByRole("link", { name: "Create app" });
+    expect(create).toHaveAttribute("href", "/server/s1/new?from=template&template=c1");
+    expect(screen.getByRole("heading", { level: 1, name: "Actual Budget" }).parentElement).toContainElement(create);
     expect(screen.queryByText("Frozen summary")).not.toBeInTheDocument();
     expect(screen.queryByText("Frozen description")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Template name")).not.toBeInTheDocument();

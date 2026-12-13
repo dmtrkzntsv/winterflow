@@ -24,7 +24,12 @@ const SHOW: { value: EventKindFilter; label: string }[] = [
   { value: "fired", label: "Firing" },
   { value: "resolved", label: "Resolved" },
 ];
-const QUIET = "All quiet. You'll see alerts here when something needs attention.";
+// EMPTY is what a filter with nothing in it says.
+const EMPTY: Record<EventKindFilter, string> = {
+  all: "No alerts yet. You'll see them here when something needs attention.",
+  fired: "Nothing is firing right now.",
+  resolved: "No resolved alerts yet.",
+};
 const FILTER_ITEM =
   "h-10 min-w-0 rounded-md px-3 sm:h-[30px] text-xs font-medium text-muted-foreground hover:bg-transparent hover:text-foreground data-[state=on]:bg-background dark:data-[state=on]:bg-foreground/15 data-[state=on]:text-foreground data-[state=on]:shadow-sm";
 
@@ -33,8 +38,9 @@ const FILTER_ITEM =
 // (a firing newer than the user's last "Mark all as read", kept in this
 // browser; the unread state is the shell's, shared with the sidebar badge).
 // Filters: All / Firing / Resolved, and a server filter when there are
-// several servers. Without a notification channel one line under the header
-// says alerts only show here (rows don't repeat it).
+// several servers. The way to the notification settings is one link: in
+// the header once a channel exists; without one, a prompt to add a channel
+// (in the empty state when there is nothing to list, else under the header).
 export default function InboxPage() {
   const { servers } = useServers();
   const { count, isUnread, markAllRead } = useInboxUnread();
@@ -52,6 +58,16 @@ export default function InboxPage() {
   const quiet = !loading && !error && events.length === 0 && firing.length === 0;
   const channels = useAlertChannels();
   const noChannels = !channels.loading && !channels.error && channels.channels.length === 0;
+  // Until the channels are read neither link shows, so one never swaps for the other.
+  const settingsLink = !channels.loading && !noChannels;
+  const channelPrompt = (
+    <p className="text-sm text-muted-foreground">
+      Alerts only show here.{" "}
+      <Link to={settingsPath("notifications")} className="font-medium text-foreground underline-offset-4 hover:underline">
+        Add a notification channel →
+      </Link>
+    </p>
+  );
 
   return (
     <div className="space-y-6">
@@ -65,24 +81,19 @@ export default function InboxPage() {
                 Mark all as read
               </Button>
             ) : null}
-            <Button asChild variant="ghost" size="sm" className="max-sm:h-10">
-              <Link to={settingsPath("notifications")}>
-                Notification settings
-                <ArrowRight className="size-4" aria-hidden />
-              </Link>
-            </Button>
+            {settingsLink ? (
+              <Button asChild variant="ghost" size="sm" className="max-sm:h-10">
+                <Link to={settingsPath("notifications")}>
+                  Notification settings
+                  <ArrowRight className="size-4" aria-hidden />
+                </Link>
+              </Button>
+            ) : null}
           </>
         }
       />
 
-      {noChannels ? (
-        <p className="text-sm text-muted-foreground">
-          Alerts only show here.{" "}
-          <Link to={settingsPath("notifications")} className="font-medium text-foreground underline-offset-4 hover:underline">
-            Add a notification channel →
-          </Link>
-        </p>
-      ) : null}
+      {noChannels && (error || events.length > 0 || firing.length > 0) ? channelPrompt : null}
 
       <div className="flex flex-wrap items-center gap-2">
         <ToggleGroup
@@ -129,7 +140,7 @@ export default function InboxPage() {
         </Section>
       ) : null}
 
-      {quiet ? <EmptyState icon={InboxIcon} title={QUIET} /> : null}
+      {quiet ? <EmptyState icon={InboxIcon} title={EMPTY[show]} action={noChannels ? channelPrompt : undefined} /> : null}
 
       {groups.map((g) => (
         <Section key={g.key} title={g.label}>

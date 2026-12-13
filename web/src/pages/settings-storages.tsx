@@ -108,7 +108,7 @@ export function StoragesSettings({ docker }: { docker: Docker }) {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Storages"
+        title="Storage"
         subtitle="Folders and S3 buckets that backups and apps on this server can write to."
         actions={
           <>

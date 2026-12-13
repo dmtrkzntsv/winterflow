@@ -3,6 +3,7 @@ import { Plus } from "lucide-react";
 import { toast } from "sonner";
 
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { Disclosure } from "@/components/disclosure";
 import { EmptyState } from "@/components/empty-state";
 import { ListPlaceholder } from "@/components/list-placeholder";
 import { PageHeader } from "@/components/page-header";
@@ -127,8 +128,10 @@ function AddRegistryDialog({
   );
 }
 
-function RegistriesSection({ docker }: { docker: Docker }) {
+function RegistriesSection({ docker, onCount }: { docker: Docker; onCount?: (count: number | null) => void }) {
   const { items, loading, reload } = useResourceList<Registry>(docker.listRegistries, "registries");
+  const count = items === null ? null : items.length;
+  useEffect(() => onCount?.(count), [onCount, count]);
   const [adding, setAdding] = useState(false);
   const removal = useConfirmTarget<Registry>();
   // A removed row takes its button along: focus then goes to Add registry.
@@ -272,25 +275,29 @@ function CreateNetworkDialog({
 
 // NetworksSection is the server's Docker networks grouped like the
 // volumes: each app's under its name (its compose project's networks: a
-// leftover one can be removed, Docker refuses one still in use), then
-// Other; Docker's built-in ones behind a switch, never removable. Rows name
-// a network without its project prefix; the full name and id are on hover.
-function NetworksSection({ docker }: { docker: Docker }) {
+// leftover one can be removed, Docker refuses one still in use) first, the
+// rest folded under "Other networks (N)" (open by itself when no app has a
+// network, and opened when one is added, so a new network is in sight).
+// Docker's built-in ones are behind a switch beside Add network, listed
+// last and never removable. Rows name a network without its project prefix; the full name
+// and id are on hover.
+function NetworksSection({ docker, onCount }: { docker: Docker; onCount?: (count: number | null) => void }) {
   const { apps } = useApps();
   const { items, loading, reload } = useResourceList<Network>(docker.listNetworks, "networks");
   const [creating, setCreating] = useState(false);
   const [showBuiltin, setShowBuiltin] = useState(false);
+  // null: the disclosure follows its default (open without app networks).
+  const [otherOpen, setOtherOpen] = useState<boolean | null>(null);
   const removal = useConfirmTarget<Network>();
   const opener = useRef<HTMLElement | null>(null);
   const addButton = useRef<HTMLButtonElement | null>(null);
   const { groups, builtin } = useMemo(() => groupNetworks(items ?? [], apps), [items, apps]);
-  // Docker's own networks are never removable.
-  const shown = [
-    ...groups.map((g) => ({ ...g, removable: true })),
-    ...(showBuiltin && builtin.length > 0
-      ? [{ label: "Built-in", networks: builtin.map((n) => ({ network: n, short: n.name })), removable: false }]
-      : []),
-  ];
+  const appGroups = groups.filter((g) => g.appId);
+  const other = groups.find((g) => !g.appId)?.networks ?? [];
+  // The count beside the page's jump link: the networks one can manage
+  // (Docker's built-in ones left out, like the list does by default).
+  const manageable = items === null ? null : items.length - builtin.length;
+  useEffect(() => onCount?.(manageable), [onCount, manageable]);
 
   const remove = async (name: string) => {
     try {
@@ -332,6 +339,14 @@ function NetworksSection({ docker }: { docker: Docker }) {
       description="Docker networks on this server."
       actions={
         <>
+          {builtin.length > 0 ? (
+            <div className="flex items-center gap-2 text-sm">
+              <Switch id="net-show-builtin" checked={showBuiltin} onCheckedChange={setShowBuiltin} />
+              <Label htmlFor="net-show-builtin" className="font-normal text-muted-foreground">
+                Show {builtin.length} built-in
+              </Label>
+            </div>
+          ) : null}
           <Button ref={addButton} size="sm" variant="outline" onClick={() => setCreating(true)}>
             <Plus className="size-4" /> Add network
           </Button>
@@ -342,29 +357,38 @@ function NetworksSection({ docker }: { docker: Docker }) {
         <ListPlaceholder loading={loading} failed="Couldn't load networks." onRetry={() => void reload()} />
       ) : (
         <div className="space-y-3">
-          {builtin.length > 0 ? (
-            <div className="flex items-center justify-end gap-2 text-sm">
-              <Switch id="net-show-builtin" checked={showBuiltin} onCheckedChange={setShowBuiltin} />
-              <Label htmlFor="net-show-builtin" className="font-normal text-muted-foreground">
-                Show {builtin.length} built-in
-              </Label>
+          {appGroups.length === 0 && other.length === 0 && !(showBuiltin && builtin.length > 0) ? (
+            <EmptyState title="No networks yet." />
+          ) : null}
+          {appGroups.map((g) => (
+            <div key={g.appId} className="space-y-1.5">
+              <h3 className="px-1 text-xs font-medium text-muted-foreground">{g.label}</h3>
+              <RowList label={g.label}>{g.networks.map((n) => row(n, true))}</RowList>
+            </div>
+          ))}
+          {other.length > 0 ? (
+            <Disclosure
+              label={`Other networks (${other.length})`}
+              open={otherOpen ?? appGroups.length === 0}
+              onOpenChange={setOtherOpen}
+            >
+              <RowList label="Other">{other.map((n) => row(n, true))}</RowList>
+            </Disclosure>
+          ) : null}
+          {showBuiltin && builtin.length > 0 ? (
+            <div className="space-y-1.5">
+              <h3 className="px-1 text-xs font-medium text-muted-foreground">Built-in</h3>
+              <RowList label="Built-in">{builtin.map((n) => row({ network: n, short: n.name }, false))}</RowList>
             </div>
           ) : null}
-          {shown.length === 0 ? (
-            <EmptyState title="No networks yet." />
-          ) : (
-            shown.map((g) => (
-              <div key={g.label} className="space-y-1.5">
-                <h3 className="px-1 text-xs font-medium text-muted-foreground">{g.label}</h3>
-                <RowList label={g.label}>
-                  {g.networks.map((n) => row(n, g.removable))}
-                </RowList>
-              </div>
-            ))
-          )}
         </div>
       )}
-      <CreateNetworkDialog docker={docker} open={creating} onOpenChange={setCreating} onCreated={reload} />
+      <CreateNetworkDialog docker={docker} open={creating} onOpenChange={setCreating} onCreated={async () => {
+          // A created network has no app, so it lands under Other: open it.
+          setOtherOpen(true);
+          await reload();
+        }}
+      />
       <ConfirmDialog
         open={removal.open}
         onOpenChange={removal.onOpenChange}
@@ -383,15 +407,67 @@ function NetworksSection({ docker }: { docker: Docker }) {
   );
 }
 
+type Counts = Record<"registries" | "networks" | "volumes", number | null>;
+
+const JUMPS: { key: keyof Counts; label: string }[] = [
+  { key: "registries", label: "Registries" },
+  { key: "networks", label: "Networks" },
+  { key: "volumes", label: "Volumes" },
+];
+
+const anchor = (key: keyof Counts) => `docker-${key}`;
+
+// JumpLinks is the page's short contents: each section with how many it
+// lists (once read), a click scrolls to it and moves focus there, so the
+// keyboard goes on from the section and a screen reader announces it.
+function JumpLinks({ counts }: { counts: Counts }) {
+  return (
+    <nav aria-label="Sections" className="flex flex-wrap items-center gap-x-1 text-sm text-muted-foreground">
+      {JUMPS.map(({ key, label }, i) => (
+        <span key={key} className="inline-flex items-center gap-x-1">
+          {i > 0 ? <span aria-hidden>·</span> : null}
+          <a
+            href={`#${anchor(key)}`}
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-md px-1 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-8"
+            onClick={(e) => {
+              // Scroll without touching the router's URL.
+              e.preventDefault();
+              const target = document.getElementById(anchor(key));
+              target?.scrollIntoView?.({ block: "start" });
+              target?.focus({ preventScroll: true });
+            }}
+          >
+            {label}{" "}
+            {counts[key] === null ? null : <span className="font-medium tabular-nums text-foreground">{counts[key]}</span>}
+          </a>
+        </span>
+      ))}
+    </nav>
+  );
+}
+
 // DockerSettings is Settings → Server → Docker: the server's registries,
-// networks and volumes as sections of one page.
+// networks and volumes as sections of one page, with jump links on top.
 export function DockerSettings({ docker }: { docker: Docker }) {
+  const [counts, setCounts] = useState<Counts>({ registries: null, networks: null, volumes: null });
+  const setRegistries = useCallback((n: number | null) => setCounts((c) => ({ ...c, registries: n })), []);
+  const setNetworks = useCallback((n: number | null) => setCounts((c) => ({ ...c, networks: n })), []);
+  const setVolumes = useCallback((n: number | null) => setCounts((c) => ({ ...c, volumes: n })), []);
   return (
     <div className="space-y-8">
-      <PageHeader title="Docker" subtitle="Registries, networks and volumes on this server." />
-      <RegistriesSection docker={docker} />
-      <NetworksSection docker={docker} />
-      <VolumesSection docker={docker} />
+      <div className="space-y-2">
+        <PageHeader title="Docker" subtitle="Registries, networks and volumes on this server." />
+        <JumpLinks counts={counts} />
+      </div>
+      <div id={anchor("registries")} tabIndex={-1} className="scroll-mt-20 rounded-md focus:outline-none lg:scroll-mt-6">
+        <RegistriesSection docker={docker} onCount={setRegistries} />
+      </div>
+      <div id={anchor("networks")} tabIndex={-1} className="scroll-mt-20 rounded-md focus:outline-none lg:scroll-mt-6">
+        <NetworksSection docker={docker} onCount={setNetworks} />
+      </div>
+      <div id={anchor("volumes")} tabIndex={-1} className="scroll-mt-20 rounded-md focus:outline-none lg:scroll-mt-6">
+        <VolumesSection docker={docker} onCount={setVolumes} />
+      </div>
     </div>
   );
 }

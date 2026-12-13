@@ -62,7 +62,28 @@ describe("DockerSettings", () => {
     expect(screen.getAllByText("bridge · local")).toHaveLength(1);
   });
 
-  it("groups networks by app, hides the built-in ones behind a switch, and names them in full on hover", async () => {
+  it("jumps to each section, with how many each lists", async () => {
+    const docker = fakeDocker({
+      listVolumes: vi.fn().mockResolvedValue([
+        { name: "data", anonymous: false, in_use: true, orphan: false },
+        { name: "0123abcd", anonymous: true, in_use: false, orphan: false },
+      ]),
+    });
+    renderPage(docker);
+    const nav = screen.getByRole("navigation", { name: "Sections" });
+    // Built-in networks and anonymous volumes are left out of the counts.
+    await waitFor(() => expect(nav).toHaveTextContent("Registries 1·Networks 1·Volumes 1"));
+    expect(within(nav).getByRole("link", { name: "Networks 1" })).toHaveAttribute("href", "#docker-networks");
+    const scroll = vi.fn();
+    const target = document.getElementById("docker-volumes")!;
+    target.scrollIntoView = scroll;
+    await setupUser().click(within(nav).getByRole("link", { name: "Volumes 1" }));
+    expect(scroll).toHaveBeenCalled();
+    expect(target).toHaveFocus();
+    expect(within(target).getByRole("region", { name: "Volumes" })).toBeInTheDocument();
+  });
+
+  it("puts app networks first, folds the rest under Other networks, the built-in ones behind a switch, and names them in full on hover", async () => {
     const user = setupUser();
     const docker = fakeDocker({
       listNetworks: vi.fn().mockResolvedValue([
@@ -82,6 +103,9 @@ describe("DockerSettings", () => {
     const section = screen.getByRole("region", { name: "Networks" });
     const notes = await within(section).findByRole("list", { name: "Notes" });
     expect(within(notes).getByText("default")).toHaveAttribute("title", "wf-a1_default · id n2");
+    // With an app's networks listed, the rest wait behind the disclosure.
+    expect(within(section).queryByRole("list", { name: "Other" })).not.toBeInTheDocument();
+    await user.click(within(section).getByRole("button", { name: "Other networks (1)" }));
     expect(within(within(section).getByRole("list", { name: "Other" })).getByRole("button", { name: "Remove network proxy" })).toBeInTheDocument();
     // A leftover app network can be removed, after a confirmation that says
     // a deploy that still uses it creates it again.
@@ -215,6 +239,42 @@ describe("DockerSettings", () => {
     await user.click(within(dialog).getByRole("button", { name: "Create" }));
     expect(docker.createNetwork).toHaveBeenCalledWith("web");
     await waitFor(() => expect(docker.listNetworks).toHaveBeenCalledTimes(2));
+  });
+
+  it("opens Other networks after a create, so the new network is in sight", async () => {
+    const user = setupUser();
+    const listNetworks = vi
+      .fn()
+      .mockResolvedValueOnce([{ id: "n2", name: "wf-a1_default", driver: "bridge", scope: "local" }])
+      .mockResolvedValue([
+        { id: "n2", name: "wf-a1_default", driver: "bridge", scope: "local" },
+        { id: "n3", name: "web", driver: "bridge", scope: "local" },
+      ]);
+    const apps = { apps: [{ id: "a1", name: "Notes" }] } as unknown as AppsContextValue;
+    render(
+      <MemoryRouter>
+        <AppsContext.Provider value={apps}>
+          <DockerSettings docker={fakeDocker({ listNetworks })} />
+        </AppsContext.Provider>
+      </MemoryRouter>,
+    );
+    const section = screen.getByRole("region", { name: "Networks" });
+    await within(section).findByRole("list", { name: "Notes" });
+    await user.click(within(section).getByRole("button", { name: /Add network/ }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText("Name"), "web");
+    await user.click(within(dialog).getByRole("button", { name: "Create" }));
+    const other = await within(section).findByRole("list", { name: "Other" });
+    expect(other).toHaveTextContent("web");
+  });
+
+  it("says No networks yet with only Docker's built-in ones, until they're shown", async () => {
+    const user = setupUser();
+    renderPage(fakeDocker({ listNetworks: vi.fn().mockResolvedValue([{ id: "n1", name: "bridge", driver: "bridge", scope: "local" }]) }));
+    expect(await screen.findByText("No networks yet.")).toBeInTheDocument();
+    await user.click(screen.getByRole("switch", { name: "Show 1 built-in" }));
+    expect(screen.getByRole("list", { name: "Built-in" })).toHaveTextContent("bridge");
+    expect(screen.queryByText("No networks yet.")).not.toBeInTheDocument();
   });
 
   it("says so when a list is empty or can't be loaded", async () => {

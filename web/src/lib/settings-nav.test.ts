@@ -11,16 +11,16 @@ describe("settingsSections", () => {
       [
         "Server · homelab",
         [
-          ["General", "/server/s1/settings/general"],
+          ["Overview", "/server/s1/settings/general"],
           ["Domains", "/server/s1/settings/domains"],
-          ["Storages", "/server/s1/settings/storages"],
+          ["Storage", "/server/s1/settings/storages"],
           ["Docker", "/server/s1/settings/docker"],
         ],
       ],
       [
         "Organization",
         [
-          ["General", "/settings/organization"],
+          ["Profile", "/settings/organization"],
           ["Members", "/settings/members"],
           ["Shared variables", "/settings/variables"],
           ["Notifications", "/settings/notifications"],
@@ -38,7 +38,7 @@ describe("settingsSections", () => {
 
   it("offers Domains only on a server with ingress", () => {
     const [server] = settingsSections({ server: { id: "s1", name: "homelab", hasIngress: false }, hasPassword: true });
-    expect(server.items.map((i) => i.label)).toEqual(["General", "Storages", "Docker"]);
+    expect(server.items.map((i) => i.label)).toEqual(["Overview", "Storage", "Docker"]);
   });
 
   it("has no server section without a server, and offers Set a password without local credentials", () => {

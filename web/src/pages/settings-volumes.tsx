@@ -129,8 +129,9 @@ function CreateVolumeDialog({
 
 // VolumesSection is Settings → Docker → Volumes: Winterflow apps' volumes
 // first, then the rest of the host's, anonymous ones behind a switch. Any
-// volume no container mounts can be deleted, after a confirmation.
-export function VolumesSection({ docker }: { docker: Docker }) {
+// volume no container mounts can be deleted, after a confirmation. onCount
+// hears how many named volumes there are (null until read).
+export function VolumesSection({ docker, onCount }: { docker: Docker; onCount?: (count: number | null) => void }) {
   const { apps } = useApps();
   const toServer = useServerPath();
   const [items, setItems] = useState<Volume[] | null>(null);
@@ -177,6 +178,10 @@ export function VolumesSection({ docker }: { docker: Docker }) {
   const visible = all.filter((v) => showAnon || !v.anonymous);
   const groups = groupVolumes(visible);
   const unusedByApps = visible.filter((v) => v.orphan).length;
+  // The count beside the Docker page's jump link: named volumes, like the
+  // list shows by default.
+  const named = items === null ? null : all.length - anonCount;
+  useEffect(() => onCount?.(named), [onCount, named]);
 
   return (
     <Section

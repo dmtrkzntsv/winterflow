@@ -92,7 +92,7 @@ describe("AddBackupDialog", () => {
     expect(onAdd).toHaveBeenCalledWith(expect.objectContaining({ name: "data", storage: "disk", enabled: true }));
   });
 
-  it("points to Settings → Storages and can't add when the server has no storage", async () => {
+  it("points to Settings → Storage and can't add when the server has no storage", async () => {
     const user = userEvent.setup({ delay: null });
     const onAdd = renderDialog(targets, async () => []);
     const link = await screen.findByRole("link", { name: "Add storage" });

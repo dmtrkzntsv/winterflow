@@ -75,6 +75,11 @@ export function useSharedVariablesSettings(api: SharedVariablesApi, serverId: st
 
   // Only the latest request's answer may land.
   const token = useRef(0);
+  // The active scope, read by a load started from an older render: a save
+  // that finishes after a server switch must not reload the old server's
+  // listing (and so win over the new one's); it reloads the new one's.
+  const activeScope = useRef(scopeKey);
+  activeScope.current = scopeKey;
 
   const fetchPage = useCallback(async (): Promise<Page> => {
     const [org, server, keys] = await Promise.all([
@@ -112,7 +117,11 @@ export function useSharedVariablesSettings(api: SharedVariablesApi, serverId: st
     [scopeKey],
   );
 
-  const load = useCallback(async () => {
+  // latestLoad is the active scope's load: an org-wide write that finishes
+  // after a server switch refreshes the new server's listing instead.
+  const latestLoad = useRef<() => Promise<void>>(async () => {});
+  const load = useCallback(async (): Promise<void> => {
+    if (activeScope.current !== scopeKey) return latestLoad.current();
     const mine = ++token.current;
     try {
       const page = await fetchPage();
@@ -120,7 +129,10 @@ export function useSharedVariablesSettings(api: SharedVariablesApi, serverId: st
     } catch (e) {
       if (mine === token.current) failed(e);
     }
-  }, [fetchPage, apply, failed]);
+  }, [fetchPage, apply, failed, scopeKey]);
+  useEffect(() => {
+    latestLoad.current = load;
+  }, [load]);
 
   useEffect(() => {
     let mounted = true;

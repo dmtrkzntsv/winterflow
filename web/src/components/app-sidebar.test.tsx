@@ -15,10 +15,12 @@ import { stubViewport } from "@/test/media";
 const ALPHA = { id: "s1", organizationId: "o", name: "Alpha", createdAt: "", lastSeenAt: null, capabilities: {} };
 let activeServerId: string | null = "s1";
 let unread = 0;
+let otherServers: (typeof ALPHA)[] = [];
+let moreApps: { id: string; serverId: string; name: string; version: string; icon: string; color: string; createdAt: string }[] = [];
 
 vi.mock("@/context/use-servers", () => ({
   useServers: () => ({
-    servers: activeServerId ? [ALPHA] : [],
+    servers: activeServerId ? [ALPHA, ...otherServers] : [],
     activeServer: activeServerId ? ALPHA : null,
     activeServerId,
     selectServer: vi.fn(),
@@ -32,6 +34,7 @@ vi.mock("@/context/use-apps", () => ({
     apps: [
       { id: "a1", serverId: "s1", name: "Shop", version: "1", icon: "", color: "", createdAt: "" },
       { id: "a2", serverId: "s2", name: "Elsewhere", version: "1", icon: "", color: "", createdAt: "" },
+      ...moreApps,
     ],
     statusByApp: { a1: 1 },
     loading: false,
@@ -90,14 +93,19 @@ describe("AppSidebar", () => {
   afterEach(() => {
     activeServerId = "s1";
     unread = 0;
+    otherServers = [];
+    moreApps = [];
     setOpenMobile.mockClear();
     toggleSidebar.mockClear();
   });
 
-  it("has a visible control that collapses and expands the sidebar", async () => {
+  it("has a visible control beside the switcher that collapses and expands the sidebar", async () => {
     const user = userEvent.setup();
     const { unmount } = renderAt("/server/s1");
-    await user.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+    const collapse = screen.getByRole("button", { name: "Collapse sidebar" });
+    // In the header, next to the switcher, not down by the account.
+    expect(collapse.closest('[data-sidebar="header"]')).not.toBeNull();
+    await user.click(collapse);
     expect(toggleSidebar).toHaveBeenCalledTimes(1);
     unmount();
     renderAt("/server/s1", false, "collapsed");
@@ -117,6 +125,33 @@ describe("AppSidebar", () => {
     expect(screen.getByRole("link", { name: "Shop, Running" })).toBeInTheDocument();
     expect(screen.queryByText("Elsewhere")).not.toBeInTheDocument();
     expect(screen.queryByText("Dashboard")).not.toBeInTheDocument();
+  });
+
+  it("keeps Monitoring, Inbox and Templates together with Settings at the bottom", () => {
+    otherServers = [{ ...ALPHA, id: "s2", name: "Beta" }];
+    renderAt("/server/s1");
+    const bottom = screen.getByTestId("bottom-nav");
+    expect(within(bottom).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual([
+      "/server/s1/monitoring",
+      "/inbox",
+      "/templates",
+      "/settings",
+    ]);
+    expect(screen.queryByText("Organization")).not.toBeInTheDocument();
+  });
+
+  it("lists the first apps, the open one wherever it sits, and All apps (N) for the rest", () => {
+    moreApps = Array.from({ length: 10 }, (_, i) => ({
+      id: `m${i}`, serverId: "s1", name: `More ${i}`, version: "1", icon: "", color: "", createdAt: "",
+    }));
+    renderAt("/server/s1/app/m9");
+    const hrefs = screen.getAllByRole("link").map((a) => a.getAttribute("href"));
+    expect(hrefs.filter((h) => h?.startsWith("/server/s1/app/"))).toEqual([
+      "/server/s1/app/a1",
+      ...Array.from({ length: 7 }, (_, i) => `/server/s1/app/m${i}`),
+      "/server/s1/app/m9",
+    ]);
+    expect(screen.getByRole("link", { name: "All apps (11)" })).toHaveAttribute("href", "/server/s1");
   });
 
   it.each([

@@ -105,22 +105,32 @@ describe("InboxPage", () => {
   it("is org-wide with a way to the notification settings and Mark all as read", async () => {
     renderPage();
     expect(screen.getByRole("heading", { level: 1, name: "Inbox" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Notification settings/ })).toHaveAttribute("href", "/settings/notifications");
+    expect(await screen.findByRole("link", { name: /Notification settings/ })).toHaveAttribute(
+      "href",
+      "/settings/notifications",
+    );
+    expect(screen.queryByText(/Alerts only show here/)).not.toBeInTheDocument();
     await userEvent.setup().click(screen.getByRole("button", { name: "Mark all as read" }));
     expect(markAllRead).toHaveBeenCalled();
   });
 
-  it("says once, under the header, that alerts only show here without a channel", async () => {
-    const { unmount } = renderPage({ channels: [] });
+  it("without a channel, prompts to add one instead of the header link", async () => {
+    renderPage({ channels: [] });
+    await screen.findByRole("region", { name: "Today" });
     const hint = await screen.findByText(/Alerts only show here/);
     expect(within(hint).getByRole("link", { name: "Add a notification channel →" })).toHaveAttribute(
       "href",
       "/settings/notifications",
     );
-    unmount();
-    renderPage();
-    await screen.findByRole("region", { name: "Today" });
-    expect(screen.queryByText(/Alerts only show here/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Notification settings/ })).not.toBeInTheDocument();
+    expect(screen.getAllByText(/Alerts only show here/)).toHaveLength(1);
+  });
+
+  it("puts the channel prompt in the empty state when there is nothing to list", async () => {
+    renderPage({ events: [], active: [], channels: [] });
+    await screen.findByText("No alerts yet. You'll see them here when something needs attention.");
+    expect(await screen.findAllByRole("link", { name: "Add a notification channel →" })).toHaveLength(1);
+    expect(screen.queryByRole("link", { name: /Notification settings/ })).not.toBeInTheDocument();
   });
 
   it("offers Mark all as read only when something is unread", () => {
@@ -234,10 +244,15 @@ describe("InboxPage", () => {
     expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
   });
 
-  it("says all is quiet when there is nothing", async () => {
+  it("says what each filter has nothing of", async () => {
     renderPage({ events: [], active: [] });
     expect(
-      await screen.findByText("All quiet. You'll see alerts here when something needs attention."),
+      await screen.findByText("No alerts yet. You'll see them here when something needs attention."),
     ).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("radio", { name: "Firing" }));
+    expect(await screen.findByText("Nothing is firing right now.")).toBeInTheDocument();
+    await user.click(screen.getByRole("radio", { name: "Resolved" }));
+    expect(await screen.findByText("No resolved alerts yet.")).toBeInTheDocument();
   });
 });

@@ -1,5 +1,5 @@
 import { useLocation } from "react-router-dom";
-import { Plus } from "lucide-react";
+import { LayoutGrid, Plus } from "lucide-react";
 
 import { useNewAppOpener } from "@/components/new-app/new-app-opener";
 import { SidebarLink } from "@/components/sidebar-link";
@@ -9,12 +9,18 @@ import { useSidebar } from "@/components/ui/use-sidebar";
 import { useApps } from "@/context/use-apps";
 import { useServers } from "@/context/use-servers";
 import { appLabel } from "@/lib/kpi";
-import { appPath } from "@/lib/routes";
+import { appPath, appsPath } from "@/lib/routes";
+import { isNavActive } from "@/lib/nav";
 import { appStatus } from "@/lib/status";
 import { cn } from "@/lib/utils";
 
-// NavApps is the live app list under Apps: each app of the active server
-// with its status dot, then New app, which opens the shell's chooser (the
+// SIDEBAR_APPS is how many apps the sidebar lists before "All apps (N)":
+// a big server shouldn't push the organization's pages out of sight.
+export const SIDEBAR_APPS = 8;
+
+// NavApps is the live app list under Apps: the active server's first
+// SIDEBAR_APPS apps (and the open one, wherever it sits) with their status
+// dots, "All apps (N)" when there are more, then New app, which opens the shell's chooser (the
 // same as the Apps page's button; it lives above the sidebar, so closing
 // the phone sheet first leaves it open). Hidden when the sidebar is
 // collapsed to icons.
@@ -26,6 +32,10 @@ export function NavApps() {
   const openNewApp = useNewAppOpener();
   if (!activeServerId) return null;
   const serverApps = apps.filter((app) => app.serverId === activeServerId);
+  const shown = serverApps.filter(
+    (app, i) => i < SIDEBAR_APPS || isNavActive(pathname, appPath(activeServerId, app.id), true),
+  );
+  const hidden = serverApps.length - shown.length;
 
   return (
     <SidebarMenuSub>
@@ -34,7 +44,7 @@ export function NavApps() {
           <span className="px-2 text-xs text-muted-foreground">Loading…</span>
         </SidebarMenuSubItem>
       ) : null}
-      {serverApps.map((app) => {
+      {shown.map((app) => {
         const to = appPath(activeServerId, app.id);
         const status = appStatus(statusByApp[app.id], Boolean(deployFailures?.[app.id]));
         return (
@@ -51,6 +61,16 @@ export function NavApps() {
           </SidebarMenuSubItem>
         );
       })}
+      {hidden > 0 ? (
+        <SidebarMenuSubItem>
+          <SidebarMenuSubButton asChild className="text-muted-foreground max-lg:h-10">
+            <SidebarLink to={appsPath(activeServerId)}>
+              <LayoutGrid />
+              <span>All apps ({serverApps.length})</span>
+            </SidebarLink>
+          </SidebarMenuSubButton>
+        </SidebarMenuSubItem>
+      ) : null}
       {openNewApp ? (
         <SidebarMenuSubItem>
           <SidebarMenuSubButton asChild className="text-muted-foreground max-lg:h-10">

@@ -16,6 +16,16 @@ import { apiFetch, dispatchCommand } from "@/lib/api";
 import type { BackupHealth } from "@/lib/backups";
 import { forgetAppDetail } from "@/hooks/use-app-detail";
 import { settleLateCreate } from "@/lib/held-creates";
+import {
+  DEPLOY_FAILURE_PREFIX,
+  FAILED_ELSEWHERE,
+  FAILURE_TTL_MS,
+  forgetDeployFailures,
+  isExpired,
+  loadDeployFailures,
+  rememberDeployFailure,
+  type Failure,
+} from "@/lib/deploy-failures";
 import { forgetRevisions } from "@/lib/revisions";
 import { createSharedVariablesApi, type VarsReloaded } from "@/lib/shared-variables";
 import { splitStatus, type AppStatusWire, type ContainerStatusWire } from "@/lib/app-status";
@@ -89,10 +99,21 @@ export function AppsProvider({ children }: { children: ReactNode }) {
   const { subscribe, waitFor, connected } = useNotifications();
   const [apps, setApps] = useState<App[]>([]);
   const [statusByApp, setStatusByApp] = useState<Record<string, number>>({});
+  // When the latest status report arrived: set on every report, even one
+  // that changes nothing (statusByApp then keeps its identity).
+  const [reportAt, setReportAt] = useState(0);
   const [staleVarsByApp, setStaleVarsByApp] = useState<Record<string, string[]>>({});
   const [backupsByApp, setBackupsByApp] = useState<Record<string, BackupHealth[]>>({});
   const [containersByApp, setContainersByApp] = useState<Record<string, ContainerStatusWire[]>>({});
-  const [deployFailures, setDeployFailures] = useState<Record<string, string>>({});
+  // Remembered across reloads (lib/deploy-failures): the API keeps none.
+  // error is known only in the tab that saw the failure; storage keeps the time.
+  const [failures, setFailures] = useState<Record<string, Failure & { error?: string }>>(loadDeployFailures);
+  const deployFailures = useMemo(
+    () => Object.fromEntries(Object.entries(failures).map(([id, f]) => [id, f.error || FAILED_ELSEWHERE])),
+    [failures],
+  );
+  const failuresRef = useRef(failures);
+  failuresRef.current = failures;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(false);
@@ -108,28 +129,60 @@ export function AppsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const noteDeployFailure = useCallback((appId: string, error: string) => {
-    setDeployFailures((prev) => ({ ...prev, [appId]: error }));
+    const at = Date.now();
+    rememberDeployFailure(appId, at);
+    setFailures((prev) => ({ ...prev, [appId]: { at, error } }));
+  }, []);
+  // dropFailures forgets the given apps' failures, here and in storage.
+  const dropFailures = useCallback((ids: readonly string[]) => {
+    if (ids.length === 0) return;
+    forgetDeployFailures(ids);
+    setFailures((prev) => {
+      if (!ids.some((id) => id in prev)) return prev;
+      const next = { ...prev };
+      for (const id of ids) delete next[id];
+      return next;
+    });
   }, []);
   // clearDeployFailure drops an app's failed deploy: it runs now, or a
   // later deploy of it went through.
-  const clearDeployFailure = useCallback((appId: string) => {
-    setDeployFailures((prev) => {
-      if (!(appId in prev)) return prev;
-      const next = { ...prev };
-      delete next[appId];
-      return next;
-    });
-  }, []);
-  // A status report showing a failed app running ends its failure.
+  const clearDeployFailure = useCallback((appId: string) => dropFailures([appId]), [dropFailures]);
+  // Another tab noted or cleared one: read them again, keeping the error
+  // text this tab knows for a failure that is still there.
   useEffect(() => {
-    setDeployFailures((prev) => {
-      const done = Object.keys(prev).filter((id) => statusByApp[id] === AppStatusCode.Active);
-      if (done.length === 0) return prev;
-      const next = { ...prev };
-      for (const id of done) delete next[id];
-      return next;
-    });
-  }, [statusByApp]);
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== null && !e.key.startsWith(DEPLOY_FAILURE_PREFIX)) return;
+      setFailures((prev) => {
+        const next: Record<string, Failure & { error?: string }> = loadDeployFailures();
+        for (const [id, f] of Object.entries(next)) if (prev[id]?.at === f.at) next[id] = prev[id];
+        return next;
+      });
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+  // A status report received after a failure was noted, showing the app
+  // running, ends it. A failure noted while the last report read the app as
+  // running (a failed create can leave containers up) holds until the next
+  // report, changed or not.
+  useEffect(() => {
+    const done = Object.entries(failuresRef.current)
+      .filter(([id, f]) => reportAt > f.at && statusByApp[id] === AppStatusCode.Active)
+      .map(([id]) => id);
+    dropFailures(done);
+  }, [reportAt, statusByApp, dropFailures]);
+  // A failure lets go once past its expiry, in a tab that stays open too
+  // (one timer, for the soonest).
+  useEffect(() => {
+    const ats = Object.values(failures).map((f) => f.at);
+    if (ats.length === 0) return;
+    const wait = Math.max(0, Math.min(...ats) + FAILURE_TTL_MS - Date.now()) + 1000;
+    const timer = window.setTimeout(() => {
+      const now = Date.now();
+      dropFailures(Object.entries(failuresRef.current).filter(([, f]) => isExpired(f, now)).map(([id]) => id));
+    }, Math.min(wait, 2 ** 31 - 1));
+    return () => window.clearTimeout(timer);
+  }, [failures, dropFailures]);
 
   // loadApps reads the DB-backed list synchronously (no agent hop).
   const loadApps = useCallback(async (): Promise<App[]> => {
@@ -203,6 +256,10 @@ export function AppsProvider({ children }: { children: ReactNode }) {
       }
       return;
     }
+    // The API answers with the agent's last report, older than the answer:
+    // it counts from when it was asked for, so a failure noted while the
+    // request was in flight isn't cleared by it.
+    const asked = Date.now();
     try {
       const res = await apiFetch(
         `${base}/api/v1/app/get-apps-status?server_id=${encodeURIComponent(activeServerId)}`,
@@ -213,6 +270,7 @@ export function AppsProvider({ children }: { children: ReactNode }) {
       if (!mounted.current) return;
       const { status, stale, backups, containers } = splitStatus(result.data?.apps);
       setStatusByApp(keepIfSame(status));
+      setReportAt(asked);
       setStaleVarsByApp(keepIfSame(stale));
       setBackupsByApp(keepIfSame(backups));
       setContainersByApp(keepIfSame(containers));
@@ -278,6 +336,7 @@ export function AppsProvider({ children }: { children: ReactNode }) {
       if (!p?.server_id || p.server_id !== activeServerId) return;
       const { status, stale, backups, containers } = splitStatus(p.apps);
       setStatusByApp(keepIfSame(status));
+      setReportAt(Date.now());
       setStaleVarsByApp(keepIfSame(stale));
       setBackupsByApp(keepIfSame(backups));
       setContainersByApp(keepIfSame(containers));

@@ -7,7 +7,8 @@ import { ChartEmpty } from "@/components/chart-parts";
 import { DataFreshness } from "@/components/data-freshness";
 import { EmptyState } from "@/components/empty-state";
 import { ChartCardSkeleton, MetricChartCard, type ChartSeries } from "@/components/metric-chart";
-import { AppsNowCard, DisksCard, NowStrip, type NowItem } from "@/components/monitoring/overview-cards";
+import { AppsNowCard, DisksCard } from "@/components/monitoring/overview-cards";
+import { NowStrip } from "@/components/now-strip";
 import { ProcessesTab } from "@/components/monitoring/processes-tab";
 import { PageHeader } from "@/components/page-header";
 import { RangeMenu } from "@/components/range-menu";
@@ -19,7 +20,7 @@ import { useApps } from "@/context/use-apps";
 import { useServers } from "@/context/use-servers";
 import { useMetricsOverview, useServerMetrics } from "@/hooks/use-metrics";
 import { useTabParam } from "@/hooks/use-tab-param";
-import { appLabel, diskTone, kpiNow, latestValue, withNetTotal } from "@/lib/kpi";
+import { appLabel, hottestSensor, kpiNow, latestValue, nowItems, withNetTotal } from "@/lib/kpi";
 import {
   chartColor,
   dockerDiskUsage,
@@ -37,7 +38,6 @@ import {
   type MetricPoint,
   type MetricsMode,
   type MetricsRange,
-  type ServerSample,
 } from "@/lib/metrics";
 
 // withPercents adds memory and swap as percentages of their totals (avg and
@@ -64,13 +64,6 @@ function withDiskIO(points: MetricPoint[]): MetricPoint[] {
       ? { ...p, disk_io_bps: (p.disk_read_bps ?? 0) + (p.disk_write_bps ?? 0) }
       : p,
   );
-}
-
-// hottest is the live sample's hottest sensor.
-function hottest(latest: ServerSample | undefined): number | undefined {
-  const vals = Object.values(latest?.temps ?? {}).filter((v) => Number.isFinite(v));
-  if (vals.length) return Math.max(...vals);
-  return latest?.temp;
 }
 
 // hottestRow is the range's newest temperature row's hottest sensor, the
@@ -217,25 +210,14 @@ export default function MonitoringPage() {
   const ioWrite = hasLiveIO ? (latest?.disk_write_bps ?? 0) : latestValue(ioRows, "disk_write_bps");
   const ioTotal = hasLiveIO ? (ioRead ?? 0) + (ioWrite ?? 0) : latestValue(ioRows, "disk_io_bps");
   const disk = fullestDisk(latest?.disks);
-  const tempNow = hottest(latest) ?? hottestRow(temps.rows);
-  const strip: NowItem[] = [
-    { label: "CPU", value: formatPercent(now.cpu) },
-    {
-      label: "Memory",
-      value: formatPercent(now.mem_pct),
-      detail: memTotal ? formatSize(memUsed) + " of " + formatSize(memTotal) : undefined,
-    },
-    {
-      label: "Disk",
-      value: formatPercent(now.disk_pct),
-      detail: disk && (latest?.disks?.length ?? 0) > 1 ? disk.mount : undefined,
-      tone: diskTone(now.disk_pct),
-    },
-    { label: "Load", value: now.load1 !== undefined ? now.load1.toFixed(2) : "–" },
-    ...(tempNow !== undefined ? [{ label: "Temp", value: formatTemp(tempNow) }] : []),
-    { label: "Network", value: formatRate(now.net_bps) },
-    { label: "Disk I/O", value: formatRate(ioTotal) },
-  ];
+  const strip = nowItems({
+    ...now,
+    mem_used: memUsed,
+    mem_total: memTotal,
+    disk_mount: disk && (latest?.disks?.length ?? 0) > 1 ? disk.mount : undefined,
+    io_bps: ioTotal,
+    temp: hottestSensor(latest) ?? hottestRow(temps.rows),
+  });
 
   return (
     <div className="space-y-6">

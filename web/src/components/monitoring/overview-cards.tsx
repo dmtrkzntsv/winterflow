@@ -17,44 +17,6 @@ function fillClass(pct: number): string {
   return "bg-primary/70";
 }
 
-export type NowItem = {
-  label: string;
-  value: string;
-  // detail is a muted note after the value ("2.1 GB of 8 GB", "/srv").
-  detail?: string;
-  // warn/bad put a coloured dot before the label: worth a look, a problem.
-  tone?: "warn" | "bad";
-};
-
-// NowStrip is the page's one line of live figures, everything at a glance;
-// the widgets under it carry the trends. On a narrow screen it wraps.
-export function NowStrip({ items }: { items: NowItem[] }) {
-  return (
-    <dl
-      data-testid="now-strip"
-      className="flex flex-wrap items-baseline gap-x-6 gap-y-2 rounded-lg border bg-card px-4 py-2.5 text-sm"
-    >
-      {items.map((it) => (
-        <div key={it.label} className="flex min-w-0 items-baseline gap-1.5">
-          <dt className="flex items-center gap-1.5 self-center text-xs text-muted-foreground">
-            {it.tone ? (
-              <span aria-hidden className={cn("size-1.5 rounded-full", TONE_DOT_CLASS[it.tone])} />
-            ) : null}
-            {it.label}
-            {it.tone ? <span className="sr-only">{it.tone === "bad" ? "(critical)" : "(high)"}</span> : null}
-          </dt>
-          <dd className="font-semibold tabular-nums">
-            {it.value}
-            {it.detail ? (
-              <span className="ml-1.5 text-xs font-normal text-muted-foreground">{it.detail}</span>
-            ) : null}
-          </dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-
 function Bar({ pct, className, label }: { pct: number; className: string; label: string }) {
   return (
     <div

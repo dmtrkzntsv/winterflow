@@ -61,7 +61,8 @@ active server's page on a desktop (round 2 ruling).
 - **Server Docker page:** section counts and jump links; "Other networks" folded with a count.
 - **Monitoring (user request):** nothing folded ("More details" is gone). One compact line of
   live figures leads (CPU, memory used of total, the fullest disk with a dot past 80%/90%, load,
-  the hottest sensor, network, disk I/O; it wraps on a phone), and every widget follows: the four
+  the hottest sensor, network, disk I/O; it wraps on a phone; the Apps page shows the same line, with the way to
+  Monitoring), and every widget follows: the four
   host charts (CPU, Memory, Network, Disk I/O, with no figures of their own), replacing the tile
   row that repeated the charts; **Storage** (each disk with a usage bar, amber past 80%, red past
   90%; Docker disk usage with the reclaimable figure beside the total) replaces the flat Disk

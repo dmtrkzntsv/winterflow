@@ -135,7 +135,8 @@ describe("ServerSwitcher", () => {
     expect(within(menu).queryByText("Beta")).not.toBeInTheDocument();
     expect(within(menu).queryByText("Add server")).not.toBeInTheDocument();
     const cloud = within(menu).getByRole("menuitem", { name: /Winterflow Cloud/ });
-    expect(cloud).toHaveAttribute("href", "https://winterflow.io/");
+    expect(WINTERFLOW_CLOUD_URL).toBe("https://winterflow.io/");
+    expect(cloud).toHaveAttribute("href", WINTERFLOW_CLOUD_URL);
     expect(cloud).toHaveAttribute("target", "_blank");
     expect(onAddServer).not.toHaveBeenCalled();
   });

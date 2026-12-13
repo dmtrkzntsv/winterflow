@@ -256,6 +256,10 @@ export function AppsProvider({ children }: { children: ReactNode }) {
       }
       return;
     }
+    // The API answers with the agent's last report, older than the answer:
+    // it counts from when it was asked for, so a failure noted while the
+    // request was in flight isn't cleared by it.
+    const asked = Date.now();
     try {
       const res = await apiFetch(
         `${base}/api/v1/app/get-apps-status?server_id=${encodeURIComponent(activeServerId)}`,
@@ -266,7 +270,7 @@ export function AppsProvider({ children }: { children: ReactNode }) {
       if (!mounted.current) return;
       const { status, stale, backups, containers } = splitStatus(result.data?.apps);
       setStatusByApp(keepIfSame(status));
-      setReportAt(Date.now());
+      setReportAt(asked);
       setStaleVarsByApp(keepIfSame(stale));
       setBackupsByApp(keepIfSame(backups));
       setContainersByApp(keepIfSame(containers));

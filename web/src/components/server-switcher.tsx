@@ -23,7 +23,7 @@ import { shortcutLabel } from "@/lib/keyboard";
 import { serverStatus } from "@/lib/status";
 
 // WINTERFLOW_CLOUD_URL is where the standalone switcher's Cloud entry leads.
-export const WINTERFLOW_CLOUD_URL = "https://winterflow.io/cloud/";
+export const WINTERFLOW_CLOUD_URL = "https://winterflow.io/";
 
 const LOGO_BOX =
   "bg-white text-sidebar-primary-soft flex aspect-square size-8 items-center justify-center rounded-lg border border-sidebar-border/50";

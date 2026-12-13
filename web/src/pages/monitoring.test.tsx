@@ -168,9 +168,12 @@ describe("MonitoringPage", { timeout: 20_000 }, () => {
     data!.apps = [
       { app_id: "app-2-unnamed", points: [{ t: 0, cpu: 0.04, mem_used: 2048 }] },
       { app_id: "app-1", points: [{ t: 0, cpu: 12, mem_used: 4096 }] },
+      { app_id: "gone", points: [{ t: 0, cpu: 1, mem_used: 1024 }] },
     ];
     renderPage();
     const card = screen.getByTestId("apps-now");
+    // An app deleted within the range is listed but opens nothing.
+    expect(card).toHaveTextContent("Removed app");
     const links = within(card).getAllByRole("link");
     expect(links.map((l) => l.textContent)).toEqual(["Nextcloud", appLabel("")]);
     expect(links[0]).toHaveAttribute("href", "/server/s1/app/app-1");
@@ -309,6 +312,18 @@ describe("MonitoringPage", { timeout: 20_000 }, () => {
     expect(strip).toHaveTextContent("Disk I/O4.0 KB/s");
     expect(screen.getByTestId("disks-card")).toHaveTextContent("1 B of 4 B");
     expect(screen.getByTestId("disks-card")).toHaveTextContent("25%");
+  });
+
+  it("falls back to the range for disk and disk I/O when there is no live sample, in either mode", async () => {
+    data!.points = [
+      { t: 0, disk_pct: 70, disk_read_bps: 1024, disk_write_bps: 1024, disk_read_bps_max: 9999, disk_write_bps_max: 9999 },
+    ];
+    renderPage();
+    const strip = screen.getByTestId("now-strip");
+    expect(strip).toHaveTextContent("Disk70%");
+    expect(strip).toHaveTextContent("Disk I/O2.0 KB/s");
+    await userEvent.click(screen.getByRole("radio", { name: "Peak" }));
+    expect(screen.getByTestId("now-strip")).toHaveTextContent("Disk I/O2.0 KB/s");
   });
 
   it("states freshness and re-fetches on refresh", async () => {

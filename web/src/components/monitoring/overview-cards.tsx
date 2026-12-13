@@ -115,7 +115,8 @@ export function DisksCard({ disks }: { disks: Disk[] | null | undefined }) {
   );
 }
 
-type AppNow = { id: string; name: string; cpu?: number; mem?: number };
+// known is false for an app deleted within the range: listed, not linked.
+type AppNow = { id: string; name: string; known: boolean; cpu?: number; mem?: number };
 
 // cpuText is an app's CPU share: an idle app reads "<0.1%", not "0.0%".
 function cpuText(v: number | undefined): string {
@@ -139,7 +140,8 @@ export function AppsNowCard({
   const rows: AppNow[] = series
     .map((a) => {
       const p = lastPoint(a.points);
-      return { id: a.app_id, name: appLabel(names.get(a.app_id)), cpu: p?.cpu, mem: p?.mem_used };
+      const name = names.get(a.app_id);
+      return { id: a.app_id, name: name !== undefined ? appLabel(name) : "Removed app", known: name !== undefined, cpu: p?.cpu, mem: p?.mem_used };
     })
     .sort((a, b) => (b.mem ?? -1) - (a.mem ?? -1));
   const maxMem = Math.max(0, ...rows.map((r) => r.mem ?? 0));
@@ -163,12 +165,16 @@ export function AppsNowCard({
             {rows.map((r) => (
               <tr key={r.id} className="border-t border-border/60">
                 <td className="py-2 pr-3">
-                  <Link
-                    to={appPath(serverId, r.id)}
-                    className="block truncate rounded-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    {r.name}
-                  </Link>
+                  {r.known ? (
+                    <Link
+                      to={appPath(serverId, r.id)}
+                      className="block truncate rounded-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      {r.name}
+                    </Link>
+                  ) : (
+                    <span className="block truncate text-muted-foreground">{r.name}</span>
+                  )}
                 </td>
                 <td className="py-2 pr-3 text-right tabular-nums">{cpuText(r.cpu)}</td>
                 <td className="py-2">

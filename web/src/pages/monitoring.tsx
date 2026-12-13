@@ -196,7 +196,9 @@ export default function MonitoringPage() {
   const cpuRows = rows(["cpu", "load1"]);
   const memRows = rows(["mem_pct"]);
   const netRows = rows(["net_bps", "net_rx_bps", "net_tx_bps"]);
-  const ioRows = rows(["disk_io_bps", "disk_read_bps", "disk_write_bps"]);
+  // The fallback reads average buckets whatever the chart mode: read and
+  // write peaks added together may not have happened at once.
+  const ioRows = toChartRows(points, interval, ["disk_io_bps", "disk_read_bps", "disk_write_bps"], "avg");
   // Headline figures are live (the overview's latest sample) on every range;
   // the charts carry the trend.
   const now = kpiNow(latest, {
@@ -206,6 +208,7 @@ export default function MonitoringPage() {
     net_rx_bps: latestValue(netRows, "net_rx_bps"),
     net_tx_bps: latestValue(netRows, "net_tx_bps"),
     load1: latestValue(cpuRows, "load1"),
+    disk_pct: latestValue(rows(["disk_pct"]), "disk_pct"),
   });
   const memTotal = latest?.mem_total ?? last?.mem_total;
   const memUsed = latest?.mem_total ? latest.mem_used : last?.mem_used;
@@ -352,7 +355,7 @@ export default function MonitoringPage() {
                   <MetricChartCard
                     height="fill"
                     title="Load"
-                    description="Processes running or waiting for the CPU, averaged over 1, 5 and 15 minutes."
+                    description="Processes running or waiting for the CPU, plus those blocked on disk or network I/O, averaged over 1, 5 and 15 minutes."
                     rows={rows(["load1", "load5", "load15"])}
                     series={[s("load1", "1 min", 0), s("load5", "5 min", 1), s("load15", "15 min", 2)]}
                     format={(v) => v.toFixed(2)}

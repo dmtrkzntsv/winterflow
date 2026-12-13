@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { Check, ChevronsUpDown, Cloud, ExternalLink, Plus } from "lucide-react";
 
 import { LogoSpinner } from "@/components/app-logo";
@@ -27,8 +28,17 @@ export const WINTERFLOW_CLOUD_URL = "https://winterflow.io/cloud/";
 const LOGO_BOX =
   "bg-white text-sidebar-primary-soft flex aspect-square size-8 items-center justify-center rounded-lg border border-sidebar-border/50";
 
-function Logo() {
-  return <LogoSpinner size="md" containerClassName={LOGO_BOX} iconClassName="text-sidebar-primary-soft" />;
+function Logo({ spinSignal }: { spinSignal?: number }) {
+  return (
+    <LogoSpinner size="md" containerClassName={LOGO_BOX} iconClassName="text-sidebar-primary-soft" spinSignal={spinSignal} />
+  );
+}
+
+// useLogoSpin spins the logo while the pointer enters anywhere on the
+// switcher, the same spin as hovering the logo itself.
+function useLogoSpin() {
+  const [spin, setSpin] = useState(0);
+  return { spin, onMouseEnter: () => setSpin((n) => n + 1) };
 }
 
 // placeholderRow keeps the header stable (icon + two lines) while servers
@@ -58,6 +68,7 @@ function placeholderRow(title: string, subtitle: string) {
 export function ServerSwitcher({ onAddServer }: { onAddServer?: () => void }) {
   const { isMobile, setOpenMobile } = useSidebar();
   const { servers, activeServer, selectServer, statusByServer, loading } = useServers();
+  const logoSpin = useLogoSpin();
 
   if (!activeServer) {
     // Never collapse to nothing while loading or before the first server.
@@ -90,9 +101,10 @@ export function ServerSwitcher({ onAddServer }: { onAddServer?: () => void }) {
             <DropdownMenuTrigger asChild>
               <SidebarMenuButton
                 size="lg"
+                onMouseEnter={logoSpin.onMouseEnter}
                 className="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
               >
-                <Logo />
+                <Logo spinSignal={logoSpin.spin} />
                 <div className="grid flex-1 text-left text-sm leading-tight">
                   <span className="truncate font-medium">{activeServer.name}</span>
                   <span className="truncate text-xs text-muted-foreground">This server</span>
@@ -148,9 +160,10 @@ export function ServerSwitcher({ onAddServer }: { onAddServer?: () => void }) {
           <DropdownMenuTrigger asChild>
             <SidebarMenuButton
               size="lg"
+              onMouseEnter={logoSpin.onMouseEnter}
               className="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
             >
-              <Logo />
+              <Logo spinSignal={logoSpin.spin} />
               <div className="grid flex-1 text-left text-sm leading-tight">
                 <span className="truncate font-medium">{activeServer.name}</span>
                 <span className="flex items-center gap-1.5 truncate text-xs text-muted-foreground">

@@ -459,13 +459,13 @@ export function DockerSettings({ docker }: { docker: Docker }) {
         <PageHeader title="Docker" subtitle="Registries, networks and volumes on this server." />
         <JumpLinks counts={counts} />
       </div>
-      <div id={anchor("registries")} tabIndex={-1} className="scroll-mt-6 rounded-md focus:outline-none">
+      <div id={anchor("registries")} tabIndex={-1} className="scroll-mt-20 rounded-md focus:outline-none lg:scroll-mt-6">
         <RegistriesSection docker={docker} onCount={setRegistries} />
       </div>
-      <div id={anchor("networks")} tabIndex={-1} className="scroll-mt-6 rounded-md focus:outline-none">
+      <div id={anchor("networks")} tabIndex={-1} className="scroll-mt-20 rounded-md focus:outline-none lg:scroll-mt-6">
         <NetworksSection docker={docker} onCount={setNetworks} />
       </div>
-      <div id={anchor("volumes")} tabIndex={-1} className="scroll-mt-6 rounded-md focus:outline-none">
+      <div id={anchor("volumes")} tabIndex={-1} className="scroll-mt-20 rounded-md focus:outline-none lg:scroll-mt-6">
         <VolumesSection docker={docker} onCount={setVolumes} />
       </div>
     </div>

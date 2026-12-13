@@ -114,6 +114,16 @@ describe("ServerSwitcher", () => {
     expect(onAddServer).toHaveBeenCalled();
   });
 
+  it("spins the logo when the pointer enters anywhere on the switcher", async () => {
+    const user = userEvent.setup();
+    renderSwitcher();
+    const button = screen.getAllByRole("button")[0];
+    const spinner = button.querySelector(".logo-spin-hover")!;
+    expect(spinner).not.toHaveClass("logo-spin-active");
+    await user.hover(within(button).getByText("Alpha"));
+    expect(spinner).toHaveClass("logo-spin-active");
+  });
+
   it("names the one server on a standalone install and offers Winterflow Cloud in its menu", async () => {
     standalone = true;
     const user = userEvent.setup();

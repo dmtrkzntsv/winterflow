@@ -44,14 +44,23 @@ type LogoSpinnerProps = {
   size?: React.ComponentProps<typeof LogoIcon>['size']
   containerClassName?: string
   iconClassName?: string
+  // spinSignal starts a spin each time it changes, so a larger hover
+  // target around the logo (a whole menu button) can spin it too.
+  spinSignal?: number
 }
 
 export function LogoSpinner({
   size = 'md',
   containerClassName,
   iconClassName,
+  spinSignal = 0,
 }: LogoSpinnerProps) {
   const [isSpinning, setIsSpinning] = React.useState(false)
+  const [seenSignal, setSeenSignal] = React.useState(spinSignal)
+  if (spinSignal !== seenSignal) {
+    setSeenSignal(spinSignal)
+    if (!isSpinning) setIsSpinning(true)
+  }
 
   return (
     <div

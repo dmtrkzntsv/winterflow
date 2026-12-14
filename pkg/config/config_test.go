@@ -294,13 +294,14 @@ func TestIsAuthSupported(t *testing.T) {
 		{
 			name:     "unknown provider unsupported",
 			mode:     "standalone",
-			provider: "github",
+			provider: "gitlab",
 			want:     false,
 		},
 	}
 	authVars := []string{"AUTH_GOOGLE_CLIENT_ID", "AUTH_GOOGLE_CLIENT_SECRET", "AUTH_ENV_USERNAME", "AUTH_ENV_PASSWORD",
 		"AUTH_APPLE_CLIENT_ID", "AUTH_APPLE_TEAM_ID", "AUTH_APPLE_KEY_ID", "AUTH_APPLE_PRIVATE_KEY_PATH",
-		"AUTH_OIDC_ISSUER", "AUTH_OIDC_CLIENT_ID", "AUTH_OIDC_CLIENT_SECRET"}
+		"AUTH_OIDC_ISSUER", "AUTH_OIDC_CLIENT_ID", "AUTH_OIDC_CLIENT_SECRET",
+		"AUTH_GITHUB_CLIENT_ID", "AUTH_GITHUB_CLIENT_SECRET"}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			for _, k := range authVars {

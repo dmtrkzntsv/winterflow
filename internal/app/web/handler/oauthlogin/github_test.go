@@ -129,4 +129,10 @@ func TestGitHubTokenErrorIsProviderError(t *testing.T) {
 	if want := "/login?error=" + oauthlogin.ErrCodeProvider; loc != want {
 		t.Fatalf("redirect = %q, want %q", loc, want)
 	}
+	// The token comes, the user cannot be read.
+	gh.Set(func(g *oauthprovidertest.GitHub) { g.TokenError, g.EmailsStatus = "", http.StatusForbidden })
+	loc, resp := githubFlow(h, gh, h.client(), nil)
+	if want := "/login?error=" + oauthlogin.ErrCodeProvider; loc != want || h.sessionUser(resp) != "" {
+		t.Fatalf("redirect = %q, want %q", loc, want)
+	}
 }

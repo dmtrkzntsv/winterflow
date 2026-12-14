@@ -31,6 +31,8 @@ type GitHub struct {
 	Login  string
 	Name   string
 	Emails []GitHubEmail
+	// EmailsStatus, when set, is GET /user/emails' status (with no body).
+	EmailsStatus int
 	// TokenError makes the token endpoint answer 200 with this error.
 	TokenError string
 	codes      map[string]string // code -> PKCE challenge
@@ -48,8 +50,8 @@ func NewGitHub(t testing.TB) *GitHub {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /login/oauth/access_token", g.token)
-	mux.HandleFunc("GET /api/user", g.user)
-	mux.HandleFunc("GET /api/user/emails", g.emails)
+	mux.HandleFunc("GET /api/user", g.api(g.user))
+	mux.HandleFunc("GET /api/user/emails", g.api(g.emails))
 	g.Server = httptest.NewServer(mux)
 	t.Cleanup(g.Server.Close)
 	return g
@@ -90,10 +92,6 @@ func (g *GitHub) token(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": g.TokenError})
 		return
 	}
-	if r.Header.Get("Accept") != "application/json" {
-		http.Error(w, "the fake answers JSON only", http.StatusBadRequest)
-		return
-	}
 	code := r.PostFormValue("code")
 	challenge, ok := g.codes[code]
 	delete(g.codes, code)
@@ -116,21 +114,26 @@ func (g *GitHub) authorized(r *http.Request) bool {
 	return len(h) > 7 && h[:7] == "Bearer " && g.tokens[h[7:]]
 }
 
-func (g *GitHub) user(w http.ResponseWriter, r *http.Request) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if !g.authorized(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
+// api serves an API route to a known access token only, under the lock.
+func (g *GitHub) api(fn http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if !g.authorized(r) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		fn(w, r)
 	}
+}
+
+func (g *GitHub) user(w http.ResponseWriter, _ *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"id": g.ID, "login": g.Login, "name": g.Name})
 }
 
-func (g *GitHub) emails(w http.ResponseWriter, r *http.Request) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if !g.authorized(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+func (g *GitHub) emails(w http.ResponseWriter, _ *http.Request) {
+	if g.EmailsStatus != 0 {
+		w.WriteHeader(g.EmailsStatus)
 		return
 	}
 	_ = json.NewEncoder(w).Encode(g.Emails)

@@ -3,6 +3,9 @@ package oauthprovider_test
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -127,5 +130,50 @@ func TestGitHubExchangeRejections(t *testing.T) {
 	}
 	if _, err := c.Identify(ctx, toks, "", time.Now()); err == nil {
 		t.Fatal("user without id accepted")
+	}
+}
+
+// TestGitHubBrokenAnswers: whatever GitHub (or the network) answers that
+// is not a usable token or document fails the step, never yields claims.
+func TestGitHubBrokenAnswers(t *testing.T) {
+	ctx := context.Background()
+	answer := func(body string) string {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	at := func(token, api string) *oauthprovider.GitHubClient {
+		return oauthprovider.NewGitHubClientAt(oauthprovider.GitHubEndpoints{AuthorizeURL: "https://x", TokenURL: token, APIURL: api}, "id", "s", nil)
+	}
+	toks := model.ProviderTokens{AccessToken: "tok"}
+	for name, url := range map[string]string{
+		"not json": answer("<html>"), "no access token": answer(`{"token_type":"bearer"}`),
+		"unreachable": closed.URL, "bad url": "http://bad\x7f",
+	} {
+		if _, err := at(url, "").Exchange(ctx, "c", "v", "https://cb", time.Now()); err == nil {
+			t.Errorf("exchange, %s: accepted", name)
+		}
+	}
+	for name, url := range map[string]string{
+		"not json": answer("<html>"), "unreachable": closed.URL, "bad url": "http://bad\x7f",
+	} {
+		if _, err := at("", url).Identify(ctx, toks, "", time.Now()); err == nil {
+			t.Errorf("identify, %s: accepted", name)
+		}
+	}
+
+	// /user answers, /user/emails fails.
+	g := oauthprovidertest.NewGitHub(t)
+	g.Set(func(g *oauthprovidertest.GitHub) { g.EmailsStatus = http.StatusForbidden })
+	c := g.Client()
+	verifier := "verifier-verifier-verifier-verifier-verifier"
+	tk, err := c.Exchange(ctx, g.IssueCode(oauthprovider.PKCEChallenge(verifier)), verifier, "https://cb", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Identify(ctx, tk, "", time.Now()); err == nil || !strings.Contains(err.Error(), "/user/emails") {
+		t.Fatalf("emails refused: err = %v", err)
 	}
 }

@@ -1,5 +1,5 @@
-// Package oauthlogin is sign-in with a provider (Google, Apple, a generic
-// OpenID Connect issuer), Winterflow being the OAuth client, and the
+// Package oauthlogin is sign-in with a provider (Google, GitHub, Apple, a
+// generic OpenID Connect issuer), Winterflow being the OAuth client, and the
 // provider accounts linked to users. Ported from econumo's internal/oauth,
 // with one difference: the callback signs the browser in itself (a session
 // cookie) instead of handing a one-shot code to the SPA.

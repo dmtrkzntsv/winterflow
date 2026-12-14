@@ -56,7 +56,15 @@ type harness struct {
 
 func newHarness(t *testing.T, slot string) *harness {
 	t.Helper()
-	h := &harness{t: t, ctx: dbtest.Ctx(t), d: dbtest.Open(t), fake: oauthprovidertest.New(t), slot: slot}
+	fake := oauthprovidertest.New(t)
+	return newHarnessWith(t, slot, fake, oauthprovider.NewClient(fake.Issuer(slot, false), nil))
+}
+
+// newHarnessWith is the harness over the given provider client (fake is
+// still the OpenID fake, unused when client is another provider's).
+func newHarnessWith(t *testing.T, slot string, fake *oauthprovidertest.Fake, client oauthlogin.Client) *harness {
+	t.Helper()
+	h := &harness{t: t, ctx: dbtest.Ctx(t), d: dbtest.Open(t), fake: fake, slot: slot}
 	var err error
 	if h.users, err = userrepo.New(h.d.Tx, h.d.Driver, testLog); err != nil {
 		t.Fatal(err)
@@ -70,7 +78,7 @@ func newHarness(t *testing.T, slot string) *harness {
 	}
 	h.tokens = authnuc.New(tokenRepo, nil)
 	svc := oauthlogin.New([]oauthlogin.Provider{{
-		ID: slot, Name: "Test", Client: oauthprovider.NewClient(h.fake.Issuer(slot, false), nil),
+		ID: slot, Name: "Test", Client: client,
 	}}, h.signIn, h.users, "http://localhost", nil, testLog)
 	authAPI := hauth.NewHandler(&hauth.Deps{Logger: testLog, Cfg: config.NewServerConfig("standalone"), Users: h.users, Sessions: h.tokens})
 	handler := hoauthlogin.NewHandler(&hoauthlogin.Deps{

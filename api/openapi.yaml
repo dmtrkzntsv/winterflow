@@ -6791,6 +6791,7 @@ paths:
         schema:
           enum:
           - google
+          - github
           - apple
           - oidc
           type: string
@@ -6830,6 +6831,7 @@ paths:
         schema:
           enum:
           - google
+          - github
           - apple
           - oidc
           type: string
@@ -6887,6 +6889,7 @@ paths:
         schema:
           enum:
           - google
+          - github
           - apple
           - oidc
           type: string
@@ -8888,6 +8891,7 @@ components:
         provider:
           enum:
           - google
+          - github
           - apple
           - oidc
           type: string
@@ -10848,6 +10852,7 @@ components:
         id:
           enum:
           - google
+          - github
           - apple
           - oidc
           type: string
@@ -11275,6 +11280,7 @@ components:
         provider:
           enum:
           - google
+          - github
           - apple
           - oidc
           type: string

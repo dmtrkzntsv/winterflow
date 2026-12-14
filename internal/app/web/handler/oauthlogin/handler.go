@@ -78,7 +78,7 @@ func NewHandler(d *Deps) *Handler {
 
 // StartQuery is the query of GET /auth/oauth/{provider}/start.
 type StartQuery struct {
-	Provider string `path:"provider" enum:"google,apple,oidc"`
+	Provider string `path:"provider" enum:"google,github,apple,oidc"`
 	// Mode is login (default) or link (attach the provider account to the
 	// signed-in user; needs the session cookie).
 	Mode string `query:"mode" enum:"login,link"`
@@ -127,7 +127,7 @@ func (h *Handler) Start(w http.ResponseWriter, r *http.Request) {
 // CallbackQuery is the query of GET /auth/oauth/{provider}/callback: the
 // provider's answer (or the fields the POST callback re-sent).
 type CallbackQuery struct {
-	Provider string `path:"provider" enum:"google,apple,oidc"`
+	Provider string `path:"provider" enum:"google,github,apple,oidc"`
 	Code     string `query:"code"`
 	State    string `query:"state" required:"true"`
 	Error    string `query:"error"`
@@ -137,7 +137,7 @@ type CallbackQuery struct {
 
 // CallbackPath is the POST callback's path parameter.
 type CallbackPath struct {
-	Provider string `path:"provider" enum:"google,apple,oidc"`
+	Provider string `path:"provider" enum:"google,github,apple,oidc"`
 }
 
 // CallbackForm is Apple's form_post body.
@@ -213,7 +213,7 @@ func noStore(w http.ResponseWriter) {
 
 // IdentityItem is one linked provider account.
 type IdentityItem struct {
-	Provider  string    `json:"provider" enum:"google,apple,oidc"`
+	Provider  string    `json:"provider" enum:"google,github,apple,oidc"`
 	Email     string    `json:"email"`
 	CreatedAt time.Time `json:"created_at"`
 }
@@ -239,7 +239,7 @@ func (h *Handler) GetIdentities(w http.ResponseWriter, r *http.Request) {
 
 // UnlinkIdentityRequest is the body of POST /api/v1/user/unlink-identity.
 type UnlinkIdentityRequest struct {
-	Provider string `json:"provider" enum:"google,apple,oidc"`
+	Provider string `json:"provider" enum:"google,github,apple,oidc"`
 }
 
 // UnlinkIdentity removes one of the caller's linked provider accounts.

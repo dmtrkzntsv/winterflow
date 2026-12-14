@@ -74,9 +74,9 @@ func (s *Service) Callback(ctx context.Context, provider string, in CallbackInpu
 		s.warn("exchange", err, provider)
 		return fail(ErrCodeProvider)
 	}
-	claims, err := p.Client.VerifyIDToken(ctx, toks.IDToken, st.Nonce, now)
+	claims, err := p.Client.Identify(ctx, toks, st.Nonce, now)
 	if err != nil {
-		s.warn("id token", err, provider)
+		s.warn("identify", err, provider)
 		return fail(ErrCodeProvider)
 	}
 	// The ID token left out the email, or carried one without saying

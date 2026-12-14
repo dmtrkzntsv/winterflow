@@ -47,3 +47,23 @@ func TestSignInProvidersRefuseAPlaintextOIDCIssuer(t *testing.T) {
 		})
 	}
 }
+
+func TestSignInProvidersGitHub(t *testing.T) {
+	for _, k := range []string{"AUTH_APPLE_CLIENT_ID", "AUTH_APPLE_TEAM_ID", "AUTH_APPLE_KEY_ID", "AUTH_APPLE_PRIVATE_KEY_PATH",
+		"AUTH_OIDC_ISSUER", "AUTH_OIDC_CLIENT_ID", "AUTH_OIDC_CLIENT_SECRET"} {
+		t.Setenv(k, "") // an ambient provider would join the list
+	}
+	t.Setenv("WEB_URL", "https://wf.example.com")
+	t.Setenv("AUTH_GOOGLE_CLIENT_ID", "gid")
+	t.Setenv("AUTH_GOOGLE_CLIENT_SECRET", "gsecret")
+	t.Setenv("AUTH_GITHUB_CLIENT_ID", "cid")
+	t.Setenv("AUTH_GITHUB_CLIENT_SECRET", "secret")
+	log := &logger.Logger{Logger: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))}
+	origin, providers := signInProvidersFromConfig(config.NewServerConfig("standalone"), log)
+	if origin != "https://wf.example.com" || len(providers) != 2 {
+		t.Fatalf("origin %q, providers %+v", origin, providers)
+	}
+	if p := providers[1]; p.ID != model.ProviderGitHub || p.Name != "GitHub" || p.Client.IssuerURL() != "https://github.com" {
+		t.Fatalf("second provider = %+v, want GitHub after Google", p)
+	}
+}

@@ -93,13 +93,16 @@ func (c *ServerConfig) GetAllowedOrigins() string {
 }
 
 // IsAuthSupported reports whether an OPTIONAL sign-in provider ("google",
-// "apple", "oidc") has every variable it needs, in either topology. The
+// "github", "apple", "oidc") has every variable it needs, in either topology. The
 // local email+password provider is always on and never consulted here.
 func (c *ServerConfig) IsAuthSupported(a string) bool {
 	switch a {
 	case "google":
 		gcid, gcs := c.GetGoogleAuth()
 		return gcid != "" && gcs != ""
+	case "github":
+		id, secret := c.GetGitHubAuth()
+		return id != "" && secret != ""
 	case "apple":
 		a := c.GetAppleAuth()
 		return a.ClientID != "" && a.TeamID != "" && a.KeyID != "" && a.PrivateKeyPath != ""
@@ -124,6 +127,12 @@ func (c *ServerConfig) IsRegistrationEnabled() bool {
 
 func (c *ServerConfig) GetGoogleAuth() (clientID string, clientSecret string) {
 	return os.Getenv("AUTH_GOOGLE_CLIENT_ID"), os.Getenv("AUTH_GOOGLE_CLIENT_SECRET")
+}
+
+// GetGitHubAuth reads AUTH_GITHUB_CLIENT_ID and AUTH_GITHUB_CLIENT_SECRET
+// (a GitHub OAuth app's).
+func (c *ServerConfig) GetGitHubAuth() (clientID string, clientSecret string) {
+	return strings.TrimSpace(os.Getenv("AUTH_GITHUB_CLIENT_ID")), os.Getenv("AUTH_GITHUB_CLIENT_SECRET")
 }
 
 // AppleAuth is Sign in with Apple's configuration: the Services ID

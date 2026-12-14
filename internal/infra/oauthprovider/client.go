@@ -336,6 +336,12 @@ func (c *Client) Exchange(ctx context.Context, code, codeVerifier, redirectURI s
 	return Tokens{IDToken: body.IDToken, AccessToken: body.AccessToken}, nil
 }
 
+// Identify verifies the exchange's ID token (OpenID providers carry the
+// user in it).
+func (c *Client) Identify(ctx context.Context, toks Tokens, nonce string, now time.Time) (Claims, error) {
+	return c.VerifyIDToken(ctx, toks.IDToken, nonce, now)
+}
+
 func (c *Client) VerifyIDToken(ctx context.Context, raw, nonce string, now time.Time) (Claims, error) {
 	h, cl, input, sig, err := parseCompact(raw)
 	if err != nil {

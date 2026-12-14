@@ -242,6 +242,20 @@ func TestIsAuthSupported(t *testing.T) {
 			want:     false,
 		},
 		{
+			name:     "github enabled with both variables",
+			mode:     "distributed",
+			provider: "github",
+			env:      map[string]string{"AUTH_GITHUB_CLIENT_ID": "id", "AUTH_GITHUB_CLIENT_SECRET": "sec"},
+			want:     true,
+		},
+		{
+			name:     "github disabled without the secret",
+			mode:     "standalone",
+			provider: "github",
+			env:      map[string]string{"AUTH_GITHUB_CLIENT_ID": "id"},
+			want:     false,
+		},
+		{
 			name:     "apple needs all four variables",
 			mode:     "standalone",
 			provider: "apple",

@@ -44,14 +44,14 @@ func newSignIns(repo *oauthloginrepo.Repo, users *userrepo.Repo, o coreOptions, 
 }
 
 // signInProvidersFromConfig builds the providers whose variables are all
-// set, in display order (Google, Apple, the generic OIDC slot). They need
+// set, in display order (Google, GitHub, Apple, the generic OIDC slot). They need
 // the instance's public origin for their redirect URIs: without one (WEB_URL
 // not an https origin, nor http on loopback) none is enabled. A provider
 // that cannot be built (an unreadable Apple key) is left out with an error
 // in the log, so password sign-in keeps working.
 func signInProvidersFromConfig(cfg *config.ServerConfig, log *logger.Logger) (string, []oauthlogin.Provider) {
-	wanted := cfg.IsAuthSupported(model.ProviderGoogle) || cfg.IsAuthSupported(model.ProviderApple) ||
-		cfg.IsAuthSupported(model.ProviderOIDC)
+	wanted := cfg.IsAuthSupported(model.ProviderGoogle) || cfg.IsAuthSupported(model.ProviderGitHub) ||
+		cfg.IsAuthSupported(model.ProviderApple) || cfg.IsAuthSupported(model.ProviderOIDC)
 	if !wanted {
 		return "", nil
 	}
@@ -76,6 +76,11 @@ func signInProvidersFromConfig(cfg *config.ServerConfig, log *logger.Logger) (st
 			// documentation shows.
 			TokenAuthMethod: oauthprovider.AuthClientSecretPost,
 		}, hc)})
+	}
+	if cfg.IsAuthSupported(model.ProviderGitHub) {
+		id, secret := cfg.GetGitHubAuth()
+		out = append(out, oauthlogin.Provider{ID: model.ProviderGitHub, Name: "GitHub",
+			Client: oauthprovider.NewGitHubClient(id, secret, hc)})
 	}
 	if cfg.IsAuthSupported(model.ProviderApple) {
 		if p, err := appleProvider(cfg.GetAppleAuth(), hc); err != nil {

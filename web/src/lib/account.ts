@@ -60,7 +60,12 @@ export function connectedAppWhere(a: ConnectedApp): string {
 
 // PROVIDER_NAMES name the providers when the instance's state can't be
 // read (an OIDC provider's own name comes from that state).
-const PROVIDER_NAMES: Record<string, string> = { google: "Google", apple: "Apple", oidc: "Single sign-on" };
+const PROVIDER_NAMES: Record<string, string> = {
+  google: "Google",
+  github: "GitHub",
+  apple: "Apple",
+  oidc: "Single sign-on",
+};
 
 export function providerName(id: string, known: { id: string; name: string }[] = []): string {
   return known.find((p) => p.id === id)?.name ?? PROVIDER_NAMES[id] ?? id;

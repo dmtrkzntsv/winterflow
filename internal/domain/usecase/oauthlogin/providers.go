@@ -8,7 +8,7 @@ import (
 )
 
 // Client is one provider's protocol client (internal/infra/oauthprovider):
-// the authorization request, the code exchange and ID-token verification.
+// the authorization request, the code exchange and reading who signed in.
 type Client interface {
 	// UsesPKCE reports whether the authorization request carries a PKCE
 	// challenge.
@@ -22,13 +22,15 @@ type Client interface {
 	IssuerURL() string
 	AuthURL(ctx context.Context, state, nonce, codeChallenge, redirectURI string) (string, error)
 	Exchange(ctx context.Context, code, codeVerifier, redirectURI string, now time.Time) (model.ProviderTokens, error)
-	// VerifyIDToken checks the signature, issuer, audience, expiry and nonce.
-	VerifyIDToken(ctx context.Context, raw, nonce string, now time.Time) (model.ProviderClaims, error)
+	// Identify says who the exchange's tokens belong to: an OpenID
+	// provider's ID token, its signature, issuer, audience, expiry and nonce
+	// checked; GitHub's REST API read with the access token.
+	Identify(ctx context.Context, toks model.ProviderTokens, nonce string, now time.Time) (model.ProviderClaims, error)
 	UserInfo(ctx context.Context, accessToken string) (model.ProviderClaims, error)
 }
 
 // Provider is one configured sign-in provider: its slot id
-// (model.ProviderGoogle, ProviderApple, ProviderOIDC), the button label and
+// (model.ProviderGoogle, ProviderGitHub, ProviderApple, ProviderOIDC), the button label and
 // the protocol client.
 type Provider struct {
 	ID     string
@@ -41,7 +43,7 @@ type Provider struct {
 // after it is switched off).
 func knownProvider(id string) bool {
 	switch id {
-	case model.ProviderGoogle, model.ProviderApple, model.ProviderOIDC:
+	case model.ProviderGoogle, model.ProviderGitHub, model.ProviderApple, model.ProviderOIDC:
 		return true
 	}
 	return false

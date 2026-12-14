@@ -86,13 +86,7 @@ func (s *Server) registerRoutes() {
 	// fallback). A source build without `make web-build` embeds only the
 	// committed placeholder; the server then stays API-only.
 	if distFS, ok := webdist.DistFS(); ok {
-		// Link previews need an origin other machines can reach: a loopback
-		// WEB_URL (the installer's default) would point them at their own
-		// localhost, so it adds no tags.
-		origin, ok := s.Cfg.GetPublicOrigin()
-		if !ok || webmcp.IsLoopbackOrigin(origin) {
-			origin = ""
-		}
+		origin, _ := s.Cfg.GetPublicOrigin()
 		s.Router.NotFound(spa.Handler(distFS, origin).ServeHTTP)
 		s.Logger.Info("serving embedded web UI")
 	} else {

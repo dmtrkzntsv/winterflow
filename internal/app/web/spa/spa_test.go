@@ -154,7 +154,22 @@ func TestHandler_LinkPreviewTags(t *testing.T) {
 		}
 	}
 
-	if body := get(t, Handler(fsys, ""), "GET", "/").Body.String(); strings.Contains(body, "og:image") {
-		t.Errorf("no origin: body %q has og:image", body)
+	for _, origin := range []string{"", "http://localhost:8080", "http://127.0.0.1:8080"} {
+		w := get(t, Handler(fsys, origin), "GET", "/")
+		if body := w.Body.String(); w.Code != 200 || !strings.Contains(body, "shell") || strings.Contains(body, "og:image") {
+			t.Errorf("origin %q: status %d body %q, want the shell without og:image", origin, w.Code, body)
+		}
+	}
+
+	// A shell without </head>, or none at all, is served as it is.
+	noHead := testFS()
+	noHead["index.html"] = &fstest.MapFile{Data: []byte("<html>shell</html>")}
+	if body := get(t, Handler(noHead, "https://wf.example.com"), "GET", "/").Body.String(); body != "<html>shell</html>" {
+		t.Errorf("no </head>: body %q", body)
+	}
+	noIndex := testFS()
+	delete(noIndex, "index.html")
+	if shell, _ := buildShell(noIndex, "https://wf.example.com"); shell != nil {
+		t.Errorf("no index.html: shell %q", shell)
 	}
 }

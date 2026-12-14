@@ -14,6 +14,8 @@ import (
 	"path"
 	"strings"
 	"time"
+
+	webmcp "winterflow/internal/app/web/mcp"
 )
 
 // indexFile is the SPA entrypoint served for client-routed paths.
@@ -28,7 +30,8 @@ const indexFile = "index.html"
 // publicOrigin is the instance's public origin (config GetPublicOrigin, ""
 // when WEB_URL is not one). Link previews need absolute og:url and og:image
 // URLs, which a static index.html cannot know, so with an origin they are
-// added to the shell once, here.
+// added to the shell once, here. A loopback origin (the installer's default
+// WEB_URL) adds none: it would point other machines at their own localhost.
 func Handler(fsys fs.FS, publicOrigin string) http.Handler {
 	fileServer := http.FileServerFS(fsys)
 	shell, etag := buildShell(fsys, publicOrigin)
@@ -104,10 +107,10 @@ const ogImage = "/og.jpg"
 
 // buildShell returns index.html with the absolute link-preview tags added
 // before </head>, and its ETag (no-cache revalidates by it). It returns nil
-// when there is no origin or no shell to add them to: the file is then
-// served as it is.
+// when there is no reachable origin or no shell to add them to: the file is
+// then served as it is.
 func buildShell(fsys fs.FS, publicOrigin string) ([]byte, string) {
-	if publicOrigin == "" {
+	if publicOrigin == "" || webmcp.IsLoopbackOrigin(publicOrigin) {
 		return nil, ""
 	}
 	index, err := fs.ReadFile(fsys, indexFile)

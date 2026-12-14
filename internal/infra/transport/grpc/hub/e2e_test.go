@@ -97,6 +97,7 @@ type e2eEnv struct {
 	cfg *config.ServerConfig
 	bus bus.Bus
 	ctx context.Context
+	hub *hub.Hub
 }
 
 // startHub generates a CA, a hub cert and an agent cert whose CN is agentCN,
@@ -140,7 +141,7 @@ func startHub(t *testing.T, agentCN string, auth hub.Authorizer) *e2eEnv {
 		_ = h.Shutdown(shutdownCtx)
 	})
 	time.Sleep(100 * time.Millisecond) // let the listener bind
-	return &e2eEnv{log: log, cfg: cfg, bus: b, ctx: ctx}
+	return &e2eEnv{log: log, cfg: cfg, bus: b, ctx: ctx, hub: h}
 }
 
 // TestHubAgentRoundTripOverMTLS runs the real distributed path in-process:
@@ -750,5 +751,231 @@ func TestDrainMovesAgentToAnotherHub(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("no result for the command on hub B")
+	}
+}
+
+// noPeers is a hub list without another hub: a stopping hub has nowhere to
+// move its agents.
+type noPeers struct{}
+
+func (noPeers) Announce(context.Context, model.Hub, time.Duration) error { return nil }
+func (noPeers) Withdraw(context.Context, string) error                   { return nil }
+func (noPeers) List(context.Context) ([]model.Hub, error)                { return nil, nil }
+
+// startAlone starts a hub that lists no other hub, so a stop moves nobody.
+func startAlone(t *testing.T) *e2eEnv {
+	t.Helper()
+	env := startHub(t, "srv-1", allowAll{})
+	ctx, cancel := context.WithCancel(env.ctx)
+	announced := env.hub.StartAnnouncer(ctx, noPeers{})
+	t.Cleanup(func() {
+		cancel()
+		<-announced
+	})
+	return env
+}
+
+// boundStream registers srv-1 and opens its stream; the heartbeat's answer
+// proves the hub bound it.
+func boundStream(t *testing.T, env *e2eEnv) proto.AgentService_AgentStreamClient {
+	t.Helper()
+	c := dialHub(t, env.cfg)
+	if err := register(env.ctx, c, "srv-1"); err != nil {
+		t.Fatal(err)
+	}
+	sctx, cancel := context.WithTimeout(env.ctx, 30*time.Second)
+	t.Cleanup(cancel)
+	stream, err := c.AgentStream(sctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Send(heartbeat("srv-1")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Recv(); err != nil {
+		t.Fatal(err)
+	}
+	return stream
+}
+
+// sendCommand publishes a command for srv-1 and returns once the stream
+// carried it.
+func sendCommand(t *testing.T, env *e2eEnv, stream proto.AgentService_AgentStreamClient, requestID string) {
+	t.Helper()
+	if err := env.bus.Publish(env.ctx, env.cfg.HubRequestQueue(env.cfg.GetHubID()), bus.CommandMessage{
+		AgentID: "srv-1", RequestID: requestID, Type: string(command.TypeAppsList), Payload: []byte(`{}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		msg, err := stream.Recv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if req := msg.GetRequest(); req != nil && req.RequestId == requestID {
+			return
+		}
+	}
+}
+
+func heartbeat(agentID string) *proto.AgentMessage {
+	return &proto.AgentMessage{Message: &proto.AgentMessage_Heartbeat{Heartbeat: &proto.AgentHeartbeat{
+		Base: &proto.BaseMessage{MessageId: "hb", AgentId: agentID},
+	}}}
+}
+
+// A stopping hub ends its agents' streams once the drain is over instead of
+// waiting out its deadline: GracefulStop alone waits for every stream, and
+// an agent's stream never ends by itself.
+func TestShutdownEndsAgentStreams(t *testing.T) {
+	env := startAlone(t)
+	stream := boundStream(t, env)
+
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelShutdown()
+	start := time.Now()
+	if err := env.hub.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("shutdown took %v", took)
+	}
+	// Unavailable: the agent reconnects with its backoff (PermissionDenied
+	// would count toward giving up).
+	if _, err := stream.Recv(); status.Code(err) != codes.Unavailable {
+		t.Fatalf("stream ended with %v, want Unavailable", err)
+	}
+}
+
+// The API answers a server's capabilities event with commands (apps.list,
+// vars.sync, ...), so the hub must publish it only once the agent's stream
+// can carry them: a command sent between registration and the stream would
+// be dropped as "agent not connected".
+func TestCapabilitiesWaitForTheStream(t *testing.T) {
+	env := startHub(t, "srv-1", allowAll{})
+	events, cancelEvents, err := env.bus.Subscribe(env.ctx, env.cfg.GetBusEventsQueue())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancelEvents()
+
+	c := dialHub(t, env.cfg)
+	if err := register(env.ctx, c, "srv-1"); err != nil {
+		t.Fatal(err)
+	}
+	sctx, cancel := context.WithTimeout(env.ctx, 5*time.Second)
+	defer cancel()
+	// The agent opens its stream a moment after registering.
+	streams := make(chan proto.AgentService_AgentStreamClient, 1)
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		s, err := c.AgentStream(sctx)
+		if err != nil {
+			t.Errorf("open stream: %v", err)
+			close(streams)
+			return
+		}
+		if err := s.Send(heartbeat("srv-1")); err != nil {
+			t.Errorf("heartbeat: %v", err)
+		}
+		streams <- s
+	}()
+
+	// Act as the API: send a command as soon as the server is announced.
+	recvEvent(t, events, bus.EventCapabilities)
+	if err := env.bus.Publish(env.ctx, env.cfg.HubRequestQueue(env.cfg.GetHubID()), bus.CommandMessage{
+		AgentID:   "srv-1",
+		RequestID: "req-on-connect",
+		Type:      string(command.TypeAppsList),
+		Payload:   []byte(`{}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	stream, ok := <-streams
+	if !ok {
+		return
+	}
+	for {
+		msg, err := stream.Recv()
+		if err != nil {
+			t.Fatalf("the on-connect command never reached the stream: %v", err)
+		}
+		if req := msg.GetRequest(); req != nil {
+			if req.RequestId != "req-on-connect" {
+				t.Fatalf("request %q, want req-on-connect", req.RequestId)
+			}
+			return
+		}
+	}
+}
+
+// A stopping hub lets a command already on an agent finish before it ends
+// the stream: the reply has no other way back to the API.
+func TestShutdownWaitsForCommandsInFlight(t *testing.T) {
+	env := startAlone(t)
+	responses, cancelResponses, err := env.bus.Subscribe(env.ctx, env.cfg.GetBusResponseQueue())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancelResponses()
+	stream := boundStream(t, env)
+	sendCommand(t, env, stream, "req-in-flight")
+
+	done := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		done <- env.hub.Shutdown(ctx)
+	}()
+	// The command finishes while the hub is stopping.
+	time.Sleep(500 * time.Millisecond)
+	if err := stream.Send(&proto.AgentMessage{Message: &proto.AgentMessage_Response{Response: &proto.ResponseEnvelope{
+		Base:      &proto.BaseResponse{MessageId: "r", AgentId: "srv-1", ResponseCode: proto.ResponseCode_RESPONSE_CODE_SUCCESS},
+		RequestId: "req-in-flight",
+		Type:      string(command.TypeAppsList),
+		Payload:   []byte(`{}`),
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case msg := <-responses:
+		var ntf model.Notification
+		if err := json.Unmarshal([]byte(msg.Payload), &ntf); err != nil {
+			t.Fatal(err)
+		}
+		if ntf.Ref != "req-in-flight" || ntf.Status != model.NotificationStatusSuccess {
+			t.Fatalf("notification = %+v", ntf)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the reply of the command in flight never reached the API")
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("shutdown took %v after the last reply", took)
+	}
+}
+
+// A command that does not finish within the grace does not hold the stop.
+func TestShutdownGraceForCommandsInFlightIsBounded(t *testing.T) {
+	env := startAlone(t)
+	hub.SetInflightGrace(env.hub, 500*time.Millisecond)
+	stream := boundStream(t, env)
+	sendCommand(t, env, stream, "req-never-answered")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	start := time.Now()
+	if err := env.hub.Shutdown(ctx); err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+	if took := time.Since(start); took < 400*time.Millisecond || took > 3*time.Second {
+		t.Fatalf("shutdown took %v, want about the grace", took)
+	}
+	if _, err := stream.Recv(); status.Code(err) != codes.Unavailable {
+		t.Fatalf("stream ended with %v, want Unavailable", err)
 	}
 }

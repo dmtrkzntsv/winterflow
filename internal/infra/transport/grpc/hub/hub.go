@@ -64,6 +64,8 @@ type Hub struct {
 	drainCheckEvery time.Duration
 	// moveResend overrides moveResendAfter (tests).
 	moveResend time.Duration
+	// inflightGrace overrides InflightGrace (tests).
+	inflightGrace time.Duration
 	// peers is the hub list StartAnnouncer writes to (guarded by drainMu);
 	// a stopping hub reads it to learn whether another hub can take its
 	// agents. Nil until the announcer starts.
@@ -83,6 +85,14 @@ type agent struct {
 	// moveSentAt is when the hub last told this agent to move (draining);
 	// guarded by agentsLock.
 	moveSentAt time.Time
+	// caps is the registration's bus.EventCapabilities payload (nil when it
+	// could not be encoded). It is published once a stream is bound: the API
+	// answers it with commands, which need the stream.
+	caps []byte
+	// inflight holds the request ids sent down the bound stream and not
+	// answered yet; guarded by agentsLock. A stopping hub waits a little for
+	// them (InflightGrace), since their replies can only come back that way.
+	inflight map[string]struct{}
 
 	// sendMu serializes writes to the stream: gRPC forbids concurrent SendMsg
 	// on one stream, and both the bus bridge (dispatchToAgent) and the
@@ -163,7 +173,15 @@ var (
 	errReplaced = errors.New("replaced by a newer stream")
 	// errStale ends a stream whose registration the reaper dropped.
 	errStale = errors.New("agent idle past its TTL")
+	// errShuttingDown ends the streams still open when a stopping hub's
+	// drain is over.
+	errShuttingDown = errors.New("hub is stopping")
 )
+
+// InflightGrace bounds how long a stopping hub, its drain over, waits for
+// the agents still connected to answer the commands they are running before
+// it ends their streams. A longer command (a backup) loses its reply.
+const InflightGrace = 10 * time.Second
 
 // errDraining is the FailedPrecondition message a draining hub refuses new
 // registrations with.
@@ -273,7 +291,10 @@ func (h *Hub) dispatchToAgent(cmd bus.CommandMessage) {
 			Request: codec.EnvelopeFromCommand(cmd),
 		},
 	}
+	// Recorded before the send, so a reply that comes back at once finds it.
+	h.trackInflight(a, cmd.RequestID, true)
 	if err := a.send(stream, req); err != nil {
+		h.trackInflight(a, cmd.RequestID, false)
 		h.log.Error("failed to send command to agent", "error", err, "agent_id", cmd.AgentID)
 		h.publishError(cmd.RequestID, "failed to deliver command to agent")
 	}
@@ -404,10 +425,17 @@ func (h *Hub) Shutdown(ctx context.Context) error {
 	}
 	cancelDrain()
 
-	h.log.Info("Shutting down gRPC server")
+	// GracefulStop waits for every stream, and an agent's stream never ends
+	// by itself: end the ones still open (agents that had nowhere to move,
+	// or did not move in time), once the commands they run have answered or
+	// InflightGrace is over. They reconnect with their backoff; a stream
+	// opening from now on is refused (h.stopping, set by Drain).
+	h.waitInflight(ctx)
+	if n := h.endStreams(); n > 0 {
+		h.log.Info("Ending agent streams", "agents", n)
+	}
 
-	// Active agent streams are torn down by GracefulStop / Stop below; the
-	// stream handlers' defers clean up the registry.
+	h.log.Info("Shutting down gRPC server")
 
 	// Create a channel to signal when graceful stop completes
 	done := make(chan struct{})
@@ -427,6 +455,76 @@ func (h *Hub) Shutdown(ctx context.Context) error {
 		h.srv.Stop()
 		return ctx.Err()
 	}
+}
+
+// trackInflight records (on) or forgets a request sent to a.
+func (h *Hub) trackInflight(a *agent, requestID string, on bool) {
+	h.agentsLock.Lock()
+	defer h.agentsLock.Unlock()
+	if !on {
+		delete(a.inflight, requestID)
+		return
+	}
+	if a.inflight == nil {
+		a.inflight = make(map[string]struct{})
+	}
+	a.inflight[requestID] = struct{}{}
+}
+
+// inflightCount is how many sent requests the registered agents have not
+// answered.
+func (h *Hub) inflightCount() int {
+	h.agentsLock.RLock()
+	defer h.agentsLock.RUnlock()
+	n := 0
+	for _, a := range h.agents {
+		n += len(a.inflight)
+	}
+	return n
+}
+
+// waitInflight waits until no sent request is unanswered, at most the grace
+// (less if ctx ends sooner).
+func (h *Hub) waitInflight(ctx context.Context) {
+	grace := InflightGrace
+	if h.inflightGrace > 0 {
+		grace = h.inflightGrace
+	}
+	n := h.inflightCount()
+	if n == 0 {
+		return
+	}
+	h.log.Info("Waiting for commands in flight", "requests", n, "grace", grace)
+	deadline := time.NewTimer(grace)
+	defer deadline.Stop()
+	ticker := time.NewTicker(drainPoll)
+	defer ticker.Stop()
+	for h.inflightCount() > 0 {
+		select {
+		case <-ctx.Done():
+			return
+		case <-deadline.C:
+			h.log.Warn("Commands still in flight, ending streams anyway", "requests", h.inflightCount())
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// endStreams ends every bound agent stream with errShuttingDown and returns
+// how many it ended; the stream handlers' defers clean up the registry.
+func (h *Hub) endStreams() int {
+	h.agentsLock.Lock()
+	defer h.agentsLock.Unlock()
+	n := 0
+	for _, a := range h.agents {
+		if a.closeStream != nil {
+			a.closeStream(errShuttingDown)
+			a.closeStream = nil
+			n++
+		}
+	}
+	return n
 }
 
 func (h *Hub) RegisterAgent(ctx context.Context, req *proto.RegisterAgentRequest) (*proto.RegisterAgentResponse, error) {
@@ -483,6 +581,13 @@ func (h *Hub) RegisterAgent(ctx context.Context, req *proto.RegisterAgentRequest
 		"features", req.Features,
 		"apps_count", len(req.Apps))
 
+	// The agent's capabilities, published once its stream is bound.
+	caps, err := json.Marshal(capabilitiesEvent{Capabilities: req.Capabilities, Features: req.Features})
+	if err != nil {
+		h.log.Warn("cannot encode the agent's capabilities", "agent_id", agentID, "error", err)
+		caps = nil
+	}
+
 	h.agentsLock.Lock()
 	defer h.agentsLock.Unlock()
 
@@ -501,6 +606,7 @@ func (h *Hub) RegisterAgent(ctx context.Context, req *proto.RegisterAgentRequest
 	if existingAgent, exists := h.agents[agentID]; exists {
 		h.log.Info("Agent already registered, updating info", "agent_id", agentID)
 		existingAgent.lastSeen = time.Now()
+		existingAgent.caps = caps
 		if existingAgent.fingerprint != fingerprint {
 			// A new certificate was authorized: a stream opened with the
 			// old one must not keep running.
@@ -520,6 +626,7 @@ func (h *Hub) RegisterAgent(ctx context.Context, req *proto.RegisterAgentRequest
 			lastSeen:     time.Now(),
 			stream:       nil,
 			fingerprint:  fingerprint,
+			caps:         caps,
 		}
 	}
 
@@ -532,11 +639,6 @@ func (h *Hub) RegisterAgent(ctx context.Context, req *proto.RegisterAgentRequest
 			AgentId:         agentID,
 			ProtocolVersion: req.Base.ProtocolVersion,
 		},
-	}
-
-	// Report the agent's capabilities/features so the API can persist them.
-	if caps, err := json.Marshal(capabilitiesEvent{Capabilities: req.Capabilities, Features: req.Features}); err == nil {
-		h.publishEvent(bus.EventCapabilities, agentID, caps)
 	}
 
 	h.log.Info("Agent registration successful", "agent_id", agentID)
@@ -586,6 +688,12 @@ func (h *Hub) AgentStream(stream grpc.BidiStreamingServer[proto.AgentMessage, pr
 		h.log.Warn("stream certificate differs from the registered one, closing stream", "agent_id", certID)
 		return status.Error(codes.Unauthenticated, "certificate does not match registration")
 	}
+	// Checked under agentsLock, so no stream binds after Shutdown's
+	// endStreams.
+	if h.stopping.Load() {
+		h.agentsLock.Unlock()
+		return status.Error(codes.Unavailable, errShuttingDown.Error())
+	}
 	if agent.closeStream != nil {
 		agent.closeStream(errReplaced)
 	}
@@ -593,6 +701,9 @@ func (h *Hub) AgentStream(stream grpc.BidiStreamingServer[proto.AgentMessage, pr
 	agent.stream = stream
 	agent.closeStream = closeStream
 	agent.lastSeen = time.Now()
+	// Requests sent down an earlier stream cannot be answered on this one.
+	agent.inflight = nil
+	caps := agent.caps
 	h.agentsLock.Unlock()
 	agentID := certID
 
@@ -627,6 +738,13 @@ func (h *Hub) AgentStream(stream grpc.BidiStreamingServer[proto.AgentMessage, pr
 
 	h.log.Info("New agent stream connection established", "agent_id", certID)
 
+	// Report the agent's capabilities/features so the API can persist them.
+	// Only now: the API answers with commands (apps.list, vars.sync, ...),
+	// which a registration without a stream would drop.
+	if caps != nil {
+		h.publishEvent(bus.EventCapabilities, agentID, caps)
+	}
+
 	for {
 		var msg *proto.AgentMessage
 		select {
@@ -641,6 +759,9 @@ func (h *Hub) AgentStream(stream grpc.BidiStreamingServer[proto.AgentMessage, pr
 			case errors.Is(cause, errStale):
 				h.log.Info("closing reaped agent's stream", "agent_id", certID)
 				return status.Error(codes.Unavailable, "agent idle past its TTL")
+			case errors.Is(cause, errShuttingDown):
+				h.log.Info("closing agent stream: hub is stopping", "agent_id", certID)
+				return status.Error(codes.Unavailable, errShuttingDown.Error())
 			}
 			return ctx.Err()
 		case r := <-msgs:
@@ -707,6 +828,7 @@ func (h *Hub) AgentStream(stream grpc.BidiStreamingServer[proto.AgentMessage, pr
 				continue
 			}
 
+			h.trackInflight(agent, payload.Response.RequestId, false)
 			h.log.Info("Received response from agent",
 				"agent_id", certID,
 				"request_id", payload.Response.RequestId,

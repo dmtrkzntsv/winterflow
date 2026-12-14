@@ -2,10 +2,25 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
+    <link rel="icon" href="/favicon.ico" sizes="32x32" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f2f6fb" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0b1725" media="(prefers-color-scheme: dark)" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Winterflow</title>
+    <meta name="description" content="Self-hosted app deployment for small always-on home servers: Docker Compose apps, revisions you can roll back, end-to-end encrypted secrets." />
+    <!-- Link previews. og:image and og:url must be absolute: the server
+         adds them from WEB_URL (internal/app/web/spa) when it is a public origin. -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Winterflow" />
+    <meta property="og:title" content="Winterflow" />
+    <meta property="og:description" content="Self-hosted app deployment for small always-on home servers: Docker Compose apps, revisions you can roll back, end-to-end encrypted secrets." />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Winterflow - fresh look at self-hosting" />
+    <meta name="twitter:card" content="summary_large_image" />
     <script>
       // The theme before first paint (startTheme in main.tsx then keeps it):
       // the stored choice (wf.theme), else the system's, so nobody sees a

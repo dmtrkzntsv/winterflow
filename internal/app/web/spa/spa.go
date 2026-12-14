@@ -5,10 +5,17 @@
 package spa
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"html"
 	"io/fs"
 	"net/http"
 	"path"
 	"strings"
+	"time"
+
+	webmcp "winterflow/internal/app/web/mcp"
 )
 
 // indexFile is the SPA entrypoint served for client-routed paths.
@@ -19,8 +26,15 @@ const indexFile = "index.html"
 // server-side route groups (/api, /auth, /.well-known, /mcp, /_) are never rewritten to
 // index.html — if they reach here they 404 honestly rather than masquerade as
 // the SPA shell.
-func Handler(fsys fs.FS) http.Handler {
+//
+// publicOrigin is the instance's public origin (config GetPublicOrigin, ""
+// when WEB_URL is not one). Link previews need absolute og:url and og:image
+// URLs, which a static index.html cannot know, so with an origin they are
+// added to the shell once, here. A loopback origin (the installer's default
+// WEB_URL) adds none: it would point other machines at their own localhost.
+func Handler(fsys fs.FS, publicOrigin string) http.Handler {
 	fileServer := http.FileServerFS(fsys)
+	shell, etag := buildShell(fsys, publicOrigin)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Only page/asset reads are the SPA's business; other methods on
@@ -79,8 +93,44 @@ func Handler(fsys fs.FS) http.Handler {
 		// SPA fallback: serve index.html for client-side routes.
 		denyFraming(w)
 		setCacheControl(w, "/"+indexFile)
-		http.ServeFileFS(w, r, fsys, indexFile)
+		if shell == nil {
+			http.ServeFileFS(w, r, fsys, indexFile)
+			return
+		}
+		w.Header().Set("ETag", etag)
+		http.ServeContent(w, r, indexFile, time.Time{}, bytes.NewReader(shell))
 	})
+}
+
+// ogImage is the link-preview card under web/public.
+const ogImage = "/og.jpg"
+
+// buildShell returns index.html with the absolute link-preview tags added
+// before </head>, and its ETag (no-cache revalidates by it). It returns nil
+// when there is no reachable origin or no shell to add them to: the file is
+// then served as it is.
+func buildShell(fsys fs.FS, publicOrigin string) ([]byte, string) {
+	if publicOrigin == "" || webmcp.IsLoopbackOrigin(publicOrigin) {
+		return nil, ""
+	}
+	index, err := fs.ReadFile(fsys, indexFile)
+	if err != nil {
+		return nil, ""
+	}
+	at := bytes.Index(index, []byte("</head>"))
+	if at < 0 {
+		return nil, ""
+	}
+	origin := html.EscapeString(strings.TrimSuffix(publicOrigin, "/"))
+	tags := `<meta property="og:url" content="` + origin + `/" />` +
+		`<meta property="og:image" content="` + origin + ogImage + `" />` +
+		`<meta name="twitter:image" content="` + origin + ogImage + `" />`
+	shell := make([]byte, 0, len(index)+len(tags))
+	shell = append(shell, index[:at]...)
+	shell = append(shell, tags...)
+	shell = append(shell, index[at:]...)
+	sum := sha256.Sum256(shell)
+	return shell, `"` + hex.EncodeToString(sum[:16]) + `"`
 }
 
 // denyFraming forbids every other site to frame the shell: a framed

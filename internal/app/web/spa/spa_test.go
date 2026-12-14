@@ -25,7 +25,7 @@ func get(t *testing.T, h http.Handler, method, path string) *httptest.ResponseRe
 }
 
 func TestHandler(t *testing.T) {
-	h := Handler(testFS())
+	h := Handler(testFS(), "")
 
 	tests := []struct {
 		name       string
@@ -78,7 +78,7 @@ func TestHandler(t *testing.T) {
 // makes it look like a file; extensionless dotted segments (none exist in the
 // app today) are an accepted 404 trade-off. This test pins the behavior.
 func TestHandler_ExtensionHeuristic(t *testing.T) {
-	h := Handler(testFS())
+	h := Handler(testFS(), "")
 	if w := get(t, h, "GET", "/apps/v1.2"); w.Code != 404 {
 		t.Fatalf("dotted path served %d, want 404", w.Code)
 	}
@@ -87,7 +87,7 @@ func TestHandler_ExtensionHeuristic(t *testing.T) {
 // TestHandler_ShellDeniesFraming: every shell answer (the consent page, an
 // ordinary route, the root) forbids framing (clickjacking).
 func TestHandler_ShellDeniesFraming(t *testing.T) {
-	h := Handler(testFS())
+	h := Handler(testFS(), "")
 	for _, p := range []string{"/oauth/authorize?client_id=x&state=y", "/server/s1/app/a1", "/", "/index.html"} {
 		w := get(t, h, "GET", p)
 		if p == "/index.html" {
@@ -109,5 +109,52 @@ func TestHandler_ShellDeniesFraming(t *testing.T) {
 		if got := w.Header().Get("Cache-Control"); got != "no-cache" {
 			t.Errorf("%s: Cache-Control = %q, want no-cache", p, got)
 		}
+	}
+}
+
+// TestHandler_LinkPreviewTags: with a public origin every shell answer
+// carries the absolute og:url and og:image; without one the file is served
+// as it is.
+func TestHandler_LinkPreviewTags(t *testing.T) {
+	fsys := testFS()
+	fsys["index.html"] = &fstest.MapFile{Data: []byte("<html><head><title>x</title></head><body>shell</body></html>")}
+
+	h := Handler(fsys, "https://wf.example.com/")
+	for _, p := range []string{"/", "/server/s1/app/a1"} {
+		w := get(t, h, "GET", p)
+		body := w.Body.String()
+		if w.Code != 200 || !strings.Contains(body, "shell") {
+			t.Fatalf("%s: status = %d body %q", p, w.Code, body)
+		}
+		for _, want := range []string{
+			`<meta property="og:url" content="https://wf.example.com/" />`,
+			`<meta property="og:image" content="https://wf.example.com/og.jpg" />`,
+			`<meta name="twitter:image" content="https://wf.example.com/og.jpg" />`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s: body %q lacks %q", p, body, want)
+			}
+		}
+		if i, j := strings.Index(body, "og:image"), strings.Index(body, "</head>"); i < 0 || i > j {
+			t.Errorf("%s: tags not inside <head>: %q", p, body)
+		}
+		if w.Header().Get("X-Frame-Options") != "DENY" || w.Header().Get("Cache-Control") != "no-cache" {
+			t.Errorf("%s: headers %v", p, w.Header())
+		}
+		etag := w.Header().Get("ETag")
+		if etag == "" {
+			t.Fatalf("%s: no ETag", p)
+		}
+		req := httptest.NewRequest("GET", p, nil)
+		req.Header.Set("If-None-Match", etag)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotModified {
+			t.Errorf("%s: revalidation status = %d, want 304", p, rec.Code)
+		}
+	}
+
+	if body := get(t, Handler(fsys, ""), "GET", "/").Body.String(); strings.Contains(body, "og:image") {
+		t.Errorf("no origin: body %q has og:image", body)
 	}
 }

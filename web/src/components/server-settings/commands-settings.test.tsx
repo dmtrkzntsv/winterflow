@@ -103,14 +103,15 @@ describe("CommandsSettings", () => {
 
   it("is read-only while the server is offline", async () => {
     renderSettings({ online: false });
-    expect(await screen.findByText("Server is offline")).toBeInTheDocument();
+    // When the copy was taken matters most then.
+    expect(await screen.findByText(/^Server is offline\. As of /)).toBeInTheDocument();
     for (const input of screen.getAllByRole("spinbutton")) expect(input).toBeDisabled();
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   });
 
   it("is read-only on an agent that can't save settings", async () => {
     renderSettings({ canSave: false });
-    expect(await screen.findByText("Update the server's agent to change these.")).toBeInTheDocument();
+    expect(await screen.findByText(/^Update the server's agent to change these\./)).toBeInTheDocument();
     for (const input of screen.getAllByRole("spinbutton")) expect(input).toBeDisabled();
   });
 });

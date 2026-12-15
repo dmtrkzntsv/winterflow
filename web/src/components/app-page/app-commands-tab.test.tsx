@@ -248,6 +248,37 @@ describe("AppCommandsTab", () => {
     expect((api.posted("/api/v1/app/exec/run")[2] as { run_id: string }).run_id).not.toBe(first);
   });
 
+  it("runs one start at a time, and keeps each place's unknown start for its retry", async () => {
+    const user = userEvent.setup();
+    results.run = () => Promise.reject(new WaitTimeoutError());
+    renderTab();
+    await user.type(screen.getByLabelText("Command"), "ls");
+    await user.click(screen.getByRole("button", { name: "Run" }));
+    expect(await screen.findByText(/the command may have started/)).toBeInTheDocument();
+    // Another command runs in between, and is still running.
+    results.run = () => new Promise<Notification>(() => {});
+    await user.click(screen.getByRole("button", { name: "Run Run migrations" }));
+    await waitFor(() => expect(api.posted("/api/v1/app/exec/run")).toHaveLength(2));
+    expect(screen.getByRole("button", { name: "Run" })).toBeDisabled();
+  });
+
+  it("retries an unknown start with its own run id after another command ran", async () => {
+    const user = userEvent.setup();
+    results.run = () => Promise.reject(new WaitTimeoutError());
+    renderTab();
+    await user.type(screen.getByLabelText("Command"), "ls");
+    await user.click(screen.getByRole("button", { name: "Run" }));
+    expect(await screen.findByText(/the command may have started/)).toBeInTheDocument();
+    const first = (api.posted("/api/v1/app/exec/run")[0] as { run_id: string }).run_id;
+    results.run = ok(run({ run_id: "m", command: "migrate" }));
+    await user.click(screen.getByRole("button", { name: "Run Run migrations" }));
+    await waitFor(() => expect(api.posted("/api/v1/app/exec/run")).toHaveLength(2));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Run" })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "Run" }));
+    await waitFor(() => expect(api.posted("/api/v1/app/exec/run")).toHaveLength(3));
+    expect((api.posted("/api/v1/app/exec/run")[2] as { run_id: string }).run_id).toBe(first);
+  });
+
   it("opens a start that got no answer once the run list has it", async () => {
     const user = userEvent.setup();
     results.run = () => Promise.reject(new WaitTimeoutError());

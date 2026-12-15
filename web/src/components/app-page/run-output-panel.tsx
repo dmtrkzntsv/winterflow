@@ -10,6 +10,8 @@ import { stripAnsi } from "@/lib/ansi";
 
 // POLL_MS is how often a live run is read again once its output is caught up.
 export const POLL_MS = 2000;
+// MAX_RETRY_MS bounds the wait after failed reads (2 s doubling).
+const MAX_RETRY_MS = 30_000;
 // SHOWN_CHARS caps the output the panel keeps on the page: a run may keep
 // up to 64 MiB, which no page shows smoothly. Older output beyond it is
 // hidden (and a View of a long run starts this far from its end).
@@ -123,6 +125,8 @@ export function RunOutputPanel({
     let timer: ReturnType<typeof setTimeout> | undefined;
     // parked: a read is due but the page is hidden; it runs when shown.
     let parked = false;
+    // failures counts failed reads in a row: the next waits longer.
+    let failures = 0;
 
     const schedule = (ms: number) => {
       timer = setTimeout(() => void tick(), ms);
@@ -138,6 +142,18 @@ export function RunOutputPanel({
       try {
         const read = await getRun(waitFor, serverId, appId, runId, from);
         if (!alive) return;
+        failures = 0;
+        // Far behind (output faster than reads): skip to what the page
+        // would keep anyway instead of reading everything before it.
+        const behind = read.run.output_bytes - read.next_offset;
+        if (behind > SHOWN_CHARS) {
+          offset.current = read.run.output_bytes - SHOWN_CHARS;
+          carry.current = "";
+          setView((v) => ({ ...v, run: read.run, segments: [], hidden: true, error: "", now: Date.now() }));
+          onRunRef.current(read.run);
+          schedule(0);
+          return;
+        }
         const progressed = read.next_offset > from;
         const ended = !isLive(read.run);
         const more = read.next_offset < read.run.output_bytes;
@@ -163,7 +179,8 @@ export function RunOutputPanel({
         if (!alive) return;
         const message = e instanceof Error ? e.message : "Couldn't read the output";
         setView((v) => ({ ...v, error: message, now: Date.now() }));
-        schedule(POLL_MS);
+        failures++;
+        schedule(Math.min(POLL_MS * 2 ** (failures - 1), MAX_RETRY_MS));
       }
     }
 

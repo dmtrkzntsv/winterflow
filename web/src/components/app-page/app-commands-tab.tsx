@@ -92,9 +92,10 @@ export function AppCommandsTab({
   const [startErrors, setStartErrors] = useState<Record<string, string>>({});
   const [dialog, setDialog] = useState<DeclaredCommand | null>(null);
   const [now, setNow] = useState(() => Date.now());
-  // pending is the last start whose outcome is unknown: the same input
-  // again reuses its run id, which the agent never starts twice.
-  const pending = useRef<{ key: string; runId: string } | null>(null);
+  // pending holds, per place (a declared command, the free-form line), the
+  // start whose outcome is unknown: the same input again reuses its run id,
+  // which the agent never starts twice.
+  const pending = useRef<Record<string, { key: string; runId: string }>>({});
   // The list read last asked for wins; an older answer is dropped.
   const listSeq = useRef(0);
   const alive = useRef(true);
@@ -182,13 +183,14 @@ export function AppCommandsTab({
 
   const start = async (where: string, req: Omit<RunRequest, "run_id">): Promise<boolean> => {
     const key = JSON.stringify(req);
-    const runId = pending.current?.key === key ? pending.current.runId : newUUID();
-    pending.current = { key, runId };
+    const held = pending.current[where];
+    const runId = held?.key === key ? held.runId : newUUID();
+    pending.current[where] = { key, runId };
     setStarting(where);
     setStartErrors((s) => omit(s, where));
     try {
       const run = await runCommand(waitFor, serverId, appId, { run_id: runId, ...req } as RunRequest);
-      pending.current = null;
+      delete pending.current[where];
       if (!alive.current) return true;
       putRun(run);
       openRun(run);
@@ -196,14 +198,14 @@ export function AppCommandsTab({
       return true;
     } catch (e) {
       if (!unknownOutcome(e)) {
-        pending.current = null;
+        delete pending.current[where];
         if (alive.current) setStartErrors((s) => ({ ...s, [where]: message(e, "Couldn't run the command") }));
         return false;
       }
       const found = (await loadRuns())?.runs?.find((r) => r.run_id === runId);
       if (!alive.current) return false;
       if (found) {
-        pending.current = null;
+        delete pending.current[where];
         openRun(found);
         return true;
       }
@@ -279,6 +281,7 @@ export function AppCommandsTab({
             appId={appId}
             services={serviceNames(appId, containersByApp?.[appId] ?? [], commands)}
             busy={starting === FREE}
+            locked={starting !== null}
             error={startErrors[FREE] ?? ""}
             onRun={(service, argv) => void start(FREE, { service, argv })}
           />
@@ -450,12 +453,15 @@ function FreeForm({
   appId,
   services,
   busy,
+  locked,
   error,
   onRun,
 }: {
   appId: string;
   services: string[];
+  // busy: this line's start runs; locked: some start runs (one at a time).
   busy: boolean;
+  locked: boolean;
   error: string;
   onRun: (service: string, argv: string[]) => void;
 }) {
@@ -464,7 +470,7 @@ function FreeForm({
   const service = picked || services[0] || "";
   const parsed = useMemo(() => splitArgv(line), [line]);
   const argv = "argv" in parsed ? parsed.argv : [];
-  const canRun = !busy && service.trim() !== "" && argv.length > 0;
+  const canRun = !locked && service.trim() !== "" && argv.length > 0;
   const lineId = `cmd-line-${appId}`;
   const serviceId = `cmd-service-${appId}`;
   return (

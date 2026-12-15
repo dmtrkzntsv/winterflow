@@ -141,13 +141,12 @@ export function CommandsSettings({ serverId, online, canSave }: { serverId: stri
     }
   };
 
-  const status = !online
-    ? "Server is offline"
-    : !canSave
-      ? "Update the server's agent to change these."
-      : updatedAt
-        ? `As of ${new Date(updatedAt).toLocaleString()}`
-        : "The agent hasn't reported these yet: they are the defaults.";
+  const status = [
+    !online ? "Server is offline." : !canSave ? "Update the server's agent to change these." : "",
+    updatedAt ? `As of ${new Date(updatedAt).toLocaleString()}.` : "The agent hasn't reported these yet: they are the defaults.",
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   return (
     <Section title="Commands" description="Limits for commands run in this server's apps. A change applies to the next run.">

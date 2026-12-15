@@ -199,6 +199,39 @@ describe("RunOutputPanel", () => {
     expect(screen.getByText(/Earlier output is hidden/)).toBeInTheDocument();
   });
 
+  it("skips ahead when the run writes faster than the page reads", async () => {
+    const size = SHOWN_CHARS * 10;
+    waitFor_
+      .mockResolvedValueOnce(read({ output: "old", next_offset: 3, run: { output_bytes: size } }))
+      .mockReturnValue(new Promise(() => {}));
+    renderPanel();
+    await flush();
+    await flush();
+    expect(offsets()).toEqual([0, size - SHOWN_CHARS]);
+    expect(screen.getByTestId("run-output")).not.toHaveTextContent("old");
+    expect(screen.getByText(/Earlier output is hidden/)).toBeInTheDocument();
+  });
+
+  it("waits longer after each failed read in a row", async () => {
+    waitFor_.mockResolvedValue({ status: 1, error: "run not found" } as Notification);
+    renderPanel();
+    await flush();
+    await flush(POLL_MS);
+    expect(offsets()).toHaveLength(2);
+    await flush(POLL_MS);
+    expect(offsets()).toHaveLength(2);
+    await flush(POLL_MS);
+    expect(offsets()).toHaveLength(3);
+    // Then 8 s, 16 s and 30 s (the cap) apart: at 14, 30 and 60 s.
+    await flush(60_000);
+    expect(offsets()).toHaveLength(6);
+    // Now at 66 s: the next is at 90 s.
+    await flush(23_000);
+    expect(offsets()).toHaveLength(6);
+    await flush(1_000);
+    expect(offsets()).toHaveLength(7);
+  });
+
   it("offers Stop while live, and says Stopping while a stop runs", () => {
     waitFor_.mockReturnValue(new Promise(() => {}));
     const onStop = vi.fn();

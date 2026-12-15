@@ -69,7 +69,7 @@ Inside 1, two smaller forks, both the author's calls:
 
 | Type | Payload | Answer |
 |---|---|---|
-| `app.exec` | `app_id`, `run_id` (made by the API), either `command` + `params` or `service` + `argv`, optional `user`, `workdir`, `timeout_seconds`; `started_by` (a label) | the run record, status `running`; returns as soon as the process is started |
+| `app.exec` | `app_id`, `run_id` (made by the caller), either `command` + `params` or `service` + `argv`, optional `user`, `workdir`, `timeout_seconds`; `started_by` (a label) | the run record, status `running`; returns as soon as the process is started |
 | `exec.get` | `app_id`, `run_id`, `offset`, `max_bytes` | run record + `output` chunk, `next_offset`, `dropped_bytes` |
 | `exec.stop` | `app_id`, `run_id` | run record after the stop |
 | `exec.list` | `app_id` | the app's kept run records, newest first, no output; the `exec` limits and live-run counts |
@@ -82,10 +82,10 @@ empty), `argv`, `status`, `exit_code`, `started_at`, `ended_at`,
 Status: `running`, `exited` (with `exit_code`), `timed_out`, `stopped`,
 `lost` (the agent or the container went away under it).
 
-`run_id` comes from the API so a resent `app.exec` cannot start a second
-process: the agent answers the existing record for a known id (for as long
-as the record is kept). The route's 202 carries the `run_id` beside the
-`request_id`, so a client that misses the SSE result can still find its run.
+`run_id` is a UUID made by the caller (the browser, or the MCP tool), so a
+resent request cannot start a second process: the agent answers the
+existing record for a known id (for as long as the record is kept), and a
+client that misses the SSE result still knows its run.
 
 ### Running
 
@@ -102,7 +102,8 @@ dependency). It must talk to the daemon the CLI talks to: the endpoint is
 the default one; resolved once at agent start with one `docker context
 inspect`), so a rootless or non-default daemon is found too. An endpoint
 that is not a unix socket refuses runs with a clear error. The API version
-is negotiated from `/_ping` (the lower of the daemon's and the client's):
+is the one the daemon reports on `/_ping`, used as it is (the few calls
+used are stable since 1.25; below 1.40 is refused as too old):
 
 - find the container: `GET /containers/json` filtered by the compose
   project and service labels (the first running one, lowest container
@@ -175,7 +176,7 @@ bytes are dropped (the end of a run is what matters) and the record says
 that polls keeps its place: `exec.get` answers from `offset`, or from the
 first byte still held, with `dropped_bytes` saying how many were skipped.
 
-`exec.get` returns at most 256 KiB of raw output per call (the encoded
+`exec.get` returns at most 128 KiB of raw output per call (the encoded
 answer stays under 1 MiB even when every byte is escaped) whatever the
 stored cap is (the
 gRPC stream has the default 4 MiB message limit and MCP results cap at
@@ -205,8 +206,8 @@ helper cannot kill, the run stays `running` and the stop answers an error
 that says so; it never reports `stopped` for a live process. The builder may
 tighten the capability list.
 
-On agent start, runs recorded as `starting` or `running` are swept the same
-way and marked `lost`. When the sweep cannot confirm the kill (the helper
+On agent start, before any command is served, runs recorded as `starting`
+or `running` are swept the same way and marked `lost`. When the sweep cannot confirm the kill (the helper
 failed and the container is still there) the run stays `running`, keeps its
 slot and is retried every minute like a failed timeout, so the server's
 ceiling holds across restarts. Lost runs hold no slot.
@@ -248,13 +249,13 @@ connect). The API never fills in or enforces values from the row.
 | Setting | Default | Ceiling |
 |---|---|---|
 | Timeout | 5 minutes | 24 hours |
-| Output kept per run | 1 MiB | 64 MiB |
+| Output kept per run (minimum 64 KiB) | 1 MiB | 64 MiB |
 | Parallel runs per app | 5 | 50 |
 | Parallel runs on the server | 50 | 50 |
 
 Two general commands: `settings.get` (every section, defaults filled in)
 and `settings.save` (the sections given replace those sections; a value
-outside its ceiling or below its minimum, 1 for every `exec` setting, fails
+outside its ceiling or below its minimum (1; 64 KiB for the output limit), fails
 the save and changes nothing). Saves are serialized by one mutex over
 read, merge, check and rename; the last save wins. A file that does not
 parse is never overwritten: get answers defaults with a warning, save

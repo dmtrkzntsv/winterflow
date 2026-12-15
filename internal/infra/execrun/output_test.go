@@ -281,3 +281,24 @@ func TestReadOutputDuringRotation(t *testing.T) {
 		off = next
 	}
 }
+
+// After a drop the first held byte can sit mid-rune: the first chunk's end
+// is still cut back to a rune boundary.
+func TestReadOutputFirstHeldMidRune(t *testing.T) {
+	dir := t.TempDir()
+	o := openTest(t, dir, 64<<10)
+	// é is bytes 0-1 of every 3, so offset 65536 (1 mod 3) is inside one.
+	if _, err := o.Write([]byte(strings.Repeat("\u00e9a", 40000))); err != nil {
+		t.Fatal(err)
+	}
+	out, next, dropped, err := ReadOutput(dir, testRun, 0, 999) // ends inside an é too
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dropped%3 != 1 {
+		t.Fatalf("dropped %d: want a boundary inside a rune", dropped)
+	}
+	if strings.HasSuffix(out, "\uFFFD") || next%3 == 1 {
+		t.Fatalf("chunk ends in a split rune: next %d", next)
+	}
+}

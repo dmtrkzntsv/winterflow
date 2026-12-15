@@ -63,7 +63,7 @@ func OpenOutput(dir, runID string, capBytes int64) (*Output, error) {
 		return nil, err
 	}
 	o := &Output{dir: dir, runID: runID, segSize: capBytes / 2}
-	segs, err := listSegments(dir, runID)
+	segs, _, err := listSegments(dir, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -196,9 +196,15 @@ func ReadOutput(dir, runID string, offset int64, max int) (out string, next, dro
 	}
 	runID = filepath.Base(runID)
 	for range readAttempts {
-		segs, err := listSegments(dir, runID)
+		segs, raced, err := listSegments(dir, runID)
 		if err != nil {
 			return "", 0, 0, err
+		}
+		if raced {
+			// A rotation deleted a segment between the listing and its stat:
+			// the view may miss the newest bytes, so its end could lie behind
+			// an offset already answered. List again.
+			continue
 		}
 		held := heldChain(segs)
 		if len(held) == 0 {
@@ -274,7 +280,13 @@ func utf8Chunk(buf []byte, max int) []byte {
 	for i >= 0 && i >= len(chunk)-(utf8.UTFMax-1) && !utf8.RuneStart(chunk[i]) {
 		i--
 	}
-	if i < 0 || utf8.FullRune(chunk[i:]) || !utf8.Valid(chunk[:i]) {
+	// A read starting at a dropped segment's edge may begin mid-rune: those
+	// leading continuation bytes do not make the rest invalid.
+	lead := 0
+	for lead < len(chunk) && lead < utf8.UTFMax-1 && !utf8.RuneStart(chunk[lead]) {
+		lead++
+	}
+	if i < 0 || utf8.FullRune(chunk[i:]) || !utf8.Valid(chunk[min(lead, i):i]) {
 		return chunk
 	}
 	if i > 0 {
@@ -294,16 +306,16 @@ type segment struct {
 }
 
 // listSegments lists run runID's segments in dir by start. A segment
-// deleted between the listing and its stat is left out.
-func listSegments(dir, runID string) ([]segment, error) {
+// deleted between the listing and its stat is left out and reported as
+// raced.
+func listSegments(dir, runID string) (segs []segment, raced bool, err error) {
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	var segs []segment
 	prefix := runID + "."
 	for _, e := range entries {
 		name := e.Name()
@@ -315,13 +327,17 @@ func listSegments(dir, runID string) ([]segment, error) {
 			continue
 		}
 		fi, err := e.Info()
-		if err != nil || !fi.Mode().IsRegular() {
+		if err != nil {
+			raced = true
+			continue
+		}
+		if !fi.Mode().IsRegular() {
 			continue
 		}
 		segs = append(segs, segment{path: filepath.Join(dir, name), start: start, size: fi.Size()})
 	}
 	slices.SortFunc(segs, func(a, b segment) int { return cmp.Compare(a.start, b.start) })
-	return segs, nil
+	return segs, raced, nil
 }
 
 // heldChain is the newest contiguous run of segments: walking back from
@@ -340,7 +356,7 @@ func heldChain(segs []segment) []segment {
 
 // removeOutput deletes run runID's log segments in dir.
 func removeOutput(dir, runID string) error {
-	segs, err := listSegments(dir, runID)
+	segs, _, err := listSegments(dir, runID)
 	if err != nil {
 		return err
 	}

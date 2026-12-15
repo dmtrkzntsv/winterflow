@@ -2,6 +2,7 @@ package execrun
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -182,7 +183,8 @@ func runEnded(t *testing.T, h *harness, app, run string, code int) {
 }
 
 func TestHistoryPages(t *testing.T) {
-	h := historyHarness(t, 600)
+	const pageMax = 2000
+	h := historyHarness(t, pageMax)
 	runEnded(t, h, "app-a", "run-a0000001", 0)
 	runEnded(t, h, "app-a", "run-a0000002", 1)
 	runEnded(t, h, "app-a", "run-a0000003", 2)
@@ -210,13 +212,20 @@ func TestHistoryPages(t *testing.T) {
 	cancel()
 
 	pages := allPages(t, h.g)
-	if len(pages) < 3 {
+	if len(pages) < 2 {
 		t.Fatalf("%d pages: the cap did not cut", len(pages))
 	}
 	var ids []string
+	fuller := 0
 	for i, p := range pages {
 		if len(p.Runs) == 0 {
 			t.Fatalf("page %d is empty", i)
+		}
+		if b, _ := json.Marshal(p); len(b) > pageMax {
+			t.Fatalf("page %d is %d bytes encoded", i, len(b))
+		}
+		if len(p.Runs) > 1 {
+			fuller++
 		}
 		if (i == 0) != (p.Rev.Epoch != "") || (i > 0 && p.Live != nil) {
 			t.Fatalf("page %d rev %+v live %v", i, p.Rev, p.Live)
@@ -230,6 +239,9 @@ func TestHistoryPages(t *testing.T) {
 			}
 			ids = append(ids, r.RunID)
 		}
+	}
+	if fuller == 0 {
+		t.Fatal("no page holds two records")
 	}
 	want := []string{"run-a0000003", "run-a0000002", "run-a0000001", "run-b0000002", "run-b0000001", "run-c0000001"}
 	if !slices.Equal(ids, want) {
@@ -269,7 +281,7 @@ func TestHistoryPages(t *testing.T) {
 	}
 
 	// A cursor of another registry (an earlier agent start) is refused.
-	other := historyHarness(t, 600)
+	other := historyHarness(t, pageMax)
 	if _, err := other.g.History(p1.NextCursor); !errors.Is(err, ErrHistoryRestart) {
 		t.Fatalf("another epoch's cursor: %v", err)
 	}

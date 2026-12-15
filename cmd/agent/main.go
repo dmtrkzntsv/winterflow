@@ -83,8 +83,10 @@ func main() {
 	// previous agent left live are swept (at most a minute) before any
 	// command can arrive. The feature exec says this agent knows the exec
 	// commands; without a usable endpoint they answer why. Each change of a
-	// run is queued as an exec.run event (the sweep's too), sent once the
-	// sink below exists.
+	// run is queued as an exec.run event and sent through the sink below;
+	// the sweep's, queued before the stream is up, are mostly dropped, and
+	// the new epoch in the first status report makes the API read the
+	// history instead.
 	execEvents := appagent.NewExecEvents(log)
 	orchestrator.OnExecChange(execEvents.Publish)
 	orchestrator.EnableExec(ctx)

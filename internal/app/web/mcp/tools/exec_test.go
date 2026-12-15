@@ -278,9 +278,10 @@ func TestGetRunBoundedByWait(t *testing.T) {
 	alice := e.newUser(t, "alice@example.test")
 	e.withExec(t, alice)
 	outputs(e, command.ExecGetResponse{Run: runningRun(0)})
+	s := e.session(t, alice)
 	start := time.Now()
 	var out execAnswer
-	ok(t, e.session(t, alice), "get_app_command_run", map[string]any{
+	ok(t, s, "get_app_command_run", map[string]any{
 		"server_id": alice.serverID, "app_id": "app-1", "run_id": "run-00000001",
 	}, &out)
 	if d := time.Since(start); d < wait || d > wait+3*time.Second {

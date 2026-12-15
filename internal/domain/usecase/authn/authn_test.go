@@ -302,7 +302,7 @@ func TestIssueOAuthAccess(t *testing.T) {
 		t.Fatalf("oauth token %q lacks wfo_", raw)
 	}
 	p := f.mustAuth(t, raw)
-	if p.UserID != u.ID || p.Kind != model.TokenOAuth || p.Scope != model.ScopeMCP {
+	if p.UserID != u.ID || p.Kind != model.TokenOAuth || p.Scope != model.ScopeMCP || p.GrantID != grant {
 		t.Fatalf("principal = %+v", p)
 	}
 	// An OAuth token does not slide: used just before its end, it still ends.

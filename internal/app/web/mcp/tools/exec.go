@@ -203,7 +203,8 @@ func withRunID(res *sdk.CallToolResult, runID string) *sdk.CallToolResult {
 		return res
 	}
 	find := "call list_app_command_runs, or get_app_command_run with run_id " + runID +
-		", to see whether it started; pass run_id " + runID + " to run_app_command if you try again, which starts nothing new"
+		", to see whether it started before you try again; if it did, run_app_command with run_id " + runID +
+		" starts nothing new"
 	if res.IsError {
 		return webmcp.ErrorText(text.Text + " (run_id " + runID + "; " + find + ")")
 	}

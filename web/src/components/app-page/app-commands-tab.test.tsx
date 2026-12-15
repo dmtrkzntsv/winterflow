@@ -734,6 +734,34 @@ describe("AppCommandsTab", () => {
       expect(JSON.stringify(api.calls)).not.toContain("hunter2");
     });
 
+    it("locks the variable rows and the parameter fields while a start is in flight", async () => {
+      const user = userEvent.setup();
+      let answer!: (n: Notification) => void;
+      results.run = () => new Promise<Notification>((r) => (answer = r));
+      renderTab();
+      await user.type(screen.getByLabelText("Command"), "env");
+      await addRow(user, "PASS", "hunter2", true);
+      await user.click(screen.getByRole("button", { name: "Run" }));
+      await waitFor(() => expect(posted()).toHaveLength(1));
+      expect(screen.getByLabelText("Variable name")).toBeDisabled();
+      expect(screen.getByLabelText("Variable value")).toBeDisabled();
+      expect(screen.getByRole("switch", { name: "Secret" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Add variable" })).toBeDisabled();
+      answer({ status: 0, payload: run({ run_id: "v" }) } as Notification);
+      await waitFor(() => expect(screen.getByLabelText("Variable value")).toBeEnabled());
+
+      results.run = () => new Promise<Notification>(() => {});
+      await user.click(screen.getByRole("button", { name: "Run… Reset password" }));
+      const dialog = await screen.findByRole("dialog");
+      await user.type(within(dialog).getByLabelText(/^user/), "ana");
+      await user.type(within(dialog).getByLabelText(/^password/), "hunter2");
+      await user.click(within(dialog).getByRole("button", { name: "Run" }));
+      await waitFor(() => expect(posted()).toHaveLength(2));
+      expect(within(dialog).getByLabelText(/^user/)).toBeDisabled();
+      expect(within(dialog).getByLabelText(/^password/)).toBeDisabled();
+      expect(within(dialog).getByLabelText(/^note/)).toBeDisabled();
+    });
+
     it("sends a declared command's secret parameter in secrets, never in params", async () => {
       const user = userEvent.setup();
       results.run = ok(run({ run_id: "d", command: "reset-password" }));

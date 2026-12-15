@@ -692,7 +692,9 @@ function FreeForm({
             {withEnv ? " {NAME} takes a variable's value." : ""}
           </p>
         )}
-        {withEnv ? <RunEnvFields idPrefix={`cmd-env-${appId}`} rows={rows} onChange={setRows} /> : null}
+        {/* Locked while this line's start runs: a value typed meanwhile
+            would be wiped when it is accepted. */}
+        {withEnv ? <RunEnvFields idPrefix={`cmd-env-${appId}`} rows={rows} onChange={setRows} disabled={busy} /> : null}
         <Warnings items={warnings} />
         {error ? <ErrorText text={error} alert /> : null}
       </form>
@@ -703,7 +705,8 @@ function FreeForm({
 // ParamsDialog asks for a declared command's values (and, when it asks for
 // one, a confirm) before it runs. A secret parameter is a masked field,
 // kept apart from the plain values and never shown again; each edit gives
-// it a new rev, and so does opening the dialog.
+// it a new rev, and so does opening the dialog. The fields are locked while
+// the start runs.
 function ParamsDialog({
   command,
   busy,
@@ -832,6 +835,7 @@ function ParamsDialog({
                     autoComplete="new-password"
                     autoCapitalize="off"
                     spellCheck={false}
+                    disabled={busy}
                     aria-invalid={!!errors[p.name]}
                     value={secret.value}
                     onChange={(e) => {
@@ -846,6 +850,7 @@ function ParamsDialog({
                     autoComplete="off"
                     autoCapitalize="off"
                     spellCheck={false}
+                    disabled={busy}
                     aria-invalid={!!errors[p.name]}
                     value={values[p.name] ?? ""}
                     onChange={(e) => setValues((v) => ({ ...v, [p.name]: e.target.value }))}

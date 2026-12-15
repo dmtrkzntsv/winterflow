@@ -123,7 +123,7 @@ func request(t *testing.T, u *secretreq.UseCase, app bool, names ...string) (sec
 		id := "app-1"
 		appID = &id
 	}
-	req, raw, err := u.Create(context.Background(), alice, serverA, appID, names, map[string]string{names[0]: "a note"}, "for paperless")
+	req, raw, err := u.Create(context.Background(), alice, serverA, appID, names, map[string]string{names[0]: "a note"}, "for paperless", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,17 +159,17 @@ func TestCreateValidatesNames(t *testing.T) {
 		{"long message", []string{"A"}, nil, strings.Repeat("x", 2001), nil, "at most 2000"},
 		{"invalid app id", []string{"A"}, nil, "", ptr("../x"), "invalid app_id"},
 	} {
-		_, _, err := u.Create(ctx, alice, serverA, c.appID, c.names, c.notes, c.msg)
+		_, _, err := u.Create(ctx, alice, serverA, c.appID, c.names, c.notes, c.msg, "")
 		if !errors.Is(err, model.ErrRejected) || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, want a rejection with %q", c.what, err, c.want)
 		}
 	}
-	if _, _, err := u.Create(ctx, alice, serverB, nil, []string{"A"}, nil, ""); !errors.Is(err, model.ErrForbidden) {
+	if _, _, err := u.Create(ctx, alice, serverB, nil, []string{"A"}, nil, "", ""); !errors.Is(err, model.ErrForbidden) {
 		t.Fatalf("another org's server = %v", err)
 	}
 	// The limits themselves pass; a new app takes any name.
 	req, raw, err := u.Create(ctx, alice, serverA, &newApp, []string{"ANY_NAME"},
-		map[string]string{"ANY_NAME": strings.Repeat("x", 500)}, strings.Repeat("x", 2000))
+		map[string]string{"ANY_NAME": strings.Repeat("x", 500)}, strings.Repeat("x", 2000), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func TestCreateValidatesNames(t *testing.T) {
 	}
 	// An existing app's request may name a secret it does not have yet:
 	// the save that uses the request is the binding check.
-	if _, _, err := u.Create(ctx, alice, serverA, &app, []string{"API_KEY", "NEW_SECRET"}, nil, ""); err != nil {
+	if _, _, err := u.Create(ctx, alice, serverA, &app, []string{"API_KEY", "NEW_SECRET"}, nil, "", ""); err != nil {
 		t.Fatalf("a new secret of an existing app: %v", err)
 	}
 }
@@ -208,7 +208,7 @@ func TestSecretRequestOtherOrgNotFound(t *testing.T) {
 	if _, err := u.Get(ctx, bob, req.ID); !errors.Is(err, model.ErrNotFound) {
 		t.Fatalf("another org's get = %v", err)
 	}
-	if _, _, err := u.Consume(ctx, bob, serverB, "", req.ID); !errors.Is(err, model.ErrNotFound) {
+	if _, _, err := u.Consume(ctx, bob, serverB, "", req.ID, model.SecretForSave); !errors.Is(err, model.ErrNotFound) {
 		t.Fatalf("another org's consume = %v", err)
 	}
 }
@@ -285,7 +285,7 @@ func TestExpired(t *testing.T) {
 	if got, _ := u.Get(ctx, alice, unused.ID); got.Status != model.SecretExpired {
 		t.Fatalf("unused = %s", got.Status)
 	}
-	if _, _, err := u.Consume(ctx, alice, serverA, "", unused.ID); !errors.Is(err, model.ErrRejected) || !strings.Contains(err.Error(), "expired") {
+	if _, _, err := u.Consume(ctx, alice, serverA, "", unused.ID, model.SecretForSave); !errors.Is(err, model.ErrRejected) || !strings.Contains(err.Error(), "expired") {
 		t.Fatalf("consume expired = %v", err)
 	}
 }
@@ -294,28 +294,28 @@ func TestConsume(t *testing.T) {
 	u, _ := setup(t)
 	ctx := context.Background()
 	req, raw := request(t, u, true, "API_KEY")
-	if _, _, err := u.Consume(ctx, alice, serverA, "app-1", req.ID); err == nil || !strings.Contains(err.Error(), "not submitted") {
+	if _, _, err := u.Consume(ctx, alice, serverA, "app-1", req.ID, model.SecretForSave); err == nil || !strings.Contains(err.Error(), "not submitted") {
 		t.Fatalf("consume pending = %v", err)
 	}
 	ct := cryptotest.Ciphertext(t, "v")
 	if err := u.Submit(ctx, alice, raw, map[string]string{"API_KEY": ct}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := u.Consume(ctx, alice, serverA, "app-2", req.ID); err == nil || !strings.Contains(err.Error(), "another app") {
+	if _, _, err := u.Consume(ctx, alice, serverA, "app-2", req.ID, model.SecretForSave); err == nil || !strings.Contains(err.Error(), "another app") {
 		t.Fatalf("consume for another app = %v", err)
 	}
-	if _, _, err := u.Consume(ctx, alice, serverB, "app-1", req.ID); err == nil || !strings.Contains(err.Error(), "another server") {
+	if _, _, err := u.Consume(ctx, alice, serverB, "app-1", req.ID, model.SecretForSave); err == nil || !strings.Contains(err.Error(), "another server") {
 		t.Fatalf("consume for another server = %v", err)
 	}
-	if _, _, err := u.Consume(ctx, alice, serverA, "app-1", "not-an-id"); !errors.Is(err, model.ErrNotFound) {
+	if _, _, err := u.Consume(ctx, alice, serverA, "app-1", "not-an-id", model.SecretForSave); !errors.Is(err, model.ErrNotFound) {
 		t.Fatalf("consume of a bad id = %v", err)
 	}
-	got, claim, err := u.Consume(ctx, alice, serverA, "app-1", req.ID)
+	got, claim, err := u.Consume(ctx, alice, serverA, "app-1", req.ID, model.SecretForSave)
 	if err != nil || got["API_KEY"] != ct {
 		t.Fatalf("consume = %v, %v", got, err)
 	}
 	// Held by one save, it is refused to another and reads submitted.
-	if _, _, err := u.Consume(ctx, alice, serverA, "app-1", req.ID); err == nil || !strings.Contains(err.Error(), "already being used") {
+	if _, _, err := u.Consume(ctx, alice, serverA, "app-1", req.ID, model.SecretForSave); err == nil || !strings.Contains(err.Error(), "already being used") {
 		t.Fatalf("consume while claimed = %v", err)
 	}
 	if r, _ := u.Get(ctx, alice, req.ID); r.Status != model.SecretSubmitted {
@@ -330,7 +330,7 @@ func TestConsume(t *testing.T) {
 	if r, _ := u.Get(ctx, alice, req.ID); r.Status != model.SecretSubmitted {
 		t.Fatalf("after a refused save = %s", r.Status)
 	}
-	_, claim, err = u.Consume(ctx, alice, serverA, "app-1", req.ID)
+	_, claim, err = u.Consume(ctx, alice, serverA, "app-1", req.ID, model.SecretForSave)
 	if err != nil {
 		t.Fatalf("consume after a release = %v", err)
 	}
@@ -343,7 +343,7 @@ func TestConsume(t *testing.T) {
 	if r, _ := u.Get(ctx, alice, req.ID); r.Status != model.SecretUsed {
 		t.Fatalf("after a dispatched save = %s", r.Status)
 	}
-	if _, _, err := u.Consume(ctx, alice, serverA, "app-1", req.ID); err == nil || !strings.Contains(err.Error(), "used already") {
+	if _, _, err := u.Consume(ctx, alice, serverA, "app-1", req.ID, model.SecretForSave); err == nil || !strings.Contains(err.Error(), "used already") {
 		t.Fatalf("consume used = %v", err)
 	}
 }
@@ -357,12 +357,12 @@ func TestClaimLapses(t *testing.T) {
 	if err := u.Submit(ctx, alice, raw, map[string]string{"API_KEY": cryptotest.Ciphertext(t, "v")}); err != nil {
 		t.Fatal(err)
 	}
-	_, first, err := u.Consume(ctx, alice, serverA, "", req.ID)
+	_, first, err := u.Consume(ctx, alice, serverA, "", req.ID, model.SecretForSave)
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.add(secretreq.ClaimTTL)
-	_, second, err := u.Consume(ctx, alice, serverA, "", req.ID)
+	_, second, err := u.Consume(ctx, alice, serverA, "", req.ID, model.SecretForSave)
 	if err != nil {
 		t.Fatalf("consume after the claim lapsed = %v", err)
 	}
@@ -400,7 +400,7 @@ func TestConcurrentConsume(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, _, err := u.Consume(ctx, alice, serverA, "", req.ID); err == nil {
+			if _, _, err := u.Consume(ctx, alice, serverA, "", req.ID, model.SecretForSave); err == nil {
 				mu.Lock()
 				claimed++
 				mu.Unlock()
@@ -453,7 +453,7 @@ func TestMarkUsedRetried(t *testing.T) {
 	if err := u.Submit(ctx, alice, raw, map[string]string{"API_KEY": cryptotest.Ciphertext(t, "v")}); err != nil {
 		t.Fatal(err)
 	}
-	_, claim, err := u.Consume(ctx, alice, serverA, "", req.ID)
+	_, claim, err := u.Consume(ctx, alice, serverA, "", req.ID, model.SecretForSave)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,7 +483,7 @@ func TestDispatchedNeverClaimedAgain(t *testing.T) {
 	if err := u.Submit(ctx, alice, raw, map[string]string{"API_KEY": cryptotest.Ciphertext(t, "v")}); err != nil {
 		t.Fatal(err)
 	}
-	_, claim, err := u.Consume(ctx, alice, serverA, "", req.ID)
+	_, claim, err := u.Consume(ctx, alice, serverA, "", req.ID, model.SecretForSave)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -498,7 +498,7 @@ func TestDispatchedNeverClaimedAgain(t *testing.T) {
 		t.Fatal("a release after a failed commit answers the commit's result")
 	}
 	c.add(secretreq.ClaimTTL + time.Second)
-	if _, _, err := u.Consume(ctx, alice, serverA, "", req.ID); err == nil || !strings.Contains(err.Error(), "used already") {
+	if _, _, err := u.Consume(ctx, alice, serverA, "", req.ID, model.SecretForSave); err == nil || !strings.Contains(err.Error(), "used already") {
 		t.Fatalf("consume after the claim's deadline = %v", err)
 	}
 	if r, _ := u.Get(ctx, alice, req.ID); r.Status != model.SecretUsed {
@@ -524,7 +524,7 @@ func TestDispatchFailedKeepsUsed(t *testing.T) {
 	if err := u.Submit(ctx, alice, raw, map[string]string{"API_KEY": cryptotest.Ciphertext(t, "v")}); err != nil {
 		t.Fatal(err)
 	}
-	_, claim, err := u.Consume(ctx, alice, serverA, "", req.ID)
+	_, claim, err := u.Consume(ctx, alice, serverA, "", req.ID, model.SecretForSave)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -539,7 +539,7 @@ func TestDispatchFailedKeepsUsed(t *testing.T) {
 		t.Fatalf("after a failed send = %+v, %v", got, err)
 	}
 	c.add(secretreq.ClaimTTL + time.Second)
-	if _, _, err := u.Consume(ctx, alice, serverA, "", req.ID); err == nil || !strings.Contains(err.Error(), "used already") {
+	if _, _, err := u.Consume(ctx, alice, serverA, "", req.ID, model.SecretForSave); err == nil || !strings.Contains(err.Error(), "used already") {
 		t.Fatalf("consume after a failed send = %v", err)
 	}
 }
@@ -553,7 +553,7 @@ func TestRefusedBeforeDispatchReleases(t *testing.T) {
 	if err := u.Submit(ctx, alice, raw, map[string]string{"API_KEY": cryptotest.Ciphertext(t, "v")}); err != nil {
 		t.Fatal(err)
 	}
-	_, claim, err := u.Consume(ctx, alice, serverA, "", req.ID)
+	_, claim, err := u.Consume(ctx, alice, serverA, "", req.ID, model.SecretForSave)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -562,5 +562,74 @@ func TestRefusedBeforeDispatchReleases(t *testing.T) {
 	}
 	if r, _ := u.Get(ctx, alice, req.ID); r.Status != model.SecretSubmitted {
 		t.Fatalf("after a refused save = %s", r.Status)
+	}
+}
+
+// TestPurpose: a run's request needs an app and also takes parameter
+// names; each purpose is consumed only by its own kind of use.
+func TestPurpose(t *testing.T) {
+	u, _ := setup(t)
+	ctx := context.Background()
+	app := "app-1"
+	for _, c := range []struct {
+		what    string
+		appID   *string
+		names   []string
+		purpose model.SecretPurpose
+		want    string
+	}{
+		{"unknown purpose", &app, []string{"A"}, "deploy", "purpose"},
+		{"run without an app", nil, []string{"password"}, model.SecretForRun, "app_id"},
+		{"a parameter name for a save", &app, []string{"password"}, model.SecretForSave, "invalid name"},
+		{"neither shape", &app, []string{"Pass-Word"}, model.SecretForRun, "invalid name"},
+		{"a reserved name for a run", &app, []string{"WF_X"}, model.SecretForRun, "reserved"},
+		{"a long parameter name", &app, []string{"p" + strings.Repeat("a", 64)}, model.SecretForRun, "invalid name"},
+	} {
+		_, _, err := u.Create(ctx, alice, serverA, c.appID, c.names, nil, "", c.purpose)
+		if !errors.Is(err, model.ErrRejected) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want a rejection with %q", c.what, err, c.want)
+		}
+	}
+	run, rawRun, err := u.Create(ctx, alice, serverA, &app, []string{"password", "API_KEY"}, nil, "", model.SecretForRun)
+	if err != nil || run.Purpose != model.SecretForRun {
+		t.Fatalf("a run's request = %+v, %v", run, err)
+	}
+	save, rawSave, err := u.Create(ctx, alice, serverA, &app, []string{"API_KEY"}, nil, "", "")
+	if err != nil || save.Purpose != model.SecretForSave {
+		t.Fatalf("a request without a purpose = %+v, %v", save, err)
+	}
+	if v, err := u.View(ctx, alice, rawRun); err != nil || v.Purpose != model.SecretForRun {
+		t.Fatalf("view of a run's request = %+v, %v", v, err)
+	}
+	if v, err := u.View(ctx, alice, rawSave); err != nil || v.Purpose != model.SecretForSave {
+		t.Fatalf("view of a save's request = %+v, %v", v, err)
+	}
+	ct := cryptotest.Ciphertext(t, "v")
+	if err := u.Submit(ctx, alice, rawRun, map[string]string{"password": ct, "API_KEY": ct}); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.Submit(ctx, alice, rawSave, map[string]string{"API_KEY": ct}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := u.Consume(ctx, alice, serverA, app, run.ID, model.SecretForSave); !errors.Is(err, model.ErrRejected) ||
+		err.Error() != "secrets_from: this request is for running a command, not for saving an app; ask again with request_secrets and purpose save" {
+		t.Fatalf("a run's request for a save = %v", err)
+	}
+	if _, _, err := u.Consume(ctx, alice, serverA, app, save.ID, model.SecretForRun); !errors.Is(err, model.ErrRejected) ||
+		err.Error() != "secrets_from: this request is for saving an app, not for running a command; ask again with request_secrets and purpose run" {
+		t.Fatalf("a save's request for a run = %v", err)
+	}
+	// A refusal claims nothing: each still serves its own use.
+	got, claim, err := u.Consume(ctx, alice, serverA, app, run.ID, model.SecretForRun)
+	if err != nil || got["password"] != ct {
+		t.Fatalf("a run's request for a run = %v, %v", got, err)
+	}
+	_ = claim.Commit(false)
+	if _, claim, err = u.Consume(ctx, alice, serverA, app, save.ID, model.SecretForSave); err != nil {
+		t.Fatalf("a save's request for a save = %v", err)
+	}
+	_ = claim.Commit(false)
+	if r, _ := u.Get(ctx, alice, run.ID); r.Purpose != model.SecretForRun || r.Status != model.SecretSubmitted {
+		t.Fatalf("get = %+v", r)
 	}
 }

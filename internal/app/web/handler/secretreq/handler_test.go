@@ -24,7 +24,8 @@ type requests struct {
 }
 
 func (q *requests) View(context.Context, string, string) (secretreq.View, error) {
-	return secretreq.View{ServerID: "s1", ServerName: "homelab", Names: []string{"API_KEY"}, Notes: map[string]string{}}, q.err
+	return secretreq.View{ServerID: "s1", ServerName: "homelab", AppID: "app-1", AppName: "Shop", Purpose: model.SecretForRun,
+		Names: []string{"API_KEY"}, Notes: map[string]string{}}, q.err
 }
 
 func (q *requests) Submit(_ context.Context, _, _ string, values map[string]string) error {
@@ -66,7 +67,8 @@ func TestView(t *testing.T) {
 		Data RequestView `json:"data"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusOK ||
-		body.Data.PublicKey != "PUBKEY" || body.Data.ServerName != "homelab" || len(body.Data.Names) != 1 {
+		body.Data.PublicKey != "PUBKEY" || body.Data.ServerName != "homelab" || len(body.Data.Names) != 1 ||
+		body.Data.Purpose != "run" || body.Data.AppName != "Shop" {
 		t.Fatalf("view = %d %s", w.Code, w.Body)
 	}
 	if w := get(""); w.Code != http.StatusBadRequest {

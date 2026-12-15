@@ -18,6 +18,9 @@ type RequestView = {
   server_name: string;
   app_id: string;
   app_name: string;
+  // What the values are for: an app's secret variables, or one run of a
+  // command in the app.
+  purpose: "save" | "run";
   names: string[];
   notes: Record<string, string>;
   message: string;
@@ -103,7 +106,9 @@ export default function SecretRequestPage() {
 
   const { v } = phase;
   const missing = v.names.filter((n) => !values[n]);
-  const where = v.app_name || v.app_id ? `${v.app_name || v.app_id} on ${v.server_name || v.server_id}` : `a new app on ${v.server_name || v.server_id}`;
+  const server = v.server_name || v.server_id;
+  const where = v.app_name || v.app_id ? `${v.app_name || v.app_id} on ${server}` : `a new app on ${server}`;
+  const purpose = v.purpose === "run" ? <>To run a command in {where}. The values are used for that one run.</> : <>For {where}.</>;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -133,7 +138,7 @@ export default function SecretRequestPage() {
   return (
     <AuthScreen terms={false}>
       <form className="flex flex-col gap-6" onSubmit={(e) => void submit(e)}>
-        <AuthHeading title="Your agent asks for secrets" subtitle={<>For {where}.</>} />
+        <AuthHeading title="Your agent asks for secrets" subtitle={purpose} />
         {v.message ? (
           <div className="flex gap-3 rounded-lg border p-4 text-sm">
             <KeyRound className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />

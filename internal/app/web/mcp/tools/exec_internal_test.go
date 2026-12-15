@@ -50,10 +50,30 @@ func TestStartedBy(t *testing.T) {
 	} {
 		tl := &tools{Deps: Deps{Log: log, PATs: pats, ConnectedApps: c.apps}}
 		ctx := webutil.WithPrincipal(httptest.NewRequest("POST", "/mcp", nil), c.p).Context()
-		if got := tl.startedBy(ctx, "u1"); got != c.want {
-			t.Errorf("%s: started_by = %q, want %q", name, got, c.want)
+		if got, user := tl.startedBy(ctx, "u1"); got != c.want || user != "" {
+			t.Errorf("%s: started_by = %q (user %q), want %q", name, got, user, c.want)
 		}
 	}
+	// The signed-in user's email comes with the client's name; a failed
+	// lookup leaves it out.
+	ctx := webutil.WithPrincipal(httptest.NewRequest("POST", "/mcp", nil), model.Principal{Kind: model.TokenPAT, TokenID: "t1"}).Context()
+	tl := &tools{Deps: Deps{Log: log, PATs: pats, Credentials: fakeCredentials{email: "ana@example.com"}}}
+	if by, user := tl.startedBy(ctx, "u1"); by != "mcp:laptop" || user != "ana@example.com" {
+		t.Fatalf("started_by = %q, user %q", by, user)
+	}
+	tl.Credentials = fakeCredentials{err: errors.New("db")}
+	if by, user := tl.startedBy(ctx, "u1"); by != "mcp:laptop" || user != "" {
+		t.Fatalf("a failed lookup: started_by = %q, user %q", by, user)
+	}
+}
+
+type fakeCredentials struct {
+	email string
+	err   error
+}
+
+func (f fakeCredentials) GetCredentials(context.Context, string) (model.Credentials, error) {
+	return model.Credentials{Email: f.email}, f.err
 }
 
 // runningAgent answers every exec.get with a running run and no output,

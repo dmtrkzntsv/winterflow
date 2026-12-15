@@ -18,6 +18,7 @@ const VIEW = {
   server_name: "homelab",
   app_id: "",
   app_name: "",
+  purpose: "save",
   names: ["API_KEY", "DB_PASSWORD"],
   notes: { API_KEY: "From the provider's dashboard <b>not html</b>" },
   message: "Paperless needs these to start.",
@@ -52,6 +53,15 @@ describe("SecretRequestPage", () => {
     }
     expect(Object.fromEntries(new URLSearchParams(api.calls[0].query))).toEqual({ token: TOKEN });
     expect(screen.getByRole("button", { name: "Submit" })).toBeDisabled();
+  });
+
+  it("says when the values are for one run of a command", async () => {
+    fakeAPI({
+      "/api/v1/secret-request/view": { ...VIEW, purpose: "run", app_id: "a1", app_name: "Shop", names: ["password"] },
+    });
+    renderPage();
+    expect(await screen.findByText(/To run a command in Shop on homelab/)).toBeInTheDocument();
+    expect(screen.getByLabelText("password")).toHaveAttribute("type", "password");
   });
 
   it("encrypts every value before posting it", async () => {

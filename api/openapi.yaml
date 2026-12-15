@@ -10805,6 +10805,13 @@ components:
           description: The server's public key the browser encrypts each value to;
             empty when unavailable.
           type: string
+        purpose:
+          description: 'What the values are for: save (an app''s secret variables)
+            or run (one run of a command in the app).'
+          enum:
+          - save
+          - run
+          type: string
         server_id:
           type: string
         server_name:
@@ -10814,6 +10821,7 @@ components:
       - server_name
       - app_id
       - app_name
+      - purpose
       - names
       - notes
       - message

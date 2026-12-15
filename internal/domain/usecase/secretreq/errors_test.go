@@ -118,13 +118,13 @@ func TestDatabaseErrorsSurface(t *testing.T) {
 		run    func() error
 	}{
 		{"Create", func() error {
-			_, _, err := u.Create(ctx, alice, serverA, nil, []string{"API_KEY"}, nil, "")
+			_, _, err := u.Create(ctx, alice, serverA, nil, []string{"API_KEY"}, nil, "", "")
 			return err
 		}},
 		{"Get", func() error { _, err := u.Get(ctx, alice, req.ID); return err }},
 		{"GetByTokenHash", func() error { _, err := u.View(ctx, alice, raw); return err }},
 		{"Submit", func() error { return u.Submit(ctx, alice, raw, ct) }},
-		{"Get", func() error { _, _, err := u.Consume(ctx, alice, serverA, "", req.ID); return err }},
+		{"Get", func() error { _, _, err := u.Consume(ctx, alice, serverA, "", req.ID, model.SecretForSave); return err }},
 		{"Expire", func() error { return u.Sweep(ctx) }},
 		{"Prune", func() error { return u.Sweep(ctx) }},
 	} {
@@ -139,11 +139,11 @@ func TestDatabaseErrorsSurface(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.fail["Claim"] = true
-	if _, _, err := u.Consume(ctx, alice, serverA, "", req.ID); !errors.Is(err, errDB) {
+	if _, _, err := u.Consume(ctx, alice, serverA, "", req.ID, model.SecretForSave); !errors.Is(err, errDB) {
 		t.Fatalf("Claim failing: %v", err)
 	}
 	b.fail["Claim"] = false
-	_, claim, err := u.Consume(ctx, alice, serverA, "", req.ID)
+	_, claim, err := u.Consume(ctx, alice, serverA, "", req.ID, model.SecretForSave)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestLostRaces(t *testing.T) {
 	b.lose["Submit"] = false
 	req := submitted(t, u)
 	b.lose["Claim"] = true
-	if _, _, err := u.Consume(ctx, alice, serverA, "", req.ID); err == nil || !strings.Contains(err.Error(), "already being used") {
+	if _, _, err := u.Consume(ctx, alice, serverA, "", req.ID, model.SecretForSave); err == nil || !strings.Contains(err.Error(), "already being used") {
 		t.Fatalf("claim that lost = %v", err)
 	}
 }
@@ -183,7 +183,7 @@ func TestCallerErrors(t *testing.T) {
 	const carol = "carol" // in no org
 
 	// Ownership is checked first: carol owns nothing.
-	if _, _, err := u.Create(ctx, carol, serverA, nil, []string{"API_KEY"}, nil, ""); !errors.Is(err, model.ErrForbidden) {
+	if _, _, err := u.Create(ctx, carol, serverA, nil, []string{"API_KEY"}, nil, "", ""); !errors.Is(err, model.ErrForbidden) {
 		t.Fatalf("create by a non-owner = %v", err)
 	}
 	if _, err := u.Get(ctx, carol, req.ID); err == nil || errors.Is(err, model.ErrNotFound) {
@@ -192,7 +192,7 @@ func TestCallerErrors(t *testing.T) {
 	if _, err := u.View(ctx, carol, raw); err == nil || errors.Is(err, model.ErrNotFound) {
 		t.Fatalf("view without an org = %v", err)
 	}
-	if _, _, err := u.Consume(ctx, carol, serverA, "", req.ID); err == nil || errors.Is(err, model.ErrNotFound) {
+	if _, _, err := u.Consume(ctx, carol, serverA, "", req.ID, model.SecretForSave); err == nil || errors.Is(err, model.ErrNotFound) {
 		t.Fatalf("consume without an org = %v", err)
 	}
 	if _, err := u.Get(ctx, alice, "not-a-uuid"); !errors.Is(err, model.ErrNotFound) {
@@ -213,15 +213,15 @@ func TestCreateErrors(t *testing.T) {
 	u, _ := setup(t)
 	ctx := context.Background()
 	long := "A" + strings.Repeat("B", secretreq.MaxNameBytes)
-	if _, _, err := u.Create(ctx, alice, serverA, nil, []string{long}, nil, ""); err == nil || !strings.Contains(err.Error(), "at most") {
+	if _, _, err := u.Create(ctx, alice, serverA, nil, []string{long}, nil, "", ""); err == nil || !strings.Contains(err.Error(), "at most") {
 		t.Fatalf("long name = %v", err)
 	}
 	failing := secretreq.New(secretreq.Deps{Orgs: orgs{}, Servers: ownsAll{}})
-	if _, _, err := failing.Create(ctx, alice, serverA, nil, []string{"API_KEY"}, nil, ""); err == nil || !strings.Contains(err.Error(), "no org") {
+	if _, _, err := failing.Create(ctx, alice, serverA, nil, []string{"API_KEY"}, nil, "", ""); err == nil || !strings.Contains(err.Error(), "no org") {
 		t.Fatalf("create without an org = %v", err)
 	}
 	failing = secretreq.New(secretreq.Deps{Orgs: orgs{alice: orgA}, Servers: errServers{}})
-	if _, _, err := failing.Create(ctx, alice, serverA, nil, []string{"API_KEY"}, nil, ""); !errors.Is(err, errDB) {
+	if _, _, err := failing.Create(ctx, alice, serverA, nil, []string{"API_KEY"}, nil, "", ""); !errors.Is(err, errDB) {
 		t.Fatalf("create with a failing ownership check = %v", err)
 	}
 }

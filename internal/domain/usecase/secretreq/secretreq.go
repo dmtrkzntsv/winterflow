@@ -2,8 +2,8 @@
 // app's secret values (Create), the user opens the link signed in as a
 // member of the request's organization (View) and the browser posts each
 // value ECIES-encrypted to the server's key (Submit); the agent's next
-// save_app takes the ciphertexts (Consume) and puts them in as those
-// variables' values. The API never sees a plaintext: it checks only a
+// save_app (or, for a request with purpose run, run_app_command) takes the
+// ciphertexts (Consume) and puts them in as those variables' values. The API never sees a plaintext: it checks only a
 // ciphertext's shape and stores the ciphertexts until a save is dispatched
 // with them (then they are deleted) or 24 hours pass.
 //
@@ -74,6 +74,10 @@ const (
 // nameRE is the shape of a variable name compose interpolates.
 var nameRE = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 
+// paramRE is the shape of a declared command's parameter name, which a
+// run's request also takes.
+var paramRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
 // Orgs resolves a user's organization.
 type Orgs interface {
 	PrimaryOrganizationID(ctx context.Context, userID string) (string, error)
@@ -130,6 +134,7 @@ type View struct {
 	ServerName string
 	AppID      string
 	AppName    string
+	Purpose    model.SecretPurpose
 	Names      []string
 	Notes      map[string]string
 	Message    string
@@ -148,14 +153,25 @@ func rejected(format string, args ...any) error {
 }
 
 // Create stores a pending request for names of an app (appID nil or empty:
-// a new app) on serverID and returns it with its raw link token.
+// a new app) on serverID and returns it with its raw link token. purpose
+// is what the values are for ("": a save); a run's request names its app
+// and may also ask for a declared command's secret parameters.
 func (u *UseCase) Create(ctx context.Context, userID, serverID string, appID *string, names []string,
-	notes map[string]string, message string) (Request, string, error) {
+	notes map[string]string, message string, purpose model.SecretPurpose) (Request, string, error) {
 	app := ""
 	if appID != nil {
 		app = strings.TrimSpace(*appID)
 	}
-	if err := checkRequest(names, notes, message); err != nil {
+	if purpose == "" {
+		purpose = model.SecretForSave
+	}
+	if purpose != model.SecretForSave && purpose != model.SecretForRun {
+		return Request{}, "", rejected("purpose is save or run")
+	}
+	if purpose == model.SecretForRun && app == "" {
+		return Request{}, "", rejected("app_id is required for a request with purpose run")
+	}
+	if err := checkRequest(names, notes, message, purpose); err != nil {
 		return Request{}, "", err
 	}
 	if app != "" && !model.ValidAppID(app) {
@@ -183,7 +199,7 @@ func (u *UseCase) Create(ctx context.Context, userID, serverID string, appID *st
 	}
 	req := Request{
 		ID: util.GenerateID(), OrgID: orgID, ServerID: serverID, AppID: app, CreatedBy: userID,
-		Names: slices.Clone(names), Notes: notes, Message: message, Status: model.SecretPending,
+		Names: slices.Clone(names), Notes: notes, Message: message, Purpose: purpose, Status: model.SecretPending,
 		CreatedAt: now, ExpiresAt: now.Add(SubmitWindow),
 	}
 	if err := u.d.Repo.Create(ctx, req, pat.Hash(raw)); err != nil {
@@ -192,8 +208,9 @@ func (u *UseCase) Create(ctx context.Context, userID, serverID string, appID *st
 	return req, raw, nil
 }
 
-// checkRequest checks a request's names, notes and message.
-func checkRequest(names []string, notes map[string]string, message string) error {
+// checkRequest checks a request's names, notes and message. A run's
+// request also takes parameter names.
+func checkRequest(names []string, notes map[string]string, message string, purpose model.SecretPurpose) error {
 	if len(names) == 0 {
 		return rejected("names is required: the secret variables to ask for")
 	}
@@ -205,7 +222,10 @@ func checkRequest(names []string, notes map[string]string, message string) error
 		switch {
 		case len(n) > MaxNameBytes:
 			return rejected("%s: a name is at most %d characters", n, MaxNameBytes)
-		case !nameRE.MatchString(n):
+		case purpose == model.SecretForRun && !nameRE.MatchString(n) && !paramRE.MatchString(n):
+			return rejected("invalid name %q: a variable (A-Z, 0-9 and _, starting with a letter) or a "+
+				"parameter (a-z, 0-9 and _, starting with a letter, at most 64)", n)
+		case purpose != model.SecretForRun && !nameRE.MatchString(n):
 			return rejected("invalid name %q: use A-Z, 0-9 and _, starting with a letter", n)
 		case model.ReservedVariableName(n):
 			return rejected("%s is reserved", n)
@@ -288,7 +308,7 @@ func (u *UseCase) View(ctx context.Context, userID, raw string) (View, error) {
 	if err != nil {
 		return View{}, err
 	}
-	v := View{ServerID: req.ServerID, AppID: req.AppID, Names: req.Names, Notes: req.Notes,
+	v := View{ServerID: req.ServerID, AppID: req.AppID, Purpose: purposeOf(req), Names: req.Names, Notes: req.Notes,
 		Message: req.Message, ExpiresAt: req.ExpiresAt}
 	if v.Notes == nil {
 		v.Notes = map[string]string{}
@@ -425,11 +445,19 @@ func (c *Claim) markUsed(ctx context.Context) (bool, error) {
 	}
 }
 
-// Consume claims the caller's org's submitted request id for a save on
-// serverID (and appID, when the request named one) and hands it the
-// ciphertexts. The save must Commit the claim on every path: dispatched
-// or not.
-func (u *UseCase) Consume(ctx context.Context, userID, serverID, appID, id string) (map[string]string, *Claim, error) {
+// purposeOf is req's purpose; a request stored before purposes is a save's.
+func purposeOf(req Request) model.SecretPurpose {
+	if req.Purpose == "" {
+		return model.SecretForSave
+	}
+	return req.Purpose
+}
+
+// Consume claims the caller's org's submitted request id for a use of
+// purpose (a save or a run) on serverID (and appID, when the request named
+// one) and hands it the ciphertexts. The user must Commit the claim on
+// every path: dispatched or not.
+func (u *UseCase) Consume(ctx context.Context, userID, serverID, appID, id string, purpose model.SecretPurpose) (map[string]string, *Claim, error) {
 	if !validID(id) {
 		return nil, nil, noRequest
 	}
@@ -449,6 +477,12 @@ func (u *UseCase) Consume(ctx context.Context, userID, serverID, appID, id strin
 		return nil, nil, rejected("secrets_from: the request is for another server")
 	case req.AppID != "" && req.AppID != appID:
 		return nil, nil, rejected("secrets_from: the request is for another app (%s)", req.AppID)
+	case purposeOf(req) == model.SecretForSave && purpose == model.SecretForRun:
+		return nil, nil, rejected("secrets_from: this request is for saving an app, not for running a command; " +
+			"ask again with request_secrets and purpose run")
+	case purposeOf(req) == model.SecretForRun && purpose != model.SecretForRun:
+		return nil, nil, rejected("secrets_from: this request is for running a command, not for saving an app; " +
+			"ask again with request_secrets and purpose save")
 	}
 	now := u.d.Now()
 	switch req.StatusAt(now) {

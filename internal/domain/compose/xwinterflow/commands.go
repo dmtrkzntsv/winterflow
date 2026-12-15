@@ -147,6 +147,10 @@ func (c DeclaredCommand) NeedsEnvFeature() bool {
 	return len(c.Env) > 0 || slices.ContainsFunc(c.Params, func(p CommandParam) bool { return p.Secret })
 }
 
+// SecretParamRefusal is in Resolve's refusal of a secret parameter given
+// as a plain one; an MCP client is told where secrets go.
+const SecretParamRefusal = "is a secret parameter"
+
 // Resolve checks the values against the parameters and puts them in: each
 // {name}, inside its one argument or env value, is replaced by the value
 // given, else the parameter's default, else "". params holds the plain
@@ -165,7 +169,7 @@ func (c DeclaredCommand) Resolve(params, secrets map[string]string) (ResolvedCom
 			return ResolvedCommand{}, fmt.Errorf("%w: %s is not a parameter of %s", ErrParams, name, c.Name)
 		}
 		if p.Secret {
-			return ResolvedCommand{}, fmt.Errorf("%w: %s is a secret parameter; reload the app's commands and try again", ErrParams, name)
+			return ResolvedCommand{}, fmt.Errorf("%w: %s %s; reload the app's commands and try again", ErrParams, name, SecretParamRefusal)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(secrets)) {

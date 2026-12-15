@@ -64,11 +64,25 @@ func (uc *UseCase) checkExec(ctx context.Context, serverID string, req interface
 // caller's to set. A run with variables or secrets needs an agent that
 // reported FeatureExecEnv: an older one refuses the unknown keys.
 func (uc *UseCase) RunCommand(ctx context.Context, userID, serverID string, req command.ExecRequest, observe Observer) (string, error) {
+	return uc.RunCommandGated(ctx, userID, serverID, req, observe, nil)
+}
+
+// RunCommandGated is RunCommand with before (when set) called once every
+// check passed, right before the dispatch, as SaveAppGated calls its gate:
+// its error sends nothing. A secret request's claim marks itself
+// dispatched there.
+func (uc *UseCase) RunCommandGated(ctx context.Context, userID, serverID string, req command.ExecRequest, observe Observer,
+	before func(context.Context) error) (string, error) {
 	if err := uc.checkExec(ctx, serverID, req); err != nil {
 		return "", err
 	}
 	if req.UsesEnv() {
 		if err := uc.requireFeature(ctx, serverID, command.FeatureExecEnv); err != nil {
+			return "", err
+		}
+	}
+	if before != nil {
+		if err := before(ctx); err != nil {
 			return "", err
 		}
 	}

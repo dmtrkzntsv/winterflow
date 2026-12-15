@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"winterflow/internal/domain/compose/xwinterflow"
 	"winterflow/pkg/crypto/cryptotest"
@@ -211,5 +212,46 @@ func TestExecHistoryOffBridge(t *testing.T) {
 	}
 	if FeatureExecEnv != "exec_env" || TypeExecHistory != "exec.history" {
 		t.Fatal("wire names changed")
+	}
+}
+
+// TestCutRun: a record's copy is cut to its bounds, never inside a
+// character, into new slices; a record within them comes back unchanged.
+func TestCutRun(t *testing.T) {
+	small := Run{Argv: []string{"ls", "-la"}, Variables: []RunVariable{{Name: "A", Value: "b"}, {Name: "P", Secret: true}}}
+	if got := CutRun(small); !reflect.DeepEqual(got, small) {
+		t.Fatalf("a small record changed: %+v", got)
+	}
+	long := strings.Repeat("é", 400) // 800 bytes
+	in := Run{Argv: []string{"echo", long, "tail"}}
+	for i := range 12 {
+		in.Variables = append(in.Variables, RunVariable{Name: fmt.Sprintf("V%d", i), Value: long})
+	}
+	got := CutRun(in)
+	total := 0
+	for _, a := range got.Argv {
+		total += len(a)
+		if !utf8.ValidString(a) {
+			t.Fatalf("argv item cut inside a character: %q", a)
+		}
+	}
+	if total > RunArgvMax || total < RunArgvMax-1 || !got.ArgvTruncated || len(got.Argv) != 2 {
+		t.Fatalf("argv = %d bytes in %d items, truncated %v", total, len(got.Argv), got.ArgvTruncated)
+	}
+	sum := 0
+	for _, v := range got.Variables {
+		if len(v.Value) > RunValueMax || !utf8.ValidString(v.Value) {
+			t.Fatalf("%s = %d bytes", v.Name, len(v.Value))
+		}
+		sum += len(v.Value)
+	}
+	if sum > RunVariablesMax || len(got.Variables) != 12 || got.Variables[0].Value == "" {
+		t.Fatalf("variables = %d bytes in %d entries", sum, len(got.Variables))
+	}
+	if len(in.Argv[1]) != 800 || in.Variables[0].Value != long || in.ArgvTruncated {
+		t.Fatal("the input record was changed")
+	}
+	if got := CutText("ab\xffc", 3); got != "ab" {
+		t.Fatalf("CutText = %q", got)
 	}
 }

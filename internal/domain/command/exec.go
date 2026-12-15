@@ -87,6 +87,10 @@ type Run struct {
 // (every other app.exec failure is a start that launched no process).
 const ExecRunUnsure = "the run's record could not be read; the command may have started"
 
+// ExecNoRun is the whole text of an exec.get or exec.stop failure for a run
+// id the agent does not know.
+const ExecNoRun = "no such run"
+
 // runIDRE is a caller-made run id (a UUID in practice): safe as a file name.
 var runIDRE = regexp.MustCompile(`^[A-Za-z0-9-]{8,64}$`)
 

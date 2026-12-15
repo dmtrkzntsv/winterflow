@@ -63,6 +63,14 @@ type Deps struct {
 	// (the token's or the OAuth client's name); nil: "session".
 	PATs          patLister
 	ConnectedApps connectedAppLister
+	// Credentials names the signed-in user in a run's record (their
+	// email); nil: no name.
+	Credentials credentialReader
+}
+
+// credentialReader reads a user's email (the user service).
+type credentialReader interface {
+	GetCredentials(ctx context.Context, userID string) (model.Credentials, error)
 }
 
 // patLister lists a user's personal access tokens (the authn usecase).
@@ -103,7 +111,16 @@ func FromDeps(d *bootstrap.Deps) Deps {
 		WebURL:         webURL(d),
 		PATs:           pats(d),
 		ConnectedApps:  connectedApps(d),
+		Credentials:    credentials(d),
 	}
+}
+
+// credentials is d's user service, or a nil interface (never a typed nil).
+func credentials(d *bootstrap.Deps) credentialReader {
+	if d.UserService == nil {
+		return nil
+	}
+	return d.UserService
 }
 
 // pats is d's authn usecase, or a nil interface (never a typed nil).

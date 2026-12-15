@@ -8,7 +8,6 @@ import (
 	"slices"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"winterflow/internal/domain/command"
 	"winterflow/internal/infra/dockerapi"
@@ -28,7 +27,7 @@ type Engine interface {
 var (
 	ErrLimitApp    = errors.New("this app already runs its limit of commands")
 	ErrLimitServer = errors.New("the server already runs its limit of commands")
-	ErrNoRun       = errors.New("no such run")
+	ErrNoRun       = errors.New(command.ExecNoRun)
 	ErrStillAlive  = errors.New("the command could not be stopped; it is still running")
 	// ErrStopQueued is a stop that did not get a kill helper in time: the
 	// server is already stopping other commands (helperSlots at a time).
@@ -81,14 +80,6 @@ var (
 	// stopQueue bounds a Stop's wait for a helper slot (then ErrStopQueued),
 	// so a user's stop answers before the API stops awaiting it.
 	stopQueue = 45 * time.Second
-)
-
-// Bounds of a listed record: its argv in total bytes, each variable's value,
-// and the values in all.
-const (
-	listArgvMax     = 512
-	listValueMax    = 256
-	listVariableMax = 2048
 )
 
 type timings struct {
@@ -295,28 +286,9 @@ func outward(r command.Run) command.Run {
 }
 
 // listed is a record as a list shows it, the one projection of a record
-// that leaves the agent with others: outward, its argv cut to listArgvMax
-// bytes, each variable's value to listValueMax and the values to
-// listVariableMax in all.
+// that leaves the agent with others: outward and command.CutRun.
 func listed(r command.Run) command.Run {
-	return outward(cutVariables(cutArgv(r)))
-}
-
-// cutVariables cuts r's variable values (never inside a character), into a
-// new slice.
-func cutVariables(r command.Run) command.Run {
-	if len(r.Variables) == 0 {
-		return r
-	}
-	vars := make([]command.RunVariable, len(r.Variables))
-	room := listVariableMax
-	for i, v := range r.Variables {
-		v.Value = cutText(v.Value, min(listValueMax, room))
-		room -= len(v.Value)
-		vars[i] = v
-	}
-	r.Variables = vars
-	return r
+	return outward(command.CutRun(r))
 }
 
 // noteSecretEndLocked keeps the end of a run given a secret for
@@ -981,36 +953,6 @@ func (g *Registry) List(appID string) (runs []command.Run, runningApp, runningSe
 		stored[i] = listed(stored[i])
 	}
 	return stored, runningApp, runningServer, nil
-}
-
-// cutArgv cuts r's argv to listArgvMax bytes in total (never inside a
-// character), into a new slice.
-func cutArgv(r command.Run) command.Run {
-	total := 0
-	for _, a := range r.Argv {
-		total += len(a)
-	}
-	if total <= listArgvMax {
-		return r
-	}
-	var argv []string
-	room := listArgvMax
-	for _, a := range r.Argv {
-		if len(a) > room {
-			cut := room
-			for cut > 0 && !utf8.RuneStart(a[cut]) {
-				cut--
-			}
-			if cut > 0 {
-				argv = append(argv, a[:cut])
-			}
-			break
-		}
-		argv = append(argv, a)
-		room -= len(a)
-	}
-	r.Argv, r.ArgvTruncated = argv, true
-	return r
 }
 
 // Live answers every live run, for agent.update's refusal message.

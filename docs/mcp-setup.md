@@ -88,6 +88,13 @@ Secret values never pass through MCP: the agent sends a secret variable only
 as `<encrypted>` (keep the stored value) and asks you for new ones through a
 secret request link, which you open in Winterflow while signed in.
 
+A secret request has a purpose: `save` (the default) for an app's secret
+variables, used by `save_app`, or `run` for one run of a command in an app,
+used by `run_app_command`. A request for a run names its app and may also
+ask for a declared command's secret parameters (lower-case names). Each
+request is used once, and only for its purpose, so a one-off password is
+never saved into an app; the page you fill in says which it is.
+
 The link is built on `WEB_URL`. When `WEB_URL` is empty or on loopback (the
 standalone installer's default `http://localhost:<port>`, which opens
 nothing on your laptop), it is built on the address the MCP client reached
@@ -109,8 +116,18 @@ socket (see `.env.example`); otherwise the tools answer why they cannot run.
   `x-winterflow.commands`, the server's run limits and how many runs are
   live on the app and on the server.
 - `run_app_command`: a declared command with its `params`, or any command
-  line as `service` + `argv` (with optional `user` and `workdir`, which a
-  declared command does not take; no shell is involved). It starts the run,
+  line as `service` + `argv` (with optional `user`, `workdir` and
+  `variables`, which a declared command does not take; no shell is
+  involved). `variables` are plain environment variables of the run, and
+  `{NAME}` in `argv` is replaced by the value. Secrets come only through
+  `secrets_from`, a submitted request with purpose `run`: for a command line
+  they become secret environment variables, for a declared command its
+  secret parameters (the agent refuses a secret parameter given in
+  `params`). The request is released when the run is refused before it was
+  sent, and used from just before sending: a start the agent refused has
+  used it, and the answer says a new link is needed. A retry with the same
+  `run_id` and `secrets_from` follows a run that already started without
+  using the request again. It starts the run,
   then follows it for the rest of the 50 seconds and answers once there is
   output or the run has ended. When the start's outcome is unknown (an error
   after the request was sent, or `running` with a `request_id`), the answer
@@ -131,11 +148,15 @@ socket (see `.env.example`); otherwise the tools answer why they cannot run.
   `get_command_result`, or read the run with `get_app_command_run`.
 - `list_app_command_runs`: the app's kept runs, newest first, without output.
 
+Every run record in these answers is cut as the agent's lists cut it: the
+command line to 512 bytes in all (`argv_truncated`), each variable's value
+to 256 bytes and all values to 2048 bytes. Secrets are listed by name only.
+
 The output is passed on raw, as the command wrote it: whatever secrets the
 app prints reach the MCP client. Only the server's agent keeps it (with
 the newest 20 ended runs per app), never the Winterflow database; each run
 records who started it (`mcp:` and the OAuth app's or the token's name,
-else `mcp:session`).
+else `mcp:session`, plus the signed-in user's email).
 
 ## Revoking
 

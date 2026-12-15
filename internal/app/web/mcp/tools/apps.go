@@ -18,7 +18,6 @@ import (
 	"winterflow/internal/domain/port"
 	appuc "winterflow/internal/domain/usecase/app"
 	"winterflow/internal/domain/usecase/cmdresult"
-	"winterflow/internal/domain/usecase/secretreq"
 )
 
 // Messages the save checks answer with.
@@ -93,7 +92,7 @@ type saveAppInput struct {
 	Source      *sourceInput    `json:"source,omitempty" jsonschema:"deploy from a git repository instead of files"`
 	Ingress     *ingressInput   `json:"ingress,omitempty" jsonschema:"hostnames routed to the app; omit for none (on an edit, omitting it removes the app's hostnames)"`
 	Draft       bool            `json:"draft,omitempty" jsonschema:"save the change without deploying it"`
-	SecretsFrom string          `json:"secrets_from,omitempty" jsonschema:"a submitted secret request (request_secrets, get_secret_request) whose values become these secret variables; each must be a secret the save declares (x-winterflow variables with encrypted: true, or a variable sent with encrypted: true); a variable it fills may be left out"`
+	SecretsFrom string          `json:"secrets_from,omitempty" jsonschema:"a submitted secret request with purpose save (request_secrets, get_secret_request) whose values become these secret variables; each must be a secret the save declares (x-winterflow variables with encrypted: true, or a variable sent with encrypted: true); a variable it fills may be left out"`
 }
 
 type controlAppInput struct {
@@ -348,24 +347,18 @@ func (t *tools) saveApp(ctx context.Context, in saveAppInput) *sdk.CallToolResul
 	}
 	start := time.Now()
 	var (
-		fill  map[string]string
-		claim *secretreq.Claim
+		fill map[string]string
+		use  *secretUse
 	)
 	if in.SecretsFrom != "" {
-		var err error
-		fill, claim, err = t.secrets.Consume(ctx, userID, in.ServerID, in.AppID, in.SecretsFrom)
-		if err != nil {
-			return t.fail(err, "read the secret request")
+		use, fail = t.useSecrets(ctx, userID, in.ServerID, in.AppID, in.SecretsFrom, model.SecretForSave)
+		if fail != nil {
+			return fail
 		}
 		// Every path refused before the send releases the claim for a
-		// retry (Commit runs once: after a dispatch's Commit(true), even a
-		// failed one, this is a no-op and the request stays dispatched;
-		// once Dispatch marked it, Commit(false) marks it used too).
-		defer func() {
-			if err := claim.Commit(false); err != nil {
-				t.Log.Error("mcp: release a secret request", "error", err, "request_id", in.SecretsFrom)
-			}
-		}()
+		// retry.
+		defer use.release()
+		fill = use.fill
 		if fail := checkFill(in, fill); fail != nil {
 			return fail
 		}
@@ -381,24 +374,14 @@ func (t *tools) saveApp(ctx context.Context, in saveAppInput) *sdk.CallToolResul
 	// The whole call stays within one wait: the stored-secrets read above
 	// came out of it.
 	bound := max(t.Wait-time.Since(start), time.Second)
-	var (
-		usedErr error
-		// assigned is the id the dispatched save addresses (a new app's
-		// is assigned by the API): every answer after a dispatch names it.
-		assigned string
-		// spent: the secret request went with a send (even one that
-		// answered an error), so a retry needs a new one.
-		spent bool
-	)
+	// assigned is the id the dispatched save addresses (a new app's is
+	// assigned by the API): every answer after a dispatch names it.
+	var assigned string
 	rec, fail := t.dispatchWithin(ctx, userID, in.ServerID, command.TypeAppSave, "save app", bound,
 		func(ctx context.Context, o appuc.Observer) (string, error) {
 			var gate func(context.Context) error
-			if claim != nil {
-				// Once every check passed, mark the request dispatched
-				// right before sending: a save whose claim lapsed (and may
-				// be another's now) sends nothing, and a dispatched request
-				// is never claimed again, whatever happens to its MarkUsed.
-				gate = claim.Dispatch
+			if use != nil {
+				gate = use.gate
 			}
 			appID, requestID, err := t.Apps.SaveAppGated(ctx, userID, in.ServerID, app, payload, in.Draft, o, gate)
 			// appID is set once every check and the gate passed: the save
@@ -409,9 +392,8 @@ func (t *tools) saveApp(ctx context.Context, in saveAppInput) *sdk.CallToolResul
 			// The same goes for the app: a create whose send answered an
 			// error may exist on the agent, so its answer names the id.
 			assigned = appID
-			if claim != nil && appID != "" {
-				usedErr = claim.Commit(true)
-				spent = true
+			if use != nil {
+				use.commit()
 			}
 			if err != nil {
 				// Refused before the send: the defer releases the claim.
@@ -419,14 +401,15 @@ func (t *tools) saveApp(ctx context.Context, in saveAppInput) *sdk.CallToolResul
 			}
 			return requestID, nil
 		})
-	if usedErr != nil {
-		t.Log.Error("mcp: mark a secret request used", "error", usedErr, "request_id", in.SecretsFrom)
+	if use.logUsedErr() {
 		return withAppID(webmcp.ErrorText("the save was sent, but the secret request "+in.SecretsFrom+
 			" could not be marked used (it takes no other save): check the app with get_app_status, and ask again with request_secrets if needed"),
 			assigned)
 	}
 	if fail != nil {
-		if spent && fail.IsError {
+		// spent: the secret request went with a send (even one that
+		// answered an error), so a retry needs a new one.
+		if use != nil && use.sent && fail.IsError {
 			fail = withSpentRequest(fail, in.SecretsFrom)
 		}
 		return withAppID(withSecretHint(fail, secrets), assigned)

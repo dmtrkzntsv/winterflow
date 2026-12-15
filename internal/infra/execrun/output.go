@@ -125,8 +125,9 @@ func (o *Output) Write(p []byte) (int, error) {
 }
 
 // rotate starts a new active segment at the current end, then deletes the
-// segment before the one just filled; only creating the new one can fail. Readers see every byte in at least
-// one listing: the new file exists before the old one goes.
+// segment before the one just filled; only creating the new one can fail.
+// Readers see every byte in at least one listing: the new file exists
+// before the old one goes.
 func (o *Output) rotate() error {
 	start := o.activeAt + o.activeSize
 	f, err := os.OpenFile(o.segPath(start), os.O_WRONLY|os.O_CREATE|os.O_EXCL|os.O_APPEND, 0o600)
@@ -178,13 +179,17 @@ func (o *Output) Close() error {
 }
 
 // ReadOutput works on a closed or live log. It returns up to max raw bytes
-// from offset (or from the first byte still held), cut back to a UTF-8
-// boundary when the data is valid UTF-8, invalid bytes replaced with U+FFFD
-// in the string. next is the offset after the bytes returned; dropped
-// counts the bytes between offset and the first byte held. An offset at or
-// past the end answers nothing with next at the end; a missing log reads as
-// empty.
-func ReadOutput(dir, runID string, offset int64, max int) (out string, next, dropped int64, err error) {
+// from offset (or from the first byte still held), never ending inside a
+// character, invalid bytes replaced with U+FFFD in the string. next is the
+// offset after the bytes returned; dropped counts the bytes between offset
+// and the first byte held. An offset at or past the end answers nothing
+// with next at the end; a missing log reads as empty.
+//
+// ended says the run is over. While it is not, a character the log's end
+// cuts short is held back (the chunk may be empty, next == offset) until
+// its remaining bytes are written; once it is, such bytes come out as
+// U+FFFD so a reader always reaches the end.
+func ReadOutput(dir, runID string, offset int64, max int, ended bool) (out string, next, dropped int64, err error) {
 	if !command.ValidRunID(runID) {
 		return "", 0, 0, fmt.Errorf("invalid run id %q", runID)
 	}
@@ -195,7 +200,10 @@ func ReadOutput(dir, runID string, offset int64, max int) (out string, next, dro
 		return "", 0, 0, errors.New("max must be positive")
 	}
 	runID = filepath.Base(runID)
-	for range readAttempts {
+	for attempt := 1; ; attempt++ {
+		if attempt > readAttempts {
+			return "", 0, 0, fmt.Errorf("output of run %s kept rotating under the read", runID)
+		}
 		segs, raced, err := listSegments(dir, runID)
 		if err != nil {
 			return "", 0, 0, err
@@ -207,11 +215,17 @@ func ReadOutput(dir, runID string, offset int64, max int) (out string, next, dro
 			continue
 		}
 		held := heldChain(segs)
-		if len(held) == 0 {
-			return "", 0, 0, nil
+		total := int64(0)
+		if len(held) > 0 {
+			last := held[len(held)-1]
+			total = last.start + last.size
 		}
-		last := held[len(held)-1]
-		total := last.start + last.size
+		if offset > total && attempt < readAttempts {
+			// A directory read racing two rotations can miss the newer
+			// names, so a view ending before an offset already answered is
+			// checked again before it is believed.
+			continue
+		}
 		if offset >= total {
 			return "", total, 0, nil
 		}
@@ -227,10 +241,9 @@ func ReadOutput(dir, runID string, offset int64, max int) (out string, next, dro
 		if gone {
 			continue
 		}
-		chunk := utf8Chunk(buf, max)
-		return strings.ToValidUTF8(string(chunk), "�"), from + int64(len(chunk)), dropped, nil
+		chunk := utf8Chunk(buf, max, ended)
+		return strings.ToValidUTF8(string(chunk), "\uFFFD"), from + int64(len(chunk)), dropped, nil
 	}
-	return "", 0, 0, fmt.Errorf("output of run %s kept rotating under the read", runID)
 }
 
 // readHeld reads up to n bytes from offset from across the held segments,
@@ -270,33 +283,36 @@ func readHeld(held []segment, from int64, n int) (buf []byte, gone bool, err err
 	return buf, false, nil
 }
 
-// utf8Chunk takes up to max bytes of buf, cut back to a rune boundary when
-// max splits a rune and the bytes before it are valid UTF-8. A chunk always
-// makes progress: when max is smaller than the first rune, that whole rune
-// is taken from buf's look-ahead (or what of it there is).
-func utf8Chunk(buf []byte, max int) []byte {
+// utf8Chunk takes up to max bytes of buf (buf being everything readable
+// from the chunk's start, up to max+3 bytes), never ending inside a
+// character: trailing bytes that begin a valid character but do not finish
+// it are cut off. Invalid bytes are left alone (they come out as U+FFFD).
+// A chunk makes progress whenever it can: when max is smaller than the
+// first character, that whole character is taken from buf's look-ahead.
+// When buf itself ends inside its first character, the chunk is empty
+// while the run goes on, and those bytes once it has ended.
+func utf8Chunk(buf []byte, max int, ended bool) []byte {
 	chunk := buf[:min(max, len(buf))]
 	i := len(chunk) - 1
 	for i >= 0 && i >= len(chunk)-(utf8.UTFMax-1) && !utf8.RuneStart(chunk[i]) {
 		i--
 	}
-	// A read starting at a dropped segment's edge may begin mid-rune: those
-	// leading continuation bytes do not make the rest invalid.
-	lead := 0
-	for lead < len(chunk) && lead < utf8.UTFMax-1 && !utf8.RuneStart(chunk[lead]) {
-		lead++
-	}
-	if i < 0 || utf8.FullRune(chunk[i:]) || !utf8.Valid(chunk[min(lead, i):i]) {
+	// FullRune is true for an invalid sequence too: false means a valid
+	// character's first bytes.
+	if i < 0 || utf8.FullRune(chunk[i:]) {
 		return chunk
 	}
 	if i > 0 {
 		return chunk[:i]
 	}
-	// max is inside the first rune: take the rune whole when buf has it.
-	if _, size := utf8.DecodeRune(buf); size > len(chunk) {
+	if utf8.FullRune(buf) {
+		_, size := utf8.DecodeRune(buf)
 		return buf[:size]
 	}
-	return chunk
+	if ended {
+		return buf
+	}
+	return buf[:0]
 }
 
 type segment struct {

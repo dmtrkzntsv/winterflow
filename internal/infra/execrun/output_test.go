@@ -50,7 +50,7 @@ func TestOutputDropsOldestKeepsOffsets(t *testing.T) {
 		t.Fatal("Truncated = false")
 	}
 
-	out, next, dropped, err := ReadOutput(dir, testRun, 0, 1<<20)
+	out, next, dropped, err := ReadOutput(dir, testRun, 0, 1<<20, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestOutputDropsOldestKeepsOffsets(t *testing.T) {
 		if i > 10000 {
 			t.Fatal("reads do not reach Total")
 		}
-		chunk, n, d, err := ReadOutput(dir, testRun, off, 4093)
+		chunk, n, d, err := ReadOutput(dir, testRun, off, 4093, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -117,7 +117,7 @@ func TestReadOutputChunkAndUTF8(t *testing.T) {
 	}
 
 	// max 2 cuts inside é: the chunk ends before it.
-	out, next, _, err := ReadOutput(dir, testRun, 0, 2)
+	out, next, _, err := ReadOutput(dir, testRun, 0, 2, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestReadOutputChunkAndUTF8(t *testing.T) {
 		t.Fatalf("got %q next %d, want \"h\" 1", out, next)
 	}
 	// max 1 at é: smaller than the rune, the whole rune comes anyway.
-	out, next, _, err = ReadOutput(dir, testRun, 1, 1)
+	out, next, _, err = ReadOutput(dir, testRun, 1, 1, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,11 +135,11 @@ func TestReadOutputChunkAndUTF8(t *testing.T) {
 	// Reading in odd chunks rebuilds the text exactly.
 	var b strings.Builder
 	for off := int64(0); off < o.Total(); {
-		out, off, _, err = ReadOutput(dir, testRun, off, 7)
+		out, off, _, err = ReadOutput(dir, testRun, off, 7, true)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.ContainsRune(out, '�') {
+		if strings.ContainsRune(out, '\uFFFD') {
 			t.Fatalf("replacement char at %d: %q", off, out)
 		}
 		b.WriteString(out)
@@ -153,24 +153,25 @@ func TestReadOutputChunkAndUTF8(t *testing.T) {
 	if _, err := o.Write([]byte("a\xffb")); err != nil {
 		t.Fatal(err)
 	}
-	out, next, _, err = ReadOutput(dir, testRun, start, 100)
+	out, next, _, err = ReadOutput(dir, testRun, start, 100, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out != "a�b" || next != start+3 {
-		t.Fatalf("got %q next %d, want %q %d", out, next, "a�b", start+3)
+	if out != "a\uFFFDb" || next != start+3 {
+		t.Fatalf("got %q next %d, want %q %d", out, next, "a\uFFFDb", start+3)
 	}
 
-	// A rune cut off at the end of the data still makes progress.
+	// A character cut off at the end of an ended run's output still makes
+	// progress, as U+FFFD.
 	start = o.Total()
 	if _, err := o.Write([]byte{0xc3}); err != nil {
 		t.Fatal(err)
 	}
-	out, next, _, err = ReadOutput(dir, testRun, start, 100)
+	out, next, _, err = ReadOutput(dir, testRun, start, 100, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if next != start+1 || out != "�" {
+	if next != start+1 || out != "\uFFFD" {
 		t.Fatalf("got %q next %d", out, next)
 	}
 }
@@ -181,11 +182,11 @@ func TestReadOutputPastEnd(t *testing.T) {
 	if _, err := o.Write([]byte("hello")); err != nil {
 		t.Fatal(err)
 	}
-	out, next, dropped, err := ReadOutput(dir, testRun, 100, 10)
+	out, next, dropped, err := ReadOutput(dir, testRun, 100, 10, true)
 	if err != nil || out != "" || next != 5 || dropped != 0 {
 		t.Fatalf("got %q %d %d %v", out, next, dropped, err)
 	}
-	out, next, _, err = ReadOutput(dir, testRun, 5, 10)
+	out, next, _, err = ReadOutput(dir, testRun, 5, 10, true)
 	if err != nil || out != "" || next != 5 {
 		t.Fatalf("at end: %q %d %v", out, next, err)
 	}
@@ -199,14 +200,14 @@ func TestOutputRefusals(t *testing.T) {
 	if _, err := OpenOutput(dir, "../x", 65536); err == nil {
 		t.Fatal("bad run id accepted")
 	}
-	if _, _, _, err := ReadOutput(dir, "../x", 0, 10); err == nil {
+	if _, _, _, err := ReadOutput(dir, "../x", 0, 10, true); err == nil {
 		t.Fatal("ReadOutput accepted a bad run id")
 	}
-	if _, _, _, err := ReadOutput(dir, testRun, -1, 10); err == nil {
+	if _, _, _, err := ReadOutput(dir, testRun, -1, 10, true); err == nil {
 		t.Fatal("negative offset accepted")
 	}
 	// No log at all reads as empty.
-	out, next, dropped, err := ReadOutput(dir, testRun, 0, 10)
+	out, next, dropped, err := ReadOutput(dir, testRun, 0, 10, true)
 	if err != nil || out != "" || next != 0 || dropped != 0 {
 		t.Fatalf("missing log: %q %d %d %v", out, next, dropped, err)
 	}
@@ -225,7 +226,7 @@ func TestOutputReadAfterCloseAndReopen(t *testing.T) {
 	if err := o.Close(); err != nil {
 		t.Fatal(err)
 	}
-	out, next, dropped, err := ReadOutput(dir, testRun, 0, 1<<20)
+	out, next, dropped, err := ReadOutput(dir, testRun, 0, 1<<20, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +241,7 @@ func TestOutputReadAfterCloseAndReopen(t *testing.T) {
 	if _, err := o2.Write([]byte("tail")); err != nil {
 		t.Fatal(err)
 	}
-	out, _, _, err = ReadOutput(dir, testRun, int64(len(all)), 10)
+	out, _, _, err = ReadOutput(dir, testRun, int64(len(all)), 10, true)
 	if err != nil || out != "tail" {
 		t.Fatalf("after reopen: %q %v", out, err)
 	}
@@ -267,7 +268,7 @@ func TestReadOutputDuringRotation(t *testing.T) {
 			reading = false
 		default:
 		}
-		out, next, dropped, err := ReadOutput(dir, testRun, off, 5000)
+		out, next, dropped, err := ReadOutput(dir, testRun, off, 5000, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -291,7 +292,7 @@ func TestReadOutputFirstHeldMidRune(t *testing.T) {
 	if _, err := o.Write([]byte(strings.Repeat("\u00e9a", 40000))); err != nil {
 		t.Fatal(err)
 	}
-	out, next, dropped, err := ReadOutput(dir, testRun, 0, 999) // ends inside an é too
+	out, next, dropped, err := ReadOutput(dir, testRun, 0, 999, true) // ends inside an é too
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,5 +301,44 @@ func TestReadOutputFirstHeldMidRune(t *testing.T) {
 	}
 	if strings.HasSuffix(out, "\uFFFD") || next%3 == 1 {
 		t.Fatalf("chunk ends in a split rune: next %d", next)
+	}
+}
+
+// On a live run a character the log's end cuts short is held back until
+// its remaining bytes arrive, then comes out whole.
+func TestReadOutputLiveHoldsPartialRune(t *testing.T) {
+	dir := t.TempDir()
+	o := openTest(t, dir, 64<<10)
+	if _, err := o.Write([]byte{'a', 0xc3}); err != nil {
+		t.Fatal(err)
+	}
+	out, next, _, err := ReadOutput(dir, testRun, 0, 100, false)
+	if err != nil || out != "a" || next != 1 {
+		t.Fatalf("first poll: %q %d %v", out, next, err)
+	}
+	out, next, _, err = ReadOutput(dir, testRun, 1, 100, false)
+	if err != nil || out != "" || next != 1 {
+		t.Fatalf("partial poll: %q %d %v", out, next, err)
+	}
+	if _, err := o.Write([]byte{0xa9}); err != nil {
+		t.Fatal(err)
+	}
+	out, next, _, err = ReadOutput(dir, testRun, 1, 100, false)
+	if err != nil || out != "\u00e9" || next != 3 {
+		t.Fatalf("completed poll: %q %d %v", out, next, err)
+	}
+}
+
+// An invalid byte early in a chunk does not stop its end from being cut
+// back to a character boundary.
+func TestReadOutputCutsAfterInvalidByte(t *testing.T) {
+	dir := t.TempDir()
+	o := openTest(t, dir, 64<<10)
+	if _, err := o.Write([]byte("\xffab\u00e9c")); err != nil {
+		t.Fatal(err)
+	}
+	out, next, _, err := ReadOutput(dir, testRun, 0, 4, true)
+	if err != nil || out != "\uFFFDab" || next != 3 {
+		t.Fatalf("got %q %d %v", out, next, err)
 	}
 }

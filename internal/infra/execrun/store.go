@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"winterflow/internal/domain/command"
 	"winterflow/pkg/fsutil"
@@ -24,7 +25,8 @@ func NewStore(dataDir string) *Store {
 	return &Store{dir: filepath.Join(dataDir, "exec")}
 }
 
-// Dir is app appID's folder, where its records and logs live.
+// Dir is app appID's folder, where its records and logs live. It does not
+// check the id: the caller validates it (command.ValidAppID) first.
 func (s *Store) Dir(appID string) string {
 	return filepath.Join(s.dir, filepath.Base(appID))
 }
@@ -147,8 +149,13 @@ func ended(st command.RunStatus) bool {
 	return st != command.RunStarting && st != command.RunRunning
 }
 
+// staleTempAge is how old a record's temp file must be before Prune takes
+// it for a crashed write's leftover.
+const staleTempAge = time.Minute
+
 // Prune removes the records and logs of an app's ended runs beyond the
-// newest keepEnded; live runs are never removed.
+// newest keepEnded, and record temp files a crashed write left behind;
+// live runs are never removed.
 func (s *Store) Prune(appID string, keepEnded int) error {
 	if keepEnded < 0 {
 		return errors.New("keepEnded must not be negative")
@@ -158,6 +165,7 @@ func (s *Store) Prune(appID string, keepEnded int) error {
 		return err
 	}
 	dir := s.Dir(appID)
+	removeStaleTemps(dir)
 	kept := 0
 	for _, r := range runs {
 		if !ended(r.Status) {
@@ -177,6 +185,23 @@ func (s *Store) Prune(appID string, keepEnded int) error {
 		}
 	}
 	return nil
+}
+
+// removeStaleTemps removes record temp files (<run>.json.tmp*) older than
+// staleTempAge, best-effort.
+func removeStaleTemps(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !strings.Contains(e.Name(), ".json.tmp") || !e.Type().IsRegular() {
+			continue
+		}
+		if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) > staleTempAge {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
 }
 
 // RemoveApp removes an app's folder with every record and log in it.

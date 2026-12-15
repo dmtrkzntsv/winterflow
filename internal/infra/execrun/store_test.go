@@ -148,11 +148,26 @@ func TestStoreListToleratesStrayFiles(t *testing.T) {
 	if err != nil || len(all) != 2 {
 		t.Fatalf("All = %d %v", len(all), err)
 	}
+	old := filepath.Join(dir, "run-00000009.json.tmp12")
+	past := time.Now().Add(-2 * time.Minute)
+	if err := os.Chtimes(old, past, past); err != nil {
+		t.Fatal(err)
+	}
+	fresh := filepath.Join(dir, "run-00000008.json.tmp34")
+	if err := os.WriteFile(fresh, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Prune("a", 0); err != nil {
 		t.Fatal(err)
 	}
 	if list, _ := s.List("a"); len(list) != 0 {
 		t.Fatalf("Prune(0) left %d", len(list))
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("stale temp file kept: %v", err)
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatalf("fresh temp file removed: %v", err)
 	}
 	if all, err := NewStore(t.TempDir()).All(); err != nil || len(all) != 0 {
 		t.Fatalf("All on empty = %d %v", len(all), err)

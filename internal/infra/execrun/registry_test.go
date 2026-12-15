@@ -1037,6 +1037,8 @@ func TestDockerKillerArgs(t *testing.T) {
 	}
 	wantHead := []string{"run", "--rm", "--pid=container:abc123", "--network", "none", "--cap-drop", "ALL",
 		"--cap-add", "KILL", "--cap-add", "SYS_PTRACE", "--cap-add", "DAC_READ_SEARCH"}
+	wantHead = append(wantHead, "--security-opt", "no-new-privileges", "--log-driver", "none",
+		"--memory", "32m", "--pids-limit", "32", "--cpu-shares", "256")
 	wantTail := []string{"alpine:3.20", "sh", "-c", killScript, "wf-kill", runA}
 	if !slices.Equal(got[:len(wantHead)], wantHead) || !slices.Equal(got[len(got)-len(wantTail):], wantTail) ||
 		len(got) != len(wantHead)+len(wantTail) {
@@ -1396,6 +1398,129 @@ func TestGetClampsChunk(t *testing.T) {
 		resp, err := h.g.Get("app-1", runA, 0, c.max)
 		if err != nil || resp.Output != c.want || resp.NextOffset != int64(len(c.want)) {
 			t.Fatalf("max %d: %+v, %v", c.max, resp, err)
+		}
+	}
+}
+
+// TestHelperSlotsBoundKills ends many runs at once by their timeout: never
+// more than helperSlots helpers run together, each gets its whole killBound
+// after queuing, and every run ends.
+func TestHelperSlotsBoundKills(t *testing.T) {
+	h := newHarness(t, "", true)
+	const n = 12
+	var mu sync.Mutex
+	running, peak := 0, 0
+	var short []time.Duration
+	end := effective(h.eng)
+	h.kill.ctxAct = func(ctx context.Context, _ int, runID string) (bool, error) {
+		if dl, ok := ctx.Deadline(); ok {
+			if left := time.Until(dl); left < killBound-500*time.Millisecond {
+				mu.Lock()
+				short = append(short, left)
+				mu.Unlock()
+			}
+		}
+		mu.Lock()
+		running++
+		peak = max(peak, running)
+		mu.Unlock()
+		time.Sleep(20 * time.Millisecond)
+		mu.Lock()
+		running--
+		mu.Unlock()
+		return end(0, "", runID)
+	}
+	for i := range n {
+		in := input("app-1", fmt.Sprintf("run-%08d", i))
+		in.Limits.PerApp, in.Limits.PerServer, in.Limits.TimeoutSeconds = n, n, 1
+		h.start(t, in)
+	}
+	for i := range n {
+		h.waitStatus(t, "app-1", fmt.Sprintf("run-%08d", i), command.RunTimedOut)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if peak > helperSlots || peak < 2 {
+		t.Fatalf("at most %d helpers ran together, want 2..%d", peak, helperSlots)
+	}
+	if len(short) > 0 {
+		t.Fatalf("helpers started with less than killBound left: %v", short)
+	}
+	if h.live(t) != 0 {
+		t.Fatal("slots not freed")
+	}
+}
+
+// TestQueuedStopReturns fills every helper slot; a stop whose context ends
+// while it queues, and one that queues past stopQueue, return promptly with
+// ErrStopQueued and leave the run live and not stopping: it later exits by
+// itself as exited.
+func TestQueuedStopReturns(t *testing.T) {
+	saved := stopQueue
+	t.Cleanup(func() { stopQueue = saved })
+	h := newHarnessWith(t, "", true, func() { stopQueue = 100 * time.Millisecond })
+	release := make(chan struct{})
+	var mu sync.Mutex
+	inside := 0
+	end := effective(h.eng)
+	h.kill.ctxAct = func(ctx context.Context, _ int, runID string) (bool, error) {
+		mu.Lock()
+		inside++
+		mu.Unlock()
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+		return end(0, "", runID)
+	}
+	ids := make([]string, helperSlots+1)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("run-%08d", i)
+		in := input("app-1", ids[i])
+		in.Limits.PerApp = len(ids)
+		h.start(t, in)
+	}
+	stopped := make(chan error, helperSlots)
+	for _, id := range ids[:helperSlots] {
+		go func() {
+			_, err := h.g.Stop(context.Background(), "app-1", id)
+			stopped <- err
+		}()
+	}
+	eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return inside == helperSlots
+	})
+	last := ids[helperSlots]
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	began := time.Now()
+	r, err := h.g.Stop(ctx, "app-1", last)
+	if !errors.Is(err, ErrStopQueued) || errors.Is(err, ErrStillAlive) || time.Since(began) > time.Second {
+		t.Fatalf("stop with an ending context: %v after %v", err, time.Since(began))
+	}
+	if r.Status != command.RunRunning {
+		t.Fatalf("record %+v", r)
+	}
+	began = time.Now()
+	if _, err := h.g.Stop(context.Background(), "app-1", last); !errors.Is(err, ErrStopQueued) || time.Since(began) > time.Second {
+		t.Fatalf("stop past stopQueue: %v after %v", err, time.Since(began))
+	}
+	mu.Lock()
+	if inside != helperSlots {
+		t.Fatalf("%d helpers ran, want %d", inside, helperSlots)
+	}
+	mu.Unlock()
+	h.eng.exit(t, last, 0)
+	h.waitStatus(t, "app-1", last, command.RunExited)
+
+	close(release)
+	for range helperSlots {
+		if err := <-stopped; err != nil {
+			t.Fatalf("stop: %v", err)
 		}
 	}
 }

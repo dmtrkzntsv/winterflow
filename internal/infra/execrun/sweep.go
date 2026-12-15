@@ -88,7 +88,7 @@ func (g *Registry) sweepOne(ctx context.Context, r command.Run) (over bool, st d
 	if g.neverLaunched(ctx, r.ExecID) {
 		return true, st, "the agent restarted before the command started"
 	}
-	st, _, ended, err := g.killConfirmed(ctx, r.ContainerID, r.RunID, r.ExecID)
+	st, _, ended, err := g.killConfirmed(ctx, r.ContainerID, r.RunID, r.ExecID, time.Time{}, nil)
 	if err != nil {
 		g.warn("swept exec run not killed", "app", r.AppID, "run", r.RunID, "error", err)
 	}

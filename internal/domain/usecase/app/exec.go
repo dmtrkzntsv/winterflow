@@ -25,7 +25,8 @@ const (
 	// at worst).
 	execStartWait = 2 * time.Minute
 	// execStopWait is how long the API awaits an exec.stop answer: the
-	// agent waits for the process to end (about 2.5 minutes at worst).
+	// agent waits for the process to end, a kill helper slot included
+	// (about 3.5 minutes at worst).
 	execStopWait = 4 * time.Minute
 	// readRunWait bounds ReadRun's wait for exec.get's answer.
 	readRunWait = 15 * time.Second

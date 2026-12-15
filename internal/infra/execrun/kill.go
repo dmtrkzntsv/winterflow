@@ -48,9 +48,19 @@ left=$(pids)
 [ -z "$left" ] && exit 0
 exit 3`
 
+// killHelperLimits keep a kill helper small and quiet: no privileges gained
+// through exec, no container log, a small memory and process cap (the
+// script forks a few short-lived tr and grep at a time) and a low CPU
+// weight.
+var killHelperLimits = []string{
+	"--security-opt", "no-new-privileges", "--log-driver", "none",
+	"--memory", "32m", "--pids-limit", "32", "--cpu-shares", "256",
+}
+
 // DockerKiller builds the helper: docker run --rm --pid=container:<id>
 // --network none --cap-drop ALL --cap-add KILL --cap-add SYS_PTRACE
-// --cap-add DAC_READ_SEARCH alpine:3.20 sh -c <script> wf-kill <runID>.
+// --cap-add DAC_READ_SEARCH <killHelperLimits> alpine:3.20 sh -c <script>
+// wf-kill <runID>.
 // run executes `docker` with args and returns its combined output; its error
 // carries the exit code through an ExitCode() int method (exec.ExitError).
 func DockerKiller(run func(ctx context.Context, args []string) ([]byte, error)) Killer {
@@ -62,8 +72,9 @@ func DockerKiller(run func(ctx context.Context, args []string) ([]byte, error)) 
 			return false, errors.New("no container id")
 		}
 		args := []string{"run", "--rm", "--pid=container:" + containerID, "--network", "none",
-			"--cap-drop", "ALL", "--cap-add", "KILL", "--cap-add", "SYS_PTRACE", "--cap-add", "DAC_READ_SEARCH",
-			helper.Image, "sh", "-c", killScript, "wf-kill", runID}
+			"--cap-drop", "ALL", "--cap-add", "KILL", "--cap-add", "SYS_PTRACE", "--cap-add", "DAC_READ_SEARCH"}
+		args = append(args, killHelperLimits...)
+		args = append(args, helper.Image, "sh", "-c", killScript, "wf-kill", runID)
 		out, err := run(ctx, args)
 		if err == nil {
 			return true, nil
@@ -109,17 +120,56 @@ func (g *Registry) inspectEnded(ctx context.Context, execID string) (dockerapi.E
 // killConfirmed runs the killer once and, when it reports gone, confirms
 // with an inspect. ended means the exec is over (st says how); gone without
 // ended means the helper found nothing while the exec still reads live (or
-// the inspect failed).
-func (g *Registry) killConfirmed(ctx context.Context, containerID, runID, execID string) (st dockerapi.ExecState, gone, ended bool, err error) {
+// the inspect failed). The helper waits for one of the server's
+// helperSlots first, with ctx and, when queueBy is set, until then
+// (ErrStopQueued: nothing was tried); onSlot, when set, is called once the
+// slot is held, before the helper starts. The slot is held for the helper
+// alone, and its killBound starts only once the slot is held.
+func (g *Registry) killConfirmed(ctx context.Context, containerID, runID, execID string, queueBy time.Time, onSlot func()) (st dockerapi.ExecState, gone, ended bool, err error) {
+	if err := g.acquireHelper(ctx, queueBy); err != nil {
+		return st, false, false, err
+	}
+	if onSlot != nil {
+		onSlot()
+	}
 	kctx, cancel := context.WithTimeout(ctx, g.tm.killBound)
 	gone, err = g.kill(kctx, containerID, runID)
 	cancel()
+	g.releaseHelper()
 	if err != nil || !gone {
 		return st, false, false, err
 	}
 	st, ended = g.inspectEnded(ctx, execID)
 	return st, true, ended, nil
 }
+
+// acquireHelper takes one of the server's helper slots, waiting with ctx
+// and, when queueBy is set, until then. Called with no lock held, and with
+// the run's killSem (if any) already held. A wait that ends answers
+// ErrStopQueued.
+func (g *Registry) acquireHelper(ctx context.Context, queueBy time.Time) error {
+	select {
+	case g.helpers <- struct{}{}:
+		return nil
+	default:
+	}
+	var limit <-chan time.Time
+	if !queueBy.IsZero() {
+		t := time.NewTimer(time.Until(queueBy))
+		defer t.Stop()
+		limit = t.C
+	}
+	select {
+	case g.helpers <- struct{}{}:
+		return nil
+	case <-limit:
+		return ErrStopQueued
+	case <-ctx.Done():
+		return fmt.Errorf("%w (%v)", ErrStopQueued, ctx.Err())
+	}
+}
+
+func (g *Registry) releaseHelper() { <-g.helpers }
 
 // acquireKill takes lv's kill slot, so one helper runs per run at a time.
 func acquireKill(ctx context.Context, lv *live) error {
@@ -135,19 +185,28 @@ func releaseKill(lv *live) { <-lv.killSem }
 
 // stopKill is a stop's kill, with lv's kill slot held: the helper, then the
 // inspect; while the helper finds nothing but the exec still reads live, the
-// helper runs again every killPoll for up to termGrace. On success the
-// confirmed end is left on lv for its watcher. The stopping flag is set
-// first, so an end the signal causes reads stopped; it is cleared again when
-// the stop fails.
-func (g *Registry) stopKill(ctx context.Context, lv *live) error {
+// helper runs again every killPoll for up to termGrace after the first one.
+// The first helper waits for a server slot until queueBy (when set) and ctx;
+// a wait that ends answers ErrStopQueued with the run untouched. On success
+// the confirmed end is left on lv for its watcher. The stopping flag is set
+// once a helper holds its slot, so an end the signal causes reads stopped
+// (and one that came while the stop queued does not); it is cleared again
+// when the stop fails.
+func (g *Registry) stopKill(ctx context.Context, lv *live, queueBy time.Time) error {
 	g.mu.Lock()
 	if lv.confirmed != nil || lv.isDone() {
 		g.mu.Unlock()
 		return nil
 	}
-	lv.stopping = true
 	cid, runID, execID := lv.rec.ContainerID, lv.rec.RunID, lv.rec.ExecID
 	g.mu.Unlock()
+	markStopping := func() {
+		g.mu.Lock()
+		if !lv.isDone() && lv.confirmed == nil {
+			lv.stopping = true
+		}
+		g.mu.Unlock()
+	}
 	fail := func(err error) error {
 		g.mu.Lock()
 		if !lv.isDone() && lv.confirmed == nil {
@@ -156,9 +215,16 @@ func (g *Registry) stopKill(ctx context.Context, lv *live) error {
 		g.mu.Unlock()
 		return err
 	}
-	deadline := time.Now().Add(g.tm.termGrace)
+	var deadline time.Time // termGrace from the first helper's end
 	for {
-		st, gone, ended, err := g.killConfirmed(ctx, cid, runID, execID)
+		st, gone, ended, err := g.killConfirmed(ctx, cid, runID, execID, queueBy, markStopping)
+		if errors.Is(err, ErrStopQueued) {
+			if !deadline.IsZero() {
+				// A re-run found no slot within the grace.
+				return fail(ErrStillAlive)
+			}
+			return fail(err)
+		}
 		if err != nil {
 			return fail(fmt.Errorf("%w (%v)", ErrStillAlive, err))
 		}
@@ -172,9 +238,14 @@ func (g *Registry) stopKill(ctx context.Context, lv *live) error {
 		if ctx.Err() != nil {
 			return fail(ctx.Err())
 		}
+		if deadline.IsZero() {
+			deadline = time.Now().Add(g.tm.termGrace)
+		}
 		if time.Now().Add(g.tm.killPoll).After(deadline) {
 			return fail(ErrStillAlive)
 		}
+		// A re-run waits for a slot no later than the grace's end.
+		queueBy = deadline
 		t := time.NewTimer(g.tm.killPoll)
 		select {
 		case <-t.C:

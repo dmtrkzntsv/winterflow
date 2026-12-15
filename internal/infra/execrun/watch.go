@@ -154,7 +154,7 @@ func (g *Registry) watch(lv *live) {
 			finish(g.finalFor(lv, *confirmed))
 			return true
 		}
-		st, _, ended, err := g.killConfirmed(g.life, rec.ContainerID, rec.RunID, rec.ExecID)
+		st, _, ended, err := g.killConfirmed(g.life, rec.ContainerID, rec.RunID, rec.ExecID, time.Time{}, nil)
 		releaseKill(lv)
 		if err != nil {
 			g.warn("exec run kill failed", "app", rec.AppID, "run", rec.RunID, "error", err)

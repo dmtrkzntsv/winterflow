@@ -27,6 +27,10 @@ var (
 	ErrLimitServer = errors.New("the server already runs its limit of commands")
 	ErrNoRun       = errors.New("no such run")
 	ErrStillAlive  = errors.New("the command could not be stopped; it is still running")
+	// ErrStopQueued is a stop that did not get a kill helper in time: the
+	// server is already stopping other commands (helperSlots at a time).
+	// Nothing was tried; the run goes on.
+	ErrStopQueued = errors.New("the command was not stopped: the server is busy stopping other commands; try again")
 
 	errAppClosed = errors.New("the app is being deleted")
 	errShutdown  = errors.New("the agent is stopping")
@@ -51,6 +55,14 @@ var (
 	sweepBound    = 60 * time.Second
 	forgetBound   = 30 * time.Second
 	streamDrain   = 5 * time.Second // a confirmed end's wait for the stream to close by itself
+
+	// helperSlots is how many kill helpers run at once on the server: each
+	// is a docker CLI (about 8 threads and 34 MB), and the unit caps the
+	// agent's tasks and memory. The rest wait for a slot.
+	helperSlots = 4
+	// stopQueue bounds a Stop's wait for a helper slot (then ErrStopQueued),
+	// so a user's stop answers before the API stops awaiting it.
+	stopQueue = 45 * time.Second
 )
 
 // listArgvMax bounds a listed record's argv in total bytes.
@@ -59,8 +71,8 @@ const listArgvMax = 512
 type timings struct {
 	termGrace, retryEvery, retryMax, inspectEvery, startBound time.Duration
 	killPoll, timeoutUnit, callBound, killBound               time.Duration
-	sweepRun, sweep, forget, streamDrain                      time.Duration
-	keepEnded, chunkMax                                       int
+	sweepRun, sweep, forget, streamDrain, stopQueue           time.Duration
+	keepEnded, chunkMax, helperSlots                          int
 }
 
 func currentTimings() timings {
@@ -68,7 +80,8 @@ func currentTimings() timings {
 		termGrace: termGrace, retryEvery: retryEvery, retryMax: retryMax, inspectEvery: inspectEvery,
 		startBound: startBound, killPoll: killPoll, timeoutUnit: timeoutUnit, callBound: callBound,
 		killBound: killBound, sweepRun: sweepRunBound, sweep: sweepBound, forget: forgetBound,
-		streamDrain: streamDrain, keepEnded: keepEnded, chunkMax: chunkMax,
+		streamDrain: streamDrain, stopQueue: stopQueue, keepEnded: keepEnded, chunkMax: chunkMax,
+		helperSlots: helperSlots,
 	}
 }
 
@@ -170,6 +183,9 @@ type Registry struct {
 	adopt func(appID string) (release func(), err error)
 	log   *logger.Logger
 	tm    timings
+	// helpers holds one token per kill helper running (cap helperSlots).
+	// A run's own killSem is always taken before it, never after.
+	helpers chan struct{}
 	// after is the kill retry's wait (tests record the durations).
 	after func(time.Duration) <-chan time.Time
 
@@ -190,9 +206,11 @@ type Registry struct {
 // the same guard a start's Hold takes, for a run re-adopted by Sweep (nil in
 // tests). Sweep must be called once before runs are served.
 func NewRegistry(life context.Context, store *Store, eng Engine, kill Killer, adopt func(appID string) (release func(), err error), log *logger.Logger) *Registry {
+	tm := currentTimings()
 	return &Registry{
 		life: life, store: store, eng: eng, kill: kill, adopt: adopt, log: log,
-		tm:      currentTimings(),
+		tm:      tm,
+		helpers: make(chan struct{}, max(tm.helperSlots, 1)),
 		after:   time.After,
 		runs:    map[runKey]*live{},
 		closed:  map[string]bool{},
@@ -653,7 +671,8 @@ func (g *Registry) Get(appID, runID string, offset int64, max int) (command.Exec
 }
 
 // Stop ends a live run: the helper kills its processes and the daemon must
-// confirm the exec is over, else ErrStillAlive with the run unchanged. An
+// confirm the exec is over, else ErrStillAlive with the run unchanged (or
+// ErrStopQueued when no kill helper slot came free within stopQueue). An
 // ended run answers its record.
 func (g *Registry) Stop(ctx context.Context, appID, runID string) (command.Run, error) {
 	if err := checkIDs(appID, runID); err != nil {
@@ -690,10 +709,23 @@ func (g *Registry) Stop(ctx context.Context, appID, runID string) (command.Run, 
 	if lv.isDone() {
 		return g.answerEnded(lv)
 	}
-	if err := acquireKill(ctx, lv); err != nil {
-		return command.Run{}, err
+	// The run's own kill slot (a timeout's kill may hold it) and then a
+	// server slot are waited for until queueBy, so a queued stop answers
+	// ErrStopQueued rather than an API timeout.
+	queueBy := time.Now().Add(g.tm.stopQueue)
+	qctx, cancelQ := context.WithDeadline(ctx, queueBy)
+	err := acquireKill(qctx, lv)
+	cancelQ()
+	if err != nil {
+		if ctx.Err() != nil {
+			return command.Run{}, ctx.Err()
+		}
+		if lv.isDone() {
+			return g.answerEnded(lv)
+		}
+		return outward(g.view(lv)), ErrStopQueued
 	}
-	err := g.stopKill(ctx, lv)
+	err = g.stopKill(ctx, lv, queueBy)
 	releaseKill(lv)
 	if err != nil {
 		if lv.isDone() {
@@ -881,7 +913,7 @@ func (g *Registry) forgetRun(ctx context.Context, lv *live) {
 	if err == nil && !running {
 		lv.poke() // the watcher's inspect ends it
 	} else if acquireKill(ctx, lv) == nil {
-		err := g.stopKill(ctx, lv)
+		err := g.stopKill(ctx, lv, time.Time{})
 		releaseKill(lv)
 		if err != nil {
 			g.warn("exec run not stopped for a deleted app", "app", appID, "run", runID, "error", err)

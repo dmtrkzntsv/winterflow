@@ -139,6 +139,19 @@ type WaitFor = Parameters<typeof dispatchCommand>[0];
 
 const appBody = (serverId: string, appId: string) => ({ server_id: serverId, app_id: appId });
 
+// A stop whose outcome is unknown (no answer in time, the request broke)
+// is looked for in the agent's run list: STOP_NO_ANSWER while the run reads
+// live there, STOP_UNCONFIRMED when the list could not be read. Neither is a
+// failure, so neither reads "Couldn't stop" (see stopErrorPrefix).
+export const STOP_NO_ANSWER = "No answer from the server: the stop may still be under way.";
+export const STOP_UNCONFIRMED = "The stop could not be confirmed: check the run again.";
+
+// stopErrorPrefix is what goes before a stop's error: nothing before the
+// notes above.
+export function stopErrorPrefix(text: string): string {
+  return text === STOP_NO_ANSWER || text === STOP_UNCONFIRMED ? "" : "Couldn't stop: ";
+}
+
 export function isLive(run: Pick<Run, "status">): boolean {
   return run.status === "starting" || run.status === "running";
 }

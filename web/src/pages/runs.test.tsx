@@ -238,9 +238,25 @@ describe("RunsPage", () => {
     expect(within(rowOf(a)).getByRole("button", { name: "Stop sleep 1" })).toBeEnabled();
 
     await user.click(within(rowOf(b)).getByRole("button", { name: "Stop sleep 2" }));
-    expect(await within(rowOf(b)).findByText(/No answer yet: the stop may still be under way\./)).toBeInTheDocument();
+    expect(await within(rowOf(b)).findByText(/^No answer from the server: the stop may still be under way\.$/)).toBeInTheDocument();
+    expect(rowOf(b)).not.toHaveTextContent("Couldn't stop");
     // The agent's run list is asked for the run's own server and app.
     expect(calls.find((c) => c.path === "/api/v1/app/exec/get-runs")?.query.toString()).toBe("server_id=s2&app_id=b1");
+  });
+
+  it("says a stop of unknown outcome could not be confirmed when the run list can't be read", async () => {
+    const c = stored({ run_id: "run-lost-0001", server_id: "s2", app_id: "b1", argv: ["sleep", "3"], ...live });
+    store = [c];
+    results["stop:s2:b1:run-lost-0001"] = () => Promise.reject(new WaitTimeoutError());
+    results["runs:s2:b1"] = () => Promise.reject(new Error("the server's agent did not answer"));
+    renderAt();
+    const user = userEvent.setup();
+
+    await screen.findByTestId("run-s2-b1-run-lost-0001");
+    await user.click(within(rowOf(c)).getByRole("button", { name: "Stop sleep 3" }));
+    expect(await within(rowOf(c)).findByText(/^The stop could not be confirmed: check the run again\.$/)).toBeInTheDocument();
+    expect(rowOf(c)).not.toHaveTextContent("Couldn't stop");
+    expect(within(rowOf(c)).getByRole("button", { name: "Stop sleep 3" })).toBeEnabled();
   });
 
   it("takes its filters from the URL and puts them back", async () => {

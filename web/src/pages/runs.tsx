@@ -18,7 +18,7 @@ import { useNotifications } from "@/context/use-notifications";
 import { useServers } from "@/context/use-servers";
 import { useNow } from "@/hooks/use-now";
 import { createJsonClient } from "@/lib/api";
-import { getRuns, isLive, runTitle, stopRun, type HistoryRun, type Run } from "@/lib/app-commands";
+import { getRuns, isLive, runTitle, STOP_NO_ANSWER, STOP_UNCONFIRMED, stopRun, type HistoryRun, type Run } from "@/lib/app-commands";
 import { appPath } from "@/lib/routes";
 
 const ALL = "all";
@@ -222,10 +222,13 @@ export default function RunsPage() {
       if (!alive.current) return;
       if (unknownOutcome(e)) {
         // The stop may still be under way: the agent's run list (or the
-        // open run's next read) tells.
-        const found = (await getRuns(waitFor, r.server_id, r.app_id).catch(() => null))?.runs?.find((x) => x.run_id === r.run_id);
+        // open run's next read) tells; a list that could not be read tells
+        // nothing.
+        const runs = await getRuns(waitFor, r.server_id, r.app_id).catch(() => null);
         if (!alive.current) return;
-        if (found && isLive(found)) setStopErrors((s) => ({ ...s, [k]: "No answer yet: the stop may still be under way." }));
+        const found = runs?.runs?.find((x) => x.run_id === r.run_id);
+        if (!runs) setStopErrors((s) => ({ ...s, [k]: STOP_UNCONFIRMED }));
+        else if (found && isLive(found)) setStopErrors((s) => ({ ...s, [k]: STOP_NO_ANSWER }));
         else if (found) putRun(k, found);
       } else {
         setStopErrors((s) => ({ ...s, [k]: message(e, "Couldn't stop the run") }));

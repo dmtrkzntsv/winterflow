@@ -36,6 +36,8 @@ import {
   secretArgs,
   serviceNames,
   startRefused,
+  STOP_NO_ANSWER,
+  STOP_UNCONFIRMED,
   stopRun,
   type DeclaredCommand,
   type ExecSettings,
@@ -332,10 +334,12 @@ export function AppCommandsTab({
       if (!alive.current) return;
       if (unknownOutcome(e)) {
         // The stop may still be under way: the list (or the open run's
-        // next read) tells.
-        const found = (await loadRuns())?.runs?.find((r) => r.run_id === runId);
+        // next read) tells; a list that could not be read tells nothing.
+        const runs = await loadRuns();
         if (!alive.current) return;
-        if (found && isLive(found)) setStopErrors((s) => ({ ...s, [runId]: "No answer yet: the stop may still be under way." }));
+        const found = runs?.runs?.find((r) => r.run_id === runId);
+        if (!runs) setStopErrors((s) => ({ ...s, [runId]: STOP_UNCONFIRMED }));
+        else if (found && isLive(found)) setStopErrors((s) => ({ ...s, [runId]: STOP_NO_ANSWER }));
       } else {
         setStopErrors((s) => ({ ...s, [runId]: message(e, "Couldn't stop the run") }));
       }

@@ -496,6 +496,24 @@ describe("AppCommandsTab", () => {
     expect(within(row).getByRole("button", { name: "Stop php occ status" })).toBeEnabled();
   });
 
+  it("says what became of a stop that got no answer: still under way, or not confirmed", async () => {
+    const user = userEvent.setup();
+    setup({ runs: list([run({ run_id: "run-0002-bbbb", ...live })], 1) });
+    history.live = [stored({ run_id: "run-0002-bbbb", ...live })];
+    results.stop = () => Promise.reject(new WaitTimeoutError());
+    renderTab();
+    const row = await screen.findByTestId("run-run-0002-bbbb");
+    await user.click(within(row).getByRole("button", { name: "Stop php occ status" }));
+    expect(await within(row).findByText(/^No answer from the server: the stop may still be under way\.$/)).toBeInTheDocument();
+    expect(row).not.toHaveTextContent("Couldn't stop");
+
+    // The run list can't be read either: the stop could not be confirmed.
+    results.runs = () => Promise.reject(new WaitTimeoutError());
+    await user.click(within(row).getByRole("button", { name: "Stop php occ status" }));
+    expect(await within(row).findByText(/^The stop could not be confirmed: check the run again\.$/)).toBeInTheDocument();
+    expect(row).not.toHaveTextContent("Couldn't stop");
+  });
+
   it("opens an ended run's output from its row", async () => {
     const user = userEvent.setup();
     setup();

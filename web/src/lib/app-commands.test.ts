@@ -12,6 +12,9 @@ import {
   secretArgs,
   serviceNames,
   startRefused,
+  STOP_NO_ANSWER,
+  STOP_UNCONFIRMED,
+  stopErrorPrefix,
   type DeclaredCommand,
   type Run,
 } from "@/lib/app-commands";
@@ -162,5 +165,13 @@ describe("startRefused", () => {
     expect(startRefused(new AgentFailure("the run's record could not be read; the command may have started (x)"))).toBe(false);
     expect(startRefused(new AgentFailure("Docker no longer knows this command; it may have started (connection reset)"))).toBe(false);
     expect(startRefused(new TypeError("Failed to fetch"))).toBe(false);
+  });
+});
+
+describe("stopErrorPrefix", () => {
+  it("frames a failure, never a stop of unknown outcome", () => {
+    expect(stopErrorPrefix("the process could not be killed")).toBe("Couldn't stop: ");
+    expect(stopErrorPrefix(STOP_NO_ANSWER)).toBe("");
+    expect(stopErrorPrefix(STOP_UNCONFIRMED)).toBe("");
   });
 });

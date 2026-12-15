@@ -4,7 +4,7 @@ import { ErrorText } from "@/components/error-text";
 import { Row } from "@/components/section";
 import { StatusDot } from "@/components/status";
 import { Button } from "@/components/ui/button";
-import { isLive, runStatusText, runTone, runWho, type Run } from "@/lib/app-commands";
+import { isLive, runStatusText, runTone, runWho, stopErrorPrefix, type Run } from "@/lib/app-commands";
 import { relativeTime } from "@/lib/utils";
 
 // OFFLINE_LIVE: a run the history holds as live, on a server that is not
@@ -56,7 +56,7 @@ export function RunRow({
           {[status, runWho(run)].filter(Boolean).join(" · ")}
         </span>
       }
-      detail={stopError ? <ErrorText text={stopError} prefix="Couldn't stop: " /> : undefined}
+      detail={stopError ? <ErrorText text={stopError} prefix={stopErrorPrefix(stopError)} /> : undefined}
       meta={run.started_at ? relativeTime(new Date(run.started_at), now) : undefined}
       actions={
         <>

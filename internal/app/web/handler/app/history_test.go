@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -26,8 +27,11 @@ type fakeHistory struct {
 func (f *fakeHistory) ListRuns(_ context.Context, filter port.CommandRunFilter) ([]port.CommandRun, string, error) {
 	f.calls++
 	f.got = filter
-	if filter.Cursor == "bad" {
+	switch filter.Cursor {
+	case "bad":
 		return nil, "", model.Rejected("invalid cursor")
+	case "boom":
+		return nil, "", errors.New("database is down")
 	}
 	return f.runs, "next-1", nil
 }
@@ -79,14 +83,15 @@ func TestGetRunHistory(t *testing.T) {
 		"limit=101":      http.StatusBadRequest,
 		"limit=ten":      http.StatusBadRequest,
 		"cursor=bad":     http.StatusBadRequest,
+		"cursor=boom":    http.StatusBadRequest,
 		"server_id=s1&x": http.StatusOK,
 	} {
 		if w := getHistory(h, query); w.Code != code {
 			t.Errorf("%s: %d %s, want %d", query, w.Code, w.Body, code)
 		}
 	}
-	// Only the bad cursor and the good call reached the history.
-	if runs.calls != calls+2 {
+	// Only the two cursors and the good call reached the history.
+	if runs.calls != calls+3 {
 		t.Fatalf("%d reads", runs.calls-calls)
 	}
 }

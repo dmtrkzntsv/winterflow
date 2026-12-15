@@ -64,7 +64,7 @@ func (h *Handler) GetRunHistory(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.log.Error("read command history", "error", err)
-		webutil.ErrorStatus(w, http.StatusInternalServerError, "failed to read the command history")
+		webutil.Error(w, "failed to read the command history", nil)
 		return
 	}
 	webutil.Success(w, "ok", RunHistoryResponse{Runs: runs, NextCursor: next})

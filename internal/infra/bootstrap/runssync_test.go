@@ -80,14 +80,18 @@ type historyAgent struct {
 	mu      sync.Mutex
 	answer  historyAnswer
 	cursors []string
+	err     error // a dispatch that fails
 }
 
 func (a *historyAgent) Dispatch(ctx context.Context, in port.DispatchInput) (string, error) {
 	req := in.Payload.(command.ExecHistoryRequest)
 	a.mu.Lock()
 	a.cursors = append(a.cursors, req.Cursor)
-	answer := a.answer
+	answer, err := a.answer, a.err
 	a.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
 	resp, errText, ok := answer(ctx, req.Cursor)
 	switch {
 	case !ok:
@@ -148,6 +152,7 @@ type flakyRuns struct {
 	mu         sync.Mutex
 	failUpsert int
 	failMark   int
+	failLive   int
 }
 
 func (f *flakyRuns) take(n *int) bool {
@@ -165,6 +170,13 @@ func (f *flakyRuns) UpsertRuns(ctx context.Context, serverID string, runs []comm
 		return false, errDB
 	}
 	return f.CommandRunRepository.UpsertRuns(ctx, serverID, runs)
+}
+
+func (f *flakyRuns) LiveRuns(ctx context.Context, serverID string) ([]command.RunKey, error) {
+	if f.take(&f.failLive) {
+		return nil, errDB
+	}
+	return f.CommandRunRepository.LiveRuns(ctx, serverID)
 }
 
 func (f *flakyRuns) MarkLost(ctx context.Context, serverID string, keys []command.RunKey, at time.Time) error {
@@ -419,6 +431,59 @@ func TestRunsSyncIncompletePages(t *testing.T) {
 	}
 	if got := h.s.servers[rsSrv].known; got != rev(epochE, 5) {
 		t.Fatalf("known = %+v", got)
+	}
+}
+
+// Every way a catch-up can fall short marks nothing lost, leaves the
+// revision unseen and waits the pause before the next try.
+func TestRunsSyncFailureKinds(t *testing.T) {
+	stale := liveRun(rsApp, "run-0001", rsT0)
+	for name, setup := range map[string]func(h *runsHarness){
+		"zero revision": func(h *runsHarness) { h.agent.set(onePage(command.RunsRev{}, nil)) },
+		"cursor stuck": func(h *runsHarness) {
+			h.agent.set(func(context.Context, string) (command.ExecHistoryResponse, string, bool) {
+				return command.ExecHistoryResponse{Runs: []command.Run{}, Live: []command.RunKey{}, Rev: rev(epochE, 5), NextCursor: "same"}, "", true
+			})
+		},
+		"page write fails": func(h *runsHarness) {
+			h.agent.set(onePage(rev(epochE, 5), nil, endedRun(liveRun(rsApp, "run-0002", rsT0))))
+			h.repo.failUpsert = 1
+		},
+		"live rows unread": func(h *runsHarness) {
+			h.agent.set(onePage(rev(epochE, 5), nil))
+			h.repo.failLive = 1
+		},
+		"dispatch fails": func(h *runsHarness) { h.agent.err = errors.New("the server has no hub") },
+		"no answer": func(h *runsHarness) {
+			h.agent.set(func(context.Context, string) (command.ExecHistoryResponse, string, bool) {
+				return command.ExecHistoryResponse{}, "", false
+			})
+		},
+		"error answer": func(h *runsHarness) {
+			h.agent.set(func(context.Context, string) (command.ExecHistoryResponse, string, bool) {
+				return command.ExecHistoryResponse{}, "the agent restarted since this history was first read", true
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newRunsHarness(t)
+			h.known(t, rev(epochE, 0))
+			h.event(stale, rev(epochE, 1))
+			setup(h)
+			h.report(rev(epochE, 5))
+			if got := h.status(t, "run-0001"); got != command.RunRunning {
+				t.Fatalf("marked %q", got)
+			}
+			if got := h.s.servers[rsSrv].known; got != rev(epochE, 1) {
+				t.Fatalf("known = %+v", got)
+			}
+			asked := h.agent.asked()
+			h.clk.add(runsRetryFirst - time.Second)
+			h.report(rev(epochE, 5))
+			if h.agent.asked() != asked {
+				t.Fatal("tried again before the pause")
+			}
+		})
 	}
 }
 

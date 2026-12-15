@@ -41,6 +41,34 @@ func WriteReader(path, pattern string, r io.Reader) error {
 	return nil
 }
 
+// WriteFileAtomic writes data (mode perm) to path through a temp file of
+// its own, created in path's folder with os.CreateTemp(pattern), so
+// concurrent writes of one path never share a temp file. Unlike WriteFile
+// it creates path's folder (0700) when it is missing. The temp file is
+// removed again when a step fails.
+func WriteFileAtomic(path string, data []byte, perm os.FileMode, pattern string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return err
+	}
+	err = commit(f, path, func(f *os.File) error {
+		if err := f.Chmod(perm); err != nil {
+			return err
+		}
+		_, err := f.Write(data)
+		return err
+	})
+	if err != nil {
+		_ = os.Remove(f.Name())
+		return err
+	}
+	return nil
+}
+
 // commit fills the open temp file f, fsyncs and closes it, renames it to
 // path and fsyncs path's folder. The caller removes f on an error.
 func commit(f *os.File, path string, fill func(*os.File) error) error {

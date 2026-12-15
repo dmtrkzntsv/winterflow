@@ -11,12 +11,15 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
 	"winterflow/internal/domain/command"
+	"winterflow/pkg/fsutil"
 )
 
 // FileName is the settings file's name inside the agent's data directory.
@@ -67,21 +70,23 @@ func (s *Store) Save(in command.SettingsSaveRequest) (command.Settings, error) {
 	if err != nil {
 		return command.Settings{}, err
 	}
-	if in.Exec != nil {
-		if err := in.Exec.Validate(); err != nil {
-			return command.Settings{}, fmt.Errorf("exec: %w", err)
-		}
-		raw, err := mergeExec(top[sectionExec], *in.Exec)
-		if err != nil {
-			return command.Settings{}, err
-		}
-		top[sectionExec] = raw
+	if in.Exec == nil { // nothing to replace: the file stays as it is
+		set, _ := decode(top)
+		return set, nil
 	}
-	data, err := json.Marshal(top)
+	if err := in.Exec.Validate(); err != nil {
+		return command.Settings{}, fmt.Errorf("exec: %w", err)
+	}
+	raw, err := mergeExec(top[sectionExec], *in.Exec)
+	if err != nil {
+		return command.Settings{}, err
+	}
+	top[sectionExec] = raw
+	data, err := encode(top)
 	if err != nil {
 		return command.Settings{}, fmt.Errorf("encode %s: %w", s.path, err)
 	}
-	if err := writeFileAtomic(s.path, data, 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(s.path, data, 0o600, ".settings-*.tmp"); err != nil {
 		return command.Settings{}, fmt.Errorf("write %s: %w", s.path, err)
 	}
 	set, _ := decode(top)
@@ -149,8 +154,14 @@ func intField[T int | int64](fields map[string]json.RawMessage, name string, dst
 	if !ok || isNull(raw) {
 		return
 	}
-	var v int64
-	if err := json.Unmarshal(raw, &v); err != nil {
+	v, err := strconv.ParseInt(string(bytes.TrimSpace(raw)), 10, 64)
+	if errors.Is(err, strconv.ErrRange) { // an integer too large for int64: clamp by its sign
+		v, err = math.MaxInt64, nil
+		if bytes.HasPrefix(bytes.TrimSpace(raw), []byte("-")) {
+			v = math.MinInt64
+		}
+	}
+	if err != nil {
 		*warns = append(*warns, fmt.Sprintf("exec.%s is not an integer; using %d", name, *dst))
 		return
 	}
@@ -186,47 +197,21 @@ func mergeExec(old json.RawMessage, e command.ExecSettings) (json.RawMessage, er
 	for k, v := range kv {
 		fields[k] = v
 	}
-	return json.Marshal(fields)
+	return encode(fields)
 }
 
 func isNull(raw json.RawMessage) bool {
 	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
 }
 
-// writeFileAtomic writes data to a temp file beside path, fsyncs it and
-// renames it over path, so a crash leaves either the old or the new file.
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+// encode marshals v without HTML escaping, so <, > and & in sections the
+// agent does not know are written back as they were.
+func encode(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
 	}
-	tmp, err := os.CreateTemp(dir, ".settings-*.tmp")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	defer func() { _ = os.Remove(name) }() // no-op after the rename
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(name, path); err != nil {
-		return err
-	}
-	if d, err := os.Open(dir); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
-	return nil
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }

@@ -74,9 +74,14 @@ func TestSettingsSaveRoundTrip(t *testing.T) {
 
 func TestSettingsKeepsUnknownSections(t *testing.T) {
 	dir := t.TempDir()
-	path := writeSettings(t, dir, `{"ingress":{"x":1},"exec":{"per_app":2,"future":"keep"}}`)
+	path := writeSettings(t, dir, `{"ingress":{"x":1,"html":"<a&b>"},"exec":{"per_app":2,"future":"keep"}}`)
 	s := New(dir)
-	in := command.ExecSettings{PerApp: 4, PerServer: 8, TimeoutSeconds: 300, OutputBytes: 1 << 20}
+	// The keys the file leaves out take their defaults.
+	got, warn := s.Get()
+	if warn != "" || got.Exec.TimeoutSeconds != 300 || got.Exec.PerApp != 2 {
+		t.Fatalf("Get before save = %+v %q", got.Exec, warn)
+	}
+	in := command.ExecSettings{TimeoutSeconds: 120, OutputBytes: 1 << 20, PerApp: 4, PerServer: 8}
 	if _, err := s.Save(command.SettingsSaveRequest{Exec: &in}); err != nil {
 		t.Fatal(err)
 	}
@@ -88,8 +93,8 @@ func TestSettingsKeepsUnknownSections(t *testing.T) {
 	if err := json.Unmarshal(data, &top); err != nil {
 		t.Fatal(err)
 	}
-	if string(top["ingress"]) != `{"x":1}` {
-		t.Fatalf("ingress = %s, want {\"x\":1}", top["ingress"])
+	if string(top["ingress"]) != `{"x":1,"html":"<a&b>"}` {
+		t.Fatalf("ingress = %s, want it byte for byte", top["ingress"])
 	}
 	var exec map[string]json.RawMessage
 	if err := json.Unmarshal(top["exec"], &exec); err != nil {
@@ -98,9 +103,8 @@ func TestSettingsKeepsUnknownSections(t *testing.T) {
 	if string(exec["future"]) != `"keep"` {
 		t.Fatalf("exec.future = %s, want kept", exec["future"])
 	}
-	got, warn := s.Get()
-	if warn != "" || got.Exec.TimeoutSeconds != 300 || got.Exec.PerApp != 4 {
-		t.Fatalf("Get = %+v %q", got.Exec, warn)
+	if got, warn := s.Get(); warn != "" || got.Exec != in {
+		t.Fatalf("Get after save = %+v %q, want %+v", got.Exec, warn, in)
 	}
 
 	// A save without sections changes nothing the file holds.
@@ -110,6 +114,20 @@ func TestSettingsKeepsUnknownSections(t *testing.T) {
 	after, _ := os.ReadFile(path)
 	if string(after) != string(data) {
 		t.Fatalf("empty save changed the file:\n%s\n%s", data, after)
+	}
+}
+
+func TestSettingsEmptySaveWritesNothing(t *testing.T) {
+	dir := t.TempDir()
+	got, err := New(dir).Save(command.SettingsSaveRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Exec != command.DefaultExecSettings() {
+		t.Fatalf("exec = %+v, want defaults", got.Exec)
+	}
+	if _, err := os.Stat(filepath.Join(dir, FileName)); !os.IsNotExist(err) {
+		t.Fatalf("an empty save created the file (stat: %v)", err)
 	}
 }
 
@@ -154,6 +172,16 @@ func TestSettingsBadFile(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(path); string(data) != outOfRange {
 		t.Fatalf("file changed to %q", data)
+	}
+
+	// An integer too large for int64 is clamped, not called a non-integer.
+	writeSettings(t, dir, `{"exec":{"timeout_seconds":99999999999999999999,"per_app":-99999999999999999999}}`)
+	got, warn = s.Get()
+	if got.Exec.TimeoutSeconds != command.MaxExecTimeoutSeconds || got.Exec.PerApp != 1 {
+		t.Fatalf("huge values = %+v", got.Exec)
+	}
+	if strings.Contains(warn, "not an integer") || !strings.Contains(warn, "above") || !strings.Contains(warn, "below") {
+		t.Fatalf("huge values warning = %q", warn)
 	}
 
 	// A value of the wrong type takes its default with a warning.

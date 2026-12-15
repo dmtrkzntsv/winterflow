@@ -124,6 +124,10 @@ func TestParseCommandsErrors(t *testing.T) {
 		{"undeclared placeholder", "    a: { service: app, argv: [echo, \"{x}\"] }\n", "x-winterflow.commands.a.argv"},
 		{"unused parameter", "    a: { service: app, argv: [echo], parameters: { x: {} } }\n", "x-winterflow.commands.a.parameters.x"},
 		{"too many", strings.TrimPrefix(many, head), "x-winterflow.commands"},
+		{"user with a NUL", "    a: { service: app, argv: [true], user: \"a\\0b\" }\n", "x-winterflow.commands.a.user"},
+		{"long user", "    a: { service: app, argv: [true], user: " + strings.Repeat("u", 4097) + " }\n", "x-winterflow.commands.a.user"},
+		{"workdir with a NUL", "    a: { service: app, argv: [true], workdir: \"/tmp\\0b\" }\n", "x-winterflow.commands.a.workdir"},
+		{"long workdir", "    a: { service: app, argv: [true], workdir: /" + strings.Repeat("w", 4096) + " }\n", "x-winterflow.commands.a.workdir"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -137,6 +141,26 @@ func TestParseCommandsErrors(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A declared user or workdir has no NUL and at most 4096 bytes; the error
+// names the field, never the value.
+func TestParseCommandUserWorkdir(t *testing.T) {
+	head := "services:\n  app:\n    image: x\nx-winterflow:\n  commands:\n"
+	long := strings.Repeat("q", 4097)
+	_, err := Parse(ModeApp, []byte(head+"    a: { service: app, argv: [true], workdir: /"+long+" }\n"))
+	if err == nil || strings.Contains(err.Error(), "qqqq") {
+		t.Fatalf("err = %v, want one that does not quote the value", err)
+	}
+	s, err := Parse(ModeApp, []byte(head+"    a: { service: app, argv: [true], user: "+long[:4096]+", workdir: /srv }\n"))
+	if err != nil || len(s.Commands) != 1 || len(s.Commands[0].User) != 4096 {
+		t.Fatalf("a 4096-byte user: %v", err)
+	}
+	for v, want := range map[string]bool{"": true, "www-data": true, "a\x00b": false, long[:4096]: true, long: false} {
+		if got := CheckUserWorkdir(v) == nil; got != want {
+			t.Errorf("CheckUserWorkdir(%d bytes) ok = %v, want %v", len(v), got, want)
+		}
 	}
 }
 

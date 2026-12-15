@@ -215,7 +215,7 @@ func newRunsHarness(t *testing.T) *runsHarness {
 	dbtest.SeedServer(t, d, rsOrg, rsSrv)
 	dbtest.SeedMember(t, d, rsUser, rsOrg)
 	dbtest.SeedApp(t, d, rsApp, rsSrv, "a")
-	repo, err := commandrunrepo.New(d.Tx, d.Driver)
+	repo, err := commandrunrepo.New(d.Tx, d.Driver, dbtest.Log)
 	if err != nil {
 		t.Fatal(err)
 	}

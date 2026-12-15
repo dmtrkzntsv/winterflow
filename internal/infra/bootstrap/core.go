@@ -276,7 +276,7 @@ func newRepos(conn *db.DB, log *logger.Logger) (repos, error) {
 	if r.cmdResult, err = cmdresultrepo.New(conn.Tx, conn.Driver); err != nil {
 		return r, err
 	}
-	if r.commandRun, err = commandrunrepo.New(conn.Tx, conn.Driver); err != nil {
+	if r.commandRun, err = commandrunrepo.New(conn.Tx, conn.Driver, log); err != nil {
 		return r, err
 	}
 	r.secretReq, err = secretreqrepo.New(conn.Tx, conn.Driver)

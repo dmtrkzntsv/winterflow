@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
@@ -42,7 +44,7 @@ func open(t *testing.T) (*Repo, *db.DB) {
 	dbtest.SeedApp(t, d, appB, srv1, "b")
 	dbtest.SeedApp(t, d, appX, srv2, "x")
 	dbtest.SeedApp(t, d, appC, srv3, "c")
-	r, err := New(d.Tx, d.Driver)
+	r, err := New(d.Tx, d.Driver, dbtest.Log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +113,7 @@ func count(t *testing.T, d *db.DB, where string, args ...any) string {
 }
 
 func TestNewRejectsUnknownDriver(t *testing.T) {
-	if _, err := New(nil, "mysql"); err == nil {
+	if _, err := New(nil, "mysql", dbtest.Log); err == nil {
 		t.Fatal("unknown driver accepted")
 	}
 }
@@ -156,20 +158,20 @@ func TestUpsertRuns(t *testing.T) {
 		incoming command.Run
 		want     command.Run
 	}{
-		{"ended overwrites live", live(appA, "r1", t0), ended(appA, "r1", t0, command.RunExited), ended(appA, "r1", t0, command.RunExited)},
-		{"ended overwrites ended", ended(appA, "r1", t0, command.RunLost), ended(appA, "r1", t0, command.RunExited), ended(appA, "r1", t0, command.RunExited)},
-		{"live changes nothing on ended", ended(appA, "r1", t0, command.RunExited), live(appA, "r1", t0), ended(appA, "r1", t0, command.RunExited)},
-		{"live overwrites live", func() command.Run { s := live(appA, "r1", t0); s.Status = command.RunStarting; return s }(), live(appA, "r1", t0), live(appA, "r1", t0)},
-		{"later start replaces ended", ended(appA, "r1", t0, command.RunExited), live(appA, "r1", later), live(appA, "r1", later)},
-		{"earlier start changes nothing", live(appA, "r1", later), ended(appA, "r1", t0, command.RunExited), live(appA, "r1", later)},
-		{"same millisecond is the same start", live(appA, "r1", t0), ended(appA, "r1", ms(t0), command.RunStopped), ended(appA, "r1", ms(t0), command.RunStopped)},
+		{"ended overwrites live", live(appA, "run-r001", t0), ended(appA, "run-r001", t0, command.RunExited), ended(appA, "run-r001", t0, command.RunExited)},
+		{"ended overwrites ended", ended(appA, "run-r001", t0, command.RunLost), ended(appA, "run-r001", t0, command.RunExited), ended(appA, "run-r001", t0, command.RunExited)},
+		{"live changes nothing on ended", ended(appA, "run-r001", t0, command.RunExited), live(appA, "run-r001", t0), ended(appA, "run-r001", t0, command.RunExited)},
+		{"live overwrites live", func() command.Run { s := live(appA, "run-r001", t0); s.Status = command.RunStarting; return s }(), live(appA, "run-r001", t0), live(appA, "run-r001", t0)},
+		{"later start replaces ended", ended(appA, "run-r001", t0, command.RunExited), live(appA, "run-r001", later), live(appA, "run-r001", later)},
+		{"earlier start changes nothing", live(appA, "run-r001", later), ended(appA, "run-r001", t0, command.RunExited), live(appA, "run-r001", later)},
+		{"same millisecond is the same start", live(appA, "run-r001", t0), ended(appA, "run-r001", ms(t0), command.RunStopped), ended(appA, "run-r001", ms(t0), command.RunStopped)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			r, _ := open(t)
 			upsert(t, r, srv1, tc.stored)
 			upsert(t, r, srv1, tc.incoming)
-			got, ok := one(t, r, appA, "r1")
+			got, ok := one(t, r, appA, "run-r001")
 			if !ok {
 				t.Fatal("row gone")
 			}
@@ -182,14 +184,58 @@ func TestUpsertRuns(t *testing.T) {
 	}
 }
 
+// A record an agent already holds with a NUL byte is stored cleaned (Postgres
+// refuses the byte, which would fail the whole page), its long user and
+// workdir cut; one with a run id or status no agent makes is dropped. Neither
+// fails the call nor reads as an unknown app.
+func TestUpsertRunsCleansAgentText(t *testing.T) {
+	r, d := open(t)
+	dirty := ended(appA, "run-dirty1", t0, command.RunExited)
+	dirty.Command, dirty.Service, dirty.Argv = "mi\x00grate", "we\x00b", []string{"ec\x00ho", "hi\x00"}
+	dirty.User = "a\x00" + strings.Repeat("u", 5000)
+	dirty.Workdir = "/" + strings.Repeat("\u00e9", 3000) // 6001 bytes
+	dirty.Error, dirty.StartedBy, dirty.StartedByUser = "bo\x00om", "ui:\x00ana", "ana\x00@example.com"
+	dirty.Variables = []command.RunVariable{{Name: "MO\x00DE", Value: "fa\x00st"}, {Name: "PA\x00SS", Value: "x", Secret: true}}
+	badID := live(appA, "../bad", t0)
+	badStatus := live(appA, "run-badst1", t0)
+	badStatus.Status = "weird"
+	good := live(appB, "run-good01", t0)
+	upsert(t, r, srv1, dirty, badID, badStatus, good)
+
+	if got := count(t, d, "1 = 1"); got != "2" {
+		t.Fatalf("%s rows stored, want 2", got)
+	}
+	if _, ok := one(t, r, appB, "run-good01"); !ok {
+		t.Fatal("the good record was not stored")
+	}
+	got, ok := one(t, r, appA, "run-dirty1")
+	if !ok {
+		t.Fatal("the cleaned record was not stored")
+	}
+	want := []string{got.Command, got.Service, got.Argv[0], got.Argv[1], got.Error, got.StartedBy, got.StartedByUser,
+		got.Variables[0].Name, got.Variables[0].Value, got.Variables[1].Name}
+	if !reflect.DeepEqual(want, []string{"migrate", "web", "echo", "hi", "boom", "ui:ana", "ana@example.com", "MODE", "fast", "PASS"}) {
+		t.Fatalf("cleaned fields = %q", want)
+	}
+	if got.Variables[1].Value != "" {
+		t.Fatal("a secret variable kept a value")
+	}
+	if got.User != "a"+strings.Repeat("u", 4095) {
+		t.Fatalf("user is %d bytes, want 4096 without the NUL", len(got.User))
+	}
+	if len(got.Workdir) != 4095 || !utf8.ValidString(got.Workdir) || got.Workdir != "/"+strings.Repeat("\u00e9", 2047) {
+		t.Fatalf("workdir is %d bytes (valid UTF-8 %v), want 4095 cut on a character", len(got.Workdir), utf8.ValidString(got.Workdir))
+	}
+}
+
 func TestUpsertRunsUnknownApp(t *testing.T) {
 	r, d := open(t)
 	ctx := dbtest.Ctx(t)
 	unknown, err := r.UpsertRuns(ctx, srv1, []command.Run{
-		live(dbtest.ID(99), "r-unknown", t0), // no such app
-		live(appX, "r-other", t0),            // srv2's app
-		live("not-a-uuid", "r-bad", t0),
-		live(appA, "r-kept", t0),
+		live(dbtest.ID(99), "run-unknown", t0), // no such app
+		live(appX, "run-othr", t0),             // srv2's app
+		live("not-a-uuid", "run-bad1", t0),
+		live(appA, "run-kept", t0),
 	})
 	if err != nil || !unknown {
 		t.Fatalf("UpsertRuns = %v, %v; want unknownApp", unknown, err)
@@ -197,7 +243,7 @@ func TestUpsertRunsUnknownApp(t *testing.T) {
 	if got := count(t, d, "1 = 1"); got != "1" {
 		t.Fatalf("%s rows stored, want 1", got)
 	}
-	if _, ok := one(t, r, appA, "r-kept"); !ok {
+	if _, ok := one(t, r, appA, "run-kept"); !ok {
 		t.Fatal("the known app's run was dropped")
 	}
 
@@ -209,7 +255,7 @@ func TestUpsertRunsUnknownApp(t *testing.T) {
 	if err := apps.DeleteApp(ctx, srv1, appB); err != nil {
 		t.Fatal(err)
 	}
-	unknown, err = r.UpsertRuns(ctx, srv1, []command.Run{ended(appB, "r-late", t0, command.RunExited)})
+	unknown, err = r.UpsertRuns(ctx, srv1, []command.Run{ended(appB, "run-late", t0, command.RunExited)})
 	if err != nil || !unknown {
 		t.Fatalf("late event = %v, %v", unknown, err)
 	}
@@ -221,7 +267,7 @@ func TestUpsertRunsUnknownApp(t *testing.T) {
 func TestRunsDeletedWithApp(t *testing.T) {
 	seed := func(t *testing.T) (*Repo, *db.DB, *apprepo.Repo) {
 		r, d := open(t)
-		upsert(t, r, srv1, live(appA, "ra", t0), ended(appB, "rb", t0, command.RunExited))
+		upsert(t, r, srv1, live(appA, "run-r00a", t0), ended(appB, "run-r00b", t0, command.RunExited))
 		apps, err := apprepo.New(d.Tx, d.Driver, dbtest.Log)
 		if err != nil {
 			t.Fatal(err)
@@ -258,17 +304,17 @@ func TestRunsDeletedWithApp(t *testing.T) {
 func TestMarkLost(t *testing.T) {
 	r, _ := open(t)
 	ctx := dbtest.Ctx(t)
-	upsert(t, r, srv1, live(appA, "r1", t0), live(appA, "r2", t0), live(appA, "r3", t0),
-		ended(appA, "r4", t0, command.RunExited), live(appB, "r5", t0))
+	upsert(t, r, srv1, live(appA, "run-r001", t0), live(appA, "run-r002", t0), live(appA, "run-r003", t0),
+		ended(appA, "run-r004", t0, command.RunExited), live(appB, "run-r005", t0))
 	at := t0.Add(time.Minute)
 	err := r.MarkLost(ctx, srv1, []command.RunKey{
-		{AppID: appA, RunID: "r1", StartedAt: t0},                             // nanoseconds: still the same start
-		{AppID: appA, RunID: "r2", StartedAt: t0.Add(time.Millisecond)},       // another start
-		{AppID: appA, RunID: "r4", StartedAt: t0},                             // ended already
-		{AppID: dbtest.ID(99), RunID: "r6", StartedAt: t0},                    // unknown app
-		{AppID: "not-a-uuid", RunID: "r7", StartedAt: t0},                     // not an app id
-		{AppID: appX, RunID: "r8", StartedAt: t0},                             // another server's app
-		{AppID: appB, RunID: "r5", StartedAt: time.UnixMilli(t0.UnixMilli())}, // milliseconds
+		{AppID: appA, RunID: "run-r001", StartedAt: t0},                             // nanoseconds: still the same start
+		{AppID: appA, RunID: "run-r002", StartedAt: t0.Add(time.Millisecond)},       // another start
+		{AppID: appA, RunID: "run-r004", StartedAt: t0},                             // ended already
+		{AppID: dbtest.ID(99), RunID: "run-r006", StartedAt: t0},                    // unknown app
+		{AppID: "not-a-uuid", RunID: "run-r007", StartedAt: t0},                     // not an app id
+		{AppID: appX, RunID: "run-r008", StartedAt: t0},                             // another server's app
+		{AppID: appB, RunID: "run-r005", StartedAt: time.UnixMilli(t0.UnixMilli())}, // milliseconds
 	}, at)
 	if err != nil {
 		t.Fatal(err)
@@ -276,7 +322,7 @@ func TestMarkLost(t *testing.T) {
 	for _, c := range []struct {
 		app, run string
 		lost     bool
-	}{{appA, "r1", true}, {appA, "r2", false}, {appA, "r3", false}, {appA, "r4", false}, {appB, "r5", true}} {
+	}{{appA, "run-r001", true}, {appA, "run-r002", false}, {appA, "run-r003", false}, {appA, "run-r004", false}, {appB, "run-r005", true}} {
 		got, _ := one(t, r, c.app, c.run)
 		isLost := got.Status == command.RunLost
 		if isLost != c.lost {
@@ -287,7 +333,7 @@ func TestMarkLost(t *testing.T) {
 			t.Fatalf("%s = %+v", c.run, got)
 		}
 	}
-	if got, _ := one(t, r, appA, "r4"); got.Status != command.RunExited || got.Error != "" {
+	if got, _ := one(t, r, appA, "run-r004"); got.Status != command.RunExited || got.Error != "" {
 		t.Fatalf("ended run touched: %+v", got)
 	}
 
@@ -295,7 +341,7 @@ func TestMarkLost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []command.RunKey{{AppID: appA, RunID: "r2", StartedAt: ms(t0)}, {AppID: appA, RunID: "r3", StartedAt: ms(t0)}}
+	want := []command.RunKey{{AppID: appA, RunID: "run-r002", StartedAt: ms(t0)}, {AppID: appA, RunID: "run-r003", StartedAt: ms(t0)}}
 	if !reflect.DeepEqual(keys, want) {
 		t.Fatalf("LiveRuns = %+v, want %+v", keys, want)
 	}
@@ -397,12 +443,12 @@ func TestListRuns(t *testing.T) {
 	ctx := dbtest.Ctx(t)
 	// Runs share one start across apps and servers, ended and live.
 	later := t0.Add(time.Hour)
-	upsert(t, r, srv1, ended(appA, "same-1", t0, command.RunExited), ended(appA, "same-2", t0, command.RunExited),
-		ended(appA, "same-0", t0, command.RunExited), ended(appB, "same-3", t0, command.RunExited),
-		live(appA, "live-1", later), live(appA, "live-0", later), live(appB, "live-2", later),
-		ended(appA, "old-1", t0.Add(-time.Hour), command.RunExited))
-	upsert(t, r, srv3, ended(appC, "same-4", t0, command.RunExited), ended(appC, "same-5", t0, command.RunExited),
-		live(appC, "live-3", later))
+	upsert(t, r, srv1, ended(appA, "run-same-1", t0, command.RunExited), ended(appA, "run-same-2", t0, command.RunExited),
+		ended(appA, "run-same-0", t0, command.RunExited), ended(appB, "run-same-3", t0, command.RunExited),
+		live(appA, "run-live-1", later), live(appA, "run-live-0", later), live(appB, "run-live-2", later),
+		ended(appA, "run-old-1", t0.Add(-time.Hour), command.RunExited))
+	upsert(t, r, srv3, ended(appC, "run-same-4", t0, command.RunExited), ended(appC, "run-same-5", t0, command.RunExited),
+		live(appC, "run-live-3", later))
 	upsert(t, r, srv2, ended(appX, "other-org", t0, command.RunExited), live(appX, "other-live", t0))
 
 	ids := func(runs []port.CommandRun) []string {
@@ -444,13 +490,13 @@ func TestListRuns(t *testing.T) {
 		f    port.CommandRunFilter
 		want []string
 	}{
-		{"ended", port.CommandRunFilter{UserID: user1}, []string{"same-5", "same-4", "same-3", "same-2", "same-1", "same-0", "old-1"}},
-		{"live", port.CommandRunFilter{UserID: user1, Live: true}, []string{"live-3", "live-2", "live-1", "live-0"}},
-		{"server", port.CommandRunFilter{UserID: user1, ServerID: srv3}, []string{"same-5", "same-4"}},
-		{"server live", port.CommandRunFilter{UserID: user1, ServerID: srv1, Live: true}, []string{"live-2", "live-1", "live-0"}},
-		{"app", port.CommandRunFilter{UserID: user1, AppID: appB}, []string{"same-3"}},
-		{"app live", port.CommandRunFilter{UserID: user1, AppID: appA, Live: true}, []string{"live-1", "live-0"}},
-		{"server and app", port.CommandRunFilter{UserID: user1, ServerID: srv1, AppID: appA}, []string{"same-2", "same-1", "same-0", "old-1"}},
+		{"ended", port.CommandRunFilter{UserID: user1}, []string{"run-same-5", "run-same-4", "run-same-3", "run-same-2", "run-same-1", "run-same-0", "run-old-1"}},
+		{"live", port.CommandRunFilter{UserID: user1, Live: true}, []string{"run-live-3", "run-live-2", "run-live-1", "run-live-0"}},
+		{"server", port.CommandRunFilter{UserID: user1, ServerID: srv3}, []string{"run-same-5", "run-same-4"}},
+		{"server live", port.CommandRunFilter{UserID: user1, ServerID: srv1, Live: true}, []string{"run-live-2", "run-live-1", "run-live-0"}},
+		{"app", port.CommandRunFilter{UserID: user1, AppID: appB}, []string{"run-same-3"}},
+		{"app live", port.CommandRunFilter{UserID: user1, AppID: appA, Live: true}, []string{"run-live-1", "run-live-0"}},
+		{"server and app", port.CommandRunFilter{UserID: user1, ServerID: srv1, AppID: appA}, []string{"run-same-2", "run-same-1", "run-same-0", "run-old-1"}},
 		{"app on another server", port.CommandRunFilter{UserID: user1, ServerID: srv3, AppID: appA}, nil},
 		{"unknown app", port.CommandRunFilter{UserID: user1, AppID: dbtest.ID(98)}, nil},
 		{"another org's server", port.CommandRunFilter{UserID: user1, ServerID: srv2}, nil},
@@ -471,13 +517,13 @@ func TestListRuns(t *testing.T) {
 	// A cursor from the all-apps order still bounds one app's page: after
 	// same-3 (appB) at t0, appA's runs at t0 come next.
 	page, next, err := r.ListRuns(ctx, port.CommandRunFilter{UserID: user1, Limit: 3})
-	if err != nil || next == "" || !reflect.DeepEqual(ids(page), []string{"same-5", "same-4", "same-3"}) {
+	if err != nil || next == "" || !reflect.DeepEqual(ids(page), []string{"run-same-5", "run-same-4", "run-same-3"}) {
 		t.Fatalf("first page = %v, %q, %v", ids(page), next, err)
 	}
 	for _, c := range []struct {
 		app  string
 		want []string
-	}{{appA, []string{"same-2", "same-1", "same-0", "old-1"}}, {appB, nil}, {appC, nil}} {
+	}{{appA, []string{"run-same-2", "run-same-1", "run-same-0", "run-old-1"}}, {appB, nil}, {appC, nil}} {
 		got, _, err := r.ListRuns(ctx, port.CommandRunFilter{UserID: user1, AppID: c.app, Cursor: next, Limit: 50})
 		if err != nil || !reflect.DeepEqual(ids(got), c.want) {
 			t.Fatalf("app %s after the cursor = %v, %v; want %v", c.app, ids(got), err, c.want)

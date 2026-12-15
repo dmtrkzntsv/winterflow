@@ -40,15 +40,23 @@ func TestExecRequestValidate(t *testing.T) {
 		"257 args":             with(raw, func(r *ExecRequest) { r.Argv = many }),
 		"17 KiB of argv":       with(raw, func(r *ExecRequest) { r.Argv = big }),
 		"negative timeout":     with(raw, func(r *ExecRequest) { r.TimeoutSeconds = -1 }),
+		"NUL in user":          with(raw, func(r *ExecRequest) { r.User = "a\x00b" }),
+		"NUL in workdir":       with(raw, func(r *ExecRequest) { r.Workdir = "/tmp\x00b" }),
+		"long user":            with(raw, func(r *ExecRequest) { r.User = strings.Repeat("u", 4097) }),
+		"long workdir":         with(raw, func(r *ExecRequest) { r.Workdir = "/" + strings.Repeat("w", 4096) }),
 	} {
-		if err := r.Validate(); err == nil {
+		err := r.Validate()
+		if err == nil {
 			t.Errorf("%s: want an error", name)
+		} else if strings.Contains(err.Error(), "\x00") || strings.Contains(err.Error(), "uuuu") || strings.Contains(err.Error(), "wwww") {
+			t.Errorf("%s: the error quotes the value: %v", name, err)
 		}
 	}
 	for name, r := range map[string]ExecRequest{
-		"raw":      with(raw, func(r *ExecRequest) { r.TimeoutSeconds = 60; r.User = "www-data"; r.Workdir = "/var/www" }),
-		"declared": declared,
-		"256 args": with(raw, func(r *ExecRequest) { r.Argv = many[:256] }),
+		"raw":               with(raw, func(r *ExecRequest) { r.TimeoutSeconds = 60; r.User = "www-data"; r.Workdir = "/var/www" }),
+		"declared":          declared,
+		"256 args":          with(raw, func(r *ExecRequest) { r.Argv = many[:256] }),
+		"4096-byte workdir": with(raw, func(r *ExecRequest) { r.Workdir = "/" + strings.Repeat("w", 4095) }),
 	} {
 		if err := r.Validate(); err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -207,6 +215,19 @@ func TestOutlivesStream(t *testing.T) {
 
 // Browsers read a run record: exit_code and ended_at are always present
 // (null while running); the agent-side ids stay out when empty.
+func TestRunStatusKnown(t *testing.T) {
+	for _, s := range []RunStatus{RunStarting, RunRunning, RunExited, RunTimedOut, RunStopped, RunLost} {
+		if !s.Known() {
+			t.Errorf("%s: want known", s)
+		}
+	}
+	for _, s := range []RunStatus{"", "done", "Running"} {
+		if s.Known() {
+			t.Errorf("%q: want unknown", s)
+		}
+	}
+}
+
 func TestRunJSON(t *testing.T) {
 	b, err := json.Marshal(Run{RunID: testRunID, AppID: "a1", Service: "app", Argv: []string{"true"}, Status: RunRunning})
 	if err != nil {

@@ -1,6 +1,7 @@
 package xwinterflow
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -86,7 +87,24 @@ const (
 	MaxEnvEntries   = 50
 	MaxEnvNameBytes = 128
 	MaxEnvBytes     = 64 << 10 // names and values
+	// MaxUserWorkdirBytes bounds a run's user and workdir each.
+	MaxUserWorkdirBytes = 4096
 )
+
+// CheckUserWorkdir checks a run's user or workdir: no NUL byte, at most
+// MaxUserWorkdirBytes. The error never quotes the value.
+func CheckUserWorkdir(v string) error {
+	switch {
+	case strings.IndexByte(v, 0) >= 0:
+		return errors.New("contains a NUL byte")
+	case len(v) > MaxUserWorkdirBytes:
+		return fmt.Errorf("is over %d bytes", MaxUserWorkdirBytes)
+	}
+	return nil
+}
+
+// ValidParamName reports a declared command parameter's name shape.
+func ValidParamName(name string) bool { return paramNameRE.MatchString(name) }
 
 // CheckEnvName checks a run's environment variable name: the app
 // variables' rule, at most MaxEnvNameBytes, not reserved.
@@ -324,6 +342,12 @@ func readCommand(name string, def *yaml.Node, services map[string][]string) (Dec
 	}
 	if len(c.Description) > MaxDescription {
 		return DeclaredCommand{}, invalid(field+".description", "at most %d bytes", MaxDescription)
+	}
+	if err := CheckUserWorkdir(c.User); err != nil {
+		return DeclaredCommand{}, invalid(field+".user", "%s", err)
+	}
+	if err := CheckUserWorkdir(c.Workdir); err != nil {
+		return DeclaredCommand{}, invalid(field+".workdir", "%s", err)
 	}
 	if c.Service == "" {
 		return DeclaredCommand{}, invalid(field+".service", "names the service the command runs in")

@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -21,6 +22,7 @@ import (
 	"winterflow/internal/domain/port"
 	"winterflow/internal/infra/db/backend"
 	sqlitegen "winterflow/internal/infra/db/sqlc/gen/sqlite"
+	"winterflow/pkg/logger"
 )
 
 type (
@@ -62,8 +64,9 @@ const maxID = "ffffffff-ffff-ffff-ffff-ffffffffffff"
 
 // Repo is the command runs repository.
 type Repo struct {
-	tx *backend.TxManager
-	q  querier
+	tx  *backend.TxManager
+	q   querier
+	log *logger.Logger
 	// uuidIDs: ids are compared as uuid (Postgres).
 	uuidIDs bool
 }
@@ -71,12 +74,12 @@ type Repo struct {
 var _ port.CommandRunRepository = (*Repo)(nil)
 
 // New builds the repository for driver (backend.SQLite or backend.Postgres).
-func New(tx *backend.TxManager, driver string) (*Repo, error) {
+func New(tx *backend.TxManager, driver string, log *logger.Logger) (*Repo, error) {
 	switch driver {
 	case backend.SQLite:
-		return &Repo{tx: tx, q: sqliteQuerier{}}, nil
+		return &Repo{tx: tx, q: sqliteQuerier{}, log: log}, nil
 	case backend.Postgres:
-		return &Repo{tx: tx, q: pgsqlQuerier{}, uuidIDs: true}, nil
+		return &Repo{tx: tx, q: pgsqlQuerier{}, log: log, uuidIDs: true}, nil
 	}
 	return nil, fmt.Errorf("command run repository: unknown database driver %q", driver)
 }
@@ -85,8 +88,10 @@ func New(tx *backend.TxManager, driver string) (*Repo, error) {
 // server does not have is dropped (unknownApp). A later start replaces a
 // row, an ended record overwrites the same start, a live one only a live
 // row. The apps with an ended record are pruned to the newest keepEnded
-// ended runs.
+// ended runs. A record with a run id or status no agent makes is dropped
+// and logged (not an unknown app); text is stored as upsertFor cleans it.
 func (r *Repo) UpsertRuns(ctx context.Context, serverID string, runs []command.Run) (unknownApp bool, err error) {
+	runs = r.droppingInvalid(serverID, runs)
 	if len(runs) == 0 {
 		return false, nil
 	}
@@ -369,12 +374,52 @@ func (r *Repo) validID(id string) bool {
 	return err == nil && len(id) == 36
 }
 
+// droppingInvalid is runs without the records whose run id or status no
+// agent makes, each logged without its content.
+func (r *Repo) droppingInvalid(serverID string, runs []command.Run) []command.Run {
+	kept := make([]command.Run, 0, len(runs))
+	for _, run := range runs {
+		reason := ""
+		switch {
+		case !command.ValidRunID(run.RunID):
+			reason = "invalid run id"
+		case !run.Status.Known():
+			reason = "unknown status"
+		}
+		if reason != "" {
+			if r.log != nil {
+				r.log.Warn("command runs: an agent's run record dropped", "server_id", serverID, "reason", reason)
+			}
+			continue
+		}
+		kept = append(kept, run)
+	}
+	return kept
+}
+
+// cleanText is an agent's text as a row keeps it: without NUL bytes, which
+// Postgres refuses in text (one would fail the whole page).
+func cleanText(s string) string { return strings.ReplaceAll(s, "\x00", "") }
+
+// cutBytes cuts s to at most n bytes, never inside a UTF-8 character.
+func cutBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
 // upsertFor maps an agent record to its row. Times become Unix
-// milliseconds; a secret variable keeps its name only.
+// milliseconds; a secret variable keeps its name only. Text loses its NUL
+// bytes, and a user or workdir (an older agent bounded neither) is cut to
+// command.MaxUserWorkdirBytes.
 func upsertFor(serverID string, run command.Run) (upsertParams, error) {
-	argv := run.Argv
-	if argv == nil {
-		argv = []string{}
+	argv := make([]string, 0, len(run.Argv))
+	for _, a := range run.Argv {
+		argv = append(argv, cleanText(a))
 	}
 	rawArgv, err := json.Marshal(argv)
 	if err != nil {
@@ -382,6 +427,7 @@ func upsertFor(serverID string, run command.Run) (upsertParams, error) {
 	}
 	vars := make([]command.RunVariable, 0, len(run.Variables))
 	for _, v := range run.Variables {
+		v.Name, v.Value = cleanText(v.Name), cleanText(v.Value)
 		if v.Secret {
 			v.Value = ""
 		}
@@ -395,12 +441,12 @@ func upsertFor(serverID string, run command.Run) (upsertParams, error) {
 		ServerID:       serverID,
 		AppID:          run.AppID,
 		RunID:          run.RunID,
-		Command:        run.Command,
-		Service:        run.Service,
+		Command:        cleanText(run.Command),
+		Service:        cleanText(run.Service),
 		Argv:           string(rawArgv),
 		ArgvTruncated:  run.ArgvTruncated,
-		RunUser:        run.User,
-		Workdir:        run.Workdir,
+		RunUser:        cutBytes(cleanText(run.User), command.MaxUserWorkdirBytes),
+		Workdir:        cutBytes(cleanText(run.Workdir), command.MaxUserWorkdirBytes),
 		Variables:      string(rawVars),
 		Status:         string(run.Status),
 		StartedAt:      run.StartedAt.UnixMilli(),
@@ -408,9 +454,9 @@ func upsertFor(serverID string, run command.Run) (upsertParams, error) {
 		OutputBytes:    run.OutputBytes,
 		Truncated:      run.Truncated,
 		OutputLost:     run.OutputLost,
-		Error:          run.Error,
-		StartedBy:      run.StartedBy,
-		StartedByUser:  run.StartedByUser,
+		Error:          cleanText(run.Error),
+		StartedBy:      cleanText(run.StartedBy),
+		StartedByUser:  cleanText(run.StartedByUser),
 	}
 	if run.ExitCode != nil {
 		code := int64(*run.ExitCode)

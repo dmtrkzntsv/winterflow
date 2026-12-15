@@ -25,10 +25,12 @@ const (
 )
 
 // Argv bounds, for a raw request and again after its variables, or a
-// declared command's parameters, are put in.
+// declared command's parameters, are put in; a raw request's user and
+// workdir bound, each.
 const (
-	MaxArgvItems = xwinterflow.MaxArgvItems
-	MaxArgvBytes = xwinterflow.MaxArgvBytes
+	MaxArgvItems        = xwinterflow.MaxArgvItems
+	MaxArgvBytes        = xwinterflow.MaxArgvBytes
+	MaxUserWorkdirBytes = xwinterflow.MaxUserWorkdirBytes
 )
 
 // RunStatus is a run's state.
@@ -42,6 +44,15 @@ const (
 	RunStopped  RunStatus = "stopped"   // stopped on request
 	RunLost     RunStatus = "lost"      // the agent or the container went away under it
 )
+
+// Known reports one of the statuses above.
+func (s RunStatus) Known() bool {
+	switch s {
+	case RunStarting, RunRunning, RunExited, RunTimedOut, RunStopped, RunLost:
+		return true
+	}
+	return false
+}
 
 // Run is a run's record. ContainerID and ExecID are the agent's own
 // bookkeeping, not meant for browsers.
@@ -180,6 +191,12 @@ func (r ExecRequest) Validate() error {
 	}
 	if err := ValidateArgv(r.Argv); err != nil {
 		return err
+	}
+	if err := xwinterflow.CheckUserWorkdir(r.User); err != nil {
+		return fmt.Errorf("user %w", err)
+	}
+	if err := xwinterflow.CheckUserWorkdir(r.Workdir); err != nil {
+		return fmt.Errorf("workdir %w", err)
 	}
 	return ValidateEnv(r.Env)
 }

@@ -82,7 +82,11 @@ func main() {
 	// App commands talk to the Docker daemon's unix socket; the runs a
 	// previous agent left live are swept (at most a minute) before any
 	// command can arrive. The feature exec says this agent knows the exec
-	// commands; without a usable endpoint they answer why.
+	// commands; without a usable endpoint they answer why. Each change of a
+	// run is queued as an exec.run event (the sweep's too), sent once the
+	// sink below exists.
+	execEvents := appagent.NewExecEvents(log)
+	orchestrator.OnExecChange(execEvents.Publish)
 	orchestrator.EnableExec(ctx)
 
 	features := appagent.Features(ingressManager.Enabled())
@@ -100,7 +104,8 @@ func main() {
 	agent.SetFeatures(features)
 	agent.SetApps(apps)
 
-	// One sink for every agent-initiated event (status, reload outcomes).
+	// One sink for every agent-initiated event (status, reload outcomes,
+	// command runs).
 	sink := func(kind bus.EventKind, payload []byte) error {
 		return agent.SendEvent(string(kind), payload)
 	}
@@ -109,6 +114,7 @@ func main() {
 	// command handler.
 	reloads := appagent.NewReloadWorker(orchestrator, sink, log)
 	go reloads.Run(ctx)
+	go execEvents.Run(ctx, sink)
 
 	dispatcher := appagent.NewDispatcher(orchestrator, ingressManager, log).WithReloads(reloads)
 	// Backups run on their own goroutine, next to the source poller.

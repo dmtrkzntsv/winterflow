@@ -382,6 +382,7 @@ func (g *Registry) markRunning(lv *live) {
 	changed := lv.rec.Status == command.RunStarting
 	if changed {
 		lv.rec.Status = command.RunRunning
+		g.publishLocked(lv.rec)
 	}
 	appID, runID := lv.rec.AppID, lv.rec.RunID
 	g.mu.Unlock()

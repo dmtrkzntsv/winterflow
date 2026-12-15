@@ -13,6 +13,7 @@ import (
 	"winterflow/internal/domain/command"
 	"winterflow/internal/infra/dockerapi"
 	"winterflow/pkg/logger"
+	"winterflow/pkg/util"
 )
 
 // Engine is the part of the Docker Engine API client a run uses.
@@ -229,6 +230,11 @@ type Registry struct {
 	// secretEnded is the last end of a run with UsesSecret per container,
 	// kept secretKeep.
 	secretEnded map[string]time.Time
+	// epoch is new for every registry (every agent start); seq counts the
+	// changes published since (publishLocked); onChange receives them.
+	epoch    string
+	seq      int64
+	onChange func(command.ExecRunEvent)
 
 	swept     chan struct{}
 	sweepOnce sync.Once
@@ -251,6 +257,7 @@ func NewRegistry(life context.Context, store *Store, eng Engine, kill Killer, ad
 		swept:   make(chan struct{}),
 
 		secretEnded: map[string]time.Time{},
+		epoch:       util.GenerateID(),
 	}
 }
 
@@ -784,6 +791,9 @@ func (g *Registry) end(lv *live, f final) {
 		lv.startErr = f.startErr
 		delete(g.runs, runKey{rec.AppID, rec.RunID})
 		g.noteSecretEndLocked(rec, now)
+		if !rec.StartFailed {
+			g.publishLocked(rec)
+		}
 		closed := g.closed[rec.AppID]
 		if putErr != nil && !closed {
 			// The disk still says live: the final record is answered from

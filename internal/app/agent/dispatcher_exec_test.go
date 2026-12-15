@@ -59,3 +59,30 @@ func TestFeaturesReportExecAndSettings(t *testing.T) {
 		}
 	}
 }
+
+// exec.history: registered; without a registry an empty first page, and a
+// cursor refused.
+func TestDispatchExecHistory(t *testing.T) {
+	d := newTestDispatcher(t)
+	resp := d.Dispatch(context.Background(), envelope(string(command.TypeExecHistory), []byte(`{}`)))
+	if resp.Base.ResponseCode != proto.ResponseCode_RESPONSE_CODE_SUCCESS {
+		t.Fatalf("exec.history: %+v", resp.Base)
+	}
+	var got command.ExecHistoryResponse
+	if err := json.Unmarshal(resp.Payload, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Runs == nil || len(got.Runs) != 0 || got.Rev != (command.RunsRev{}) {
+		t.Fatalf("exec.history = %+v", got)
+	}
+	resp = d.Dispatch(context.Background(), envelope(string(command.TypeExecHistory), []byte(`{"cursor":"abc"}`)))
+	if resp.Base.ResponseCode == proto.ResponseCode_RESPONSE_CODE_SUCCESS {
+		t.Fatalf("exec.history with a cursor: %+v", resp.Base)
+	}
+}
+
+func TestFeaturesReportExecEnv(t *testing.T) {
+	if !Features(false)[command.FeatureExecEnv] {
+		t.Fatal("exec_env not reported")
+	}
+}

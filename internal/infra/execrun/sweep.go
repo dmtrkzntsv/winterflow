@@ -68,15 +68,19 @@ func (g *Registry) Sweep(ctx context.Context) {
 		}
 		r.StartFailed = startFailed(r.Status, r.ExitCode, neverStarted)
 		r.Status, r.EndedAt = command.RunLost, &now
-		g.mu.Lock()
-		g.noteSecretEndLocked(r, now)
-		g.mu.Unlock()
 		if r.Error == "" {
 			r.Error = why
 		}
 		if err := g.store.Put(r); err != nil {
 			g.warn("swept exec run not written", "app", r.AppID, "run", r.RunID, "error", err)
 		}
+		// Published once written, so a history read after the change sees it.
+		g.mu.Lock()
+		g.noteSecretEndLocked(r, now)
+		if !r.StartFailed {
+			g.publishLocked(r)
+		}
+		g.mu.Unlock()
 		pruned[r.AppID] = true
 	}
 	for app := range pruned {
@@ -142,6 +146,7 @@ func (g *Registry) adoptRun(r command.Run) {
 	lv.closeLeft()
 	g.mu.Lock()
 	g.runs[runKey{r.AppID, r.RunID}] = lv
+	g.publishLocked(r)
 	g.mu.Unlock()
 	g.wg.Add(1)
 	go g.watch(lv)

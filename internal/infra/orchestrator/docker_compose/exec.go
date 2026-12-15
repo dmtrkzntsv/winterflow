@@ -79,10 +79,20 @@ func (r *Repository) execUnavailable() error {
 	return ErrExecUnavailable
 }
 
+// OnExecChange sets the function the run registry publishes each run's
+// changes to (execrun.Registry.OnChange); call it before EnableExec. f must
+// not block.
+func (r *Repository) OnExecChange(f func(command.ExecRunEvent)) {
+	r.execOnChange = f
+}
+
 // useExecEngine sets up the run registry on eng (tests pass a fake).
 func (r *Repository) useExecEngine(life context.Context, eng execrun.Engine, kill execrun.Killer) {
 	r.execStore = execrun.NewStore(r.cfg.GetAgentDataDir())
 	r.exec = execrun.NewRegistry(life, r.execStore, eng, kill, r.beginExec, r.log)
+	if r.execOnChange != nil {
+		r.exec.OnChange(r.execOnChange)
+	}
 }
 
 // dockerStdout runs the docker CLI and returns its stdout
@@ -300,6 +310,29 @@ func (r *Repository) ExecList(_ context.Context, in command.ExecListRequest) (co
 		runs = []command.Run{}
 	}
 	return command.ExecListResponse{Runs: runs, Limits: r.settings.Exec(), RunningApp: app, RunningServer: server}, nil
+}
+
+// ExecHistory answers a page of every app's kept runs (the first with the
+// registry's revision and live runs). With app commands off it answers an
+// empty first page with the zero revision, and refuses a cursor.
+func (r *Repository) ExecHistory(_ context.Context, in command.ExecHistoryRequest) (command.ExecHistoryResponse, error) {
+	if r.exec == nil {
+		if in.Cursor != "" {
+			return command.ExecHistoryResponse{}, r.execUnavailable()
+		}
+		return command.ExecHistoryResponse{Runs: []command.Run{}, Live: []command.RunKey{}}, nil
+	}
+	return r.exec.History(in.Cursor)
+}
+
+// runsRev is the run registry's revision for a status report; nil with app
+// commands off.
+func (r *Repository) runsRev() *command.RunsRev {
+	if r.exec == nil {
+		return nil
+	}
+	rev := r.exec.Rev()
+	return &rev
 }
 
 // GetSettings answers the agent's settings, defaults filled in.

@@ -121,6 +121,24 @@ func (s *Store) List(appID string) ([]command.Run, error) {
 	return runs, nil
 }
 
+// appsFrom is the app folders whose names are from or later, in name order.
+func (s *Store) appsFrom(from string) ([]string, error) {
+	entries, err := os.ReadDir(s.dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var apps []string
+	for _, e := range entries {
+		if e.IsDir() && command.ValidAppID(e.Name()) && e.Name() >= from {
+			apps = append(apps, e.Name())
+		}
+	}
+	return apps, nil
+}
+
 // All is every app's records, for the agent's start sweep.
 func (s *Store) All() ([]command.Run, error) {
 	entries, err := os.ReadDir(s.dir)

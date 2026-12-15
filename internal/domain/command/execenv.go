@@ -124,11 +124,14 @@ func expandArgv(argv []string, env []ExecEnv, maxBytes int) (out []string, n int
 // agent with FeatureExecEnv.
 func (r ExecRequest) UsesEnv() bool { return len(r.Env) > 0 || len(r.Secrets) > 0 }
 
-// validateSecrets checks a declared run's secrets: each a ciphertext, none
-// also given plain, MaxEnvWireBytes in all.
+// validateSecrets checks a declared run's secrets: each named as a
+// parameter, a ciphertext, none also given plain, MaxEnvWireBytes in all.
 func (r ExecRequest) validateSecrets() error {
 	total := 0
 	for _, name := range slices.Sorted(maps.Keys(r.Secrets)) {
+		if !xwinterflow.ValidParamName(name) {
+			return fmt.Errorf("secret %q is not a parameter name: lower-case letters, digits and _, starting with a letter, at most 64", name)
+		}
 		if _, ok := r.Params[name]; ok {
 			return fmt.Errorf("%s is given both as a parameter and as a secret", name)
 		}

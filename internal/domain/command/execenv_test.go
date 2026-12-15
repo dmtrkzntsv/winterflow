@@ -136,12 +136,16 @@ func TestExecRequestValidateEnv(t *testing.T) {
 		return base
 	}
 	for name, r := range map[string]ExecRequest{
-		"env beside command":    with(declared, func(r *ExecRequest) { r.Env = []ExecEnv{{Name: "A", Value: "b"}} }),
-		"secrets beside argv":   with(raw, func(r *ExecRequest) { r.Secrets = map[string]string{"password": ct} }),
-		"plain and secret":      with(declared, func(r *ExecRequest) { r.Params["password"] = "x" }),
-		"secret not ciphertext": with(declared, func(r *ExecRequest) { r.Secrets = map[string]string{"password": secretValue} }),
-		"bad env":               with(raw, func(r *ExecRequest) { r.Env = []ExecEnv{{Name: "WF_X", Value: "a"}} }),
-		"env secret plaintext":  with(raw, func(r *ExecRequest) { r.Env = []ExecEnv{{Name: "PASS", Value: secretValue, Secret: true}} }),
+		"env beside command":         with(declared, func(r *ExecRequest) { r.Env = []ExecEnv{{Name: "A", Value: "b"}} }),
+		"secrets beside argv":        with(raw, func(r *ExecRequest) { r.Secrets = map[string]string{"password": ct} }),
+		"plain and secret":           with(declared, func(r *ExecRequest) { r.Params["password"] = "x" }),
+		"secret not ciphertext":      with(declared, func(r *ExecRequest) { r.Secrets = map[string]string{"password": secretValue} }),
+		"bad env":                    with(raw, func(r *ExecRequest) { r.Env = []ExecEnv{{Name: "WF_X", Value: "a"}} }),
+		"env secret plaintext":       with(raw, func(r *ExecRequest) { r.Env = []ExecEnv{{Name: "PASS", Value: secretValue, Secret: true}} }),
+		"secret named as a variable": with(declared, func(r *ExecRequest) { r.Secrets = map[string]string{"DB_PASS": ct} }),
+		"secret name too long": with(declared, func(r *ExecRequest) {
+			r.Secrets = map[string]string{"p" + strings.Repeat("a", 64): ct}
+		}),
 		"secrets over 256 KiB": with(declared, func(r *ExecRequest) {
 			r.Secrets = map[string]string{"a": cryptotest.Ciphertext(t, strings.Repeat("s", 200<<10))}
 		}),

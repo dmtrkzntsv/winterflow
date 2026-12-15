@@ -170,6 +170,8 @@ func TestRunAppCommandSecretsRefusedBeforeSend(t *testing.T) {
 		{"variables beside a command", map[string]any{"command": "migrate", "service": "", "argv": nil,
 			"variables": map[string]string{"A": "b"}, "secrets_from": id}, "params"},
 		{"a save's request", map[string]any{"secrets_from": saveAsked.RequestID}, "purpose run"},
+		{"a variable's name for a declared command", map[string]any{"command": "migrate", "service": "", "argv": nil,
+			"secrets_from": id}, "not a parameter name"},
 	} {
 		args := map[string]any{"server_id": alice.serverID, "app_id": "app-1"}
 		for k, v := range raw {

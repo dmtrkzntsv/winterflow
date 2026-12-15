@@ -29,7 +29,8 @@ exist to protect a small box from runaway processes, not to restrict the owner.
 - Running a command in a fresh one-off container (`compose run`).
 - Moving large data (database dumps) through command output; that is the
   backup pipeline's job.
-- An API-side history table. Run records live on the agent only.
+- Anything in the API's database: run records and settings live on the
+  agent only.
 
 ## Anti-goals
 
@@ -64,10 +65,11 @@ Inside 1, two smaller forks, both the author's calls:
 
 | Type | Payload | Answer |
 |---|---|---|
-| `app.exec` | `app_id`, `run_id` (made by the API), either `command` + `params` or `service` + `argv`, optional `user`, `workdir`, `timeout_seconds`; `limits` (see Settings); `started_by` (a label) | the run record, status `running`; returns as soon as the process is started |
+| `app.exec` | `app_id`, `run_id` (made by the API), either `command` + `params` or `service` + `argv`, optional `user`, `workdir`, `timeout_seconds`; `started_by` (a label) | the run record, status `running`; returns as soon as the process is started |
 | `exec.get` | `app_id`, `run_id`, `offset`, `max_bytes` | run record + `output` chunk, `next_offset`, `dropped_bytes` |
 | `exec.stop` | `app_id`, `run_id` | run record after the stop |
-| `exec.list` | `app_id` | the app's kept run records, newest first, no output |
+| `exec.list` | `app_id` | the app's kept run records, newest first, no output; the `exec` limits and live-run counts |
+| `settings.get` / `settings.save` | sections | the agent's settings (see Settings) |
 
 A run record: `run_id`, `app_id`, `service`, `command` (declared name, or
 empty), `argv`, `status`, `exit_code`, `started_at`, `ended_at`,
@@ -192,15 +194,20 @@ leaves something a stop cannot see; when the command itself exits, the run
 is `exited` and frees its slot although the stray child lives on until the
 container restarts. Stop reports `stopped` when no marked process is left.
 
-### Settings (per server)
+### Settings (per server, owned by the agent)
 
-There is no settings store in the database today, so this adds one: a
-general `server_settings` table (migration 0025: `server_id`, `key`,
-`value` JSON, `updated_at`; primary key server + key; rows go with the
-server), with this feature's settings under the key `exec`. A missing row
-means defaults. They are edited on the server settings page and sent as
-`limits` on every `app.exec`. The agent enforces what it is sent, bounded by
-compiled-in ceilings, so there is nothing to keep in sync.
+Owner's decision: the agent owns its settings, in one general file that
+later options can join: `{AGENT_DATA_DIR}/settings.json` (0600, replaced by
+rename), one object per section; this feature adds the section `exec`. A
+missing file or section means defaults; sections and keys the agent does
+not know are kept as they are on a save. Nothing is stored in the API's
+database (no table, no mirror): limits protect one machine, and no command
+runs while its agent is offline anyway.
+
+```json
+{ "exec": { "timeout_seconds": 300, "output_bytes": 1048576,
+            "per_app": 5, "per_server": 50 } }
+```
 
 | Setting | Default | Ceiling |
 |---|---|---|
@@ -209,16 +216,22 @@ compiled-in ceilings, so there is nothing to keep in sync.
 | Parallel runs per app | 5 | 50 |
 | Parallel runs on the server | 50 | 50 |
 
-The server's timeout and output limit are caps the owner sets: a request or
-a declared command may ask for a shorter timeout, never a longer one (a
-longer one is clamped, and the record shows the timeout that applied). The
-UI shows the timeout that will apply before a run starts. Limits ride on
-each request as sent; a request already in flight when a setting changes
-uses the old value.
+Two general commands: `settings.get` (every section, defaults filled in)
+and `settings.save` (the sections given replace those sections; a value
+outside its ceiling fails the save and changes nothing). The agent reads
+the settings when a run starts, so a change applies to the next run; live
+runs keep the limits they started with.
 
-Routes: `GET /api/v1/server/get-exec-settings`,
-`POST /api/v1/server/update-exec-settings` (200 on commit; values outside
-the ceilings are a 400). MCP has no tool to change them.
+The timeout and output limit are caps the owner sets: a request or a
+declared command may ask for a shorter timeout, never a longer one (a
+longer one is clamped, and the record shows the timeout that applied).
+`exec.list` answers the current `exec` limits and the live-run counts beside
+the runs, so the Commands tab shows them without another call.
+
+Routes: `POST /api/v1/server/get-settings` and
+`POST /api/v1/server/update-settings`, 202 + `request_id` with the result
+over SSE like other agent-bound routes. MCP has no tool for them. The
+settings page shows the section only while the server is online.
 
 ### Declared commands
 

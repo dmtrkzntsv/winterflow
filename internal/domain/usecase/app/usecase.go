@@ -606,8 +606,9 @@ func (uc *UseCase) CheckSave(ctx context.Context, serverID string, app model.App
 		if err := uc.requireFeature(ctx, serverID, command.FeatureExec); err != nil {
 			return CheckedSave{}, err
 		}
-		// An agent without exec_env would run {param} of env or a secret
-		// parameter literally.
+		// An agent without exec_env refuses a command's env and a
+		// parameter's secret key (its parser knows neither), less clearly
+		// than this.
 		if slices.ContainsFunc(spec.Commands, xwinterflow.DeclaredCommand.NeedsEnvFeature) {
 			if err := uc.requireFeature(ctx, serverID, command.FeatureExecEnv); err != nil {
 				return CheckedSave{}, err

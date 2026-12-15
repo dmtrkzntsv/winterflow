@@ -62,7 +62,8 @@ func (uc *UseCase) checkExec(ctx context.Context, serverID string, req interface
 // record (command.Run) at once. req.RunID comes from the caller; the same id
 // again starts nothing new. req.StartedBy (and StartedByUser) are the
 // caller's to set. A run with variables or secrets needs an agent that
-// reported FeatureExecEnv: an older one refuses the unknown keys.
+// reported FeatureExecEnv: an older one ignores the unknown keys, and would
+// run a raw argv's {PASS} literally.
 func (uc *UseCase) RunCommand(ctx context.Context, userID, serverID string, req command.ExecRequest, observe Observer) (string, error) {
 	return uc.RunCommandGated(ctx, userID, serverID, req, observe, nil)
 }

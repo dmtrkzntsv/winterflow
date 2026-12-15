@@ -346,7 +346,7 @@ x-winterflow:
 `
 
 // A compose file whose commands take env or secrets needs exec_env too: an
-// agent with exec alone would run {password} literally.
+// agent with exec alone refuses those keys, less clearly.
 func TestCheckSaveExecEnv(t *testing.T) {
 	ctx := context.Background()
 	payload := func(compose string) command.AppPayload {

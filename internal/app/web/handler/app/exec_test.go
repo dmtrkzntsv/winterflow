@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
+	"winterflow/internal/domain/port"
 	"winterflow/internal/domain/service/status"
 	"winterflow/pkg/logger"
 )
@@ -113,5 +115,45 @@ func TestExecRoutesOldAgent(t *testing.T) {
 	}
 	if fd.last.Type != "" {
 		t.Fatalf("dispatched %s to an old agent", fd.last.Type)
+	}
+}
+
+// errDispatcher fails every dispatch with err.
+type errDispatcher struct{ err error }
+
+func (d errDispatcher) Dispatch(context.Context, port.DispatchInput) (string, error) {
+	return "", d.err
+}
+
+// A start whose dispatch failed without a rejection may have reached the
+// agent (a bus write that timed out after it went through): a 503, which a
+// client reads as "may have started", never a 400, which it reads as a
+// refusal. A rejection stays a 400 with its message. Other routes keep 400.
+func TestRunCommandDispatchFailure(t *testing.T) {
+	newH := func(err error) *Handler {
+		return NewHandler(&Deps{
+			Logger:            logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"}),
+			CommandDispatcher: errDispatcher{err}, AppRepository: &fakeAppRepo{},
+			StatusCache: status.NewCache(time.Minute),
+			Servers:     &fakeServerAccess{owned: map[string]bool{"s1": true}},
+			Features:    allFeatures{},
+		})
+	}
+	run := map[string]any{"server_id": "s1", "app_id": "a1", "run_id": execRunID, "command": "migrate"}
+	stop := map[string]any{"server_id": "s1", "app_id": "a1", "run_id": execRunID}
+
+	h := newH(errors.New("redis: i/o timeout"))
+	w := do(h.RunCommand, jsonPost("/api/v1/app/exec/run", run))
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "failed to run command") {
+		t.Fatalf("run, dispatch failed: %d %s", w.Code, w.Body)
+	}
+	if w := do(h.StopRun, jsonPost("/api/v1/app/exec/stop-run", stop)); w.Code != http.StatusBadRequest {
+		t.Fatalf("stop-run, dispatch failed: %d %s", w.Code, w.Body)
+	}
+
+	h = newH(model.Rejected("the server has no hub"))
+	w = do(h.RunCommand, jsonPost("/api/v1/app/exec/run", run))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "the server has no hub") {
+		t.Fatalf("run, rejected: %d %s", w.Code, w.Body)
 	}
 }

@@ -124,15 +124,42 @@ export function isLive(run: Pick<Run, "status">): boolean {
   return run.status === "starting" || run.status === "running";
 }
 
+// runCommand starts a run. A refusal carries its HTTP status (an
+// ApiError), a failed result is an AgentFailure: see startRefused.
 export async function runCommand(waitFor: WaitFor, serverId: string, appId: string, req: RunRequest, onAccepted?: (ref: string) => void): Promise<Run> {
-  return (await dispatchCommand(waitFor, `${apiBase}/api/v1/app/exec/run`, jsonPost({ ...appBody(serverId, appId), ...req }), {
-    timeoutMs: START_WAIT_MS,
-    onAccepted,
-  })) as Run;
+  const res = await apiFetch(`${apiBase}/api/v1/app/exec/run`, jsonPost({ ...appBody(serverId, appId), ...req }));
+  if (!res.ok) throw new ApiError((await readApiError(res)).message, res.status);
+  const ref = ((await res.json()) as { data?: { request_id?: string } }).data?.request_id;
+  if (!ref) throw new Error("No request id");
+  onAccepted?.(ref);
+  const result = await waitFor(ref, START_WAIT_MS);
+  if (result.status && result.status !== 0) throw new AgentFailure(result.error || "Couldn't run the command");
+  return result.payload as Run;
 }
 
-// AgentFailure is a command the agent ran and answered with an error.
+// AgentFailure is a command the agent ran and answered with an error (or
+// that a hub answered for it: see DELIVERY_FAILED).
 export class AgentFailure extends Error {}
+
+// DELIVERY_FAILED is the failure a hub answers for a command it could not
+// hand to the agent (bus.ErrDeliveryFailed, internal/infra/transport/bus):
+// the agent may have it all the same.
+export const DELIVERY_FAILED = "failed to deliver command to agent";
+
+// startRefused tells a start that surely started nothing from one whose
+// outcome is unknown. Refused: the API's 4xx (it answers one only before
+// anything was sent: a bad request, an agent too old, signed out, not
+// allowed) or the agent's own failure, which it answers only for a start
+// that launched no process. Anything else may have reached the agent: a
+// 5xx (the API's 503 is a dispatch that failed perhaps after the publish),
+// the hub's DELIVERY_FAILED, no answer in time, a broken connection. Its
+// run id must be kept for the retry (the agent never starts one twice),
+// while a refused start's must not (its id may keep a lost record).
+export function startRefused(e: unknown): boolean {
+  if (e instanceof ApiError) return e.status < 500;
+  if (e instanceof AgentFailure) return e.message !== DELIVERY_FAILED;
+  return false;
+}
 
 // getRun reads a run from offset. A refusal carries its HTTP status (an
 // ApiError), an agent failure is an AgentFailure: see isRunGone.

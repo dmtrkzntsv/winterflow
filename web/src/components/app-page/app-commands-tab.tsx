@@ -32,6 +32,7 @@ import {
   runTitle,
   runTone,
   serviceNames,
+  startRefused,
   stopRun,
   type DeclaredCommand,
   type ExecSettings,
@@ -43,12 +44,19 @@ import { splitArgv } from "@/lib/argv";
 import { relativeTime } from "@/lib/utils";
 import { newUUID } from "@/lib/uuid";
 
-// A start whose outcome is unknown (no answer in time, or the request
-// broke) is looked for in the run list; until found it may have started.
-const UNKNOWN_START = "No answer yet: the command may have started. Check the runs below; running it again with the same input won't start it twice.";
+// A start whose outcome is unknown (no answer in time, the request broke,
+// or it failed after it may have been sent: see startRefused) is looked for
+// in the run list; until found it may have started.
+const MAY_HAVE_STARTED = "the command may have started. Check the runs below; running it again with the same input won't start it twice.";
+const UNKNOWN_START = `No answer yet: ${MAY_HAVE_STARTED}`;
 
-// unknownOutcome: the request may have reached the agent (no answer in
-// time, or the connection broke).
+function unknownStartText(e: unknown): string {
+  if (e instanceof WaitTimeoutError || e instanceof TypeError) return UNKNOWN_START;
+  return `${message(e, "The start failed")}: ${MAY_HAVE_STARTED}`;
+}
+
+// unknownOutcome: a stop's request may have reached the agent (no answer
+// in time, or the connection broke).
 function unknownOutcome(e: unknown): boolean {
   return e instanceof WaitTimeoutError || e instanceof TypeError;
 }
@@ -208,7 +216,8 @@ export function AppCommandsTab({
       void loadRuns();
       return true;
     } catch (e) {
-      if (!unknownOutcome(e)) {
+      if (startRefused(e)) {
+        // Nothing started: the next try is a new run.
         delete pending.current[where];
         if (alive.current) setStartErrors((s) => ({ ...s, [where]: message(e, "Couldn't run the command") }));
         return false;
@@ -220,7 +229,7 @@ export function AppCommandsTab({
         openRun(found);
         return true;
       }
-      setStartErrors((s) => ({ ...s, [where]: UNKNOWN_START }));
+      setStartErrors((s) => ({ ...s, [where]: unknownStartText(e) }));
       return false;
     } finally {
       if (alive.current) setStarting(null);

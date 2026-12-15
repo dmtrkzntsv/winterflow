@@ -152,8 +152,11 @@ func (h *Handler) Routes(api.Guards) []api.Route {
 			Summary: "Start a run of an app command (a declared command or a raw argv) in a running container", Tag: "apps",
 			Description: "`run_id` is a UUID the client makes: a repeat with the same id starts nothing new and answers the " +
 				"existing run. The result is the run's record; its output is read with get-run. A declared command's " +
-				"parameters are checked by the agent. A server whose agent does not serve app commands is a 400.",
-			Request: ExecRunRequest{}, Accepted: true, Result: command.Run{}, Errors: server,
+				"parameters are checked by the agent. A server whose agent does not serve app commands is a 400. " +
+				"A 4xx means nothing was sent to the agent; a 503 (the command could not be handed on, perhaps after " +
+				"it was) means the run may have started: look for it by `run_id` (get-runs, or a retry with the " +
+				"same `run_id`, which starts nothing new).",
+			Request: ExecRunRequest{}, Accepted: true, Result: command.Run{}, Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusServiceUnavailable},
 		},
 		{
 			Method: http.MethodPost, Path: "/api/v1/app/exec/get-run", Handler: h.GetRun, Auth: api.User,

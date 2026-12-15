@@ -76,9 +76,12 @@ func (h *Handler) startedBy(ctx context.Context, userID string) string {
 }
 
 // RunCommand starts a run of one of the app's commands; its record
-// arrives over SSE.
+// arrives over SSE. A dispatch that failed without a rejection is a 503,
+// never a 400: it may have failed after the command was published (a bus
+// write that timed out), so the run may have started, and a client keeps
+// its run_id and looks for it. Every 4xx means nothing was sent.
 func (h *Handler) RunCommand(w http.ResponseWriter, r *http.Request) {
-	dispatchServerBody(h, w, r, "run command", func(ctx context.Context, userID, serverID string, req ExecRunRequest) (string, error) {
+	dispatchServerBodyFailing(h, w, r, "run command", http.StatusServiceUnavailable, func(ctx context.Context, userID, serverID string, req ExecRunRequest) (string, error) {
 		return h.usecase.RunCommand(ctx, userID, serverID, req.exec(h.startedBy(ctx, userID)), nil)
 	})
 }

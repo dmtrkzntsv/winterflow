@@ -1304,7 +1304,10 @@ paths:
         starts nothing new and answers the existing run. The result is the run''s
         record; its output is read with get-run. A declared command''s parameters
         are checked by the agent. A server whose agent does not serve app commands
-        is a 400.'
+        is a 400. A 4xx means nothing was sent to the agent; a 503 (the command could
+        not be handed on, perhaps after it was) means the run may have started: look
+        for it by `run_id` (get-runs, or a retry with the same `run_id`, which starts
+        nothing new).'
       operationId: appExecRun
       requestBody:
         content:
@@ -1347,6 +1350,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Service Unavailable
       security:
       - bearer: []
       - cookie: []

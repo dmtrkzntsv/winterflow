@@ -251,6 +251,73 @@ describe("AppCommandsTab", () => {
     expect((api.posted("/api/v1/app/exec/run")[2] as { run_id: string }).run_id).not.toBe(first);
   });
 
+  // The first start fails as given; a second click must reuse its run id
+  // when the start may have reached the agent, and make a new one when it
+  // surely started nothing.
+  const failedStarts: { name: string; fail: () => void; text: RegExp; keeps: boolean }[] = [
+    {
+      // A dispatch that failed perhaps after the publish (the API's 503).
+      name: "the API could not hand the start on",
+      fail: () => setRun(() => Object.assign(new Error("failed to run command"), { status: 503 })),
+      text: /failed to run command: the command may have started/,
+      keeps: true,
+    },
+    {
+      name: "the hub could not deliver it",
+      fail: () => (results.run = () => Promise.resolve({ status: 1, error: "failed to deliver command to agent" } as Notification)),
+      text: /failed to deliver command to agent: the command may have started/,
+      keeps: true,
+    },
+    {
+      name: "the API refused it before sending (an agent too old)",
+      fail: () => setRun(() => new Error("update the server's agent to use this")),
+      text: /^update the server's agent to use this$/,
+      keeps: false,
+    },
+    {
+      name: "the API refused the caller",
+      fail: () => setRun(() => Object.assign(new Error("forbidden"), { status: 403 })),
+      text: /^forbidden$/,
+      keeps: false,
+    },
+    {
+      name: "the agent refused it",
+      fail: () => (results.run = () => Promise.resolve({ status: 1, error: "5 runs of this app are live already" } as Notification)),
+      text: /^5 runs of this app are live already$/,
+      keeps: false,
+    },
+  ];
+  // setRun makes the run route's first answer fail (later ones accept).
+  let setRun: (first: () => unknown) => void;
+  for (const c of failedStarts) {
+    it(`${c.keeps ? "keeps" : "drops"} the run id when ${c.name}`, async () => {
+      const user = userEvent.setup();
+      let calls = 0;
+      setRun = (first) => {
+        api = fakeAPI({
+          "/api/v1/server/get-settings": { settings: { exec: LIMITS }, updated_at: null },
+          "/api/v1/app/exec/get-runs": { request_id: "runs" },
+          "/api/v1/app/exec/run": () => (++calls === 1 ? first() : { request_id: "run" }),
+        });
+      };
+      c.fail();
+      renderTab();
+      await user.type(screen.getByLabelText("Command"), "ls");
+      await user.click(screen.getByRole("button", { name: "Run" }));
+      expect(await screen.findByText(c.text)).toBeInTheDocument();
+      const first = (api.posted("/api/v1/app/exec/run")[0] as { run_id: string }).run_id;
+      // A start that may have started is looked for in the run list.
+      const reads = api.calls.filter((c) => c.path === "/api/v1/app/exec/get-runs").length;
+      expect(reads).toBeGreaterThanOrEqual(c.keeps ? 2 : 1);
+      results.run = ok(run({ run_id: "next", argv: ["ls"] }));
+      await user.click(screen.getByRole("button", { name: "Run" }));
+      await waitFor(() => expect(api.posted("/api/v1/app/exec/run")).toHaveLength(2));
+      const second = (api.posted("/api/v1/app/exec/run")[1] as { run_id: string }).run_id;
+      if (c.keeps) expect(second).toBe(first);
+      else expect(second).not.toBe(first);
+    });
+  }
+
   it("runs one start at a time, and keeps each place's unknown start for its retry", async () => {
     const user = userEvent.setup();
     results.run = () => Promise.reject(new WaitTimeoutError());

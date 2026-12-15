@@ -108,7 +108,7 @@ func (u *UseCase) Authenticate(ctx context.Context, raw string) (model.Principal
 			return model.Principal{}, model.ErrUnauthorized
 		}
 	}
-	return model.Principal{UserID: t.UserID, TokenID: t.ID, Kind: t.Kind, Scope: t.Scope}, nil
+	return model.Principal{UserID: t.UserID, TokenID: t.ID, Kind: t.Kind, Scope: t.Scope, GrantID: t.GrantID}, nil
 }
 
 // RevokeToken revokes one token, of any kind (a logout revokes the

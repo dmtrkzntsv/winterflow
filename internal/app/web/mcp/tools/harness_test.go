@@ -22,6 +22,7 @@ import (
 	"winterflow/internal/domain/port"
 	appuc "winterflow/internal/domain/usecase/app"
 	"winterflow/internal/infra/bootstrap"
+	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/dbtest"
 	"winterflow/internal/infra/transport/codec"
 	"winterflow/internal/infra/transport/grpc/proto"
@@ -120,6 +121,7 @@ type env struct {
 	deps  *bootstrap.Deps
 	agent *fakeAgent
 	url   string
+	conn  *db.DB
 }
 
 // wait is the tools' wait bound in these tests: a command slower than it
@@ -178,7 +180,7 @@ func newEnvCore(t *testing.T, instances port.InstanceLinks, tweak func(*tools.De
 	routes := webmcp.Routes(webmcp.Edge{Auth: deps.Authn, Register: tools.New(d)}, g)
 	srv := httptest.NewServer(routes[0].Handler)
 	t.Cleanup(srv.Close)
-	return &env{ctx: ctx, deps: deps, agent: agent, url: srv.URL}
+	return &env{ctx: ctx, deps: deps, agent: agent, url: srv.URL, conn: conn}
 }
 
 // user is an account with its own org, one server it owns and a PAT.

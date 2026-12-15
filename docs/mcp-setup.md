@@ -98,6 +98,27 @@ same rule as the client address) sends `X-Forwarded-Proto: https`, else
 `http://homelab:8080/secrets/...`. Behind a proxy, pass the original `Host`
 through (Caddy does by default). Any other `WEB_URL` is used as it is.
 
+## Running commands in an app
+
+An agent that serves app commands (update older agents first) lets the MCP
+client run a command inside one of an app's running containers:
+
+- `list_app_commands`: the commands the app declares under
+  `x-winterflow.commands`, the server's run limits and the live runs.
+- `run_app_command`: a declared command with its `params`, or any command
+  line as `service` + `argv` (with optional `user` and `workdir`, which a
+  declared command does not take). It starts the run and follows it for the
+  rest of the 50 seconds.
+- `get_app_command_run`: the run and its output from `offset`, waiting up
+  to 50 seconds for new output or the end. A reader is done when the run has
+  ended and `next_offset` equals `run.output_bytes`.
+- `stop_app_command_run`, `list_app_command_runs`.
+
+The output is passed on raw, as the command wrote it: whatever secrets the
+app prints reach the MCP client. Only the server's agent keeps it (with
+the newest 20 ended runs per app), never the Winterflow database; each run
+records who started it (`mcp:` and the OAuth app's or the token's name).
+
 ## Revoking
 
 Settings → Connected apps lists every app you approved, with when it was

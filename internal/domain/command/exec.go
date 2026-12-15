@@ -75,9 +75,10 @@ type Run struct {
 	StartedByUser string `json:"started_by_user,omitempty"`
 	// StartFailed marks a start the daemon refused: no process ran.
 	StartFailed bool `json:"start_failed,omitempty"`
-	// SecretArgs marks a secret in the executed argv: the agent's own,
+	// UsesSecret marks a run given any secret: Docker's errors are hidden
+	// and Monitoring hides its container's command lines. The agent's own,
 	// blanked by outward().
-	SecretArgs bool `json:"secret_args,omitempty"`
+	UsesSecret bool `json:"uses_secret,omitempty"`
 }
 
 // ExecRunUnsure begins the text of an app.exec failure that does not mean

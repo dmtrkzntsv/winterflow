@@ -40,7 +40,7 @@ const (
 )
 
 // HiddenCmdline stands for the command lines of a container in which a
-// command with a secret in its arguments runs, or ran a moment ago.
+// command given a secret runs, or ran a moment ago.
 const HiddenCmdline = "(hidden: a command with a secret runs in this container)"
 
 // Processes reads every process under root/proc, and the disk I/O of
@@ -64,7 +64,7 @@ type Processes struct {
 	disks map[string]bool
 
 	// hide answers the containers whose command lines are hidden: those of
-	// runs with a secret in their argv live at any time since then.
+	// runs given a secret live at any time since then.
 	hide func(since time.Time) []string
 
 	ioStatRead func(id string) // test hook: a group's io.stat is read

@@ -72,24 +72,19 @@ func TestValidatePlainEnv(t *testing.T) {
 
 func TestExpandArgv(t *testing.T) {
 	env := []ExecEnv{{Name: "PASS", Value: "a b{USER}", Secret: true}, {Name: "USER", Value: "ann"}}
-	out, sec, err := ExpandArgv([]string{"t", "--p={PASS}", "{USER}", "{NOPE}", "{print $1}"}, env)
-	if err != nil || !sec || !reflect.DeepEqual(out, []string{"t", "--p=a b{USER}", "ann", "{NOPE}", "{print $1}"}) {
-		t.Fatalf("got %q, %v, %v", out, sec, err)
+	out, err := ExpandArgv([]string{"t", "--p={PASS}", "{USER}", "{NOPE}", "{print $1}"}, env)
+	if err != nil || !reflect.DeepEqual(out, []string{"t", "--p=a b{USER}", "ann", "{NOPE}", "{print $1}"}) {
+		t.Fatalf("got %q, %v", out, err)
 	}
 	// awk's braces and a placeholder with no entry pass as typed.
 	in := []string{"awk", "{print $1}", "{NOPE}", "{user}", "{}"}
-	out, sec, err = ExpandArgv(in, env)
-	if err != nil || sec || !reflect.DeepEqual(out, in) {
-		t.Fatalf("got %q, %v, %v", out, sec, err)
-	}
-	// A secret entry the line does not use is not in the argv.
-	out, sec, err = ExpandArgv([]string{"id", "-u", "{USER}"}, env)
-	if err != nil || sec || !reflect.DeepEqual(out, []string{"id", "-u", "ann"}) {
-		t.Fatalf("got %q, %v, %v", out, sec, err)
+	out, err = ExpandArgv(in, env)
+	if err != nil || !reflect.DeepEqual(out, in) {
+		t.Fatalf("got %q, %v", out, err)
 	}
 	// The same name twice in one argument; the input is not changed.
 	in = []string{"echo", "{USER}:{USER}"}
-	out, _, err = ExpandArgv(in, env)
+	out, err = ExpandArgv(in, env)
 	if err != nil || out[1] != "ann:ann" || in[1] != "{USER}:{USER}" {
 		t.Fatalf("got %q, %v", out, err)
 	}
@@ -99,20 +94,20 @@ func TestExpandArgv(t *testing.T) {
 	for i := range many {
 		many[i] = "{BIG}"
 	}
-	if _, _, err := ExpandArgv(many, big); err == nil || strings.Contains(err.Error(), "xxxx") {
+	if _, err := ExpandArgv(many, big); err == nil || strings.Contains(err.Error(), "xxxx") {
 		t.Fatalf("200 x 10 KiB: %v", err)
 	}
 	// The expander checks the budget before it appends: with room for two
 	// values it makes two replacements and stops at the third.
-	_, _, n, err := expandArgv(many, big, 25<<10)
+	_, n, err := expandArgv(many, big, 25<<10)
 	if err == nil || n != 2 {
 		t.Fatalf("replacements = %d, err = %v; want 2 and an error", n, err)
 	}
 	// The input's own bounds still hold.
-	if _, _, err := ExpandArgv(nil, env); err == nil {
+	if _, err := ExpandArgv(nil, env); err == nil {
 		t.Fatal("an empty argv passed")
 	}
-	if _, _, err := ExpandArgv([]string{"a\x00"}, env); err == nil {
+	if _, err := ExpandArgv([]string{"a\x00"}, env); err == nil {
 		t.Fatal("a NUL passed")
 	}
 }
@@ -170,14 +165,14 @@ func TestExecEnvJSON(t *testing.T) {
 			t.Errorf("%s lacks %s", b, want)
 		}
 	}
-	b, _ = json.Marshal(Run{Variables: []RunVariable{{Name: "PASS", Secret: true}}, StartedByUser: "ana@example.com", StartFailed: true, SecretArgs: true})
-	for _, want := range []string{`"variables":[{"name":"PASS","secret":true}]`, `"started_by_user":"ana@example.com"`, `"start_failed":true`, `"secret_args":true`} {
+	b, _ = json.Marshal(Run{Variables: []RunVariable{{Name: "PASS", Secret: true}}, StartedByUser: "ana@example.com", StartFailed: true, UsesSecret: true})
+	for _, want := range []string{`"variables":[{"name":"PASS","secret":true}]`, `"started_by_user":"ana@example.com"`, `"start_failed":true`, `"uses_secret":true`} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("%s lacks %s", b, want)
 		}
 	}
 	b, _ = json.Marshal(Run{})
-	for _, absent := range []string{"variables", "started_by_user", "start_failed", "secret_args"} {
+	for _, absent := range []string{"variables", "started_by_user", "start_failed", "uses_secret"} {
 		if strings.Contains(string(b), absent) {
 			t.Errorf("an empty run carries %s: %s", absent, b)
 		}

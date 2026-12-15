@@ -177,8 +177,10 @@ func (r *Repository) execRun(in command.ExecRequest) (execrun.StartInput, error)
 		run.Command, run.Service, run.Argv = c.Name, c.Service, res.RecordArgv
 		run.User, run.Workdir = c.User, c.Workdir
 		run.TimeoutSeconds = shorterTimeout(c.TimeoutSeconds, in.TimeoutSeconds)
-		run.Variables, run.SecretArgs = runVariables(env), res.SecretArgs
-		return execrun.StartInput{Run: run, Argv: res.Argv, Env: envLines(env), UsesSecret: res.UsesSecret}, nil
+		// Any secret given hides Docker's errors and the container's command
+		// lines: one only in the env can still reach a child's.
+		run.Variables, run.UsesSecret = runVariables(env), res.UsesSecret || len(in.Secrets) > 0
+		return execrun.StartInput{Run: run, Argv: res.Argv, Env: envLines(env)}, nil
 	}
 	comp, err := recipe.ParseComposeNodes(recipe.DecodeFiles(contents...)...)
 	if err != nil {
@@ -202,14 +204,14 @@ func (r *Repository) execRun(in command.ExecRequest) (execrun.StartInput, error)
 	if err := command.ValidatePlainEnv(env); err != nil {
 		return execrun.StartInput{}, err
 	}
-	argv, secretArgs, err := command.ExpandArgv(in.Argv, env)
+	argv, err := command.ExpandArgv(in.Argv, env)
 	if err != nil {
 		return execrun.StartInput{}, err
 	}
 	run.Service, run.Argv = in.Service, slices.Clone(in.Argv)
 	run.User, run.Workdir, run.TimeoutSeconds = in.User, in.Workdir, in.TimeoutSeconds
-	run.Variables, run.SecretArgs = runVariables(env), secretArgs
-	return execrun.StartInput{Run: run, Argv: argv, Env: envLines(env), UsesSecret: usesSecret}, nil
+	run.Variables, run.UsesSecret = runVariables(env), usesSecret
+	return execrun.StartInput{Run: run, Argv: argv, Env: envLines(env)}, nil
 }
 
 // decryptRunSecret decrypts a run's secret with the agent's key. The

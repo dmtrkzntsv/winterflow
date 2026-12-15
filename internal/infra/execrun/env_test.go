@@ -51,10 +51,20 @@ func secretInput(app, run string) StartInput {
 	in := input(app, run)
 	in.Run.Argv = []string{"mysql", "-p{PASS}"}
 	in.Run.Variables = []command.RunVariable{{Name: "MODE", Value: "fast"}, {Name: "PASS", Secret: true}}
-	in.Run.SecretArgs = true
+	in.Run.UsesSecret = true
 	in.Argv = []string{"mysql", "-p" + secretValue}
 	in.Env = []string{"MODE=fast", "PASS=" + secretValue}
-	in.UsesSecret = true
+	return in
+}
+
+// envSecretInput is a run whose secret is only in its env: a shell may
+// still put it into a child's command line.
+func envSecretInput(app, run string) StartInput {
+	in := input(app, run)
+	in.Run.Argv = []string{"sh", "-c", `mysql -p"$PASS"`}
+	in.Run.Variables = []command.RunVariable{{Name: "PASS", Secret: true}}
+	in.Run.UsesSecret = true
+	in.Env = []string{"PASS=" + secretValue}
 	return in
 }
 
@@ -81,7 +91,7 @@ func TestStartPassesEnvAndArgv(t *testing.T) {
 	if want := []string{"MODE=fast", "PASS=" + secretValue, "WF_RUN_ID=" + runA}; !slices.Equal(spec.Env, want) {
 		t.Fatalf("executed env %q, want %q", spec.Env, want)
 	}
-	if !slices.Equal(r.Argv, []string{"mysql", "-p{PASS}"}) || r.SecretArgs || len(r.Variables) != 2 ||
+	if !slices.Equal(r.Argv, []string{"mysql", "-p{PASS}"}) || r.UsesSecret || len(r.Variables) != 2 ||
 		r.Variables[1] != (command.RunVariable{Name: "PASS", Secret: true}) {
 		t.Fatalf("answered record %+v", r)
 	}
@@ -89,7 +99,7 @@ func TestStartPassesEnvAndArgv(t *testing.T) {
 		t.Fatalf("started_at %v is finer than a millisecond", r.StartedAt)
 	}
 	file := recordFile(t, h, "app-1", runA)
-	if !strings.Contains(file, "{PASS}") || strings.Contains(file, secretValue) || !strings.Contains(file, `"secret_args":true`) {
+	if !strings.Contains(file, "{PASS}") || strings.Contains(file, secretValue) || !strings.Contains(file, `"uses_secret":true`) {
 		t.Fatalf("record file %s", file)
 	}
 	h.eng.exit(t, runA, 0)
@@ -167,13 +177,13 @@ func TestSecretRunHidesDockerErrors(t *testing.T) {
 			started()
 			return quoting
 		}
-		r := h.start(t, secretInput("app-1", runA))
+		h.start(t, secretInput("app-1", runA))
 		eventually(t, func() bool {
 			got, _ := h.g.Get("app-1", runA, 0, 0)
 			return got.Run.OutputLost
 		})
 		h.eng.exit(t, runA, 1)
-		r = h.waitStatus(t, "app-1", runA, command.RunExited)
+		r := h.waitStatus(t, "app-1", runA, command.RunExited)
 		if r.Error != SecretHiddenText {
 			t.Fatalf("record %+v", r)
 		}
@@ -283,6 +293,7 @@ func TestStartFailedMark(t *testing.T) {
 		put("run-created1", "exec-created", command.RunStarting)
 		put("run-acceptd1", "exec-accepted", command.RunRunning)
 		put("run-adopted1", "exec-live", command.RunStarting)
+		put("run-exited01", "exec-exited", command.RunStarting)
 		h := newHarness(t, dir, false)
 		h.eng.mu.Lock()
 		for _, id := range []string{"exec-created", "exec-accepted"} {
@@ -290,9 +301,16 @@ func TestStartFailedMark(t *testing.T) {
 		}
 		h.eng.procs["exec-live"] = &fakeProc{id: "exec-live", streamEnd: make(chan struct{}),
 			state: dockerapi.ExecState{Found: true, Running: true}}
+		three := 3
+		h.eng.procs["exec-exited"] = &fakeProc{id: "exec-exited", streamEnd: make(chan struct{}),
+			state: dockerapi.ExecState{Found: true, ExitCode: &three}}
 		h.eng.mu.Unlock()
-		h.kill.act = func(int, string, string) (bool, error) { return false, nil }
+		h.kill.act = func(_ int, _, run string) (bool, error) { return run == "run-exited01", nil }
 		h.g.Sweep(context.Background())
+		// A starting record whose exec ended with an exit code did run.
+		if r := disk(t, h, "run-exited01"); r.StartFailed || r.Status != command.RunLost || r.ExitCode == nil || *r.ExitCode != 3 {
+			t.Fatalf("starting with an exit code: %+v", r)
+		}
 		for run, want := range map[string]bool{"run-noexec01": true, "run-created1": true, "run-acceptd1": false} {
 			if r := disk(t, h, run); r.StartFailed != want || r.Status != command.RunLost {
 				t.Fatalf("%s: %+v", run, r)
@@ -321,7 +339,7 @@ func TestSecretContainers(t *testing.T) {
 		t.Helper()
 		if err := store.Put(command.Run{RunID: run, AppID: "app-1", Service: "web", Argv: []string{"x"}, Status: st,
 			ContainerID: ctr, ExecID: execID, StartedAt: now.Add(-3 * time.Hour), EndedAt: endedAt,
-			TimeoutSeconds: 300, SecretArgs: true}); err != nil {
+			TimeoutSeconds: 300, UsesSecret: true}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -352,12 +370,31 @@ func TestSecretContainers(t *testing.T) {
 	h.eng.mu.Unlock()
 	h.start(t, secretInput("app-1", runA))
 	h.eng.mu.Lock()
+	h.eng.container = "ctr-env"
+	h.eng.mu.Unlock()
+	h.start(t, envSecretInput("app-1", "run-envonly1"))
+	h.eng.mu.Lock()
 	h.eng.container = "ctr-plain"
 	h.eng.mu.Unlock()
-	h.start(t, input("app-1", runB))
+	plain := input("app-1", runB)
+	plain.Run.Variables = []command.RunVariable{{Name: "MODE", Value: "fast"}}
+	plain.Env = []string{"MODE=fast"}
+	h.start(t, plain)
 	got = h.g.SecretContainers(time.Now())
-	if !slices.Contains(got, "ctr-live") || slices.Contains(got, "ctr-plain") {
+	if !slices.Contains(got, "ctr-live") || !slices.Contains(got, "ctr-env") || slices.Contains(got, "ctr-plain") {
 		t.Fatalf("live: %v", got)
+	}
+	// A secret only in the env: listed just after its end too.
+	envEnd := time.Now()
+	h.eng.exit(t, "run-envonly1", 0)
+	h.waitStatus(t, "app-1", "run-envonly1", command.RunExited)
+	if !slices.Contains(h.g.SecretContainers(envEnd), "ctr-env") {
+		t.Fatal("an env-only secret run that just ended is not listed")
+	}
+	h.eng.exit(t, runB, 0)
+	h.waitStatus(t, "app-1", runB, command.RunExited)
+	if slices.Contains(h.g.SecretContainers(envEnd), "ctr-plain") {
+		t.Fatal("a run with plain variables only is listed")
 	}
 
 	// Ended: listed for a since before its end, not after.
@@ -381,15 +418,15 @@ func TestListCutsVariables(t *testing.T) {
 		})
 	}
 	in.Run.Variables = append(in.Run.Variables, command.RunVariable{Name: "PASS", Secret: true})
-	in.Run.SecretArgs = true
+	in.Run.UsesSecret = true
 	h.start(t, in)
 	runs, _, _, err := h.g.List("app-1")
 	if err != nil || len(runs) != 1 {
 		t.Fatalf("list %v %v", runs, err)
 	}
 	r := runs[0]
-	if len(r.Variables) != 21 || r.SecretArgs {
-		t.Fatalf("listed %d variables, secret_args %v", len(r.Variables), r.SecretArgs)
+	if len(r.Variables) != 21 || r.UsesSecret {
+		t.Fatalf("listed %d variables, uses_secret %v", len(r.Variables), r.UsesSecret)
 	}
 	total := 0
 	for _, v := range r.Variables {

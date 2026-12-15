@@ -10875,8 +10875,6 @@ components:
           type: boolean
         run_id:
           type: string
-        secret_args:
-          type: boolean
         service:
           type: string
         start_failed:
@@ -10896,6 +10894,8 @@ components:
           type: boolean
         user:
           type: string
+        uses_secret:
+          type: boolean
         variables:
           items:
             $ref: '#/components/schemas/RunVariable'

@@ -119,8 +119,8 @@ func main() {
 	statusSnapshot := appagent.NewStatusSnapshot(appagent.WithBackupHealth(orchestrator, backups))
 	go appagent.RunBackups(ctx, orchestrator, backups, log)
 	// The processes tab reads /proc on request; the snapshot names each
-	// container's app. Command lines of containers running a command with a
-	// secret in its arguments are hidden.
+	// container's app. Command lines of containers running a command given
+	// a secret are hidden.
 	procs := sysmetrics.NewProcesses("/", runtime.NumCPU())
 	procs.HideContainers(orchestrator.ExecSecretContainers)
 	dispatcher.SetProcesses(appagent.NewProcessLister(procs, statusSnapshot))

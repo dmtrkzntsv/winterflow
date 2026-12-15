@@ -77,8 +77,8 @@ func BootstrapStandalone(ctx context.Context, log *logger.Logger, cfg *config.Se
 	// own.
 	statusSnapshot := appagent.NewStatusSnapshot(appagent.WithBackupHealth(orchestrator, backups))
 	// The processes tab reads /proc on request; the snapshot names each
-	// container's app. Command lines of containers running a command with a
-	// secret in its arguments are hidden.
+	// container's app. Command lines of containers running a command given
+	// a secret are hidden.
 	procs := sysmetrics.NewProcesses("/", runtime.NumCPU())
 	procs.HideContainers(orchestrator.ExecSecretContainers)
 	agentDispatcher.SetProcesses(appagent.NewProcessLister(procs, statusSnapshot))

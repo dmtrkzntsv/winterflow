@@ -68,7 +68,6 @@ type ResolvedCommand struct {
 	RecordArgv []string      // plain values filled in, secret ones left as {name}
 	Env        []ResolvedEnv // the env entries with their values
 	UsesSecret bool          // a secret value is given
-	SecretArgs bool          // a secret value is in Argv
 }
 
 // ResolvedEnv is an env entry with its value; Secret when the value uses a
@@ -217,11 +216,7 @@ func (c DeclaredCommand) Resolve(params, secrets map[string]string) (ResolvedCom
 		return p.Secret
 	}
 	argv, _, ok := ReplacePlaceholders(c.Argv, placeholderRE, func(name string) (string, bool) {
-		v := resolved[name]
-		if isSecret(name) && v != "" {
-			res.SecretArgs = true
-		}
-		return v, true
+		return resolved[name], true
 	}, MaxArgvBytes)
 	if !ok {
 		return ResolvedCommand{}, fmt.Errorf("%w: the command line is over %d bytes with these values", ErrParams, MaxArgvBytes)

@@ -49,8 +49,8 @@ var (
 // SecretHiddenText stands for Docker's error text of a run with secrets.
 const SecretHiddenText = "Docker could not run the command; its message is hidden because this run uses secrets"
 
-// secretKeep is how long the container of an ended run with a secret in its
-// argv is still reported by SecretContainers.
+// secretKeep is how long the container of an ended run given a secret is
+// still reported by SecretContainers.
 const secretKeep = time.Hour
 
 // Timings and bounds; package vars so tests shorten them. A registry copies
@@ -111,14 +111,14 @@ func currentTimings() timings {
 // its variables without secret values. Argv and Env are what is executed;
 // they are passed to the daemon and kept nowhere else.
 type StartInput struct {
-	Run  command.Run // RunID, AppID, Service, Command, Argv, User, Workdir, StartedBy, StartedByUser, Variables, SecretArgs, TimeoutSeconds (requested, 0 = default)
-	Argv []string    // what is executed; nil: Run.Argv
-	Env  []string    // NAME=value, without WF_RUN_ID (appended last)
-	// UsesSecret hides Docker's error texts: the daemon may quote a value.
-	UsesSecret bool
-	Project    string // compose project name
-	Limits     command.ExecSettings
-	Hold       func() (release func(), err error) // beginOp for the run's life; nil in tests
+	// Run.UsesSecret hides Docker's error texts (the daemon may quote a
+	// value) and the container's command lines in Monitoring.
+	Run     command.Run // RunID, AppID, Service, Command, Argv, User, Workdir, StartedBy, StartedByUser, Variables, UsesSecret, TimeoutSeconds (requested, 0 = default)
+	Argv    []string    // what is executed; nil: Run.Argv
+	Env     []string    // NAME=value, without WF_RUN_ID (appended last)
+	Project string      // compose project name
+	Limits  command.ExecSettings
+	Hold    func() (release func(), err error) // beginOp for the run's life; nil in tests
 }
 
 type runKey struct{ app, run string }
@@ -226,7 +226,7 @@ type Registry struct {
 	// the stale live record on disk until a retry writes them.
 	unsaved map[runKey]command.Run
 	flushMu sync.Mutex // orders unsaved retries against Forget's folder removal
-	// secretEnded is the last end of a run with SecretArgs per container,
+	// secretEnded is the last end of a run with UsesSecret per container,
 	// kept secretKeep.
 	secretEnded map[string]time.Time
 
@@ -283,7 +283,7 @@ func (g *Registry) waitSwept(ctx context.Context) error {
 // outward hides the agent's own bookkeeping from an answer.
 func outward(r command.Run) command.Run {
 	r.ContainerID, r.ExecID = "", ""
-	r.SecretArgs = false
+	r.UsesSecret = false
 	return r
 }
 
@@ -312,10 +312,10 @@ func cutVariables(r command.Run) command.Run {
 	return r
 }
 
-// noteSecretEndLocked keeps the end of a run with a secret in its argv for
+// noteSecretEndLocked keeps the end of a run given a secret for
 // SecretContainers, and drops ends older than secretKeep. g.mu held.
 func (g *Registry) noteSecretEndLocked(r command.Run, at time.Time) {
-	if !r.SecretArgs || r.ContainerID == "" || time.Since(at) > secretKeep {
+	if !r.UsesSecret || r.ContainerID == "" || time.Since(at) > secretKeep {
 		return
 	}
 	if at.After(g.secretEnded[r.ContainerID]) {
@@ -328,9 +328,10 @@ func (g *Registry) noteSecretEndLocked(r command.Run, at time.Time) {
 	}
 }
 
-// SecretContainers answers the containers in which a run with a secret in
-// its argv lives (started or adopted), or ended at since or later (ends are
-// kept an hour). Monitoring hides their command lines.
+// SecretContainers answers the containers in which a run given a secret
+// lives (started or adopted), or ended at since or later (ends are kept an
+// hour). Monitoring hides their command lines: a secret in the env can still
+// reach a child's command line through a shell.
 func (g *Registry) SecretContainers(since time.Time) []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -343,7 +344,7 @@ func (g *Registry) SecretContainers(since time.Time) []string {
 		}
 	}
 	for _, lv := range g.runs {
-		if lv.rec.SecretArgs {
+		if lv.rec.UsesSecret {
 			add(lv.rec.ContainerID)
 		}
 	}
@@ -470,9 +471,9 @@ func (g *Registry) Start(ctx context.Context, in StartInput) (command.Run, error
 		Argv: slices.Clone(r.Argv), User: r.User, Workdir: r.Workdir,
 		StartedBy: r.StartedBy, StartedByUser: r.StartedByUser, Status: command.RunStarting,
 		StartedAt: nowMilli(), TimeoutSeconds: timeout,
-		Variables: slices.Clone(r.Variables), SecretArgs: r.SecretArgs,
+		Variables: slices.Clone(r.Variables), UsesSecret: r.UsesSecret,
 	})
-	lv.usesSecret = in.UsesSecret
+	lv.usesSecret = r.UsesSecret
 	g.runs[k] = lv
 	g.mu.Unlock()
 

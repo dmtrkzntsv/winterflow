@@ -92,34 +92,32 @@ func ValidatePlainEnv(env []ExecEnv) error {
 
 // ExpandArgv replaces {NAME} by the value of the entry of that name, once:
 // a value is never split or expanded again, and a {NAME} with no entry
-// stays as typed. usesSecret reports that a secret entry was replaced into
-// an argument. The argv limits hold for the input and the result.
-func ExpandArgv(argv []string, env []ExecEnv) (out []string, usesSecret bool, err error) {
-	out, usesSecret, _, err = expandArgv(argv, env, MaxArgvBytes)
-	return out, usesSecret, err
+// stays as typed. The argv limits hold for the input and the result.
+func ExpandArgv(argv []string, env []ExecEnv) (out []string, err error) {
+	out, _, err = expandArgv(argv, env, MaxArgvBytes)
+	return out, err
 }
 
 // expandArgv is ExpandArgv with the byte limit given; n counts the
 // replacements made.
-func expandArgv(argv []string, env []ExecEnv, maxBytes int) (out []string, usesSecret bool, n int, err error) {
+func expandArgv(argv []string, env []ExecEnv, maxBytes int) (out []string, n int, err error) {
 	if err := ValidateArgv(argv); err != nil {
-		return nil, false, 0, err
+		return nil, 0, err
 	}
 	out, n, ok := xwinterflow.ReplacePlaceholders(argv, envPlaceholderRE, func(name string) (string, bool) {
 		i := slices.IndexFunc(env, func(e ExecEnv) bool { return e.Name == name })
 		if i < 0 {
 			return "", false
 		}
-		usesSecret = usesSecret || env[i].Secret
 		return env[i].Value, true
 	}, maxBytes)
 	if !ok {
-		return nil, false, n, fmt.Errorf("argv is over %d bytes with the variables put in", maxBytes)
+		return nil, n, fmt.Errorf("argv is over %d bytes with the variables put in", maxBytes)
 	}
 	if err := ValidateArgv(out); err != nil {
-		return nil, false, n, err
+		return nil, n, err
 	}
-	return out, usesSecret, n, nil
+	return out, n, nil
 }
 
 // UsesEnv reports a request with variables or secrets, which needs an

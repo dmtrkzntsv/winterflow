@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"winterflow/internal/domain/command"
 	"winterflow/internal/infra/dockerapi"
@@ -19,8 +20,21 @@ import (
 const execEnvCompose = `services:
   app:
     image: example/app
+  worker:
+    image: example/app
+  db:
+    image: postgres:16
+  cache:
+    image: redis:8
 x-winterflow:
   commands:
+    check:
+      service: worker
+      argv: [./cli, check]
+      env:
+        CHECK_PASSWORD: "{password}"
+      parameters:
+        password: { required: true, secret: true }
     reset-password:
       service: app
       argv: [./cli, reset, "{user}", "--password={password}"]
@@ -79,7 +93,7 @@ func TestExecRunEnv(t *testing.T) {
 		!slices.Equal(run.Variables, []command.RunVariable{{Name: "USER", Value: "ana"}, {Name: "PASS", Secret: true}}) {
 		t.Fatalf("raw record %+v", run)
 	}
-	if stored, _, _ := r.execStore.Get("app-1", "run-raw-0001"); !stored.SecretArgs {
+	if stored, _, _ := r.execStore.Get("app-1", "run-raw-0001"); !stored.UsesSecret {
 		t.Fatalf("raw stored record %+v", stored)
 	}
 
@@ -139,6 +153,47 @@ func TestExecRunEnv(t *testing.T) {
 	big.Env = []command.ExecEnv{{Name: "BIG", Value: cryptotest.Encrypt(t, pub, strings.Repeat("x", command.MaxEnvBytes)), Secret: true}}
 	if _, err := r.ExecApp(ctx, big); err == nil || strings.Contains(err.Error(), "xxxx") {
 		t.Fatalf("oversized env: %v", err)
+	}
+
+	// Monitoring hides the container of a run given a secret, also when
+	// the secret is only in its env (a shell can still put it into a
+	// child's command line), live and just after its end; not one with
+	// plain variables only.
+	envRaw := command.ExecRequest{AppID: "app-1", RunID: "run-env-0001", Service: "db", StartedBy: "ui:x",
+		Argv: []string{"sh", "-c", `psql -c "$Q"`},
+		Env:  []command.ExecEnv{{Name: "PGPASSWORD", Value: cryptotest.Encrypt(t, pub, secret), Secret: true}}}
+	envDecl := command.ExecRequest{AppID: "app-1", RunID: "run-env-0002", Command: "check", StartedBy: "ui:x",
+		Secrets: map[string]string{"password": cryptotest.Encrypt(t, pub, secret)}}
+	plainRun := command.ExecRequest{AppID: "app-1", RunID: "run-plain-01", Service: "cache", StartedBy: "ui:x",
+		Argv: []string{"redis-cli", "{MODE}"}, Env: []command.ExecEnv{{Name: "MODE", Value: "info"}}}
+	for _, in := range []command.ExecRequest{envRaw, envDecl, plainRun} {
+		if err := in.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.ExecApp(ctx, in); err != nil {
+			t.Fatalf("%s: %v", in.RunID, err)
+		}
+	}
+	hidden := r.ExecSecretContainers(time.Now())
+	for _, want := range []string{"ctr-app", "ctr-db", "ctr-worker"} {
+		if !slices.Contains(hidden, want) {
+			t.Fatalf("live: %v lacks %s", hidden, want)
+		}
+	}
+	if slices.Contains(hidden, "ctr-cache") {
+		t.Fatalf("live: %v holds a run with plain variables only", hidden)
+	}
+	ended := time.Now()
+	for _, id := range []string{"run-env-0001", "run-env-0002", "run-plain-01"} {
+		eng.exit(id, 0)
+		waitFor(t, func() bool {
+			got, err := r.ExecGet(ctx, command.ExecGetRequest{AppID: "app-1", RunID: id})
+			return err == nil && got.Run.Status == command.RunExited
+		})
+	}
+	hidden = r.ExecSecretContainers(ended)
+	if !slices.Contains(hidden, "ctr-db") || !slices.Contains(hidden, "ctr-worker") || slices.Contains(hidden, "ctr-cache") {
+		t.Fatalf("just ended: %v", hidden)
 	}
 
 	// Nothing under the data dir holds the secret.

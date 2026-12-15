@@ -30,8 +30,8 @@ func (g *Registry) Sweep(ctx context.Context) {
 	pruned := map[string]bool{}
 	for _, r := range runs {
 		if ended(r.Status) {
-			// Monitoring hides the container of a run with a secret in its
-			// argv for a while after it ended, across a restart too.
+			// Monitoring hides the container of a run given a secret for a
+			// while after it ended, across a restart too.
 			if r.EndedAt != nil {
 				g.mu.Lock()
 				g.noteSecretEndLocked(r, *r.EndedAt)

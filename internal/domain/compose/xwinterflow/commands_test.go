@@ -343,7 +343,7 @@ func TestResolve(t *testing.T) {
 			{Name: "PLAIN", Value: "u=ann"},
 			{Name: "TOKEN", Value: "", Secret: true},
 		},
-		UsesSecret: true, SecretArgs: true,
+		UsesSecret: true,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v\nwant %+v", got, want)
@@ -352,16 +352,16 @@ func TestResolve(t *testing.T) {
 		t.Fatal("Resolve changed the command")
 	}
 
-	// A secret only in env is given but not in the argv.
+	// A secret only in env is given too.
 	envOnly := DeclaredCommand{Argv: []string{"cli", "{user}"}, Env: []CommandEnv{{Name: "P", Value: "{password}"}},
 		Params: []CommandParam{{Name: "user"}, {Name: "password", Secret: true}}}
 	got, err = envOnly.Resolve(map[string]string{"user": "ann"}, map[string]string{"password": secret})
-	if err != nil || !got.UsesSecret || got.SecretArgs || got.Env[0].Value != secret || !got.Env[0].Secret {
+	if err != nil || !got.UsesSecret || got.Env[0].Value != secret || !got.Env[0].Secret {
 		t.Fatalf("env only: %+v, %v", got, err)
 	}
 	// An optional secret left empty is no secret given.
 	got, err = envOnly.Resolve(map[string]string{"user": "ann"}, nil)
-	if err != nil || got.UsesSecret || got.SecretArgs {
+	if err != nil || got.UsesSecret {
 		t.Fatalf("no secret: %+v, %v", got, err)
 	}
 

@@ -162,7 +162,9 @@ the newest 20 ended runs per app), never the Winterflow database; each run
 records who started it (`mcp:` and the OAuth app's or the token's name,
 else `mcp:session`, plus the signed-in user's email).
 
-Winterflow keeps a history of every run, from MCP and from the UI alike:
+Winterflow keeps a history of the runs, from MCP and from the UI alike
+(a start that never ran is left out, and a server needs an up-to-date
+agent for it):
 the command line, the plain variables with their values, secrets by name
 only, the status, the exit code and who started it, never the output. It
 keeps the newest 1,000 ended runs of each app and deletes them with the

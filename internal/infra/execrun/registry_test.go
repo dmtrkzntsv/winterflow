@@ -1525,3 +1525,85 @@ func TestQueuedStopReturns(t *testing.T) {
 		}
 	}
 }
+
+// TestStopReRunBoundedByBudget: the first helper is slow and finds nothing
+// while the exec still reads live; the re-run hangs. It is cut at what is
+// left of killBound + callBound + termGrace from the first helper's slot,
+// not given a killBound of its own, and the stop answers ErrStillAlive with
+// the run still running.
+func TestStopReRunBoundedByBudget(t *testing.T) {
+	saved := callBound
+	t.Cleanup(func() { callBound = saved })
+	h := newHarnessWith(t, "", true, func() {
+		killBound = 2 * time.Second
+		callBound = 100 * time.Millisecond
+	})
+	budget := killBound + callBound + termGrace
+	var mu sync.Mutex
+	var slotAt, rerunDeadline time.Time
+	h.kill.ctxAct = func(ctx context.Context, n int, _ string) (bool, error) {
+		if n == 1 {
+			mu.Lock()
+			slotAt = time.Now()
+			mu.Unlock()
+			time.Sleep(killBound - 200*time.Millisecond) // slow, and finds nothing
+			return true, nil
+		}
+		if dl, ok := ctx.Deadline(); ok {
+			mu.Lock()
+			if rerunDeadline.IsZero() {
+				rerunDeadline = dl
+			}
+			mu.Unlock()
+		}
+		<-ctx.Done()
+		return false, ctx.Err()
+	}
+	h.start(t, input("app-1", runA))
+	began := time.Now()
+	_, err := h.g.Stop(context.Background(), "app-1", runA)
+	took := time.Since(began)
+	if !errors.Is(err, ErrStillAlive) {
+		t.Fatalf("err %v, want ErrStillAlive", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if rerunDeadline.IsZero() || rerunDeadline.After(slotAt.Add(budget+50*time.Millisecond)) {
+		t.Fatalf("re-run deadline %v after the first slot, want at most %v", rerunDeadline.Sub(slotAt), budget)
+	}
+	if took > budget+time.Second {
+		t.Fatalf("stop took %v, want about %v", took, budget)
+	}
+	if r := h.waitStatus(t, "app-1", runA, command.RunRunning); r.EndedAt != nil {
+		t.Fatalf("record %+v", r)
+	}
+}
+
+// TestTimeoutKillSkipsHelperForEndedProcess: every helper slot is held when
+// a run times out, and its process has already ended (the stream still
+// open, so no poll saw it). One inspect before queueing ends the run as
+// timed_out with its exit code, frees its slot and starts no helper.
+func TestTimeoutKillSkipsHelperForEndedProcess(t *testing.T) {
+	h := newHarness(t, "", true)
+	for range cap(h.g.helpers) {
+		h.g.helpers <- struct{}{}
+	}
+	in := input("app-1", runA)
+	in.Limits.TimeoutSeconds = 5
+	h.start(t, in)
+	p := h.eng.proc(t, runA)
+	code := 0
+	h.eng.mu.Lock()
+	p.state = dockerapi.ExecState{Found: true, ExitCode: &code}
+	h.eng.mu.Unlock()
+	r := h.waitStatus(t, "app-1", runA, command.RunTimedOut)
+	if r.ExitCode == nil || *r.ExitCode != 0 {
+		t.Fatalf("record %+v", r)
+	}
+	if h.kill.count() != 0 {
+		t.Fatalf("killer ran %d times, want none", h.kill.count())
+	}
+	if h.live(t) != 0 {
+		t.Fatal("slot not freed")
+	}
+}

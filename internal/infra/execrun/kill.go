@@ -187,11 +187,15 @@ func releaseKill(lv *live) { <-lv.killSem }
 // inspect; while the helper finds nothing but the exec still reads live, the
 // helper runs again every killPoll for up to termGrace after the first one.
 // The first helper waits for a server slot until queueBy (when set) and ctx;
-// a wait that ends answers ErrStopQueued with the run untouched. On success
-// the confirmed end is left on lv for its watcher. The stopping flag is set
-// once a helper holds its slot, so an end the signal causes reads stopped
-// (and one that came while the stop queued does not); it is cleared again
-// when the stop fails.
+// a wait that ends answers ErrStopQueued with the run untouched. Once the
+// first helper holds its slot, the whole kill (that helper and its inspect,
+// the grace, every re-run with its wait for a slot and its inspect) ends
+// within killBound + callBound + termGrace: a re-run is cut at what is left
+// of that budget and then answers ErrStillAlive, so a stop never outlasts
+// the API's wait. On success the confirmed end is left on lv for its
+// watcher. The stopping flag is set once a helper holds its slot, so an end
+// the signal causes reads stopped (and one that came while the stop queued
+// does not); it is cleared again when the stop fails.
 func (g *Registry) stopKill(ctx context.Context, lv *live, queueBy time.Time) error {
 	g.mu.Lock()
 	if lv.confirmed != nil || lv.isDone() {
@@ -200,7 +204,11 @@ func (g *Registry) stopKill(ctx context.Context, lv *live, queueBy time.Time) er
 	}
 	cid, runID, execID := lv.rec.ContainerID, lv.rec.RunID, lv.rec.ExecID
 	g.mu.Unlock()
+	var budgetEnd time.Time // set once the first helper holds its slot
 	markStopping := func() {
+		if budgetEnd.IsZero() {
+			budgetEnd = time.Now().Add(g.tm.killBound + g.tm.callBound + g.tm.termGrace)
+		}
 		g.mu.Lock()
 		if !lv.isDone() && lv.confirmed == nil {
 			lv.stopping = true
@@ -217,7 +225,19 @@ func (g *Registry) stopKill(ctx context.Context, lv *live, queueBy time.Time) er
 	}
 	var deadline time.Time // termGrace from the first helper's end
 	for {
-		st, gone, ended, err := g.killConfirmed(ctx, cid, runID, execID, queueBy, markStopping)
+		kctx, cancel := ctx, context.CancelFunc(func() {})
+		if !budgetEnd.IsZero() {
+			// A re-run (its slot wait, the helper and the inspect) gets what
+			// is left of the budget.
+			kctx, cancel = context.WithDeadline(ctx, budgetEnd)
+		}
+		st, gone, ended, err := g.killConfirmed(kctx, cid, runID, execID, queueBy, markStopping)
+		cut := kctx.Err() != nil && ctx.Err() == nil
+		cancel()
+		if !ended && cut {
+			// The budget ran out under a re-run: the end was not confirmed.
+			return fail(ErrStillAlive)
+		}
 		if errors.Is(err, ErrStopQueued) {
 			if !deadline.IsZero() {
 				// A re-run found no slot within the grace.

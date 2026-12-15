@@ -141,7 +141,10 @@ func (g *Registry) watch(lv *live) {
 		return true
 	}
 	// tryKill is a timeout's (or an adopted run's) kill attempt; true when
-	// the run ended.
+	// the run ended. One inspect comes first: a process that ended by itself
+	// needs no helper, and must not keep its run slot while the kill waits
+	// for one of the server's helper slots (finalFor decides its status as
+	// for any end the watcher sees after the timeout).
 	tryKill := func() bool {
 		if acquireKill(g.life, lv) != nil {
 			return false
@@ -152,6 +155,11 @@ func (g *Registry) watch(lv *live) {
 		if confirmed != nil {
 			releaseKill(lv)
 			finish(g.finalFor(lv, *confirmed))
+			return true
+		}
+		if st, ended := g.inspectEnded(g.life, rec.ExecID); ended && g.life.Err() == nil {
+			releaseKill(lv)
+			finish(g.finalFor(lv, st))
 			return true
 		}
 		st, _, ended, err := g.killConfirmed(g.life, rec.ContainerID, rec.RunID, rec.ExecID, time.Time{}, nil)

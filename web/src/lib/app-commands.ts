@@ -108,7 +108,8 @@ export type RunRequest =
   | { run_id: string; service: string; argv: string[] };
 
 // Client waits, each a little past the API's own: a start up to 2 minutes,
-// a stop up to 4 (the agent waits up to about 2.5 for the process to end).
+// a stop up to 4 (the agent answers within about 3.5, a wait for a kill
+// helper slot included).
 const START_WAIT_MS = 130_000;
 const STOP_WAIT_MS = 250_000;
 // A read is short: one lost answer must not hold the panel's next read.

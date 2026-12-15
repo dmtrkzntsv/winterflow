@@ -123,9 +123,9 @@ App commands work, but three things are missing for the owner of a server:
 
 ### An app's Commands tab
 
-- It always opens. While no container of the app runs, the form is disabled
-  with "Start the app to run commands" and the history is still readable.
-  (Today the whole tab is disabled.)
+- It always opens. While no container of the app runs, the forms are
+  replaced by the hint "Start the app to run commands" and the history is
+  still readable. (Today the whole tab is disabled.)
 - The list shows the app's last 20 runs from the database: command, status
   with exit code, running time, start time, who. A link opens the Runs page
   filtered to the app.

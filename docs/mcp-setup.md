@@ -127,7 +127,11 @@ socket (see `.env.example`); otherwise the tools answer why they cannot run.
   sent, and used from just before sending: a start the agent refused has
   used it, and the answer says a new link is needed. A retry with the same
   `run_id` and `secrets_from` follows a run that already started without
-  using the request again. It starts the run,
+  using the request again. Variables and secrets need an up-to-date agent
+  on the server; an older one answers "update the server's agent to use
+  this". A secret put into `argv` as `{NAME}` shows in the server's process
+  list while the command runs; where the tool reads an environment
+  variable, that is safer. It starts the run,
   then follows it for the rest of the 50 seconds and answers once there is
   output or the run has ended. When the start's outcome is unknown (an error
   after the request was sent, or `running` with a `request_id`), the answer
@@ -157,6 +161,13 @@ app prints reach the MCP client. Only the server's agent keeps it (with
 the newest 20 ended runs per app), never the Winterflow database; each run
 records who started it (`mcp:` and the OAuth app's or the token's name,
 else `mcp:session`, plus the signed-in user's email).
+
+Winterflow keeps a history of every run, from MCP and from the UI alike:
+the command line, the plain variables with their values, secrets by name
+only, the status, the exit code and who started it, never the output. It
+keeps the newest 1,000 ended runs of each app and deletes them with the
+app. You see it in the app's Commands tab and on the Runs page, also while
+the server is offline.
 
 ## Revoking
 

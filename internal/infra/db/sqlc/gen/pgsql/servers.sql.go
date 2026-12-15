@@ -97,6 +97,17 @@ func (q *Queries) DeleteServerRow(ctx context.Context, serverID string) error {
 	return err
 }
 
+const disableServerFeatures = `-- name: DisableServerFeatures :exec
+UPDATE server_features SET is_enabled = FALSE WHERE server_id = $1
+`
+
+// Before a capabilities report's upserts: a feature the agent no longer
+// reports reads disabled.
+func (q *Queries) DisableServerFeatures(ctx context.Context, serverID string) error {
+	_, err := q.db.ExecContext(ctx, disableServerFeatures, serverID)
+	return err
+}
+
 const getActiveServerCertificate = `-- name: GetActiveServerCertificate :one
 SELECT certificate FROM server_certificates
 WHERE server_id = $1 AND is_active = TRUE
@@ -168,6 +179,22 @@ func (q *Queries) GetRegistrationByCode(ctx context.Context, code string) (Serve
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const getServerFeature = `-- name: GetServerFeature :one
+SELECT is_enabled FROM server_features WHERE server_id = $1 AND name = $2
+`
+
+type GetServerFeatureParams struct {
+	ServerID string
+	Name     string
+}
+
+func (q *Queries) GetServerFeature(ctx context.Context, arg GetServerFeatureParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, getServerFeature, arg.ServerID, arg.Name)
+	var is_enabled bool
+	err := row.Scan(&is_enabled)
+	return is_enabled, err
 }
 
 const getServerHub = `-- name: GetServerHub :one

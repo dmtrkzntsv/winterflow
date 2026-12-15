@@ -145,6 +145,43 @@ func TestGetServersIncludesCapabilitiesAndFeatures(t *testing.T) {
 	}
 }
 
+// A capabilities report is the agent's whole feature list: a feature it no
+// longer reports reads disabled, one it still reports stays enabled.
+func TestSaveCapabilitiesClearsMissingFeatures(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	dbtest.SeedServer(t, d, org1, srv1)
+	has := func(name string) bool {
+		t.Helper()
+		ok, err := repo.ServerHasFeature(ctx, srv1, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if has("exec") {
+		t.Fatal("a feature never reported reads enabled")
+	}
+	if err := repo.SaveCapabilities(ctx, srv1, nil, map[string]bool{"exec": true, "settings": true}); err != nil {
+		t.Fatal(err)
+	}
+	if !has("exec") || !has("settings") {
+		t.Fatal("reported features read disabled")
+	}
+	if err := repo.SaveCapabilities(ctx, srv1, nil, map[string]bool{"settings": true}); err != nil {
+		t.Fatal(err)
+	}
+	if has("exec") || !has("settings") {
+		t.Fatalf("after a report without exec: exec %v, settings %v", has("exec"), has("settings"))
+	}
+	if err := repo.SaveCapabilities(ctx, srv1, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if has("settings") {
+		t.Fatal("a report of no features left settings enabled")
+	}
+}
+
 // A server with no capabilities or features reports nil for both, so the
 // JSON omits them (omitempty), as before.
 func TestGetServersWithoutCapabilitiesOmitsThem(t *testing.T) {

@@ -89,6 +89,9 @@ type Querier interface {
 	// A deleted template's upgrade rollouts (scope key: <org_id>:<template_id>).
 	DeleteTemplateRollouts(ctx context.Context, scopeKey string) error
 	DeleteUser(ctx context.Context, userID string) error
+	// Before a capabilities report's upserts: a feature the agent no longer
+	// reports reads disabled.
+	DisableServerFeatures(ctx context.Context, serverID string) error
 	DispatchSecretRequest(ctx context.Context, arg DispatchSecretRequestParams) (int64, error)
 	// Whether an account already answers to this (normalized, lower-case)
 	// address: a password account's email, or the email a linked sign-in
@@ -157,8 +160,10 @@ type Querier interface {
 	GetRollout(ctx context.Context, id string) (Rollout, error)
 	GetSecretRequest(ctx context.Context, arg GetSecretRequestParams) (SecretRequest, error)
 	GetSecretRequestByTokenHash(ctx context.Context, tokenHash string) (SecretRequest, error)
+	GetServerFeature(ctx context.Context, arg GetServerFeatureParams) (bool, error)
 	// The hub the server was assigned to (NULL: none; no row: no server).
 	GetServerHub(ctx context.Context, serverID string) (*string, error)
+	GetServerSettings(ctx context.Context, serverID string) (ServerSetting, error)
 	GetServerSharedVariableByName(ctx context.Context, arg GetServerSharedVariableByNameParams) (SharedVariable, error)
 	GetServerVarsInfo(ctx context.Context, serverID string) (GetServerVarsInfoRow, error)
 	GetSharedVariable(ctx context.Context, id string) (SharedVariable, error)
@@ -433,6 +438,8 @@ type Querier interface {
 	UpsertCapability(ctx context.Context, arg UpsertCapabilityParams) error
 	UpsertFeature(ctx context.Context, arg UpsertFeatureParams) error
 	UpsertServerDomain(ctx context.Context, arg UpsertServerDomainParams) error
+	// The server_settings mirror (each agent's settings file, as it answered).
+	UpsertServerSettings(ctx context.Context, arg UpsertServerSettingsParams) error
 	UpsertServerStorage(ctx context.Context, arg UpsertServerStorageParams) error
 	UpsertSharedCiphertext(ctx context.Context, arg UpsertSharedCiphertextParams) error
 	UseSecretRequest(ctx context.Context, arg UseSecretRequestParams) (int64, error)

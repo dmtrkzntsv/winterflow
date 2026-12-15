@@ -31,6 +31,7 @@ type (
 	capabilityParams   = sqlitegen.UpsertCapabilityParams
 	featureParams      = sqlitegen.UpsertFeatureParams
 	getCapParams       = sqlitegen.GetCapabilityParams
+	getFeatureParams   = sqlitegen.GetServerFeatureParams
 	registrationParams = sqlitegen.InsertRegistrationParams
 	certificateParams  = sqlitegen.InsertCertificateParams
 	hubCountRow        = sqlitegen.CountServersByHubRow
@@ -52,6 +53,8 @@ type querier interface {
 	UpsertCapability(ctx context.Context, db backend.DBTX, p capabilityParams) error
 	UpsertFeature(ctx context.Context, db backend.DBTX, p featureParams) error
 	GetCapability(ctx context.Context, db backend.DBTX, p getCapParams) (string, error)
+	GetServerFeature(ctx context.Context, db backend.DBTX, p getFeatureParams) (bool, error)
+	DisableServerFeatures(ctx context.Context, db backend.DBTX, serverID string) error
 	InsertRegistration(ctx context.Context, db backend.DBTX, p registrationParams) error
 	DeleteRegistration(ctx context.Context, db backend.DBTX, serverID string) error
 	DeleteAllRegistrations(ctx context.Context, db backend.DBTX) error
@@ -212,11 +215,15 @@ func (r *Repo) TouchLastSeen(ctx context.Context, serverID string) error {
 }
 
 // SaveCapabilities upserts a server's capabilities and features in one
-// transaction.
+// transaction. features is the agent's whole report: a feature it no
+// longer reports is disabled (nil disables every one).
 func (r *Repo) SaveCapabilities(ctx context.Context, serverID string, capabilities map[string]string, features map[string]bool) error {
 	now := types.NewDateTime()
 	return r.tx.WithTx(ctx, func(ctx context.Context) error {
 		db := r.tx.Querier(ctx)
+		if err := r.q.DisableServerFeatures(ctx, db, serverID); err != nil {
+			return err
+		}
 		for name, value := range capabilities {
 			if err := r.q.UpsertCapability(ctx, db, capabilityParams{ServerID: serverID, Name: name, Value: value, UpdatedAt: now}); err != nil {
 				return err
@@ -242,6 +249,16 @@ func (r *Repo) GetCapability(ctx context.Context, serverID, name string) (string
 		return "", false, err
 	}
 	return v, true, nil
+}
+
+// ServerHasFeature reports whether the server's agent reported the feature
+// enabled in its latest capabilities (no row: false).
+func (r *Repo) ServerHasFeature(ctx context.Context, serverID, name string) (bool, error) {
+	v, err := r.q.GetServerFeature(ctx, r.tx.Querier(ctx), getFeatureParams{ServerID: serverID, Name: name})
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return v, err
 }
 
 // ClearPendingRegistrations removes all unclaimed registrations.

@@ -329,6 +329,12 @@ type ServerRegistration struct {
 	CreatedAt            types.DateTime
 }
 
+type ServerSetting struct {
+	ServerID  string
+	Settings  string
+	UpdatedAt types.DateTime
+}
+
 type ServerStorage struct {
 	ServerID  string
 	Name      string

@@ -64,6 +64,14 @@ VALUES (?, ?, ?)
 ON CONFLICT (server_id, name) DO UPDATE
 SET is_enabled = excluded.is_enabled;
 
+-- name: GetServerFeature :one
+SELECT is_enabled FROM server_features WHERE server_id = ? AND name = ?;
+
+-- name: DisableServerFeatures :exec
+-- Before a capabilities report's upserts: a feature the agent no longer
+-- reports reads disabled.
+UPDATE server_features SET is_enabled = FALSE WHERE server_id = ?;
+
 -- name: GetCapability :one
 SELECT value FROM server_capabilities WHERE server_id = ? AND name = ?;
 

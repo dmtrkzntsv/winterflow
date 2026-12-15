@@ -151,3 +151,11 @@ func (pgsqlQuerier) DeleteServerEnrollments(ctx context.Context, db backend.DBTX
 func (pgsqlQuerier) GetActiveServerCertificate(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
 	return pgsqlgen.New(db).GetActiveServerCertificate(ctx, serverID)
 }
+
+func (pgsqlQuerier) GetServerFeature(ctx context.Context, db backend.DBTX, p getFeatureParams) (bool, error) {
+	return pgsqlgen.New(db).GetServerFeature(ctx, pgsqlgen.GetServerFeatureParams(p))
+}
+
+func (pgsqlQuerier) DisableServerFeatures(ctx context.Context, db backend.DBTX, serverID string) error {
+	return pgsqlgen.New(db).DisableServerFeatures(ctx, serverID)
+}

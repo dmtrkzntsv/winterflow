@@ -118,3 +118,11 @@ func (sqliteQuerier) DeleteServerEnrollments(ctx context.Context, db backend.DBT
 func (sqliteQuerier) GetActiveServerCertificate(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
 	return sqlitegen.New(db).GetActiveServerCertificate(ctx, serverID)
 }
+
+func (sqliteQuerier) GetServerFeature(ctx context.Context, db backend.DBTX, p getFeatureParams) (bool, error) {
+	return sqlitegen.New(db).GetServerFeature(ctx, p)
+}
+
+func (sqliteQuerier) DisableServerFeatures(ctx context.Context, db backend.DBTX, serverID string) error {
+	return sqlitegen.New(db).DisableServerFeatures(ctx, serverID)
+}

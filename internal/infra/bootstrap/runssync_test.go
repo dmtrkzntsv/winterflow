@@ -104,6 +104,13 @@ func (a *historyAgent) Dispatch(ctx context.Context, in port.DispatchInput) (str
 	return "req", nil
 }
 
+// fail makes every dispatch fail with err.
+func (a *historyAgent) fail(err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.err = err
+}
+
 func (a *historyAgent) set(f historyAnswer) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -118,12 +125,13 @@ func (a *historyAgent) asked() int {
 }
 
 // onePage answers a history of one page.
+// It is called by concurrent catch-ups, so it only reads what it captured.
 func onePage(at command.RunsRev, live []command.RunKey, runs ...command.Run) historyAnswer {
+	if live == nil {
+		live = []command.RunKey{}
+	}
 	return func(context.Context, string) (command.ExecHistoryResponse, string, bool) {
-		if live == nil {
-			live = []command.RunKey{}
-		}
-		return command.ExecHistoryResponse{Runs: append([]command.Run{}, runs...), Live: live, Rev: at}, "", true
+		return command.ExecHistoryResponse{Runs: append([]command.Run{}, runs...), Live: append([]command.RunKey{}, live...), Rev: at}, "", true
 	}
 }
 
@@ -153,6 +161,13 @@ type flakyRuns struct {
 	failUpsert int
 	failMark   int
 	failLive   int
+}
+
+// failNext makes the next n calls counted by *field fail.
+func (f *flakyRuns) failNext(field *int, n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	*field = n
 }
 
 func (f *flakyRuns) take(n *int) bool {
@@ -232,13 +247,34 @@ func (h *runsHarness) event(r command.Run, at command.RunsRev) {
 	h.s.event(context.Background(), rsSrv, command.ExecRunEvent{Run: r, Rev: at})
 }
 
+// knownRev is the server's known revision, read under the sync's lock.
+func (h *runsHarness) knownRev() command.RunsRev {
+	h.s.mu.Lock()
+	defer h.s.mu.Unlock()
+	if st, ok := h.s.servers[rsSrv]; ok {
+		return st.known
+	}
+	return command.RunsRev{}
+}
+
+// tracked is the servers the sync keeps state for, read under its lock.
+func (h *runsHarness) tracked() map[string]bool {
+	h.s.mu.Lock()
+	defer h.s.mu.Unlock()
+	out := map[string]bool{}
+	for id := range h.s.servers {
+		out[id] = true
+	}
+	return out
+}
+
 // known settles the known revision at, through a catch-up of an empty
 // history.
 func (h *runsHarness) known(t *testing.T, at command.RunsRev) {
 	t.Helper()
 	h.agent.set(onePage(at, nil))
 	h.report(at)
-	if got := h.s.servers[rsSrv].known; got != at {
+	if got := h.knownRev(); got != at {
 		t.Fatalf("known = %+v, want %+v", got, at)
 	}
 }
@@ -328,7 +364,7 @@ func TestRunsSyncGapTriggersCatchUp(t *testing.T) {
 	if got := h.status(t, "run-0001"); got != command.RunExited {
 		t.Fatalf("status = %q", got)
 	}
-	if got := h.s.servers[rsSrv].known; got != rev(epochE, 2) {
+	if got := h.knownRev(); got != rev(epochE, 2) {
 		t.Fatalf("known = %+v", got)
 	}
 	if got := h.notices(t); got[len(got)-1] != "" {
@@ -358,7 +394,7 @@ func TestRunsSyncNewEpoch(t *testing.T) {
 	if got := h.status(t, "run-0002"); got != command.RunRunning {
 		t.Fatalf("the adopted run: %q", got)
 	}
-	if got := h.s.servers[rsSrv].known; got != rev(epochF, 1) {
+	if got := h.knownRev(); got != rev(epochF, 1) {
 		t.Fatalf("known = %+v", got)
 	}
 }
@@ -429,7 +465,7 @@ func TestRunsSyncIncompletePages(t *testing.T) {
 	if got := h.status(t, "run-0001"); got != command.RunLost {
 		t.Fatalf("after a whole history: %q", got)
 	}
-	if got := h.s.servers[rsSrv].known; got != rev(epochE, 5) {
+	if got := h.knownRev(); got != rev(epochE, 5) {
 		t.Fatalf("known = %+v", got)
 	}
 }
@@ -447,13 +483,13 @@ func TestRunsSyncFailureKinds(t *testing.T) {
 		},
 		"page write fails": func(h *runsHarness) {
 			h.agent.set(onePage(rev(epochE, 5), nil, endedRun(liveRun(rsApp, "run-0002", rsT0))))
-			h.repo.failUpsert = 1
+			h.repo.failNext(&h.repo.failUpsert, 1)
 		},
 		"live rows unread": func(h *runsHarness) {
 			h.agent.set(onePage(rev(epochE, 5), nil))
-			h.repo.failLive = 1
+			h.repo.failNext(&h.repo.failLive, 1)
 		},
-		"dispatch fails": func(h *runsHarness) { h.agent.err = errors.New("the server has no hub") },
+		"dispatch fails": func(h *runsHarness) { h.agent.fail(errors.New("the server has no hub")) },
 		"no answer": func(h *runsHarness) {
 			h.agent.set(func(context.Context, string) (command.ExecHistoryResponse, string, bool) {
 				return command.ExecHistoryResponse{}, "", false
@@ -474,7 +510,7 @@ func TestRunsSyncFailureKinds(t *testing.T) {
 			if got := h.status(t, "run-0001"); got != command.RunRunning {
 				t.Fatalf("marked %q", got)
 			}
-			if got := h.s.servers[rsSrv].known; got != rev(epochE, 1) {
+			if got := h.knownRev(); got != rev(epochE, 1) {
 				t.Fatalf("known = %+v", got)
 			}
 			asked := h.agent.asked()
@@ -492,9 +528,9 @@ func TestRunsSyncFailedUpsertNotSeen(t *testing.T) {
 	h.known(t, rev(epochE, 0))
 	r := liveRun(rsApp, "run-0001", rsT0)
 	h.event(r, rev(epochE, 1))
-	h.repo.failUpsert = 1
+	h.repo.failNext(&h.repo.failUpsert, 1)
 	h.event(endedRun(r), rev(epochE, 2))
-	if got := h.s.servers[rsSrv].known; got != rev(epochE, 1) {
+	if got := h.knownRev(); got != rev(epochE, 1) {
 		t.Fatalf("a failed write moved known to %+v", got)
 	}
 	h.agent.set(onePage(rev(epochE, 2), nil, endedRun(r)))
@@ -506,7 +542,7 @@ func TestRunsSyncFailedUpsertNotSeen(t *testing.T) {
 
 	// An app the server does not have (yet).
 	h.event(endedRun(liveRun(rsGone, "run-0003", rsT0)), rev(epochE, 3))
-	if got := h.s.servers[rsSrv].known; got != rev(epochE, 2) {
+	if got := h.knownRev(); got != rev(epochE, 2) {
 		t.Fatalf("an unknown app moved known to %+v", got)
 	}
 	h.agent.set(onePage(rev(epochE, 3), nil))
@@ -518,10 +554,10 @@ func TestRunsSyncFailedUpsertNotSeen(t *testing.T) {
 
 	// A failed MarkLost: not seen either.
 	h.event(liveRun(rsApp, "run-0004", rsT0), rev(epochE, 4))
-	h.repo.failMark = 1
+	h.repo.failNext(&h.repo.failMark, 1)
 	h.agent.set(onePage(rev(epochE, 6), nil))
 	h.report(rev(epochE, 6))
-	if got := h.s.servers[rsSrv].known; got != rev(epochE, 4) {
+	if got := h.knownRev(); got != rev(epochE, 4) {
 		t.Fatalf("known = %+v after a failed MarkLost", got)
 	}
 }
@@ -588,7 +624,7 @@ func TestRunsSyncUnknownAppRetries(t *testing.T) {
 	if n := h.agent.asked(); n != 1+runsUnknownRetries {
 		t.Fatalf("%d catch-ups, want %d", n, 1+runsUnknownRetries)
 	}
-	if got := h.s.servers[rsSrv].known; got != rev(epochE, 1) {
+	if got := h.knownRev(); got != rev(epochE, 1) {
 		t.Fatalf("known = %+v", got)
 	}
 	// A new revision counts again.
@@ -618,7 +654,7 @@ func TestRunsSyncOneAtATime(t *testing.T) {
 func TestRunsSyncNilReport(t *testing.T) {
 	h := newRunsHarness(t)
 	h.s.report(rsSrv, nil)
-	if len(h.s.servers) != 0 || h.agent.asked() != 0 {
+	if len(h.tracked()) != 0 || h.agent.asked() != 0 {
 		t.Fatal("an agent without command history was asked")
 	}
 }
@@ -639,8 +675,8 @@ func TestRunsSyncPrune(t *testing.T) {
 	if err := h.s.prune(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := h.s.servers[rsSrv]; !ok || len(h.s.servers) != 1 {
-		t.Fatalf("kept %v", h.s.servers)
+	if kept := h.tracked(); !kept[rsSrv] || len(kept) != 1 {
+		t.Fatalf("kept %v", kept)
 	}
 }
 
@@ -657,7 +693,7 @@ func TestRunsSyncFirstAskBeforeBridge(t *testing.T) {
 	r := endedRun(liveRun(rsApp, "run-0001", rsT0))
 
 	h.report(rev(epochE, 1))
-	if got := h.stored(t); len(got) != 0 || h.s.servers[rsSrv].known.Epoch != "" {
+	if got := h.stored(t); len(got) != 0 || h.knownRev().Epoch != "" {
 		t.Fatalf("stored %v without an answer", got)
 	}
 

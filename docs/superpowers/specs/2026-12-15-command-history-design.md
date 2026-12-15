@@ -62,19 +62,20 @@ App commands work, but three things are missing for the owner of a server:
 ### Agent
 
 - The run registry reports a run when the daemon accepted it and when it
-  ended, as a new agent event `exec.run` whose body is the run's record in
-  the shape `exec.list` answers (container and exec ids blanked, argv cut to
-  512 bytes). A start that failed is not reported, unless it was reported
-  before; its record is marked as such, and the all-apps list below leaves it
-  out.
-- Events are fire-and-forget and must never hold up a run or the registry's
-  lock.
-- `exec.list` with an empty `app_id` answers the kept runs of every app on
-  the server, so the API can catch up. It stays a file read and is bounded by
-  the 20 runs kept per app; the answer must fit the transport's message
-  limits for a server with many apps, so it is paged if needed.
-- `apps.status` carries the ids of the runs that are live now, so the API
-  notices a lost event within one report, at no extra traffic.
+  ended, as a new agent event `exec.run`: the run's record in the shape
+  `exec.list` answers (container and exec ids blanked, argv cut to 512 bytes,
+  variable values cut to 256 bytes each and 2 KiB in all). A start that never
+  launched a process is not reported; its record carries `start_failed`.
+- The registry counts these changes: a revision is an epoch (new at every
+  agent start) and a sequence number. Every event and every `apps.status`
+  report carries it, so the API notices any lost event within one report, at
+  no extra traffic, even when a run's start and end were both lost.
+- Events go through a bounded queue and are dropped when it is full. They
+  never hold up a run or the registry's lock.
+- A new command `exec.history` answers the kept runs of every app, without
+  failed starts, in pages of at most 1 MiB. The first page also carries the
+  revision and the registry's live runs, read together. It runs off the
+  standalone bridge's goroutine.
 
 ### API
 
@@ -83,30 +84,36 @@ App commands work, but three things are missing for the owner of a server:
   exit code, started and ended time, timeout, output size and its truncated
   and lost flags, error, and who started it. It is removed with the app, in
   the transaction that deletes the app row, and with the server.
-- The event sink writes it. Every API replica may handle the same event, so a
-  write is an idempotent upsert, and a run that ended never goes back to
-  running. An event for an app the API does not know is dropped, so a late
-  event cannot bring back a deleted app's history.
-- **Catching up:** when an agent comes online the API asks for `exec.list` of
-  all apps and applies the answer the same way. It asks again when a status
-  report and the database disagree about which runs are live (one question at
-  a time per server). Runs the database has never seen are added, which also
-  brings in the runs kept from before this change. A run the database has as
-  live, started before the question was sent, that the agent does not list
-  becomes `lost`. Commands only start through the API, so an agent that was
-  disconnected cannot have pushed unseen runs out of its 20.
-- At most 1,000 ended runs are kept per app; older ones are pruned hourly.
+- Deleting an app's row is scoped to the server the delete went to. Today it
+  goes by app id alone, so an organization that knew another's app id could
+  have removed that row, and now its history.
+- The event sink writes the table; the server id comes from the event's
+  envelope. Every API replica may handle the same event, so a write is an
+  idempotent upsert: an ended record overwrites, a live one never overwrites
+  an ended one of the same start, and a later start under the same run id
+  (possible once the agent no longer keeps the first) replaces the row.
+- A record of an app the API does not have on that server is dropped, so a
+  late event cannot bring back a deleted app's history.
+- **Catching up:** when the revision in a status report is not the one the API
+  last saw, it asks for `exec.history`, one question at a time per server and
+  process. It notes the rows it has as live before asking; those missing from
+  the agent's live runs become `lost`, only after every page was read. An
+  ended record from the agent still corrects that. Records of unknown apps
+  leave the catch-up open, so it is tried again with the next reports (the app
+  list may not have arrived yet), at most 5 times per revision.
+- At most 1,000 ended runs are kept per app, pruned when a run ends.
 - **Who:** the record names the person in every case. A run from MCP names
   the signed-in user and the client ("ana@... via Claude Code"); today it
-  names only the client.
-- **Route:** `GET /api/v1/command-runs` answers from the database, scoped to
-  the servers of the caller's organization, with optional `server_id`,
-  `app_id` and `live` filters, newest first, 50 per page with a cursor.
-- **SSE:** a `command_run` notification to the organization. Each replica
-  sends it to its own browsers for every event it handles, whether or not its
-  own write was the one that changed the row. A catch-up answer reaches only
-  the replica that asked, so a page that shows a live run also re-reads the
-  route (the database, not the agent) every 30 s while it is visible.
+  names only the client. Runs from before this change keep what they have.
+- **Route:** `GET /api/v1/app/exec/get-history` answers from the database,
+  scoped to the servers the caller may use, with optional `server_id`,
+  `app_id` and `live` filters, newest first, 50 per page with a cursor. Live
+  and ended runs are asked for separately.
+- **SSE:** a `command_run` notification to the organization with only the
+  server and app ids: "read again". Each replica sends it to its own browsers
+  for every event it handles. A catch-up answer reaches only the replica that
+  asked, so a visible page also re-reads the route (the database, not the
+  agent) every 30 s and when it becomes visible again.
 
 ## 2. Pages
 
@@ -155,7 +162,8 @@ Earlier
 
 - `app.exec` takes `env`: a list of `{name, value, secret}`. Names follow the
   app variables' rule (`^[A-Z][A-Z0-9_]*$`, `WF_*` and `COMPOSE_PROJECT_NAME`
-  refused, no duplicates), at most 50 entries and 64 KiB in total, no NUL.
+  refused, no duplicates), at most 50 entries and 64 KiB of decrypted names
+  and values in total, no NUL.
 - A secret's value is the browser's ECIES ciphertext for that server; only
   the agent decrypts it. The API refuses a secret that is not in the
   ciphertext format.
@@ -163,19 +171,29 @@ Earlier
   variable of the same name.
 - `{NAME}` inside an argument is replaced by the value of the entry with that
   name, once, after the line was split into arguments: a value is never split
-  or expanded again. A `{NAME}` with no entry stays as typed. The argv limits
-  apply after the replacement too.
+  or expanded again. A `{NAME}` with no entry stays as typed.
+- The argv limits hold after the replacement too, and are enforced while
+  replacing, before an oversized string is built.
 - The record keeps the argv as typed (`{PASS}`), variables with their values
-  and secrets by name only. A secret's value exists only in the agent's memory
-  for the start. Error text is stored, and Docker can quote an argument in it,
-  so the agent replaces any secret value in an error by `{NAME}` first.
+  and secrets by name only. The record and what is executed are separate from
+  the start: a secret's value exists only in the agent's memory, for as long
+  as the run lives.
+- Docker can quote an argument in an error, escaped or cut, so for a run with
+  secrets its error text is never kept, logged or answered: a fixed text says
+  that Docker's message is hidden because the run uses secrets. (The container
+  runtime's own line, such as "executable not found", is part of the output.)
+- Monitoring's process list hides the live runs' secret values wherever they
+  occur in a command line, on top of its own redaction.
 
 The form gets "Add variable" rows (name, value, a Secret switch). Secret
 fields are masked and cleared after a start was accepted; they are never kept
 in browser storage. If the command line uses a secret as `{NAME}`, the form
 says it is visible in the server's process list while the command runs, and
 that an environment variable is safer where the tool reads one. If the line
-holds a `{NAME}` no row defines, the form says so before running.
+holds a `{NAME}` no row defines, the form says so before running. When a
+start's outcome is unknown, the same input again reuses its run id as today;
+the form compares the input without keeping a secret's value, and editing a
+secret counts as new input.
 
 ### Declared commands
 
@@ -201,6 +219,10 @@ commands:
 - `secret: true` on a parameter: a masked field, sent as ciphertext, kept out
   of the record. It may not have a `default`. Its `pattern` is checked by the
   agent after decryption, and a refusal never quotes the value.
+- Secret parameters travel apart from the plain ones (`secrets` beside
+  `params`). The agent refuses a value sent in the wrong one, so a command
+  edited while its form was open never records a secret or takes one in the
+  clear. The confirm step shows secrets masked.
 - A declared command takes values only through its parameters; `env` in the
   request is refused, like `user` and `workdir`.
 
@@ -209,12 +231,16 @@ commands:
 - `run_app_command` takes `variables` (plain name and value pairs) and
   `secrets_from`, the id of a submitted secret request. Plain text for a
   secret parameter is refused with a pointer to `request_secrets`.
-- `request_secrets` needs an `app_id` for this, and accepts the names of
-  secret parameters besides variable names.
-- A secret request is still used once. A start the agent refused after it was
-  sent (a limit reached, the app stopped) has used it, and the user has to
-  fill in a new link. A repeated `run_id` is looked up before the request is
-  claimed, so checking on an unsure start needs no new secrets.
+- A secret request has a purpose, `save` (the default, and every request from
+  before) or `run`. A request for a run needs an `app_id` and also accepts
+  parameter names. `save_app` refuses a run's request and the other way round,
+  so a one-off password is never saved into an app. The page the user fills in
+  says what the values are for.
+- A secret request is still used once, with the claim steps `save_app` uses:
+  released when the run is refused before it was sent, used from just before
+  sending. A start the agent refused has used it, and the user has to fill in
+  a new link; the answer says so. A repeated `run_id` is looked up before the
+  request is claimed, so checking on an unsure start needs no new secrets.
 
 ### Older agents
 
@@ -224,7 +250,7 @@ it:
 - a run with variables or secrets, and a save whose compose files use the new
   keys, get "update the server's agent to use this": an older agent would run
   `{PASS}` literally;
-- the API does not ask for the all-apps list, and the Commands tab and the
+- the API does not ask for `exec.history`, and the Commands tab and the
   Runs page say "Update the server's agent to see its command history" for
   that server. Only edge builds made since #47 have app commands without this
   feature, so the old per-app list is not kept as a fallback in the UI.
@@ -236,11 +262,14 @@ it:
 - Restart the agent during a run: the run ends `lost` on the Runs page
   without a reload.
 - Break the connection while a run ends: after the reconnect it reads ended.
-- Drop one end event while the agent stays connected: the run reads ended
-  after the next status report.
+- Drop both events of a short run while the agent stays connected: it is
+  listed after the next status report.
 - Delete the app: its rows are gone, also when an event arrives late.
 - Run with a secret as an environment variable and as `{NAME}`; search the
-  agent's data folder, both logs and the database for the value: no match.
+  agent's data folder, both logs, the database and the Processes answer for
+  the value: no match.
+- Delete an app id that belongs to another organization's server: its row and
+  history stay.
 - A user of another organization sees none of the runs.
 
 ## The author's calls, for the owner to check
@@ -255,5 +284,5 @@ it:
 
 ## Left to the builder
 
-Payload type names, the paging of `exec.list`, index choice, component split,
+Index choice, component split,
 and the exact texts where this document gives none.

@@ -584,6 +584,8 @@ func (g *Registry) watch(lv *live) {
 	var pollC, timeoutC, retryC <-chan time.Time
 	retries := 0
 	streaming := false
+	// pendingStart is a start error whose exec could not be inspected yet.
+	var pendingStart error
 
 	if lv.adopted {
 		pollC = time.After(g.tm.inspectEvery)
@@ -699,14 +701,24 @@ func (g *Registry) watch(lv *live) {
 				}
 			}
 			if accepted != nil {
-				// The daemon never accepted the start. Unless the exec
-				// reads started anyway, no process exists: the start failed.
+				// The daemon never accepted the start. Only an inspect that
+				// answers decides: launched (the error came after) goes on,
+				// not launched fails the start; no answer leaves it pending
+				// for the polls.
 				accepted = nil
-				if err != nil && !g.startedAnyway(rec.ExecID) {
-					finish(final{status: command.RunLost, errText: err.Error(), startErr: err})
-					return
+				if err == nil {
+					g.markRunning(lv)
+				} else {
+					switch g.launchState(rec.ExecID) {
+					case launched:
+						g.markRunning(lv)
+					case notLaunched:
+						finish(final{status: command.RunLost, errText: err.Error(), startErr: err})
+						return
+					default:
+						pendingStart = err
+					}
 				}
-				g.markRunning(lv)
 			}
 			if err != nil {
 				// The exec goes on in its container; later output is lost.
@@ -718,6 +730,19 @@ func (g *Registry) watch(lv *live) {
 			pollC = time.After(0)
 
 		case <-pollC:
+			if pendingStart != nil {
+				switch g.launchState(rec.ExecID) {
+				case launched:
+					pendingStart = nil
+					g.markRunning(lv)
+				case notLaunched:
+					finish(final{status: command.RunLost, errText: pendingStart.Error(), startErr: pendingStart})
+					return
+				default:
+					pollC = time.After(g.tm.inspectEvery)
+					continue
+				}
+			}
 			if check() {
 				return
 			}
@@ -756,13 +781,28 @@ func (g *Registry) watch(lv *live) {
 	}
 }
 
-// startedAnyway reports whether an exec whose start answered an error reads
-// running or ended (the error came after the daemon launched it).
-func (g *Registry) startedAnyway(execID string) bool {
+type launch int
+
+const (
+	launchUnknown launch = iota // the inspect failed
+	launched                    // running or ended
+	notLaunched                 // created and never started, or gone
+)
+
+// launchState inspects an exec whose start answered an error: the error may
+// have come after the daemon launched it.
+func (g *Registry) launchState(execID string) launch {
 	ictx, cancel := context.WithTimeout(g.life, g.tm.callBound)
 	defer cancel()
 	st, err := g.eng.ExecInspect(ictx, execID)
-	return err == nil && st.Found && (st.Running || st.ExitCode != nil)
+	switch {
+	case err != nil:
+		return launchUnknown
+	case st.Found && (st.Running || st.ExitCode != nil):
+		return launched
+	default:
+		return notLaunched
+	}
 }
 
 // markRunning records that the daemon accepted the start.
@@ -862,13 +902,21 @@ func (g *Registry) Stop(ctx context.Context, appID, runID string) (command.Run, 
 	if err != nil {
 		return outward(g.view(lv)), err
 	}
-	// The watcher writes the end; wait for it.
+	// The watcher writes the end; wait for it (it may be inside an inspect,
+	// and gives the stream streamDrain to close).
+	w := time.NewTimer(g.tm.callBound + g.tm.streamDrain)
+	defer w.Stop()
 	select {
 	case <-lv.done:
-	case <-t.C:
+	case <-w.C:
 	case <-ctx.Done():
 	}
-	return outward(g.view(lv)), nil
+	rec := g.view(lv)
+	if !ended(rec.Status) {
+		// The daemon confirmed the end; the watcher has not written it yet.
+		rec.Status = command.RunStopped
+	}
+	return outward(rec), nil
 }
 
 // answerEnded answers a run that is no longer tracked: its end, or its

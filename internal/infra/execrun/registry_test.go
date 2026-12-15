@@ -48,6 +48,8 @@ type fakeEngine struct {
 	output     string // written by every new exec's stream
 	streamErr  error
 	inspectErr error
+	// failInspects makes that many next inspects answer an error.
+	failInspects int
 	// startHook replaces ExecStart's default (started, write output, block
 	// until the stream ends).
 	startHook func(ctx context.Context, p *fakeProc, w io.Writer, started func()) error
@@ -121,6 +123,10 @@ func (e *fakeEngine) ExecInspect(ctx context.Context, execID string) (dockerapi.
 	defer e.mu.Unlock()
 	if e.inspectErr != nil {
 		return dockerapi.ExecState{}, e.inspectErr
+	}
+	if e.failInspects > 0 {
+		e.failInspects--
+		return dockerapi.ExecState{}, errors.New("daemon busy")
 	}
 	p := e.procs[execID]
 	if p == nil {
@@ -250,11 +256,12 @@ func shortTimings(t *testing.T) {
 }
 
 type harness struct {
-	g     *Registry
-	eng   *fakeEngine
-	kill  *fakeKiller
-	store *Store
-	dir   string
+	g      *Registry
+	cancel context.CancelFunc
+	eng    *fakeEngine
+	kill   *fakeKiller
+	store  *Store
+	dir    string
 
 	mu       sync.Mutex
 	adopted  []string
@@ -275,6 +282,7 @@ func newHarness(t *testing.T, dir string, sweep bool) *harness {
 	}
 	h := &harness{eng: newFakeEngine(), kill: &fakeKiller{}, store: NewStore(dir), dir: dir}
 	life, cancel := context.WithCancel(context.Background())
+	h.cancel = cancel
 	h.g = NewRegistry(life, h.store, h.eng, h.kill.kill, func(appID string) (func(), error) {
 		h.mu.Lock()
 		h.adopted = append(h.adopted, appID)
@@ -1079,5 +1087,166 @@ func TestKillScriptOnHost(t *testing.T) {
 	// Nothing left: exit 0 at once.
 	if out, err := exec.Command(sh, "-c", killScript, "wf-kill", id).CombinedOutput(); err != nil {
 		t.Fatalf("second run: %v: %s", err, out)
+	}
+}
+
+func TestStartErrorWithInspectFailing(t *testing.T) {
+	h := newHarness(t, "", true)
+	boom := errors.New("docker exec start: connection reset")
+	h.eng.startHook = func(ctx context.Context, p *fakeProc, w io.Writer, started func()) error {
+		return boom
+	}
+	// The inspects right after the error fail; the run stays pending until
+	// one answers. Created-not-started: the start failed.
+	h.eng.failInspects = 3
+	in := input("app-1", runA)
+	in.Limits.PerServer = 1
+	if _, err := h.g.Start(context.Background(), in); !errors.Is(err, boom) {
+		t.Fatalf("err %v, want %v", err, boom)
+	}
+	if r, _, _ := h.store.Get("app-1", runA); r.Status != command.RunLost {
+		t.Fatalf("record %+v", r)
+	}
+
+	// Launched after all: it goes on, its output lost.
+	h.eng.mu.Lock()
+	h.eng.failInspects = 3
+	h.eng.startHook = func(ctx context.Context, p *fakeProc, w io.Writer, started func()) error {
+		h.eng.mu.Lock()
+		p.state.Running = true
+		h.eng.mu.Unlock()
+		return boom
+	}
+	h.eng.mu.Unlock()
+	in = input("app-1", runB)
+	in.Limits.PerServer = 1
+	r := h.start(t, in)
+	if r.Status != command.RunRunning || !r.OutputLost {
+		t.Fatalf("record %+v", r)
+	}
+	h.eng.exit(t, runB, 4)
+	if got := h.waitStatus(t, "app-1", runB, command.RunExited); *got.ExitCode != 4 {
+		t.Fatalf("record %+v", got)
+	}
+}
+
+func TestShutdownLeavesRunsLive(t *testing.T) {
+	h := newHarness(t, "", true)
+	released := 0
+	var mu sync.Mutex
+	in := input("app-1", runA)
+	in.Hold = func() (func(), error) {
+		return func() { mu.Lock(); released++; mu.Unlock() }, nil
+	}
+	h.start(t, in)
+	h.cancel()
+	h.g.wait()
+	r, ok, _ := h.store.Get("app-1", runA)
+	if !ok || r.Status != command.RunRunning || r.EndedAt != nil {
+		t.Fatalf("record after shutdown %+v", r)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if released != 1 || h.kill.count() != 0 {
+		t.Fatalf("released %d, kills %d", released, h.kill.count())
+	}
+}
+
+func TestFailedFinalWriteFreesSlot(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only folder")
+	}
+	h := newHarness(t, "", true)
+	released := 0
+	var mu sync.Mutex
+	in := input("app-1", runA)
+	in.Limits.PerServer = 1
+	in.Hold = func() (func(), error) {
+		return func() { mu.Lock(); released++; mu.Unlock() }, nil
+	}
+	h.start(t, in)
+	dir := h.store.Dir("app-1")
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	h.eng.exit(t, runA, 0)
+	eventually(t, func() bool { return h.live(t) == 0 })
+	eventually(t, func() bool { mu.Lock(); defer mu.Unlock(); return released == 1 })
+	if r, _, _ := h.store.Get("app-1", runA); r.Status != command.RunRunning {
+		t.Fatalf("record %+v, want the stale running one", r)
+	}
+	_ = os.Chmod(dir, 0o700)
+	in2 := input("app-2", runB)
+	in2.Limits.PerServer = 1
+	h.start(t, in2)
+}
+
+func TestOutputWriteErrorKeepsRun(t *testing.T) {
+	h := newHarness(t, "", true)
+	gate := make(chan struct{})
+	h.eng.startHook = func(ctx context.Context, p *fakeProc, w io.Writer, started func()) error {
+		h.eng.mu.Lock()
+		p.state.Running = true
+		h.eng.mu.Unlock()
+		started()
+		<-gate
+		if n, err := w.Write([]byte("late")); n != 4 || err != nil {
+			t.Errorf("sink write: %d, %v", n, err)
+		}
+		<-p.streamEnd
+		return nil
+	}
+	h.start(t, input("app-1", runA))
+	h.g.mu.Lock()
+	out := h.g.runs[runKey{"app-1", runA}].out
+	h.g.mu.Unlock()
+	_ = out.Close() // the next write fails as a disk error would
+	close(gate)
+	h.eng.exit(t, runA, 0)
+	got := h.waitStatus(t, "app-1", runA, command.RunExited)
+	if !got.OutputLost || !strings.Contains(got.Error, "output could not be written") {
+		t.Fatalf("record %+v", got)
+	}
+}
+
+func TestInvalidIDsRefused(t *testing.T) {
+	h := newHarness(t, "", true)
+	ctx := context.Background()
+	for _, ids := range [][2]string{{"../x", runA}, {"app-1", "../x"}, {"app-1", "short"}} {
+		if _, err := h.g.Start(ctx, input(ids[0], ids[1])); err == nil {
+			t.Fatalf("start %v accepted", ids)
+		}
+		if _, err := h.g.Get(ids[0], ids[1], 0, 0); err == nil || errors.Is(err, ErrNoRun) {
+			t.Fatalf("get %v: %v", ids, err)
+		}
+		if _, err := h.g.Stop(ctx, ids[0], ids[1]); err == nil || errors.Is(err, ErrNoRun) {
+			t.Fatalf("stop %v: %v", ids, err)
+		}
+	}
+	if _, _, _, err := h.g.List("../x"); err == nil {
+		t.Fatal("list of an invalid app accepted")
+	}
+	if h.eng.createCount() != 0 {
+		t.Fatal("an exec was created")
+	}
+}
+
+func TestGetClampsChunk(t *testing.T) {
+	shortTimings(t)
+	chunkMax = 4
+	h := newHarness(t, "", true)
+	h.eng.output = "hello world"
+	h.start(t, input("app-1", runA))
+	h.eng.exit(t, runA, 0)
+	h.waitStatus(t, "app-1", runA, command.RunExited)
+	for _, c := range []struct {
+		max  int
+		want string
+	}{{0, "hell"}, {-1, "hell"}, {100, "hell"}, {2, "he"}} {
+		resp, err := h.g.Get("app-1", runA, 0, c.max)
+		if err != nil || resp.Output != c.want || resp.NextOffset != int64(len(c.want)) {
+			t.Fatalf("max %d: %+v, %v", c.max, resp, err)
+		}
 	}
 }

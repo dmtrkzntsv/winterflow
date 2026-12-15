@@ -218,7 +218,9 @@ Known limit, accepted: the marker is an environment variable. A process that
 starts a child with a cleaned environment (`env -i`, `su -`) or daemonizes
 leaves something a stop cannot see; when the command itself exits, the run
 is `exited` and frees its slot although the stray child lives on until the
-container restarts. Stop reports `stopped` when no marked process is left.
+container restarts. A stop or timeout is final only once Docker's inspect
+says the exec is no longer running; the helper finding nothing is not
+enough. Failed kills are retried with a backoff (1 minute doubling to 30).
 
 ### Settings (per server, owned by the agent)
 
@@ -305,8 +307,8 @@ placeholder is the whole argument. Patterns are RE2, matched whole, like
 variables'. At most 50 commands per app.
 
 The agent resolves a declared command from the saved files (see Running)
-and its check of the values is the one that counts; the API checks them
-first where it can, for a fast 400.
+and its check of the values is the one that counts (the API holds no copy
+of the app's files); the UI checks them first from `app.get`'s `commands`.
 `app.get` returns `commands` beside `declared_variables`.
 
 ### API and MCP

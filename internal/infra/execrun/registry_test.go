@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"winterflow/internal/domain/command"
 	"winterflow/internal/infra/dockerapi"
@@ -1606,4 +1607,98 @@ func TestTimeoutKillSkipsHelperForEndedProcess(t *testing.T) {
 	if h.live(t) != 0 {
 		t.Fatal("slot not freed")
 	}
+}
+
+// A known run id whose record cannot be read is not a refusal: Known and
+// Start answer ErrRecordUnsure (its text command.ExecRunUnsure) and start
+// nothing.
+func TestStartUnreadableRecordIsUnsure(t *testing.T) {
+	h := newHarness(t, "", true)
+	if err := os.MkdirAll(h.store.Dir("app-1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(h.store.recordPath("app-1", runA), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := h.g.Known(context.Background(), "app-1", runA); ok || !errors.Is(err, ErrRecordUnsure) {
+		t.Fatalf("known: %v, %v", ok, err)
+	}
+	_, err := h.g.Start(context.Background(), input("app-1", runA))
+	if !errors.Is(err, ErrRecordUnsure) || !strings.HasPrefix(err.Error(), command.ExecRunUnsure) {
+		t.Fatalf("start: %v", err)
+	}
+	if h.eng.createCount() != 0 {
+		t.Fatal("an exec was created")
+	}
+	// Known answers a tracked run and an unknown id too.
+	h.start(t, input("app-1", runB))
+	if r, ok, err := h.g.Known(context.Background(), "app-1", runB); !ok || err != nil || r.RunID != runB || r.ContainerID != "" {
+		t.Fatalf("known live: %+v, %v, %v", r, ok, err)
+	}
+	if _, ok, err := h.g.Known(context.Background(), "app-1", "run-unknown1"); ok || err != nil {
+		t.Fatalf("unknown: %v, %v", ok, err)
+	}
+}
+
+// An exec the daemon accepted but never started: the stream ends with the
+// daemon's reason and the exec keeps reading created. The run ends lost
+// with that reason (cut to errorTextMax), its slot freed.
+func TestAcceptedNeverStartedEndsLost(t *testing.T) {
+	h := newHarness(t, "", true)
+	reason := "docker exec stream: OCI runtime exec failed: " + strings.Repeat("é", 1000)
+	h.eng.startHook = func(_ context.Context, _ *fakeProc, _ io.Writer, started func()) error {
+		started()
+		return errors.New(reason)
+	}
+	h.start(t, input("app-1", runA))
+	r := h.waitStatus(t, "app-1", runA, command.RunLost)
+	if !strings.HasPrefix(r.Error, "docker exec stream: OCI runtime exec failed") || len(r.Error) > errorTextMax ||
+		!utf8.ValidString(r.Error) || !r.OutputLost {
+		t.Fatalf("record error of %d bytes: %.80q, output_lost %v", len(r.Error), r.Error, r.OutputLost)
+	}
+	if h.live(t) != 0 {
+		t.Fatal("slot not freed")
+	}
+}
+
+// A stream that breaks while the process lives goes on: its error is kept,
+// and the run ends by its exit.
+func TestBrokenStreamRunGoesOn(t *testing.T) {
+	h := newHarness(t, "", true)
+	h.eng.startHook = func(_ context.Context, p *fakeProc, _ io.Writer, started func()) error {
+		h.eng.mu.Lock()
+		p.state.Running = true
+		h.eng.mu.Unlock()
+		started()
+		return io.ErrUnexpectedEOF
+	}
+	h.start(t, input("app-1", runA))
+	time.Sleep(10 * inspectEvery)
+	if r := h.waitStatus(t, "app-1", runA, command.RunRunning); r.EndedAt != nil {
+		t.Fatalf("record %+v", r)
+	}
+	h.eng.exit(t, runA, 3)
+	r := h.waitStatus(t, "app-1", runA, command.RunExited)
+	if r.ExitCode == nil || *r.ExitCode != 3 || !r.OutputLost || !strings.Contains(r.Error, "unexpected EOF") {
+		t.Fatalf("record %+v", r)
+	}
+}
+
+// A start whose call failed with the exec reading not started on the first
+// inspect and running on the second is launched, not lost.
+func TestLaunchStateReadsTwice(t *testing.T) {
+	h := newHarness(t, "", true)
+	h.eng.startHook = func(context.Context, *fakeProc, io.Writer, func()) error {
+		return errors.New("connection reset")
+	}
+	h.eng.inspectHook = func(p *fakeProc) dockerapi.ExecState {
+		if p.state.ExitCode == nil && p.inspects >= 2 {
+			p.state.Running = true
+		}
+		return p.state
+	}
+	h.start(t, input("app-1", runA))
+	h.waitStatus(t, "app-1", runA, command.RunRunning)
+	h.eng.exit(t, runA, 0)
+	h.waitStatus(t, "app-1", runA, command.RunExited)
 }

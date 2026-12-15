@@ -598,3 +598,46 @@ func TestRunsLiveErrorBounded(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// A resent start of a known run answers its record even after a save
+// dropped the command and the service it named: the run id is looked up
+// before the request is read against the compose files.
+func TestExecAppKnownRunAfterSave(t *testing.T) {
+	r, eng := newExecRepo(t)
+	ctx := context.Background()
+	live, err := r.ExecApp(ctx, declared("run-known-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := command.ExecRequest{AppID: "app-1", RunID: "run-known-2", Service: "db", Argv: []string{"ls"}}
+	if _, err := r.ExecApp(ctx, raw); err != nil {
+		t.Fatal(err)
+	}
+	eng.exit("run-known-2", 0)
+	waitFor(t, func() bool {
+		got, err := r.ExecGet(ctx, command.ExecGetRequest{AppID: "app-1", RunID: "run-known-2"})
+		return err == nil && got.Run.Status == command.RunExited
+	})
+	// The save drops add-user and the db service.
+	if _, err := saveConfig(t, r, "app-1", "services:\n  app:\n    image: example/nextcloud\n", plainConfig); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.ExecApp(ctx, declared("run-known-1"))
+	if err != nil || got.RunID != live.RunID || got.Status != command.RunRunning {
+		t.Fatalf("resent live start: %+v, %v", got, err)
+	}
+	got, err = r.ExecApp(ctx, raw)
+	if err != nil || got.Status != command.RunExited {
+		t.Fatalf("resent ended start: %+v, %v", got, err)
+	}
+	eng.mu.Lock()
+	creates := eng.creates
+	eng.mu.Unlock()
+	if creates != 2 {
+		t.Fatalf("%d execs created, want 2", creates)
+	}
+	// An unknown id is still read against the files.
+	if _, err := r.ExecApp(ctx, declared("run-known-3")); err == nil || !strings.Contains(err.Error(), "add-user") {
+		t.Fatalf("a new start of a dropped command: %v", err)
+	}
+}

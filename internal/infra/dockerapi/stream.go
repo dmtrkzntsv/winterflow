@@ -17,6 +17,10 @@ import (
 // maxFrame bounds one multiplexed frame's payload.
 const maxFrame = 16 << 20
 
+// maxErrorFrame caps how much of a daemon error frame (stream type 3) is
+// read into memory.
+const maxErrorFrame = 1 << 10
+
 // ExecStart starts the exec and copies its demultiplexed stdout and stderr
 // to w in arrival order until the stream ends. started is called once, when
 // the daemon's 101/200 response head has been read (the daemon has accepted
@@ -116,14 +120,16 @@ func demux(r io.Reader, w io.Writer) error {
 				return err
 			}
 		case 3:
+			// The daemon's reason: at most maxErrorFrame bytes are kept (the
+			// stream ends here, so the rest is never read).
 			var msg bytes.Buffer
-			if _, err := io.CopyN(&msg, r, n); err != nil {
+			if _, err := io.CopyN(&msg, r, min(n, maxErrorFrame)); err != nil {
 				if errors.Is(err, io.EOF) {
 					return io.ErrUnexpectedEOF
 				}
 				return err
 			}
-			return fmt.Errorf("docker exec stream: %s", strings.TrimSpace(msg.String()))
+			return fmt.Errorf("docker exec stream: %s", strings.TrimSpace(strings.ToValidUTF8(msg.String(), "")))
 		default:
 			return fmt.Errorf("docker exec stream: unknown stream type %d", hdr[0])
 		}

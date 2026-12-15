@@ -99,10 +99,16 @@ func dockerCombinedOutput(ctx context.Context, args []string) ([]byte, error) {
 
 // ExecApp starts a run in one of the app's running containers and answers
 // its record: a command the app's compose files declare, with its
-// parameters, or a raw argv in one of their services.
+// parameters, or a raw argv in one of their services. A known run id
+// answers its record first, before the request is read against the compose
+// files: a save may since have dropped the command or service it names,
+// and a resent start must still find its run.
 func (r *Repository) ExecApp(ctx context.Context, in command.ExecRequest) (command.Run, error) {
 	if r.exec == nil {
 		return command.Run{}, r.execUnavailable()
+	}
+	if run, ok, err := r.exec.Known(ctx, in.AppID, in.RunID); err != nil || ok {
+		return run, err
 	}
 	if !r.appExists(in.AppID) {
 		return command.Run{}, fmt.Errorf("app %s not found", in.AppID)

@@ -269,6 +269,14 @@ describe("AppCommandsTab", () => {
       keeps: true,
     },
     {
+      name: "the agent knows the run id but could not read its record",
+      fail: () =>
+        (results.run = () =>
+          Promise.resolve({ status: 1, error: "the run's record could not be read; the command may have started (run record x: bad JSON)" } as Notification)),
+      text: /the run's record could not be read/,
+      keeps: true,
+    },
+    {
       name: "the API refused it before sending (an agent too old)",
       fail: () => setRun(() => new Error("update the server's agent to use this")),
       text: /^update the server's agent to use this$/,

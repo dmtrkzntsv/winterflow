@@ -3,6 +3,7 @@ package execrun
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"time"
@@ -31,6 +32,10 @@ var (
 	// server is already stopping other commands (helperSlots at a time).
 	// Nothing was tried; the run goes on.
 	ErrStopQueued = errors.New("the command was not stopped: the server is busy stopping other commands; try again")
+
+	// ErrRecordUnsure is a start whose run id may be known but whose record
+	// could not be read: not a refusal (command.ExecRunUnsure).
+	ErrRecordUnsure = errors.New(command.ExecRunUnsure)
 
 	errAppClosed = errors.New("the app is being deleted")
 	errShutdown  = errors.New("the agent is stopping")
@@ -316,20 +321,13 @@ func (g *Registry) Start(ctx context.Context, in StartInput) (command.Run, error
 
 	// A known run: tracked, or ended and on disk only.
 	g.mu.Lock()
-	if g.closed[r.AppID] {
-		g.mu.Unlock()
+	closed := g.closed[r.AppID]
+	g.mu.Unlock()
+	if closed {
 		return command.Run{}, errAppClosed
 	}
-	lv := g.runs[k]
-	g.mu.Unlock()
-	if lv != nil {
-		return outward(g.view(lv)), nil
-	}
-	if rec, ok := g.retryUnsaved(k); ok {
-		return outward(rec), nil
-	}
-	if old, ok, err := g.store.Get(r.AppID, r.RunID); err != nil || ok {
-		return outward(old), err
+	if old, ok, err := g.known(k); err != nil || ok {
+		return old, err
 	}
 
 	g.mu.Lock()
@@ -355,7 +353,7 @@ func (g *Registry) Start(ctx context.Context, in StartInput) (command.Run, error
 		return command.Run{}, ErrLimitServer
 	}
 	argv := append([]string(nil), r.Argv...)
-	lv = newLive(command.Run{
+	lv := newLive(command.Run{
 		RunID: r.RunID, AppID: r.AppID, Service: r.Service, Command: r.Command,
 		Argv: argv, User: r.User, Workdir: r.Workdir,
 		StartedBy: r.StartedBy, Status: command.RunStarting,
@@ -367,7 +365,10 @@ func (g *Registry) Start(ctx context.Context, in StartInput) (command.Run, error
 	// wrote its record before it let its slot go.
 	if old, ok, err := g.store.Get(r.AppID, r.RunID); err != nil || ok {
 		g.end(lv, final{status: command.RunLost, startErr: errors.New("duplicate")})
-		return outward(old), err
+		if err != nil {
+			return command.Run{}, fmt.Errorf("%w (%v)", ErrRecordUnsure, err)
+		}
+		return outward(old), nil
 	}
 
 	if in.Hold != nil {
@@ -420,7 +421,7 @@ func (g *Registry) Start(ctx context.Context, in StartInput) (command.Run, error
 	// a start that outlived Forget, or the agent, stops here.
 	g.mu.Lock()
 	lv.rec.ExecID = execID
-	closed := g.closed[r.AppID]
+	closed = g.closed[r.AppID]
 	g.mu.Unlock()
 	if closed {
 		return g.failStart(lv, errAppClosed)
@@ -449,6 +450,38 @@ func (g *Registry) Start(ctx context.Context, in StartInput) (command.Run, error
 		return command.Run{}, startErr
 	}
 	return outward(g.view(lv)), nil
+}
+
+// Known answers the record of a run id the registry knows (tracked, or
+// ended and on disk), so a resent start answers it before anything about
+// the request is read: a save may since have dropped the command or the
+// service it names. ok is false for an unknown id; a record that cannot be
+// read is ErrRecordUnsure. Start checks again, atomically.
+func (g *Registry) Known(ctx context.Context, appID, runID string) (command.Run, bool, error) {
+	if err := checkIDs(appID, runID); err != nil {
+		return command.Run{}, false, err
+	}
+	if err := g.waitSwept(ctx); err != nil {
+		return command.Run{}, false, err
+	}
+	return g.known(runKey{appID, runID})
+}
+
+func (g *Registry) known(k runKey) (command.Run, bool, error) {
+	g.mu.Lock()
+	lv := g.runs[k]
+	g.mu.Unlock()
+	if lv != nil {
+		return outward(g.view(lv)), true, nil
+	}
+	if rec, ok := g.retryUnsaved(k); ok {
+		return outward(rec), true, nil
+	}
+	old, ok, err := g.store.Get(k.app, k.run)
+	if err != nil {
+		return command.Run{}, false, fmt.Errorf("%w (%v)", ErrRecordUnsure, err)
+	}
+	return outward(old), ok, nil
 }
 
 // failStart ends a run whose start failed before its watcher began: a

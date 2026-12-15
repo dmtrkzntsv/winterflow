@@ -432,6 +432,18 @@ func TestExecStartDemux(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 	})
+	t.Run("long system error frame", func(t *testing.T) {
+		raw := frame(3, strings.Repeat("x", 5000))
+		sock := fakeDaemon(t, "1.57", streamHandler(t, true, raw, nil))
+		rec := &recorder{}
+		err := New(sock).ExecStart(context.Background(), "ex1", rec, rec.start)
+		if err == nil {
+			t.Fatal("no error")
+		}
+		if msg := err.Error(); !strings.Contains(msg, "xxx") || len(msg) > maxErrorFrame+64 {
+			t.Fatalf("err of %d bytes: %.80s", len(msg), msg)
+		}
+	})
 	t.Run("oversized frame", func(t *testing.T) {
 		raw := make([]byte, 8)
 		raw[0] = 1

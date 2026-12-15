@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"winterflow/internal/domain/command"
 	"winterflow/internal/infra/dockerapi"
@@ -72,6 +73,9 @@ func (g *Registry) watch(lv *live) {
 	streaming := false
 	// pendingStart is a start error whose exec could not be inspected yet.
 	var pendingStart error
+	// notStartedSince is when an inspect, with no stream left to wait for,
+	// first read the exec created but never started (zero: it did not).
+	var notStartedSince time.Time
 
 	if lv.adopted {
 		pollC = time.After(g.tm.inspectEvery)
@@ -124,6 +128,21 @@ func (g *Registry) watch(lv *live) {
 		if g.life.Err() != nil {
 			return false
 		}
+		if err == nil && st.Found && !st.Running && st.ExitCode == nil && !streaming {
+			// Accepted, never started: nothing will start it once the
+			// stream is gone. Two reads inspectEvery apart (as the sweep's
+			// neverLaunched) end it as lost.
+			if notStartedSince.IsZero() {
+				notStartedSince = time.Now()
+				return false
+			}
+			if time.Since(notStartedSince) < g.tm.inspectEvery {
+				return false
+			}
+			finish(final{status: command.RunLost, errText: "the daemon accepted the command but never started it"})
+			return true
+		}
+		notStartedSince = time.Time{}
 		if err == nil && st.Found && !st.Ended() {
 			return false
 		}
@@ -223,9 +242,14 @@ func (g *Registry) watch(lv *live) {
 				}
 			}
 			if err != nil {
-				// The exec goes on in its container; later output is lost.
+				// The exec may go on in its container; later output is lost.
+				// The stream's error (a daemon's reason, say) is the run's
+				// error, kept to errorTextMax.
 				g.mu.Lock()
 				lv.rec.OutputLost = true
+				if lv.rec.Error == "" {
+					lv.rec.Error = cutText(err.Error(), errorTextMax)
+				}
 				g.mu.Unlock()
 				g.debug("exec run stream broke", "app", rec.AppID, "run", rec.RunID, "error", err)
 			}
@@ -292,19 +316,50 @@ const (
 )
 
 // launchState inspects an exec whose start answered an error: the error may
-// have come after the daemon launched it.
+// have come after the request reached the daemon, which may launch it a
+// moment later. Not launched takes two reads inspectEvery apart (as the
+// sweep's neverLaunched); Start answers starting if that outlasts its
+// bound.
 func (g *Registry) launchState(execID string) launch {
-	ictx, cancel := context.WithTimeout(g.life, g.tm.callBound)
-	defer cancel()
-	st, err := g.eng.ExecInspect(ictx, execID)
-	switch {
-	case err != nil:
-		return launchUnknown
-	case st.Found && (st.Running || st.ExitCode != nil):
-		return launched
-	default:
-		return notLaunched
+	read := func() launch {
+		ictx, cancel := context.WithTimeout(g.life, g.tm.callBound)
+		defer cancel()
+		st, err := g.eng.ExecInspect(ictx, execID)
+		switch {
+		case err != nil:
+			return launchUnknown
+		case st.Found && (st.Running || st.ExitCode != nil):
+			return launched
+		default:
+			return notLaunched
+		}
 	}
+	if l := read(); l != notLaunched {
+		return l
+	}
+	t := time.NewTimer(g.tm.inspectEvery)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-g.life.Done():
+		return launchUnknown
+	}
+	return read()
+}
+
+// errorTextMax bounds a run's error text.
+const errorTextMax = 1 << 10
+
+// cutText cuts s to at most n bytes, never inside a UTF-8 character.
+func cutText(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	s = s[:n]
+	for len(s) > 0 && !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s
 }
 
 // markRunning records that the daemon accepted the start.

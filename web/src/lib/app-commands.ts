@@ -146,18 +146,24 @@ export class AgentFailure extends Error {}
 // the agent may have it all the same.
 export const DELIVERY_FAILED = "failed to deliver command to agent";
 
+// RUN_UNSURE begins the agent's failure for a start whose run id it knows
+// but whose record it could not read (command.ExecRunUnsure): not a
+// refusal.
+export const RUN_UNSURE = "the run's record could not be read; the command may have started";
+
 // startRefused tells a start that surely started nothing from one whose
 // outcome is unknown. Refused: the API's 4xx (it answers one only before
 // anything was sent: a bad request, an agent too old, signed out, not
 // allowed) or the agent's own failure, which it answers only for a start
-// that launched no process. Anything else may have reached the agent: a
-// 5xx (the API's 503 is a dispatch that failed perhaps after the publish),
-// the hub's DELIVERY_FAILED, no answer in time, a broken connection. Its
+// that launched no process (but RUN_UNSURE). Anything else may have reached
+// the agent: a 5xx (the API's 503 is a dispatch that failed perhaps after
+// the publish), the hub's DELIVERY_FAILED, the agent's RUN_UNSURE, no
+// answer in time, a broken connection. Its
 // run id must be kept for the retry (the agent never starts one twice),
 // while a refused start's must not (its id may keep a lost record).
 export function startRefused(e: unknown): boolean {
   if (e instanceof ApiError) return e.status < 500;
-  if (e instanceof AgentFailure) return e.message !== DELIVERY_FAILED;
+  if (e instanceof AgentFailure) return e.message !== DELIVERY_FAILED && !e.message.startsWith(RUN_UNSURE);
   return false;
 }
 

@@ -65,6 +65,12 @@ type Run struct {
 	Error          string     `json:"error,omitempty"`
 }
 
+// ExecRunUnsure begins the text of an app.exec failure that does not mean
+// nothing started: the run id is known to the agent but its record could
+// not be read. A client keeps the run_id and looks again, as for no answer
+// (every other app.exec failure is a start that launched no process).
+const ExecRunUnsure = "the run's record could not be read; the command may have started"
+
 // runIDRE is a caller-made run id (a UUID in practice): safe as a file name.
 var runIDRE = regexp.MustCompile(`^[A-Za-z0-9-]{8,64}$`)
 

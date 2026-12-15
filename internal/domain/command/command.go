@@ -85,6 +85,9 @@ const (
 	TypeExecGet  Type = "exec.get"  // a run's record and output from an offset
 	TypeExecStop Type = "exec.stop" // stop a run
 	TypeExecList Type = "exec.list" // an app's kept runs, limits and live counts
+	// Every app's kept runs in pages, with the live runs and the registry's
+	// revision (the API's history catches up with it).
+	TypeExecHistory Type = "exec.history"
 
 	// Agent settings ({AGENT_DATA_DIR}/settings.json).
 	TypeSettingsGet  Type = "settings.get"
@@ -114,10 +117,11 @@ func (t Type) Detached() bool {
 // OffBridge reports whether the in-process bridge runs a command on a
 // goroutine of its own: the detached ones, plus process.list, whose /proc
 // reads can block on a hung process, app.exec (resolves the container and
-// starts the process, bounded at 30 s) and exec.stop (a helper container).
-// The gRPC agent runs every request on its own goroutine already.
+// starts the process, bounded at 30 s), exec.stop (a helper container) and
+// exec.history (reads every app's records). The gRPC agent runs every
+// request on its own goroutine already.
 func (t Type) OffBridge() bool {
-	return t.Detached() || t == TypeProcessList || t == TypeAppExec || t == TypeExecStop
+	return t.Detached() || t == TypeProcessList || t == TypeAppExec || t == TypeExecStop || t == TypeExecHistory
 }
 
 // OutlivesStream reports whether the gRPC agent runs a command on its own

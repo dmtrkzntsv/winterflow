@@ -329,3 +329,46 @@ func TestCheckSaveRefusesCommandsOnOldAgent(t *testing.T) {
 		t.Fatalf("without a features source: %v", err)
 	}
 }
+
+const envCommandCompose = `services:
+  app:
+    image: nginx
+x-winterflow:
+  commands:
+    reset:
+      service: app
+      argv: [./cli, reset]
+      env:
+        NEW_PASSWORD: "{password}"
+      parameters:
+        password: { required: true, secret: true }
+`
+
+// A compose file whose commands take env or secrets needs exec_env too: an
+// agent with exec alone would run {password} literally.
+func TestCheckSaveExecEnv(t *testing.T) {
+	ctx := context.Background()
+	payload := func(compose string) command.AppPayload {
+		return command.AppPayload{Config: []byte(`{}`), Files: []command.ContentItem{{Name: "compose.yml", Content: []byte(compose)}}}
+	}
+	if _, err := newExecUseCase(&recordingDispatcher{}, bothFeatures, nil).
+		CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload(envCommandCompose), false); !errors.Is(err, ErrAgentTooOld) {
+		t.Fatalf("env command without exec_env: %v", err)
+	}
+	// Plain commands need only exec.
+	if _, err := newExecUseCase(&recordingDispatcher{}, bothFeatures, nil).
+		CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload(commandsCompose), false); err != nil {
+		t.Fatalf("plain command: %v", err)
+	}
+	withEnv := fakeFeatures{"srv-1": {command.FeatureExec: true, command.FeatureExecEnv: true}}
+	if _, err := newExecUseCase(&recordingDispatcher{}, withEnv, nil).
+		CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload(envCommandCompose), false); err != nil {
+		t.Fatalf("env command with exec_env: %v", err)
+	}
+	// exec_env alone is not enough.
+	envOnly := fakeFeatures{"srv-1": {command.FeatureExecEnv: true}}
+	if _, err := newExecUseCase(&recordingDispatcher{}, envOnly, nil).
+		CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload(envCommandCompose), false); !errors.Is(err, ErrAgentTooOld) {
+		t.Fatalf("env command without exec: %v", err)
+	}
+}

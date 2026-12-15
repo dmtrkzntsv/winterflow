@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"winterflow/internal/domain/command"
@@ -598,6 +599,13 @@ func (uc *UseCase) CheckSave(ctx context.Context, serverID string, app model.App
 	if spec != nil && len(spec.Commands) > 0 && uc.features != nil {
 		if err := uc.requireFeature(ctx, serverID, command.FeatureExec); err != nil {
 			return CheckedSave{}, err
+		}
+		// An agent without exec_env would run {param} of env or a secret
+		// parameter literally.
+		if slices.ContainsFunc(spec.Commands, xwinterflow.DeclaredCommand.NeedsEnvFeature) {
+			if err := uc.requireFeature(ctx, serverID, command.FeatureExecEnv); err != nil {
+				return CheckedSave{}, err
+			}
 		}
 	}
 

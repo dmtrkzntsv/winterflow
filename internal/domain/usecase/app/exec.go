@@ -60,10 +60,17 @@ func (uc *UseCase) checkExec(ctx context.Context, serverID string, req interface
 
 // RunCommand dispatches app.exec: the agent starts the run and answers its
 // record (command.Run) at once. req.RunID comes from the caller; the same id
-// again starts nothing new. req.StartedBy is the caller's to set.
+// again starts nothing new. req.StartedBy (and StartedByUser) are the
+// caller's to set. A run with variables or secrets needs an agent that
+// reported FeatureExecEnv: an older one refuses the unknown keys.
 func (uc *UseCase) RunCommand(ctx context.Context, userID, serverID string, req command.ExecRequest, observe Observer) (string, error) {
 	if err := uc.checkExec(ctx, serverID, req); err != nil {
 		return "", err
+	}
+	if req.UsesEnv() {
+		if err := uc.requireFeature(ctx, serverID, command.FeatureExecEnv); err != nil {
+			return "", err
+		}
 	}
 	in := port.DispatchInput{
 		AgentID: serverID, UserID: userID, Type: command.TypeAppExec, Payload: req, Wait: execStartWait,

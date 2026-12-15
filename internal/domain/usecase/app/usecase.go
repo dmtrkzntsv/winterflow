@@ -35,6 +35,8 @@ type UseCase struct {
 	// features answers the agents' reported features (nil: the exec and
 	// settings commands are refused, save-app's commands gate is skipped).
 	features port.ServerFeatures
+	// runs is the API's command history (nil: none).
+	runs port.CommandRunRepository
 	// readRunWait bounds ReadRun's wait for the agent.
 	readRunWait time.Duration
 	log         *logger.Logger
@@ -65,6 +67,9 @@ type Deps struct {
 	// command and settings usecases (ErrAgentTooOld) and skips save-app's
 	// check that an app declaring commands runs on an agent serving them.
 	Features port.ServerFeatures
+	// CommandRuns is the API's command history (nil: ListRunHistory
+	// fails).
+	CommandRuns port.CommandRunRepository
 	// ReadRunWait bounds ReadRun's wait for exec.get's answer (0: 15 s).
 	ReadRunWait time.Duration
 	Log         *logger.Logger
@@ -81,6 +86,7 @@ func NewUseCase(d *Deps) *UseCase {
 		instances:      d.Instances,
 		serverSettings: d.ServerSettings,
 		features:       d.Features,
+		runs:           d.CommandRuns,
 		readRunWait:    cmp.Or(d.ReadRunWait, readRunWait),
 		log:            d.Log,
 	}

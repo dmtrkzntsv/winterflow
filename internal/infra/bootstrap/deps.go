@@ -69,6 +69,9 @@ type Deps struct {
 	// CommandResults records the commands MCP tools dispatch and their
 	// outcomes (swept hourly by WireCore's maintenance loop).
 	CommandResults *cmdresult.Store
+	// CommandRunRepository is the API's command history, filled by the
+	// events sink from the runs agents publish.
+	CommandRunRepository port.CommandRunRepository
 	// SecretRequestRepository stores secret links; SecretRequests is the
 	// usecase over it the link page's routes use (swept hourly by
 	// WireCore's maintenance loop). The MCP tools build their own over the

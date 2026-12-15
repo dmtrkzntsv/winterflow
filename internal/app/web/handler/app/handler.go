@@ -46,6 +46,9 @@ type Deps struct {
 	Features port.ServerFeatures
 	// Users names the caller in the runs they start (nil: by user id).
 	Users CredentialReader
+	// CommandRuns is the API's command history (nil: the history route
+	// fails).
+	CommandRuns port.CommandRunRepository
 }
 
 func NewHandler(d *Deps) *Handler {
@@ -58,6 +61,7 @@ func NewHandler(d *Deps) *Handler {
 		Servers:                 d.Servers,
 		Instances:               d.Instances,
 		Features:                d.Features,
+		CommandRuns:             d.CommandRuns,
 		Log:                     d.Logger,
 	})
 	return &Handler{usecase: *uc, status: d.StatusCache, servers: d.Servers, users: d.Users, log: d.Logger}

@@ -24,12 +24,15 @@ type ExecRunRequest struct {
 	User           string            `json:"user,omitempty"`
 	Workdir        string            `json:"workdir,omitempty"`
 	TimeoutSeconds int               `json:"timeout_seconds,omitempty" description:"0 or absent: the server's limit."`
+	Env            []command.ExecEnv `json:"env,omitempty" description:"Variables of a raw run, set in the command's environment; {NAME} in argv is replaced by the value. A secret's value is the ECIES ciphertext for the server (GET /api/v1/server/get-public-key)."`
+	Secrets        map[string]string `json:"secrets,omitempty" description:"A declared command's secret parameters: name to ECIES ciphertext for the server."`
 }
 
-func (r ExecRunRequest) exec(startedBy string) command.ExecRequest {
+func (r ExecRunRequest) exec(c caller) command.ExecRequest {
 	return command.ExecRequest{
 		AppID: r.AppID, RunID: r.RunID, Command: r.Command, Params: r.Params, Service: r.Service, Argv: r.Argv,
-		User: r.User, Workdir: r.Workdir, TimeoutSeconds: r.TimeoutSeconds, StartedBy: startedBy,
+		User: r.User, Workdir: r.Workdir, TimeoutSeconds: r.TimeoutSeconds, StartedBy: c.startedBy,
+		Env: r.Env, Secrets: r.Secrets, StartedByUser: c.email,
 	}
 }
 
@@ -56,7 +59,7 @@ func (r ExecStopRunRequest) exec() command.ExecStopRequest {
 	return command.ExecStopRequest{AppID: r.AppID, RunID: r.RunID}
 }
 
-func (r ExecRunRequest) Validate() error     { return r.exec("").Validate() }
+func (r ExecRunRequest) Validate() error     { return r.exec(caller{}).Validate() }
 func (r ExecGetRunRequest) Validate() error  { return r.exec().Validate() }
 func (r ExecStopRunRequest) Validate() error { return r.exec().Validate() }
 
@@ -64,15 +67,20 @@ func (r ExecRunRequest) server() string     { return r.ServerID }
 func (r ExecGetRunRequest) server() string  { return r.ServerID }
 func (r ExecStopRunRequest) server() string { return r.ServerID }
 
-// startedBy names the caller in a run's record: "ui:" and their email, or
-// their user id when they have none.
-func (h *Handler) startedBy(ctx context.Context, userID string) string {
+// caller names who starts a run in its record.
+type caller struct {
+	startedBy string // "ui:" and their email, or their user id
+	email     string // their email ("" when they have none)
+}
+
+// callerOf names the user starting a run.
+func (h *Handler) callerOf(ctx context.Context, userID string) caller {
 	if h.users != nil {
 		if creds, err := h.users.GetCredentials(ctx, userID); err == nil && creds.Email != "" {
-			return "ui:" + creds.Email
+			return caller{startedBy: "ui:" + creds.Email, email: creds.Email}
 		}
 	}
-	return "ui:" + userID
+	return caller{startedBy: "ui:" + userID}
 }
 
 // RunCommand starts a run of one of the app's commands; its record
@@ -82,7 +90,7 @@ func (h *Handler) startedBy(ctx context.Context, userID string) string {
 // its run_id and looks for it. Every 4xx means nothing was sent.
 func (h *Handler) RunCommand(w http.ResponseWriter, r *http.Request) {
 	dispatchServerBodyFailing(h, w, r, "run command", http.StatusServiceUnavailable, func(ctx context.Context, userID, serverID string, req ExecRunRequest) (string, error) {
-		return h.usecase.RunCommand(ctx, userID, serverID, req.exec(h.startedBy(ctx, userID)), nil)
+		return h.usecase.RunCommand(ctx, userID, serverID, req.exec(h.callerOf(ctx, userID)), nil)
 	})
 }
 

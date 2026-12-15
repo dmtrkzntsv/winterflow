@@ -116,6 +116,15 @@ type eventSink struct {
 	// vars, when set, receives the shared-variable signals: key changes,
 	// reported snapshot revisions and reload outcomes.
 	vars varsEvents
+	// runs, when set, stores the command runs agents publish and reads an
+	// agent's history when a report shows one was missed.
+	runs runsEvents
+}
+
+// runsEvents are the command history hooks of the event sink (runsSync).
+type runsEvents interface {
+	event(ctx context.Context, serverID string, ev command.ExecRunEvent)
+	report(serverID string, rev *command.RunsRev)
 }
 
 // alertObserver is the alert evaluator as the event sink drives it
@@ -212,6 +221,9 @@ func (s *eventSink) handle(ctx context.Context, ev bus.EventMessage) {
 		if s.vars != nil && body.VarsRevision != nil {
 			s.vars.revision(ctx, ev.ServerID, *body.VarsRevision)
 		}
+		if s.runs != nil {
+			s.runs.report(ev.ServerID, body.RunsRev)
+		}
 		var changed bool
 		changed, transition = s.cache.SetAppStatus(ev.ServerID, body.Apps, body.VarsRevision, now)
 		// The reporter pushes on a fixed timer; only actual changes are worth
@@ -229,6 +241,17 @@ func (s *eventSink) handle(ctx context.Context, ev bus.EventMessage) {
 		}
 	case bus.EventServerMetrics:
 		s.storeMetrics(ctx, ev, now)
+		return
+	case bus.EventExecRun:
+		// A run's change is not a liveness or status signal.
+		var run command.ExecRunEvent
+		if err := json.Unmarshal(ev.Payload, &run); err != nil {
+			s.log.Warn("failed to decode exec.run event", "server_id", ev.ServerID, "error", err)
+			return
+		}
+		if s.runs != nil {
+			s.runs.event(ctx, ev.ServerID, run)
+		}
 		return
 	case bus.EventVarsReloaded:
 		// A reload outcome is not a liveness or status signal.
@@ -315,7 +338,7 @@ func (s *eventSink) sweep(ctx context.Context, cache *status.Cache, now time.Tim
 // liveness, capabilities, status), updating the in-memory status cache and the
 // DB, and pushing transitions over SSE. It also runs the expiry sweeper. It is
 // the API's consumer of events:<region>.
-func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, serverRepo port.ServerRepository, nm port.NotificationManager, cfg *config.ServerConfig, log *logger.Logger, indexSync serverSync, vars varsDriver, ms metricsStore, latest *metrics.LatestStore, alerts alertObserver) {
+func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, serverRepo port.ServerRepository, nm port.NotificationManager, cfg *config.ServerConfig, log *logger.Logger, indexSync serverSync, vars varsDriver, ms metricsStore, latest *metrics.LatestStore, alerts alertObserver, runs runsEvents) {
 	sink := &eventSink{
 		cache:   cache,
 		store:   serverRepo,
@@ -325,6 +348,7 @@ func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, 
 		metrics: ms,
 		latest:  latest,
 		alerts:  alerts,
+		runs:    runs,
 	}
 	if !cfg.IsStandalone() {
 		sink.known = newKnownServers(serverRepo).known

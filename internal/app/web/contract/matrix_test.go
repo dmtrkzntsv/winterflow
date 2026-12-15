@@ -122,7 +122,9 @@ var probes = map[string]probe{
 	"POST /api/v1/app/exec/stop-run": {valid: func(s string) call {
 		return post("/api/v1/app/exec/stop-run", map[string]any{"server_id": s, "app_id": anApp, "run_id": aRun})
 	}, malformed: bad("POST", "/api/v1/app/exec/stop-run")},
-	"GET /api/v1/app/exec/get-runs":   {valid: func(s string) call { return get("/api/v1/app/exec/get-runs", aq(s)) }, malformed: bad("GET", "/api/v1/app/exec/get-runs")},
+	"GET /api/v1/app/exec/get-runs": {valid: func(s string) call { return get("/api/v1/app/exec/get-runs", aq(s)) }, malformed: bad("GET", "/api/v1/app/exec/get-runs")},
+	"GET /api/v1/app/exec/get-history": {valid: func(s string) call { return get("/api/v1/app/exec/get-history", sq(s)) },
+		malformed: call{Method: http.MethodGet, Path: "/api/v1/app/exec/get-history", Query: url.Values{"limit": {"0"}}, Invalid: true}},
 	"GET /api/v1/server/get-settings": {valid: func(s string) call { return get("/api/v1/server/get-settings", sq(s)) }, malformed: bad("GET", "/api/v1/server/get-settings")},
 	"POST /api/v1/server/update-settings": {valid: func(s string) call {
 		return post("/api/v1/server/update-settings", map[string]any{"server_id": s, "exec": execLimits})

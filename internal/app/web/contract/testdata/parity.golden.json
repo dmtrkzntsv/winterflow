@@ -115,6 +115,52 @@
     }
   },
   {
+    "name": "command history",
+    "status": 200,
+    "body": {
+      "data": {
+        "next_cursor": "",
+        "runs": [
+          {
+            "app_id": "<id-4>",
+            "argv": [
+              "psql",
+              "-U",
+              "app"
+            ],
+            "command": "",
+            "ended_at": "<time>Z",
+            "exit_code": 0,
+            "output_bytes": 0,
+            "output_lost": false,
+            "run_id": "<id-6>",
+            "server_id": "<id-2>",
+            "service": "web",
+            "started_at": "<time>Z",
+            "started_by": "ui:owner@example.test",
+            "started_by_user": "owner@example.test",
+            "status": "exited",
+            "timeout_seconds": 300,
+            "truncated": false,
+            "variables": [
+              {
+                "name": "MODE",
+                "secret": false,
+                "value": "fast"
+              },
+              {
+                "name": "PASS",
+                "secret": true
+              }
+            ]
+          }
+        ]
+      },
+      "message": "ok",
+      "success": true
+    }
+  },
+  {
     "name": "save storage (result)",
     "status": 0,
     "body": {
@@ -155,7 +201,7 @@
           "avatar_url": "",
           "created_at": "<time>Z",
           "email": "owner@example.test",
-          "id": "<id-6>",
+          "id": "<id-7>",
           "last_seen_at": "<time>Z",
           "name": "Owner",
           "provider": "local"
@@ -171,13 +217,13 @@
     "body": {
       "data": {
         "description": "parity",
-        "id": "<id-7>",
+        "id": "<id-8>",
         "is_secret": false,
         "missing_on": [],
         "name": "PARITY",
         "scope": "org",
         "updated_at": "<time>Z",
-        "updated_by": "<id-6>",
+        "updated_by": "<id-7>",
         "value": "1"
       },
       "message": "shared variable saved",
@@ -189,7 +235,7 @@
     "status": 200,
     "body": {
       "data": {
-        "id": "<id-8>",
+        "id": "<id-9>",
         "name": "parity",
         "revision": 1,
         "warnings": []
@@ -214,7 +260,7 @@
         },
         "catalog": null,
         "created_at": "<time>Z",
-        "created_by": "<id-6>",
+        "created_by": "<id-7>",
         "detected": {
           "backups": [],
           "commands": [],
@@ -222,7 +268,7 @@
           "variables": [],
           "warnings": []
         },
-        "id": "<id-8>",
+        "id": "<id-9>",
         "latest_revision": 1,
         "name": "parity",
         "note": "",
@@ -230,7 +276,7 @@
         "revisions": [
           {
             "created_at": "<time>Z",
-            "created_by": "<id-6>",
+            "created_by": "<id-7>",
             "note": "",
             "revision": 1
           }
@@ -248,7 +294,7 @@
     "body": {
       "data": {
         "instance": {
-          "app_id": "<id-9>",
+          "app_id": "<id-10>",
           "created_at": "<time>Z",
           "hosts": [],
           "key": "parity-1",
@@ -259,12 +305,12 @@
           "server_id": "<id-2>",
           "state": "created",
           "status_code": 0,
-          "template_id": "<id-8>",
+          "template_id": "<id-9>",
           "template_name": "parity",
           "updated_at": "<time>Z",
           "values": {}
         },
-        "request_id": "<id-10>",
+        "request_id": "<id-11>",
         "warnings": []
       },
       "message": "instance save dispatched",
@@ -280,7 +326,7 @@
           {
             "behind": 0,
             "catalog": null,
-            "id": "<id-8>",
+            "id": "<id-9>",
             "instances": 1,
             "latest_revision": 1,
             "name": "parity",
@@ -300,17 +346,17 @@
     "body": {
       "data": {
         "created_at": "<time>Z",
-        "created_by": "<id-6>",
+        "created_by": "<id-7>",
         "current_app_id": "",
         "current_app_name": "",
         "current_server_id": "",
         "done": 0,
         "error": "",
         "finished_at": null,
-        "id": "<id-11>",
+        "id": "<id-12>",
         "kind": "template_upgrade",
         "revision": 1,
-        "scope_key": "<id-8>",
+        "scope_key": "<id-9>",
         "skipped": 0,
         "state": "queued",
         "stop_requested": false,
@@ -328,17 +374,17 @@
         "rollouts": [
           {
             "created_at": "<time>Z",
-            "created_by": "<id-6>",
+            "created_by": "<id-7>",
             "current_app_id": "",
             "current_app_name": "",
             "current_server_id": "",
             "done": 0,
             "error": "",
             "finished_at": "<time>Z",
-            "id": "<id-11>",
+            "id": "<id-12>",
             "kind": "template_upgrade",
             "revision": 1,
-            "scope_key": "<id-8>",
+            "scope_key": "<id-9>",
             "skipped": 0,
             "state": "done",
             "stop_requested": false,

@@ -126,6 +126,13 @@ func TestParity(t *testing.T) {
 	result("delete beta", p, call{Method: http.MethodPost, Path: "/api/v1/app/delete-app",
 		Body: happ.DeleteAppRequest{ServerID: sid, AppID: ids[1]}})
 	rec("list apps again", p.get(t, "/api/v1/app/get-apps", q)).expect(t, http.StatusOK)
+	e.publishRun(t, sid, endedFakeRun(ids[0], aRun), 1)
+	eventually(t, func() bool {
+		var page happ.RunHistoryResponse
+		p.get(t, "/api/v1/app/exec/get-history", q).expect(t, http.StatusOK).data(t, &page)
+		return len(page.Runs) == 1
+	})
+	rec("command history", p.get(t, "/api/v1/app/exec/get-history", q)).expect(t, http.StatusOK)
 	result("save storage", p, call{Method: http.MethodPost, Path: "/api/v1/storage/save", Query: q,
 		Body: command.SaveStorageRequest{Storage: model.Storage{Name: "disk", Type: model.StorageLocal, Local: &model.LocalStorage{Path: "/mnt/usb/"}}, Create: true}})
 	rec("list storages", p.get(t, "/api/v1/storage/get-storages", q)).expect(t, http.StatusOK)

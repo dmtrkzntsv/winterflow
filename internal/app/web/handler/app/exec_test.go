@@ -1,11 +1,14 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +17,7 @@ import (
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/domain/service/status"
+	"winterflow/pkg/crypto/cryptotest"
 	"winterflow/pkg/logger"
 )
 
@@ -155,5 +159,65 @@ func TestRunCommandDispatchFailure(t *testing.T) {
 	w = do(h.RunCommand, jsonPost("/api/v1/app/exec/run", run))
 	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "the server has no hub") {
 		t.Fatalf("run, rejected: %d %s", w.Code, w.Body)
+	}
+}
+
+// env and secrets reach the agent; started_by_user is the caller's email.
+func TestRunCommandPassesEnv(t *testing.T) {
+	ct := cryptotest.Ciphertext(t, "hunter2")
+	h, fd := newExecHandler(t, fakeCreds{"u1": "owner@example.test"})
+	body := map[string]any{"server_id": "s1", "app_id": "a1", "run_id": execRunID, "service": "web", "argv": []string{"tool", "{PASS}"},
+		"env":             []map[string]any{{"name": "MODE", "value": "fast"}, {"name": "PASS", "value": ct, "secret": true}},
+		"started_by_user": "forged@example.test"}
+	if w := do(h.RunCommand, jsonPost("/api/v1/app/exec/run", body)); w.Code != http.StatusAccepted {
+		t.Fatalf("run: %d %s", w.Code, w.Body)
+	}
+	got := fd.last.Payload.(command.ExecRequest)
+	want := []command.ExecEnv{{Name: "MODE", Value: "fast"}, {Name: "PASS", Value: ct, Secret: true}}
+	if !reflect.DeepEqual(got.Env, want) || got.StartedByUser != "owner@example.test" || got.StartedBy != "ui:owner@example.test" {
+		t.Fatalf("the agent got %+v", got)
+	}
+
+	declared := map[string]any{"server_id": "s1", "app_id": "a1", "run_id": execRunID, "command": "reset",
+		"params": map[string]string{"user": "ana"}, "secrets": map[string]string{"password": ct}}
+	h, fd = newExecHandler(t, fakeCreds{})
+	if w := do(h.RunCommand, jsonPost("/api/v1/app/exec/run", declared)); w.Code != http.StatusAccepted {
+		t.Fatalf("run: %d %s", w.Code, w.Body)
+	}
+	got = fd.last.Payload.(command.ExecRequest)
+	if got.Secrets["password"] != ct || got.StartedByUser != "" || got.StartedBy != "ui:u1" {
+		t.Fatalf("the agent got %+v", got)
+	}
+}
+
+// No value of the body reaches a log line or an answer: not a plain
+// variable's, not a secret sent in the clear, not a ciphertext.
+func TestRunCommandLogsNoValues(t *testing.T) {
+	const plain, clear = "plain-marker-7f3a", "clear-marker-9c1e"
+	ct := cryptotest.Ciphertext(t, "hunter2")
+	var buf bytes.Buffer
+	log := &logger.Logger{Logger: slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))}
+	for _, d := range []port.CommandDispatcher{&fakeDispatcher{}, errDispatcher{errors.New("redis: i/o timeout")}} {
+		h := NewHandler(&Deps{
+			Logger: log, CommandDispatcher: d, AppRepository: &fakeAppRepo{}, StatusCache: status.NewCache(time.Minute),
+			Servers: &fakeServerAccess{owned: map[string]bool{"s1": true}}, Features: allFeatures{},
+		})
+		for _, env := range [][]map[string]any{
+			{{"name": "MODE", "value": plain}, {"name": "PASS", "value": ct, "secret": true}},
+			{{"name": "MODE", "value": plain}, {"name": "PASS", "value": clear, "secret": true}},
+		} {
+			w := do(h.RunCommand, jsonPost("/api/v1/app/exec/run", map[string]any{"server_id": "s1", "app_id": "a1", "run_id": execRunID,
+				"service": "web", "argv": []string{"env"}, "env": env}))
+			for _, v := range []string{plain, clear, ct} {
+				if strings.Contains(w.Body.String(), v) {
+					t.Fatalf("the answer holds a value: %d %s", w.Code, w.Body)
+				}
+			}
+		}
+	}
+	for _, v := range []string{plain, clear, ct} {
+		if strings.Contains(buf.String(), v) {
+			t.Fatalf("a log line holds a value:\n%s", buf.String())
+		}
 	}
 }

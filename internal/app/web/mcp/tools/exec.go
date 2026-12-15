@@ -343,13 +343,19 @@ func noteIf(res *sdk.CallToolResult, note string) *sdk.CallToolResult {
 // startRefused reports a start the agent answered with a failure: every
 // app.exec failure is a start that never launched a process (execrun
 // answers an error only before the exec is started, or once docker says it
-// never launched), but two. A hub's delivery failure is not one: the
-// command may have reached the agent. Nor is the agent's
-// command.ExecRunUnsure: it knows the run id but could not read its record.
+// never launched), but those below. A hub's delivery failure is not one:
+// the command may have reached the agent. Nor is a failure that begins with
+// one of startUnsure.
 func startRefused(rec cmdresult.Record) bool {
 	return rec.Status == cmdresult.Failed && rec.Error != bus.ErrDeliveryFailed &&
-		!strings.HasPrefix(rec.Error, command.ExecRunUnsure)
+		!slices.ContainsFunc(startUnsure, func(p string) bool { return strings.HasPrefix(rec.Error, p) })
 }
+
+// startUnsure begin the agent's app.exec failures that may have started
+// the command: command.ExecRunUnsure (it knows the run id but could not
+// read its record) and command.ExecRunGone (Docker no longer knows an exec
+// whose start call failed).
+var startUnsure = []string{command.ExecRunUnsure, command.ExecRunGone}
 
 // withRunID adds the run's id to a start's answer once app.exec was sent:
 // an error's text says it, a JSON answer (running, unknown) carries

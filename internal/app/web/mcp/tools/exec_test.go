@@ -208,20 +208,25 @@ func TestRunAppCommandDeliveryFailed(t *testing.T) {
 }
 
 // TestRunAppCommandRecordUnsure: an agent that knows the run id but could
-// not read its record did not refuse the start: the answer names the
-// run_id to check, never "did not start".
+// not read its record, or whose start Docker no longer knows, did not
+// refuse the start: the answer names the run_id to check, never "did not
+// start".
 func TestRunAppCommandRecordUnsure(t *testing.T) {
 	e := newEnv(t, nil)
 	alice := e.newUser(t, "alice@example.test")
 	e.withExec(t, alice)
-	unsure := command.ExecRunUnsure + " (run record x: unexpected end of JSON input)"
-	e.agent.on(command.TypeAppExec, func(json.RawMessage) reply { return reply{Err: unsure} })
-	text, isErr := call(t, e.session(t, alice), "run_app_command", map[string]any{
-		"server_id": alice.serverID, "app_id": "app-1", "service": "web", "argv": []string{"ls"},
-	})
-	if !isErr || !strings.HasPrefix(text, command.ExecRunUnsure) || !strings.Contains(text, "list_app_command_runs") ||
-		strings.Contains(text, "did not start") {
-		t.Fatalf("answer = %q (isError %v)", text, isErr)
+	for _, unsure := range []string{
+		command.ExecRunUnsure + " (run record x: unexpected end of JSON input)",
+		command.ExecRunGone + " (connection reset by peer)",
+	} {
+		e.agent.on(command.TypeAppExec, func(json.RawMessage) reply { return reply{Err: unsure} })
+		text, isErr := call(t, e.session(t, alice), "run_app_command", map[string]any{
+			"server_id": alice.serverID, "app_id": "app-1", "service": "web", "argv": []string{"ls"},
+		})
+		if !isErr || !strings.HasPrefix(text, unsure) || !strings.Contains(text, "list_app_command_runs") ||
+			strings.Contains(text, "did not start") {
+			t.Fatalf("answer = %q (isError %v)", text, isErr)
+		}
 	}
 }
 

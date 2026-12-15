@@ -95,8 +95,15 @@ type Run struct {
 // ExecRunUnsure begins the text of an app.exec failure that does not mean
 // nothing started: the run id is known to the agent but its record could
 // not be read. A client keeps the run_id and looks again, as for no answer
-// (every other app.exec failure is a start that launched no process).
+// (every app.exec failure but this and ExecRunGone is a start that launched
+// no process).
 const ExecRunUnsure = "the run's record could not be read; the command may have started"
+
+// ExecRunGone begins the text of an app.exec failure whose start call
+// failed and whose exec Docker then no longer knew: the process may have
+// run (its lost record is listed). The cause follows in parentheses. A
+// client keeps the run_id and looks again, as for ExecRunUnsure.
+const ExecRunGone = "Docker no longer knows this command; it may have started"
 
 // ExecNoRun is the whole text of an exec.get or exec.stop failure for a run
 // id the agent does not know.

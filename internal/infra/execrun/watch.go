@@ -2,6 +2,7 @@ package execrun
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -235,7 +236,7 @@ func (g *Registry) watch(lv *live) {
 					case launched:
 						g.markRunning(lv)
 					case notLaunched, launchGone:
-						finish(final{status: command.RunLost, errText: err.Error(), startErr: err, neverStarted: l == notLaunched})
+						finish(final{status: command.RunLost, errText: err.Error(), startErr: startAnswer(l, err), neverStarted: l == notLaunched})
 						return
 					default:
 						pendingStart = err
@@ -263,7 +264,7 @@ func (g *Registry) watch(lv *live) {
 					pendingStart = nil
 					g.markRunning(lv)
 				case notLaunched, launchGone:
-					finish(final{status: command.RunLost, errText: pendingStart.Error(), startErr: pendingStart, neverStarted: l == notLaunched})
+					finish(final{status: command.RunLost, errText: pendingStart.Error(), startErr: startAnswer(l, pendingStart), neverStarted: l == notLaunched})
 					return
 				default:
 					pollC = time.After(g.tm.inspectEvery)
@@ -323,6 +324,17 @@ const (
 // read it created and never started (as the sweep's neverLaunched); an exec
 // the daemon does not know on either read is gone, and may have run. Start
 // answers starting if that outlasts its bound.
+// startAnswer is what Start answers for a start call that failed with err
+// and whose launch reads l: a start Docker no longer knows may have run, so
+// its answer begins with command.ExecRunGone (err, already the fixed text
+// for a run with secrets, follows); a start that never launched answers err.
+func startAnswer(l launch, err error) error {
+	if l == launchGone {
+		return fmt.Errorf("%s (%w)", command.ExecRunGone, err)
+	}
+	return err
+}
+
 func (g *Registry) launchState(execID string) launch {
 	read := func() launch {
 		ictx, cancel := context.WithTimeout(g.life, g.tm.callBound)

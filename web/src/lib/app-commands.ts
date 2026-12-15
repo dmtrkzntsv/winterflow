@@ -170,19 +170,27 @@ export const DELIVERY_FAILED = "failed to deliver command to agent";
 // refusal.
 export const RUN_UNSURE = "the run's record could not be read; the command may have started";
 
+// RUN_GONE begins the agent's failure for a start whose call failed and
+// whose exec Docker then no longer knew (command.ExecRunGone): it may have
+// run, so not a refusal.
+export const RUN_GONE = "Docker no longer knows this command; it may have started";
+
+// START_UNSURE are the agent's failures that may have started the command.
+const START_UNSURE = [RUN_UNSURE, RUN_GONE];
+
 // startRefused tells a start that surely started nothing from one whose
 // outcome is unknown. Refused: the API's 4xx (it answers one only before
 // anything was sent: a bad request, an agent too old, signed out, not
 // allowed) or the agent's own failure, which it answers only for a start
-// that launched no process (but RUN_UNSURE). Anything else may have reached
-// the agent: a 5xx (the API's 503 is a dispatch that failed perhaps after
-// the publish), the hub's DELIVERY_FAILED, the agent's RUN_UNSURE, no
-// answer in time, a broken connection. Its
-// run id must be kept for the retry (the agent never starts one twice),
-// while a refused start's must not (its id may keep a lost record).
+// that launched no process (but START_UNSURE). Anything else may have
+// reached the agent: a 5xx (the API's 503 is a dispatch that failed perhaps
+// after the publish), the hub's DELIVERY_FAILED, the agent's RUN_UNSURE or
+// RUN_GONE, no answer in time, a broken connection. Its run id must be kept
+// for the retry (the agent never starts one twice), while a refused start's
+// must not (its id may keep a lost record).
 export function startRefused(e: unknown): boolean {
   if (e instanceof ApiError) return e.status < 500;
-  if (e instanceof AgentFailure) return e.message !== DELIVERY_FAILED && !e.message.startsWith(RUN_UNSURE);
+  if (e instanceof AgentFailure) return e.message !== DELIVERY_FAILED && !START_UNSURE.some((p) => e.message.startsWith(p));
   return false;
 }
 
@@ -338,7 +346,7 @@ export function commandsHint({ hasExec, running }: { hasExec: boolean; running: 
 }
 
 // paramErrors are a declared command's values' problems by parameter, as
-// the agent checks them (xwinterflow ResolveArgv): an empty value is no
+// the agent checks them (xwinterflow Resolve): an empty value is no
 // value and takes the default; a required one needs either; a value must
 // match the pattern (checked as well as JavaScript can: see
 // matchesPattern); a value standing for a whole argument can't start

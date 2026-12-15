@@ -204,6 +204,66 @@ func TestSecretRunHidesDockerErrors(t *testing.T) {
 	})
 }
 
+// A start whose call failed and whose exec Docker no longer knows may have
+// run: the answer begins with command.ExecRunGone (then the cause, the fixed
+// text for a run with secrets), so a client keeps the run id. One the daemon
+// reads created and never started answers the plain error. Either way the
+// record keeps the plain error.
+func TestStartGoneAnswer(t *testing.T) {
+	gone := func(h *harness, failFirst bool, cause string) {
+		h.eng.startHook = func(_ context.Context, p *fakeProc, _ io.Writer, _ func()) error {
+			h.eng.mu.Lock()
+			delete(h.eng.procs, p.id)
+			if failFirst {
+				h.eng.failInspects = 1 // the first look answers nothing: decided by the polls
+			}
+			h.eng.mu.Unlock()
+			return errors.New(cause)
+		}
+	}
+	for _, tc := range []struct {
+		name              string
+		secret, failFirst bool
+	}{{"gone", false, false}, {"gone after a failed inspect", false, true}, {"gone, secret", true, false}, {"gone after a failed inspect, secret", true, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, "", true)
+			in, cause := input("app-1", runA), "connection reset"
+			gone(h, tc.failFirst, cause)
+			if tc.secret {
+				// The daemon's text quotes the secret: the fixed text stands
+				// for it.
+				gone(h, tc.failFirst, "connection reset "+secretValue)
+				in, cause = secretInput("app-1", runA), SecretHiddenText
+			}
+			_, err := h.g.Start(context.Background(), in)
+			if err != nil && strings.Contains(err.Error(), secretValue) {
+				t.Fatal("the answer quotes the secret")
+			}
+			if err == nil || !strings.HasPrefix(err.Error(), command.ExecRunGone) || !strings.Contains(err.Error(), cause) {
+				t.Fatalf("err = %v, want %q then the cause", err, command.ExecRunGone)
+			}
+			r, _, _ := h.store.Get("app-1", runA)
+			if r.Status != command.RunLost || r.StartFailed || r.Error != cause {
+				t.Fatalf("record: status %s, start_failed %v, error is the cause %v", r.Status, r.StartFailed, r.Error == cause)
+			}
+		})
+	}
+	for _, secret := range []bool{false, true} {
+		h := newHarness(t, "", true)
+		h.eng.startHook = func(context.Context, *fakeProc, io.Writer, func()) error {
+			return errors.New("container is not running")
+		}
+		in := input("app-1", runA)
+		if secret {
+			in = secretInput("app-1", runA)
+		}
+		_, err := h.g.Start(context.Background(), in)
+		if err == nil || strings.HasPrefix(err.Error(), command.ExecRunGone) {
+			t.Fatalf("never launched (secret %v): err = %v, want the plain error", secret, err)
+		}
+	}
+}
+
 func TestStartFailedMark(t *testing.T) {
 	disk := func(t *testing.T, h *harness, run string) command.Run {
 		t.Helper()

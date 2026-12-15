@@ -1,13 +1,17 @@
 import { describe, expect, it } from "vitest";
 
+import { ApiError } from "@/lib/api";
 import {
+  AgentFailure,
   canRunCommands,
+  DELIVERY_FAILED,
   getRunHistory,
   missingRequired,
   paramErrors,
   runWho,
   secretArgs,
   serviceNames,
+  startRefused,
   type DeclaredCommand,
   type Run,
 } from "@/lib/app-commands";
@@ -144,4 +148,19 @@ describe("canRunCommands", () => {
   for (const [name, status, containers, want] of cases) {
     it(name, () => expect(canRunCommands(status, containers)).toBe(want));
   }
+});
+
+describe("startRefused", () => {
+  it("refuses a 4xx and the agent's own failure", () => {
+    expect(startRefused(new ApiError("bad request", 400))).toBe(true);
+    expect(startRefused(new AgentFailure('service "web" has no running container'))).toBe(true);
+  });
+
+  it("keeps the run id when the command may have started", () => {
+    expect(startRefused(new ApiError("unavailable", 503))).toBe(false);
+    expect(startRefused(new AgentFailure(DELIVERY_FAILED))).toBe(false);
+    expect(startRefused(new AgentFailure("the run's record could not be read; the command may have started (x)"))).toBe(false);
+    expect(startRefused(new AgentFailure("Docker no longer knows this command; it may have started (connection reset)"))).toBe(false);
+    expect(startRefused(new TypeError("Failed to fetch"))).toBe(false);
+  });
 });

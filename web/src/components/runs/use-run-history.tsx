@@ -38,8 +38,7 @@ type State = { key: string; runs: HistoryRun[] | null; cursor: string; pages: nu
 
 const runKey = (r: HistoryRun) => `${r.server_id}\u0000${r.app_id}\u0000${r.run_id}`;
 
-// merge puts a re-read first page over the pages already loaded: the
-// page's records win, the older loaded ones stay after them.
+// merge appends a page to the runs loaded, leaving out runs already there.
 function merge(page: HistoryRun[], loaded: HistoryRun[]): HistoryRun[] {
   const seen = new Set(page.map(runKey));
   return [...page, ...loaded.filter((r) => !seen.has(runKey(r)))];
@@ -48,7 +47,8 @@ function merge(page: HistoryRun[], loaded: HistoryRun[]): HistoryRun[] {
 // useRunHistory reads the API's stored runs: on mount, on a command_run
 // event in scope, every HISTORY_POLL_MS while the page is visible, when it
 // becomes visible and when the event stream reconnects. One read runs at a
-// time; asks that come meanwhile make one more read after it.
+// time; asks that come meanwhile make one more read after it. A read of
+// ended runs reads again every page loaded ("more"), from the start.
 export function useRunHistory(f: RunHistoryFilter): RunHistory {
   const { subscribe, connected } = useNotifications();
   const { serverId, appId, live, limit, allPages = false, enabled = true } = f;
@@ -61,8 +61,6 @@ export function useRunHistory(f: RunHistoryFilter): RunHistory {
   useEffect(() => {
     if (!enabled) return;
     const ctl = new AbortController();
-    let running = false;
-    let again = false;
     let cursor = "";
     let pages = 0;
     const filter = { serverId, appId, live, limit };
@@ -73,71 +71,89 @@ export function useRunHistory(f: RunHistoryFilter): RunHistory {
       setState((s) => (s.key === key ? { ...s, error } : { key, runs: null, cursor: "", pages: 0, error, at: 0 }));
     };
 
-    const readFirst = async () => {
-      if (allPages) {
-        const runs: HistoryRun[] = [];
-        const seen = new Set<string>();
-        let next = "";
-        for (let i = 0; i < MAX_PAGES; i++) {
-          const page = await getRunHistory({ ...filter, cursor: next || undefined }, ctl.signal);
-          runs.push(...page.runs);
-          if (!page.next_cursor || seen.has(page.next_cursor)) break;
-          seen.add(page.next_cursor);
-          next = page.next_cursor;
+    // readPages reads the first pages, up to want of them (MAX_PAGES at
+    // most), into one list with no run twice; it stops at the last page or
+    // a cursor already seen.
+    const readPages = async (want: number) => {
+      const runs: HistoryRun[] = [];
+      const have = new Set<string>();
+      const seen = new Set<string>();
+      let next = "";
+      let read = 0;
+      while (read < Math.min(want, MAX_PAGES)) {
+        const page = await getRunHistory({ ...filter, cursor: next || undefined }, ctl.signal);
+        read++;
+        for (const r of page.runs) {
+          if (have.has(runKey(r))) continue;
+          have.add(runKey(r));
+          runs.push(r);
         }
-        if (ctl.signal.aborted) return;
-        cursor = "";
-        pages = 1;
-        setState({ key, runs, cursor: "", pages: 1, error: "", at: Date.now() });
-        return;
+        next = page.next_cursor;
+        if (!next || seen.has(next)) {
+          next = "";
+          break;
+        }
+        seen.add(next);
       }
-      const page = await getRunHistory(filter, ctl.signal);
-      if (ctl.signal.aborted) return;
-      if (pages <= 1) {
-        cursor = page.next_cursor;
-        pages = 1;
-        setState({ key, runs: page.runs, cursor, pages: 1, error: "", at: Date.now() });
-        return;
-      }
-      // Later pages are loaded: keep them and their cursor.
-      setState((s) => ({ ...s, key, runs: merge(page.runs, s.key === key ? (s.runs ?? []) : []), error: "", at: Date.now() }));
+      return { runs, next, read };
     };
 
-    const read = async () => {
-      if (running) {
-        again = true;
-        return;
-      }
+    // readFirst reads every live page (allPages), or again as many pages
+    // of ended runs as are loaded, from the start: a run that ended may sort
+    // anywhere among them by its start (a long one, far down), and a run
+    // that went away (its app deleted) must go. The list is replaced in one
+    // step.
+    const readFirst = async () => {
+      const got = await readPages(allPages ? MAX_PAGES : Math.max(1, pages));
+      if (ctl.signal.aborted) return;
+      cursor = allPages ? "" : got.next;
+      pages = Math.max(1, got.read);
+      setState({ key, runs: got.runs, cursor, pages, error: "", at: Date.now() });
+    };
+
+    // loadMore appends the page after the cursor.
+    const loadMore = async () => {
+      if (!cursor) return;
+      const page = await getRunHistory({ ...filter, cursor }, ctl.signal);
+      if (ctl.signal.aborted) return;
+      cursor = page.next_cursor;
+      pages++;
+      setState((s) => ({ ...s, key, runs: merge(s.key === key ? (s.runs ?? []) : [], page.runs), cursor, pages, error: "", at: Date.now() }));
+    };
+
+    // One read or more runs at a time, so a reload and a more never work
+    // from each other's cursor. Asks that come meanwhile make one more of
+    // each; a more already asked for is not asked twice.
+    let running = false;
+    let again = false;
+    let moreAsked = false;
+    const pump = async () => {
+      if (running) return;
       running = true;
       try {
-        do {
-          again = false;
+        while (!ctl.signal.aborted && (again || moreAsked)) {
+          const reading = again;
+          if (reading) again = false;
           try {
-            await readFirst();
+            await (reading ? readFirst() : loadMore());
           } catch (e) {
             fail(e);
+          } finally {
+            if (!reading) moreAsked = false;
           }
-        } while (again && !ctl.signal.aborted);
+        }
       } finally {
         running = false;
       }
     };
-
-    let loadingMore = false;
-    const more = async () => {
-      if (loadingMore || !cursor) return;
-      loadingMore = true;
-      try {
-        const page = await getRunHistory({ ...filter, cursor }, ctl.signal);
-        if (ctl.signal.aborted) return;
-        cursor = page.next_cursor;
-        pages++;
-        setState((s) => ({ ...s, key, runs: merge(s.key === key ? (s.runs ?? []) : [], page.runs), cursor, pages, error: "", at: Date.now() }));
-      } catch (e) {
-        fail(e);
-      } finally {
-        loadingMore = false;
-      }
+    const read = () => {
+      again = true;
+      void pump();
+    };
+    const more = () => {
+      if (!cursor || moreAsked) return;
+      moreAsked = true;
+      void pump();
     };
 
     readRef.current = () => void read();

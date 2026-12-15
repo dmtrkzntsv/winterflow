@@ -53,6 +53,13 @@ describe("RunRow", () => {
     expect(onView).toHaveBeenCalledOnce();
   });
 
+  it("lets its status line wrap on a phone, not on a wider screen", () => {
+    renderRow({ place: "Shop · Beta", offline: true, run: { ...RUN, status: "running", exit_code: null, ended_at: null } });
+    const line = screen.getByText(/Running when the server went offline/);
+    expect(line).toHaveClass("max-sm:whitespace-normal");
+    expect(line).not.toHaveClass("whitespace-normal");
+  });
+
   it("takes a test id of its own", () => {
     renderRow({ testId: "run-s1-r1" });
     expect(screen.getByTestId("run-s1-r1")).toBeInTheDocument();

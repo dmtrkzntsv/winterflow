@@ -645,8 +645,10 @@ describe("AppCommandsTab", () => {
       await waitFor(() => expect(posted()).toHaveLength(1));
       await waitFor(() => expect(screen.getAllByLabelText("Variable value")[1]).toHaveValue(""));
       expect(screen.getAllByLabelText("Variable value")[0]).toHaveValue("ana");
-      // An empty secret is asked for before the next run.
-      expect(screen.getByText("Enter the secret's value.")).toBeInTheDocument();
+      // An empty secret is asked for before the next run, not as an error:
+      // the form cleared it.
+      expect(screen.getByText("Enter the secret's value again to run.")).not.toHaveClass("text-destructive");
+      expect(screen.queryByText("Enter the secret's value.")).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Run" })).toBeDisabled();
     });
 

@@ -97,11 +97,50 @@ describe("useRunHistory", () => {
     act(() => result.current.more?.());
     await waitFor(() => expect(result.current.runs?.map((r) => r.run_id)).toEqual(["e3", "e2", "e1"]));
     expect(result.current.more).toBeNull();
-    // A new run ended: the first page is read again and merged.
+    // A new run ended: the pages loaded are read again from the start.
     pages["false:"] = { runs: [hrun("e4"), hrun("e3")], next_cursor: "c9" };
+    pages["false:c9"] = { runs: [hrun("e2"), hrun("e1")], next_cursor: "" };
     act(() => result.current.reload());
     await waitFor(() => expect(result.current.runs?.map((r) => r.run_id)).toEqual(["e4", "e3", "e2", "e1"]));
     expect(result.current.more).toBeNull();
+  });
+
+  it("finds on reload a run that ended among the pages loaded, and drops one that went away", async () => {
+    pages["false:"] = { runs: [hrun("e5"), hrun("e4")], next_cursor: "c1" };
+    pages["false:c1"] = { runs: [hrun("e3"), hrun("e2")], next_cursor: "c2" };
+    pages["false:c2"] = { runs: [hrun("e1")], next_cursor: "" };
+    const { result } = renderHook(() => useRunHistory({ live: false, limit: 2 }), { wrapper });
+    await waitFor(() => expect(result.current.runs?.map((r) => r.run_id)).toEqual(["e5", "e4"]));
+    act(() => result.current.more?.());
+    await waitFor(() => expect(result.current.runs?.map((r) => r.run_id)).toEqual(["e5", "e4", "e3", "e2"]));
+
+    // L started long ago and just ended: it sorts onto the second page,
+    // past page 1 and before the cursor. e4's app was deleted.
+    pages["false:"] = { runs: [hrun("e5"), hrun("e3")], next_cursor: "d1" };
+    pages["false:d1"] = { runs: [hrun("L"), hrun("e2")], next_cursor: "d2" };
+    pages["false:d2"] = { runs: [hrun("e1")], next_cursor: "" };
+    act(() => result.current.reload());
+    await waitFor(() => expect(result.current.runs?.map((r) => r.run_id)).toEqual(["e5", "e3", "L", "e2"]));
+    act(() => result.current.more?.());
+    await waitFor(() => expect(result.current.runs?.map((r) => r.run_id)).toEqual(["e5", "e3", "L", "e2", "e1"]));
+    expect(result.current.more).toBeNull();
+  });
+
+  it("loads one page for a more asked twice, also while a reload runs", async () => {
+    pages["false:"] = { runs: [hrun("e3")], next_cursor: "c1" };
+    pages["false:c1"] = { runs: [hrun("e2")], next_cursor: "c2" };
+    pages["false:c2"] = { runs: [hrun("e1")], next_cursor: "" };
+    const { result } = renderHook(() => useRunHistory({ live: false, limit: 1 }), { wrapper });
+    await waitFor(() => expect(result.current.runs?.map((r) => r.run_id)).toEqual(["e3"]));
+    act(() => {
+      result.current.reload();
+      result.current.more?.();
+      result.current.more?.();
+    });
+    await waitFor(() => expect(result.current.runs?.map((r) => r.run_id)).toEqual(["e3", "e2"]));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(result.current.runs?.map((r) => r.run_id)).toEqual(["e3", "e2"]);
+    expect(reads().filter((c) => new URLSearchParams(c.query).get("cursor") === "c2")).toHaveLength(0);
   });
 
   it("reads again on a command_run event in scope", async () => {

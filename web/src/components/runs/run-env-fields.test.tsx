@@ -50,6 +50,30 @@ describe("RunEnvFields", () => {
     expect(seen.rows[0].rev).not.toBe(rev);
   });
 
+  it("keeps the remove button on a line with the Secret switch", async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+    await user.click(screen.getByRole("button", { name: "Add variable" }));
+    const remove = screen.getByRole("button", { name: "Remove variable" });
+    expect(remove.parentElement).toContainElement(screen.getByRole("switch", { name: "Secret" }));
+    expect(remove.parentElement).toHaveClass("shrink-0");
+  });
+
+  it("asks quietly for a secret the form cleared, and in red once the row is touched", async () => {
+    const user = userEvent.setup();
+    render(<Harness initial={[{ id: "r1", rev: 1, name: "PASS", value: "", secret: true, cleared: true }]} />);
+    const value = screen.getByLabelText("Variable value");
+    expect(screen.queryByText("Enter the secret's value.")).not.toBeInTheDocument();
+    const hint = screen.getByText("Enter the secret's value again to run.");
+    expect(hint).not.toHaveClass("text-destructive");
+    const name = screen.getByLabelText("Variable name");
+    expect(name).not.toHaveAttribute("aria-invalid", "true");
+    await user.type(value, "x{Backspace}");
+    expect(seen.rows[0].cleared).toBeFalsy();
+    expect(screen.getByText("Enter the secret's value.")).toHaveClass("text-destructive");
+    expect(name).toHaveAttribute("aria-invalid", "true");
+  });
+
   it("says what is wrong with a row", async () => {
     const user = userEvent.setup();
     render(<Harness />);

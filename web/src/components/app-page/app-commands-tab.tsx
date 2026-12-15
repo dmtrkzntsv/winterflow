@@ -641,7 +641,7 @@ function FreeForm({
           e.preventDefault();
           if (!canRun) return;
           void onRun(service.trim(), argv, env).then((ok) => {
-            if (ok) setRows((rs) => rs.map((r) => (r.secret ? { ...r, value: "", rev: nextRev() } : r)));
+            if (ok) setRows((rs) => rs.map((r) => (r.secret ? { ...r, value: "", cleared: true, rev: nextRev() } : r)));
           });
         }}
       >

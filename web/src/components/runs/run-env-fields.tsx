@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { envError, envRowError, MAX_ENV_ROWS, newEnvRow, nextRev, type EnvRow } from "@/lib/run-env";
+import { envError, envRowError, MAX_ENV_ROWS, newEnvRow, nextRev, SECRET_MISSING, type EnvRow } from "@/lib/run-env";
 
 // RunEnvFields edits a raw run's variables: name, value, a Secret switch
 // (the value masked, never offered for autofill) and remove. Every edit
@@ -21,14 +21,17 @@ export function RunEnvFields({
   disabled?: boolean;
 }) {
   const edit = (id: string, change: Partial<Omit<EnvRow, "id" | "rev">>) =>
-    onChange(rows.map((r) => (r.id === id ? { ...r, ...change, rev: nextRev() } : r)));
+    onChange(rows.map((r) => (r.id === id ? { ...r, ...change, cleared: false, rev: nextRev() } : r)));
   const total = envError(rows);
   return (
     <div className="space-y-2">
       {rows.length > 0 ? (
         <ul aria-label="Variables" className="space-y-2">
           {rows.map((row) => {
-            const error = envRowError(rows, row);
+            // A secret the form cleared after a start is asked for again
+            // quietly, until the row is touched.
+            const quiet = row.cleared && envRowError(rows, row) === SECRET_MISSING;
+            const error = quiet ? "" : envRowError(rows, row);
             const errorId = `${idPrefix}-${row.id}-error`;
             return (
               <li key={row.id} className="space-y-1">
@@ -42,7 +45,7 @@ export function RunEnvFields({
                     spellCheck={false}
                     disabled={disabled}
                     aria-invalid={!!error}
-                    aria-describedby={error ? errorId : undefined}
+                    aria-describedby={error || quiet ? errorId : undefined}
                     value={row.name}
                     onChange={(e) => edit(row.id, { name: e.target.value })}
                   />
@@ -57,7 +60,8 @@ export function RunEnvFields({
                     value={row.value}
                     onChange={(e) => edit(row.id, { value: e.target.value })}
                   />
-                  <div className="flex items-center gap-1.5">
+                  {/* The switch and remove wrap together, never apart. */}
+                  <div className="flex shrink-0 items-center gap-1.5">
                     <Switch
                       id={`${idPrefix}-${row.id}-secret`}
                       aria-label="Secret"
@@ -68,21 +72,25 @@ export function RunEnvFields({
                     <Label htmlFor={`${idPrefix}-${row.id}-secret`} className="text-xs font-normal text-muted-foreground">
                       Secret
                     </Label>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      disabled={disabled}
+                      aria-label={`Remove ${row.name || "variable"}`}
+                      onClick={() => onChange(rows.filter((r) => r.id !== row.id))}
+                    >
+                      <X className="size-4" />
+                    </Button>
                   </div>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    disabled={disabled}
-                    aria-label={`Remove ${row.name || "variable"}`}
-                    onClick={() => onChange(rows.filter((r) => r.id !== row.id))}
-                  >
-                    <X className="size-4" />
-                  </Button>
                 </div>
                 {error ? (
                   <p id={errorId} className="text-xs text-destructive">
                     {error}
+                  </p>
+                ) : quiet ? (
+                  <p id={errorId} className="text-xs text-muted-foreground">
+                    Enter the secret's value again to run.
                   </p>
                 ) : null}
               </li>

@@ -50,10 +50,11 @@ export function RunRow({
       leading={<StatusDot tone={live && offline ? "idle" : runTone(run)} pulse={live && !offline} />}
       title={<span className="font-mono">{title}</span>}
       description={
-        <>
+        // On a phone the line wraps: the place and who would cut the status.
+        <span className="max-sm:whitespace-normal max-sm:[overflow-wrap:anywhere]">
           {place ? <>{place} · </> : null}
           {[status, runWho(run)].filter(Boolean).join(" · ")}
-        </>
+        </span>
       }
       detail={stopError ? <ErrorText text={stopError} prefix="Couldn't stop: " /> : undefined}
       meta={run.started_at ? relativeTime(new Date(run.started_at), now) : undefined}

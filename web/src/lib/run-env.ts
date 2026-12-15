@@ -7,7 +7,9 @@ import { newUUID } from "@/lib/uuid";
 
 // EnvRow is one variable row. rev changes on every edit, so a held start
 // is matched by it and never by a secret's value.
-export type EnvRow = { id: string; name: string; value: string; secret: boolean; rev: number };
+// cleared: the form emptied the secret's value after a start (asked for
+// again quietly until the row is edited).
+export type EnvRow = { id: string; name: string; value: string; secret: boolean; rev: number; cleared?: boolean };
 
 // The agent's bounds (xwinterflow.MaxEnvEntries, MaxEnvBytes, the name's).
 export const MAX_ENV_ROWS = 50;
@@ -40,6 +42,9 @@ export function sentRows(rows: EnvRow[]): EnvRow[] {
   return rows.filter((r) => !blank(r));
 }
 
+// SECRET_MISSING: a secret row without a value.
+export const SECRET_MISSING = "Enter the secret's value.";
+
 // envRowError is what is wrong with one row ("" when nothing).
 export function envRowError(rows: EnvRow[], row: EnvRow): string {
   if (blank(row)) return "";
@@ -51,7 +56,7 @@ export function envRowError(rows: EnvRow[], row: EnvRow): string {
   const first = rows.find((r) => r.name === name);
   if (first && first.id !== row.id) return "This name is given twice.";
   if (row.value.includes("\u0000")) return "The value can't hold a NUL byte.";
-  if (row.secret && row.value === "") return "Enter the secret's value.";
+  if (row.secret && row.value === "") return SECRET_MISSING;
   return "";
 }
 

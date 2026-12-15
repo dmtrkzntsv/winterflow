@@ -314,6 +314,27 @@ describe("RunsPage", () => {
     expect(within(section("Earlier")).getByTestId("run-s1-a1-run-0055-live")).toBeInTheDocument();
   });
 
+  it("keeps a long run that ended on the page when more than a page of runs started after it", async () => {
+    servers.list = [ALPHA];
+    const ended = Array.from({ length: 60 }, (_, i) => stored({ run_id: `run-${String(i).padStart(4, "0")}-done` }));
+    const long = stored({ run_id: "run-long-0001", argv: ["backup", "all"], ...live });
+    store = [long, ...ended];
+    renderAt();
+    const user = userEvent.setup();
+
+    await screen.findByTestId("run-s1-a1-run-long-0001");
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByTestId("run-s1-a1-run-0059-done");
+
+    // It ended; by its start it sorts after 55 newer runs.
+    const done = { ...long, status: "exited" as const, exit_code: 0, ended_at: "2026-12-14T11:00:00Z" };
+    store = [...ended.slice(0, 55), done, ...ended.slice(55)];
+    await user.click(screen.getByRole("button", { name: "Refresh runs" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Running" })).not.toBeInTheDocument());
+    expect(within(section("Earlier")).getByTestId("run-s1-a1-run-long-0001")).toBeInTheDocument();
+    expect(within(section("Earlier")).getAllByRole("listitem")).toHaveLength(61);
+  });
+
   it("drops an answer for filters that changed meanwhile", async () => {
     let late: (v: unknown) => void = () => {};
     routes["/api/v1/app/exec/get-history"] = (q) =>

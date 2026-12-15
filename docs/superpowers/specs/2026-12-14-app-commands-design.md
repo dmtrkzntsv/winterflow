@@ -1,0 +1,314 @@
+# App commands: run a command inside an app's container
+
+Date: 2026-12-14. Status: draft for approval.
+
+## Intent
+
+Many apps ship a CLI for maintenance (`php artisan migrate`, `occ user:add`,
+`rails db:seed`). Today the owner has to SSH into the server and type
+`docker compose exec` by hand. They want to run such commands from the web UI
+and let an AI agent run them through MCP, on a server that is theirs: limits
+exist to protect a small box from runaway processes, not to restrict the owner.
+
+## Goals
+
+- Run a command in a running service container of an existing app, from the
+  UI and from MCP, without a shell on the server.
+- The run is asynchronous: starting it answers a `run_id`; output and status
+  are read with a separate call; a run can be stopped.
+- Apps and templates can declare named commands in `x-winterflow.commands`;
+  the UI shows them as buttons and forms, MCP lists them.
+- A command that never exits (a daemon) cannot run forever or pile up: a
+  timeout, an output cap and parallel-run limits, all set per server in the UI.
+
+## Non-goals
+
+- An interactive terminal (PTY, stdin, resize). Decided against for now; a
+  command that prompts for input gets a closed stdin and fails or exits.
+- Secret parameters (a password typed into a command form).
+- Running a command in a fresh one-off container (`compose run`).
+- Moving large data (database dumps) through command output; that is the
+  backup pipeline's job.
+- An API-side history table. Run records live on the agent only.
+
+## Anti-goals
+
+- A stop button that leaves the process running inside the container.
+- Command output stored in the API's database (it can hold secrets).
+- A run that blocks other app management, in standalone especially.
+- Per-app forks in polled paths, or any cost while no run is open.
+
+## Approaches considered
+
+1. **One-shot exec** (`app.exec`, raw service + argv). Small; the primitive
+   everything else needs.
+2. **Declared commands** in `x-winterflow.commands` on top of 1. Makes
+   commands discoverable and lets catalog templates ship them.
+3. **Interactive terminal** over a websocket and a new gRPC stream. Weeks of
+   new transport, most of it in the distributed path.
+
+Picked by the owner: 1 and 2 together, with the run / read-output / stop
+split. 3 is left out.
+
+Inside 1, two smaller forks, both the author's calls:
+
+- **Exec into the running container** rather than a one-off container: it
+  sees the app's live state and is what a user means by "run it in the app".
+  Cost: the app must be running.
+- **Polling for output** rather than pushing output events: the owner asked
+  for a separate read call, and polling costs nothing while nobody watches.
+
+## Design
+
+### Commands (agent-bound)
+
+| Type | Payload | Answer |
+|---|---|---|
+| `app.exec` | `app_id`, `run_id` (made by the API), either `command` + `params` or `service` + `argv`, optional `user`, `workdir`, `timeout_seconds`; `limits` (see Settings); `started_by` (a label) | the run record, status `running`; returns as soon as the process is started |
+| `exec.get` | `app_id`, `run_id`, `offset`, `max_bytes` | run record + `output` chunk, `next_offset`, `dropped_bytes` |
+| `exec.stop` | `app_id`, `run_id` | run record after the stop |
+| `exec.list` | `app_id` | the app's kept run records, newest first, no output |
+
+A run record: `run_id`, `app_id`, `service`, `command` (declared name, or
+empty), `argv`, `status`, `exit_code`, `started_at`, `ended_at`,
+`timeout_seconds`, `output_bytes`, `truncated`, `started_by`.
+
+Status: `running`, `exited` (with `exit_code`), `timed_out`, `stopped`,
+`lost` (the agent or the container went away under it).
+
+`run_id` comes from the API so a resent `app.exec` cannot start a second
+process: the agent answers the existing record for a known id (for as long
+as the record is kept). The route's 202 carries the `run_id` beside the
+`request_id`, so a client that misses the SSE result can still find its run.
+
+### Running
+
+`docker compose exec -T -e WF_RUN_ID=<run_id> [--user] [--workdir] <service>
+<argv...>`, args as `[]string`, built with `composeArgsFor`, stdin closed.
+stdout and stderr are merged into one stream in arrival order.
+
+The agent keeps runs in a registry (new package beside the backup scheduler):
+one goroutine per live run, writing output to
+`{AGENT_DATA_DIR}/exec/<app-id>/<run_id>.log` and the record to
+`<run_id>.json`, both 0600. The record is written (status `starting`, with
+the target container's id) before the process is started and replaced by
+rename on every change, so a crash never leaves a process without a record.
+A live run's context is the agent's lifetime, never a request's or a gRPC
+stream's: a reconnect does not end it. The newest 20 ended runs per app are kept; older
+ones are removed when a run ends. `forgetApp` stops an app's live runs and
+removes its folder.
+
+Refused, with a clear error: an unknown app or service, a service with no
+running container, a limit reached. Nothing is queued and nothing is
+retried. A slot is taken and the duplicate `run_id` check made in one step
+under the registry's lock.
+
+A run does not take the app's operation lock: a redeploy, stop or delete is
+never held up by a run. When the container goes away the process ends with
+it and the run ends `lost` (or `exited` with the code docker reports, when
+it does). Deleting an app closes the registry to that app first, then stops
+its runs, then removes the folder, so no late writer recreates it.
+
+A live run registers with `beginOp`, held until it ends: a restore of that
+app and `agent.update` are refused while a run is live, with an error naming
+the run ("stop it first"), the way an update is refused during a restore.
+A start during a restore is refused by the same exclusion.
+
+A declared command is resolved from the app's files as they are on disk,
+the same files compose itself is run with. After a draft save or a failed
+deploy those can be ahead of the running containers; the run then uses the
+saved definition against the running container. Accepted: it is the owner's
+edit, and the argv that ran is in the run record.
+
+### Output
+
+The log file is capped at the server's output limit. Past it, the oldest
+bytes are dropped (the end of a run is what matters) and the record says
+`truncated`. Offsets are absolute positions in the whole stream, so a reader
+that polls keeps its place: `exec.get` answers from `offset`, or from the
+first byte still held, with `dropped_bytes` saying how many were skipped.
+
+`exec.get` returns at most 256 KiB per call whatever the stored cap is (the
+gRPC stream has the default 4 MiB message limit and MCP results cap at
+1 MiB). Offsets count the raw bytes; a chunk ends on a UTF-8 boundary when
+the text is UTF-8, and invalid bytes are replaced on the way out. An offset
+past the end answers an empty chunk. A reader is done only when the run has
+ended and `next_offset` equals `output_bytes`: the UI and the MCP tool keep
+reading after the run ends until then. The cap is kept without rewriting
+the whole file on every write (for example two rotating segments).
+
+### Stopping, and timeouts
+
+Killing the docker CLI does not end the process in the container (checked).
+So a stop, a timeout and the cleanup after an agent restart all do the same
+thing: start a helper container in the target container's pid namespace
+(`docker run --rm --pid=container:<id> --network none --cap-drop ALL
+--cap-add KILL --cap-add SYS_PTRACE --cap-add DAC_READ_SEARCH`, the
+`alpine:3.20` image backups already use), find every process whose
+environment holds `WF_RUN_ID=<run_id>`, send SIGTERM, and SIGKILL what is
+left after 10 seconds. The marker is inherited, so children go too.
+
+Spiked on 2026-12-14: an exec'd process of a non-root user survived the CLI's
+death and was found and killed this way. Not yet tried: a target with extra
+capabilities, a user-namespace-remapped daemon, rootless docker. If the
+helper cannot kill, the run stays `running` and the stop answers an error
+that says so; it never reports `stopped` for a live process. The builder may
+tighten the capability list.
+
+On agent start, runs recorded as `starting` or `running` are swept the same
+way and marked `lost`; when the sweep could not confirm the kill (the helper
+failed and the container is still there) the record says so in `error`.
+Lost runs hold no slot.
+
+A timeout whose kill fails is retried every minute while the run is live;
+the run keeps its slot until the process is gone or the container is.
+
+Known limit, accepted: the marker is an environment variable. A process that
+starts a child with a cleaned environment (`env -i`, `su -`) or daemonizes
+leaves something a stop cannot see; when the command itself exits, the run
+is `exited` and frees its slot although the stray child lives on until the
+container restarts. Stop reports `stopped` when no marked process is left.
+
+### Settings (per server)
+
+Stored by the API (`server_exec_settings`, migration 0025, one row per
+server, absent = defaults), edited on the server settings page, and sent as
+`limits` on every `app.exec`. The agent enforces what it is sent, bounded by
+compiled-in ceilings, so there is nothing to keep in sync.
+
+| Setting | Default | Ceiling |
+|---|---|---|
+| Timeout | 5 minutes | 24 hours |
+| Output kept per run | 1 MiB | 64 MiB |
+| Parallel runs per app | 5 | 50 |
+| Parallel runs on the server | 50 | 50 |
+
+The server's timeout and output limit are caps the owner sets: a request or
+a declared command may ask for a shorter timeout, never a longer one (a
+longer one is clamped, and the record shows the timeout that applied). The
+UI shows the timeout that will apply before a run starts. Limits ride on
+each request as sent; a request already in flight when a setting changes
+uses the old value.
+
+Routes: `GET /api/v1/server/get-exec-settings`,
+`POST /api/v1/server/update-exec-settings` (200 on commit).
+
+### Declared commands
+
+```yaml
+x-winterflow:
+  commands:
+    add-user:
+      label: Add user
+      description: Creates a Nextcloud account.
+      service: app
+      user: www-data
+      argv: [php, occ, user:add, "--display-name={display}", "{username}"]
+      timeout: 2m
+      confirm: false
+      parameters:
+        username: { required: true, pattern: '^[a-z0-9_-]{1,32}$' }
+        display: { description: Full name, default: "" }
+```
+
+Parsed by `xwinterflow.Parse` in both modes. Names `^[a-z][a-z0-9-]{0,63}$`;
+`service` must be a service of the compose files; `argv` non-empty; every
+`{name}` in `argv` must be a declared parameter and every parameter used. A
+value replaces its placeholder inside that one argument; an argument is never
+split and no shell is involved. A value starting with `-` is refused when the
+placeholder is the whole argument. Patterns are RE2, matched whole, like
+variables'. At most 50 commands per app.
+
+The agent resolves a declared command against the deployed revision and
+checks the values itself; the API checks them first for a fast 400.
+`app.get` returns `commands` beside `declared_variables`.
+
+### API and MCP
+
+REST, all behind the usual server-ownership check, 202 + `request_id` with
+the result over SSE like other agent-bound routes:
+`/api/v1/app/exec/run`, `get-run`, `stop-run`, `get-runs`.
+
+MCP tools: `list_app_commands`, `run_app_command` (a declared name with
+params, or `service` + `argv`), `get_app_command_run` (output from an
+offset; waits up to 50 s for new output or the end), `stop_app_command_run`,
+`list_app_command_runs`.
+
+**MCP may run any argv, like the UI.** Author's call: an MCP client can
+already save an app's compose file, so "declared only" would restrict
+nothing, and the owner said not to worry too much on their own server.
+Output goes to MCP as it is, the same standing as `get_app_logs`.
+
+**Output is never stored by the API.** `exec.get` is not tracked by
+`cmdresult` at all (neither through `Tracker.Begin` nor the dispatch
+observer): its answer goes to the caller and nowhere else, and it never
+answers "running" with a command id. `get_app_command_run`'s wait is a loop
+in the API: one `exec.get` every 2 s until there is new output, the run
+ended, or 50 s passed. `app.exec`, `exec.stop` and `exec.list` results (no
+output in them) are tracked as usual; they hold the argv, which is as
+sensitive as what the caller typed.
+
+`started_by` is `ui:<user email>` or `mcp:<client name or token name>`, kept
+in the run record so the run list says who started what.
+
+### Standalone bridge
+
+`exec.get` and `exec.list` are file reads and stay on the bridge.
+`app.exec` (it resolves the container and starts the process, bounded at
+30 s) and `exec.stop` (a helper container, ~15 s) join `OffBridge`.
+
+### Older agents
+
+An agent that supports this reports the feature `exec` (the standalone
+binary too). Without it the API answers the exec routes and tools with
+"update the agent", and refuses a save or a template install whose compose
+files declare `commands` with the same message (an old agent would reject
+the unknown key anyway, less clearly). A git-sourced app's files are seen
+only by the agent, whose own error stands. `SaveCapabilities` must clear a
+feature an agent no longer reports, so a downgraded agent stops reading as
+capable. In an "Upgrade all" rollout, an instance on an agent without `exec`
+is skipped, not a failure of the rollout.
+
+Catalog apps do not get `commands` in this work: an API older than this
+release reads the key as an invalid entry and stops updating that app.
+Adding commands to winterflow-apps is a later step, once the release is out.
+
+### Web UI
+
+A **Commands** tab on the app page:
+
+```
+Commands                                   Timeout 5 min · 1 of 5 running
+┌ Declared ───────────────────────────────────────────────────────────┐
+│ Add user        Creates a Nextcloud account.               [ Run… ] │
+│ Run migrations                                             [ Run  ] │
+└─────────────────────────────────────────────────────────────────────┘
+┌ Run a command ──────────────────────────────────────────────────────┐
+│ Service [ app ▾ ]   Command [ php occ status                      ] │
+│                                                            [ Run  ] │
+└─────────────────────────────────────────────────────────────────────┘
+Runs
+● php occ files:scan --all     running 0:42   mcp:claude     [ Stop ]
+✓ add-user                     exit 0  12 s   ui:you         [ View ]
+✗ php occ status               exit 1   1 s   ui:you         [ View ]
+```
+
+"Run…" opens the parameter form (and the confirm step when `confirm`).
+A run opens an output panel that polls `get-run` about every 2 s while it is
+open, the run is live and the page is visible; nothing polls otherwise. The
+free-form command line is split into argv in the browser with shell-like
+quoting only (quotes and backslashes; no variables, pipes or globs), and the
+panel shows the argv that will run. The tab is disabled with a hint while
+the app is stopped or the agent lacks `exec`.
+
+The server settings page gets a "Commands" section with the four settings.
+
+## Left to the builder
+
+- Package layout of the run registry and how it hooks into `forgetApp`,
+  restore exclusion and agent start.
+- The exact capability set and signalling details of the stop helper.
+- Whether the output panel renders ANSI colours or strips them.
+- Tests: contract tests and probes for the new routes, `make openapi`,
+  `EventPayload` entries, a docker-gated integration test of run / stop /
+  timeout, CLAUDE.md's command-surface paragraph.

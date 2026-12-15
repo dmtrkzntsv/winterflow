@@ -34,6 +34,9 @@ const api = createJsonClient(apiBase);
 type RunKey = string;
 const keyOf = (serverId: string, appId: string, runId: string): RunKey => `${serverId}\u0000${appId}\u0000${runId}`;
 const runKey = (r: HistoryRun): RunKey => keyOf(r.server_id, r.app_id, r.run_id);
+// Part is where a run is listed: Running or Earlier.
+type Part = "running" | "earlier";
+
 const testIdOf = (r: HistoryRun) => `run-${r.server_id}-${r.app_id}-${r.run_id}`;
 
 // unknownOutcome: a stop's request may have reached the agent (no answer
@@ -91,7 +94,7 @@ function useServerApps(serverIds: string[], again: string): Record<string, AppEn
 // them with Stop; the ended ones below, newest first, a page at a time.
 // Opening a run shows its output (the agent's) under its row.
 export default function RunsPage() {
-  const { servers, statusByServer } = useServers();
+  const { servers, statusByServer, loaded } = useServers();
   const { waitFor } = useNotifications();
   const [params, setParams] = useSearchParams();
   const serverParam = params.get("server") ?? "";
@@ -121,7 +124,7 @@ export default function RunsPage() {
   // opened: the run whose output is open, under the filters it was opened
   // with (other filters close it).
   const filterKey = keyOf(serverId, appId, "");
-  const [opened, setOpen] = useState<{ filters: string; run: HistoryRun } | null>(null);
+  const [opened, setOpen] = useState<{ filters: string; part: Part; run: HistoryRun } | null>(null);
   const open = opened?.filters === filterKey ? opened.run : null;
   const openKey = open ? runKey(open) : "";
   const alive = useRef(true);
@@ -145,14 +148,22 @@ export default function RunsPage() {
 
   const ended = endedRuns.runs;
   const endedKeys = new Set((ended ?? []).map(runKey));
-  const running = liveRuns.runs ? liveRuns.runs.filter((r) => !endedKeys.has(runKey(r))).map(withKnown) : null;
-  const earlier = ended ? [...ended] : null;
-  // The open run keeps its row while its panel is open, even when a read
-  // no longer lists it in either part (it ended, beyond the pages loaded).
-  if (open && running && earlier && !running.some((r) => runKey(r) === openKey) && !earlier.some((r) => runKey(r) === openKey)) {
-    const shown = withKnown(open);
-    if (isLive(shown)) running.unshift(shown);
-    else earlier.unshift(shown);
+  let running = liveRuns.runs ? liveRuns.runs.filter((r) => !endedKeys.has(runKey(r))).map(withKnown) : null;
+  let earlier = ended;
+  // The open run stays in the part it was opened in while its panel is
+  // open (moving it would start the panel over), and keeps its row when a
+  // read no longer lists it (it ended, beyond the pages loaded).
+  if (opened && open && running && earlier) {
+    const isOpen = (r: HistoryRun) => runKey(r) === openKey;
+    const shown = withKnown([...running, ...earlier].find(isOpen) ?? open);
+    const pin = (list: HistoryRun[]) => (list.some(isOpen) ? list.map((r) => (isOpen(r) ? shown : r)) : [shown, ...list]);
+    if (opened.part === "running") {
+      running = pin(running);
+      earlier = earlier.filter((r) => !isOpen(r));
+    } else {
+      earlier = pin(earlier);
+      running = running.filter((r) => !isOpen(r));
+    }
   }
 
   const ticked = useNow();
@@ -226,11 +237,11 @@ export default function RunsPage() {
   // wasLive remembers whether the open run was live when last read, so its
   // end is noticed once.
   const wasLive = useRef(false);
-  const openRun = (r: HistoryRun) => {
+  const openRun = (r: HistoryRun, part: Part) => {
     const k = known[runKey(r)];
     const best = k && k.output_bytes >= r.output_bytes ? { ...r, ...k, server_id: r.server_id, app_id: r.app_id } : r;
     wasLive.current = isLive(best);
-    setOpen({ filters: filterKey, run: best });
+    setOpen({ filters: filterKey, part, run: best });
   };
   const onPanelRun = useCallback(
     (key: RunKey, run: Run) => {
@@ -253,7 +264,7 @@ export default function RunsPage() {
     </>
   );
 
-  const rowsOf = (runs: HistoryRun[], label: string) => (
+  const rowsOf = (runs: HistoryRun[], label: string, part: Part) => (
     <RowList label={label}>
       {runs.map((r) => {
         const k = runKey(r);
@@ -268,10 +279,10 @@ export default function RunsPage() {
               place={place(r)}
               canStop={canStop(r.server_id)}
               stopping={!!stopping[k]}
-              stopError={stopErrors[k]}
+              stopError={openKey === k ? undefined : stopErrors[k]}
               viewing={openKey === k}
               onStop={() => void stop(r)}
-              onView={() => openRun(r)}
+              onView={() => openRun(r, part)}
               testId={testIdOf(r)}
             />
             {open && openKey === k ? (
@@ -305,7 +316,7 @@ export default function RunsPage() {
         : old.length === 1
           ? `Update the agent of ${old[0].name} to see its command history`
           : `Update the agents of ${old.map((s) => s.name).join(", ")} to see their command history`;
-  const empty = enabled && running?.length === 0 && earlier?.length === 0 && !error;
+  const empty = (enabled && running?.length === 0 && earlier?.length === 0 && !error) || (loaded && servers.length === 0);
 
   return (
     <div className="space-y-6">
@@ -365,11 +376,11 @@ export default function RunsPage() {
 
       {empty ? <EmptyState icon={TerminalSquare} title="No commands have run yet" /> : null}
 
-      {running && running.length > 0 ? <Section title="Running">{rowsOf(running, "Running")}</Section> : null}
+      {running && running.length > 0 ? <Section title="Running">{rowsOf(running, "Running", "running")}</Section> : null}
 
       {earlier && earlier.length > 0 ? (
         <Section title="Earlier">
-          {rowsOf(earlier, "Earlier")}
+          {rowsOf(earlier, "Earlier", "earlier")}
           {endedRuns.more ? (
             <Button variant="outline" size="sm" className="max-sm:h-10" onClick={endedRuns.more}>
               Load more

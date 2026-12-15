@@ -378,6 +378,42 @@ describe("RunsPage", () => {
     expect(screen.queryByRole("region", { name: "Run output" })).not.toBeInTheDocument();
   });
 
+  it("keeps an open run's panel where it is when the run ends", async () => {
+    const r = stored({ run_id: "run-end-0001", argv: ["sleep", "5"], output_bytes: 9, ...live });
+    store = [r];
+    results["get:s1:run-end-0001"] = ok({ run: r, output: "line one\n", next_offset: 9, dropped_bytes: 0 });
+    results["stop:s1:a1:run-end-0001"] = ok({ ...r, status: "stopped", ended_at: "2026-12-14T10:01:00Z" });
+    renderAt();
+    const user = userEvent.setup();
+
+    await screen.findByTestId("run-s1-a1-run-end-0001");
+    await user.click(within(rowOf(r)).getByRole("button", { name: "View sleep 5" }));
+    const panel = await screen.findByRole("region", { name: "Run output" });
+    expect(await within(panel).findByText(/line one/)).toBeInTheDocument();
+
+    // Stopped, and the history has it as ended: the row stays in Running
+    // while its panel is open, and the panel is not started over.
+    store = [{ ...r, status: "stopped", exit_code: null, ended_at: "2026-12-14T10:01:00Z" }];
+    await user.click(within(rowOf(r)).getByRole("button", { name: "Stop sleep 5" }));
+    await waitFor(() => expect(rowOf(r)).toHaveTextContent("Stopped"));
+    await user.click(screen.getByRole("button", { name: "Refresh runs" }));
+    await flushPending();
+    expect(within(section("Running")).getByTestId("run-s1-a1-run-end-0001")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Earlier" })).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Run output" })).toBe(panel);
+    expect(calls.filter((c) => c.path === "/api/v1/app/exec/get-run" && c.body?.offset === 0)).toHaveLength(1);
+
+    // Closed: the run moves to Earlier.
+    await user.click(within(panel).getByRole("button", { name: /Close/ }));
+    expect(within(section("Earlier")).getByTestId("run-s1-a1-run-end-0001")).toBeInTheDocument();
+  });
+
+  it("says no command has run when there is no server", async () => {
+    servers.list = [];
+    renderAt();
+    expect(await screen.findByText("No commands have run yet")).toBeInTheDocument();
+  });
+
   it("names the servers whose agent keeps no history", async () => {
     servers.list = [ALPHA, GAMMA];
     renderAt();

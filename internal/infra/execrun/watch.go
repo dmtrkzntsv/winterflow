@@ -2,6 +2,7 @@ package execrun
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -350,16 +351,18 @@ func (g *Registry) launchState(execID string) launch {
 // errorTextMax bounds a run's error text.
 const errorTextMax = 1 << 10
 
-// cutText cuts s to at most n bytes, never inside a UTF-8 character.
+// cutText makes s valid UTF-8 (an invalid byte reads U+FFFD) and cuts it to
+// at most n bytes, never inside a character.
 func cutText(s string, n int) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
 	if len(s) <= n {
 		return s
 	}
-	s = s[:n]
-	for len(s) > 0 && !utf8.ValidString(s) {
-		s = s[:len(s)-1]
+	n = max(n, 0)
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
 	}
-	return s
+	return s[:n]
 }
 
 // markRunning records that the daemon accepted the start.

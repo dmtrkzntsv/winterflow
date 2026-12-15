@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 const testRun = "run-0001-abcd"
@@ -340,5 +341,39 @@ func TestReadOutputCutsAfterInvalidByte(t *testing.T) {
 	out, next, _, err := ReadOutput(dir, testRun, 0, 4, true)
 	if err != nil || out != "\uFFFDab" || next != 3 {
 		t.Fatalf("got %q %d %v", out, next, err)
+	}
+}
+
+func TestCutText(t *testing.T) {
+	long := "\xff" + strings.Repeat("a", 2000)
+	cases := []struct {
+		name, in string
+		n        int
+		want     string
+	}{
+		{"short", "hello", 10, "hello"},
+		{"exact", "hello", 5, "hello"},
+		{"cut ascii", "hello world", 5, "hello"},
+		{"not inside a character", "abécd", 3, "ab"},
+		{"whole character", "abécd", 4, "abé"},
+		{"invalid byte early", long, 10, "�" + strings.Repeat("a", 7)},
+		{"invalid short input", "a\xffb", 10, "a�b"},
+		{"invalid short input cut", "a\xffb", 3, "a"},
+		{"invalid at the cut", "abc\xff", 4, "abc"},
+		{"zero", "abc", 0, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := cutText(c.in, c.n)
+			if got != c.want {
+				t.Fatalf("cutText(%q, %d) = %q, want %q", c.in, c.n, got, c.want)
+			}
+			if !utf8.ValidString(got) || len(got) > c.n {
+				t.Fatalf("cutText(%q, %d) = %q: not valid UTF-8 within %d bytes", c.in, c.n, got, c.n)
+			}
+		})
+	}
+	if got := cutText(long, errorTextMax); len(got) < errorTextMax-3 {
+		t.Fatalf("one invalid byte erased the text: %d bytes left", len(got))
 	}
 }

@@ -352,11 +352,20 @@ func (g *Registry) Start(ctx context.Context, in StartInput) (command.Run, error
 		g.mu.Unlock()
 		return command.Run{}, ErrLimitServer
 	}
+	// A request may only shorten the timeout.
+	timeout := lim.TimeoutSeconds
+	if r.TimeoutSeconds > 0 && r.TimeoutSeconds < timeout {
+		timeout = r.TimeoutSeconds
+	}
 	argv := append([]string(nil), r.Argv...)
+	// The record is whole once reserved: a resend answers it as it stands.
+	// StartedAt is set again once the container is found, just before the
+	// record is first written; the timeout clock counts from that one.
 	lv := newLive(command.Run{
 		RunID: r.RunID, AppID: r.AppID, Service: r.Service, Command: r.Command,
 		Argv: argv, User: r.User, Workdir: r.Workdir,
 		StartedBy: r.StartedBy, Status: command.RunStarting,
+		StartedAt: time.Now().UTC(), TimeoutSeconds: timeout,
 	})
 	g.runs[k] = lv
 	g.mu.Unlock()
@@ -384,18 +393,13 @@ func (g *Registry) Start(ctx context.Context, in StartInput) (command.Run, error
 	if err != nil {
 		return g.failStart(lv, err)
 	}
-	timeout := lim.TimeoutSeconds
-	if r.TimeoutSeconds > 0 && r.TimeoutSeconds < timeout {
-		timeout = r.TimeoutSeconds
-	}
 	g.mu.Lock()
 	if g.closed[r.AppID] {
 		g.mu.Unlock()
 		return g.failStart(lv, errAppClosed)
 	}
 	lv.rec.ContainerID = cid
-	lv.rec.TimeoutSeconds = timeout
-	lv.rec.StartedAt = time.Now().UTC()
+	lv.rec.StartedAt = time.Now().UTC() // the lookup may have taken up to startBound
 	g.mu.Unlock()
 	if err := g.save(lv); err != nil {
 		return g.failStart(lv, err)

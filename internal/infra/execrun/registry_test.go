@@ -56,6 +56,8 @@ type fakeEngine struct {
 	startHook func(ctx context.Context, p *fakeProc, w io.Writer, started func()) error
 	// inspectHook, when set, answers ExecInspect (called with mu held).
 	inspectHook func(p *fakeProc) dockerapi.ExecState
+	// findHook, when set, runs first in FindServiceContainer (mu not held).
+	findHook func(ctx context.Context)
 }
 
 func newFakeEngine() *fakeEngine {
@@ -68,6 +70,12 @@ func newFakeEngine() *fakeEngine {
 }
 
 func (e *fakeEngine) FindServiceContainer(ctx context.Context, project, service string) (string, error) {
+	e.mu.Lock()
+	hook := e.findHook
+	e.mu.Unlock()
+	if hook != nil {
+		hook(ctx)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.findErr != nil {
@@ -520,6 +528,50 @@ func TestTimeoutKills(t *testing.T) {
 	h.waitStatus(t, "app-1", runB, command.RunTimedOut)
 	if h.live(t) != 0 {
 		t.Fatal("slot not freed")
+	}
+}
+
+// A resend while the first start still looks up its container answers a
+// record whose start time and timeout are already set.
+func TestDuplicateDuringContainerLookup(t *testing.T) {
+	h := newHarness(t, "", true)
+	entered, release := make(chan struct{}), make(chan struct{})
+	h.eng.findHook = func(ctx context.Context) {
+		close(entered)
+		<-release
+	}
+	in := input("app-1", runA)
+	in.Limits.TimeoutSeconds = 300
+	in.Run.TimeoutSeconds = 60
+	done := make(chan command.Run, 1)
+	go func() {
+		r, err := h.g.Start(context.Background(), in)
+		if err != nil {
+			t.Errorf("first start: %v", err)
+		}
+		done <- r
+	}()
+	<-entered
+	check := func(what string, r command.Run) {
+		t.Helper()
+		if r.StartedAt.IsZero() || r.TimeoutSeconds != 60 || r.Status != command.RunStarting {
+			t.Errorf("%s during the lookup: started_at %v, timeout_seconds %d, status %s", what, r.StartedAt, r.TimeoutSeconds, r.Status)
+		}
+	}
+	dup, err := h.g.Start(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("duplicate start", dup)
+	known, ok, err := h.g.Known(context.Background(), "app-1", runA)
+	if err != nil || !ok {
+		t.Fatalf("known: %v %v", ok, err)
+	}
+	check("known", known)
+	close(release)
+	first := <-done
+	if first.TimeoutSeconds != 60 || first.StartedAt.Before(dup.StartedAt) || h.eng.createCount() != 1 {
+		t.Fatalf("first start: %+v (%d creates)", first, h.eng.createCount())
 	}
 }
 

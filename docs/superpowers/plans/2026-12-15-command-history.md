@@ -78,7 +78,7 @@ type RunVariable struct { Name string; Value string `json:"value,omitempty"`; Se
 //   Variables     []RunVariable `json:"variables,omitempty"`
 //   StartedByUser string        `json:"started_by_user,omitempty"`
 //   StartFailed   bool          `json:"start_failed,omitempty"`
-//   SecretArgs    bool          `json:"secret_args,omitempty"` a secret is in the executed argv; agent-side, blanked by outward()
+//   UsesSecret    bool          `json:"uses_secret,omitempty"` the run was given a secret; agent-side, blanked by outward()
 func (r ExecRequest) UsesEnv() bool // len(Env) > 0 || len(Secrets) > 0
 
 type RunsRev struct { Epoch string; Seq int64 }
@@ -109,7 +109,6 @@ type ResolvedCommand struct {
     Argv, RecordArgv []string            // RecordArgv: plain values filled in, secret ones left as {param}
     Env              []ResolvedEnv       // Secret when its value uses a secret parameter
     UsesSecret       bool                // any secret value is given
-    SecretArgs       bool                // one is in Argv
 }
 type ResolvedEnv struct { Name, Value string; Secret bool }
 func (c DeclaredCommand) Resolve(params, secrets map[string]string) (ResolvedCommand, error) // secrets decrypted
@@ -155,10 +154,9 @@ type StartInput struct {
     Run     command.Run // the record: argv as typed, Variables without secret values
     Argv    []string    // what is executed
     Env     []string    // NAME=value, without WF_RUN_ID (the registry appends it last)
-    UsesSecret bool     // hide Docker's error texts
-    // Run.SecretArgs says a secret is in Argv. Project, Limits, Hold unchanged
+    // Run.UsesSecret says the run was given a secret. Project, Limits, Hold unchanged
 }
-func (g *Registry) SecretContainers(since time.Time) []string // ids with a SecretArgs run live at any time since then
+func (g *Registry) SecretContainers(since time.Time) []string // ids with a UsesSecret run live at any time since then
 // docker_compose.Repository
 func (r *Repository) ExecSecretContainers(since time.Time) []string // nil when exec is off
 // sysmetrics.Processes
@@ -169,7 +167,7 @@ Behaviour:
 - `execRun` decrypts with `crypto.DecryptWithPrivateKey(r.cfg.GetAgentKeyPath(), ct)`; a failure is `<NAME>: the secret could not be decrypted; reload the page and try again`, without the cause's text in the answer. `ValidatePlainEnv` runs on the decrypted values. A known run id is still answered before anything is decrypted.
 - For a run with `UsesSecret`, every error of `ExecCreate` and `ExecStart` (the call and the stream) is replaced by the fixed text before it reaches a record, an answer or a logger. Errors from `FindServiceContainer` stay.
 - `StartFailed` is set on a run that ends without ever having been `running` and without an exit code (a failed start, a sweep's "before the command started"). One that ends from `starting` with an exit code did run: it is an ordinary ended run. An exec that was accepted and later proves never started was `running` already: it ends `lost` as today, not `StartFailed`. A `starting` record the sweep adopts becomes `running`.
-- `SecretContainers`: the containers of live and adopted runs with `SecretArgs`, plus an in-memory map of container id to the last end of such a run, kept for an hour and filled by the sweep from ended records younger than that. Processes in those containers show `(hidden: a command with a secret runs in this container)` instead of their command line. The lister asks once, after the enumeration, with the enumeration's start minus one minute; an enumeration that took more than 50 minutes hides every command line. A process whose cgroup could not be read after its command line was shows no command line.
+- `SecretContainers`: the containers of live and adopted runs with `UsesSecret`, plus an in-memory map of container id to the last end of such a run, kept for an hour and filled by the sweep from ended records younger than that. Processes in those containers show `(hidden: a command with a secret runs in this container)` instead of their command line. The lister asks once, after the enumeration, with the enumeration's start minus one minute; an enumeration that took more than 50 minutes hides every command line. A process whose cgroup could not be read after its command line was shows no command line.
 - `exec.list` answers the cut record too (Global Constraints), so its answer stays far under 4 MiB.
 
 - [ ] **Step 1: Write failing tests:** `TestStartPassesEnvAndArgv` (the fake engine sees the expanded argv, `PASS=...` and `WF_RUN_ID=` last; the record file holds `{PASS}` and no value); `TestSecretRunHidesDockerErrors` (create error, start error before acceptance, stream error after it, each quoting the value: record, returned error and captured log hold the fixed text only); `TestStartFailedMark` (failed start, sweep of a never-started run; not: a run killed later, one that ended before its acceptance was seen, one accepted and never started); `TestSecretContainers` (live, ended after and before `since`, adopted after a restart whose kill fails, ended just before a restart); `TestListCutsVariables`; in docker_compose `TestExecRunEnv` (raw and declared, undecryptable secret, known id with a broken ciphertext answers its record); in sysmetrics `TestHideContainers` (all command lines of the container hidden, others shown, `since` is the start minus a minute, a command line whose cgroup file is gone left out).
@@ -229,7 +227,7 @@ Behaviour:
 // port (model cannot import command: command imports model)
 type CommandRun struct {
     ServerID string `json:"server_id"`
-    command.Run // without ContainerID, ExecID, StartFailed, SecretArgs
+    command.Run // without ContainerID, ExecID, StartFailed, UsesSecret
 }
 type CommandRunFilter struct {
     UserID, ServerID, AppID string // UserID required

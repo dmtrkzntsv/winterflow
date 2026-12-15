@@ -186,8 +186,10 @@ Earlier
   secrets its error text is never kept, logged or answered: a fixed text says
   that Docker's message is hidden because the run uses secrets. (The container
   runtime's own line, such as "executable not found", is part of the output.)
-- While a run with a secret in its arguments lives, and for a minute after,
-  Monitoring's process list hides every command line of that container. The
+- While a run that was given a secret lives, and for a minute after,
+  Monitoring's process list hides every command line of that container (a
+  shell can put a secret from its environment into a child's arguments). A
+  process that outlives the run is shown again after that minute. The
   record keeps a flag for this (not the value), so it holds after an agent
   restart too.
 

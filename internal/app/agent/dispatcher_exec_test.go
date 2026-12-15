@@ -1,0 +1,50 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"winterflow/internal/domain/command"
+	"winterflow/internal/infra/transport/grpc/proto"
+)
+
+func TestDispatchExecAndSettingsRegistered(t *testing.T) {
+	d := newTestDispatcher(t)
+	for _, typ := range []command.Type{
+		command.TypeAppExec, command.TypeExecGet, command.TypeExecStop, command.TypeExecList,
+		command.TypeSettingsGet, command.TypeSettingsSave,
+	} {
+		if d.handlers[typ] == nil {
+			t.Errorf("%s is not registered", typ)
+		}
+	}
+}
+
+// Without a run registry (no unix socket) the exec commands answer why;
+// settings work regardless.
+func TestDispatchExecUnavailableAndSettings(t *testing.T) {
+	d := newTestDispatcher(t)
+	resp := d.Dispatch(context.Background(), envelope(string(command.TypeExecList), []byte(`{"app_id":"app-1"}`)))
+	if resp.Base.ResponseCode == proto.ResponseCode_RESPONSE_CODE_SUCCESS || !strings.Contains(resp.Base.Detail, "unix socket") {
+		t.Fatalf("exec.list without a registry: %+v", resp.Base)
+	}
+
+	resp = d.Dispatch(context.Background(), envelope(string(command.TypeSettingsSave),
+		[]byte(`{"exec":{"timeout_seconds":60,"output_bytes":65536,"per_app":2,"per_server":10}}`)))
+	if resp.Base.ResponseCode != proto.ResponseCode_RESPONSE_CODE_SUCCESS {
+		t.Fatalf("settings.save: %+v", resp.Base)
+	}
+	resp = d.Dispatch(context.Background(), envelope(string(command.TypeSettingsGet), []byte(`{}`)))
+	if resp.Base.ResponseCode != proto.ResponseCode_RESPONSE_CODE_SUCCESS {
+		t.Fatalf("settings.get: %+v", resp.Base)
+	}
+	var got command.SettingsResponse
+	if err := json.Unmarshal(resp.Payload, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Settings.Exec.TimeoutSeconds != 60 || got.Settings.Exec.PerApp != 2 || got.Warning != "" {
+		t.Fatalf("settings.get = %+v", got)
+	}
+}

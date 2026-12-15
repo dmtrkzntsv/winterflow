@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"winterflow/internal/domain/command"
+	"winterflow/internal/domain/compose/xwinterflow"
 	"winterflow/pkg/fsutil"
 )
 
@@ -203,6 +204,10 @@ func (r *Repository) DeleteApp(ctx context.Context, appID string, deleteVolumes,
 		}
 		appName = r.appName(r.appDataDir(appID), appID)
 	}
+	// Its commands are stopped before its containers and volumes go; the
+	// registry is closed to it only once the delete went through
+	// (forgetApp).
+	r.stopAppRuns(ctx, appID)
 	downErr := r.composeDown(ctx, appID, deleteVolumes)
 	if downErr != nil {
 		// Best-effort stop; continue with removal so a broken deployment can
@@ -324,7 +329,14 @@ func (r *Repository) GetApp(ctx context.Context, appID string) (command.GetAppRe
 		resp.BackupTargets = &t
 	}
 	// What the x-winterflow block declares: the editor's variables form
-	// and ports panel.
+	// and ports panel, and the commands tab ([] when there are none or the
+	// files do not read).
+	resp.Commands = []xwinterflow.DeclaredCommand{}
+	if cfg.composeOK && len(cfg.spec.Commands) > 0 {
+		resp.Commands = cfg.spec.Commands
+	} else if !cfg.composeOK {
+		r.log.Warn("app commands not listed: the compose files do not read", "app_id", appID, "error", err)
+	}
 	if cfg.composeOK {
 		resp.DeclaredVariables = cfg.spec.Variables
 		resp.XWinterflowWarnings = cfg.spec.Warnings

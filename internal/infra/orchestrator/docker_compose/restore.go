@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -101,16 +102,22 @@ var ErrAgentUpdating = errors.New("the agent is updating and about to restart")
 // replaced.
 var ErrRestoreRunning = errors.New("the agent is not updated while a backup is being restored: try again once the restore has ended")
 
-// beginUpdate refuses an agent update while any restore runs, and from then
-// on refuses a new restore (the agent is about to exit). failed undoes it
-// when the update did not go through.
+// beginUpdate refuses an agent update while any restore or app command
+// runs, and from then on refuses a new restore or run (the agent is about
+// to exit). failed undoes it when the update did not go through.
 func (r *Repository) beginUpdate() (failed func(), err error) {
 	r.restoreMu.Lock()
-	defer r.restoreMu.Unlock()
 	if len(r.restores) > 0 {
+		r.restoreMu.Unlock()
 		return nil, ErrRestoreRunning
 	}
+	if r.execLive > 0 {
+		r.restoreMu.Unlock()
+		// The message reads the registry, never under restoreMu.
+		return nil, r.liveRunsError()
+	}
 	r.updating = true
+	r.restoreMu.Unlock()
 	return func() {
 		r.restoreMu.Lock()
 		r.updating = false
@@ -189,6 +196,41 @@ func (r *Repository) beginOp(appID string) (end func(), err error) {
 		} else {
 			delete(r.ops, appID)
 		}
+	}, nil
+}
+
+// beginExec registers a live app command run on the app, until end is
+// called, as beginOp does (a restore of the app does not begin meanwhile),
+// and counts it server-wide so an agent update is refused while it runs. It
+// refuses a run while an update is under way or a restore of the app runs.
+// It is the run registry's hold, for a run it starts and one it re-adopts
+// at agent start.
+func (r *Repository) beginExec(appID string) (end func(), err error) {
+	r.restoreMu.Lock()
+	defer r.restoreMu.Unlock()
+	if r.updating {
+		return nil, ErrAgentUpdating
+	}
+	if _, busy := r.restores[appID]; busy {
+		return nil, ErrRestoring
+	}
+	if r.ops == nil {
+		r.ops = map[string]int{}
+	}
+	r.ops[appID]++
+	r.execLive++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			r.restoreMu.Lock()
+			defer r.restoreMu.Unlock()
+			if n := r.ops[appID]; n > 1 {
+				r.ops[appID] = n - 1
+			} else {
+				delete(r.ops, appID)
+			}
+			r.execLive--
+		})
 	}, nil
 }
 

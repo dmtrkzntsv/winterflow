@@ -340,6 +340,17 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 			return d.processes.List(ctx)
 		}),
 
+		command.TypeAppExec:  handle(d, d.orch.ExecApp),
+		command.TypeExecGet:  handle(d, d.orch.ExecGet),
+		command.TypeExecStop: handle(d, d.orch.ExecStop),
+		command.TypeExecList: handle(d, d.orch.ExecList),
+		command.TypeSettingsGet: handle(d, func(_ context.Context, _ command.SettingsGetRequest) (command.SettingsResponse, error) {
+			return d.orch.GetSettings(), nil
+		}),
+		command.TypeSettingsSave: handle(d, func(_ context.Context, in command.SettingsSaveRequest) (command.SettingsResponse, error) {
+			return d.orch.SaveSettings(in)
+		}),
+
 		command.TypeAgentUpdate: handle(d, func(ctx context.Context, in command.UpdateAgentRequest) (command.UpdateAgentResponse, error) {
 			return d.orch.UpdateAgent(ctx, in)
 		}),

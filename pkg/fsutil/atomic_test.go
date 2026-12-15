@@ -60,3 +60,34 @@ func TestWriteReader(t *testing.T) {
 	}
 	SyncDir(filepath.Join(dir, "missing")) // best effort: no panic
 }
+
+func TestWriteFileAtomic(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sub", "settings.json") // folder made on demand
+	if err := WriteFileAtomic(path, []byte("one"), 0o600, ".settings-*.tmp"); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFileAtomic(path, []byte("two"), 0o640, ".settings-*.tmp"); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(path)
+	info, _ := os.Stat(path)
+	if string(raw) != "two" || info.Mode().Perm() != 0o640 {
+		t.Fatalf("content %q, mode %v", raw, info.Mode())
+	}
+	if entries, _ := os.ReadDir(filepath.Dir(path)); len(entries) != 1 {
+		t.Fatalf("left behind: %v", entries)
+	}
+	// A failed write leaves the old file and no temp file: a folder in the
+	// file's place cannot be replaced by a rename.
+	blocked := filepath.Join(dir, "blocked")
+	if err := os.MkdirAll(filepath.Join(blocked, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFileAtomic(blocked, []byte("x"), 0o600, ".b-*.tmp"); err == nil {
+		t.Fatal("renaming over a non-empty folder must fail")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 2 {
+		t.Fatalf("left behind: %v", entries)
+	}
+}

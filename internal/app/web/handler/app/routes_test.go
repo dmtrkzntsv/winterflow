@@ -41,6 +41,10 @@ func TestRoutes(t *testing.T) {
 		"POST /api/v1/storage/test":             false,
 		"POST /api/v1/storage/save":             false,
 		"POST /api/v1/storage/delete":           false,
+		"POST /api/v1/app/exec/run":             false,
+		"POST /api/v1/app/exec/get-run":         false,
+		"POST /api/v1/app/exec/stop-run":        false,
+		"GET /api/v1/app/exec/get-runs":         false,
 	}
 	got := map[string]bool{}
 	for _, rt := range routes {

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"winterflow/internal/domain/alert"
+	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/dto"
 	"winterflow/internal/domain/metrics"
 	"winterflow/internal/domain/model"
@@ -27,6 +28,7 @@ import (
 	secretreqrepo "winterflow/internal/infra/db/repository/secretreq"
 	serverrepo "winterflow/internal/infra/db/repository/server"
 	serverdomainrepo "winterflow/internal/infra/db/repository/serverdomain"
+	serversettingsrepo "winterflow/internal/infra/db/repository/serversettings"
 	serverstoragerepo "winterflow/internal/infra/db/repository/serverstorage"
 	sharedvarrepo "winterflow/internal/infra/db/repository/sharedvar"
 	templaterepo "winterflow/internal/infra/db/repository/template"
@@ -199,6 +201,11 @@ func TestSQLiteTimestampsAreDateTimeText(t *testing.T) {
 	if err := serverStorages.Upsert(ctx, srv.ID, model.StorageSummary{
 		Name: "disk", Type: model.StorageLocal, Location: "/mnt/usb/winterflow",
 	}); err != nil {
+		t.Fatal(err)
+	}
+
+	settings := must(serversettingsrepo.New(d.Tx, d.Driver))
+	if err := settings.Put(ctx, srv.ID, command.Settings{Exec: command.DefaultExecSettings()}); err != nil {
 		t.Fatal(err)
 	}
 

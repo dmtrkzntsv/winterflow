@@ -21,7 +21,8 @@ func (t *tools) results(s *sdk.Server) {
 		"request_id. Answers the result, status running again, or status unknown (expired after a day, or not "+
 		"this organization's). A failed command is an error with the agent's message. The result is the agent's "+
 		"answer as stored (a get_app result is shown as get_app shows it; a get_app_logs result has every service's "+
-		"lines); a stored result over 1 MiB is cut to fit and says \"truncated\": true.", readOnly, t.getCommandResult)
+		"lines; a run_app_command or stop_app_command_run result is the run's record, without output: read that with "+
+		"get_app_command_run); a stored result over 1 MiB is cut to fit and says \"truncated\": true.", readOnly, t.getCommandResult)
 }
 
 func (t *tools) getCommandResult(ctx context.Context, in commandResultInput) *sdk.CallToolResult {

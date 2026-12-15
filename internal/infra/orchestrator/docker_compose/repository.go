@@ -19,6 +19,8 @@
 //	storages/{name}.json         -- registered storages (0600, secret encrypted)
 //	backups/state.json           -- the backup scheduler's state
 //	backups/tmp/                 -- restore downloads (removed after each restore)
+//	exec/{appID}/                -- app command runs: records and output (0600)
+//	settings.json                -- the agent's settings (exec limits)
 //
 // The folder IS the deployment: compose runs in it directly, every save is a
 // commit, and rollbacks restore old trees as new commits.
@@ -36,8 +38,10 @@ import (
 	"time"
 
 	"winterflow/internal/domain/model"
+	"winterflow/internal/infra/agentsettings"
 	"winterflow/internal/infra/backup/storages"
 	"winterflow/internal/infra/backup/store"
+	"winterflow/internal/infra/execrun"
 	agentvars "winterflow/internal/infra/vars"
 	"winterflow/pkg/config"
 	"winterflow/pkg/logger"
@@ -100,8 +104,13 @@ type Repository struct {
 	// does not begin while one runs.
 	ops map[string]int
 	// updating is set once an agent update is under way (see beginUpdate):
-	// no restore begins then, the agent is about to exit.
+	// no restore or app command begins then, the agent is about to exit.
 	updating bool
+	// execLive counts the live app command runs (see beginExec): an agent
+	// update is refused while one runs. execApp counts them per app (an
+	// entry only while above zero), so a restore names the reason.
+	execLive int
+	execApp  map[string]int
 	// appLocks serialize the writers of an app's committed files (see
 	// lockApp) and the operations on its source/ checkout (lockSource),
 	// under lockMu. An entry lives only while the lock is held or awaited.
@@ -165,6 +174,15 @@ type Repository struct {
 	docker           func(ctx context.Context, args ...string) error
 	helperBinary     func() (string, error)
 	now              func() time.Time
+
+	// exec is the app command run registry ({data}/exec/), nil while app
+	// commands are off (EnableExec not called, or the Docker endpoint is
+	// not a unix socket); settings is the agent's settings file.
+	exec      *execrun.Registry
+	execStore *execrun.Store
+	// execOff is why exec is nil after EnableExec (nil: not called).
+	execOff  error
+	settings *agentsettings.Store
 }
 
 // versionEntry is a cached commit count, valid while HEAD is unchanged.
@@ -200,16 +218,19 @@ func NewRepository(cfg *config.ServerConfig, log *logger.Logger) *Repository {
 		now:              time.Now,
 		restoreWait:      restoreWaitForDelete,
 		diskFree:         statfsFree,
+		settings:         agentsettings.New(cfg.GetAgentDataDir()),
 	}
 	r.runningProjects = r.composeProjectsUp
 	r.redeploy = r.deploy
 	return r
 }
 
-// forgetApp drops an app's in-memory bookkeeping after deletion. The
+// forgetApp drops an app's in-memory bookkeeping after deletion, first
+// closing the run registry to it (its runs stopped and removed). The
 // shared-variable entries are pruned under sharedMu, so a RecomputeStale
 // already running cannot store them again afterwards.
 func (r *Repository) forgetApp(appID string) {
+	r.forgetExec(appID)
 	r.sourceMu.Lock()
 	delete(r.sourceChecks, appID)
 	r.sourceMu.Unlock()

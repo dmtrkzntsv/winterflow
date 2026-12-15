@@ -12,6 +12,8 @@ import (
 type composePS struct {
 	ID       string `json:"ID"`
 	Name     string `json:"Name"`
+	Service  string `json:"Service"`  // the com.docker.compose.service label
+	OneOff   bool   `json:"-"`        // com.docker.compose.oneoff=True: a `compose run` container
 	State    string `json:"State"`    // running | exited | restarting | created | paused | dead
 	ExitCode int    `json:"ExitCode"` // populated when State == exited
 }
@@ -30,6 +32,13 @@ type dockerPS struct {
 
 // composeProjectLabel is the label compose stamps on every container it owns.
 const composeProjectLabel = "com.docker.compose.project"
+
+// The labels naming a container's compose service and marking a one-off
+// (`docker compose run`) container ("True"; "False" otherwise).
+const (
+	composeServiceLabel = "com.docker.compose.service"
+	composeOneOffLabel  = "com.docker.compose.oneoff"
+)
 
 // labelValue extracts one label from docker ps's comma-joined label string.
 func labelValue(labels, key string) string {
@@ -93,6 +102,8 @@ func parseDockerPS(out []byte) (map[string][]composePS, error) {
 		byProject[project] = append(byProject[project], composePS{
 			ID:       c.ID,
 			Name:     c.Names,
+			Service:  labelValue(c.Labels, composeServiceLabel),
+			OneOff:   labelValue(c.Labels, composeOneOffLabel) == "True",
 			State:    c.State,
 			ExitCode: exitCodeFromStatus(c.Status),
 		})
@@ -157,6 +168,8 @@ func toContainerStatuses(lines []composePS) []command.ContainerStatus {
 		out = append(out, command.ContainerStatus{
 			ContainerID: l.ID,
 			Name:        l.Name,
+			Service:     l.Service,
+			OneOff:      l.OneOff,
 			StatusCode:  mapContainerState(l.State, l.ExitCode),
 			ExitCode:    int32(l.ExitCode),
 		})

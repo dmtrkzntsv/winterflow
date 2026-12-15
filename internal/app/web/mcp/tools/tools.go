@@ -6,6 +6,8 @@
 // An agent-bound tool dispatches its command, records it (cmdresult) and
 // waits at most Deps.Wait (50 s) for the outcome; a command still running
 // then answers {status: "running", request_id}, for get_command_result.
+// The one exception is exec.get (a command run's output): it is awaited
+// directly and never recorded, so the output reaches only its caller.
 package tools
 
 import (
@@ -16,6 +18,7 @@ import (
 
 	webmcp "winterflow/internal/app/web/mcp"
 	webutil "winterflow/internal/app/web/util"
+	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/domain/service/status"
 	appuc "winterflow/internal/domain/usecase/app"
@@ -56,6 +59,21 @@ type Deps struct {
 	Wait time.Duration
 	// Now is the secret links' clock (nil: time.Now).
 	Now func() time.Time
+	// PATs and ConnectedApps name the caller in a command run's record
+	// (the token's or the OAuth client's name); nil: "session".
+	PATs          patLister
+	ConnectedApps connectedAppLister
+}
+
+// patLister lists a user's personal access tokens (the authn usecase).
+type patLister interface {
+	ListPATs(ctx context.Context, userID string) ([]model.AccessToken, error)
+}
+
+// connectedAppLister lists a user's OAuth grants with their clients (the
+// authorization server).
+type connectedAppLister interface {
+	ListConnectedApps(ctx context.Context, userID string) ([]model.ConnectedApp, error)
 }
 
 // FromDeps wires the tools over the process's dependencies.
@@ -72,6 +90,8 @@ func FromDeps(d *bootstrap.Deps) Deps {
 			ServerStorageRepository: d.ServerStorageRepository,
 			Servers:                 d.ServerRepository,
 			Instances:               instanceLinks(d),
+			ServerSettings:          d.ServerSettingsRepository,
+			Features:                d.ServerRepository,
 			Log:                     d.Log,
 		}),
 		Dispatcher: d.CommandDispatcher,
@@ -81,7 +101,26 @@ func FromDeps(d *bootstrap.Deps) Deps {
 
 		SecretRequests: d.SecretRequestRepository,
 		WebURL:         webURL(d),
+		PATs:           pats(d),
+		ConnectedApps:  connectedApps(d),
 	}
+}
+
+// pats is d's authn usecase, or a nil interface (never a typed nil).
+func pats(d *bootstrap.Deps) patLister {
+	if d.Authn == nil {
+		return nil
+	}
+	return d.Authn
+}
+
+// connectedApps is d's authorization server, or a nil interface (never a
+// typed nil).
+func connectedApps(d *bootstrap.Deps) connectedAppLister {
+	if d.AuthServer == nil {
+		return nil
+	}
+	return d.AuthServer
 }
 
 // webURL is d's WEB_URL ("" without a config).
@@ -115,7 +154,7 @@ func New(d Deps) webmcp.Register {
 	}
 	t := &tools{Deps: d}
 	t.secrets = secretreq.New(secretreq.Deps{Repo: d.SecretRequests, Orgs: d.Users, Servers: d.Servers, Now: d.Now})
-	return webmcp.Compose(t.servers, t.apps, t.domains, t.docker, t.sharedVars, t.results, t.secretTools)
+	return webmcp.Compose(t.servers, t.apps, t.domains, t.docker, t.sharedVars, t.results, t.secretTools, t.exec)
 }
 
 // handler is a tool's body: its result, never a transport error.

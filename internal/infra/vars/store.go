@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"winterflow/internal/domain/command"
+	"winterflow/pkg/fsutil"
 )
 
 // Store holds the snapshot in memory and on disk.
@@ -89,47 +90,9 @@ func (s *Store) Apply(snap command.SyncVarsRequest) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if err := writeFileAtomic(s.path, raw, 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(s.path, raw, 0o600, ".snapshot-*.tmp"); err != nil {
 		return false, err
 	}
 	s.cur = snap
 	return true, nil
-}
-
-// writeFileAtomic writes data to a temp file beside path, fsyncs it and
-// renames it over path, so a crash leaves either the old or the new file.
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".snapshot-*.tmp")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	defer func() { _ = os.Remove(name) }() // no-op after the rename
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(name, path); err != nil {
-		return err
-	}
-	if d, err := os.Open(dir); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
-	return nil
 }

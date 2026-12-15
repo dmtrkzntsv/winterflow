@@ -2,11 +2,14 @@ import { AppStatusCode } from "@/context/apps-context-base";
 import type { BackupHealth } from "@/lib/backups";
 
 // ContainerStatusWire is one container of an app in a status report
-// (command.ContainerStatus): its compose name, its own status code (the
-// AppStatusCode values), and why it stopped when it did.
+// (command.ContainerStatus): its compose name, its compose service (absent
+// from an older agent), whether `docker compose run` started it, its own
+// status code (the AppStatusCode values), and why it stopped when it did.
 export type ContainerStatusWire = {
   container_id: string;
   name: string;
+  service?: string;
+  one_off?: boolean;
   status_code: number;
   exit_code: number;
   error?: string;

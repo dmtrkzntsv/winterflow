@@ -79,13 +79,13 @@ func main() {
 		log.Warn("ingress manager start", "error", err)
 	}
 
-	features := map[string]bool{
-		"can_install":    true,
-		"can_execute":    true,
-		"can_fetch_logs": true,
-		"can_monitor":    true,
-		"ingress":        ingressManager.Enabled(),
-	}
+	// App commands talk to the Docker daemon's unix socket; the runs a
+	// previous agent left live are swept (at most a minute) before any
+	// command can arrive. The feature exec says this agent knows the exec
+	// commands; without a usable endpoint they answer why.
+	orchestrator.EnableExec(ctx)
+
+	features := appagent.Features(ingressManager.Enabled())
 
 	apps := []*proto.App{
 		{

@@ -1,9 +1,11 @@
 package server
 
 import (
+	"context"
 	"net/http"
 
 	webutil "winterflow/internal/app/web/util"
+	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/domain/service/status"
 	useapp "winterflow/internal/domain/usecase/app"
@@ -14,7 +16,14 @@ type Handler struct {
 	usecase useapp.UseCase
 	status  *status.Cache
 	servers webutil.ServerAccess
+	users   CredentialReader
 	log     *logger.Logger
+}
+
+// CredentialReader reads a user's email for the run records they start
+// (port.UserService satisfies it).
+type CredentialReader interface {
+	GetCredentials(ctx context.Context, userID string) (model.Credentials, error)
 }
 
 type Deps struct {
@@ -32,6 +41,11 @@ type Deps struct {
 	Servers webutil.ServerAccess
 	// Instances knows the apps template instances manage (nil: none do).
 	Instances port.InstanceLinks
+	// Features answers the agents' reported features: the app command
+	// routes need exec (nil: refused).
+	Features port.ServerFeatures
+	// Users names the caller in the runs they start (nil: by user id).
+	Users CredentialReader
 }
 
 func NewHandler(d *Deps) *Handler {
@@ -43,9 +57,10 @@ func NewHandler(d *Deps) *Handler {
 		ServerStorageRepository: d.ServerStorageRepository,
 		Servers:                 d.Servers,
 		Instances:               d.Instances,
+		Features:                d.Features,
 		Log:                     d.Logger,
 	})
-	return &Handler{usecase: *uc, status: d.StatusCache, servers: d.Servers, log: d.Logger}
+	return &Handler{usecase: *uc, status: d.StatusCache, servers: d.Servers, users: d.Users, log: d.Logger}
 }
 
 // authorize resolves the caller and enforces that serverID belongs to one of

@@ -5,7 +5,7 @@ import { serverPath } from "@/lib/server-paths";
 // pre-rebuild URL to its new place.
 
 export type NewAppSource = "template" | "compose" | "git";
-export type AppTab = "overview" | "logs" | "configuration" | "backups" | "metrics" | "settings";
+export type AppTab = "overview" | "logs" | "configuration" | "commands" | "backups" | "metrics" | "settings";
 export type ServerSettingsSection = "general" | "domains" | "storages" | "docker";
 export type OrgSettingsSection =
   | "organization"

@@ -55,6 +55,12 @@ vi.mock("sonner", () => ({ toast: { success: toastSuccess, error: toastError } }
 vi.mock("@/pages/settings-domains", () => ({ DomainsSettings: () => <p>domains page</p> }));
 vi.mock("@/pages/settings-storages", () => ({ StoragesSettings: () => <p>storages page</p> }));
 vi.mock("@/pages/settings-docker", () => ({ DockerSettings: () => <p>docker page</p> }));
+// The Commands section has its own tests; here it shows what it was given.
+vi.mock("@/components/server-settings/commands-settings", () => ({
+  CommandsSettings: (p: { serverId: string; online: boolean; canSave: boolean }) => (
+    <p>{`commands settings of ${p.serverId}: ${p.online ? "online" : "offline"}, ${p.canSave ? "can save" : "read-only"}`}</p>
+  ),
+}));
 
 function renderPage(page: ReactElement) {
   return render(
@@ -100,6 +106,20 @@ describe("server settings pages", () => {
     );
     // The version field waits under Advanced, with what it does.
     expect(screen.queryByLabelText("Version")).not.toBeInTheDocument();
+  });
+
+  it("shows the Commands limits on a server whose agent runs commands, read-only while it is offline", () => {
+    const { unmount } = renderPage(<ServerGeneralPage />);
+    expect(screen.queryByText(/commands settings of/)).not.toBeInTheDocument();
+    unmount();
+    state.server = { ...ALPHA, features: { exec: true, settings: true } };
+    const second = renderPage(<ServerGeneralPage />);
+    expect(screen.getByText("commands settings of s1: online, can save")).toBeInTheDocument();
+    second.unmount();
+    state.online = false;
+    state.server = { ...ALPHA, features: { exec: true } };
+    renderPage(<ServerGeneralPage />);
+    expect(screen.getByText("commands settings of s1: offline, read-only")).toBeInTheDocument();
   });
 
   it("says Offline once the agent is gone, and leaves out what it never reported", () => {

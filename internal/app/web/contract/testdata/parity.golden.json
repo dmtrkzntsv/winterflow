@@ -217,6 +217,7 @@
         "created_by": "<id-6>",
         "detected": {
           "backups": [],
+          "commands": [],
           "expose": [],
           "variables": [],
           "warnings": []

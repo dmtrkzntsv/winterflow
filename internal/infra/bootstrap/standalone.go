@@ -80,6 +80,10 @@ func BootstrapStandalone(ctx context.Context, log *logger.Logger, cfg *config.Se
 	// container's app.
 	agentDispatcher.SetProcesses(appagent.NewProcessLister(sysmetrics.NewProcesses("/", runtime.NumCPU()), statusSnapshot))
 	go appagent.RunBackups(ctx, orchestrator, backups, log)
+	// App commands talk to the Docker daemon's unix socket; the runs a
+	// previous start left live are swept (at most a minute, instant with
+	// none) before the bridge serves a command.
+	orchestrator.EnableExec(ctx)
 	bridge := appagent.NewInProcessBridge(b, cfg, agentDispatcher, log)
 	if err := bridge.Start(ctx); err != nil {
 		log.Fatalf("failed to start in-process bridge: %v", err)
@@ -152,13 +156,7 @@ func publishEmbeddedCapabilities(ctx context.Context, b bus.Bus, serverRepo *ser
 			if point, err := crypto.PublicKeyPointFromCertPath(cfg.GetAgentCertPath()); err == nil {
 				caps["public_key"] = point
 			}
-			features := map[string]bool{
-				"can_install":    true,
-				"can_execute":    true,
-				"can_fetch_logs": true,
-				"can_monitor":    true,
-				"ingress":        ingressEnabled,
-			}
+			features := appagent.Features(ingressEnabled)
 			body, err := json.Marshal(capabilitiesEvent{Capabilities: caps, Features: features})
 			if err != nil {
 				log.Error("marshal embedded capabilities", err)

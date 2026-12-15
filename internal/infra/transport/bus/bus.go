@@ -45,6 +45,11 @@ type CommandMessage struct {
 // bounce from an agent-side failure.
 const ErrAgentNotConnected = "agent not connected"
 
+// ErrDeliveryFailed is the Error of the result a hub publishes when sending
+// a command down an agent's stream failed: the stream broke, and the
+// command may or may not have reached the agent.
+const ErrDeliveryFailed = "failed to deliver command to agent"
+
 // EventKind enumerates the agent-initiated events published on events:<region>.
 type EventKind string
 

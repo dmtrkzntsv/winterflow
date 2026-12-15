@@ -30,10 +30,11 @@ func TestToolsListNames(t *testing.T) {
 	}
 	slices.Sort(names)
 	want := []string{
-		"control_app", "create_domain", "delete_app", "delete_domain", "get_app", "get_app_logs",
+		"control_app", "create_domain", "delete_app", "delete_domain", "get_app", "get_app_command_run", "get_app_logs",
 		"get_app_revisions", "get_app_status", "get_command_result", "get_image_tags", "get_secret_request",
-		"list_apps", "list_domains", "list_networks", "list_servers", "list_shared_variables", "list_volumes",
-		"rename_app", "request_secrets", "rollback_app", "save_app",
+		"list_app_command_runs", "list_app_commands", "list_apps", "list_domains", "list_networks", "list_servers",
+		"list_shared_variables", "list_volumes", "rename_app", "request_secrets", "rollback_app", "run_app_command",
+		"save_app", "stop_app_command_run",
 	}
 	if !slices.Equal(names, want) {
 		t.Fatalf("tools = %v\nwant    %v", names, want)

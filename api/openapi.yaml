@@ -1187,6 +1187,236 @@ paths:
       - backups
       x-operation-result:
         $ref: '#/components/schemas/DeleteRestorePointResponse'
+  /api/v1/app/exec/get-run:
+    post:
+      operationId: appExecGetRun
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExecGetRunRequest'
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AcceptedData'
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: Accepted
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+      security:
+      - bearer: []
+      - cookie: []
+      summary: Read a run's record and its output from an offset
+      tags:
+      - apps
+      x-operation-result:
+        $ref: '#/components/schemas/ExecGetResponse'
+  /api/v1/app/exec/get-runs:
+    get:
+      operationId: appExecGetRuns
+      parameters:
+      - in: query
+        name: server_id
+        required: true
+        schema:
+          type: string
+      - in: query
+        name: app_id
+        required: true
+        schema:
+          type: string
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AcceptedData'
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: Accepted
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+      security:
+      - bearer: []
+      - cookie: []
+      summary: List an app's kept runs, newest first, with the limits and live-run
+        counts
+      tags:
+      - apps
+      x-operation-result:
+        $ref: '#/components/schemas/ExecListResponse'
+  /api/v1/app/exec/run:
+    post:
+      description: '`run_id` is a UUID the client makes: a repeat with the same id
+        starts nothing new and answers the existing run. The result is the run''s
+        record; its output is read with get-run. A declared command''s parameters
+        are checked by the agent. A server whose agent does not serve app commands
+        is a 400. A 4xx means nothing was sent to the agent; a 503 (the command could
+        not be handed on, perhaps after it was) means the run may have started: look
+        for it by `run_id` (get-runs, or a retry with the same `run_id`, which starts
+        nothing new).'
+      operationId: appExecRun
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExecRunRequest'
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AcceptedData'
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: Accepted
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Service Unavailable
+      security:
+      - bearer: []
+      - cookie: []
+      summary: Start a run of an app command (a declared command or a raw argv) in
+        a running container
+      tags:
+      - apps
+      x-operation-result:
+        $ref: '#/components/schemas/Run'
+  /api/v1/app/exec/stop-run:
+    post:
+      operationId: appExecStopRun
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExecStopRunRequest'
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AcceptedData'
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: Accepted
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+      security:
+      - bearer: []
+      - cookie: []
+      summary: Stop a run (SIGTERM, then SIGKILL after 10 s)
+      tags:
+      - apps
+      x-operation-result:
+        $ref: '#/components/schemas/Run'
   /api/v1/app/get-app:
     get:
       operationId: appGetApp
@@ -4956,6 +5186,61 @@ paths:
       summary: Live liveness of the caller's servers
       tags:
       - server
+  /api/v1/server/get-settings:
+    get:
+      description: '`updated_at` is when the agent last reported its settings; null
+        (with the defaults) when it never did.'
+      operationId: serverGetSettings
+      parameters:
+      - description: Target server id.
+        in: query
+        name: server_id
+        required: true
+        schema:
+          description: Target server id.
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    $ref: '#/components/schemas/GetSettingsResponse'
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+      security:
+      - bearer: []
+      - cookie: []
+      summary: A server's agent settings from the API's copy (no agent round-trip)
+      tags:
+      - server
   /api/v1/server/list-shared-variables:
     get:
       operationId: serverListSharedVariables
@@ -5124,6 +5409,62 @@ paths:
       summary: Create or update a server-level shared variable
       tags:
       - variables
+  /api/v1/server/update-settings:
+    post:
+      description: '`exec` replaces the app command limits as a whole. The result
+        is the agent''s whole settings file. A value out of range fails the save and
+        changes nothing (only the agent''s own read of a hand-edited file clamps values,
+        with a `warning`). A server whose agent does not serve settings is a 400.'
+      operationId: serverUpdateSettings
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateSettingsRequest'
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AcceptedData'
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: Accepted
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+      security:
+      - bearer: []
+      - cookie: []
+      summary: Save a server's agent settings
+      tags:
+      - server
+      x-operation-result:
+        $ref: '#/components/schemas/SettingsResponse'
   /api/v1/shared-variables/reload:
     post:
       description: 'Queues, or extends, the org''s vars_reload rollout: the stale
@@ -7815,6 +8156,22 @@ components:
       - expires_at
       - codes_left
       type: object
+    CommandParam:
+      properties:
+        default:
+          type: string
+        description:
+          type: string
+        name:
+          type: string
+        pattern:
+          type: string
+        required:
+          type: boolean
+      required:
+      - name
+      - required
+      type: object
     ConnectedApp:
       properties:
         client_name:
@@ -7849,6 +8206,10 @@ components:
           format: int32
           type: integer
         name:
+          type: string
+        one_off:
+          type: boolean
+        service:
           type: string
         status_code:
           type: integer
@@ -8091,6 +8452,43 @@ components:
           type: string
       required:
       - name
+      type: object
+    DeclaredCommand:
+      properties:
+        argv:
+          items:
+            type: string
+          type:
+          - array
+          - "null"
+        confirm:
+          type: boolean
+        description:
+          type: string
+        label:
+          type: string
+        name:
+          type: string
+        params:
+          items:
+            $ref: '#/components/schemas/CommandParam'
+          type:
+          - array
+          - "null"
+        service:
+          type: string
+        timeout_seconds:
+          type: integer
+        user:
+          type: string
+        workdir:
+          type: string
+      required:
+      - name
+      - service
+      - argv
+      - confirm
+      - params
       type: object
     DeclaredVariable:
       properties:
@@ -8337,6 +8735,12 @@ components:
           type:
           - array
           - "null"
+        commands:
+          items:
+            $ref: '#/components/schemas/DeclaredCommand'
+          type:
+          - array
+          - "null"
         expose:
           items:
             $ref: '#/components/schemas/DetectedExpose'
@@ -8359,6 +8763,7 @@ components:
       - variables
       - expose
       - backups
+      - commands
       - warnings
       type: object
     DetectedBackup:
@@ -8673,6 +9078,129 @@ components:
       - events
       - next_cursor
       type: object
+    ExecGetResponse:
+      properties:
+        dropped_bytes:
+          format: int64
+          type: integer
+        next_offset:
+          format: int64
+          type: integer
+        output:
+          type: string
+        run:
+          $ref: '#/components/schemas/Run'
+      required:
+      - run
+      - output
+      - next_offset
+      - dropped_bytes
+      type: object
+    ExecGetRunRequest:
+      properties:
+        app_id:
+          type: string
+        offset:
+          description: Output byte offset to read from (next_offset of the previous
+            read).
+          format: int64
+          type: integer
+        run_id:
+          type: string
+        server_id:
+          type: string
+      type: object
+    ExecListResponse:
+      properties:
+        limits:
+          $ref: '#/components/schemas/ExecSettings'
+        running_app:
+          type: integer
+        running_server:
+          type: integer
+        runs:
+          items:
+            $ref: '#/components/schemas/Run'
+          type:
+          - array
+          - "null"
+      required:
+      - runs
+      - limits
+      - running_app
+      - running_server
+      type: object
+    ExecRunRequest:
+      properties:
+        app_id:
+          type: string
+        argv:
+          description: Argv of a raw run.
+          items:
+            type: string
+          type: array
+        command:
+          description: A command the app's x-winterflow.commands declares.
+          type: string
+        params:
+          additionalProperties:
+            type: string
+          description: The declared command's parameter values.
+          type: object
+        run_id:
+          description: A UUID the client makes; the same id again starts nothing new.
+          type: string
+        server_id:
+          type: string
+        service:
+          description: Compose service of a raw run.
+          type: string
+        timeout_seconds:
+          description: '0 or absent: the server''s limit.'
+          type: integer
+        user:
+          type: string
+        workdir:
+          type: string
+      type: object
+    ExecSettings:
+      properties:
+        output_bytes:
+          format: int64
+          type: integer
+        per_app:
+          type: integer
+        per_server:
+          type: integer
+        timeout_seconds:
+          type: integer
+      required:
+      - timeout_seconds
+      - output_bytes
+      - per_app
+      - per_server
+      type: object
+    ExecSettingsInput:
+      properties:
+        output_bytes:
+          format: int64
+          type: integer
+        per_app:
+          type: integer
+        per_server:
+          type: integer
+        timeout_seconds:
+          type: integer
+      type: object
+    ExecStopRunRequest:
+      properties:
+        app_id:
+          type: string
+        run_id:
+          type: string
+        server_id:
+          type: string
+      type: object
     ExposedPort:
       properties:
         bind:
@@ -8749,6 +9277,12 @@ components:
           type: string
         backups_error:
           type: string
+        commands:
+          items:
+            $ref: '#/components/schemas/DeclaredCommand'
+          type:
+          - array
+          - "null"
         declared_variables:
           items:
             $ref: '#/components/schemas/DeclaredVariable'
@@ -8769,6 +9303,7 @@ components:
           type: array
       required:
       - app
+      - commands
       type: object
     GetAppsResponse:
       properties:
@@ -8864,6 +9399,19 @@ components:
           - "null"
       required:
       - servers
+      type: object
+    GetSettingsResponse:
+      properties:
+        settings:
+          $ref: '#/components/schemas/Settings'
+        updated_at:
+          format: date-time
+          type:
+          - "null"
+          - string
+      required:
+      - settings
+      - updated_at
       type: object
     GetStoragesResponse:
       properties:
@@ -10273,6 +10821,75 @@ components:
       - enabled
       - created_at
       type: object
+    Run:
+      properties:
+        app_id:
+          type: string
+        argv:
+          items:
+            type: string
+          type:
+          - array
+          - "null"
+        argv_truncated:
+          type: boolean
+        command:
+          type: string
+        container_id:
+          type: string
+        ended_at:
+          format: date-time
+          type:
+          - "null"
+          - string
+        error:
+          type: string
+        exec_id:
+          type: string
+        exit_code:
+          type:
+          - "null"
+          - integer
+        output_bytes:
+          format: int64
+          type: integer
+        output_lost:
+          type: boolean
+        run_id:
+          type: string
+        service:
+          type: string
+        started_at:
+          format: date-time
+          type: string
+        started_by:
+          type: string
+        status:
+          type: string
+        timeout_seconds:
+          type: integer
+        truncated:
+          type: boolean
+        user:
+          type: string
+        workdir:
+          type: string
+      required:
+      - run_id
+      - app_id
+      - service
+      - command
+      - argv
+      - status
+      - exit_code
+      - started_at
+      - ended_at
+      - timeout_seconds
+      - output_bytes
+      - truncated
+      - output_lost
+      - started_by
+      type: object
     RunBackupRequest:
       properties:
         app_id:
@@ -10847,6 +11464,22 @@ components:
         new_password:
           type: string
       type: object
+    Settings:
+      properties:
+        exec:
+          $ref: '#/components/schemas/ExecSettings'
+      required:
+      - exec
+      type: object
+    SettingsResponse:
+      properties:
+        settings:
+          $ref: '#/components/schemas/Settings'
+        warning:
+          type: string
+      required:
+      - settings
+      type: object
     SignInProvider:
       properties:
         id:
@@ -11392,6 +12025,13 @@ components:
         icon:
           type: string
         name:
+          type: string
+      type: object
+    UpdateSettingsRequest:
+      properties:
+        exec:
+          $ref: '#/components/schemas/ExecSettingsInput'
+        server_id:
           type: string
       type: object
     UpgradeInstanceRequest:

@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Disclosure } from "@/components/disclosure";
 import { PageHeader } from "@/components/page-header";
+import { CommandsSettings } from "@/components/server-settings/commands-settings";
 import { Section } from "@/components/section";
 import { StatusPill } from "@/components/status";
 import { Button } from "@/components/ui/button";
@@ -167,7 +168,8 @@ function RemoveServer({ id, name }: { id: string; name: string }) {
 
 // ServerGeneralPage is the server's General page: its name, whether its
 // agent is connected, what the agent reported about the machine (read-only:
-// the API has no rename) and the agent update.
+// the API has no rename), the limits of app commands (an agent that runs
+// them) and the agent update.
 export function ServerGeneralPage() {
   const docker = useDocker();
   const { activeServer, statusByServer } = useServers();
@@ -194,6 +196,14 @@ export function ServerGeneralPage() {
           ))}
         </dl>
       </Section>
+      {activeServer.features?.exec ? (
+        <CommandsSettings
+          key={`commands-${activeServer.id}`}
+          serverId={activeServer.id}
+          online={isStandalone || statusByServer[activeServer.id] === "online"}
+          canSave={!!activeServer.features?.settings}
+        />
+      ) : null}
       <AgentUpdate key={activeServer.id} docker={docker} running={caps.version ?? ""} />
       {isStandalone ? null : <RemoveServer key={`remove-${activeServer.id}`} id={activeServer.id} name={activeServer.name} />}
     </div>

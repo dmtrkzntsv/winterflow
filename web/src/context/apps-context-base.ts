@@ -1,5 +1,6 @@
 import { createContext } from "react";
 
+import type { DeclaredCommand } from "@/lib/app-commands";
 import type { ContainerStatusWire } from "@/lib/app-status";
 import type { BackupHealth, BackupTargets, EffectiveBackup } from "@/lib/backups";
 import type { DeclaredVariable, ExposedPort, StorageVariable } from "@/types/app-config";
@@ -169,6 +170,9 @@ export type AppDetailPayload = {
   declared_variables?: DeclaredVariable[] | null;
   expose?: ExposedPort[] | null;
   x_winterflow_warnings?: string[] | null;
+  // The commands the compose files declare (x-winterflow.commands), sorted
+  // by name; absent from an older agent.
+  commands?: DeclaredCommand[] | null;
   revision: number;
   available_revisions: number[] | null;
 };

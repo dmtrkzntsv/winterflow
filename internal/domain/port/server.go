@@ -34,7 +34,9 @@ type ServerRepository interface {
 	// TouchLastSeen records that a server reported in (durable info).
 	TouchLastSeen(ctx context.Context, serverID string) error
 
-	// SaveCapabilities upserts a server's capabilities and features.
+	// SaveCapabilities upserts a server's capabilities and features;
+	// features is the agent's whole report (a feature absent from it is
+	// disabled).
 	SaveCapabilities(ctx context.Context, serverID string, capabilities map[string]string, features map[string]bool) error
 
 	// GetServerUserIDs returns the user ids of every member of the org that
@@ -67,6 +69,13 @@ type ServerRepository interface {
 	CountServersByHub(ctx context.Context) (map[string]int, error)
 
 	ServerOwnership
+	ServerFeatures
+}
+
+// ServerFeatures answers one agent-reported feature flag by server id: no
+// row, or a disabled one, is false with a nil error.
+type ServerFeatures interface {
+	ServerHasFeature(ctx context.Context, serverID, name string) (bool, error)
 }
 
 // ServerOwnership answers whether a server belongs to one of a user's

@@ -144,6 +144,9 @@ type GetAppResponse struct {
 	DeclaredVariables   []xwinterflow.DeclaredVariable `json:"declared_variables,omitempty"`
 	Expose              []ExposedPort                  `json:"expose,omitempty"`
 	XWinterflowWarnings []string                       `json:"x_winterflow_warnings,omitempty"`
+	// Commands are the commands the compose files declare under
+	// x-winterflow, sorted by name.
+	Commands []xwinterflow.DeclaredCommand `json:"commands"`
 }
 
 // ExposedPort is one x-winterflow expose entry with its host port.
@@ -211,11 +214,19 @@ const (
 )
 
 type ContainerStatus struct {
-	ContainerID string              `json:"container_id"`
-	Name        string              `json:"name"`
-	StatusCode  ContainerStatusCode `json:"status_code"`
-	ExitCode    int32               `json:"exit_code"`
-	Error       string              `json:"error,omitempty"`
+	ContainerID string `json:"container_id"`
+	Name        string `json:"name"`
+	// Service is the container's compose service (its
+	// com.docker.compose.service label), which a container_name hides from
+	// Name; empty from an agent that predates it.
+	Service string `json:"service,omitempty"`
+	// OneOff marks a container `docker compose run` started (the
+	// com.docker.compose.oneoff label True): never a target of an app
+	// command.
+	OneOff     bool                `json:"one_off,omitempty"`
+	StatusCode ContainerStatusCode `json:"status_code"`
+	ExitCode   int32               `json:"exit_code"`
+	Error      string              `json:"error,omitempty"`
 }
 
 type AppStatus struct {

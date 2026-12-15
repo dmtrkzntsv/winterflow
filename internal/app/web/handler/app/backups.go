@@ -85,9 +85,16 @@ type serverBody interface {
 // server_id: it decodes and validates the body (400 with the reason),
 // authorizes the caller for the server (401/403), dispatches, and answers
 // 202 with the request id. A rejection by the usecase (model.ErrRejected)
-// is a 400 with its message.
+// is a 400 with its message; any other failure is a 400 "failed to <what>".
 func dispatchServerBody[T serverBody](h *Handler, w http.ResponseWriter, r *http.Request, what string,
 	dispatch func(ctx context.Context, userID, serverID string, req T) (string, error)) {
+	dispatchServerBodyFailing(h, w, r, what, http.StatusBadRequest, dispatch)
+}
+
+// dispatchServerBodyFailing is dispatchServerBody answering a failure that
+// is not a rejection with failStatus.
+func dispatchServerBodyFailing[T serverBody](h *Handler, w http.ResponseWriter, r *http.Request, what string,
+	failStatus int, dispatch func(ctx context.Context, userID, serverID string, req T) (string, error)) {
 	userID, ok := webutil.RequireUser(w, r)
 	if !ok {
 		return
@@ -113,7 +120,7 @@ func dispatchServerBody[T serverBody](h *Handler, w http.ResponseWriter, r *http
 			webutil.Error(w, err.Error(), nil)
 			return
 		}
-		webutil.Error(w, "failed to "+what, nil)
+		webutil.ErrorStatus(w, failStatus, "failed to "+what)
 		return
 	}
 	accepted(w, what+" dispatched", reqID)

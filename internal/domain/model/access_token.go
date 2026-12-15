@@ -31,12 +31,14 @@ const (
 )
 
 // Principal is who an authenticated request acts as, and through which
-// token.
+// token. GrantID is an OAuth access token's grant (its client names the
+// caller), empty for other kinds.
 type Principal struct {
 	UserID  string
 	TokenID string
 	Kind    TokenKind
 	Scope   string
+	GrantID string
 }
 
 // AccessToken is a stored access token. The raw token is never stored, only

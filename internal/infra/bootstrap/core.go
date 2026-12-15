@@ -30,6 +30,7 @@ import (
 	secretreqrepo "winterflow/internal/infra/db/repository/secretreq"
 	serverrepo "winterflow/internal/infra/db/repository/server"
 	serverdomainrepo "winterflow/internal/infra/db/repository/serverdomain"
+	serversettingsrepo "winterflow/internal/infra/db/repository/serversettings"
 	serverstoragerepo "winterflow/internal/infra/db/repository/serverstorage"
 	sharedvarrepo "winterflow/internal/infra/db/repository/sharedvar"
 	templaterepo "winterflow/internal/infra/db/repository/template"
@@ -109,6 +110,7 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 	startEventsSubscriber(ctx, b, statusCache, r.server, nm, cfg, log, indexSyncs{
 		newDomainSync(ctx, dispatcher, r.serverDomain, log),
 		newStorageSync(ctx, dispatcher, r.serverStorage, log),
+		newSettingsSync(ctx, dispatcher, r.serverSettings, log),
 	}, vars, ms, latest, al.evaluator)
 
 	// The rollout queue is built here (one value for the routes and the
@@ -142,6 +144,7 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 		AppDomainRepository:      r.appDomain,
 		ServerDomainRepository:   r.serverDomain,
 		ServerStorageRepository:  r.serverStorage,
+		ServerSettingsRepository: r.serverSettings,
 		SharedVariableRepository: r.sharedVar,
 		TemplateRepository:       r.template,
 		CatalogRepository:        r.template,
@@ -168,25 +171,26 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 
 // repos are the DB repositories, built for the connection's driver.
 type repos struct {
-	user          *userrepo.Repo
-	accessToken   *accesstokenrepo.Repo
-	signIn        *oauthloginrepo.Repo
-	authServer    *authserverrepo.Repo
-	server        *serverrepo.Repo
-	app           *apprepo.Repo
-	appDomain     *appdomainrepo.Repo
-	serverDomain  *serverdomainrepo.Repo
-	serverStorage *serverstoragerepo.Repo
-	metric        *metricrepo.Repo
-	sharedVar     *sharedvarrepo.Repo
-	template      *templaterepo.Repo
-	rollout       *rolloutrepo.Repo
-	alert         *alertrepo.Repo
-	enrollment    *enrollmentrepo.Repo
-	hubToken      *hubtokenrepo.Repo
-	hubCert       *hubcertrepo.Repo
-	cmdResult     *cmdresultrepo.Repo
-	secretReq     *secretreqrepo.Repo
+	user           *userrepo.Repo
+	accessToken    *accesstokenrepo.Repo
+	signIn         *oauthloginrepo.Repo
+	authServer     *authserverrepo.Repo
+	server         *serverrepo.Repo
+	app            *apprepo.Repo
+	appDomain      *appdomainrepo.Repo
+	serverDomain   *serverdomainrepo.Repo
+	serverStorage  *serverstoragerepo.Repo
+	serverSettings *serversettingsrepo.Repo
+	metric         *metricrepo.Repo
+	sharedVar      *sharedvarrepo.Repo
+	template       *templaterepo.Repo
+	rollout        *rolloutrepo.Repo
+	alert          *alertrepo.Repo
+	enrollment     *enrollmentrepo.Repo
+	hubToken       *hubtokenrepo.Repo
+	hubCert        *hubcertrepo.Repo
+	cmdResult      *cmdresultrepo.Repo
+	secretReq      *secretreqrepo.Repo
 }
 
 func newRepos(conn *db.DB, log *logger.Logger) (repos, error) {
@@ -219,6 +223,9 @@ func newRepos(conn *db.DB, log *logger.Logger) (repos, error) {
 		return r, err
 	}
 	if r.serverStorage, err = serverstoragerepo.New(conn.Tx, conn.Driver, log); err != nil {
+		return r, err
+	}
+	if r.serverSettings, err = serversettingsrepo.New(conn.Tx, conn.Driver); err != nil {
 		return r, err
 	}
 	if r.metric, err = metricrepo.New(conn.Tx, conn.Driver, log); err != nil {

@@ -4,6 +4,7 @@ import (
 	"os"
 	"runtime"
 
+	"winterflow/internal/domain/command"
 	"winterflow/pkg/sysinfo"
 	"winterflow/pkg/version"
 )
@@ -32,4 +33,20 @@ func HostCapabilities(diskPath string) map[string]string {
 		}
 	}
 	return caps
+}
+
+// Features are the features every agent build reports, the standalone
+// binary's embedded agent included. exec means the agent knows the exec
+// commands and the x-winterflow commands key, whatever its Docker endpoint:
+// on one it cannot use, the commands answer why.
+func Features(ingressEnabled bool) map[string]bool {
+	return map[string]bool{
+		"can_install":           true,
+		"can_execute":           true,
+		"can_fetch_logs":        true,
+		"can_monitor":           true,
+		"ingress":               ingressEnabled,
+		command.FeatureExec:     true,
+		command.FeatureSettings: true,
+	}
 }

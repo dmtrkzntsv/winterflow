@@ -170,8 +170,10 @@ func (g *Registry) History(cursor string) (command.ExecHistoryResponse, error) {
 // historyApp is an app's runs for History, newest first: a tracked run as
 // the registry holds it, an unsaved final record from memory, the rest from
 // disk. A record that reads live on disk but is no longer tracked is read
-// again (a run that just ended wrote its end before it let go); one still
-// live is a stale record (the sweep could not rewrite it) and left out.
+// again (a run that just ended wrote its end before it let go): one gone
+// meanwhile or still live (a stale record the sweep could not rewrite) is
+// left out; a failed read fails the page, since a run left out could be
+// marked lost.
 func (g *Registry) historyApp(app string) ([]command.Run, error) {
 	g.mu.Lock()
 	closed := g.closed[app]
@@ -201,7 +203,11 @@ func (g *Registry) historyApp(app string) ([]command.Run, error) {
 		stored[i] = g.view(lv)
 	}
 	for _, i := range reread {
-		if r, ok, err := g.store.Get(app, stored[i].RunID); err == nil && ok {
+		r, ok, err := g.reread(app, stored[i].RunID)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
 			stored[i] = r
 		}
 	}

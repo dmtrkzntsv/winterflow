@@ -384,6 +384,28 @@ func TestHistoryAfterSweep(t *testing.T) {
 	}
 }
 
+// A record that reads live on disk but is no longer tracked is read again:
+// a failed reread fails the page (left out, the run could be marked lost),
+// a record that is simply gone is left out.
+func TestHistoryRereadFails(t *testing.T) {
+	h := newHarness(t, "", true)
+	if err := h.store.Put(command.Run{RunID: runA, AppID: "app-1", Service: "web", Argv: []string{"x"},
+		Status: command.RunRunning, StartedAt: time.Now(), TimeoutSeconds: 300}); err != nil {
+		t.Fatal(err)
+	}
+	h.g.reread = func(string, string) (command.Run, bool, error) {
+		return command.Run{}, false, errors.New("disk read failed")
+	}
+	if p, err := h.g.History(""); err == nil {
+		t.Fatalf("history %+v, want an error", p)
+	}
+	h.g.reread = func(string, string) (command.Run, bool, error) { return command.Run{}, false, nil }
+	p, err := h.g.History("")
+	if err != nil || len(p.Runs) != 0 {
+		t.Fatalf("history %+v %v, want no runs", p, err)
+	}
+}
+
 // An ended run whose final record could not be written is in the history
 // as ended, from memory.
 func TestHistoryHasUnsavedRecords(t *testing.T) {

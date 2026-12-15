@@ -210,6 +210,9 @@ type Registry struct {
 	helpers chan struct{}
 	// after is the kill retry's wait (tests record the durations).
 	after func(time.Duration) <-chan time.Time
+	// reread is History's second read of a record (store.Get; tests fail
+	// it).
+	reread func(appID, runID string) (command.Run, bool, error)
 
 	mu     sync.Mutex
 	runs   map[runKey]*live
@@ -242,6 +245,7 @@ func NewRegistry(life context.Context, store *Store, eng Engine, kill Killer, ad
 		tm:      tm,
 		helpers: make(chan struct{}, max(tm.helperSlots, 1)),
 		after:   time.After,
+		reread:  store.Get,
 		runs:    map[runKey]*live{},
 		closed:  map[string]bool{},
 		unsaved: map[runKey]command.Run{},

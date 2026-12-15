@@ -25,7 +25,9 @@ vi.mock("@/context/use-apps", () => ({
     containersByApp: {
       a1: [
         { container_id: "c1", name: "wf-a1-app-1", status_code: 1, exit_code: 0 },
-        { container_id: "c2", name: "wf-a1-cron-1", status_code: 1, exit_code: 0 },
+        // A container_name: the service comes from the agent's report.
+        { container_id: "c2", name: "my-cron", service: "cron", status_code: 1, exit_code: 0 },
+        { container_id: "c4", name: "wf-a1-app-run-1a2b", service: "migrate", one_off: true, status_code: 1, exit_code: 0 },
         { container_id: "c3", name: "wf-a1-old-1", status_code: 5, exit_code: 0 },
       ],
     },
@@ -196,7 +198,7 @@ describe("AppCommandsTab", () => {
     await user.type(screen.getByLabelText("Command"), `php occ user:add "Ann B" $HOME`);
     const chips = screen.getByRole("list", { name: "Arguments" });
     expect(within(chips).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["php", "occ", "user:add", "Ann B", "$HOME"]);
-    // The running containers' services and the declared ones.
+    // The running containers' services (never a one-off's) and the declared ones.
     await user.click(screen.getByRole("combobox", { name: "Service" }));
     expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["app", "cron"]);
     await user.click(screen.getByRole("option", { name: "cron" }));

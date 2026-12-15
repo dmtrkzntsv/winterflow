@@ -214,11 +214,19 @@ const (
 )
 
 type ContainerStatus struct {
-	ContainerID string              `json:"container_id"`
-	Name        string              `json:"name"`
-	StatusCode  ContainerStatusCode `json:"status_code"`
-	ExitCode    int32               `json:"exit_code"`
-	Error       string              `json:"error,omitempty"`
+	ContainerID string `json:"container_id"`
+	Name        string `json:"name"`
+	// Service is the container's compose service (its
+	// com.docker.compose.service label), which a container_name hides from
+	// Name; empty from an agent that predates it.
+	Service string `json:"service,omitempty"`
+	// OneOff marks a container `docker compose run` started (the
+	// com.docker.compose.oneoff label True): never a target of an app
+	// command.
+	OneOff     bool                `json:"one_off,omitempty"`
+	StatusCode ContainerStatusCode `json:"status_code"`
+	ExitCode   int32               `json:"exit_code"`
+	Error      string              `json:"error,omitempty"`
 }
 
 type AppStatus struct {

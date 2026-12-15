@@ -33,7 +33,9 @@ func TestExecDockerRunStopTimeout(t *testing.T) {
 		t.Fatal("app commands are off on a unix socket endpoint")
 	}
 	appID := "exec-itg-" + strconv.FormatInt(time.Now().UnixNano(), 36)
-	compose := "services:\n  app:\n    image: " + helper.Image + "\n    user: \"1000\"\n    command: [sleep, \"600\"]\n"
+	// A container_name hides the service from the container's name: the
+	// status still reports it, and a run still finds the container.
+	compose := "services:\n  app:\n    image: " + helper.Image + "\n    container_name: " + appID + "-box\n    user: \"1000\"\n    command: [sleep, \"600\"]\n"
 	ctx, cancelCtx := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancelCtx()
 	t.Cleanup(func() {
@@ -51,6 +53,19 @@ func TestExecDockerRunStopTimeout(t *testing.T) {
 	container := dockerT(t, "ps", "-q", "--filter", "label=com.docker.compose.project="+projectName(appID))
 	if container == "" {
 		t.Fatal("the app's container is not running")
+	}
+	report, err := r.StatusReport(ctx)
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	var reported []command.ContainerStatus
+	for _, a := range report.Apps {
+		if a.AppID == appID {
+			reported = a.Containers
+		}
+	}
+	if len(reported) != 1 || reported[0].Name != appID+"-box" || reported[0].Service != "app" || reported[0].OneOff {
+		t.Fatalf("status containers %+v, want %s-box of service app", reported, appID)
 	}
 
 	raw := func(runID string, timeout int, argv ...string) command.Run {

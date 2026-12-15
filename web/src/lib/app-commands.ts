@@ -6,6 +6,7 @@
 import { apiBase } from "@/config";
 import { AppStatusCode } from "@/context/apps-context-base";
 import { ApiError, apiFetch, createJsonClient, dispatchCommand, jsonPost, readApiError } from "@/lib/api";
+import type { ContainerStatusWire } from "@/lib/app-status";
 import { matchesPattern } from "@/lib/declared-variables";
 import type { StatusTone } from "@/lib/status";
 
@@ -276,13 +277,25 @@ function clock(secs: number): string {
 }
 
 // serviceNames are the compose services of an app's running containers
+// and those its declared commands name, sorted. A container's service is
+// the one the agent reports (its compose label, whatever container_name
+// says); from an older agent that reports none it is read from the name
 // (the project prefix wf-<appId>- and the replica suffix dropped, as
-// serviceLabels does) and those its declared commands name, sorted.
-export function serviceNames(appId: string, containers: { name: string; status_code: number }[], commands?: DeclaredCommand[] | null): string[] {
+// serviceLabels does). `docker compose run` containers are never a run's
+// target, so they are left out.
+export function serviceNames(
+  appId: string,
+  containers: Pick<ContainerStatusWire, "name" | "service" | "one_off" | "status_code">[],
+  commands?: DeclaredCommand[] | null,
+): string[] {
   const prefix = `wf-${appId}-`;
   const names = new Set<string>();
   for (const c of containers) {
-    if (c.status_code !== AppStatusCode.Active) continue;
+    if (c.status_code !== AppStatusCode.Active || c.one_off) continue;
+    if (c.service) {
+      names.add(c.service);
+      continue;
+    }
     const base = c.name.startsWith(prefix) ? c.name.slice(prefix.length) : c.name;
     names.add(base.replace(/-\d+$/, ""));
   }

@@ -8198,6 +8198,10 @@ components:
           type: integer
         name:
           type: string
+        one_off:
+          type: boolean
+        service:
+          type: string
         status_code:
           type: integer
       required:

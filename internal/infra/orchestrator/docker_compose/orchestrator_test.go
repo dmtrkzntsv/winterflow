@@ -1,6 +1,9 @@
 package dockercompose
 
 import (
+	"encoding/json"
+	"reflect"
+	"strings"
 	"testing"
 
 	"winterflow/internal/domain/command"
@@ -88,6 +91,43 @@ func TestParseDockerPS(t *testing.T) {
 	// Malformed line.
 	if _, err := parseDockerPS([]byte("{\"ID\":\"abc\"}\n{broken")); err == nil {
 		t.Error("expected error for malformed ndjson line")
+	}
+}
+
+// TestStatusServiceLabels: each container reports its compose service from
+// its label, whatever its name (a container_name, replicas), and a
+// `compose run` one-off is marked; all of them stay in the status.
+func TestStatusServiceLabels(t *testing.T) {
+	ndjson := `{"ID":"a","Names":"my-postgres","State":"running","Status":"Up 1 hour","Labels":"com.docker.compose.project=wf-app1,com.docker.compose.service=db,com.docker.compose.oneoff=False"}
+{"ID":"b","Names":"wf-app1-web-1","State":"running","Status":"Up 1 hour","Labels":"com.docker.compose.oneoff=False,com.docker.compose.service=web,com.docker.compose.project=wf-app1,com.docker.compose.container-number=1"}
+{"ID":"c","Names":"wf-app1-web-2","State":"running","Status":"Up 1 hour","Labels":"com.docker.compose.project=wf-app1,com.docker.compose.service=web,com.docker.compose.oneoff=False,com.docker.compose.container-number=2"}
+{"ID":"d","Names":"wf-app1-web-run-1a2b3c","State":"running","Status":"Up 1 minute","Labels":"com.docker.compose.project=wf-app1,com.docker.compose.service=web,com.docker.compose.oneoff=True"}
+{"ID":"e","Names":"wf-app1-old-1","State":"running","Status":"Up 1 hour","Labels":"com.docker.compose.project=wf-app1"}`
+	byProject, err := parseDockerPS([]byte(ndjson))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := toContainerStatuses(byProject["wf-app1"])
+	want := []command.ContainerStatus{
+		{ContainerID: "a", Name: "my-postgres", Service: "db", StatusCode: command.ContainerStatusActive},
+		{ContainerID: "b", Name: "wf-app1-web-1", Service: "web", StatusCode: command.ContainerStatusActive},
+		{ContainerID: "c", Name: "wf-app1-web-2", Service: "web", StatusCode: command.ContainerStatusActive},
+		{ContainerID: "d", Name: "wf-app1-web-run-1a2b3c", Service: "web", OneOff: true, StatusCode: command.ContainerStatusActive},
+		// No service label (not compose's own): no service, not a one-off.
+		{ContainerID: "e", Name: "wf-app1-old-1", StatusCode: command.ContainerStatusActive},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("statuses\n got %+v\nwant %+v", got, want)
+	}
+	// On the wire: omitted when empty, so an older API or browser reads
+	// what it always did.
+	b, err := json.Marshal(got[4])
+	if err != nil || strings.Contains(string(b), "service") || strings.Contains(string(b), "one_off") {
+		t.Fatalf("wire %s, %v", b, err)
+	}
+	b, _ = json.Marshal(got[3])
+	if !strings.Contains(string(b), `"service":"web","one_off":true`) {
+		t.Fatalf("wire %s", b)
 	}
 }
 

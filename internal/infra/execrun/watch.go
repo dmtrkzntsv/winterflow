@@ -233,11 +233,11 @@ func (g *Registry) watch(lv *live) {
 				if err == nil {
 					g.markRunning(lv)
 				} else {
-					switch g.launchState(rec.ExecID) {
+					switch l := g.launchState(rec.ExecID); l {
 					case launched:
 						g.markRunning(lv)
-					case notLaunched:
-						finish(final{status: command.RunLost, errText: err.Error(), startErr: err})
+					case notLaunched, launchGone:
+						finish(final{status: command.RunLost, errText: err.Error(), startErr: err, neverStarted: l == notLaunched})
 						return
 					default:
 						pendingStart = err
@@ -260,12 +260,12 @@ func (g *Registry) watch(lv *live) {
 
 		case <-pollC:
 			if pendingStart != nil {
-				switch g.launchState(rec.ExecID) {
+				switch l := g.launchState(rec.ExecID); l {
 				case launched:
 					pendingStart = nil
 					g.markRunning(lv)
-				case notLaunched:
-					finish(final{status: command.RunLost, errText: pendingStart.Error(), startErr: pendingStart})
+				case notLaunched, launchGone:
+					finish(final{status: command.RunLost, errText: pendingStart.Error(), startErr: pendingStart, neverStarted: l == notLaunched})
 					return
 				default:
 					pollC = time.After(g.tm.inspectEvery)
@@ -315,14 +315,16 @@ type launch int
 const (
 	launchUnknown launch = iota // the inspect failed
 	launched                    // running or ended
-	notLaunched                 // created and never started, or gone
+	notLaunched                 // created and never started, on both reads
+	launchGone                  // the daemon no longer knows it: it may have run
 )
 
 // launchState inspects an exec whose start answered an error: the error may
 // have come after the request reached the daemon, which may launch it a
-// moment later. Not launched takes two reads inspectEvery apart (as the
-// sweep's neverLaunched); Start answers starting if that outlasts its
-// bound.
+// moment later. Not launched takes two reads inspectEvery apart that both
+// read it created and never started (as the sweep's neverLaunched); an exec
+// the daemon does not know on either read is gone, and may have run. Start
+// answers starting if that outlasts its bound.
 func (g *Registry) launchState(execID string) launch {
 	read := func() launch {
 		ictx, cancel := context.WithTimeout(g.life, g.tm.callBound)
@@ -331,14 +333,17 @@ func (g *Registry) launchState(execID string) launch {
 		switch {
 		case err != nil:
 			return launchUnknown
-		case st.Found && (st.Running || st.ExitCode != nil):
+		case !st.Found:
+			return launchGone
+		case st.Running || st.ExitCode != nil:
 			return launched
 		default:
 			return notLaunched
 		}
 	}
-	if l := read(); l != notLaunched {
-		return l
+	first := read()
+	if first == launched || first == launchUnknown {
+		return first
 	}
 	t := time.NewTimer(g.tm.inspectEvery)
 	defer t.Stop()
@@ -347,7 +352,11 @@ func (g *Registry) launchState(execID string) launch {
 	case <-g.life.Done():
 		return launchUnknown
 	}
-	return read()
+	second := read()
+	if second == notLaunched && first == launchGone {
+		return launchGone
+	}
+	return second
 }
 
 // errorTextMax bounds a run's error text.

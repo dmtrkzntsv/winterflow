@@ -349,17 +349,21 @@ func (g *Registry) SecretContainers(since time.Time) []string {
 		}
 	}
 	for id, t := range g.secretEnded {
-		if !t.Before(since) && time.Since(t) <= secretKeep {
+		if time.Since(t) > secretKeep {
+			delete(g.secretEnded, id)
+		} else if !t.Before(since) {
 			add(id)
 		}
 	}
 	return ids
 }
 
-// startFailed reports a run that ends without ever having run: it never
-// left starting and has no exit code.
-func startFailed(prev command.RunStatus, code *int) bool {
-	return prev == command.RunStarting && code == nil
+// startFailed reports a run that ends provably without ever having run: it
+// never left starting, has no exit code, and its end says why it never
+// started (no exec was created, or the daemon read it created and never
+// started). A run that may have run is never marked.
+func startFailed(prev command.RunStatus, code *int, neverStarted bool) bool {
+	return neverStarted && prev == command.RunStarting && code == nil
 }
 
 // view is lv's record as an answer would show it: a live run's output
@@ -480,7 +484,7 @@ func (g *Registry) Start(ctx context.Context, in StartInput) (command.Run, error
 	// A same-id run that ended between the read above and the reservation
 	// wrote its record before it let its slot go.
 	if old, ok, err := g.store.Get(r.AppID, r.RunID); err != nil || ok {
-		g.end(lv, final{status: command.RunLost, startErr: errors.New("duplicate")})
+		g.end(lv, final{status: command.RunLost, startErr: errors.New("duplicate"), neverStarted: true})
 		if err != nil {
 			return command.Run{}, fmt.Errorf("%w (%v)", ErrRecordUnsure, err)
 		}
@@ -613,10 +617,11 @@ func (g *Registry) dockerErr(lv *live, err error) error {
 	return err
 }
 
-// failStart ends a run whose start failed before its watcher began: a
-// record already written is rewritten as lost with the error.
+// failStart ends a run whose start failed before its watcher began (so
+// before its exec, if any, was started): a record already written is
+// rewritten as lost with the error.
 func (g *Registry) failStart(lv *live, err error) (command.Run, error) {
-	g.end(lv, final{status: command.RunLost, errText: err.Error(), startErr: err})
+	g.end(lv, final{status: command.RunLost, errText: err.Error(), startErr: err, neverStarted: true})
 	return command.Run{}, err
 }
 
@@ -720,6 +725,9 @@ type final struct {
 	code     *int
 	errText  string
 	startErr error // the start failed: Start answers this error
+	// neverStarted: the run provably never ran (StartFailed when it is
+	// still starting).
+	neverStarted bool
 }
 
 // end finishes lv once: closes its output, writes the final record, then
@@ -748,7 +756,7 @@ func (g *Registry) end(lv *live, f final) {
 		rec := lv.rec
 		written := lv.written
 		g.mu.Unlock()
-		rec.StartFailed = startFailed(rec.Status, f.code)
+		rec.StartFailed = startFailed(rec.Status, f.code, f.neverStarted)
 		rec.Status, rec.ExitCode, rec.EndedAt = f.status, f.code, &now
 		if f.errText != "" && rec.Error == "" {
 			rec.Error = f.errText

@@ -279,6 +279,71 @@ func TestStartFailedMark(t *testing.T) {
 		}
 	})
 
+	// A start error whose exec the daemon no longer knows: it may have run.
+	t.Run("start error, exec gone", func(t *testing.T) {
+		h := newHarness(t, "", true)
+		h.eng.startHook = func(_ context.Context, p *fakeProc, _ io.Writer, _ func()) error {
+			h.eng.mu.Lock()
+			delete(h.eng.procs, p.id)
+			h.eng.mu.Unlock()
+			return errors.New("connection reset")
+		}
+		if _, err := h.g.Start(context.Background(), input("app-1", runA)); err == nil {
+			t.Fatal("start succeeded")
+		}
+		if r := disk(t, h, runA); r.StartFailed || r.Status != command.RunLost || r.EndedAt == nil {
+			t.Fatalf("record %+v", r)
+		}
+	})
+
+	// A timeout while the start was still pending, whose exec the daemon
+	// then no longer knows: nothing says it never ran.
+	t.Run("timed out while starting", func(t *testing.T) {
+		h := newHarness(t, "", true)
+		h.eng.startHook = func(ctx context.Context, _ *fakeProc, _ io.Writer, _ func()) error {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		h.kill.act = func(_ int, _, run string) (bool, error) {
+			h.eng.mu.Lock()
+			if p := h.eng.byRun[run]; p != nil {
+				delete(h.eng.procs, p.id)
+			}
+			h.eng.mu.Unlock()
+			return true, nil
+		}
+		in := input("app-1", runA)
+		in.Run.TimeoutSeconds = 1
+		if _, err := h.g.Start(context.Background(), in); err != nil {
+			t.Fatal(err)
+		}
+		h.waitStatus(t, "app-1", runA, command.RunTimedOut)
+		if r := disk(t, h, runA); r.StartFailed || r.EndedAt == nil {
+			t.Fatalf("record %+v", r)
+		}
+	})
+
+	t.Run("sweep, may have run", func(t *testing.T) {
+		dir := t.TempDir()
+		store := NewStore(dir)
+		for run, ctr := range map[string]string{"run-ctdown01": "ctr-down", "run-gone0001": "ctr-1"} {
+			if err := store.Put(command.Run{RunID: run, AppID: "app-1", Service: "web", Argv: []string{"x"},
+				Status: command.RunStarting, ContainerID: ctr, ExecID: "exec-" + run, StartedAt: time.Now(),
+				TimeoutSeconds: 300}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		h := newHarness(t, dir, false)
+		h.eng.ctDown["ctr-down"] = true
+		h.g.Sweep(context.Background())
+		// The container is gone, or the daemon no longer knows the exec.
+		for _, run := range []string{"run-ctdown01", "run-gone0001"} {
+			if r := disk(t, h, run); r.StartFailed || r.Status != command.RunLost || r.EndedAt == nil {
+				t.Fatalf("%s: %+v", run, r)
+			}
+		}
+	})
+
 	t.Run("sweep", func(t *testing.T) {
 		dir := t.TempDir()
 		store := NewStore(dir)
@@ -442,5 +507,25 @@ func TestListCutsVariables(t *testing.T) {
 	resp, _ := h.g.Get("app-1", runA, 0, 0)
 	if !slices.Equal(resp.Run.Variables, in.Run.Variables) {
 		t.Fatal("get did not return the whole variables")
+	}
+}
+
+// SecretContainers drops the ends it no longer reports, so they do not wait
+// for the next secret run's end.
+func TestSecretContainersPrunesExpired(t *testing.T) {
+	h := newHarness(t, "", true)
+	h.g.mu.Lock()
+	h.g.secretEnded["ctr-old"] = time.Now().Add(-2 * secretKeep)
+	h.g.secretEnded["ctr-new"] = time.Now()
+	h.g.mu.Unlock()
+	if got := h.g.SecretContainers(time.Now().Add(-time.Minute)); !slices.Equal(got, []string{"ctr-new"}) {
+		t.Fatalf("containers %v", got)
+	}
+	h.g.mu.Lock()
+	_, kept := h.g.secretEnded["ctr-old"]
+	n := len(h.g.secretEnded)
+	h.g.mu.Unlock()
+	if kept || n != 1 {
+		t.Fatalf("expired end kept: %v, %d entries", kept, n)
 	}
 }

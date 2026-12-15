@@ -144,12 +144,12 @@ export async function getRun(waitFor: WaitFor, serverId: string, appId: string, 
   return result.payload as RunRead;
 }
 
-// isRunGone tells a read that will never work (the API refused it: a 4xx
-// other than 429; or the agent has no such run any more) from a
-// temporary failure (no answer in time, a broken connection, a 5xx, the
-// agent's other errors), which is worth reading again.
+// isRunGone tells a read that will never work (signed out, not allowed,
+// not found: 401, 403, 404; or the agent has no such run any more) from a
+// temporary one, worth reading again: anything else, a 400 included (the
+// API answers a failed dispatch, such as no hub during a restart, with 400).
 export function isRunGone(e: unknown): boolean {
-  if (e instanceof ApiError) return e.status >= 400 && e.status < 500 && e.status !== 429;
+  if (e instanceof ApiError) return e.status === 401 || e.status === 403 || e.status === 404;
   return e instanceof AgentFailure && /no such run/i.test(e.message);
 }
 

@@ -256,12 +256,34 @@ describe("RunOutputPanel", () => {
     await flush(120_000);
     expect(offsets()).toEqual([0]);
     first.unmount();
-    api = fakeAPI({ "/api/v1/app/exec/get-run": Object.assign(new Error("invalid run id"), { status: 400 }) });
+    for (const status of [401, 403, 404]) {
+      api = fakeAPI({ "/api/v1/app/exec/get-run": Object.assign(new Error("refused " + status), { status }) });
+      const panel = renderPanel();
+      await flush();
+      expect(screen.getByText(new RegExp("Can't read this run any more: refused " + status))).toBeInTheDocument();
+      await flush(120_000);
+      expect(offsets()).toEqual([0]);
+      panel.unmount();
+    }
+  });
+
+  it("keeps reading after a 400 the API answers for a failed dispatch, and goes on with the output", async () => {
+    let refuse = true;
+    api = fakeAPI({
+      "/api/v1/app/exec/get-run": () => (refuse ? Object.assign(new Error("failed to read run"), { status: 400 }) : { request_id: "g" }),
+    });
+    waitFor_.mockResolvedValue(read({ output: "back\n", next_offset: 5, run: { output_bytes: 5 } }));
     renderPanel();
     await flush();
-    expect(screen.getByText(/invalid run id/)).toBeInTheDocument();
-    await flush(120_000);
-    expect(offsets()).toEqual([0]);
+    expect(screen.getByText(/failed to read run/)).toBeInTheDocument();
+    expect(screen.queryByText(/Can't read this run any more/)).not.toBeInTheDocument();
+    await flush(POLL_MS);
+    expect(offsets()).toEqual([0, 0]);
+    refuse = false;
+    await flush(POLL_MS * 2);
+    expect(offsets()).toEqual([0, 0, 0]);
+    expect(screen.getByTestId("run-output")).toHaveTextContent("back");
+    expect(screen.queryByText(/failed to read run/)).not.toBeInTheDocument();
   });
 
   it("lets the keyboard reach the output to scroll it", () => {

@@ -156,7 +156,7 @@ func (g *Registry) watch(lv *live) {
 		}
 		st, _, ended, err := g.killConfirmed(g.life, rec.ContainerID, rec.RunID, rec.ExecID, time.Time{}, nil)
 		releaseKill(lv)
-		if err != nil {
+		if err != nil && g.life.Err() == nil {
 			g.warn("exec run kill failed", "app", rec.AppID, "run", rec.RunID, "error", err)
 		}
 		if ended {

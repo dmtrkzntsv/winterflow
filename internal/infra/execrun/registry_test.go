@@ -1402,32 +1402,29 @@ func TestGetClampsChunk(t *testing.T) {
 	}
 }
 
-// TestHelperSlotsBoundKills ends many runs at once by their timeout: never
-// more than helperSlots helpers run together, each gets its whole killBound
-// after queuing, and every run ends.
+// TestHelperSlotsBoundKills ends many runs at once by their timeout: while
+// helpers are held, no more than helperSlots run; the queued ones still get
+// their whole killBound once they hold a slot, and every run ends.
 func TestHelperSlotsBoundKills(t *testing.T) {
-	h := newHarness(t, "", true)
+	h := newHarnessWith(t, "", true, func() { killBound = 10 * time.Second })
 	const n = 12
+	release := make(chan struct{})
 	var mu sync.Mutex
-	running, peak := 0, 0
 	var short []time.Duration
 	end := effective(h.eng)
 	h.kill.ctxAct = func(ctx context.Context, _ int, runID string) (bool, error) {
 		if dl, ok := ctx.Deadline(); ok {
-			if left := time.Until(dl); left < killBound-500*time.Millisecond {
+			if left := time.Until(dl); left < killBound-time.Second {
 				mu.Lock()
 				short = append(short, left)
 				mu.Unlock()
 			}
 		}
-		mu.Lock()
-		running++
-		peak = max(peak, running)
-		mu.Unlock()
-		time.Sleep(20 * time.Millisecond)
-		mu.Lock()
-		running--
-		mu.Unlock()
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
 		return end(0, "", runID)
 	}
 	for i := range n {
@@ -1435,14 +1432,18 @@ func TestHelperSlotsBoundKills(t *testing.T) {
 		in.Limits.PerApp, in.Limits.PerServer, in.Limits.TimeoutSeconds = n, n, 1
 		h.start(t, in)
 	}
+	// The killer records a call only once its slot is held.
+	eventually(t, func() bool { return h.kill.count() == helperSlots })
+	time.Sleep(1500 * time.Millisecond) // longer than the tolerance above
+	if c := h.kill.count(); c != helperSlots {
+		t.Fatalf("%d helpers ran together, want %d", c, helperSlots)
+	}
+	close(release)
 	for i := range n {
 		h.waitStatus(t, "app-1", fmt.Sprintf("run-%08d", i), command.RunTimedOut)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if peak > helperSlots || peak < 2 {
-		t.Fatalf("at most %d helpers ran together, want 2..%d", peak, helperSlots)
-	}
 	if len(short) > 0 {
 		t.Fatalf("helpers started with less than killBound left: %v", short)
 	}

@@ -5,7 +5,7 @@
 // of the API's copy.
 import { apiBase } from "@/config";
 import { AppStatusCode } from "@/context/apps-context-base";
-import { createJsonClient, dispatchCommand, jsonPost } from "@/lib/api";
+import { ApiError, apiFetch, createJsonClient, dispatchCommand, jsonPost, readApiError } from "@/lib/api";
 import { matchesPattern } from "@/lib/declared-variables";
 import type { StatusTone } from "@/lib/status";
 
@@ -129,13 +129,28 @@ export async function runCommand(waitFor: WaitFor, serverId: string, appId: stri
   })) as Run;
 }
 
+// AgentFailure is a command the agent ran and answered with an error.
+export class AgentFailure extends Error {}
+
+// getRun reads a run from offset. A refusal carries its HTTP status (an
+// ApiError), an agent failure is an AgentFailure: see isRunGone.
 export async function getRun(waitFor: WaitFor, serverId: string, appId: string, runId: string, offset: number): Promise<RunRead> {
-  return (await dispatchCommand(
-    waitFor,
-    `${apiBase}/api/v1/app/exec/get-run`,
-    jsonPost({ ...appBody(serverId, appId), run_id: runId, offset }),
-    { timeoutMs: READ_WAIT_MS },
-  )) as RunRead;
+  const res = await apiFetch(`${apiBase}/api/v1/app/exec/get-run`, jsonPost({ ...appBody(serverId, appId), run_id: runId, offset }));
+  if (!res.ok) throw new ApiError((await readApiError(res)).message, res.status);
+  const ref = ((await res.json()) as { data?: { request_id?: string } }).data?.request_id;
+  if (!ref) throw new Error("No request id");
+  const result = await waitFor(ref, READ_WAIT_MS);
+  if (result.status && result.status !== 0) throw new AgentFailure(result.error || "Couldn't read the run");
+  return result.payload as RunRead;
+}
+
+// isRunGone tells a read that will never work (the API refused it: a 4xx
+// other than 429; or the agent has no such run any more) from a
+// temporary failure (no answer in time, a broken connection, a 5xx, the
+// agent's other errors), which is worth reading again.
+export function isRunGone(e: unknown): boolean {
+  if (e instanceof ApiError) return e.status >= 400 && e.status < 500 && e.status !== 429;
+  return e instanceof AgentFailure && /no such run/i.test(e.message);
 }
 
 export async function stopRun(waitFor: WaitFor, serverId: string, appId: string, runId: string): Promise<Run> {

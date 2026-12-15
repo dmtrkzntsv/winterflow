@@ -5,7 +5,7 @@ import { ErrorText } from "@/components/error-text";
 import { StatusPill } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { useNotifications } from "@/context/use-notifications";
-import { formatBytes, getRun, isLive, runStatusText, runTitle, runTone, type DeclaredCommand, type Run } from "@/lib/app-commands";
+import { formatBytes, getRun, isLive, isRunGone, runStatusText, runTitle, runTone, type DeclaredCommand, type Run } from "@/lib/app-commands";
 import { stripAnsi } from "@/lib/ansi";
 
 // POLL_MS is how often a live run is read again once its output is caught up.
@@ -17,8 +17,9 @@ const MAX_RETRY_MS = 30_000;
 // hidden (and a View of a long run starts this far from its end).
 export const SHOWN_CHARS = 256 * 1024;
 
-// A piece of the shown output: text, or where the server dropped output.
-type Segment = { kind: "text"; text: string } | { kind: "dropped"; bytes: number };
+// A piece of the shown output: text, or a gap: output the server dropped,
+// or output the panel skipped to keep up with a fast run.
+type Segment = { kind: "text"; text: string } | { kind: "dropped" | "skipped"; bytes: number };
 
 type View = {
   run: Run;
@@ -27,6 +28,10 @@ type View = {
   // read because the run was long when opened).
   hidden: boolean;
   error: string;
+  // gone: the run can't be read any more (reading stopped).
+  gone: string;
+  // incomplete: the run ended but the rest of its output couldn't be read.
+  incomplete: boolean;
   now: number;
 };
 
@@ -42,7 +47,7 @@ function keepTail(segments: Segment[]): { segments: Segment[]; cut: boolean } {
   const out = [...segments];
   while (excess > 0 && out.length > 0) {
     const first = out[0];
-    if (first.kind === "dropped") {
+    if (first.kind !== "text") {
       out.shift();
       continue;
     }
@@ -107,6 +112,8 @@ export function RunOutputPanel({
     segments: [],
     hidden: startAt > 0,
     error: "",
+    gone: "",
+    incomplete: false,
     now: Date.now(),
   }));
   const offset = useRef(startAt);
@@ -143,41 +150,57 @@ export function RunOutputPanel({
         const read = await getRun(waitFor, serverId, appId, runId, from);
         if (!alive) return;
         failures = 0;
-        // Far behind (output faster than reads): skip to what the page
-        // would keep anyway instead of reading everything before it.
-        const behind = read.run.output_bytes - read.next_offset;
-        if (behind > SHOWN_CHARS) {
-          offset.current = read.run.output_bytes - SHOWN_CHARS;
-          carry.current = "";
-          setView((v) => ({ ...v, run: read.run, segments: [], hidden: true, error: "", now: Date.now() }));
-          onRunRef.current(read.run);
-          schedule(0);
-          return;
-        }
-        const progressed = read.next_offset > from;
         const ended = !isLive(read.run);
-        const more = read.next_offset < read.run.output_bytes;
-        const done = ended && !(more && progressed);
-        let added: Segment[] = [];
+        let next = Math.max(from, read.next_offset);
+        const added: Segment[] = [];
         if (read.dropped_bytes > 0) added.push({ kind: "dropped", bytes: read.dropped_bytes });
         const stripped = stripAnsi(carry.current, read.output ?? "");
+        if (stripped.text) added.push({ kind: "text", text: stripped.text });
+        let tail = stripped.carry;
+        // Far behind (output faster than reads): skip to the part the page
+        // would keep anyway, marking the gap, rather than read it all.
+        const skipTo = read.run.output_bytes - SHOWN_CHARS;
+        if (skipTo > next) {
+          added.push({ kind: "skipped", bytes: skipTo - next });
+          next = skipTo;
+          tail = "";
+        }
+        const more = next < read.run.output_bytes;
+        const progressed = next > from;
+        // An ended run is read to its end; one whose reads stop moving
+        // with output left can't be.
+        const done = ended && !(more && progressed);
         // Once the run is read to its end, a tail held back for a next
         // chunk (an escape cut short, a last CR) is dropped.
-        carry.current = done ? "" : stripped.carry;
-        if (stripped.text) added = [...added, { kind: "text", text: stripped.text }];
-        offset.current = Math.max(from, read.next_offset);
+        carry.current = done ? "" : tail;
+        offset.current = next;
         setView((v) => {
           let segments = v.segments;
-          for (const s of added) segments = append(segments, s);
+          for (const seg of added) segments = append(segments, seg);
           const kept = keepTail(segments);
-          return { run: read.run, segments: kept.segments, hidden: v.hidden || kept.cut, error: "", now: Date.now() };
+          return {
+            ...v,
+            run: read.run,
+            segments: kept.segments,
+            hidden: v.hidden || kept.cut,
+            error: "",
+            incomplete: done && more,
+            now: Date.now(),
+          };
         });
         onRunRef.current(read.run);
         if (done) return;
-        schedule(more && progressed ? 0 : POLL_MS);
+        // A live run is read every POLL_MS however far behind (each read
+        // is a command to the agent); only an ended run is drained at once.
+        schedule(ended ? 0 : POLL_MS);
       } catch (e) {
         if (!alive) return;
         const message = e instanceof Error ? e.message : "Couldn't read the output";
+        if (isRunGone(e)) {
+          // Refused for good (the run was pruned, a bad request): stop.
+          setView((v) => ({ ...v, error: "", gone: message, now: Date.now() }));
+          return;
+        }
         setView((v) => ({ ...v, error: message, now: Date.now() }));
         failures++;
         schedule(Math.min(POLL_MS * 2 ** (failures - 1), MAX_RETRY_MS));
@@ -241,11 +264,15 @@ export function RunOutputPanel({
       <pre
         ref={box}
         data-testid="run-output"
+        // Scrolls by itself: reachable and scrollable by keyboard.
+        tabIndex={0}
+        role="region"
+        aria-label="Output text"
         onScroll={(e) => {
           const el = e.currentTarget;
           follow.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
         }}
-        className="max-h-[60vh] min-h-24 overflow-auto rounded-lg border border-console-border bg-console p-3 font-mono text-xs leading-5 break-words whitespace-pre-wrap text-console-foreground [overflow-wrap:anywhere]"
+        className="max-h-[60vh] min-h-24 overflow-auto rounded-lg border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring border-console-border bg-console p-3 font-mono text-xs leading-5 break-words whitespace-pre-wrap text-console-foreground [overflow-wrap:anywhere]"
       >
         {empty ? (
           <span className="text-console-muted">{live ? "Waiting for output…" : "No output."}</span>
@@ -255,12 +282,14 @@ export function RunOutputPanel({
               <span key={i}>{s.text}</span>
             ) : (
               <span key={i} className="block text-console-muted">
-                … {s.bytes} bytes dropped
+                … {s.bytes} bytes {s.kind}
               </span>
             ),
           )
         )}
       </pre>
+      {view.incomplete ? <p className="text-xs text-status-bad">The rest of the output couldn't be read.</p> : null}
+      {view.gone ? <ErrorText text={view.gone} prefix="Can't read this run any more: " alert /> : null}
       {view.error ? (
         <ErrorText text={view.error} prefix="Couldn't read the output: " suffix=" Trying again…" className="text-xs" />
       ) : null}

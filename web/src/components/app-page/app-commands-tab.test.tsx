@@ -118,7 +118,8 @@ describe("AppCommandsTab", () => {
     expect(await screen.findByText("Timeout 5 min · 1 of 5 running")).toBeInTheDocument();
     const row = screen.getByTestId("run-run-0002-bbbb");
     expect(within(row).getByText("php occ status")).toBeInTheDocument();
-    expect(within(row).getByRole("button", { name: "Stop" })).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Stop php occ status" })).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "View php occ status" })).toBeInTheDocument();
     expect(api.calls.find((c) => c.path === "/api/v1/app/exec/get-runs")?.query).toBe("?server_id=srv-1&app_id=a1");
   });
 
@@ -279,6 +280,30 @@ describe("AppCommandsTab", () => {
     expect((api.posted("/api/v1/app/exec/run")[2] as { run_id: string }).run_id).toBe(first);
   });
 
+  it("looks for an unknown start in the newest list when a newer read overtook its own", async () => {
+    const user = userEvent.setup();
+    // The mount's list read never answers; the start then times out.
+    results.runs = () => new Promise<Notification>(() => {});
+    let fail!: (e: Error) => void;
+    results.run = () => new Promise<Notification>((_, reject) => (fail = reject));
+    renderTab();
+    await user.type(screen.getByLabelText("Command"), "ls");
+    await user.click(screen.getByRole("button", { name: "Run" }));
+    await waitFor(() => expect(api.posted("/api/v1/app/exec/run")).toHaveLength(1));
+    const id = (api.posted("/api/v1/app/exec/run")[0] as { run_id: string }).run_id;
+    // The lookup's own read is overtaken by a Refresh whose list has it.
+    let lookup!: (n: Notification) => void;
+    results.runs = () => new Promise<Notification>((r) => (lookup = r));
+    fail(new WaitTimeoutError());
+    await waitFor(() => expect(api.calls.filter((c) => c.path === "/api/v1/app/exec/get-runs")).toHaveLength(2));
+    const own = lookup;
+    results.runs = ok(list([run({ run_id: id, argv: ["ls"], status: "running", exit_code: null, ended_at: null })], 1));
+    await user.click(screen.getByRole("button", { name: "Refresh runs" }));
+    own({ status: 0, payload: list([]) } as Notification);
+    expect(await screen.findByRole("region", { name: "Run output" })).toBeInTheDocument();
+    expect(screen.queryByText(/the command may have started/)).not.toBeInTheDocument();
+  });
+
   it("opens a start that got no answer once the run list has it", async () => {
     const user = userEvent.setup();
     results.run = () => Promise.reject(new WaitTimeoutError());
@@ -302,14 +327,14 @@ describe("AppCommandsTab", () => {
     results.stop = () => new Promise((r) => (answer = r));
     renderTab();
     const row = await screen.findByTestId("run-run-0002-bbbb");
-    await user.click(within(row).getByRole("button", { name: "Stop" }));
-    expect(within(row).getByRole("button", { name: "Stopping…" })).toBeDisabled();
+    await user.click(within(row).getByRole("button", { name: "Stop php occ status" }));
+    expect(within(row).getByRole("button", { name: "Stopping php occ status" })).toBeDisabled();
     expect(api.posted("/api/v1/app/exec/stop-run")).toEqual([{ server_id: "srv-1", app_id: "a1", run_id: "run-0002-bbbb" }]);
     // A stop can take minutes on the agent.
     expect(waitFor_).toHaveBeenCalledWith("stop", 250_000);
     answer({ status: 1, error: "the process could not be killed: helper exited 1" } as Notification);
     expect(await within(row).findByText(/helper exited 1/)).toBeInTheDocument();
-    expect(within(row).getByRole("button", { name: "Stop" })).toBeEnabled();
+    expect(within(row).getByRole("button", { name: "Stop php occ status" })).toBeEnabled();
   });
 
   it("opens an ended run's output from its row", async () => {
@@ -318,8 +343,8 @@ describe("AppCommandsTab", () => {
     renderTab();
     const row = await screen.findByTestId("run-run-0003-cccc");
     expect(within(row).getByText("Run migrations")).toBeInTheDocument();
-    expect(within(row).queryByRole("button", { name: "Stop" })).not.toBeInTheDocument();
-    await user.click(within(row).getByRole("button", { name: "View" }));
+    expect(within(row).queryByRole("button", { name: /^Stop/ })).not.toBeInTheDocument();
+    await user.click(within(row).getByRole("button", { name: "View Run migrations" }));
     const panel = await screen.findByRole("region", { name: "Run output" });
     expect(within(panel).getByRole("heading", { name: "Run migrations" })).toBeInTheDocument();
     await waitFor(() => expect(api.posted("/api/v1/app/exec/get-run")).toEqual([{ server_id: "srv-1", app_id: "a1", run_id: "run-0003-cccc", offset: 0 }]));

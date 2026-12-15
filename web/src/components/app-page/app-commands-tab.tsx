@@ -122,22 +122,33 @@ export function AppCommandsTab({
     };
   }, [serverId, hasExec]);
 
-  const loadRuns = useCallback(async (): Promise<RunList | null> => {
+  // latestList is the list read asked for last: a superseded read answers
+  // with it, so a caller looking for a run sees the newest list.
+  const latestList = useRef<Promise<RunList | null> | null>(null);
+  const loadRuns = useCallback((): Promise<RunList | null> => {
     const seq = ++listSeq.current;
-    setListing(true);
-    try {
-      const out = await getRuns(waitFor, serverId, appId);
-      if (!alive.current || seq !== listSeq.current) return null;
-      setList(out);
-      setListError("");
-      setNow(Date.now());
-      return out;
-    } catch (e) {
-      if (alive.current && seq === listSeq.current) setListError(message(e, "Couldn't list the runs"));
-      return null;
-    } finally {
-      if (alive.current && seq === listSeq.current) setListing(false);
-    }
+    const newest = () => (latestList.current ?? Promise.resolve(null));
+    const read = (async (): Promise<RunList | null> => {
+      setListing(true);
+      try {
+        const out = await getRuns(waitFor, serverId, appId);
+        if (!alive.current) return null;
+        if (seq !== listSeq.current) return newest();
+        setList(out);
+        setListError("");
+        setNow(Date.now());
+        return out;
+      } catch (e) {
+        if (!alive.current) return null;
+        if (seq !== listSeq.current) return newest();
+        setListError(message(e, "Couldn't list the runs"));
+        return null;
+      } finally {
+        if (alive.current && seq === listSeq.current) setListing(false);
+      }
+    })();
+    latestList.current = read;
+    return read;
   }, [waitFor, serverId, appId]);
 
   useEffect(() => {
@@ -303,7 +314,7 @@ export function AppCommandsTab({
           <Section
             title="Runs"
             actions={
-              <Button variant="ghost" size="sm" onClick={() => void loadRuns()} disabled={listing} aria-label="Refresh runs">
+              <Button variant="ghost" size="sm" onClick={() => void loadRuns()} aria-label="Refresh runs">
                 <RefreshCw className={listing ? "size-4 animate-spin motion-reduce:animate-none" : "size-4"} />
               </Button>
             }
@@ -319,29 +330,44 @@ export function AppCommandsTab({
               <p className="text-sm text-muted-foreground">No runs yet.</p>
             ) : (
               <RowList label="Runs">
-                {(list.runs ?? []).map((run) => (
+                {(list.runs ?? []).map((run) => {
+                  const name = runTitle(run, commands);
+                  return (
                   <Row
                     key={run.run_id}
                     testId={`run-${run.run_id}`}
                     leading={<StatusDot tone={runTone(run)} pulse={isLive(run)} />}
-                    title={<span className="font-mono">{runTitle(run, commands)}</span>}
+                    title={<span className="font-mono">{name}</span>}
                     description={[runStatusText(run, now), run.started_by].filter(Boolean).join(" · ")}
                     detail={stopErrors[run.run_id] && open?.run_id !== run.run_id ? <ErrorText text={stopErrors[run.run_id]} prefix="Couldn't stop: " /> : undefined}
                     meta={run.started_at ? relativeTime(new Date(run.started_at), now) : undefined}
                     actions={
                       <>
                         {isLive(run) ? (
-                          <Button variant="outline" size="sm" disabled={!!stopping[run.run_id]} onClick={() => void stop(run.run_id)}>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={!!stopping[run.run_id]}
+                            aria-label={`${stopping[run.run_id] ? "Stopping" : "Stop"} ${name}`}
+                            onClick={() => void stop(run.run_id)}
+                          >
                             {stopping[run.run_id] ? "Stopping…" : "Stop"}
                           </Button>
                         ) : null}
-                        <Button variant="ghost" size="sm" onClick={() => openRun(run)} disabled={open?.run_id === run.run_id}>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          aria-label={`View ${name}`}
+                          onClick={() => openRun(run)}
+                          disabled={open?.run_id === run.run_id}
+                        >
                           View
                         </Button>
                       </>
                     }
                   />
-                ))}
+                  );
+                })}
               </RowList>
             )}
           </Section>

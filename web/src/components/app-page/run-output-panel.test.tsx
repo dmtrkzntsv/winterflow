@@ -123,6 +123,7 @@ describe("RunOutputPanel", () => {
     await flush();
     await flush(POLL_MS * 3);
     expect(offsets()).toEqual([0, 4]);
+    expect(screen.getByText("The rest of the output couldn't be read.")).toBeInTheDocument();
   });
 
   it("reads nothing while the page is hidden, and again once it is shown", async () => {
@@ -154,14 +155,14 @@ describe("RunOutputPanel", () => {
 
   it("shows a failed read and keeps reading", async () => {
     waitFor_
-      .mockResolvedValueOnce({ status: 1, error: "run not found" } as Notification)
+      .mockResolvedValueOnce({ status: 1, error: "read the log: resource busy" } as Notification)
       .mockResolvedValue(read({ output: "ok", next_offset: 2, run: { output_bytes: 2 } }));
     renderPanel();
     await flush();
-    expect(screen.getByText(/run not found/)).toBeInTheDocument();
+    expect(screen.getByText(/resource busy/)).toBeInTheDocument();
     await flush(POLL_MS);
     expect(offsets()).toEqual([0, 0]);
-    expect(screen.queryByText(/run not found/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/resource busy/)).not.toBeInTheDocument();
     expect(screen.getByTestId("run-output")).toHaveTextContent("ok");
   });
 
@@ -171,7 +172,7 @@ describe("RunOutputPanel", () => {
       .mockResolvedValueOnce(read({ output: "m plain <b>x</b>", next_offset: 20, run: { status: "exited", exit_code: 0, output_bytes: 20 } }));
     renderPanel();
     await flush();
-    await flush();
+    await flush(POLL_MS);
     const out = screen.getByTestId("run-output");
     expect(out.textContent).toBe("… 4096 bytes dropped" + "green plain <b>x</b>");
     // Text, never HTML.
@@ -199,21 +200,79 @@ describe("RunOutputPanel", () => {
     expect(screen.getByText(/Earlier output is hidden/)).toBeInTheDocument();
   });
 
-  it("skips ahead when the run writes faster than the page reads", async () => {
-    const size = SHOWN_CHARS * 10;
-    waitFor_
-      .mockResolvedValueOnce(read({ output: "old", next_offset: 3, run: { output_bytes: size } }))
-      .mockReturnValue(new Promise(() => {}));
+  it("keeps a fast live run's reads 2 s apart, skipping ahead with a mark, and drains it once it ends", async () => {
+    const CHUNK = 128 << 10;
+    // Each read gets one capped chunk while the run is far ahead of it.
+    let total = 0;
+    waitFor_.mockImplementation(async () => {
+      const body = api.calls.at(-1)?.body as { offset: number };
+      total = body.offset + CHUNK + SHOWN_CHARS * 2;
+      return read({ output: `line at ${body.offset}\n`, next_offset: body.offset + CHUNK, run: { output_bytes: total } });
+    });
     renderPanel();
     await flush();
+    expect(offsets()).toHaveLength(1);
+    // Live: never read back to back, however far behind.
+    await flush(POLL_MS - 1);
+    expect(offsets()).toHaveLength(1);
+    await flush(1);
+    expect(offsets()).toHaveLength(2);
+    // The second read starts past the gap: near the end, not at 128 KiB.
+    expect(offsets()[1]).toBe(CHUNK + SHOWN_CHARS);
+    const out = screen.getByTestId("run-output");
+    // Output stays on the page, with where it skipped.
+    expect(out).toHaveTextContent("line at 0");
+    expect(out).toHaveTextContent(/bytes skipped/);
+    // Once it ends, the rest is read at once and its last output shown.
+    // It wrote more meanwhile: one more skip, then the last 256 KiB.
+    const end = offsets()[1] + CHUNK * 4 + SHOWN_CHARS * 2;
+    waitFor_.mockImplementation(async () => {
+      const body = api.calls.at(-1)?.body as { offset: number };
+      const next = Math.min(body.offset + CHUNK, end);
+      return read({
+        output: next === end ? "the very end\n" : "more\n",
+        next_offset: next,
+        run: { status: "exited", exit_code: 0, output_bytes: end, ended_at: "2026-12-14T10:01:00Z" },
+      });
+    });
+    const before = offsets().length;
+    // The next read finds it ended; the rest is read at once after it.
+    await flush(POLL_MS);
+    // Each drain read is a 0 ms timer (1 ms under fake timers).
+    for (let i = 0; i < 6; i++) await flush(1);
+    expect(offsets().length).toBeGreaterThan(before + 1);
+    expect(out).toHaveTextContent("the very end");
+    expect(out).toHaveTextContent("line at 0");
+    const n = offsets().length;
+    await flush(POLL_MS * 3);
+    expect(offsets()).toHaveLength(n);
+  });
+
+  it("stops reading a run the agent no longer has, or the API refuses, and says so", async () => {
+    waitFor_.mockResolvedValue({ status: 1, error: "exec.get: no such run" } as Notification);
+    const first = renderPanel();
     await flush();
-    expect(offsets()).toEqual([0, size - SHOWN_CHARS]);
-    expect(screen.getByTestId("run-output")).not.toHaveTextContent("old");
-    expect(screen.getByText(/Earlier output is hidden/)).toBeInTheDocument();
+    expect(screen.getByText(/Can't read this run any more: exec.get: no such run/)).toBeInTheDocument();
+    await flush(120_000);
+    expect(offsets()).toEqual([0]);
+    first.unmount();
+    api = fakeAPI({ "/api/v1/app/exec/get-run": Object.assign(new Error("invalid run id"), { status: 400 }) });
+    renderPanel();
+    await flush();
+    expect(screen.getByText(/invalid run id/)).toBeInTheDocument();
+    await flush(120_000);
+    expect(offsets()).toEqual([0]);
+  });
+
+  it("lets the keyboard reach the output to scroll it", () => {
+    waitFor_.mockReturnValue(new Promise(() => {}));
+    renderPanel();
+    const box = screen.getByRole("region", { name: "Output text" });
+    expect(box).toHaveAttribute("tabindex", "0");
   });
 
   it("waits longer after each failed read in a row", async () => {
-    waitFor_.mockResolvedValue({ status: 1, error: "run not found" } as Notification);
+    waitFor_.mockResolvedValue({ status: 1, error: "the agent is busy" } as Notification);
     renderPanel();
     await flush();
     await flush(POLL_MS);

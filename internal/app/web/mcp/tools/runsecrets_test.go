@@ -1,14 +1,18 @@
 package tools_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"winterflow/internal/app/web/mcp/tools"
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/compose/xwinterflow"
+	"winterflow/internal/domain/port"
 	"winterflow/internal/infra/bootstrap"
 	"winterflow/internal/infra/db/dbtest"
 	"winterflow/internal/infra/transport/codec"
@@ -322,6 +326,40 @@ func TestRunAppCommandSecretsUnknownOutcome(t *testing.T) {
 	noCiphertext(t, text, cts)
 	if st := secretStatus(t, e, alice, id); st != "used" {
 		t.Fatalf("after an unknown outcome = %s, want used", st)
+	}
+}
+
+// failingDispatch fails every MarkDispatched, as a database that went down
+// between the claim and the send.
+type failingDispatch struct {
+	port.SecretRequestRepository
+}
+
+func (failingDispatch) MarkDispatched(context.Context, string, string, time.Time) (bool, error) {
+	return false, errors.New("database is locked")
+}
+
+// TestRunAppCommandSecretsGateFails: the claim's gate failed, so nothing
+// was sent: the answer does not say the command may have started nor that
+// the request is used, and the request is back to submitted.
+func TestRunAppCommandSecretsGateFails(t *testing.T) {
+	e := newEnvWith(t, nil, func(d *tools.Deps) { d.SecretRequests = failingDispatch{d.SecretRequests} })
+	alice := e.newUser(t, "alice@example.test")
+	e.withExecEnv(t, alice)
+	recordedRuns(e)
+	id, cts := askRunSecrets(t, e, alice, map[string]string{"DB_PASS": "s3cret"})
+	text, isErr := call(t, e.session(t, alice), "run_app_command", map[string]any{"server_id": alice.serverID,
+		"app_id": "app-1", "service": "web", "argv": []string{"env"}, "secrets_from": id})
+	if !isErr || strings.Contains(text, "run_id") || strings.Contains(text, "may have") || strings.Contains(text, "is used") ||
+		!strings.Contains(text, "not sent") {
+		t.Fatalf("gate failure = %q (isError %v)", text, isErr)
+	}
+	noCiphertext(t, text, cts)
+	if n := e.agent.count(command.TypeAppExec); n != 0 {
+		t.Fatalf("the agent received %d starts", n)
+	}
+	if st := secretStatus(t, e, alice, id); st != "submitted" {
+		t.Fatalf("after a failed gate = %s, want submitted", st)
 	}
 }
 

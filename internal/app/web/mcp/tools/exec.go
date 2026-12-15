@@ -199,23 +199,28 @@ func (t *tools) runAppCommand(ctx context.Context, in runCommandInput) *sdk.Call
 	}
 	// sent is a plain variable: dispatchWithin calls send synchronously,
 	// before it returns. A refusal before the dispatch (a bad request, an
-	// agent without app commands) is a domain error; any other error may
-	// come after the command was published (a bus timeout), so the start
-	// may have reached the agent. The secret request goes by its own gate
-	// (use.sent).
-	sent := false
+	// agent without app commands) is a domain error, and so is any error of
+	// the claim's gate (gateFailed): neither sent anything. Any other error
+	// may come after the command was published (a bus timeout), so the
+	// start may have reached the agent. The secret request goes by its own
+	// gate (use.sent).
+	sent, gateFailed := false, false
 	rec, fail := t.dispatchWithin(ctx, userID, in.ServerID, command.TypeAppExec, "start the command",
 		max(time.Until(deadline), time.Second),
 		func(ctx context.Context, o appuc.Observer) (string, error) {
 			var gate func(context.Context) error
 			if use != nil {
-				gate = use.gate
+				gate = func(ctx context.Context) error {
+					err := use.gate(ctx)
+					gateFailed = err != nil
+					return err
+				}
 			}
 			requestID, err := t.Apps.RunCommandGated(ctx, userID, in.ServerID, req, o, gate)
 			if use != nil {
 				use.commit()
 			}
-			sent = err == nil || !webmcp.IsDomainError(err)
+			sent = !gateFailed && (err == nil || !webmcp.IsDomainError(err))
 			return requestID, err
 		})
 	// spent: the request went with a send, so every answer but a started
@@ -232,6 +237,12 @@ func (t *tools) runAppCommand(ctx context.Context, in runCommandInput) *sdk.Call
 	}
 	switch {
 	case fail == nil:
+	case gateFailed:
+		// The request was not marked dispatched (or its claim lapsed): the
+		// deferred release returns it to submitted when it can, so its
+		// state is the request's own to tell.
+		return withNote(fail, "the command was not sent; get_secret_request "+in.SecretsFrom+
+			" tells whether the secret request can be used again")
 	case !sent:
 		return noteIf(fail, spent)
 	case startRefused(rec):

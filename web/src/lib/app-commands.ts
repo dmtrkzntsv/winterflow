@@ -229,11 +229,15 @@ export function formatBytes(n: number): string {
 }
 
 // canRunCommands: the app has a container a command can run in. The agent
-// runs one only in a running container, so an Idle, Restarting or
-// Problematic app counts only through a container that reads Active. With
-// no container list in the report, the app's own status decides.
-export function canRunCommands(status: number | undefined, containers: Pick<ContainerStatusWire, "status_code">[] | undefined): boolean {
-  if (containers && containers.length > 0) return containers.some((c) => c.status_code === AppStatusCode.Active);
+// runs one only in a running container, never a `compose run` one-off, so
+// an Idle, Restarting or Problematic app counts only through a service
+// container that reads Active. With no container list in the report, the
+// app's own status decides.
+export function canRunCommands(
+  status: number | undefined,
+  containers: Pick<ContainerStatusWire, "status_code" | "one_off">[] | undefined,
+): boolean {
+  if (containers && containers.length > 0) return containers.some((c) => c.status_code === AppStatusCode.Active && !c.one_off);
   return status === AppStatusCode.Active;
 }
 

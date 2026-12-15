@@ -336,6 +336,9 @@ describe("AppDetailsPage", () => {
       // Problematic: one container failed beside one that runs.
       tab = await tabFor({ statusByApp: { a1: 4 }, containersByApp: { a1: [ctr(4), ctr(1)] } });
       expect(tab).toBeEnabled();
+      // Only a compose run one-off runs: never a command's target.
+      tab = await tabFor({ statusByApp: { a1: 2 }, containersByApp: { a1: [ctr(5), { ...ctr(1), one_off: true }] } });
+      expect(tab).toBeDisabled();
       // A status without a container list: the app's own status decides.
       expect(await tabFor({ statusByApp: { a1: 2 }, containersByApp: {} })).toBeDisabled();
       expect(await tabFor({ statusByApp: { a1: 1 }, containersByApp: {} })).toBeEnabled();

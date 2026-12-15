@@ -83,9 +83,31 @@ as the record is kept). The route's 202 carries the `run_id` beside the
 
 ### Running
 
-`docker compose exec -T -e WF_RUN_ID=<run_id> [--user] [--workdir] <service>
-<argv...>`, args as `[]string`, built with `composeArgsFor`, stdin closed.
-stdout and stderr are merged into one stream in arrival order.
+Runs go through the Docker Engine API on its unix socket, not the CLI
+(owner's decision). Measured on 2026-12-14, a live `docker compose exec`
+costs the agent 18 threads and 63 MB, a plain `docker exec` 8 and 34 MB; the
+units cap the agent at `TasksMax=512` and a memory limit, so 50 parallel
+runs do not fit through the CLI. Over the socket a run is one connection
+and one goroutine.
+
+A small client in the agent (`net/http` over the unix socket, no Docker SDK
+dependency; socket from `DOCKER_HOST` when it is a `unix://` address, else
+`/var/run/docker.sock`; API version taken from `/_ping`):
+
+- find the container: `GET /containers/json` filtered by the compose
+  project and service labels (the first running one, lowest container
+  number);
+- `POST /containers/{id}/exec` with `Cmd` (the argv), `Env`
+  `WF_RUN_ID=<run_id>`, `User`, `WorkingDir`, stdout and stderr attached,
+  no stdin, no TTY;
+- `POST /exec/{id}/start` and read the multiplexed stream until it ends;
+- `GET /exec/{id}/json` for the exit code.
+
+Every call but the stream read has a deadline (30 s); the stream is bounded
+by the run's timeout. stdout and stderr are merged into one stream in
+arrival order. This is the agent's first use of the socket; everything else
+stays on the CLI. The service user already needs the socket for the CLI. A
+`DOCKER_HOST` that is not a unix socket refuses runs with a clear error.
 
 The agent keeps runs in a registry (new package beside the backup scheduler):
 one goroutine per live run, writing output to
@@ -142,7 +164,8 @@ the whole file on every write (for example two rotating segments).
 Killing the docker CLI does not end the process in the container (checked).
 So a stop, a timeout and the cleanup after an agent restart all do the same
 thing: start a helper container in the target container's pid namespace
-(`docker run --rm --pid=container:<id> --network none --cap-drop ALL
+(through the CLI as backups do, or the same socket client, the builder's
+choice: `docker run --rm --pid=container:<id> --network none --cap-drop ALL
 --cap-add KILL --cap-add SYS_PTRACE --cap-add DAC_READ_SEARCH`, the
 `alpine:3.20` image backups already use), find every process whose
 environment holds `WF_RUN_ID=<run_id>`, send SIGTERM, and SIGKILL what is
@@ -171,8 +194,11 @@ container restarts. Stop reports `stopped` when no marked process is left.
 
 ### Settings (per server)
 
-Stored by the API (`server_exec_settings`, migration 0025, one row per
-server, absent = defaults), edited on the server settings page, and sent as
+There is no settings store in the database today, so this adds one: a
+general `server_settings` table (migration 0025: `server_id`, `key`,
+`value` JSON, `updated_at`; primary key server + key; rows go with the
+server), with this feature's settings under the key `exec`. A missing row
+means defaults. They are edited on the server settings page and sent as
 `limits` on every `app.exec`. The agent enforces what it is sent, bounded by
 compiled-in ceilings, so there is nothing to keep in sync.
 
@@ -191,7 +217,8 @@ each request as sent; a request already in flight when a setting changes
 uses the old value.
 
 Routes: `GET /api/v1/server/get-exec-settings`,
-`POST /api/v1/server/update-exec-settings` (200 on commit).
+`POST /api/v1/server/update-exec-settings` (200 on commit; values outside
+the ceilings are a 400). MCP has no tool to change them.
 
 ### Declared commands
 

@@ -116,6 +116,8 @@ func TestParseCommandsErrors(t *testing.T) {
 		{"bad pattern", "    a: { service: app, argv: [\"{x}\"], parameters: { x: { pattern: '(' } } }\n", "x-winterflow.commands.a.parameters.x.pattern"},
 		{"long parameter description", "    a: { service: app, argv: [\"{x}\"], parameters: { x: { description: " + strings.Repeat("x", 1001) + " } } }\n", "x-winterflow.commands.a.parameters.x.description"},
 		{"default fails pattern", "    a: { service: app, argv: [\"{x}\"], parameters: { x: { pattern: '[0-9]+', default: abc } } }\n", "x-winterflow.commands.a.parameters.x.default"},
+		{"default with a dash", "    a: { service: app, argv: [\"{x}\"], parameters: { x: { default: -v } } }\n", "x-winterflow.commands.a.parameters.x.default"},
+		{"default with a NUL", "    a: { service: app, argv: [\"{x}\"], parameters: { x: { default: \"a\\0b\" } } }\n", "x-winterflow.commands.a.parameters.x.default"},
 		{"undeclared placeholder", "    a: { service: app, argv: [echo, \"{x}\"] }\n", "x-winterflow.commands.a.argv"},
 		{"unused parameter", "    a: { service: app, argv: [echo], parameters: { x: {} } }\n", "x-winterflow.commands.a.parameters.x"},
 		{"too many", strings.TrimPrefix(many, head), "x-winterflow.commands"},
@@ -197,6 +199,12 @@ func TestResolveArgvDefault(t *testing.T) {
 	}
 	got, err = c.ResolveArgv(map[string]string{"n": "10"})
 	if err != nil || !reflect.DeepEqual(got, []string{"run", "fast", "--n=10"}) {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	// A value given empty takes the default: a required one is not
+	// missing, a patterned one is not bypassed.
+	got, err = c.ResolveArgv(map[string]string{"mode": "", "n": ""})
+	if err != nil || !reflect.DeepEqual(got, []string{"run", "fast", "--n=3"}) {
 		t.Fatalf("got %q, %v", got, err)
 	}
 	if _, err := c.ResolveArgv(map[string]string{"n": "x"}); err == nil {

@@ -169,6 +169,11 @@ func readCommand(name string, def *yaml.Node, services map[string][]string) (Dec
 		if !used[p.Name] {
 			return DeclaredCommand{}, invalid(field+".parameters."+p.Name, "argv does not use {%s}", p.Name)
 		}
+		// A default ResolveArgv would refuse makes the command fail on
+		// every run without a value.
+		if strings.HasPrefix(p.Default, "-") && slices.Contains(c.Argv, "{"+p.Name+"}") {
+			return DeclaredCommand{}, invalid(field+".parameters."+p.Name+".default", "may not start with - where {%s} is a whole argument", p.Name)
+		}
 	}
 	return c, nil
 }
@@ -214,6 +219,9 @@ func (c *DeclaredCommand) readParams(m *yaml.Node, field string) error {
 		if len(p.Description) > MaxDescription {
 			return invalid(pf+".description", "at most %d bytes", MaxDescription)
 		}
+		if strings.ContainsRune(p.Default, 0) {
+			return invalid(pf+".default", "holds a NUL byte")
+		}
 		if p.Default != "" && !p.matches(p.Default) {
 			return invalid(pf+".default", "%q does not match %s", p.Default, p.Pattern)
 		}
@@ -239,8 +247,8 @@ func (c DeclaredCommand) ResolveArgv(values map[string]string) ([]string, error)
 	}
 	resolved := make(map[string]string, len(c.Params))
 	for _, p := range c.Params {
-		v, ok := values[p.Name]
-		if !ok {
+		v := values[p.Name]
+		if v == "" { // a value given empty is no value
 			v = p.Default
 		}
 		if p.Required && v == "" {
@@ -249,10 +257,8 @@ func (c DeclaredCommand) ResolveArgv(values map[string]string) ([]string, error)
 		if strings.ContainsRune(v, 0) {
 			return nil, fmt.Errorf("%w: %s holds a NUL byte", ErrInvalid, p.Name)
 		}
-		if v != "" { // an optional parameter left empty substitutes ""
-			if !p.matches(v) {
-				return nil, fmt.Errorf("%w: %s does not match %s", ErrInvalid, p.Name, p.Pattern)
-			}
+		if v != "" && !p.matches(v) { // an optional parameter left empty substitutes ""
+			return nil, fmt.Errorf("%w: %s does not match %s", ErrInvalid, p.Name, p.Pattern)
 		}
 		resolved[p.Name] = v
 	}

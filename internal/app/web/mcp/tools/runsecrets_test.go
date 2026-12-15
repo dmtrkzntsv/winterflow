@@ -174,8 +174,6 @@ func TestRunAppCommandSecretsRefusedBeforeSend(t *testing.T) {
 		{"variables beside a command", map[string]any{"command": "migrate", "service": "", "argv": nil,
 			"variables": map[string]string{"A": "b"}, "secrets_from": id}, "params"},
 		{"a save's request", map[string]any{"secrets_from": saveAsked.RequestID}, "purpose run"},
-		{"a variable's name for a declared command", map[string]any{"command": "migrate", "service": "", "argv": nil,
-			"secrets_from": id}, "not a parameter name"},
 	} {
 		args := map[string]any{"server_id": alice.serverID, "app_id": "app-1"}
 		for k, v := range raw {
@@ -205,6 +203,19 @@ func TestRunAppCommandSecretsRefusedBeforeSend(t *testing.T) {
 	// The secret request now goes with the run.
 	e.withExecEnv(t, alice)
 	recordedRuns(e)
+	// But not to a declared command: a variable's name is no parameter's,
+	// refused before the send, so the request is released.
+	text, isErr := call(t, s, "run_app_command", map[string]any{"server_id": alice.serverID, "app_id": "app-1",
+		"command": "migrate", "secrets_from": id})
+	if !isErr || !strings.Contains(text, "not a parameter name") || strings.Contains(text, "is used") {
+		t.Fatalf("a variable's name for a declared command = %q (isError %v)", text, isErr)
+	}
+	if n := e.agent.count(command.TypeAppExec); n != 0 {
+		t.Fatalf("the agent received %d starts", n)
+	}
+	if st := secretStatus(t, e, alice, id); st != "submitted" {
+		t.Fatalf("after a variable's name for a declared command = %s, want submitted", st)
+	}
 	outputs(e, command.ExecGetResponse{Run: command.Run{Status: command.RunExited}})
 	var out execAnswer
 	ok(t, s, "run_app_command", map[string]any{"server_id": alice.serverID, "app_id": "app-1", "service": "web",

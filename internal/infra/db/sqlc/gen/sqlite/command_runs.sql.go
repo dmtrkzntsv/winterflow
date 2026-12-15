@@ -9,28 +9,110 @@ import (
 	"context"
 )
 
-const listCommandRuns = `-- name: ListCommandRuns :many
+const listAppCommandRuns = `-- name: ListAppCommandRuns :many
+
 SELECT r.server_id, r.app_id, r.run_id, r.command, r.service, r.argv, r.argv_truncated, r.run_user,
        r.workdir, r.variables, r.status, r.exit_code, r.started_at, r.ended_at, r.timeout_seconds,
        r.output_bytes, r.truncated, r.output_lost, r.error, r.started_by, r.started_by_user
 FROM command_runs AS r
-JOIN servers AS s ON s.server_id = r.server_id
-WHERE s.organization_id IN (SELECT organization_id FROM organization_users WHERE user_id = ?1)
-  AND (CAST(?2 AS TEXT) = '' OR r.server_id = CAST(?2 AS TEXT))
-  AND (CAST(?3 AS TEXT) = '' OR r.app_id = CAST(?3 AS TEXT))
-  AND (r.ended_at IS NULL) = CAST(?4 AS BOOLEAN)
-  AND (r.started_at, r.server_id, r.app_id, r.run_id)
-      < (CAST(?5 AS BIGINT), CAST(?6 AS TEXT),
-         CAST(?7 AS TEXT), CAST(?8 AS TEXT))
-ORDER BY r.started_at DESC, r.server_id DESC, r.app_id DESC, r.run_id DESC
-LIMIT ?9
+WHERE r.server_id = ?1 AND r.app_id = ?2 AND r.ended_at IS NOT NULL
+  AND r.server_id IN (
+    SELECT s.server_id FROM servers AS s
+    JOIN organization_users AS ou ON ou.organization_id = s.organization_id
+    WHERE ou.user_id = ?3)
+  AND (r.started_at, r.run_id) < (CAST(?4 AS BIGINT), CAST(?5 AS TEXT))
+ORDER BY r.started_at DESC, r.run_id DESC
+LIMIT ?6
 `
 
-type ListCommandRunsParams struct {
-	UserID     string
+type ListAppCommandRunsParams struct {
 	ServerID   string
 	AppID      string
-	Live       bool
+	UserID     string
+	CStartedAt int64
+	CRunID     string
+	RowLimit   int64
+}
+
+// The history pages: the runs on the servers of the user's organizations
+// (the scope UserOwnsServer checks), newest first by started_at, server_id,
+// app_id, run_id, after the cursor. One query per shape, so each reads its
+// own index and stops at the limit.
+// One app's ended runs, from idx_command_runs_app_started. The caller turns
+// the cursor into a (started_at, run_id) bound for this app.
+func (q *Queries) ListAppCommandRuns(ctx context.Context, arg ListAppCommandRunsParams) ([]CommandRun, error) {
+	rows, err := q.db.QueryContext(ctx, listAppCommandRuns,
+		arg.ServerID,
+		arg.AppID,
+		arg.UserID,
+		arg.CStartedAt,
+		arg.CRunID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CommandRun{}
+	for rows.Next() {
+		var i CommandRun
+		if err := rows.Scan(
+			&i.ServerID,
+			&i.AppID,
+			&i.RunID,
+			&i.Command,
+			&i.Service,
+			&i.Argv,
+			&i.ArgvTruncated,
+			&i.RunUser,
+			&i.Workdir,
+			&i.Variables,
+			&i.Status,
+			&i.ExitCode,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.TimeoutSeconds,
+			&i.OutputBytes,
+			&i.Truncated,
+			&i.OutputLost,
+			&i.Error,
+			&i.StartedBy,
+			&i.StartedByUser,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listEndedCommandRuns = `-- name: ListEndedCommandRuns :many
+SELECT r.server_id, r.app_id, r.run_id, r.command, r.service, r.argv, r.argv_truncated, r.run_user,
+       r.workdir, r.variables, r.status, r.exit_code, r.started_at, r.ended_at, r.timeout_seconds,
+       r.output_bytes, r.truncated, r.output_lost, r.error, r.started_by, r.started_by_user
+FROM command_runs AS r
+WHERE r.ended_at IS NOT NULL
+  AND +r.server_id IN (
+    SELECT s.server_id FROM servers AS s
+    JOIN organization_users AS ou ON ou.organization_id = s.organization_id
+    WHERE ou.user_id = ?1)
+  AND (CAST(?2 AS TEXT) = '' OR r.server_id = CAST(?2 AS TEXT))
+  AND (r.started_at, r.server_id, r.app_id, r.run_id)
+      < (CAST(?3 AS BIGINT), CAST(?4 AS TEXT),
+         CAST(?5 AS TEXT), CAST(?6 AS TEXT))
+ORDER BY r.started_at DESC, r.server_id DESC, r.app_id DESC, r.run_id DESC
+LIMIT ?7
+`
+
+type ListEndedCommandRunsParams struct {
+	UserID     string
+	ServerID   string
 	CStartedAt int64
 	CServerID  string
 	CAppID     string
@@ -38,15 +120,13 @@ type ListCommandRunsParams struct {
 	RowLimit   int64
 }
 
-// The runs on the servers of the user's organizations (the scope
-// UserOwnsServer checks), newest first, after the cursor. An empty
-// server or app id is no filter; live picks live or ended runs.
-func (q *Queries) ListCommandRuns(ctx context.Context, arg ListCommandRunsParams) ([]CommandRun, error) {
-	rows, err := q.db.QueryContext(ctx, listCommandRuns,
+// Ended runs of every server, or of one (an empty server id is no filter),
+// read newest first from idx_command_runs_ended. The unary + keeps
+// SQLite from driving the scope through the app index and sorting.
+func (q *Queries) ListEndedCommandRuns(ctx context.Context, arg ListEndedCommandRunsParams) ([]CommandRun, error) {
+	rows, err := q.db.QueryContext(ctx, listEndedCommandRuns,
 		arg.UserID,
 		arg.ServerID,
-		arg.AppID,
-		arg.Live,
 		arg.CStartedAt,
 		arg.CServerID,
 		arg.CAppID,
@@ -96,28 +176,114 @@ func (q *Queries) ListCommandRuns(ctx context.Context, arg ListCommandRunsParams
 	return items, nil
 }
 
-const listLiveCommandRuns = `-- name: ListLiveCommandRuns :many
+const listLiveCommandRunKeys = `-- name: ListLiveCommandRunKeys :many
 SELECT app_id, run_id, started_at FROM command_runs
 WHERE server_id = ? AND ended_at IS NULL
 ORDER BY app_id, run_id
 `
 
-type ListLiveCommandRunsRow struct {
+type ListLiveCommandRunKeysRow struct {
 	AppID     string
 	RunID     string
 	StartedAt int64
 }
 
-func (q *Queries) ListLiveCommandRuns(ctx context.Context, serverID string) ([]ListLiveCommandRunsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listLiveCommandRuns, serverID)
+func (q *Queries) ListLiveCommandRunKeys(ctx context.Context, serverID string) ([]ListLiveCommandRunKeysRow, error) {
+	rows, err := q.db.QueryContext(ctx, listLiveCommandRunKeys, serverID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListLiveCommandRunsRow{}
+	items := []ListLiveCommandRunKeysRow{}
 	for rows.Next() {
-		var i ListLiveCommandRunsRow
+		var i ListLiveCommandRunKeysRow
 		if err := rows.Scan(&i.AppID, &i.RunID, &i.StartedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLiveCommandRuns = `-- name: ListLiveCommandRuns :many
+SELECT r.server_id, r.app_id, r.run_id, r.command, r.service, r.argv, r.argv_truncated, r.run_user,
+       r.workdir, r.variables, r.status, r.exit_code, r.started_at, r.ended_at, r.timeout_seconds,
+       r.output_bytes, r.truncated, r.output_lost, r.error, r.started_by, r.started_by_user
+FROM command_runs AS r
+WHERE r.ended_at IS NULL
+  AND r.server_id IN (
+    SELECT s.server_id FROM servers AS s
+    JOIN organization_users AS ou ON ou.organization_id = s.organization_id
+    WHERE ou.user_id = ?1)
+  AND (CAST(?2 AS TEXT) = '' OR r.server_id = CAST(?2 AS TEXT))
+  AND (CAST(?3 AS TEXT) = '' OR r.app_id = CAST(?3 AS TEXT))
+  AND (r.started_at, r.server_id, r.app_id, r.run_id)
+      < (CAST(?4 AS BIGINT), CAST(?5 AS TEXT),
+         CAST(?6 AS TEXT), CAST(?7 AS TEXT))
+ORDER BY r.started_at DESC, r.server_id DESC, r.app_id DESC, r.run_id DESC
+LIMIT ?8
+`
+
+type ListLiveCommandRunsParams struct {
+	UserID     string
+	ServerID   string
+	AppID      string
+	CStartedAt int64
+	CServerID  string
+	CAppID     string
+	CRunID     string
+	RowLimit   int64
+}
+
+// Live runs, from idx_command_runs_live (few rows, sorted here). An empty
+// server or app id is no filter.
+func (q *Queries) ListLiveCommandRuns(ctx context.Context, arg ListLiveCommandRunsParams) ([]CommandRun, error) {
+	rows, err := q.db.QueryContext(ctx, listLiveCommandRuns,
+		arg.UserID,
+		arg.ServerID,
+		arg.AppID,
+		arg.CStartedAt,
+		arg.CServerID,
+		arg.CAppID,
+		arg.CRunID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CommandRun{}
+	for rows.Next() {
+		var i CommandRun
+		if err := rows.Scan(
+			&i.ServerID,
+			&i.AppID,
+			&i.RunID,
+			&i.Command,
+			&i.Service,
+			&i.Argv,
+			&i.ArgvTruncated,
+			&i.RunUser,
+			&i.Workdir,
+			&i.Variables,
+			&i.Status,
+			&i.ExitCode,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.TimeoutSeconds,
+			&i.OutputBytes,
+			&i.Truncated,
+			&i.OutputLost,
+			&i.Error,
+			&i.StartedBy,
+			&i.StartedByUser,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

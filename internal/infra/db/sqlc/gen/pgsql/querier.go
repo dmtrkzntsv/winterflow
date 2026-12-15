@@ -244,6 +244,13 @@ type Querier interface {
 	ListAlertEvents(ctx context.Context, arg ListAlertEventsParams) ([]AlertEvent, error)
 	ListAlertOverrides(ctx context.Context, organizationID string) ([]AlertOverride, error)
 	ListAlertRules(ctx context.Context, organizationID string) ([]AlertRule, error)
+	// The history pages: the runs on the servers of the user's organizations
+	// (the scope UserOwnsServer checks), newest first by started_at, server_id,
+	// app_id, run_id, after the cursor. One query per shape, so each reads its
+	// own index and stops at the limit.
+	// One app's ended runs, from idx_command_runs_app_started. The caller turns
+	// the cursor into a (started_at, run_id) bound for this app.
+	ListAppCommandRuns(ctx context.Context, arg ListAppCommandRunsParams) ([]CommandRun, error)
 	ListAppDomainNames(ctx context.Context, arg ListAppDomainNamesParams) ([]string, error)
 	ListAppDomainsByServer(ctx context.Context, serverID string) ([]AppDomain, error)
 	ListAppIDsByServer(ctx context.Context, serverID string) ([]string, error)
@@ -258,17 +265,18 @@ type Querier interface {
 	// Times are stored to the second, so a lease ending now counts as ended
 	// (<=): a parked rollout is due on the poll that follows its park.
 	ListClaimableRollouts(ctx context.Context, leaseUntil *types.DateTime) ([]string, error)
-	// The runs on the servers of the user's organizations (the scope
-	// UserOwnsServer checks), newest first, after the cursor. An empty
-	// server or app id is no filter; live picks live or ended runs. The ids
-	// are compared as uuid, so the caller passes only valid ones.
-	ListCommandRuns(ctx context.Context, arg ListCommandRunsParams) ([]CommandRun, error)
+	// Ended runs of every server, or of one (an empty server id is no filter),
+	// read newest first from idx_command_runs_ended.
+	ListEndedCommandRuns(ctx context.Context, arg ListEndedCommandRunsParams) ([]CommandRun, error)
 	ListFeaturesByUser(ctx context.Context, userID string) ([]ServerFeature, error)
 	ListFiringAlertStates(ctx context.Context) ([]ListFiringAlertStatesRow, error)
 	// The 'local' rows are the email+password accounts' own marker, not a
 	// linked provider: the identity lists and counts leave them out.
 	ListIdentitiesByUser(ctx context.Context, userID string) ([]UserConnectedAccount, error)
-	ListLiveCommandRuns(ctx context.Context, serverID string) ([]ListLiveCommandRunsRow, error)
+	ListLiveCommandRunKeys(ctx context.Context, serverID string) ([]ListLiveCommandRunKeysRow, error)
+	// Live runs, from idx_command_runs_live (few rows, sorted here). An empty
+	// server or app id is no filter.
+	ListLiveCommandRuns(ctx context.Context, arg ListLiveCommandRunsParams) ([]CommandRun, error)
 	ListLiveTemplateInstances(ctx context.Context, orgID string) ([]TemplateInstance, error)
 	ListMetricSamples(ctx context.Context, arg ListMetricSamplesParams) ([]MetricSample, error)
 	ListMetricSamplesInRange(ctx context.Context, arg ListMetricSamplesInRangeParams) ([]MetricSample, error)

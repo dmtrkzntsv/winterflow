@@ -395,11 +395,14 @@ func TestPruneRunsConcurrent(t *testing.T) {
 func TestListRuns(t *testing.T) {
 	r, _ := open(t)
 	ctx := dbtest.Ctx(t)
-	// Five ended runs share one start, across apps and servers.
+	// Runs share one start across apps and servers, ended and live.
+	later := t0.Add(time.Hour)
 	upsert(t, r, srv1, ended(appA, "same-1", t0, command.RunExited), ended(appA, "same-2", t0, command.RunExited),
-		ended(appB, "same-3", t0, command.RunExited), live(appA, "live-1", t0.Add(time.Hour)),
+		ended(appA, "same-0", t0, command.RunExited), ended(appB, "same-3", t0, command.RunExited),
+		live(appA, "live-1", later), live(appA, "live-0", later), live(appB, "live-2", later),
 		ended(appA, "old-1", t0.Add(-time.Hour), command.RunExited))
-	upsert(t, r, srv3, ended(appC, "same-4", t0, command.RunExited), ended(appC, "same-5", t0, command.RunExited))
+	upsert(t, r, srv3, ended(appC, "same-4", t0, command.RunExited), ended(appC, "same-5", t0, command.RunExited),
+		live(appC, "live-3", later))
 	upsert(t, r, srv2, ended(appX, "other-org", t0, command.RunExited), live(appX, "other-live", t0))
 
 	ids := func(runs []port.CommandRun) []string {
@@ -409,60 +412,75 @@ func TestListRuns(t *testing.T) {
 		}
 		return out
 	}
-
-	// Every ended row exactly once, in order, across page borders.
-	var got []port.CommandRun
-	f := port.CommandRunFilter{UserID: user1, Limit: 2}
-	for pages := 0; ; pages++ {
-		if pages > 10 {
-			t.Fatal("cursor does not advance")
-		}
-		page, next, err := r.ListRuns(ctx, f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(page) > 2 {
-			t.Fatalf("page of %d", len(page))
-		}
-		got = append(got, page...)
-		if next == "" {
-			break
-		}
-		f.Cursor = next
-	}
-	// started_at, server_id, app_id, run_id, all descending.
-	want := []string{"same-5", "same-4", "same-3", "same-2", "same-1", "old-1"}
-	if !reflect.DeepEqual(ids(got), want) {
-		t.Fatalf("ended runs = %v, want %v", ids(got), want)
-	}
-
-	list := func(f port.CommandRunFilter) []string {
+	// list reads every page at the given size: each row exactly once, in
+	// order, across page borders.
+	list := func(f port.CommandRunFilter, size int) []string {
 		t.Helper()
-		f.Limit = 50
-		runs, next, err := r.ListRuns(ctx, f)
-		if err != nil || next != "" {
-			t.Fatalf("ListRuns(%+v) = %v, %q", f, err, next)
+		f.Limit = size
+		var got []port.CommandRun
+		for pages := 0; ; pages++ {
+			if pages > 20 {
+				t.Fatalf("%+v: cursor does not advance", f)
+			}
+			page, next, err := r.ListRuns(ctx, f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(page) > size {
+				t.Fatalf("page of %d", len(page))
+			}
+			got = append(got, page...)
+			if next == "" {
+				break
+			}
+			f.Cursor = next
 		}
-		return ids(runs)
+		return ids(got)
 	}
+
+	// Order: started_at, server_id, app_id, run_id, all descending.
 	for _, c := range []struct {
 		name string
 		f    port.CommandRunFilter
 		want []string
 	}{
-		{"live", port.CommandRunFilter{UserID: user1, Live: true}, []string{"live-1"}},
+		{"ended", port.CommandRunFilter{UserID: user1}, []string{"same-5", "same-4", "same-3", "same-2", "same-1", "same-0", "old-1"}},
+		{"live", port.CommandRunFilter{UserID: user1, Live: true}, []string{"live-3", "live-2", "live-1", "live-0"}},
 		{"server", port.CommandRunFilter{UserID: user1, ServerID: srv3}, []string{"same-5", "same-4"}},
+		{"server live", port.CommandRunFilter{UserID: user1, ServerID: srv1, Live: true}, []string{"live-2", "live-1", "live-0"}},
 		{"app", port.CommandRunFilter{UserID: user1, AppID: appB}, []string{"same-3"}},
-		{"server and app", port.CommandRunFilter{UserID: user1, ServerID: srv1, AppID: appA}, []string{"same-2", "same-1", "old-1"}},
+		{"app live", port.CommandRunFilter{UserID: user1, AppID: appA, Live: true}, []string{"live-1", "live-0"}},
+		{"server and app", port.CommandRunFilter{UserID: user1, ServerID: srv1, AppID: appA}, []string{"same-2", "same-1", "same-0", "old-1"}},
+		{"app on another server", port.CommandRunFilter{UserID: user1, ServerID: srv3, AppID: appA}, nil},
+		{"unknown app", port.CommandRunFilter{UserID: user1, AppID: dbtest.ID(98)}, nil},
 		{"another org's server", port.CommandRunFilter{UserID: user1, ServerID: srv2}, nil},
-		{"another org's app", port.CommandRunFilter{UserID: user1, AppID: appX, Live: true}, nil},
+		{"another org's app", port.CommandRunFilter{UserID: user1, AppID: appX}, nil},
+		{"another org's app live", port.CommandRunFilter{UserID: user1, AppID: appX, Live: true}, nil},
 		{"not an id", port.CommandRunFilter{UserID: user1, ServerID: "nope"}, nil},
 		{"other org", port.CommandRunFilter{UserID: user2}, []string{"other-org"}},
 		{"other org live", port.CommandRunFilter{UserID: user2, Live: true}, []string{"other-live"}},
 		{"no member", port.CommandRunFilter{UserID: dbtest.ID(77)}, nil},
 	} {
-		if got := list(c.f); !reflect.DeepEqual(got, c.want) {
-			t.Fatalf("%s = %v, want %v", c.name, got, c.want)
+		for _, size := range []int{1, 2, 50} {
+			if got := list(c.f, size); !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("%s (pages of %d) = %v, want %v", c.name, size, got, c.want)
+			}
+		}
+	}
+
+	// A cursor from the all-apps order still bounds one app's page: after
+	// same-3 (appB) at t0, appA's runs at t0 come next.
+	page, next, err := r.ListRuns(ctx, port.CommandRunFilter{UserID: user1, Limit: 3})
+	if err != nil || next == "" || !reflect.DeepEqual(ids(page), []string{"same-5", "same-4", "same-3"}) {
+		t.Fatalf("first page = %v, %q, %v", ids(page), next, err)
+	}
+	for _, c := range []struct {
+		app  string
+		want []string
+	}{{appA, []string{"same-2", "same-1", "same-0", "old-1"}}, {appB, nil}, {appC, nil}} {
+		got, _, err := r.ListRuns(ctx, port.CommandRunFilter{UserID: user1, AppID: c.app, Cursor: next, Limit: 50})
+		if err != nil || !reflect.DeepEqual(ids(got), c.want) {
+			t.Fatalf("app %s after the cursor = %v, %v; want %v", c.app, ids(got), err, c.want)
 		}
 	}
 

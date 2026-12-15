@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,20 +26,25 @@ import (
 type (
 	runRow       = sqlitegen.CommandRun
 	upsertParams = sqlitegen.UpsertCommandRunParams
-	liveRow      = sqlitegen.ListLiveCommandRunsRow
+	liveRow      = sqlitegen.ListLiveCommandRunKeysRow
 	lostParams   = sqlitegen.MarkCommandRunLostParams
 	pruneParams  = sqlitegen.PruneCommandRunsParams
-	listParams   = sqlitegen.ListCommandRunsParams
+	appParams    = sqlitegen.ListAppCommandRunsParams
+	endedParams  = sqlitegen.ListEndedCommandRunsParams
+	liveParams   = sqlitegen.ListLiveCommandRunsParams
 	lockParams   = sqlitegen.LockAppOnServerParams
 )
 
 type querier interface {
 	LockAppOnServer(ctx context.Context, db backend.DBTX, p lockParams) (string, error)
 	UpsertCommandRun(ctx context.Context, db backend.DBTX, p upsertParams) error
-	ListLiveCommandRuns(ctx context.Context, db backend.DBTX, serverID string) ([]liveRow, error)
+	ListLiveCommandRunKeys(ctx context.Context, db backend.DBTX, serverID string) ([]liveRow, error)
 	MarkCommandRunLost(ctx context.Context, db backend.DBTX, p lostParams) (int64, error)
 	PruneCommandRuns(ctx context.Context, db backend.DBTX, p pruneParams) (int64, error)
-	ListCommandRuns(ctx context.Context, db backend.DBTX, p listParams) ([]runRow, error)
+	GetAppServer(ctx context.Context, db backend.DBTX, appID string) (string, error)
+	ListAppCommandRuns(ctx context.Context, db backend.DBTX, p appParams) ([]runRow, error)
+	ListEndedCommandRuns(ctx context.Context, db backend.DBTX, p endedParams) ([]runRow, error)
+	ListLiveCommandRuns(ctx context.Context, db backend.DBTX, p liveParams) ([]runRow, error)
 }
 
 const (
@@ -121,7 +127,7 @@ func (r *Repo) LiveRuns(ctx context.Context, serverID string) ([]command.RunKey,
 	if !r.validID(serverID) {
 		return nil, nil
 	}
-	rows, err := r.q.ListLiveCommandRuns(ctx, r.tx.Querier(ctx), serverID)
+	rows, err := r.q.ListLiveCommandRunKeys(ctx, r.tx.Querier(ctx), serverID)
 	if err != nil {
 		return nil, err
 	}
@@ -281,11 +287,7 @@ func (r *Repo) ListRuns(ctx context.Context, f port.CommandRunFilter) ([]port.Co
 	if limit > maxLimit {
 		limit = maxLimit
 	}
-	rows, err := r.q.ListCommandRuns(ctx, r.tx.Querier(ctx), listParams{
-		UserID: f.UserID, ServerID: f.ServerID, AppID: f.AppID, Live: f.Live,
-		CStartedAt: c.StartedAt, CServerID: c.ServerID, CAppID: c.AppID, CRunID: c.RunID,
-		RowLimit: int64(limit + 1),
-	})
+	rows, err := r.list(ctx, f, c, int64(limit+1))
 	if err != nil {
 		return nil, "", err
 	}
@@ -304,6 +306,57 @@ func (r *Repo) ListRuns(ctx context.Context, f port.CommandRunFilter) ([]port.Co
 		out = append(out, run)
 	}
 	return out, next, nil
+}
+
+// list reads one page with the query of the filter's shape, each from its
+// own index: live runs (few) from the live index, one app's ended runs from
+// the app index, the other ended runs newest first from the ended index.
+func (r *Repo) list(ctx context.Context, f port.CommandRunFilter, c cursor, limit int64) ([]runRow, error) {
+	q := r.tx.Querier(ctx)
+	if f.Live {
+		return r.q.ListLiveCommandRuns(ctx, q, liveParams{
+			UserID: f.UserID, ServerID: f.ServerID, AppID: f.AppID,
+			CStartedAt: c.StartedAt, CServerID: c.ServerID, CAppID: c.AppID, CRunID: c.RunID, RowLimit: limit,
+		})
+	}
+	if f.AppID == "" {
+		return r.q.ListEndedCommandRuns(ctx, q, endedParams{
+			UserID: f.UserID, ServerID: f.ServerID,
+			CStartedAt: c.StartedAt, CServerID: c.ServerID, CAppID: c.AppID, CRunID: c.RunID, RowLimit: limit,
+		})
+	}
+	serverID, err := r.q.GetAppServer(ctx, q, f.AppID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if f.ServerID != "" && !strings.EqualFold(f.ServerID, serverID) {
+		return nil, nil
+	}
+	startedAt, runID := appBound(serverID, f.AppID, c)
+	return r.q.ListAppCommandRuns(ctx, q, appParams{
+		ServerID: serverID, AppID: f.AppID, UserID: f.UserID,
+		CStartedAt: startedAt, CRunID: runID, RowLimit: limit,
+	})
+}
+
+// appBound turns a cursor over (started_at, server_id, app_id, run_id) into
+// the same bound over (started_at, run_id) for one app's rows. A run id is
+// never below "", so (t, "") means started_at < t.
+func appBound(serverID, appID string, c cursor) (int64, string) {
+	mine := strings.ToLower(serverID) + "/" + strings.ToLower(appID)
+	theirs := strings.ToLower(c.ServerID) + "/" + strings.ToLower(c.AppID)
+	switch {
+	case mine == theirs:
+		return c.StartedAt, c.RunID
+	case mine < theirs && c.StartedAt < math.MaxInt64:
+		// This app's rows at the cursor's time sort after it.
+		return c.StartedAt + 1, ""
+	default:
+		return c.StartedAt, ""
+	}
 }
 
 // validID reports whether id can name a row: Postgres compares ids as uuid,

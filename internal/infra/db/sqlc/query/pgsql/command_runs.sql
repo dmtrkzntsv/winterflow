@@ -39,7 +39,7 @@ WHERE EXCLUDED.started_at > command_runs.started_at
    OR (EXCLUDED.started_at = command_runs.started_at
        AND (EXCLUDED.ended_at IS NOT NULL OR command_runs.ended_at IS NULL));
 
--- name: ListLiveCommandRuns :many
+-- name: ListLiveCommandRunKeys :many
 SELECT app_id, run_id, started_at FROM command_runs
 WHERE server_id = $1 AND ended_at IS NULL
 ORDER BY app_id, run_id;
@@ -62,20 +62,60 @@ WHERE command_runs.server_id = sqlc.arg(server_id) AND command_runs.app_id = sql
     LIMIT sqlc.arg(keep)::bigint
   );
 
--- name: ListCommandRuns :many
--- The runs on the servers of the user's organizations (the scope
--- UserOwnsServer checks), newest first, after the cursor. An empty
--- server or app id is no filter; live picks live or ended runs. The ids
--- are compared as uuid, so the caller passes only valid ones.
+-- The history pages: the runs on the servers of the user's organizations
+-- (the scope UserOwnsServer checks), newest first by started_at, server_id,
+-- app_id, run_id, after the cursor. One query per shape, so each reads its
+-- own index and stops at the limit.
+
+-- name: ListAppCommandRuns :many
+-- One app's ended runs, from idx_command_runs_app_started. The caller turns
+-- the cursor into a (started_at, run_id) bound for this app.
 SELECT r.server_id, r.app_id, r.run_id, r.command, r.service, r.argv, r.argv_truncated, r.run_user,
        r.workdir, r.variables, r.status, r.exit_code, r.started_at, r.ended_at, r.timeout_seconds,
        r.output_bytes, r.truncated, r.output_lost, r.error, r.started_by, r.started_by_user
 FROM command_runs AS r
-JOIN servers AS s ON s.server_id = r.server_id
-WHERE s.organization_id IN (SELECT organization_id FROM organization_users WHERE user_id = sqlc.arg(user_id))
+WHERE r.server_id = sqlc.arg(server_id) AND r.app_id = sqlc.arg(app_id) AND r.ended_at IS NOT NULL
+  AND r.server_id IN (
+    SELECT s.server_id FROM servers AS s
+    JOIN organization_users AS ou ON ou.organization_id = s.organization_id
+    WHERE ou.user_id = sqlc.arg(user_id))
+  AND (r.started_at, r.run_id) < (sqlc.arg(c_started_at)::bigint, sqlc.arg(c_run_id)::text)
+ORDER BY r.started_at DESC, r.run_id DESC
+LIMIT sqlc.arg(row_limit)::bigint;
+
+-- name: ListEndedCommandRuns :many
+-- Ended runs of every server, or of one (an empty server id is no filter),
+-- read newest first from idx_command_runs_ended.
+SELECT r.server_id, r.app_id, r.run_id, r.command, r.service, r.argv, r.argv_truncated, r.run_user,
+       r.workdir, r.variables, r.status, r.exit_code, r.started_at, r.ended_at, r.timeout_seconds,
+       r.output_bytes, r.truncated, r.output_lost, r.error, r.started_by, r.started_by_user
+FROM command_runs AS r
+WHERE r.ended_at IS NOT NULL
+  AND r.server_id IN (
+    SELECT s.server_id FROM servers AS s
+    JOIN organization_users AS ou ON ou.organization_id = s.organization_id
+    WHERE ou.user_id = sqlc.arg(user_id))
+  AND (sqlc.arg(server_id)::text = '' OR r.server_id = NULLIF(sqlc.arg(server_id)::text, '')::uuid)
+  AND (r.started_at, r.server_id, r.app_id, r.run_id)
+      < (sqlc.arg(c_started_at)::bigint, sqlc.arg(c_server_id)::uuid,
+         sqlc.arg(c_app_id)::uuid, sqlc.arg(c_run_id)::text)
+ORDER BY r.started_at DESC, r.server_id DESC, r.app_id DESC, r.run_id DESC
+LIMIT sqlc.arg(row_limit)::bigint;
+
+-- name: ListLiveCommandRuns :many
+-- Live runs, from idx_command_runs_live (few rows, sorted here). An empty
+-- server or app id is no filter.
+SELECT r.server_id, r.app_id, r.run_id, r.command, r.service, r.argv, r.argv_truncated, r.run_user,
+       r.workdir, r.variables, r.status, r.exit_code, r.started_at, r.ended_at, r.timeout_seconds,
+       r.output_bytes, r.truncated, r.output_lost, r.error, r.started_by, r.started_by_user
+FROM command_runs AS r
+WHERE r.ended_at IS NULL
+  AND r.server_id IN (
+    SELECT s.server_id FROM servers AS s
+    JOIN organization_users AS ou ON ou.organization_id = s.organization_id
+    WHERE ou.user_id = sqlc.arg(user_id))
   AND (sqlc.arg(server_id)::text = '' OR r.server_id = NULLIF(sqlc.arg(server_id)::text, '')::uuid)
   AND (sqlc.arg(app_id)::text = '' OR r.app_id = NULLIF(sqlc.arg(app_id)::text, '')::uuid)
-  AND (r.ended_at IS NULL) = sqlc.arg(live)::boolean
   AND (r.started_at, r.server_id, r.app_id, r.run_id)
       < (sqlc.arg(c_started_at)::bigint, sqlc.arg(c_server_id)::uuid,
          sqlc.arg(c_app_id)::uuid, sqlc.arg(c_run_id)::text)

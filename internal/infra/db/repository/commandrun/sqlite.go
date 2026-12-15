@@ -27,10 +27,23 @@ func (sqliteQuerier) PruneCommandRuns(ctx context.Context, db backend.DBTX, p pr
 	return sqlitegen.New(db).PruneCommandRuns(ctx, p)
 }
 
-func (sqliteQuerier) ListLiveCommandRuns(ctx context.Context, db backend.DBTX, serverID string) ([]liveRow, error) {
-	return sqlitegen.New(db).ListLiveCommandRuns(ctx, serverID)
+func (sqliteQuerier) ListLiveCommandRunKeys(ctx context.Context, db backend.DBTX, serverID string) ([]liveRow, error) {
+	return sqlitegen.New(db).ListLiveCommandRunKeys(ctx, serverID)
 }
 
-func (sqliteQuerier) ListCommandRuns(ctx context.Context, db backend.DBTX, p listParams) ([]runRow, error) {
-	return sqlitegen.New(db).ListCommandRuns(ctx, p)
+func (sqliteQuerier) GetAppServer(ctx context.Context, db backend.DBTX, appID string) (string, error) {
+	app, err := sqlitegen.New(db).GetApp(ctx, appID)
+	return app.ServerID, err
+}
+
+func (sqliteQuerier) ListAppCommandRuns(ctx context.Context, db backend.DBTX, p appParams) ([]runRow, error) {
+	return sqlitegen.New(db).ListAppCommandRuns(ctx, p)
+}
+
+func (sqliteQuerier) ListEndedCommandRuns(ctx context.Context, db backend.DBTX, p endedParams) ([]runRow, error) {
+	return sqlitegen.New(db).ListEndedCommandRuns(ctx, p)
+}
+
+func (sqliteQuerier) ListLiveCommandRuns(ctx context.Context, db backend.DBTX, p liveParams) ([]runRow, error) {
+	return sqlitegen.New(db).ListLiveCommandRuns(ctx, p)
 }

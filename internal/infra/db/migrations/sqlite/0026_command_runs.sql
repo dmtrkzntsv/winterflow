@@ -33,8 +33,11 @@ CREATE TABLE command_runs (
     FOREIGN KEY (server_id) REFERENCES servers (server_id) ON DELETE CASCADE
 );
 
-CREATE INDEX idx_command_runs_app_started ON command_runs (server_id, app_id, started_at);
+-- An app's runs newest first (its history page, pruning); the live runs;
+-- the ended runs of every server newest first, in the history's order.
+CREATE INDEX idx_command_runs_app_started ON command_runs (server_id, app_id, started_at, run_id);
 CREATE INDEX idx_command_runs_live ON command_runs (server_id) WHERE ended_at IS NULL;
+CREATE INDEX idx_command_runs_ended ON command_runs (started_at, server_id, app_id, run_id) WHERE ended_at IS NOT NULL;
 
 -- A secret request is for an app's save (every request before this) or
 -- for one run of a command.

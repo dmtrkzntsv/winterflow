@@ -154,6 +154,9 @@ func (r *Repository) beginRestore(appID string) (end func(), err error) {
 	if _, busy := r.restores[appID]; busy {
 		return nil, ErrRestoring
 	}
+	if r.execApp[appID] > 0 {
+		return nil, fmt.Errorf("%w: a command is running in it; stop it first, then try again", ErrAppBusy)
+	}
 	if r.ops[appID] > 0 {
 		return nil, fmt.Errorf("%w (an operation on it, such as a deploy, is still running); try again", ErrAppBusy)
 	}
@@ -200,8 +203,9 @@ func (r *Repository) beginOp(appID string) (end func(), err error) {
 }
 
 // beginExec registers a live app command run on the app, until end is
-// called, as beginOp does (a restore of the app does not begin meanwhile),
-// and counts it server-wide so an agent update is refused while it runs. It
+// called, as beginOp does (a restore of the app does not begin meanwhile,
+// refused as a running command), and counts it server-wide so an agent
+// update is refused while it runs. It
 // refuses a run while an update is under way or a restore of the app runs.
 // It is the run registry's hold, for a run it starts and one it re-adopts
 // at agent start.
@@ -217,7 +221,11 @@ func (r *Repository) beginExec(appID string) (end func(), err error) {
 	if r.ops == nil {
 		r.ops = map[string]int{}
 	}
+	if r.execApp == nil {
+		r.execApp = map[string]int{}
+	}
 	r.ops[appID]++
+	r.execApp[appID]++
 	r.execLive++
 	var once sync.Once
 	return func() {
@@ -228,6 +236,11 @@ func (r *Repository) beginExec(appID string) (end func(), err error) {
 				r.ops[appID] = n - 1
 			} else {
 				delete(r.ops, appID)
+			}
+			if n := r.execApp[appID]; n > 1 {
+				r.execApp[appID] = n - 1
+			} else {
+				delete(r.execApp, appID)
 			}
 			r.execLive--
 		})

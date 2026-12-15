@@ -51,6 +51,11 @@ const (
 // names the field. It matches model.ErrRejected (a 400).
 var ErrInvalid = model.Rejected("invalid x-winterflow")
 
+// ErrParams marks a declared command's parameter values that break its
+// rules (missing, unknown, not matching): the caller's values, not the
+// compose file. It matches model.ErrRejected (a 400).
+var ErrParams = model.Rejected("invalid command parameters")
+
 func invalid(field, format string, args ...any) error {
 	return fmt.Errorf("%w: %s: %s", ErrInvalid, field, fmt.Sprintf(format, args...))
 }

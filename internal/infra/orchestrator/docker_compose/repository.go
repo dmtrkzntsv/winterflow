@@ -107,8 +107,10 @@ type Repository struct {
 	// no restore or app command begins then, the agent is about to exit.
 	updating bool
 	// execLive counts the live app command runs (see beginExec): an agent
-	// update is refused while one runs.
+	// update is refused while one runs. execApp counts them per app (an
+	// entry only while above zero), so a restore names the reason.
 	execLive int
+	execApp  map[string]int
 	// appLocks serialize the writers of an app's committed files (see
 	// lockApp) and the operations on its source/ checkout (lockSource),
 	// under lockMu. An entry lives only while the lock is held or awaited.

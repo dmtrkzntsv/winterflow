@@ -242,7 +242,7 @@ func (p CommandParam) matches(v string) bool {
 func (c DeclaredCommand) ResolveArgv(values map[string]string) ([]string, error) {
 	for name := range values {
 		if !slices.ContainsFunc(c.Params, func(p CommandParam) bool { return p.Name == name }) {
-			return nil, fmt.Errorf("%w: %s is not a parameter of %s", ErrInvalid, name, c.Name)
+			return nil, fmt.Errorf("%w: %s is not a parameter of %s", ErrParams, name, c.Name)
 		}
 	}
 	resolved := make(map[string]string, len(c.Params))
@@ -252,20 +252,20 @@ func (c DeclaredCommand) ResolveArgv(values map[string]string) ([]string, error)
 			v = p.Default
 		}
 		if p.Required && v == "" {
-			return nil, fmt.Errorf("%w: %s is required", ErrInvalid, p.Name)
+			return nil, fmt.Errorf("%w: %s is required", ErrParams, p.Name)
 		}
 		if strings.ContainsRune(v, 0) {
-			return nil, fmt.Errorf("%w: %s holds a NUL byte", ErrInvalid, p.Name)
+			return nil, fmt.Errorf("%w: %s holds a NUL byte", ErrParams, p.Name)
 		}
 		if v != "" && !p.matches(v) { // an optional parameter left empty substitutes ""
-			return nil, fmt.Errorf("%w: %s does not match %s", ErrInvalid, p.Name, p.Pattern)
+			return nil, fmt.Errorf("%w: %s does not match %s", ErrParams, p.Name, p.Pattern)
 		}
 		resolved[p.Name] = v
 	}
 	out := make([]string, len(c.Argv))
 	for i, a := range c.Argv {
 		if m := placeholderRE.FindStringSubmatch(a); m != nil && m[0] == a && strings.HasPrefix(resolved[m[1]], "-") {
-			return nil, fmt.Errorf("%w: %s may not start with -", ErrInvalid, m[1])
+			return nil, fmt.Errorf("%w: %s may not start with -", ErrParams, m[1])
 		}
 		out[i] = placeholderRE.ReplaceAllStringFunc(a, func(ph string) string {
 			return resolved[ph[1:len(ph)-1]]

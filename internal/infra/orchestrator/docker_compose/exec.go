@@ -284,17 +284,46 @@ func (r *Repository) hasRuns(appID string) bool {
 	return err == nil
 }
 
-// liveRunsError is ErrRunsLive naming the live runs.
+// liveRunsNamed is how many runs liveRunsError names; the rest are counted.
+const liveRunsNamed = 10
+
+// liveRunsError is ErrRunsLive naming the live runs with their apps (the
+// first liveRunsNamed, by app then run id) and the ways out: stop them, or
+// restart their apps, which ends their commands too.
 func (r *Repository) liveRunsError() error {
-	var ids []string
+	var runs []command.Run
 	if r.exec != nil {
-		for _, run := range r.exec.Live() {
-			ids = append(ids, run.RunID)
+		runs = r.exec.Live()
+	}
+	return runsLiveError(runs)
+}
+
+func runsLiveError(runs []command.Run) error {
+	const way = "stop them first, or restart their apps, which also ends their commands"
+	if len(runs) == 0 {
+		return fmt.Errorf("%w; %s", ErrRunsLive, way)
+	}
+	runs = slices.Clone(runs)
+	slices.SortFunc(runs, func(a, b command.Run) int {
+		if c := strings.Compare(a.AppID, b.AppID); c != 0 {
+			return c
 		}
+		return strings.Compare(a.RunID, b.RunID)
+	})
+	named := runs[:min(len(runs), liveRunsNamed)]
+	var groups []string
+	for i := 0; i < len(named); {
+		j := i
+		var ids []string
+		for ; j < len(named) && named[j].AppID == named[i].AppID; j++ {
+			ids = append(ids, named[j].RunID)
+		}
+		groups = append(groups, fmt.Sprintf("app %s (%s)", named[i].AppID, strings.Join(ids, ", ")))
+		i = j
 	}
-	slices.Sort(ids)
-	if len(ids) == 0 {
-		return fmt.Errorf("%w; stop them first", ErrRunsLive)
+	list := strings.Join(groups, ", ")
+	if more := len(runs) - len(named); more > 0 {
+		list += fmt.Sprintf(" and %d more", more)
 	}
-	return fmt.Errorf("%w: %s; stop them first", ErrRunsLive, strings.Join(ids, ", "))
+	return fmt.Errorf("%w: %s; %s", ErrRunsLive, list, way)
 }

@@ -363,7 +363,7 @@ func TestUpdateRefusedWhileRunLive(t *testing.T) {
 		}
 	}
 	_, err := r.beginUpdate()
-	if !errors.Is(err, ErrRunsLive) || err.Error() != "commands are running: run-aaaa, run-bbbb; stop them first" {
+	if !errors.Is(err, ErrRunsLive) || err.Error() != "commands are running: app app-1 (run-aaaa, run-bbbb); stop them first, or restart their apps, which also ends their commands" {
 		t.Fatalf("update while runs are live: %v", err)
 	}
 	if _, err := r.UpdateAgent(ctx, command.UpdateAgentRequest{Version: "999999.0.0"}); !errors.Is(err, ErrRunsLive) {
@@ -384,7 +384,8 @@ func TestRestoreRefusedWhileRunLive(t *testing.T) {
 	if _, err := r.ExecApp(context.Background(), declared("run-0001")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.beginRestore("app-1"); !errors.Is(err, ErrAppBusy) {
+	if _, err := r.beginRestore("app-1"); !errors.Is(err, ErrAppBusy) ||
+		err.Error() != "the app is busy: a command is running in it; stop it first, then try again" {
 		t.Fatalf("a restore while a run is live: %v", err)
 	}
 	// Another app's restore is not held up.
@@ -577,5 +578,23 @@ func TestGetAppListsCommands(t *testing.T) {
 		if !strings.Contains(string(raw), `"commands":[]`) {
 			t.Fatalf("commands not [] in %s", raw)
 		}
+	}
+}
+
+func TestRunsLiveErrorBounded(t *testing.T) {
+	var runs []command.Run
+	for i := range 50 {
+		runs = append(runs, command.Run{AppID: fmt.Sprintf("app-%d", i%3), RunID: fmt.Sprintf("run-%04d", i)})
+	}
+	err := runsLiveError(runs)
+	want := "commands are running: app app-0 (run-0000, run-0003, run-0006, run-0009, run-0012, run-0015, run-0018, run-0021, run-0024, run-0027)" +
+		" and 40 more; stop them first, or restart their apps, which also ends their commands"
+	if !errors.Is(err, ErrRunsLive) || err.Error() != want {
+		t.Fatalf("got %v", err)
+	}
+	err = runsLiveError(runs[:4])
+	want = "commands are running: app app-0 (run-0000, run-0003), app app-1 (run-0001), app app-2 (run-0002); stop them first, or restart their apps, which also ends their commands"
+	if err.Error() != want {
+		t.Fatalf("got %v", err)
 	}
 }

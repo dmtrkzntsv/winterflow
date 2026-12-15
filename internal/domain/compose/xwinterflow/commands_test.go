@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"winterflow/internal/domain/model"
 )
 
 const nextcloud = `
@@ -184,9 +186,14 @@ func TestResolveArgvValues(t *testing.T) {
 		"nul":            {"username": "ann", "display": "a\x00b"},
 		"required empty": {"username": ""},
 	} {
-		if _, err := c.ResolveArgv(values); err == nil {
-			t.Errorf("%s: no error", name)
+		_, err := c.ResolveArgv(values)
+		if !errors.Is(err, ErrParams) || !errors.Is(err, model.ErrRejected) || errors.Is(err, ErrInvalid) ||
+			!strings.HasPrefix(err.Error(), "invalid command parameters: ") {
+			t.Errorf("%s: err = %v, want ErrParams", name, err)
 		}
+	}
+	if _, err := c.ResolveArgv(map[string]string{}); err == nil || err.Error() != "invalid command parameters: username is required" {
+		t.Errorf("missing: err = %v", err)
 	}
 }
 

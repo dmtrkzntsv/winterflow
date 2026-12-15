@@ -514,6 +514,37 @@ describe("AppCommandsTab", () => {
     expect(row).not.toHaveTextContent("Couldn't stop");
   });
 
+  it("drops a stop's note once the run reads ended", async () => {
+    const user = userEvent.setup();
+    setup({ runs: list([run({ run_id: "run-0002-bbbb", ...live })], 1) });
+    history.live = [stored({ run_id: "run-0002-bbbb", ...live })];
+    results.stop = () => Promise.reject(new WaitTimeoutError());
+    renderTab();
+    const row = await screen.findByTestId("run-run-0002-bbbb");
+    await user.click(within(row).getByRole("button", { name: "Stop php occ status" }));
+    expect(await within(row).findByText(/the stop may still be under way/)).toBeInTheDocument();
+
+    // The stop went through after all: the history has the run as ended.
+    history.live = [];
+    history.ended = [stored({ run_id: "run-0002-bbbb", status: "stopped", exit_code: null })];
+    act(() => handlers.forEach((h) => h({ type: "command_run", ref: "", payload: { server_id: "srv-1", app_id: "a1" } })));
+    await waitFor(() => expect(screen.getByTestId("run-run-0002-bbbb")).toHaveTextContent("Stopped"));
+    expect(screen.getByTestId("run-run-0002-bbbb")).not.toHaveTextContent("the stop may still be under way");
+  });
+
+  it("opens an ended run by its ended record when the agent's list still has it live with as much output", async () => {
+    const user = userEvent.setup();
+    setup({ runs: list([run({ run_id: "run-0007-gggg", argv: ["sleep", "9"], output_bytes: 10, ...live })], 1) });
+    history.ended = [stored({ run_id: "run-0007-gggg", argv: ["sleep", "9"], output_bytes: 10 })];
+    renderTab();
+    expect(await screen.findByText("Timeout 5 min · 1 of 5 running")).toBeInTheDocument();
+    const row = await screen.findByTestId("run-run-0007-gggg");
+    await user.click(within(row).getByRole("button", { name: "View sleep 9" }));
+    const panel = await screen.findByRole("region", { name: "Run output" });
+    expect(within(panel).getByText(/^Exit 0/)).toBeInTheDocument();
+    expect(within(panel).queryByRole("button", { name: "Stop" })).not.toBeInTheDocument();
+  });
+
   it("opens an ended run's output from its row", async () => {
     const user = userEvent.setup();
     setup();

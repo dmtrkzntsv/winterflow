@@ -374,4 +374,10 @@ describe("RunOutputPanel", () => {
     expect(screen.getByRole("button", { name: "Stopping…" })).toBeDisabled();
     expect(screen.getByText(/kill failed: no such process/)).toBeInTheDocument();
   });
+
+  it("shows no stop note beside a run that reads ended", () => {
+    waitFor_.mockReturnValue(new Promise(() => {}));
+    renderPanel({ initial: { ...RUN, status: "stopped", ended_at: "2026-12-14T10:01:00Z" }, stopError: "kill failed: no such process" });
+    expect(screen.queryByText(/kill failed: no such process/)).not.toBeInTheDocument();
+  });
 });

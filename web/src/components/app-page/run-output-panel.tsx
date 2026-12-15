@@ -308,7 +308,8 @@ export function RunOutputPanel({
           </Button>
         </div>
       </div>
-      {stopError ? <ErrorText text={stopError} prefix={stopErrorPrefix(stopError)} alert /> : null}
+      {/* A stop's note is stale once the run reads ended. */}
+      {live && stopError ? <ErrorText text={stopError} prefix={stopErrorPrefix(stopError)} alert /> : null}
       {run.error ? <ErrorText text={run.error} /> : null}
       {view.hidden ? <p className="text-xs text-muted-foreground">Earlier output is hidden. The page shows the last {formatBytes(SHOWN_CHARS)}.</p> : null}
       {run.truncated ? (

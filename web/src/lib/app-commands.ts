@@ -156,6 +156,14 @@ export function isLive(run: Pick<Run, "status">): boolean {
   return run.status === "starting" || run.status === "running";
 }
 
+// atLeastAsFar: record a of a run is at least as far as record b. An ended
+// record wins over a live one whatever their output; between two of the
+// same liveness the one with more output (or as much) is.
+export function atLeastAsFar(a: Pick<Run, "status" | "output_bytes">, b: Pick<Run, "status" | "output_bytes">): boolean {
+  if (isLive(a) !== isLive(b)) return !isLive(a);
+  return a.output_bytes >= b.output_bytes;
+}
+
 // runCommand starts a run. A refusal carries its HTTP status (an
 // ApiError), a failed result is an AgentFailure: see startRefused.
 export async function runCommand(waitFor: WaitFor, serverId: string, appId: string, req: RunRequest, onAccepted?: (ref: string) => void): Promise<Run> {

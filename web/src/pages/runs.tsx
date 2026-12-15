@@ -18,7 +18,7 @@ import { useNotifications } from "@/context/use-notifications";
 import { useServers } from "@/context/use-servers";
 import { useNow } from "@/hooks/use-now";
 import { createJsonClient } from "@/lib/api";
-import { getRuns, isLive, runTitle, STOP_NO_ANSWER, STOP_UNCONFIRMED, stopRun, type HistoryRun, type Run } from "@/lib/app-commands";
+import { atLeastAsFar, getRuns, isLive, runTitle, STOP_NO_ANSWER, STOP_UNCONFIRMED, stopRun, type HistoryRun, type Run } from "@/lib/app-commands";
 import { appPath } from "@/lib/routes";
 
 const ALL = "all";
@@ -242,7 +242,7 @@ export default function RunsPage() {
   const wasLive = useRef(false);
   const openRun = (r: HistoryRun, part: Part) => {
     const k = known[runKey(r)];
-    const best = k && k.output_bytes >= r.output_bytes ? { ...r, ...k, server_id: r.server_id, app_id: r.app_id } : r;
+    const best = k && atLeastAsFar(k, r) ? { ...r, ...k, server_id: r.server_id, app_id: r.app_id } : r;
     wasLive.current = isLive(best);
     setOpen({ filters: filterKey, part, run: best });
   };

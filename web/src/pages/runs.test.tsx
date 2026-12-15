@@ -244,6 +244,49 @@ describe("RunsPage", () => {
     expect(calls.find((c) => c.path === "/api/v1/app/exec/get-runs")?.query.toString()).toBe("server_id=s2&app_id=b1");
   });
 
+  it("drops a stop's note once the run reads ended", async () => {
+    const b = stored({ run_id: "run-slow-0002", server_id: "s2", app_id: "b1", argv: ["sleep", "2"], ...live });
+    store = [b];
+    results["stop:s2:b1:run-slow-0002"] = () => Promise.reject(new WaitTimeoutError());
+    results["runs:s2:b1"] = ok({ runs: [b], limits: {}, running_app: 1, running_server: 1 });
+    renderAt();
+    const user = userEvent.setup();
+
+    await screen.findByTestId("run-s2-b1-run-slow-0002");
+    await user.click(within(rowOf(b)).getByRole("button", { name: "Stop sleep 2" }));
+    expect(await within(rowOf(b)).findByText(/the stop may still be under way/)).toBeInTheDocument();
+
+    // The stop went through after all: the history has the run as ended.
+    store = [{ ...b, status: "stopped", exit_code: null, ended_at: "2026-12-14T10:01:00Z" }];
+    await user.click(screen.getByRole("button", { name: "Refresh runs" }));
+    await waitFor(() => expect(within(section("Earlier")).getByTestId("run-s2-b1-run-slow-0002")).toHaveTextContent("Stopped"));
+    expect(rowOf(b)).not.toHaveTextContent("the stop may still be under way");
+  });
+
+  it("opens an ended run by its ended record when a read had it live with as much output", async () => {
+    const r = stored({ run_id: "run-tie-0001", argv: ["sleep", "6"], output_bytes: 9, ...live });
+    store = [r];
+    results["get:s1:run-tie-0001"] = ok({ run: r, output: "line one\n", next_offset: 9, dropped_bytes: 0 });
+    renderAt();
+    const user = userEvent.setup();
+
+    await screen.findByTestId("run-s1-a1-run-tie-0001");
+    await user.click(within(rowOf(r)).getByRole("button", { name: "View sleep 6" }));
+    const panel = await screen.findByRole("region", { name: "Run output" });
+    expect(await within(panel).findByText(/line one/)).toBeInTheDocument();
+    await user.click(within(panel).getByRole("button", { name: /Close/ }));
+
+    // It ended with no more output; the panel's reads no longer answer.
+    store = [{ ...r, status: "exited", exit_code: 0, ended_at: "2026-12-14T10:01:00Z" }];
+    delete results["get:s1:run-tie-0001"];
+    await user.click(screen.getByRole("button", { name: "Refresh runs" }));
+    const row = await within(await screen.findByRole("region", { name: "Earlier" })).findByTestId("run-s1-a1-run-tie-0001");
+    await user.click(within(row).getByRole("button", { name: "View sleep 6" }));
+    const again = await screen.findByRole("region", { name: "Run output" });
+    expect(within(again).getByText(/^Exit 0/)).toBeInTheDocument();
+    expect(within(again).queryByRole("button", { name: "Stop" })).not.toBeInTheDocument();
+  });
+
   it("says a stop of unknown outcome could not be confirmed when the run list can't be read", async () => {
     const c = stored({ run_id: "run-lost-0001", server_id: "s2", app_id: "b1", argv: ["sleep", "3"], ...live });
     store = [c];

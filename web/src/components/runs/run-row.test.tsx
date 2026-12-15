@@ -60,6 +60,14 @@ describe("RunRow", () => {
     expect(line).not.toHaveClass("whitespace-normal");
   });
 
+  it("shows a stop's note beside a live run only", () => {
+    const { unmount } = renderRow({ run: { ...RUN, status: "running", exit_code: null, ended_at: null }, stopError: "kill failed" });
+    expect(screen.getByText(/kill failed/)).toBeInTheDocument();
+    unmount();
+    renderRow({ stopError: "kill failed" });
+    expect(screen.queryByText(/kill failed/)).not.toBeInTheDocument();
+  });
+
   it("takes a test id of its own", () => {
     renderRow({ testId: "run-s1-r1" });
     expect(screen.getByTestId("run-s1-r1")).toBeInTheDocument();

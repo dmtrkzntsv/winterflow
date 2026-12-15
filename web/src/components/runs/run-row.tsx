@@ -56,7 +56,8 @@ export function RunRow({
           {[status, runWho(run)].filter(Boolean).join(" · ")}
         </span>
       }
-      detail={stopError ? <ErrorText text={stopError} prefix={stopErrorPrefix(stopError)} /> : undefined}
+      // A stop's note is stale beside a run that reads ended.
+      detail={live && stopError ? <ErrorText text={stopError} prefix={stopErrorPrefix(stopError)} /> : undefined}
       meta={run.started_at ? relativeTime(new Date(run.started_at), now) : undefined}
       actions={
         <>

@@ -22,6 +22,7 @@ import { useApps } from "@/context/use-apps";
 import { useNotifications } from "@/context/use-notifications";
 import { useServers } from "@/context/use-servers";
 import {
+  atLeastAsFar,
   commandsHint,
   formatDuration,
   getPublicKey,
@@ -115,11 +116,11 @@ function shownRuns(live: HistoryRun[] | null, ended: HistoryRun[] | null, known:
 
 // newestRecord is the record to open a row with: the agent's own (a
 // start, a stop, the open run's reads, its run list) when it is at least
-// as far as the stored one, so a long live run is read from near its end
-// and a cut argv shows whole.
+// as far as the stored one (atLeastAsFar), so a long live run is read from
+// near its end and a cut argv shows whole.
 function newestRecord(run: Run, known: Run | undefined, listed: Run | undefined): Run {
   let best = run;
-  for (const r of [known, listed]) if (r && r.output_bytes >= best.output_bytes) best = r;
+  for (const r of [known, listed]) if (r && atLeastAsFar(r, best)) best = r;
   return best;
 }
 

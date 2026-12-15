@@ -80,6 +80,16 @@ const (
 	// Host processes (Monitoring's Processes tab).
 	TypeProcessList Type = "process.list" // read every process's CPU, memory and disk I/O
 
+	// App commands: a process run inside an app's container.
+	TypeAppExec  Type = "app.exec"  // start a run; answers its record at once
+	TypeExecGet  Type = "exec.get"  // a run's record and output from an offset
+	TypeExecStop Type = "exec.stop" // stop a run
+	TypeExecList Type = "exec.list" // an app's kept runs, limits and live counts
+
+	// Agent settings ({AGENT_DATA_DIR}/settings.json).
+	TypeSettingsGet  Type = "settings.get"
+	TypeSettingsSave Type = "settings.save"
+
 	// Agent self-management.
 	TypeAgentUpdate Type = "agent.update"
 )
@@ -103,9 +113,12 @@ func (t Type) Detached() bool {
 
 // OffBridge reports whether the in-process bridge runs a command on a
 // goroutine of its own: the detached ones, plus process.list, whose /proc
-// reads can block on a hung process. The gRPC agent runs every request on
-// its own goroutine already.
-func (t Type) OffBridge() bool { return t.Detached() || t == TypeProcessList }
+// reads can block on a hung process, app.exec (resolves the container and
+// starts the process, bounded at 30 s) and exec.stop (a helper container).
+// The gRPC agent runs every request on its own goroutine already.
+func (t Type) OffBridge() bool {
+	return t.Detached() || t == TypeProcessList || t == TypeAppExec || t == TypeExecStop
+}
 
 // ContentTypeJSON is the envelope content type used for every command payload.
 const ContentTypeJSON = "application/json"

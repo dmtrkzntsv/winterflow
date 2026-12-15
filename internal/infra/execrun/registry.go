@@ -176,6 +176,10 @@ type Registry struct {
 	mu     sync.Mutex
 	runs   map[runKey]*live
 	closed map[string]bool // apps Forget closed
+	// unsaved holds final records whose write failed, answered in place of
+	// the stale live record on disk until a retry writes them.
+	unsaved map[runKey]command.Run
+	flushMu sync.Mutex // orders unsaved retries against Forget's folder removal
 
 	swept     chan struct{}
 	sweepOnce sync.Once
@@ -188,11 +192,12 @@ type Registry struct {
 func NewRegistry(life context.Context, store *Store, eng Engine, kill Killer, adopt func(appID string) (release func(), err error), log *logger.Logger) *Registry {
 	return &Registry{
 		life: life, store: store, eng: eng, kill: kill, adopt: adopt, log: log,
-		tm:     currentTimings(),
-		after:  time.After,
-		runs:   map[runKey]*live{},
-		closed: map[string]bool{},
-		swept:  make(chan struct{}),
+		tm:      currentTimings(),
+		after:   time.After,
+		runs:    map[runKey]*live{},
+		closed:  map[string]bool{},
+		unsaved: map[runKey]command.Run{},
+		swept:   make(chan struct{}),
 	}
 }
 
@@ -302,6 +307,9 @@ func (g *Registry) Start(ctx context.Context, in StartInput) (command.Run, error
 	if lv != nil {
 		return outward(g.view(lv)), nil
 	}
+	if rec, ok := g.retryUnsaved(k); ok {
+		return outward(rec), nil
+	}
 	if old, ok, err := g.store.Get(r.AppID, r.RunID); err != nil || ok {
 		return outward(old), err
 	}
@@ -314,6 +322,10 @@ func (g *Registry) Start(ctx context.Context, in StartInput) (command.Run, error
 	if lv := g.runs[k]; lv != nil {
 		g.mu.Unlock()
 		return outward(g.view(lv)), nil
+	}
+	if rec, ok := g.unsaved[k]; ok {
+		g.mu.Unlock()
+		return outward(rec), nil
 	}
 	app, all := g.countLocked(r.AppID)
 	if app >= lim.PerApp {
@@ -347,7 +359,7 @@ func (g *Registry) Start(ctx context.Context, in StartInput) (command.Run, error
 		}
 		lv.release = release
 	}
-	cctx, cancel := context.WithTimeout(ctx, g.tm.callBound)
+	cctx, cancel := context.WithDeadline(ctx, startBy)
 	cid, err := g.eng.FindServiceContainer(cctx, in.Project, r.Service)
 	cancel()
 	if err != nil {
@@ -378,7 +390,7 @@ func (g *Registry) Start(ctx context.Context, in StartInput) (command.Run, error
 	g.mu.Unlock()
 	lv.sink = &sink{out: out}
 
-	cctx, cancel = context.WithTimeout(ctx, g.tm.callBound)
+	cctx, cancel = context.WithDeadline(ctx, startBy)
 	execID, err := g.eng.ExecCreate(cctx, cid, dockerapi.ExecSpec{
 		Cmd: argv, Env: []string{"WF_RUN_ID=" + r.RunID}, User: r.User, WorkingDir: r.Workdir,
 	})
@@ -386,12 +398,20 @@ func (g *Registry) Start(ctx context.Context, in StartInput) (command.Run, error
 	if err != nil {
 		return g.failStart(lv, err)
 	}
+	// Created, never started: until the watcher runs no process exists, so
+	// a start that outlived Forget, or the agent, stops here.
 	g.mu.Lock()
 	lv.rec.ExecID = execID
+	closed := g.closed[r.AppID]
 	g.mu.Unlock()
+	if closed {
+		return g.failStart(lv, errAppClosed)
+	}
 	if err := g.save(lv); err != nil {
-		// Created, never started: no process exists.
 		return g.failStart(lv, err)
+	}
+	if g.life.Err() != nil {
+		return g.failStart(lv, errShutdown)
 	}
 
 	g.wg.Add(1)
@@ -446,7 +466,72 @@ func (g *Registry) putLocked(lv *live, rec command.Run) error {
 	g.mu.Lock()
 	lv.written = true
 	g.mu.Unlock()
+	g.flushApp(rec.AppID) // the disk takes writes again
 	return nil
+}
+
+// keepUnsavedLocked keeps rec as an unsaved final record, at most keepEnded
+// per app (the oldest ended dropped). g.mu held.
+func (g *Registry) keepUnsavedLocked(rec command.Run) {
+	g.unsaved[runKey{rec.AppID, rec.RunID}] = rec
+	n := 0
+	var oldest runKey
+	var oldestAt time.Time
+	for k, r := range g.unsaved {
+		if k.app != rec.AppID {
+			continue
+		}
+		n++
+		if r.EndedAt != nil && (oldestAt.IsZero() || r.EndedAt.Before(oldestAt)) {
+			oldest, oldestAt = k, *r.EndedAt
+		}
+	}
+	if n > g.tm.keepEnded && !oldestAt.IsZero() {
+		delete(g.unsaved, oldest)
+	}
+}
+
+// retryUnsaved answers run k's unsaved final record, if it has one, and
+// tries to write it again.
+func (g *Registry) retryUnsaved(k runKey) (command.Run, bool) {
+	g.mu.Lock()
+	rec, ok := g.unsaved[k]
+	g.mu.Unlock()
+	if !ok {
+		return command.Run{}, false
+	}
+	g.flushMu.Lock()
+	defer g.flushMu.Unlock()
+	g.mu.Lock()
+	cur, still := g.unsaved[k]
+	closed := g.closed[k.app]
+	g.mu.Unlock()
+	if !still || closed {
+		return rec, true
+	}
+	if err := g.store.Put(cur); err != nil {
+		g.debug("exec run record still not written", "app", k.app, "run", k.run, "error", err)
+		return cur, true
+	}
+	g.mu.Lock()
+	delete(g.unsaved, k)
+	g.mu.Unlock()
+	return cur, true
+}
+
+// flushApp retries an app's unsaved final records.
+func (g *Registry) flushApp(appID string) {
+	g.mu.Lock()
+	var keys []runKey
+	for k := range g.unsaved {
+		if k.app == appID {
+			keys = append(keys, k)
+		}
+	}
+	g.mu.Unlock()
+	for _, k := range keys {
+		g.retryUnsaved(k)
+	}
 }
 
 // final is how a run ended.
@@ -496,18 +581,25 @@ func (g *Registry) end(lv *live, f final) {
 				rec.Error = "output could not be written: " + writeErr.Error()
 			}
 		}
+		var putErr error
 		if written {
 			lv.putMu.Lock()
-			if err := g.putLocked(lv, rec); err != nil {
-				g.warn("exec run record not written", "app", rec.AppID, "run", rec.RunID, "error", err)
-			}
+			putErr = g.putLocked(lv, rec)
 			lv.putMu.Unlock()
+			if putErr != nil {
+				g.warn("exec run record not written", "app", rec.AppID, "run", rec.RunID, "error", putErr)
+			}
 		}
 		g.mu.Lock()
 		lv.rec = rec
 		lv.startErr = f.startErr
 		delete(g.runs, runKey{rec.AppID, rec.RunID})
 		closed := g.closed[rec.AppID]
+		if putErr != nil && !closed {
+			// The disk still says live: the final record is answered from
+			// memory and written again later.
+			g.keepUnsavedLocked(rec)
+		}
 		appID := rec.AppID
 		g.mu.Unlock()
 		if lv.release != nil {
@@ -537,6 +629,8 @@ func (g *Registry) Get(appID, runID string, offset int64, max int) (command.Exec
 	var rec command.Run
 	if lv != nil {
 		rec = g.view(lv)
+	} else if r, ok := g.retryUnsaved(runKey{appID, runID}); ok {
+		rec = r
 	} else {
 		var ok bool
 		var err error
@@ -572,8 +666,9 @@ func (g *Registry) Stop(ctx context.Context, appID, runID string) (command.Run, 
 	lv := g.runs[runKey{appID, runID}]
 	g.mu.Unlock()
 	if lv == nil {
-		// Ended, or a record whose final write failed (it reads live; the
-		// next start's sweep settles it).
+		if rec, ok := g.retryUnsaved(runKey{appID, runID}); ok {
+			return outward(rec), nil
+		}
 		rec, ok, err := g.store.Get(appID, runID)
 		if err != nil {
 			return command.Run{}, err
@@ -601,6 +696,10 @@ func (g *Registry) Stop(ctx context.Context, appID, runID string) (command.Run, 
 	err := g.stopKill(ctx, lv)
 	releaseKill(lv)
 	if err != nil {
+		if lv.isDone() {
+			// It ended meanwhile: the end is the answer.
+			return g.answerEnded(lv)
+		}
 		return outward(g.view(lv)), err
 	}
 	// The watcher writes the end; wait for it (it may be inside an inspect,
@@ -615,7 +714,8 @@ func (g *Registry) Stop(ctx context.Context, appID, runID string) (command.Run, 
 	rec := g.view(lv)
 	if !ended(rec.Status) {
 		// The daemon confirmed the end; the watcher has not written it yet.
-		rec.Status = command.RunStopped
+		now := time.Now().UTC()
+		rec.Status, rec.EndedAt = command.RunStopped, &now
 	}
 	return outward(rec), nil
 }
@@ -643,6 +743,7 @@ func (g *Registry) List(appID string) (runs []command.Run, runningApp, runningSe
 	case <-g.life.Done():
 		return nil, 0, 0, errShutdown
 	}
+	g.flushApp(appID)
 	stored, err := g.store.List(appID)
 	if err != nil {
 		return nil, 0, 0, err
@@ -650,8 +751,11 @@ func (g *Registry) List(appID string) (runs []command.Run, runningApp, runningSe
 	g.mu.Lock()
 	tracked := make(map[int]*live)
 	for i, r := range stored {
-		if lv := g.runs[runKey{appID, r.RunID}]; lv != nil {
+		k := runKey{appID, r.RunID}
+		if lv := g.runs[k]; lv != nil {
 			tracked[i] = lv
+		} else if u, ok := g.unsaved[k]; ok {
+			stored[i] = u
 		}
 	}
 	runningApp, runningServer = g.countLocked(appID)
@@ -723,6 +827,11 @@ func (g *Registry) Forget(ctx context.Context, appID string) {
 	_ = g.waitSwept(ctx)
 	g.mu.Lock()
 	g.closed[appID] = true
+	for k := range g.unsaved {
+		if k.app == appID {
+			delete(g.unsaved, k)
+		}
+	}
 	var lvs []*live
 	for k, lv := range g.runs {
 		if k.app == appID {
@@ -746,6 +855,9 @@ func (g *Registry) Forget(ctx context.Context, appID string) {
 		lv.putMu.Lock()
 		lv.putMu.Unlock() //nolint:staticcheck // a barrier
 	}
+	g.flushMu.Lock()
+	g.flushMu.Unlock() //nolint:staticcheck // a barrier: a retry in flight finishes first
+
 	if err := g.store.RemoveApp(appID); err != nil {
 		g.warn("exec runs folder not removed", "app", appID, "error", err)
 	}

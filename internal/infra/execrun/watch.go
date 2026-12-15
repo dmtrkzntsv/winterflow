@@ -114,17 +114,25 @@ func (g *Registry) watch(lv *live) {
 		}
 		g.detach(lv)
 	}
-	// check inspects once; true when the run ended.
+	// check inspects once; true when the run ended. The container is asked
+	// only when the inspect failed: a container gone under the exec leaves
+	// its end unreadable.
 	check := func() bool {
-		st, over := g.inspectEnded(g.life, rec.ExecID)
+		ictx, cancel := context.WithTimeout(g.life, g.tm.callBound)
+		st, err := g.eng.ExecInspect(ictx, rec.ExecID)
+		cancel()
 		if g.life.Err() != nil {
 			return false
 		}
-		if !over {
+		if err == nil && st.Found && !st.Ended() {
+			return false
+		}
+		if err != nil {
+			g.debug("exec inspect failed", "exec", rec.ExecID, "error", err)
 			cctx, cancel := context.WithTimeout(g.life, g.tm.callBound)
-			running, err := g.eng.ContainerRunning(cctx, rec.ContainerID)
+			running, cerr := g.eng.ContainerRunning(cctx, rec.ContainerID)
 			cancel()
-			if err != nil || running {
+			if cerr != nil || running {
 				return false
 			}
 			st = dockerapi.ExecState{} // the container is gone: so is the exec's end

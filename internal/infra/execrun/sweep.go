@@ -31,16 +31,26 @@ func (g *Registry) Sweep(ctx context.Context) {
 			continue
 		}
 		r.OutputBytes, r.Truncated = logTotals(g.store.Dir(r.AppID), r.RunID)
-		if ctx.Err() != nil {
+		var over bool
+		var st dockerapi.ExecState
+		var why string
+		switch {
+		case r.ContainerID == "" || r.ExecID == "":
+			// Recorded before its exec was created, or created and never
+			// started (the start comes after the exec id is written): never
+			// adopted, even with no time left.
+			over, why = true, "the agent restarted before the command started"
+		case ctx.Err() != nil:
 			g.adoptRun(r)
 			continue
-		}
-		rctx, cancel := context.WithTimeout(ctx, g.tm.sweepRun)
-		over, st, why := g.sweepOne(rctx, r)
-		cancel()
-		if !over {
-			g.adoptRun(r)
-			continue
+		default:
+			rctx, cancel := context.WithTimeout(ctx, g.tm.sweepRun)
+			over, st, why = g.sweepOne(rctx, r)
+			cancel()
+			if !over {
+				g.adoptRun(r)
+				continue
+			}
 		}
 		now := time.Now().UTC()
 		r.Status, r.EndedAt = command.RunLost, &now
@@ -65,11 +75,6 @@ func (g *Registry) Sweep(ctx context.Context) {
 // sweepOne decides whether a run left live is over; why says how.
 func (g *Registry) sweepOne(ctx context.Context, r command.Run) (over bool, st dockerapi.ExecState, why string) {
 	const restarted = "the agent restarted while the command ran"
-	if r.ContainerID == "" || r.ExecID == "" {
-		// Recorded before its exec was created, or created and never
-		// started (the start comes after the exec id is written).
-		return true, st, "the agent restarted before the command started"
-	}
 	cctx, cancel := context.WithTimeout(ctx, g.tm.callBound)
 	running, err := g.eng.ContainerRunning(cctx, r.ContainerID)
 	cancel()
@@ -79,6 +84,9 @@ func (g *Registry) sweepOne(ctx context.Context, r command.Run) (over bool, st d
 	}
 	if !running {
 		return true, st, restarted + "; its container is gone"
+	}
+	if g.neverLaunched(ctx, r.ExecID) {
+		return true, st, "the agent restarted before the command started"
 	}
 	st, _, ended, err := g.killConfirmed(ctx, r.ContainerID, r.RunID, r.ExecID)
 	if err != nil {
@@ -124,4 +132,28 @@ func logTotals(dir, runID string) (total int64, truncated bool) {
 	}
 	last := held[len(held)-1]
 	return last.start + last.size, held[0].start > 0
+}
+
+// neverLaunched reports a recorded exec that reads created-but-not-started
+// on two inspects inspectEvery apart. After a restart nothing will start it
+// (the agent that would have is gone), so unlike a live run's, such an exec
+// is over. Any inspect error or another state is false.
+func (g *Registry) neverLaunched(ctx context.Context, execID string) bool {
+	created := func() bool {
+		ictx, cancel := context.WithTimeout(ctx, g.tm.callBound)
+		defer cancel()
+		st, err := g.eng.ExecInspect(ictx, execID)
+		return err == nil && st.Found && !st.Running && st.ExitCode == nil
+	}
+	if !created() {
+		return false
+	}
+	t := time.NewTimer(g.tm.inspectEvery)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-ctx.Done():
+		return false
+	}
+	return created()
 }

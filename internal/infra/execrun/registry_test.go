@@ -181,14 +181,19 @@ type fakeKiller struct {
 	mu    sync.Mutex
 	calls []string // "container/run"
 	act   func(n int, containerID, runID string) (bool, error)
+	// ctxAct, when set, replaces act and sees the call's ctx.
+	ctxAct func(ctx context.Context, n int, runID string) (bool, error)
 }
 
 func (k *fakeKiller) kill(ctx context.Context, containerID, runID string) (bool, error) {
 	k.mu.Lock()
 	k.calls = append(k.calls, containerID+"/"+runID)
 	n := len(k.calls)
-	act := k.act
+	act, ctxAct := k.act, k.ctxAct
 	k.mu.Unlock()
+	if ctxAct != nil {
+		return ctxAct(ctx, n, runID)
+	}
 	if act == nil {
 		return true, nil
 	}
@@ -276,7 +281,17 @@ func testLog() *logger.Logger {
 // once (tests of the sweep pass false).
 func newHarness(t *testing.T, dir string, sweep bool) *harness {
 	t.Helper()
+	return newHarnessWith(t, dir, sweep, nil)
+}
+
+// newHarnessWith runs tweak after the short timings are set and before the
+// registry copies them.
+func newHarnessWith(t *testing.T, dir string, sweep bool, tweak func()) *harness {
+	t.Helper()
 	shortTimings(t)
+	if tweak != nil {
+		tweak()
+	}
 	if dir == "" {
 		dir = t.TempDir()
 	}
@@ -1054,7 +1069,7 @@ func TestKillScriptOnHost(t *testing.T) {
 	if err != nil {
 		t.Skip("no sh")
 	}
-	const id = "run-hostkill1"
+	id := fmt.Sprintf("run-hostkill-%d", os.Getpid())
 	child := exec.Command("sleep", "30")
 	child.Env = append(os.Environ(), "WF_RUN_ID="+id)
 	if err := child.Start(); err != nil {
@@ -1173,13 +1188,149 @@ func TestFailedFinalWriteFreesSlot(t *testing.T) {
 	h.eng.exit(t, runA, 0)
 	eventually(t, func() bool { return h.live(t) == 0 })
 	eventually(t, func() bool { mu.Lock(); defer mu.Unlock(); return released == 1 })
+
+	// The disk still says running; every answer gives the end at once.
 	if r, _, _ := h.store.Get("app-1", runA); r.Status != command.RunRunning {
-		t.Fatalf("record %+v, want the stale running one", r)
+		t.Fatalf("stored %+v, want the stale running one", r)
 	}
-	_ = os.Chmod(dir, 0o700)
+	resp, err := h.g.Get("app-1", runA, 0, 0)
+	if err != nil || resp.Run.Status != command.RunExited || resp.Run.EndedAt == nil {
+		t.Fatalf("get %+v, %v", resp.Run, err)
+	}
+	if r, err := h.g.Stop(context.Background(), "app-1", runA); err != nil || r.Status != command.RunExited {
+		t.Fatalf("stop %+v, %v", r, err)
+	}
+	if runs, _, _, _ := h.g.List("app-1"); len(runs) != 1 || runs[0].Status != command.RunExited {
+		t.Fatalf("list %+v", runs)
+	}
+	if r, err := h.g.Start(context.Background(), in); err != nil || r.Status != command.RunExited {
+		t.Fatalf("duplicate start %+v, %v", r, err)
+	}
+	if h.kill.count() != 0 || h.eng.createCount() != 1 {
+		t.Fatal("an ended run was killed or started again")
+	}
+
+	// Writable again: the next access writes it.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.g.Get("app-1", runA, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if r, _, _ := h.store.Get("app-1", runA); r.Status != command.RunExited || r.EndedAt == nil {
+		t.Fatalf("stored after the retry %+v", r)
+	}
+	h.g.mu.Lock()
+	left := len(h.g.unsaved)
+	h.g.mu.Unlock()
+	if left != 0 {
+		t.Fatalf("%d unsaved records left", left)
+	}
 	in2 := input("app-2", runB)
 	in2.Limits.PerServer = 1
 	h.start(t, in2)
+}
+
+func TestUnsavedWrittenByNextRunEnd(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only folder")
+	}
+	h := newHarness(t, "", true)
+	h.start(t, input("app-1", runA))
+	h.start(t, input("app-1", runB))
+	dir := h.store.Dir("app-1")
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	h.eng.exit(t, runA, 0)
+	eventually(t, func() bool {
+		h.g.mu.Lock()
+		defer h.g.mu.Unlock()
+		return len(h.g.unsaved) == 1
+	})
+	_ = os.Chmod(dir, 0o700)
+	h.eng.exit(t, runB, 0)
+	eventually(t, func() bool {
+		r, _, _ := h.store.Get("app-1", runA)
+		return r.Status == command.RunExited
+	})
+}
+
+func TestStartReturnsStartingAtBound(t *testing.T) {
+	h := newHarnessWith(t, "", true, func() { startBound = 50 * time.Millisecond })
+	h.eng.startHook = func(ctx context.Context, p *fakeProc, w io.Writer, started func()) error {
+		select { // the daemon never answers the start
+		case <-p.streamEnd:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	r, err := h.g.Start(context.Background(), input("app-1", runA))
+	if err != nil || r.Status != command.RunStarting || r.StartedAt.IsZero() {
+		t.Fatalf("start %+v, %v", r, err)
+	}
+	if h.live(t) != 1 {
+		t.Fatal("the run left to its watcher holds no slot")
+	}
+}
+
+func TestSweepOutOfTimeAdopts(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+	for _, r := range []command.Run{
+		{RunID: "run-slow0001", ExecID: "exec-a", StartedAt: time.Unix(3, 0)},
+		{RunID: "run-late0001", ExecID: "exec-b", StartedAt: time.Unix(2, 0)},
+		{RunID: "run-nexe0001", StartedAt: time.Unix(1, 0)}, // no exec id
+	} {
+		r.AppID, r.Service, r.Argv, r.Status, r.ContainerID = "app-1", "web", []string{"x"}, command.RunRunning, "ctr-1"
+		if err := store.Put(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := newHarnessWith(t, dir, false, func() { sweepBound = 40 * time.Millisecond })
+	h.g.after = func(time.Duration) <-chan time.Time { return nil } // no retries in this test
+	for _, id := range []string{"exec-a", "exec-b"} {
+		h.eng.procs[id] = &fakeProc{id: id, streamEnd: make(chan struct{}),
+			state: dockerapi.ExecState{Found: true, Running: true}}
+	}
+	h.kill.ctxAct = func(ctx context.Context, n int, run string) (bool, error) {
+		<-ctx.Done() // the first helper outlives the whole sweep
+		return false, ctx.Err()
+	}
+	h.g.Sweep(context.Background())
+	if h.kill.count() != 1 {
+		t.Fatalf("killer ran %d times, want 1 (the rest out of time)", h.kill.count())
+	}
+	if _, _, n, _ := h.g.List("app-1"); n != 2 {
+		t.Fatalf("%d live, want both executed runs adopted", n)
+	}
+	if r, _, _ := store.Get("app-1", "run-nexe0001"); r.Status != command.RunLost {
+		t.Fatalf("record without an exec %+v", r)
+	}
+}
+
+func TestSweepNeverLaunchedIsLost(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+	if err := store.Put(command.Run{RunID: "run-new00001", AppID: "app-1", Service: "web", Argv: []string{"x"},
+		Status: command.RunStarting, ContainerID: "ctr-1", ExecID: "exec-a", StartedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, dir, false)
+	h.eng.procs["exec-a"] = &fakeProc{id: "exec-a", streamEnd: make(chan struct{}),
+		state: dockerapi.ExecState{Found: true}} // created, never started
+	h.g.Sweep(context.Background())
+	r, _, _ := store.Get("app-1", "run-new00001")
+	if r.Status != command.RunLost || h.kill.count() != 0 {
+		t.Fatalf("record %+v, %d kills", r, h.kill.count())
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.adopted) != 0 || h.eng.procs["exec-a"].inspects != 2 {
+		t.Fatalf("adopted %v, inspects %d", h.adopted, h.eng.procs["exec-a"].inspects)
+	}
 }
 
 func TestOutputWriteErrorKeepsRun(t *testing.T) {
@@ -1233,9 +1384,7 @@ func TestInvalidIDsRefused(t *testing.T) {
 }
 
 func TestGetClampsChunk(t *testing.T) {
-	shortTimings(t)
-	chunkMax = 4
-	h := newHarness(t, "", true)
+	h := newHarnessWith(t, "", true, func() { chunkMax = 4 })
 	h.eng.output = "hello world"
 	h.start(t, input("app-1", runA))
 	h.eng.exit(t, runA, 0)

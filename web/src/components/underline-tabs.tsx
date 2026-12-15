@@ -32,7 +32,9 @@ export type UnderlineTabsProps<T extends string> = {
   // when that is a string).
   // flag is a small mark (an icon with its own label) shown beside the More
   // button while a folded item has it, so the button's text stays short.
-  items: { value: T; label: ReactNode; more?: boolean; name?: string; flag?: ReactNode }[];
+  // disabled greys an item out that can't be used yet; hint says why (on
+  // hover, to assistive tech, and under it in the More menu).
+  items: { value: T; label: ReactNode; more?: boolean; name?: string; flag?: ReactNode; disabled?: boolean; hint?: string }[];
   // children are the panels (TabsContent from components/ui/tabs).
   children: ReactNode;
   // label names the tab list for assistive tech.
@@ -121,16 +123,28 @@ export function UnderlineTabs<T extends string>({
             aria-label={label}
             className="h-auto w-max min-w-full justify-start gap-6 rounded-none border-b bg-transparent p-0"
           >
-            {items.map((item) => (
-              <TabsTrigger
-                key={item.value}
-                value={item.value}
-                className={cn(triggerClass, item.more && "max-sm:hidden")}
-                disabled={phone && item.more}
-              >
-                {item.label}
-              </TabsTrigger>
-            ))}
+            {items.map((item) => {
+              const trigger = (
+                <TabsTrigger
+                  key={item.value}
+                  value={item.value}
+                  className={cn(triggerClass, item.more && "max-sm:hidden")}
+                  disabled={(phone && item.more) || item.disabled}
+                  aria-description={item.disabled ? item.hint : undefined}
+                >
+                  {item.label}
+                </TabsTrigger>
+              );
+              // A disabled button gets no hover in every browser: the hint
+              // sits on a wrapper.
+              return item.disabled && item.hint ? (
+                <span key={item.value} title={item.hint} className={cn("inline-flex", item.more && "max-sm:hidden")}>
+                  {trigger}
+                </span>
+              ) : (
+                trigger
+              );
+            })}
           </TabsList>
         </div>
         {more.length > 0 ? (
@@ -151,8 +165,15 @@ export function UnderlineTabs<T extends string>({
               <DropdownMenuContent align="end">
                 <DropdownMenuRadioGroup value={value} onValueChange={(next) => onValueChange(next as T)}>
                   {more.map((item) => (
-                    <DropdownMenuRadioItem key={item.value} value={item.value} className="min-h-10">
-                      {nameOf(item)}
+                    <DropdownMenuRadioItem key={item.value} value={item.value} className="min-h-10" disabled={item.disabled}>
+                      {item.disabled && item.hint ? (
+                        <span>
+                          {nameOf(item)}
+                          <span className="block text-xs text-muted-foreground">{item.hint}</span>
+                        </span>
+                      ) : (
+                        nameOf(item)
+                      )}
                       {item.flag}
                     </DropdownMenuRadioItem>
                   ))}

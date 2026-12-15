@@ -1,0 +1,293 @@
+// App commands (the Commands tab) and the server's command settings: the
+// wire types (internal/domain/command/exec.go, xwinterflow/commands.go) and
+// the six API calls. Every call but get-settings answers 202 + request_id
+// and its result arrives over SSE (waitFor); get-settings is a plain read
+// of the API's copy.
+import { apiBase } from "@/config";
+import { AppStatusCode } from "@/context/apps-context-base";
+import { createJsonClient, dispatchCommand, jsonPost } from "@/lib/api";
+import { matchesPattern } from "@/lib/declared-variables";
+import type { StatusTone } from "@/lib/status";
+
+// CommandParam is one parameter of a declared command.
+export type CommandParam = {
+  name: string;
+  description?: string;
+  default?: string;
+  pattern?: string;
+  required: boolean;
+};
+
+// DeclaredCommand is one x-winterflow.commands entry (app.get's commands).
+export type DeclaredCommand = {
+  name: string;
+  label?: string;
+  description?: string;
+  service: string;
+  user?: string;
+  workdir?: string;
+  argv: string[] | null;
+  timeout_seconds?: number;
+  confirm: boolean;
+  params: CommandParam[] | null;
+};
+
+export type RunStatus = "starting" | "running" | "exited" | "timed_out" | "stopped" | "lost";
+
+// Run is a run's record.
+export type Run = {
+  run_id: string;
+  app_id: string;
+  service: string;
+  command: string; // the declared command's name; "" for a free-form run
+  argv: string[] | null;
+  argv_truncated?: boolean;
+  user?: string;
+  workdir?: string;
+  status: RunStatus;
+  exit_code: number | null;
+  started_at: string;
+  ended_at: string | null;
+  timeout_seconds: number;
+  output_bytes: number;
+  truncated: boolean;
+  output_lost: boolean;
+  started_by: string;
+  error?: string;
+};
+
+// RunRead is a run's record and one output chunk from an offset. Offsets
+// count raw bytes: the next read starts at next_offset, never at a string
+// length.
+export type RunRead = {
+  run: Run;
+  output: string;
+  next_offset: number;
+  dropped_bytes: number;
+};
+
+export type ExecSettings = {
+  timeout_seconds: number;
+  output_bytes: number;
+  per_app: number;
+  per_server: number;
+};
+
+// RunList is an app's kept runs (newest first) with the server's limits
+// and how many runs are live.
+export type RunList = {
+  runs: Run[] | null;
+  limits: ExecSettings;
+  running_app: number;
+  running_server: number;
+};
+
+export type ServerSettings = { exec: ExecSettings };
+
+export type CachedSettings = {
+  settings: ServerSettings;
+  // When the agent last reported them; null: never (the defaults).
+  updated_at: string | null;
+};
+
+export type SavedSettings = { settings: ServerSettings; warning?: string };
+
+// The bounds of the exec settings (command.MaxExec*, MinExecOutputBytes).
+export const EXEC_LIMITS = {
+  timeout: { min: 1, max: 86400 },
+  output: { min: 64 << 10, max: 64 << 20 },
+  perApp: { min: 1, max: 50 },
+  perServer: { min: 1, max: 50 },
+} as const;
+
+// RunRequest starts a declared command (command + params) or a free-form
+// one (service + argv); never both, and never user or workdir with a
+// declared command.
+export type RunRequest =
+  | { run_id: string; command: string; params?: Record<string, string> }
+  | { run_id: string; service: string; argv: string[] };
+
+// Client waits, each a little past the API's own: a start up to 2 minutes,
+// a stop up to 4 (the agent waits up to about 2.5 for the process to end).
+const START_WAIT_MS = 130_000;
+const STOP_WAIT_MS = 250_000;
+// A read is short: one lost answer must not hold the panel's next read.
+const READ_WAIT_MS = 20_000;
+
+type WaitFor = Parameters<typeof dispatchCommand>[0];
+
+const appBody = (serverId: string, appId: string) => ({ server_id: serverId, app_id: appId });
+
+export function isLive(run: Pick<Run, "status">): boolean {
+  return run.status === "starting" || run.status === "running";
+}
+
+export async function runCommand(waitFor: WaitFor, serverId: string, appId: string, req: RunRequest, onAccepted?: (ref: string) => void): Promise<Run> {
+  return (await dispatchCommand(waitFor, `${apiBase}/api/v1/app/exec/run`, jsonPost({ ...appBody(serverId, appId), ...req }), {
+    timeoutMs: START_WAIT_MS,
+    onAccepted,
+  })) as Run;
+}
+
+export async function getRun(waitFor: WaitFor, serverId: string, appId: string, runId: string, offset: number): Promise<RunRead> {
+  return (await dispatchCommand(
+    waitFor,
+    `${apiBase}/api/v1/app/exec/get-run`,
+    jsonPost({ ...appBody(serverId, appId), run_id: runId, offset }),
+    { timeoutMs: READ_WAIT_MS },
+  )) as RunRead;
+}
+
+export async function stopRun(waitFor: WaitFor, serverId: string, appId: string, runId: string): Promise<Run> {
+  return (await dispatchCommand(waitFor, `${apiBase}/api/v1/app/exec/stop-run`, jsonPost({ ...appBody(serverId, appId), run_id: runId }), {
+    timeoutMs: STOP_WAIT_MS,
+  })) as Run;
+}
+
+export async function getRuns(waitFor: WaitFor, serverId: string, appId: string): Promise<RunList> {
+  const q = new URLSearchParams(appBody(serverId, appId));
+  return (await dispatchCommand(waitFor, `${apiBase}/api/v1/app/exec/get-runs?${q}`, { method: "GET" })) as RunList;
+}
+
+export async function getSettings(serverId: string): Promise<CachedSettings> {
+  return createJsonClient(apiBase).call<CachedSettings>(`/api/v1/server/get-settings?server_id=${encodeURIComponent(serverId)}`);
+}
+
+export async function updateSettings(waitFor: WaitFor, serverId: string, exec: ExecSettings): Promise<SavedSettings> {
+  return (await dispatchCommand(waitFor, `${apiBase}/api/v1/server/update-settings`, jsonPost({ server_id: serverId, exec }))) as SavedSettings;
+}
+
+// formatDuration reads seconds as "42 s", "5 min", "1 h 30 min".
+export function formatDuration(totalSeconds: number): string {
+  const s = Math.max(0, Math.round(totalSeconds));
+  if (s < 60) return `${s} s`;
+  if (s < 3600) {
+    const m = Math.floor(s / 60);
+    const rest = s % 60;
+    return rest ? `${m} min ${rest} s` : `${m} min`;
+  }
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return m ? `${h} h ${m} min` : `${h} h`;
+}
+
+// formatBytes reads a byte count as "512 B", "64 KiB", "1 MiB", "1.5 MiB".
+export function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  const units = ["KiB", "MiB", "GiB"];
+  let v = n / 1024;
+  let u = 0;
+  while (v >= 1024 && u < units.length - 1) {
+    v /= 1024;
+    u++;
+  }
+  return `${Number.isInteger(v) ? v : v.toFixed(1)} ${units[u]}`;
+}
+
+// commandsHint says why the Commands tab can't be used ("" when it can):
+// the agent too old to run commands wins over a stopped app.
+export function commandsHint({ hasExec, running }: { hasExec: boolean; running: boolean }): string {
+  if (!hasExec) return "Update the server's agent to run commands";
+  if (!running) return "Start the app to run commands";
+  return "";
+}
+
+// paramErrors are a declared command's values' problems by parameter, as
+// the agent checks them (xwinterflow ResolveArgv): an empty value is no
+// value and takes the default; a required one needs either; a value must
+// match the pattern (checked as well as JavaScript can: see
+// matchesPattern); a value standing for a whole argument can't start
+// with "-".
+export function paramErrors(cmd: DeclaredCommand, values: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const p of cmd.params ?? []) {
+    const v = values[p.name] || p.default || "";
+    if (p.required && v === "") out[p.name] = "Enter a value: it is required.";
+    else if (v !== "" && !matchesPattern(p.pattern, v)) out[p.name] = `Must match ${p.pattern}`;
+    else if (v.startsWith("-") && (cmd.argv ?? []).includes(`{${p.name}}`)) out[p.name] = "Can't start with -";
+  }
+  return out;
+}
+
+// missingRequired reports a required parameter with neither a value nor
+// a default (Run stays disabled until each has one).
+export function missingRequired(cmd: DeclaredCommand, values: Record<string, string>): boolean {
+  return (cmd.params ?? []).some((p) => p.required && !(values[p.name] || p.default));
+}
+
+// runTitle names a run: its declared command, else its argv.
+export function runTitle(run: Pick<Run, "command" | "argv" | "argv_truncated">, commands?: DeclaredCommand[] | null): string {
+  if (run.command) {
+    const cmd = commands?.find((c) => c.name === run.command);
+    return cmd?.label || run.command;
+  }
+  const line = (run.argv ?? []).map(quoteArg).join(" ");
+  return run.argv_truncated ? `${line} …` : line;
+}
+
+// quoteArg shows one argument as it would be typed: quoted when it holds
+// whitespace or quotes, or is empty.
+export function quoteArg(a: string): string {
+  if (a !== "" && !/[\s'"\\]/.test(a)) return a;
+  return `"${a.replace(/(["\\])/g, "\\$1")}"`;
+}
+
+const ENDED: Record<Exclude<RunStatus, "starting" | "running" | "exited">, string> = {
+  timed_out: "Timed out",
+  stopped: "Stopped",
+  lost: "Lost",
+};
+
+// runStatusText is a run's state in a few words: "Running 0:42",
+// "Exit 0 · 12 s", "Timed out · 5 min".
+export function runStatusText(run: Run, now: number): string {
+  const start = Date.parse(run.started_at);
+  const end = run.ended_at ? Date.parse(run.ended_at) : now;
+  const secs = Number.isFinite(start) ? Math.max(0, (end - start) / 1000) : 0;
+  if (run.status === "starting") return "Starting";
+  if (run.status === "running") return `Running ${clock(secs)}`;
+  const took = formatDuration(secs);
+  if (run.status === "exited") return `Exit ${run.exit_code ?? "?"} · ${took}`;
+  return `${ENDED[run.status] ?? run.status} · ${took}`;
+}
+
+function clock(secs: number): string {
+  const s = Math.floor(secs);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return h ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`;
+}
+
+// serviceNames are the compose services of an app's running containers
+// (the project prefix wf-<appId>- and the replica suffix dropped, as
+// serviceLabels does) and those its declared commands name, sorted.
+export function serviceNames(appId: string, containers: { name: string; status_code: number }[], commands?: DeclaredCommand[] | null): string[] {
+  const prefix = `wf-${appId}-`;
+  const names = new Set<string>();
+  for (const c of containers) {
+    if (c.status_code !== AppStatusCode.Active) continue;
+    const base = c.name.startsWith(prefix) ? c.name.slice(prefix.length) : c.name;
+    names.add(base.replace(/-\d+$/, ""));
+  }
+  for (const c of commands ?? []) names.add(c.service);
+  return [...names].filter(Boolean).sort();
+}
+
+// runTone is a run's colour: live and a clean exit read ok, a failed exit
+// or a lost run bad, a timeout warn, a stop idle.
+export function runTone(run: Pick<Run, "status" | "exit_code">): StatusTone {
+  switch (run.status) {
+    case "starting":
+    case "running":
+      return "ok";
+    case "exited":
+      return run.exit_code === 0 ? "ok" : "bad";
+    case "timed_out":
+      return "warn";
+    case "stopped":
+      return "idle";
+    default:
+      return "bad";
+  }
+}

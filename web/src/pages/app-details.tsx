@@ -8,6 +8,7 @@ import { FiringBanner } from "@/components/alerts/firing-banner";
 import { AppBackups } from "@/components/app-backups";
 import { AppEditorPanel } from "@/components/app-editor-panel";
 import { AppMetricsTab } from "@/components/app-metrics";
+import { AppCommandsTab } from "@/components/app-page/app-commands-tab";
 import { AppHeader } from "@/components/app-page/app-header";
 import { AppLogsTab } from "@/components/app-page/app-logs-tab";
 import { AppOverview } from "@/components/app-page/app-overview";
@@ -38,6 +39,7 @@ import { useTabParam } from "@/hooks/use-tab-param";
 import { useTemplatesApi } from "@/hooks/use-templates-api";
 import { appPublishedPorts } from "@/hooks/use-used-host-ports";
 import { usePageTitle } from "@/layouts/use-page-title";
+import { commandsHint } from "@/lib/app-commands";
 import { hasRunningContainers } from "@/lib/app-status";
 import { portAddresses } from "@/lib/app-summary";
 import { hasActiveBackup, needsAttention, runnableBackups } from "@/lib/backups";
@@ -45,7 +47,7 @@ import { appLabel } from "@/lib/kpi";
 import { LEGACY_APP_TABS, type AppTab } from "@/lib/routes";
 import type { TemplateView } from "@/lib/templates";
 
-const TABS = ["overview", "logs", "configuration", "backups", "metrics", "settings"] as const satisfies readonly AppTab[];
+const TABS = ["overview", "logs", "configuration", "commands", "backups", "metrics", "settings"] as const satisfies readonly AppTab[];
 type Tab = (typeof TABS)[number];
 
 // staysOnConfiguration: a navigation that keeps this app's Configuration
@@ -190,6 +192,10 @@ export default function AppDetailsPage() {
   const failure = deployFailures?.[appId] || instanceFailure;
   const failed = !!deployFailures?.[appId] || (instanceFailure !== "" && status !== AppStatusCode.Active);
   const running = hasRunningContainers(status);
+  // The Commands tab needs a running container and an agent that runs
+  // commands.
+  const hasExec = !!servers.find((s) => s.id === app?.serverId)?.features?.exec;
+  const commandsBlocked = commandsHint({ hasExec, running });
   // The control actions are disabled while one runs, like the header's.
   const busy = pending !== null;
   // ⌘K: this app's actions while its page is open, under its name. Stop and
@@ -303,6 +309,7 @@ export default function AppDetailsPage() {
           { value: "overview", label: "Overview" },
           { value: "logs", label: "Logs" },
           { value: "configuration", label: "Configuration" },
+          { value: "commands", label: "Commands", more: true, disabled: commandsBlocked !== "", hint: commandsBlocked },
           {
             value: "backups",
             more: true,
@@ -355,6 +362,16 @@ export default function AppDetailsPage() {
             historyChanges={historyChanges}
             onDirtyChange={setConfigDirty}
             onUpgrade={() => void openUpgrade()}
+          />
+        </TabsContent>
+        <TabsContent value="commands" className="mt-6">
+          <AppCommandsTab
+            key={app.id}
+            appId={app.id}
+            serverId={app.serverId}
+            commands={detail?.commands}
+            commandsLoading={!detail && !read.error}
+            running={running}
           />
         </TabsContent>
         <TabsContent value="backups" className="mt-6">

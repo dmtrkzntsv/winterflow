@@ -279,6 +279,7 @@ describe("AppDetailsPage", () => {
       "Overview",
       "Logs",
       "Configuration",
+      "Commands",
       "Backups",
       "Metrics",
       "Settings",
@@ -286,6 +287,32 @@ describe("AppDetailsPage", () => {
     unmount();
     renderPage("/app/a1?tab=metrics");
     expect(await screen.findByRole("tab", { name: "Metrics" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("offers the Commands tab only while the app runs on an agent that runs commands", async () => {
+    // An agent without the exec feature.
+    const old = renderPage("/app/a1");
+    let tab = await screen.findByRole("tab", { name: "Commands" });
+    expect(tab).toBeDisabled();
+    expect(tab.closest("[title]")).toHaveAttribute("title", "Update the server's agent to run commands");
+    old.unmount();
+    serverList.push({ id: "s", features: { exec: true } });
+    try {
+      const stopped = renderPage("/app/a1", {}, { ctx: { statusByApp: { a1: 5 } } });
+      tab = await screen.findByRole("tab", { name: "Commands" });
+      expect(tab).toBeDisabled();
+      expect(tab).toHaveAttribute("aria-description", "Start the app to run commands");
+      stopped.unmount();
+      // A link to the tab of a stopped app says why instead of a form.
+      const linked = renderPage("/app/a1?tab=commands", {}, { ctx: { statusByApp: { a1: 5 } } });
+      expect(await screen.findByText("Start the app to run commands")).toBeInTheDocument();
+      expect(screen.queryByLabelText("Command")).not.toBeInTheDocument();
+      linked.unmount();
+      renderPage("/app/a1");
+      expect(await screen.findByRole("tab", { name: "Commands" })).toBeEnabled();
+    } finally {
+      serverList.length = 0;
+    }
   });
 
   it("places the firing banner for this app under the header", async () => {

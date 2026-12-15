@@ -315,6 +315,35 @@ describe("AppDetailsPage", () => {
     }
   });
 
+  it("offers the Commands tab only while a container of the app reads running", async () => {
+    serverList.push({ id: "s", features: { exec: true } });
+    const ctr = (status_code: number) => ({ container_id: `c${status_code}`, name: `wf-a1-app-${status_code}`, status_code, exit_code: 0 });
+    const tabFor = async (ctx: Partial<AppsContextValue>) => {
+      const page = renderPage("/app/a1", {}, { ctx });
+      const tab = await screen.findByRole("tab", { name: "Commands" });
+      page.unmount();
+      return tab;
+    };
+    try {
+      // Idle: a paused and a created container, none running.
+      let tab = await tabFor({ statusByApp: { a1: 2 }, containersByApp: { a1: [ctr(2), { ...ctr(2), container_id: "c9" }] } });
+      expect(tab).toBeDisabled();
+      expect(tab).toHaveAttribute("aria-description", "Start the app to run commands");
+      // Restarting: its one container restarts.
+      tab = await tabFor({ statusByApp: { a1: 3 }, containersByApp: { a1: [ctr(3)] } });
+      expect(tab).toBeDisabled();
+      expect(tab).toHaveAttribute("aria-description", "Start the app to run commands");
+      // Problematic: one container failed beside one that runs.
+      tab = await tabFor({ statusByApp: { a1: 4 }, containersByApp: { a1: [ctr(4), ctr(1)] } });
+      expect(tab).toBeEnabled();
+      // A status without a container list: the app's own status decides.
+      expect(await tabFor({ statusByApp: { a1: 2 }, containersByApp: {} })).toBeDisabled();
+      expect(await tabFor({ statusByApp: { a1: 1 }, containersByApp: {} })).toBeEnabled();
+    } finally {
+      serverList.length = 0;
+    }
+  });
+
   it("places the firing banner for this app under the header", async () => {
     renderPage("/app/a1?tab=backups");
     const banner = await screen.findByTestId("firing-banner");

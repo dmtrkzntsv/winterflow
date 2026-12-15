@@ -39,7 +39,7 @@ import { useTabParam } from "@/hooks/use-tab-param";
 import { useTemplatesApi } from "@/hooks/use-templates-api";
 import { appPublishedPorts } from "@/hooks/use-used-host-ports";
 import { usePageTitle } from "@/layouts/use-page-title";
-import { commandsHint } from "@/lib/app-commands";
+import { canRunCommands, commandsHint } from "@/lib/app-commands";
 import { hasRunningContainers } from "@/lib/app-status";
 import { portAddresses } from "@/lib/app-summary";
 import { hasActiveBackup, needsAttention, runnableBackups } from "@/lib/backups";
@@ -87,7 +87,7 @@ const CONTROL_PROGRESS: Record<ControlAction, string> = {
 // part is keyed by the app's id.
 export default function AppDetailsPage() {
   const { appId = "" } = useParams();
-  const { apps, statusByApp, backupsByApp, deployFailures, loading, control, refresh } = useApps();
+  const { apps, statusByApp, containersByApp, backupsByApp, deployFailures, loading, control, refresh } = useApps();
   const templatesApi = useTemplatesApi();
   const [tab, setTab] = useTabParam<Tab>(TABS, "overview", { aliases: LEGACY_APP_TABS });
   // After useTabParam: see useHistorySheet.
@@ -192,10 +192,11 @@ export default function AppDetailsPage() {
   const failure = deployFailures?.[appId] || instanceFailure;
   const failed = !!deployFailures?.[appId] || (instanceFailure !== "" && status !== AppStatusCode.Active);
   const running = hasRunningContainers(status);
-  // The Commands tab needs a running container and an agent that runs
-  // commands.
+  // The Commands tab needs a container that reads Active (the agent runs a
+  // command only in a running one) and an agent that runs commands.
+  const commandsRunning = canRunCommands(status, containersByApp?.[appId]);
   const hasExec = !!servers.find((s) => s.id === app?.serverId)?.features?.exec;
-  const commandsBlocked = commandsHint({ hasExec, running });
+  const commandsBlocked = commandsHint({ hasExec, running: commandsRunning });
   // The control actions are disabled while one runs, like the header's.
   const busy = pending !== null;
   // ⌘K: this app's actions while its page is open, under its name. Stop and
@@ -371,7 +372,7 @@ export default function AppDetailsPage() {
             serverId={app.serverId}
             commands={detail?.commands}
             commandsLoading={!detail && !read.error}
-            running={running}
+            running={commandsRunning}
           />
         </TabsContent>
         <TabsContent value="backups" className="mt-6">

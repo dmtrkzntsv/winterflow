@@ -389,7 +389,7 @@ open, the run is live and the page is visible; nothing polls otherwise. The
 free-form command line is split into argv in the browser with shell-like
 quoting only (quotes and backslashes; no variables, pipes or globs), and the
 panel shows the argv that will run. The tab is disabled with a hint while
-the app is stopped or the agent lacks `exec`.
+none of the app's containers is running or the agent lacks `exec`.
 
 The server settings page gets a "Commands" section with the four settings.
 

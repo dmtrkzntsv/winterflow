@@ -201,6 +201,15 @@ export function formatBytes(n: number): string {
   return `${Number.isInteger(v) ? v : v.toFixed(1)} ${units[u]}`;
 }
 
+// canRunCommands: the app has a container a command can run in. The agent
+// runs one only in a running container, so an Idle, Restarting or
+// Problematic app counts only through a container that reads Active. With
+// no container list in the report, the app's own status decides.
+export function canRunCommands(status: number | undefined, containers: Pick<ContainerStatusWire, "status_code">[] | undefined): boolean {
+  if (containers && containers.length > 0) return containers.some((c) => c.status_code === AppStatusCode.Active);
+  return status === AppStatusCode.Active;
+}
+
 // commandsHint says why the Commands tab can't be used ("" when it can):
 // the agent too old to run commands wins over a stopped app.
 export function commandsHint({ hasExec, running }: { hasExec: boolean; running: boolean }): string {

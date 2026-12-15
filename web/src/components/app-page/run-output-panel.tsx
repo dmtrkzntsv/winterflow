@@ -49,6 +49,14 @@ type View = {
   now: number;
 };
 
+// SHOWN_VALUE caps a variable's value as shown (a read answers it whole,
+// up to 64 KiB).
+const SHOWN_VALUE = 120;
+
+function clip(value: string): string {
+  return value.length > SHOWN_VALUE ? `${value.slice(0, SHOWN_VALUE)}…` : value;
+}
+
 function textLength(segments: Segment[]): number {
   return segments.reduce((n, s) => n + (s.kind === "text" ? s.text.length : 0), 0);
 }
@@ -271,7 +279,7 @@ export function RunOutputPanel({
             {who ? <span>{who}</span> : null}
           </p>
           {(run.variables ?? []).length > 0 ? (
-            <ul aria-label="Variables" className="flex flex-wrap gap-1.5">
+            <ul aria-label="Variables" className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
               {(run.variables ?? []).map((v) => (
                 <li key={v.name} className="max-w-full rounded-md border bg-muted/50 px-1.5 py-0.5 font-mono text-xs break-all">
                   {v.secret ? (
@@ -280,7 +288,7 @@ export function RunOutputPanel({
                     </>
                   ) : (
                     <>
-                      {v.name}={v.value ?? ""}
+                      {v.name}={clip(v.value ?? "")}
                     </>
                   )}
                 </li>

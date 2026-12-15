@@ -294,6 +294,14 @@ describe("RunOutputPanel", () => {
     expect(vars).toHaveTextContent("PASS (secret)");
   });
 
+  it("cuts a long variable value it shows", () => {
+    waitFor_.mockReturnValue(new Promise(() => {}));
+    renderPanel({ initial: { ...RUN, variables: [{ name: "BIG", value: "v".repeat(5000), secret: false }] } });
+    const shown = screen.getByRole("list", { name: "Variables" }).textContent ?? "";
+    expect(shown.length).toBeLessThan(200);
+    expect(shown.endsWith("…")).toBe(true);
+  });
+
   it("stops reading a run the API refuses, and says so", async () => {
     for (const status of [401, 403, 404]) {
       api = fakeAPI({ "/api/v1/app/exec/get-run": Object.assign(new Error("refused " + status), { status }) });

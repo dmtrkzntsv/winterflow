@@ -53,6 +53,11 @@ describe("RunRow", () => {
     expect(onView).toHaveBeenCalledOnce();
   });
 
+  it("takes a test id of its own", () => {
+    renderRow({ testId: "run-s1-r1" });
+    expect(screen.getByTestId("run-s1-r1")).toBeInTheDocument();
+  });
+
   it("says a live run on an offline server was running when it went offline, without Stop", () => {
     renderRow({ run: { ...RUN, status: "running", exit_code: null, ended_at: null }, canStop: true, offline: true });
     expect(screen.getByText(/^Running when the server went offline/)).toBeInTheDocument();

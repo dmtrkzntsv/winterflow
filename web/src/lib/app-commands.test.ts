@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  canRunCommands,
   getRunHistory,
   missingRequired,
   paramErrors,
@@ -126,4 +127,21 @@ describe("secret parameters", () => {
     expect(secretArgs(cmd)).toEqual(["password"]);
     expect(secretArgs({ ...cmd, argv: ["./cli", "reset", "{user}"] })).toEqual([]);
   });
+});
+
+describe("canRunCommands", () => {
+  const ctr = (status_code: number, one_off = false) => ({ status_code, one_off });
+  const cases: [string, number | undefined, { status_code: number; one_off?: boolean }[] | undefined, boolean][] = [
+    ["a running container", 1, [ctr(1)], true],
+    ["Idle: a paused and a created container", 2, [ctr(2), ctr(2)], false],
+    ["Restarting: its one container restarts", 3, [ctr(3)], false],
+    ["Problematic: one failed beside one that runs", 4, [ctr(4), ctr(1)], true],
+    ["only a compose run one-off runs", 2, [ctr(5), ctr(1, true)], false],
+    ["no container list: the app's status decides (Idle)", 2, [], false],
+    ["no container list: the app's status decides (Active)", 1, undefined, true],
+    ["no status at all", undefined, undefined, false],
+  ];
+  for (const [name, status, containers, want] of cases) {
+    it(name, () => expect(canRunCommands(status, containers)).toBe(want));
+  }
 });

@@ -13,7 +13,8 @@ export const OFFLINE_LIVE = "Running when the server went offline";
 
 // RunRow is one run in a RowList: its command, outcome and running time,
 // who started it and when; Stop while live on a connected server, and
-// View. place names where it ran (a page of several apps).
+// View. place names where it ran (a page of several apps); testId
+// defaults to run-<run id> (a page of several servers needs its own).
 export function RunRow({
   run,
   title,
@@ -26,6 +27,7 @@ export function RunRow({
   viewing,
   onStop,
   onView,
+  testId,
 }: {
   run: Run;
   title: string;
@@ -38,12 +40,13 @@ export function RunRow({
   viewing?: boolean;
   onStop?: () => void;
   onView: () => void;
+  testId?: string;
 }) {
   const live = isLive(run);
   const status = live && offline ? OFFLINE_LIVE : runStatusText(run, now);
   return (
     <Row
-      testId={`run-${run.run_id}`}
+      testId={testId ?? `run-${run.run_id}`}
       leading={<StatusDot tone={live && offline ? "idle" : runTone(run)} pulse={live && !offline} />}
       title={<span className="font-mono">{title}</span>}
       description={

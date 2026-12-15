@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppCommandsTab } from "@/components/app-page/app-commands-tab";
+import { SHOWN_CHARS } from "@/components/app-page/run-output-panel";
 import {
   NotificationsContext,
   WaitTimeoutError,
@@ -507,6 +508,20 @@ describe("AppCommandsTab", () => {
     const panel = await screen.findByRole("region", { name: "Run output" });
     expect(within(panel).getByRole("heading", { name: "Run migrations" })).toBeInTheDocument();
     await waitFor(() => expect(api.posted("/api/v1/app/exec/get-run")).toEqual([{ server_id: "srv-1", app_id: "a1", run_id: "run-0003-cccc", offset: 0 }]));
+  });
+
+  it("opens a long live run from its row near its end, by the agent's newer record", async () => {
+    const user = userEvent.setup();
+    const size = 4 << 20;
+    // The stored record says 0 bytes; the agent's list knows better.
+    setup({ runs: list([run({ run_id: "run-0006-ffff", argv: ["tail", "-f"], output_bytes: size, ...live })], 1) });
+    history.live = [stored({ run_id: "run-0006-ffff", argv: ["tail", "-f"], output_bytes: 0, ...live })];
+    renderTab();
+    expect(await screen.findByText("Timeout 5 min · 1 of 5 running")).toBeInTheDocument();
+    const row = await screen.findByTestId("run-run-0006-ffff");
+    await user.click(within(row).getByRole("button", { name: "View tail -f" }));
+    await waitFor(() => expect(api.posted("/api/v1/app/exec/get-run")).toHaveLength(1));
+    expect((api.posted("/api/v1/app/exec/get-run")[0] as { offset: number }).offset).toBe(size - SHOWN_CHARS);
   });
 
   it("says the agent is too old, offers no Run and asks the agent nothing", () => {

@@ -111,6 +111,16 @@ function shownRuns(live: HistoryRun[] | null, ended: HistoryRun[] | null, known:
   });
 }
 
+// newestRecord is the record to open a row with: the agent's own (a
+// start, a stop, the open run's reads, its run list) when it is at least
+// as far as the stored one, so a long live run is read from near its end
+// and a cut argv shows whole.
+function newestRecord(run: Run, known: Run | undefined, listed: Run | undefined): Run {
+  let best = run;
+  for (const r of [known, listed]) if (r && r.output_bytes >= best.output_bytes) best = r;
+  return best;
+}
+
 // AppCommandsTab is the app page's Commands tab: the commands the compose
 // files declare, a free-form command line with its variables, the app's
 // stored runs, and the output of the run opened. The tab always opens: a
@@ -460,7 +470,7 @@ export function AppCommandsTab({
                     stopError={open?.run_id !== run.run_id ? stopErrors[run.run_id] : undefined}
                     viewing={open?.run_id === run.run_id}
                     onStop={() => void stop(run.run_id)}
-                    onView={() => openRun(run)}
+                    onView={() => openRun(newestRecord(run, known[run.run_id], list?.runs?.find((r) => r.run_id === run.run_id)))}
                   />
                 ))}
               </RowList>

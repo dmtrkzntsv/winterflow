@@ -67,6 +67,7 @@ function renderAt(url: string) {
           </Route>
           <Route path="/inbox" element={<Probe />} />
           <Route path="/templates" element={<Probe />} />
+          <Route path="/runs" element={<Probe />} />
           <Route path="/inbox-archive" element={<Probe />} />
           <Route path="/settings/members" element={<Probe />} />
           <Route path="/user/tokens" element={<Probe />} />
@@ -149,7 +150,7 @@ describe("server-scoped URLs", () => {
     expect(at()).toBe("/server/s2");
   });
 
-  it.each(["/inbox", "/templates"])("stays on %s (organization-wide) and only changes the active server", async (url) => {
+  it.each(["/inbox", "/templates", "/runs", "/runs?server=s1&app=a1"])("stays on %s (organization-wide) and only changes the active server", async (url) => {
     renderAt(url);
     await screen.findByText("Alpha");
     act(() => screen.getByText("switch").click());

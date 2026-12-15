@@ -47,6 +47,7 @@ vi.mock("@/pages/new-app", () => ({
   },
 }));
 vi.mock("@/pages/inbox", () => ({ default: () => <p>inbox page</p> }));
+vi.mock("@/pages/runs", () => ({ default: () => <p>runs page</p> }));
 vi.mock("@/pages/org-members", () => ({
   default: ({ section }: { section?: string }) => <p>org page {section}</p>,
 }));
@@ -125,6 +126,8 @@ describe("route table", () => {
     ["/server/s1/settings/storages", "server storages"],
     ["/server/s1/settings/docker", "server docker"],
     ["/inbox", "inbox page"],
+    ["/runs", "runs page"],
+    ["/runs?server=s1&app=a1", "runs page"],
     ["/templates", "templates page"],
     ["/templates/new", "template page new"],
     ["/templates/t1", "template page t1"],

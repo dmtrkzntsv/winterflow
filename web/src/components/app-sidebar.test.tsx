@@ -112,13 +112,14 @@ describe("AppSidebar", () => {
     expect(screen.getByRole("button", { name: "Expand sidebar" })).toBeInTheDocument();
   });
 
-  it("lists Apps with the active server's apps and New app, then Monitoring, Inbox, Templates, and Settings", () => {
+  it("lists Apps with the active server's apps and New app, then Monitoring, Inbox, Runs, Templates, and Settings", () => {
     renderAt("/server/s1");
     expect(screen.getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual([
       "/server/s1",
       "/server/s1/app/a1",
       "/server/s1/monitoring",
       "/inbox",
+      "/runs",
       "/templates",
       "/settings",
     ]);
@@ -134,6 +135,7 @@ describe("AppSidebar", () => {
     expect(within(bottom).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual([
       "/server/s1/monitoring",
       "/inbox",
+      "/runs",
       "/templates",
       "/settings",
     ]);

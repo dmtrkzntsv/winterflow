@@ -16,6 +16,7 @@ import (
 	appuc "winterflow/internal/domain/usecase/app"
 	"winterflow/internal/infra/bootstrap"
 	"winterflow/internal/infra/db/dbtest"
+	"winterflow/internal/infra/transport/bus"
 	"winterflow/internal/infra/transport/codec"
 )
 
@@ -183,8 +184,95 @@ func TestRunAppCommandAgentError(t *testing.T) {
 	text, isErr := call(t, e.session(t, alice), "run_app_command", map[string]any{
 		"server_id": alice.serverID, "app_id": "app-1", "service": "web", "argv": []string{"ls"},
 	})
-	if !isErr || !strings.HasPrefix(text, `service "web" has no running container`) || !strings.Contains(text, "run_id") {
+	if !isErr || !strings.HasPrefix(text, `service "web" has no running container`) ||
+		!strings.Contains(text, "did not start") || !strings.Contains(text, "without run_id") ||
+		strings.Contains(text, "list_app_command_runs") {
 		t.Fatalf("answer = %q (isError %v)", text, isErr)
+	}
+}
+
+// TestRunAppCommandDeliveryFailed: a hub that could not deliver the start
+// leaves its outcome unknown: the answer names the run_id to check.
+func TestRunAppCommandDeliveryFailed(t *testing.T) {
+	e := newEnv(t, nil)
+	alice := e.newUser(t, "alice@example.test")
+	e.withExec(t, alice)
+	e.agent.on(command.TypeAppExec, func(json.RawMessage) reply { return reply{Err: bus.ErrDeliveryFailed} })
+	text, isErr := call(t, e.session(t, alice), "run_app_command", map[string]any{
+		"server_id": alice.serverID, "app_id": "app-1", "service": "web", "argv": []string{"ls"},
+	})
+	if !isErr || !strings.HasPrefix(text, bus.ErrDeliveryFailed) || !strings.Contains(text, "run_id") ||
+		!strings.Contains(text, "list_app_command_runs") {
+		t.Fatalf("answer = %q (isError %v)", text, isErr)
+	}
+}
+
+// failingAppExec fails every app.exec dispatch with an internal error, as
+// a bus publish that timed out after the command was written does.
+type failingAppExec struct{ port.CommandDispatcher }
+
+func (d failingAppExec) Dispatch(ctx context.Context, in port.DispatchInput) (string, error) {
+	if in.Type == command.TypeAppExec {
+		return "", errors.New("redis: i/o timeout on 10.0.0.7:6380")
+	}
+	return d.CommandDispatcher.Dispatch(ctx, in)
+}
+
+// TestRunAppCommandDispatchErrorNamesRunID: a dispatch error after the
+// checks may come after the start was published: the answer names the
+// run_id to check, and hides the internal error's text.
+func TestRunAppCommandDispatchErrorNamesRunID(t *testing.T) {
+	e := newEnvCore(t, nil, func(d *tools.Deps, core *bootstrap.Deps) {
+		d.Apps = execUseCase(core, failingAppExec{core.CommandDispatcher}, 0)
+	})
+	alice := e.newUser(t, "alice@example.test")
+	e.withExec(t, alice)
+	text, isErr := call(t, e.session(t, alice), "run_app_command", map[string]any{
+		"server_id": alice.serverID, "app_id": "app-1", "service": "web", "argv": []string{"ls"},
+	})
+	if !isErr || !strings.HasPrefix(text, "failed to start the command") || !strings.Contains(text, "run_id ") ||
+		!strings.Contains(text, "list_app_command_runs") || strings.Contains(text, "redis") {
+		t.Fatalf("answer = %q (isError %v)", text, isErr)
+	}
+}
+
+// TestRunAppCommandReadFailsDomain: the run started but reading its output
+// failed at the agent: the start's record, with the agent's words.
+func TestRunAppCommandReadFailsDomain(t *testing.T) {
+	e := newEnv(t, nil)
+	alice := e.newUser(t, "alice@example.test")
+	e.withExec(t, alice)
+	startedRuns(e)
+	e.agent.on(command.TypeExecGet, func(json.RawMessage) reply { return reply{Err: "the run's log is unreadable"} })
+	var out execAnswer
+	ok(t, e.session(t, alice), "run_app_command", map[string]any{
+		"server_id": alice.serverID, "app_id": "app-1", "service": "web", "argv": []string{"ls"},
+	}, &out)
+	if out.Status != "running" || !command.ValidRunID(out.RunID) || out.Run.RunID != out.RunID ||
+		!strings.Contains(out.Hint, "the run's log is unreadable") {
+		t.Fatalf("answer = %+v", out)
+	}
+}
+
+// TestRunAppCommandReadFailsInternal: an internal failure reading the
+// output answers the start's record without the error's text.
+func TestRunAppCommandReadFailsInternal(t *testing.T) {
+	e := newEnvCore(t, nil, func(d *tools.Deps, core *bootstrap.Deps) {
+		d.Apps = execUseCase(core, failingExecGet{core.CommandDispatcher}, 0)
+	})
+	alice := e.newUser(t, "alice@example.test")
+	e.withExec(t, alice)
+	startedRuns(e)
+	text, isErr := call(t, e.session(t, alice), "run_app_command", map[string]any{
+		"server_id": alice.serverID, "app_id": "app-1", "service": "web", "argv": []string{"ls"},
+	})
+	var out execAnswer
+	if isErr || json.Unmarshal([]byte(text), &out) != nil {
+		t.Fatalf("answer = %q (isError %v)", text, isErr)
+	}
+	if out.Status != "running" || !command.ValidRunID(out.RunID) || !strings.Contains(out.Hint, "reading its output failed") ||
+		strings.Contains(text, "redis") || strings.Contains(text, "secret internal detail") {
+		t.Fatalf("answer = %s", text)
 	}
 }
 

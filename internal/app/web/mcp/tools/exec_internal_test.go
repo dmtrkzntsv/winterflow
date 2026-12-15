@@ -2,12 +2,18 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"sync"
 	"testing"
+	"time"
 
 	webutil "winterflow/internal/app/web/util"
+	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
+	"winterflow/internal/domain/port"
+	appuc "winterflow/internal/domain/usecase/app"
 	"winterflow/pkg/logger"
 )
 
@@ -47,5 +53,74 @@ func TestStartedBy(t *testing.T) {
 		if got := tl.startedBy(ctx, "u1"); got != c.want {
 			t.Errorf("%s: started_by = %q, want %q", name, got, c.want)
 		}
+	}
+}
+
+// runningAgent answers every exec.get with a running run and no output,
+// counting the reads.
+type runningAgent struct {
+	mu    sync.Mutex
+	reads int
+}
+
+func (a *runningAgent) Dispatch(_ context.Context, in port.DispatchInput) (string, error) {
+	a.mu.Lock()
+	a.reads++
+	a.mu.Unlock()
+	raw, _ := json.Marshal(command.ExecGetResponse{Run: command.Run{Status: command.RunRunning}})
+	if in.OnResult != nil {
+		in.OnResult(port.CommandResult{Success: true, Payload: raw})
+	}
+	return "req", nil
+}
+
+func (a *runningAgent) count() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.reads
+}
+
+type allFeatures struct{}
+
+func (allFeatures) ServerHasFeature(context.Context, string, string) (bool, error) { return true, nil }
+
+// TestFollowStopsWhenContextEnds: the caller's context ending ends the
+// follow loop at once, long before its deadline, and no read follows.
+func TestFollowStopsWhenContextEnds(t *testing.T) {
+	prev := execPollInterval
+	execPollInterval = 20 * time.Millisecond
+	t.Cleanup(func() { execPollInterval = prev })
+	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "mcp-tools"})
+	agent := &runningAgent{}
+	tl := &tools{Deps: Deps{Log: log, Apps: appuc.NewUseCase(&appuc.Deps{
+		CommandDispatcher: agent, Features: allFeatures{}, Log: log,
+	})}}
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(200*time.Millisecond, cancel)
+	start := time.Now()
+	f, err := tl.follow(ctx, "srv-1", command.ExecGetRequest{AppID: "app-1", RunID: "run-00000001"},
+		time.Now().Add(time.Minute))
+	if err != nil || !f.read || time.Since(start) > 2*time.Second {
+		t.Fatalf("follow = %+v, %v after %s", f, err, time.Since(start))
+	}
+	n := agent.count()
+	time.Sleep(200 * time.Millisecond)
+	if n < 2 || agent.count() != n {
+		t.Fatalf("reads: %d, then %d after the context ended", n, agent.count())
+	}
+}
+
+// TestFollowReadsNothingPastDeadline: a deadline already passed sends no
+// read (no feature lookup on an expired context).
+func TestFollowReadsNothingPastDeadline(t *testing.T) {
+	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "mcp-tools"})
+	agent := &runningAgent{}
+	tl := &tools{Deps: Deps{Log: log, Apps: appuc.NewUseCase(&appuc.Deps{
+		CommandDispatcher: agent, Features: allFeatures{}, Log: log,
+	})}}
+	f, err := tl.follow(context.Background(), "srv-1", command.ExecGetRequest{AppID: "app-1", RunID: "run-00000001"},
+		time.Now().Add(-time.Second))
+	if err != nil || f.tried || f.read || agent.count() != 0 {
+		t.Fatalf("follow = %+v, %v, %d reads", f, err, agent.count())
 	}
 }

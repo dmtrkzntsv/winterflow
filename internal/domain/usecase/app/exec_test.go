@@ -208,7 +208,9 @@ func TestReadRunNoAnswer(t *testing.T) {
 // failingDispatcher cannot dispatch.
 type failingDispatcher struct{ err error }
 
-func (d failingDispatcher) Dispatch(context.Context, port.DispatchInput) (string, error) { return "", d.err }
+func (d failingDispatcher) Dispatch(context.Context, port.DispatchInput) (string, error) {
+	return "", d.err
+}
 
 // TestReadRunDispatchErrorInternal: a dispatch failure stays an internal
 // error: neither a rejection nor ErrNoAnswer.

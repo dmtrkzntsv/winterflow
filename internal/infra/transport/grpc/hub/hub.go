@@ -296,7 +296,7 @@ func (h *Hub) dispatchToAgent(cmd bus.CommandMessage) {
 	if err := a.send(stream, req); err != nil {
 		h.trackInflight(a, cmd.RequestID, false)
 		h.log.Error("failed to send command to agent", "error", err, "agent_id", cmd.AgentID)
-		h.publishError(cmd.RequestID, "failed to deliver command to agent")
+		h.publishError(cmd.RequestID, bus.ErrDeliveryFailed)
 	}
 }
 

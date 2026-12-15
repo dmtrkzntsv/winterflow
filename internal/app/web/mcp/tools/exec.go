@@ -15,6 +15,8 @@ import (
 	"winterflow/internal/domain/compose/xwinterflow"
 	"winterflow/internal/domain/model"
 	appuc "winterflow/internal/domain/usecase/app"
+	"winterflow/internal/domain/usecase/cmdresult"
+	"winterflow/internal/infra/transport/bus"
 	"winterflow/pkg/util"
 )
 
@@ -162,17 +164,28 @@ func (t *tools) runAppCommand(ctx context.Context, in runCommandInput) *sdk.Call
 		AppID: in.AppID, RunID: runID, Command: in.Command, Params: in.Params, Service: in.Service, Argv: in.Argv,
 		User: in.User, Workdir: in.Workdir, TimeoutSeconds: in.TimeoutSeconds, StartedBy: t.startedBy(ctx, userID),
 	}
+	// sent is a plain variable: dispatchWithin calls send synchronously,
+	// before it returns. A refusal before the dispatch (a bad request, an
+	// agent without app commands) is a domain error; any other error may
+	// come after the command was published (a bus timeout), so the start
+	// may have reached the agent.
 	sent := false
 	rec, fail := t.dispatch(ctx, userID, in.ServerID, command.TypeAppExec, "start the command",
 		func(ctx context.Context, o appuc.Observer) (string, error) {
 			requestID, err := t.Apps.RunCommand(ctx, userID, in.ServerID, req, o)
-			sent = err == nil
+			sent = err == nil || !webmcp.IsDomainError(err)
 			return requestID, err
 		})
-	if fail != nil {
-		if !sent {
-			return fail
-		}
+	switch {
+	case fail == nil:
+	case !sent:
+		return fail
+	case startRefused(rec):
+		// The agent refused the start: no process was started. Its id may
+		// keep a lost record, so a new try needs a new run_id.
+		return webmcp.ErrorText(rec.Error + " (the command did not start; to try again, call run_app_command " +
+			"without run_id)")
+	default:
 		return withRunID(fail, runID)
 	}
 	var started command.Run
@@ -187,6 +200,8 @@ func (t *tools) runAppCommand(ctx context.Context, in runCommandInput) *sdk.Call
 	f.resp.Run = started
 	v := viewRun(f)
 	switch {
+	case !f.tried:
+		v.Hint = "the run started; the wait ended before its output was read. " + v.Hint
 	case err != nil && webmcp.IsDomainError(err):
 		v.Hint = "the run started, but reading its output failed: " + err.Error() + ". " + v.Hint
 	case err != nil:
@@ -196,6 +211,15 @@ func (t *tools) runAppCommand(ctx context.Context, in runCommandInput) *sdk.Call
 		v.Hint = "the run started; the server's agent did not answer a read of its output in time. " + v.Hint
 	}
 	return webmcp.JSONResult(v)
+}
+
+// startRefused reports a start the agent answered with a failure: every
+// app.exec failure is a start that never launched a process (execrun
+// answers an error only before the exec is started, or once docker says it
+// never launched). A hub's delivery failure is not one: the command may
+// have reached the agent.
+func startRefused(rec cmdresult.Record) bool {
+	return rec.Status == cmdresult.Failed && rec.Error != bus.ErrDeliveryFailed
 }
 
 // withRunID adds the run's id to a start's answer once app.exec was sent:
@@ -259,7 +283,8 @@ type unansweredView struct {
 type followed struct {
 	resp    command.ExecGetResponse
 	dropped int64
-	read    bool
+	read    bool // a read was answered
+	tried   bool // a read was sent
 }
 
 // follow reads a run with exec.get from req.Offset, every
@@ -274,6 +299,10 @@ type followed struct {
 func (t *tools) follow(ctx context.Context, serverID string, req command.ExecGetRequest, deadline time.Time) (followed, error) {
 	var f followed
 	for {
+		if !time.Now().Before(deadline) || ctx.Err() != nil {
+			return f, nil
+		}
+		f.tried = true
 		rctx, cancel := context.WithDeadline(ctx, deadline)
 		resp, err := t.Apps.ReadRun(rctx, serverID, req)
 		ended := rctx.Err() != nil

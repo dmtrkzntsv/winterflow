@@ -341,6 +341,10 @@ export function AppCommandsTab({
         const found = runs?.runs?.find((r) => r.run_id === runId);
         if (!runs) setStopErrors((s) => ({ ...s, [runId]: STOP_UNCONFIRMED }));
         else if (found && isLive(found)) setStopErrors((s) => ({ ...s, [runId]: STOP_NO_ANSWER }));
+        else if (found) {
+          putRun(found);
+          reloadHistory();
+        }
       } else {
         setStopErrors((s) => ({ ...s, [runId]: message(e, "Couldn't stop the run") }));
       }

@@ -514,6 +514,19 @@ describe("AppCommandsTab", () => {
     expect(row).not.toHaveTextContent("Couldn't stop");
   });
 
+  it("shows a run as ended when its stop got no answer but the agent's list says it ended", async () => {
+    const user = userEvent.setup();
+    setup({ runs: list([run({ run_id: "run-0002-bbbb", ...live })], 1) });
+    history.live = [stored({ run_id: "run-0002-bbbb", ...live })];
+    results.stop = () => Promise.reject(new WaitTimeoutError());
+    renderTab();
+    const row = await screen.findByTestId("run-run-0002-bbbb");
+    results.runs = ok(list([run({ run_id: "run-0002-bbbb", status: "stopped", exit_code: null })]));
+    await user.click(within(row).getByRole("button", { name: "Stop php occ status" }));
+    await waitFor(() => expect(screen.getByTestId("run-run-0002-bbbb")).toHaveTextContent("Stopped"));
+    expect(screen.queryByRole("button", { name: "Stop php occ status" })).not.toBeInTheDocument();
+  });
+
   it("drops a stop's note once the run reads ended", async () => {
     const user = userEvent.setup();
     setup({ runs: list([run({ run_id: "run-0002-bbbb", ...live })], 1) });

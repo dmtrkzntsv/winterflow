@@ -456,6 +456,12 @@ describe("RunsPage", () => {
     await user.click(await screen.findByRole("option", { name: "Alpha" }));
     await screen.findByTestId("run-s1-a1-same-run-0002");
     expect(screen.queryByRole("region", { name: "Run output" })).not.toBeInTheDocument();
+
+    // The first filters again do not open it again.
+    await user.click(screen.getByRole("combobox", { name: "Server" }));
+    await user.click(await screen.findByRole("option", { name: "All servers" }));
+    await screen.findByTestId("run-s2-b1-same-run-0002");
+    expect(screen.queryByRole("region", { name: "Run output" })).not.toBeInTheDocument();
   });
 
   it("keeps an open run's panel where it is when the run ends", async () => {

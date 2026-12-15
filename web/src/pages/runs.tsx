@@ -122,9 +122,10 @@ export default function RunsPage() {
   const [stopping, setStopping] = useState<Record<RunKey, boolean>>({});
   const [stopErrors, setStopErrors] = useState<Record<RunKey, string>>({});
   // opened: the run whose output is open, under the filters it was opened
-  // with (other filters close it).
+  // with (other filters close it for good).
   const filterKey = keyOf(serverId, appId, "");
   const [opened, setOpen] = useState<{ filters: string; part: Part; run: HistoryRun } | null>(null);
+  if (opened && opened.filters !== filterKey) setOpen(null);
   const open = opened?.filters === filterKey ? opened.run : null;
   const openKey = open ? runKey(open) : "";
   const alive = useRef(true);
@@ -229,7 +230,10 @@ export default function RunsPage() {
         const found = runs?.runs?.find((x) => x.run_id === r.run_id);
         if (!runs) setStopErrors((s) => ({ ...s, [k]: STOP_UNCONFIRMED }));
         else if (found && isLive(found)) setStopErrors((s) => ({ ...s, [k]: STOP_NO_ANSWER }));
-        else if (found) putRun(k, found);
+        else if (found) {
+          putRun(k, found);
+          reload();
+        }
       } else {
         setStopErrors((s) => ({ ...s, [k]: message(e, "Couldn't stop the run") }));
       }

@@ -29,8 +29,12 @@ exist to protect a small box from runaway processes, not to restrict the owner.
 - Running a command in a fresh one-off container (`compose run`).
 - Moving large data (database dumps) through command output; that is the
   backup pipeline's job.
-- Anything in the API's database: run records and settings live on the
-  agent only.
+- Run records or output in the API's database; they live on the agent
+  only. (Settings are mirrored there as a cache.)
+- Moving the agent's existing env options (backup retention, port range,
+  metrics, ingress) into `settings.json`: wanted, but a separate design
+  after this one. This work builds the store, commands, mirror and page
+  that it will extend.
 
 ## Anti-goals
 
@@ -222,9 +226,17 @@ Owner's decision: the agent owns its settings, in one general file that
 later options can join: `{AGENT_DATA_DIR}/settings.json` (0600, replaced by
 rename), one object per section; this feature adds the section `exec`. A
 missing file or section means defaults; sections and keys the agent does
-not know are kept as they are on a save. Nothing is stored in the API's
-database (no table, no mirror): limits protect one machine, and no command
-runs while its agent is offline anyway.
+not know are kept as they are on a save.
+
+The API mirrors them as a cache (owner's decision: the UI reads them): a
+`server_settings` table (migration 0025: `server_id` primary key, `settings`
+JSON as the agent answered it, `updated_at`; the row goes with the server).
+The file is the truth and the row a copy, kept the way `server_storages`
+is: every `settings.get` and `settings.save` result that passes through
+the API rewrites the row, and the index sync in
+`internal/infra/bootstrap/indexsync.go` sends a `settings.get` when the
+agent comes online (so a hand-edited file is picked up at the next
+connect). The API never fills in or enforces values from the row.
 
 ```json
 { "exec": { "timeout_seconds": 300, "output_bytes": 1048576,
@@ -259,10 +271,12 @@ longer one is clamped, and the record shows the timeout that applied).
 `exec.list` answers the current `exec` limits and the live-run counts beside
 the runs, so the Commands tab shows them without another call.
 
-Routes: `POST /api/v1/server/get-settings` and
-`POST /api/v1/server/update-settings`, 202 + `request_id` with the result
-over SSE like other agent-bound routes. MCP has no tool for them. The
-settings page shows the section only while the server is online.
+Routes: `GET /api/v1/server/get-settings` answers the cached row at once
+(200, with `updated_at`; defaults when the agent never reported), so the
+settings page and the Commands tab render without waiting for the agent
+and while it is offline. `POST /api/v1/server/update-settings` goes to the
+agent: 202 + `request_id`, the result over SSE, the row rewritten from the
+agent's answer. Saving needs the server online. MCP has no tool for them.
 
 ### Declared commands
 

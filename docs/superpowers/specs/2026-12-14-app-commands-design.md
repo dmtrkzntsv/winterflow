@@ -93,8 +93,12 @@ runs do not fit through the CLI. Over the socket a run is one connection
 and one goroutine.
 
 A small client in the agent (`net/http` over the unix socket, no Docker SDK
-dependency; socket from `DOCKER_HOST` when it is a `unix://` address, else
-`/var/run/docker.sock`; API version taken from `/_ping`):
+dependency). It must talk to the daemon the CLI talks to: the endpoint is
+`DOCKER_HOST` when set, else the CLI's current context (`DOCKER_CONTEXT` or
+the default one; resolved once at agent start with one `docker context
+inspect`), so a rootless or non-default daemon is found too. An endpoint
+that is not a unix socket refuses runs with a clear error. The API version
+is negotiated from `/_ping` (the lower of the daemon's and the client's):
 
 - find the container: `GET /containers/json` filtered by the compose
   project and service labels (the first running one, lowest container
@@ -102,8 +106,21 @@ dependency; socket from `DOCKER_HOST` when it is a `unix://` address, else
 - `POST /containers/{id}/exec` with `Cmd` (the argv), `Env`
   `WF_RUN_ID=<run_id>`, `User`, `WorkingDir`, stdout and stderr attached,
   no stdin, no TTY;
-- `POST /exec/{id}/start` and read the multiplexed stream until it ends;
-- `GET /exec/{id}/json` for the exit code.
+- write the exec id into the run record, then `POST /exec/{id}/start`
+  (the daemon may answer an upgraded or a plain streaming response; frames
+  have the 8-byte header, big-endian length, read with a bound) and read
+  the stream until it ends;
+- `GET /exec/{id}/json` until `Running` is false, for the exit code.
+
+The start call succeeding does not mean the command started: a start
+failure (no such binary) can arrive as stream text. The exit code comes
+only from the inspect, never from the stream ending. The daemon keeps an
+exec running when the connection drops, so a broken stream is not an end:
+the run goes on, watched by the inspect every few seconds (output from then
+on is lost and the record says so), until `Running` is false or the stop
+path ends it. A run whose end cannot be read (the exec is gone, the
+container is gone) is `lost`. Compose one-off containers (`run`) are not
+picked as the target.
 
 Every call but the stream read has a deadline (30 s); the stream is bounded
 by the run's timeout. stdout and stderr are merged into one stream in
@@ -133,8 +150,10 @@ it and the run ends `lost` (or `exited` with the code docker reports, when
 it does). Deleting an app closes the registry to that app first, then stops
 its runs, then removes the folder, so no late writer recreates it.
 
-A live run registers with `beginOp`, held until it ends: a restore of that
-app and `agent.update` are refused while a run is live, with an error naming
+A live run registers with `beginOp`, held until it ends. Today `beginOp`
+excludes restores only, so the update side is added both ways under the
+same mutex: a restore of that app and `agent.update` are refused while a
+run is live, and a run is refused while an update is in progress, with an error naming
 the run ("stop it first"), the way an update is refused during a restore.
 A start during a restore is refused by the same exclusion.
 
@@ -152,7 +171,9 @@ bytes are dropped (the end of a run is what matters) and the record says
 that polls keeps its place: `exec.get` answers from `offset`, or from the
 first byte still held, with `dropped_bytes` saying how many were skipped.
 
-`exec.get` returns at most 256 KiB per call whatever the stored cap is (the
+`exec.get` returns at most 256 KiB of raw output per call (the encoded
+answer stays under 1 MiB even when every byte is escaped) whatever the
+stored cap is (the
 gRPC stream has the default 4 MiB message limit and MCP results cap at
 1 MiB). Offsets count the raw bytes; a chunk ends on a UTF-8 boundary when
 the text is UTF-8, and invalid bytes are replaced on the way out. An offset
@@ -181,9 +202,10 @@ that says so; it never reports `stopped` for a live process. The builder may
 tighten the capability list.
 
 On agent start, runs recorded as `starting` or `running` are swept the same
-way and marked `lost`; when the sweep could not confirm the kill (the helper
-failed and the container is still there) the record says so in `error`.
-Lost runs hold no slot.
+way and marked `lost`. When the sweep cannot confirm the kill (the helper
+failed and the container is still there) the run stays `running`, keeps its
+slot and is retried every minute like a failed timeout, so the server's
+ceiling holds across restarts. Lost runs hold no slot.
 
 A timeout whose kill fails is retried every minute while the run is live;
 the run keeps its slot until the process is gone or the container is.
@@ -218,7 +240,16 @@ runs while its agent is offline anyway.
 
 Two general commands: `settings.get` (every section, defaults filled in)
 and `settings.save` (the sections given replace those sections; a value
-outside its ceiling fails the save and changes nothing). The agent reads
+outside its ceiling or below its minimum, 1 for every `exec` setting, fails
+the save and changes nothing). Saves are serialized by one mutex over
+read, merge, check and rename; the last save wins. A file that does not
+parse is never overwritten: get answers defaults with a warning, save
+fails naming the file. Both commands are behind the feature `settings`.
+
+Existing options stay where they are, in the agent's env file
+(`BACKUP_RETENTION_DAYS`, `EXPOSE_PORT_RANGE`, `METRICS_*`, `INGRESS_*`,
+paths and hub connection). Moving any of them into `settings.json`, or
+showing them on the settings page, is not part of this work. The agent reads
 the settings when a run starts, so a change applies to the next run; live
 runs keep the limits they started with.
 
@@ -259,8 +290,9 @@ split and no shell is involved. A value starting with `-` is refused when the
 placeholder is the whole argument. Patterns are RE2, matched whole, like
 variables'. At most 50 commands per app.
 
-The agent resolves a declared command against the deployed revision and
-checks the values itself; the API checks them first for a fast 400.
+The agent resolves a declared command from the saved files (see Running)
+and its check of the values is the one that counts; the API checks them
+first where it can, for a fast 400.
 `app.get` returns `commands` beside `declared_variables`.
 
 ### API and MCP
@@ -284,7 +316,8 @@ Output goes to MCP as it is, the same standing as `get_app_logs`.
 observer): its answer goes to the caller and nowhere else, and it never
 answers "running" with a command id. `get_app_command_run`'s wait is a loop
 in the API: one `exec.get` every 2 s until there is new output, the run
-ended, or 50 s passed. `app.exec`, `exec.stop` and `exec.list` results (no
+ended, or 50 s passed; these polls are not published to the user's SSE
+streams. `app.exec`, `exec.stop` and `exec.list` results (no
 output in them) are tracked as usual; they hold the argv, which is as
 sensitive as what the caller typed.
 

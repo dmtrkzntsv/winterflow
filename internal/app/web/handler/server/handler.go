@@ -29,6 +29,7 @@ type Handler struct {
 	status     *status.Cache
 	latest     *metrics.LatestStore
 	revoker    port.Revoker
+	settings   Settings
 	cfg        *config.ServerConfig
 	log        *logger.Logger
 }
@@ -45,7 +46,10 @@ type Deps struct {
 	// Revoker tells the hubs to drop a deleted server's agent; nil in
 	// standalone.
 	Revoker port.Revoker
-	Cfg     *config.ServerConfig
+	// Settings reads and saves the agents' settings (nil: those routes
+	// answer 400).
+	Settings Settings
+	Cfg      *config.ServerConfig
 }
 
 func NewHandler(d *Deps) *Handler {
@@ -58,6 +62,7 @@ func NewHandler(d *Deps) *Handler {
 		status:     d.StatusCache,
 		latest:     d.LatestMetrics,
 		revoker:    d.Revoker,
+		settings:   d.Settings,
 		cfg:        d.Cfg,
 		log:        d.Logger,
 	}

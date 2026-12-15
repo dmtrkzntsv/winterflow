@@ -110,6 +110,7 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 	startEventsSubscriber(ctx, b, statusCache, r.server, nm, cfg, log, indexSyncs{
 		newDomainSync(ctx, dispatcher, r.serverDomain, log),
 		newStorageSync(ctx, dispatcher, r.serverStorage, log),
+		newSettingsSync(ctx, dispatcher, r.serverSettings, log),
 	}, vars, ms, latest, al.evaluator)
 
 	// The rollout queue is built here (one value for the routes and the

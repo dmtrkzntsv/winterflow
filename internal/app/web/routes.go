@@ -6,6 +6,7 @@ import (
 	"slices"
 	"winterflow/internal/app/web/spa"
 	"winterflow/internal/domain/port"
+	appuc "winterflow/internal/domain/usecase/app"
 	webdist "winterflow/web"
 
 	"winterflow/internal/app/web/api"
@@ -141,6 +142,18 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		NotificationManager: d.NotificationManager,
 		Auth:                sessionAuth,
 	})
+	// Typed nils must not become non-nil interfaces: the spec-only route
+	// table has no repositories.
+	var (
+		features    port.ServerFeatures
+		credentials happ.CredentialReader
+	)
+	if d.ServerRepository != nil {
+		features = d.ServerRepository
+	}
+	if d.UserService != nil {
+		credentials = d.UserService
+	}
 	appsAPI := happ.NewHandler(&happ.Deps{
 		Logger:                  d.Log,
 		CommandDispatcher:       d.CommandDispatcher,
@@ -151,6 +164,8 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		StatusCache:             d.StatusCache,
 		Servers:                 d.ServerRepository,
 		Instances:               d.TemplateRepository,
+		Features:                features,
+		Users:                   credentials,
 	})
 	dockerAPI := hdocker.NewHandler(&hdocker.Deps{
 		Logger:            d.Log,
@@ -190,6 +205,10 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		Revoker:          revoker,
 		Cfg:              d.Cfg,
 		Enrollment:       claimer,
+		Settings: appuc.NewUseCase(&appuc.Deps{
+			CommandDispatcher: d.CommandDispatcher, ServerSettings: d.ServerSettingsRepository,
+			Features: features, Log: d.Log,
+		}),
 	})
 	monitoringAPI := monitoring.NewHandler(&monitoring.Deps{
 		Logger:      d.Log,
@@ -258,6 +277,7 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		ServerStorageRepository: d.ServerStorageRepository,
 		StatusCache:             d.StatusCache,
 		Rollouts:                upgrades,
+		Features:                features,
 		Instances:               d.Instances,
 	})
 	rolloutsAPI := hrollouts.NewHandler(&hrollouts.Deps{Logger: d.Log, Users: d.UserService, Rollouts: rollouts})

@@ -52,6 +52,9 @@ type Deps struct {
 	ServerStorageRepository port.ServerStorageRepository
 	StatusCache             *status.Cache
 	Rollouts                RolloutQueue
+	// Features answers the agents' reported features (nil: save-app's
+	// commands gate is skipped).
+	Features port.ServerFeatures
 	// Instances is the shared templates usecase (bootstrap.Deps.Instances);
 	// nil builds one from the fields above.
 	Instances *tuc.UseCase
@@ -86,6 +89,7 @@ func newUseCase(d *Deps) *tuc.UseCase {
 		ServerDomainRepository:  d.ServerDomainRepository,
 		ServerStorageRepository: d.ServerStorageRepository,
 		Servers:                 d.Servers,
+		Features:                d.Features,
 		Log:                     d.Logger,
 	})
 	deps := tuc.Deps{Repo: d.Templates, Apps: apps, Shared: d.SharedVariables, Log: d.Logger}

@@ -6,6 +6,7 @@ import (
 	"sort"
 	"sync"
 	"testing"
+	"time"
 
 	appagent "winterflow/internal/app/agent"
 	"winterflow/internal/domain/backup/recipe"
@@ -383,8 +384,54 @@ func defaultScript(typ command.Type) script {
 		}
 	case command.TypeVarsReload:
 		return func(json.RawMessage) reply { return reply{Payload: command.ReloadVarsResponse{Queued: true}} }
+	case command.TypeAppExec:
+		return func(raw json.RawMessage) reply {
+			in := decode[command.ExecRequest](raw)
+			return reply{Payload: fakeRun(in.AppID, in.RunID, in.Command, in.StartedBy, command.RunRunning)}
+		}
+	case command.TypeExecGet:
+		return func(raw json.RawMessage) reply {
+			in := decode[command.ExecGetRequest](raw)
+			out := "migrated\n"
+			return reply{Payload: command.ExecGetResponse{Run: fakeRun(in.AppID, in.RunID, "migrate", "ui:owner@example.test", command.RunRunning),
+				Output: out, NextOffset: in.Offset + int64(len(out))}}
+		}
+	case command.TypeExecStop:
+		return func(raw json.RawMessage) reply {
+			in := decode[command.ExecStopRequest](raw)
+			return reply{Payload: fakeRun(in.AppID, in.RunID, "migrate", "ui:owner@example.test", command.RunStopped)}
+		}
+	case command.TypeExecList:
+		return func(raw json.RawMessage) reply {
+			in := decode[command.ExecListRequest](raw)
+			return reply{Payload: command.ExecListResponse{Runs: []command.Run{fakeRun(in.AppID, "run-00000001", "migrate", "ui:owner@example.test", command.RunRunning)},
+				Limits: command.DefaultExecSettings(), RunningApp: 1, RunningServer: 1}}
+		}
+	case command.TypeSettingsGet:
+		return func(json.RawMessage) reply {
+			return reply{Payload: command.SettingsResponse{Settings: command.Settings{Exec: command.DefaultExecSettings()}}}
+		}
+	case command.TypeSettingsSave:
+		return func(raw json.RawMessage) reply {
+			s := command.Settings{Exec: command.DefaultExecSettings()}
+			if in := decode[command.SettingsSaveRequest](raw); in.Exec != nil {
+				s.Exec = *in.Exec
+			}
+			return reply{Payload: command.SettingsResponse{Settings: s}}
+		}
 	}
 	return func(json.RawMessage) reply { return reply{Err: "fake agent: unsupported command type " + string(typ)} }
+}
+
+// fakeRun is a run record as the agent answers it.
+func fakeRun(appID, runID, cmd, startedBy string, st command.RunStatus) command.Run {
+	r := command.Run{RunID: runID, AppID: appID, Service: "app", Command: cmd, Argv: []string{"php", "artisan", "migrate"},
+		Status: st, StartedAt: time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC), TimeoutSeconds: 300, StartedBy: startedBy}
+	if st == command.RunStopped {
+		ended := r.StartedAt.Add(time.Second)
+		r.EndedAt = &ended
+	}
+	return r
 }
 
 // TestFakeAgentAnswersEveryCommandType pins that every command type the
@@ -404,6 +451,8 @@ func TestFakeAgentAnswersEveryCommandType(t *testing.T) {
 		command.TypeStorageList, command.TypeStorageTest, command.TypeStorageSave, command.TypeStorageDelete,
 		command.TypeBackupUpdate, command.TypeBackupPoints, command.TypeBackupRun, command.TypeBackupDeletePoint,
 		command.TypeBackupRestore, command.TypeStorageOrphans, command.TypeStorageDeleteOrphan,
+		command.TypeAppExec, command.TypeExecGet, command.TypeExecStop, command.TypeExecList,
+		command.TypeSettingsGet, command.TypeSettingsSave,
 	} {
 		payload := []byte(`{}`)
 		if typ == command.TypeStorageSave {

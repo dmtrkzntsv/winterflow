@@ -44,7 +44,13 @@ func bad(method, path string) call {
 	return call{Method: method, Path: path, Body: "{", Invalid: true}
 }
 
-const anApp = "00000000-0000-0000-0000-000000000001"
+const (
+	anApp = "00000000-0000-0000-0000-000000000001"
+	aRun  = "0d6f3c2e-1b7a-4c8e-9f00-123456789abc"
+)
+
+// execLimits is a valid exec settings section.
+var execLimits = map[string]any{"timeout_seconds": 300, "output_bytes": 1 << 20, "per_app": 5, "per_server": 50}
 
 // diskProbe is a valid local storage body; diskAdd adds it.
 var (
@@ -107,6 +113,20 @@ var probes = map[string]probe{
 	"POST /api/v1/storage/delete-orphan": {valid: func(s string) call {
 		return post("/api/v1/storage/delete-orphan", map[string]any{"server_id": s, "name": "disk", "app_id": "gone-app"})
 	}, malformed: bad("POST", "/api/v1/storage/delete-orphan")},
+	"POST /api/v1/app/exec/run": {valid: func(s string) call {
+		return post("/api/v1/app/exec/run", map[string]any{"server_id": s, "app_id": anApp, "run_id": aRun, "command": "migrate"})
+	}, malformed: post("/api/v1/app/exec/run", map[string]any{"server_id": "x", "app_id": anApp, "run_id": "../x", "command": "migrate"})},
+	"POST /api/v1/app/exec/get-run": {valid: func(s string) call {
+		return post("/api/v1/app/exec/get-run", map[string]any{"server_id": s, "app_id": anApp, "run_id": aRun, "offset": 0})
+	}, malformed: bad("POST", "/api/v1/app/exec/get-run")},
+	"POST /api/v1/app/exec/stop-run": {valid: func(s string) call {
+		return post("/api/v1/app/exec/stop-run", map[string]any{"server_id": s, "app_id": anApp, "run_id": aRun})
+	}, malformed: bad("POST", "/api/v1/app/exec/stop-run")},
+	"GET /api/v1/app/exec/get-runs":   {valid: func(s string) call { return get("/api/v1/app/exec/get-runs", aq(s)) }, malformed: bad("GET", "/api/v1/app/exec/get-runs")},
+	"GET /api/v1/server/get-settings": {valid: func(s string) call { return get("/api/v1/server/get-settings", sq(s)) }, malformed: bad("GET", "/api/v1/server/get-settings")},
+	"POST /api/v1/server/update-settings": {valid: func(s string) call {
+		return post("/api/v1/server/update-settings", map[string]any{"server_id": s, "exec": execLimits})
+	}, malformed: bad("POST", "/api/v1/server/update-settings")},
 	"GET /api/v1/domain/get-domains": {valid: func(s string) call { return get("/api/v1/domain/get-domains", sq(s)) }, malformed: bad("GET", "/api/v1/domain/get-domains")},
 	"GET /api/v1/domain/list":        {valid: func(s string) call { return get("/api/v1/domain/list", sq(s)) }, malformed: bad("GET", "/api/v1/domain/list")},
 	"POST /api/v1/domain/create": {valid: func(s string) call {
@@ -383,6 +403,9 @@ func TestForeignServer(t *testing.T) {
 	owner := e.claim(t)
 	foreign := e.foreignServer(t)
 	own := owner.serverID(t)
+	// The app command and settings routes need the agent's features: the
+	// positive control below then reaches the agent there too.
+	e.seedFeatures(t, own)
 	for key, p := range probes {
 		if p.valid == nil {
 			continue

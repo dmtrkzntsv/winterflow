@@ -27,7 +27,7 @@ const (
 )
 
 // indexSync fills one of a server's API indexes (server_domains,
-// server_storages) when its agent comes online: a list command dispatched
+// server_storages, server_settings) when its agent comes online: a list command dispatched
 // for no user (the result reaches no SSE stream) whose result replaces the
 // index rows, unchanged rows costing no write.
 //
@@ -93,6 +93,12 @@ func newDomainSync(ctx context.Context, d port.CommandDispatcher, repo port.Serv
 // newStorageSync fills server_storages through ListServerStorages.
 func newStorageSync(ctx context.Context, d port.CommandDispatcher, repo port.ServerStorageRepository, log *logger.Logger) *indexSync {
 	return newIndexSync(ctx, "storages", d, appuc.Deps{ServerStorageRepository: repo}, (*appuc.UseCase).ListServerStorages, log)
+}
+
+// newSettingsSync fills server_settings through SyncSettings (settings.get);
+// an agent without the command answers an error, which settles the sync.
+func newSettingsSync(ctx context.Context, d port.CommandDispatcher, repo port.ServerSettingsRepository, log *logger.Logger) *indexSync {
+	return newIndexSync(ctx, "settings", d, appuc.Deps{ServerSettings: repo}, (*appuc.UseCase).SyncSettings, log)
 }
 
 // indexSyncs drives every index sync from the same server events.

@@ -72,6 +72,8 @@ func FromDeps(d *bootstrap.Deps) Deps {
 			ServerStorageRepository: d.ServerStorageRepository,
 			Servers:                 d.ServerRepository,
 			Instances:               instanceLinks(d),
+			ServerSettings:          d.ServerSettingsRepository,
+			Features:                d.ServerRepository,
 			Log:                     d.Log,
 		}),
 		Dispatcher: d.CommandDispatcher,

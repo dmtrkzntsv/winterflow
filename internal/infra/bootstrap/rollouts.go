@@ -63,6 +63,7 @@ func newInstances(r repos, d port.CommandDispatcher, cache *status.Cache, log *l
 		ServerDomainRepository:  r.serverDomain,
 		ServerStorageRepository: r.serverStorage,
 		Servers:                 r.server,
+		Features:                r.server,
 		Log:                     log,
 	})
 	return templates.New(templates.Deps{Repo: r.template, Apps: apps, Shared: r.sharedVar, Status: cache, Log: log})

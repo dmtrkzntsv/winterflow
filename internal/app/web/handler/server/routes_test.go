@@ -18,12 +18,16 @@ func TestRoutes(t *testing.T) {
 		"GET /api/v1/server/get-public-key":     true,
 		"POST /api/v1/server/delete-server":     true,
 		"POST /api/v1/server/register":          false,
+		"GET /api/v1/server/get-settings":       true,
+		"POST /api/v1/server/update-settings":   true,
 	}
+	// The one route whose answer is the agent's, over SSE.
+	accepted := map[string]bool{"POST /api/v1/server/update-settings": true}
 	got := map[string]bool{}
 	for _, rt := range routes {
 		key := rt.Method + " " + rt.Path
-		if rt.Handler == nil || rt.Auth != api.User || rt.Accepted {
-			t.Errorf("%s: want a synchronous User route with a handler", key)
+		if rt.Handler == nil || rt.Auth != api.User || rt.Accepted != accepted[key] {
+			t.Errorf("%s: want a User route with a handler, Accepted %v", key, accepted[key])
 		}
 		// No role gate: any org member may register a server.
 		if len(rt.Middleware) != 0 {

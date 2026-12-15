@@ -114,6 +114,38 @@ func TestDetachedReplyGoesToTheNewStream(t *testing.T) {
 	}
 }
 
+// app.exec and exec.stop are not detached, but a stop can take minutes and
+// a start must not be cut midway: both run on the agent's lifetime and
+// answer on the stream that is current when they are done.
+func TestExecCommandsOutliveTheStream(t *testing.T) {
+	for _, typ := range []command.Type{command.TypeExecStop, command.TypeAppExec} {
+		t.Run(string(typ), func(t *testing.T) {
+			a, _, g := newDetachedAgent(t, time.Minute)
+			s1, s2 := newFakeStream(), newFakeStream()
+			a.testStreamUp(s1)
+			streamCtx, cancelStream := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() {
+				a.handleRequest(streamCtx, s1, &proto.RequestEnvelope{RequestId: "req-1", Type: string(typ)})
+				close(done)
+			}()
+
+			// The hub drains: the stream ends and another takes over.
+			cancelStream()
+			a.testStreamDown()
+			a.testStreamUp(s2)
+			close(g.release)
+			if err := <-g.ctxErr; err != nil {
+				t.Fatalf("%s ran on the stream's context: %v", typ, err)
+			}
+			await(t, done, "reply on the new stream")
+			if len(s1.sent) != 0 || len(s2.sent) != 1 || s2.sent[0].GetResponse().GetRequestId() != "req-1" {
+				t.Fatalf("s1 = %d messages, s2 = %+v", len(s1.sent), s2.sent)
+			}
+		})
+	}
+}
+
 // With no reconnect the reply is dropped after the bound.
 func TestDetachedReplyGivesUp(t *testing.T) {
 	a, _, g := newDetachedAgent(t, 50*time.Millisecond)

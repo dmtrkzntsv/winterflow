@@ -120,6 +120,15 @@ func (t Type) OffBridge() bool {
 	return t.Detached() || t == TypeProcessList || t == TypeAppExec || t == TypeExecStop
 }
 
+// OutlivesStream reports whether the gRPC agent runs a command on its own
+// lifetime rather than the stream it arrived on, replying on whichever
+// stream is current when it is done: the detached ones, plus app.exec and
+// exec.stop, which the registry bounds itself and which a hub drain or a
+// stream recycle must not cut midway (a stop takes up to minutes).
+func (t Type) OutlivesStream() bool {
+	return t.Detached() || t == TypeAppExec || t == TypeExecStop
+}
+
 // ContentTypeJSON is the envelope content type used for every command payload.
 const ContentTypeJSON = "application/json"
 

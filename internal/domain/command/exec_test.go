@@ -184,6 +184,27 @@ func TestOffBridgeExec(t *testing.T) {
 	}
 }
 
+func TestOutlivesStream(t *testing.T) {
+	for typ, want := range map[Type]bool{
+		TypeBackupRun:     true,
+		TypeBackupRestore: true,
+		TypeVarsReload:    true,
+		TypeAppExec:       true,
+		TypeExecStop:      true,
+		TypeExecGet:       false,
+		TypeExecList:      false,
+		TypeProcessList:   false,
+		TypeAppSave:       false,
+		TypeAppsStatus:    false,
+		TypeSettingsSave:  false,
+		HubMove:           false,
+	} {
+		if got := typ.OutlivesStream(); got != want {
+			t.Errorf("%s.OutlivesStream() = %v, want %v", typ, got, want)
+		}
+	}
+}
+
 // Browsers read a run record: exit_code and ended_at are always present
 // (null while running); the agent-side ids stay out when empty.
 func TestRunJSON(t *testing.T) {

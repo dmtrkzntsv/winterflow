@@ -58,13 +58,13 @@ type Agent struct {
 	streamErr    error         // why the receive loop ended (read after streamDone closes)
 	stream       grpc.BidiStreamingClient[proto.AgentMessage, proto.ServerCommand]
 	sendMutex    sync.Mutex // serializes stream.Send across heartbeat + handler goroutines
-	// lifeCtx is the context of the agent's lifetime (Run's), which detached
-	// commands run on: they outlive the stream they arrived on.
+	// lifeCtx is the context of the agent's lifetime (Run's), which the
+	// commands that outlive their stream run on (command.Type.OutlivesStream).
 	lifeCtx      context.Context
 	detachedWait time.Duration // tests shorten detachedReplyWait
 	// streamReady is closed while a stream is active and replaced by an open
-	// channel when it goes down: detached replies wait on it for the next
-	// connection.
+	// channel when it goes down: the replies of commands that outlive their
+	// stream wait on it for the next connection.
 	streamReady       chan struct{}
 	streamReadyClosed bool
 
@@ -151,8 +151,8 @@ func NewAgent(log *logger.Logger, cfg *config.ServerConfig, agentID string) *Age
 	return a
 }
 
-// detachedReplyWait bounds how long a detached command's reply waits for a
-// connected stream before it is dropped.
+// detachedReplyWait bounds how long the reply of a command that outlives its
+// stream waits for a connected stream before it is dropped.
 const detachedReplyWait = 5 * time.Minute
 
 // markUpLocked records that a stream is active and wakes the replies waiting
@@ -503,11 +503,12 @@ func (a *Agent) handleRequest(ctx context.Context, stream grpc.BidiStreamingClie
 		return
 	}
 	// A detached command (backup.run) waits for work that outlives a stream
-	// (the hub recycles every connection about every two hours): it runs on
-	// the agent's lifetime, and its reply goes out on whichever stream is
-	// current when it is ready.
-	detached := command.Type(req.Type).Detached()
-	if detached {
+	// (the hub recycles every connection about every two hours, a draining
+	// hub ends them), and app.exec and exec.stop must not be cut midway: they
+	// run on the agent's lifetime, and the reply goes out on whichever stream
+	// is current when it is ready (command.Type.OutlivesStream).
+	outlives := command.Type(req.Type).OutlivesStream()
+	if outlives {
 		a.streamMutex.RLock()
 		if a.lifeCtx != nil {
 			ctx = a.lifeCtx
@@ -536,7 +537,7 @@ func (a *Agent) handleRequest(ctx context.Context, stream grpc.BidiStreamingClie
 	}
 
 	msg := &proto.AgentMessage{Message: &proto.AgentMessage_Response{Response: resp}}
-	if detached {
+	if outlives {
 		a.sendDetachedReply(ctx, msg, req.RequestId)
 		return
 	}
@@ -545,10 +546,11 @@ func (a *Agent) handleRequest(ctx context.Context, stream grpc.BidiStreamingClie
 	}
 }
 
-// sendDetachedReply sends a detached command's reply on the current stream,
-// waiting for the next connection when there is none (or the send fails on a
-// stream that is going down), for at most detachedReplyWait or the agent's
-// lifetime; then it drops the reply with a log line.
+// sendDetachedReply sends the reply of a command that outlives its stream
+// (command.Type.OutlivesStream) on the current stream, waiting for the next
+// connection when there is none (or the send fails on a stream that is going
+// down), for at most detachedReplyWait or the agent's lifetime; then it drops
+// the reply with a log line.
 func (a *Agent) sendDetachedReply(ctx context.Context, msg *proto.AgentMessage, requestID string) {
 	limit := time.NewTimer(a.replyWait())
 	defer limit.Stop()

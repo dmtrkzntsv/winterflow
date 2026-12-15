@@ -64,8 +64,9 @@ App commands work, but three things are missing for the owner of a server:
 - The run registry reports a run when the daemon accepted it and when it
   ended, as a new agent event `exec.run`: the run's record in the shape
   `exec.list` answers (container and exec ids blanked, argv cut to 512 bytes,
-  variable values cut to 256 bytes each and 2 KiB in all). A start that never
-  launched a process is not reported; its record carries `start_failed`.
+  variable values cut to 256 bytes each and 2 KiB in all). A start the
+  daemon refused is not reported; its record carries `start_failed`. One the
+  daemon accepted and then never launched was reported, and ends `lost`.
 - The registry counts these changes: a revision is an epoch (new at every
   agent start) and a sequence number. Every event and every `apps.status`
   report carries it, so the API notices any lost event within one report, at
@@ -102,7 +103,8 @@ App commands work, but three things are missing for the owner of a server:
   only once its records are stored. A failed catch-up is tried again with the
   next reports, with a growing pause; one that met records of unknown apps
   (the app list may not have arrived yet) at most 5 times per revision. A late
-  start event older than the last catch-up is ignored.
+  start event older than the last catch-up, or from another agent start than
+  the one last caught up with, is ignored: the next report brings it.
 - At most 1,000 ended runs are kept per app, pruned when a run ends.
 - **Who:** the record names the person in every case. A run from MCP names
   the signed-in user and the client ("ana@... via Claude Code"); today it

@@ -209,7 +209,9 @@ func (u *UseCase) Create(ctx context.Context, userID, serverID string, appID *st
 }
 
 // checkRequest checks a request's names, notes and message. A run's
-// request also takes parameter names.
+// request also takes parameter names, but not beside variables: a raw run
+// takes only variables and a declared command only its parameters, so no run
+// could use both.
 func checkRequest(names []string, notes map[string]string, message string, purpose model.SecretPurpose) error {
 	if len(names) == 0 {
 		return rejected("names is required: the secret variables to ask for")
@@ -231,6 +233,9 @@ func checkRequest(names []string, notes map[string]string, message string, purpo
 			return rejected("%s is reserved", n)
 		case seen[n]:
 			return rejected("%s is listed twice", n)
+		case purpose == model.SecretForRun && nameRE.MatchString(n) != nameRE.MatchString(names[0]):
+			return rejected("%s and %s are for different runs: ask for variables (A-Z) for a raw command or "+
+				"for parameters (a-z) of a declared one, each in a request of its own", names[0], n)
 		}
 		seen[n] = true
 	}

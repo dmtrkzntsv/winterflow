@@ -583,6 +583,8 @@ func TestPurpose(t *testing.T) {
 		{"a parameter name for a save", &app, []string{"password"}, model.SecretForSave, "invalid name"},
 		{"neither shape", &app, []string{"Pass-Word"}, model.SecretForRun, "invalid name"},
 		{"a reserved name for a run", &app, []string{"WF_X"}, model.SecretForRun, "reserved"},
+		{"parameters and variables", &app, []string{"password", "API_KEY"}, model.SecretForRun, "different runs"},
+		{"variables and parameters", &app, []string{"API_KEY", "password"}, model.SecretForRun, "different runs"},
 		{"a long parameter name", &app, []string{"p" + strings.Repeat("a", 64)}, model.SecretForRun, "invalid name"},
 	} {
 		_, _, err := u.Create(ctx, alice, serverA, c.appID, c.names, nil, "", c.purpose)
@@ -590,7 +592,7 @@ func TestPurpose(t *testing.T) {
 			t.Errorf("%s: %v, want a rejection with %q", c.what, err, c.want)
 		}
 	}
-	run, rawRun, err := u.Create(ctx, alice, serverA, &app, []string{"password", "API_KEY"}, nil, "", model.SecretForRun)
+	run, rawRun, err := u.Create(ctx, alice, serverA, &app, []string{"password", "user_token"}, nil, "", model.SecretForRun)
 	if err != nil || run.Purpose != model.SecretForRun {
 		t.Fatalf("a run's request = %+v, %v", run, err)
 	}
@@ -605,7 +607,7 @@ func TestPurpose(t *testing.T) {
 		t.Fatalf("view of a save's request = %+v, %v", v, err)
 	}
 	ct := cryptotest.Ciphertext(t, "v")
-	if err := u.Submit(ctx, alice, rawRun, map[string]string{"password": ct, "API_KEY": ct}); err != nil {
+	if err := u.Submit(ctx, alice, rawRun, map[string]string{"password": ct, "user_token": ct}); err != nil {
 		t.Fatal(err)
 	}
 	if err := u.Submit(ctx, alice, rawSave, map[string]string{"API_KEY": ct}); err != nil {

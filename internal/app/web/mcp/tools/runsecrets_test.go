@@ -88,6 +88,7 @@ func TestRequestSecretsPurpose(t *testing.T) {
 	for what, args := range map[string]map[string]any{
 		"run without an app":          {"names": []string{"password"}, "purpose": "run"},
 		"a parameter name for a save": {"app_id": "app-1", "names": []string{"password"}},
+		"variables and parameters":    {"app_id": "app-1", "names": []string{"password", "API_KEY"}, "purpose": "run"},
 		"an unknown purpose":          {"app_id": "app-1", "names": []string{"API_KEY"}, "purpose": "deploy"},
 	} {
 		args["server_id"] = alice.serverID
@@ -95,7 +96,9 @@ func TestRequestSecretsPurpose(t *testing.T) {
 			t.Errorf("%s = %s, want an error", what, text)
 		}
 	}
-	askSecrets(t, e, alice, map[string]any{"app_id": "app-1", "names": []string{"password", "API_KEY"}, "purpose": "run"})
+	for _, names := range [][]string{{"password", "user_token"}, {"API_KEY", "DB_PASS"}} {
+		askSecrets(t, e, alice, map[string]any{"app_id": "app-1", "names": names, "purpose": "run"})
+	}
 }
 
 // TestRunAppCommandVariablesAndSecrets: a raw run's variables and a run

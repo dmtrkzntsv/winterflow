@@ -242,8 +242,8 @@ commands:
   `secrets_from`, the id of a submitted secret request. Plain text for a
   secret parameter is refused with a pointer to `request_secrets`.
 - A secret request has a purpose, `save` (the default, and every request from
-  before) or `run`. A request for a run needs an `app_id` and also accepts
-  parameter names. `save_app` refuses a run's request and the other way round,
+  before) or `run`. A request for a run needs an `app_id` and accepts
+  variable names or parameter names, not both in one request. `save_app` refuses a run's request and the other way round,
   so a one-off password is never saved into an app. The page the user fills in
   says what the values are for.
 - A secret request is still used once, with the claim steps `save_app` uses:

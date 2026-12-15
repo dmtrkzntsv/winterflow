@@ -16,7 +16,7 @@ import (
 type requestSecretsInput struct {
 	ServerID string            `json:"server_id" jsonschema:"the server the app runs on, from list_servers"`
 	AppID    string            `json:"app_id,omitempty" jsonschema:"the app, from list_apps; omit for a new app (required with purpose run)"`
-	Names    []string          `json:"names" jsonschema:"the secret variables to ask for (at most 32), e.g. API_KEY; the save that uses the request (secrets_from) must declare each as a secret. With purpose run, also a declared command's secret parameters, e.g. password"`
+	Names    []string          `json:"names" jsonschema:"the secret variables to ask for (at most 32), e.g. API_KEY; the save that uses the request (secrets_from) must declare each as a secret. With purpose run: variables for a raw command, or a declared command's secret parameters, e.g. password, not both"`
 	Purpose  string            `json:"purpose,omitempty" jsonschema:"what the values are for: save (default; save_app takes them) or run (run_app_command takes them for one run of a command in app_id)"`
 	Notes    map[string]string `json:"notes,omitempty" jsonschema:"an optional note per name, shown beside its field (at most 500 bytes each), e.g. where to find the value"`
 	Message  string            `json:"message,omitempty" jsonschema:"an optional message shown above the fields (at most 2000 bytes)"`

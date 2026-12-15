@@ -7815,6 +7815,22 @@ components:
       - expires_at
       - codes_left
       type: object
+    CommandParam:
+      properties:
+        default:
+          type: string
+        description:
+          type: string
+        name:
+          type: string
+        pattern:
+          type: string
+        required:
+          type: boolean
+      required:
+      - name
+      - required
+      type: object
     ConnectedApp:
       properties:
         client_name:
@@ -8092,6 +8108,43 @@ components:
       required:
       - name
       type: object
+    DeclaredCommand:
+      properties:
+        argv:
+          items:
+            type: string
+          type:
+          - array
+          - "null"
+        confirm:
+          type: boolean
+        description:
+          type: string
+        label:
+          type: string
+        name:
+          type: string
+        params:
+          items:
+            $ref: '#/components/schemas/CommandParam'
+          type:
+          - array
+          - "null"
+        service:
+          type: string
+        timeout_seconds:
+          type: integer
+        user:
+          type: string
+        workdir:
+          type: string
+      required:
+      - name
+      - service
+      - argv
+      - confirm
+      - params
+      type: object
     DeclaredVariable:
       properties:
         default:
@@ -8337,6 +8390,12 @@ components:
           type:
           - array
           - "null"
+        commands:
+          items:
+            $ref: '#/components/schemas/DeclaredCommand'
+          type:
+          - array
+          - "null"
         expose:
           items:
             $ref: '#/components/schemas/DetectedExpose'
@@ -8359,6 +8418,7 @@ components:
       - variables
       - expose
       - backups
+      - commands
       - warnings
       type: object
     DetectedBackup:
@@ -8749,6 +8809,12 @@ components:
           type: string
         backups_error:
           type: string
+        commands:
+          items:
+            $ref: '#/components/schemas/DeclaredCommand'
+          type:
+          - array
+          - "null"
         declared_variables:
           items:
             $ref: '#/components/schemas/DeclaredVariable'
@@ -8769,6 +8835,7 @@ components:
           type: array
       required:
       - app
+      - commands
       type: object
     GetAppsResponse:
       properties:

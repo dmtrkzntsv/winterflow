@@ -13,6 +13,8 @@ type Detected struct {
 	Expose []DetectedExpose `json:"expose"`
 	// Backups are the backups an instance can turn on.
 	Backups []DetectedBackup `json:"backups"`
+	// Commands are the commands an instance can run in its containers.
+	Commands []xwinterflow.DeclaredCommand `json:"commands"`
 	// Warnings are what the parser and the save point out.
 	Warnings []string `json:"warnings"`
 }
@@ -38,6 +40,7 @@ func Detect(spec xwinterflow.Spec, warnings []string) Detected {
 		Variables: append([]xwinterflow.DeclaredVariable{}, spec.Variables...),
 		Expose:    []DetectedExpose{},
 		Backups:   []DetectedBackup{},
+		Commands:  append([]xwinterflow.DeclaredCommand{}, spec.Commands...),
 		Warnings:  append([]string{}, warnings...),
 	}
 	for _, e := range spec.Expose {

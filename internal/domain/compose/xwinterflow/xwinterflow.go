@@ -1,9 +1,10 @@
 // Package xwinterflow parses and validates the x-winterflow block of an
 // app's compose files: exposed ports, declared variables, overrides, extra
-// files and the backup recipe (internal/domain/backup/recipe, read from the
-// same decoded files, so a compose file is parsed once). The API (save-app
-// 400s) and the agent (save and deploy) share it; Render turns a Spec into
-// the compose override file the agent passes last.
+// files, declared commands and the backup recipe
+// (internal/domain/backup/recipe, read from the same decoded files, so a
+// compose file is parsed once). The API (save-app 400s) and the agent (save
+// and deploy) share it; Render turns a Spec into the compose override file
+// the agent passes last.
 package xwinterflow
 
 import (
@@ -105,7 +106,9 @@ type Spec struct {
 	// mapping), merged in by Render.
 	Overrides map[string]*yaml.Node
 	Files     []string
-	Compose   recipe.Compose
+	// Commands are the declared commands, sorted by name (nil: none).
+	Commands []DeclaredCommand
+	Compose  recipe.Compose
 	// Warnings are rules an app may break (a literal volume name, a
 	// variable nothing uses).
 	Warnings []string
@@ -193,10 +196,12 @@ func (s *Spec) read(x *yaml.Node) error {
 			err = s.readOverrides(val)
 		case "files":
 			err = s.readFiles(val)
+		case "commands":
+			err = s.readCommands(val, s.Compose.Services)
 		case "backups":
 			// recipe.ParseComposeNodes read it.
 		default:
-			err = invalid("x-winterflow."+key, "unknown key: use expose, variables, overrides, files or backups")
+			err = invalid("x-winterflow."+key, "unknown key: use expose, variables, overrides, files, commands or backups")
 		}
 		if err != nil {
 			return err

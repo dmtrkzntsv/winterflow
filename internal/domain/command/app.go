@@ -144,6 +144,9 @@ type GetAppResponse struct {
 	DeclaredVariables   []xwinterflow.DeclaredVariable `json:"declared_variables,omitempty"`
 	Expose              []ExposedPort                  `json:"expose,omitempty"`
 	XWinterflowWarnings []string                       `json:"x_winterflow_warnings,omitempty"`
+	// Commands are the commands the compose files declare under
+	// x-winterflow, sorted by name.
+	Commands []xwinterflow.DeclaredCommand `json:"commands"`
 }
 
 // ExposedPort is one x-winterflow expose entry with its host port.

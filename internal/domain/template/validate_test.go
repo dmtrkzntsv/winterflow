@@ -127,8 +127,16 @@ func TestDetect(t *testing.T) {
 	if len(d.Backups) != 1 || d.Backups[0].Name != "db" || d.Backups[0].Type != "files" || len(d.Warnings) != 1 {
 		t.Fatalf("detected = %+v", d)
 	}
+	if d.Commands == nil || len(d.Commands) != 0 {
+		t.Fatalf("commands = %+v, want empty", d.Commands)
+	}
+	withCmd := spec(t)
+	withCmd.Commands = []xwinterflow.DeclaredCommand{{Name: "migrate", Service: "app", Argv: []string{"migrate"}, Params: []xwinterflow.CommandParam{}}}
+	if d := Detect(withCmd, nil); len(d.Commands) != 1 || d.Commands[0].Name != "migrate" {
+		t.Fatalf("commands = %+v", d.Commands)
+	}
 	empty := Detect(xwinterflow.Spec{}, nil)
-	if empty.Variables == nil || empty.Expose == nil || empty.Backups == nil || empty.Warnings == nil {
+	if empty.Variables == nil || empty.Expose == nil || empty.Backups == nil || empty.Commands == nil || empty.Warnings == nil {
 		t.Fatalf("an empty detection has nil lists: %+v", empty)
 	}
 }

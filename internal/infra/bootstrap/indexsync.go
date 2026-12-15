@@ -29,7 +29,9 @@ const (
 // indexSync fills one of a server's API indexes (server_domains,
 // server_storages, server_settings) when its agent comes online: a list
 // command dispatched for no user (the result reaches no SSE stream) whose
-// result replaces the index rows, unchanged rows costing no write.
+// result replaces the index rows. The domain and storage syncs write
+// nothing when their rows did not change; the settings sync rewrites its
+// one row every time, its updated_at saying when the agent last reported.
 //
 // In the distributed topology the hub publishes the capabilities event from
 // RegisterAgent, before the agent's stream is active, so the first attempt

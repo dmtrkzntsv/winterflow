@@ -124,7 +124,11 @@ socket (see `.env.example`); otherwise the tools answer why they cannot run.
   done when the run has ended and `next_offset` equals `run.output_bytes`.
 - `stop_app_command_run`: SIGTERM, then SIGKILL after 10 seconds; it answers
   the run once Docker says the process is over, else an error that the
-  command is still running.
+  command is still running (or, when the server is busy stopping other
+  commands, that it was not stopped yet: try again). The agent may take a
+  few minutes over a stop while the tool waits 50 seconds, so it can also
+  answer `running` with a `request_id`: wait for the outcome with
+  `get_command_result`, or read the run with `get_app_command_run`.
 - `list_app_command_runs`: the app's kept runs, newest first, without output.
 
 The output is passed on raw, as the command wrote it: whatever secrets the

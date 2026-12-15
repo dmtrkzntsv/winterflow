@@ -38,6 +38,7 @@ describe("CommandsSettings", () => {
     expect(screen.getByLabelText("Runs at a time on the server")).toHaveValue(50);
     expect(screen.getByLabelText("Timeout (minutes)")).toHaveAttribute("max", "1440");
     expect(screen.getByLabelText("Output kept per run (MiB)")).toHaveAttribute("max", "64");
+    expect(screen.getByText(/about 20 times this on disk/)).toBeInTheDocument();
     expect(screen.getByText(/^As of /)).toBeInTheDocument();
     expect(api.calls[0].query).toBe("?server_id=s1");
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();

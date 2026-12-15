@@ -65,7 +65,7 @@ const FIELDS: Record<
 
 const HINTS: Record<Field, string> = {
   timeout: "A run is stopped after this long. At most 24 hours.",
-  output: "Older output is dropped past this. 64 KiB to 64 MiB.",
+  output: "Older output is dropped past this. 64 KiB to 64 MiB. Each app keeps its last 20 runs, so it can use about 20 times this on disk.",
   perApp: "1 to 50.",
   perServer: "1 to 50.",
 };

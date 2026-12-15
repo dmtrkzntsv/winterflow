@@ -37,9 +37,9 @@ func (h *Handler) Routes(api.Guards) []api.Route {
 		{
 			Method: http.MethodPost, Path: "/api/v1/server/update-settings", Handler: h.UpdateSettings, Auth: api.User,
 			Summary: "Save a server's agent settings", Tag: "server",
-			Description: "`exec` replaces the app command limits as a whole. The result is the agent's whole settings file; " +
-				"its `warning` says when the agent could not read its file or clamped values. A server whose agent does not " +
-				"serve settings is a 400.",
+			Description: "`exec` replaces the app command limits as a whole. The result is the agent's whole settings file. " +
+				"A value out of range fails the save and changes nothing (only the agent's own read of a hand-edited file " +
+				"clamps values, with a `warning`). A server whose agent does not serve settings is a 400.",
 			Request: UpdateSettingsRequest{}, Accepted: true, Result: command.SettingsResponse{},
 			Errors: []int{http.StatusBadRequest, http.StatusForbidden},
 		},

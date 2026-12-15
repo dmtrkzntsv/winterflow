@@ -100,24 +100,38 @@ through (Caddy does by default). Any other `WEB_URL` is used as it is.
 
 ## Running commands in an app
 
-An agent that serves app commands (update older agents first) lets the MCP
-client run a command inside one of an app's running containers:
+An agent that serves app commands (older agents answer "update the
+server's agent to use this") lets the MCP client run a command inside one
+of an app's running containers. The agent must reach Docker on a local unix
+socket (see `.env.example`); otherwise the tools answer why they cannot run.
 
 - `list_app_commands`: the commands the app declares under
-  `x-winterflow.commands`, the server's run limits and the live runs.
+  `x-winterflow.commands`, the server's run limits and how many runs are
+  live on the app and on the server.
 - `run_app_command`: a declared command with its `params`, or any command
   line as `service` + `argv` (with optional `user` and `workdir`, which a
-  declared command does not take). It starts the run and follows it for the
-  rest of the 50 seconds.
+  declared command does not take; no shell is involved). It starts the run,
+  then follows it for the rest of the 50 seconds and answers once there is
+  output or the run has ended. When the start's outcome is unknown (an error
+  after the request was sent, or `running` with a `request_id`), the answer
+  carries the `run_id`: check it with `list_app_command_runs` or
+  `get_app_command_run` and pass the same `run_id` when trying again, which
+  starts nothing new. A start the agent refused never ran; try again
+  without `run_id`.
 - `get_app_command_run`: the run and its output from `offset`, waiting up
-  to 50 seconds for new output or the end. A reader is done when the run has
-  ended and `next_offset` equals `run.output_bytes`.
-- `stop_app_command_run`, `list_app_command_runs`.
+  to 50 seconds for new output or the end. Continue from `next_offset`, never
+  from the length of the output text (offsets count raw bytes). A reader is
+  done when the run has ended and `next_offset` equals `run.output_bytes`.
+- `stop_app_command_run`: SIGTERM, then SIGKILL after 10 seconds; it answers
+  the run once Docker says the process is over, else an error that the
+  command is still running.
+- `list_app_command_runs`: the app's kept runs, newest first, without output.
 
 The output is passed on raw, as the command wrote it: whatever secrets the
 app prints reach the MCP client. Only the server's agent keeps it (with
 the newest 20 ended runs per app), never the Winterflow database; each run
-records who started it (`mcp:` and the OAuth app's or the token's name).
+records who started it (`mcp:` and the OAuth app's or the token's name,
+else `mcp:session`).
 
 ## Revoking
 

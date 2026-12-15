@@ -307,7 +307,7 @@ func (f *agentFeatures) ServerHasFeature(_ context.Context, _, name string) (boo
 
 // An instance whose agent is too old for the revision (it declares
 // commands, the agent does not serve them) is skipped like one that needs
-// values; the others move on.
+// values, and the rollout ends done.
 func TestUpgradeSkipsAgentTooOld(t *testing.T) {
 	e := newEnv(t)
 	a, _ := e.withAgent(t)

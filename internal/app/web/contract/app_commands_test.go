@@ -8,6 +8,7 @@ import (
 
 	"winterflow/internal/app/web/handler/server"
 	"winterflow/internal/domain/command"
+	"winterflow/internal/infra/transport/bus"
 )
 
 // seedFeatures records that serverID's agent serves app commands and
@@ -106,7 +107,17 @@ func TestServerSettingsRoutes(t *testing.T) {
 			t.Fatal("get-settings asked the agent")
 		}
 	})
-	e.seedFeatures(t, sid)
+	t.Run("an agent coming online reports its features and fills the copy", func(t *testing.T) {
+		e.publishEvent(t, bus.EventMessage{ServerID: sid, Kind: bus.EventCapabilities,
+			Payload: []byte(`{"capabilities":{},"features":{"exec":true,"settings":true}}`)})
+		eventually(t, func() bool {
+			got, _ := read()
+			return got.UpdatedAt != nil
+		})
+		if len(e.agent.seen(command.TypeSettingsGet)) == 0 {
+			t.Fatal("the copy was filled without settings.get")
+		}
+	})
 	t.Run("update-settings saves on the agent and the copy follows", func(t *testing.T) {
 		limits := map[string]any{"timeout_seconds": 600, "output_bytes": 2 << 20, "per_app": 3, "per_server": 20}
 		var res command.SettingsResponse
@@ -118,6 +129,20 @@ func TestServerSettingsRoutes(t *testing.T) {
 		got, _ := read()
 		if got.Settings.Exec != want || got.UpdatedAt == nil {
 			t.Fatalf("copy = %+v", got)
+		}
+	})
+	t.Run("the agent's warning reaches the caller", func(t *testing.T) {
+		clamped := command.Settings{Exec: command.ExecSettings{TimeoutSeconds: 900, OutputBytes: 1 << 20, PerApp: 4, PerServer: 50}}
+		e.agent.on(command.TypeSettingsSave, func(json.RawMessage) reply {
+			return reply{Payload: command.SettingsResponse{Settings: clamped, Warning: "per_server clamped to 50"}}
+		})
+		var res command.SettingsResponse
+		owner.succeed(t, post("/api/v1/server/update-settings", map[string]any{"server_id": sid, "exec": execLimits}), &res)
+		if res.Warning != "per_server clamped to 50" || res.Settings != clamped {
+			t.Fatalf("result = %+v", res)
+		}
+		if got, _ := read(); got.Settings != clamped {
+			t.Fatalf("copy = %+v, want the agent's answer", got)
 		}
 	})
 	t.Run("invalid limits are a 400", func(t *testing.T) {

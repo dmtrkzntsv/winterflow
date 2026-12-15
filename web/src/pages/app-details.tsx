@@ -39,7 +39,7 @@ import { useTabParam } from "@/hooks/use-tab-param";
 import { useTemplatesApi } from "@/hooks/use-templates-api";
 import { appPublishedPorts } from "@/hooks/use-used-host-ports";
 import { usePageTitle } from "@/layouts/use-page-title";
-import { canRunCommands, commandsHint } from "@/lib/app-commands";
+import { canRunCommands } from "@/lib/app-commands";
 import { hasRunningContainers } from "@/lib/app-status";
 import { portAddresses } from "@/lib/app-summary";
 import { hasActiveBackup, needsAttention, runnableBackups } from "@/lib/backups";
@@ -192,11 +192,10 @@ export default function AppDetailsPage() {
   const failure = deployFailures?.[appId] || instanceFailure;
   const failed = !!deployFailures?.[appId] || (instanceFailure !== "" && status !== AppStatusCode.Active);
   const running = hasRunningContainers(status);
-  // The Commands tab needs a container that reads Active (the agent runs a
-  // command only in a running one) and an agent that runs commands.
+  // The Commands tab always opens (its stored runs stay readable); its
+  // forms need a container that reads Active, since the agent runs a
+  // command only in a running one.
   const commandsRunning = canRunCommands(status, containersByApp?.[appId]);
-  const hasExec = !!servers.find((s) => s.id === app?.serverId)?.features?.exec;
-  const commandsBlocked = commandsHint({ hasExec, running: commandsRunning });
   // The control actions are disabled while one runs, like the header's.
   const busy = pending !== null;
   // ⌘K: this app's actions while its page is open, under its name. Stop and
@@ -310,7 +309,7 @@ export default function AppDetailsPage() {
           { value: "overview", label: "Overview" },
           { value: "logs", label: "Logs" },
           { value: "configuration", label: "Configuration" },
-          { value: "commands", label: "Commands", more: true, disabled: commandsBlocked !== "", hint: commandsBlocked },
+          { value: "commands", label: "Commands", more: true },
           {
             value: "backups",
             more: true,

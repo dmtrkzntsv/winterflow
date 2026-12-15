@@ -17,7 +17,12 @@ export type CommandParam = {
   default?: string;
   pattern?: string;
   required: boolean;
+  // secret: a masked field, sent encrypted in secrets, never in params.
+  secret?: boolean;
 };
+
+// CommandEnv is one env entry of a declared command: {param} in value.
+export type CommandEnv = { name: string; value: string };
 
 // DeclaredCommand is one x-winterflow.commands entry (app.get's commands).
 export type DeclaredCommand = {
@@ -31,6 +36,7 @@ export type DeclaredCommand = {
   timeout_seconds?: number;
   confirm: boolean;
   params: CommandParam[] | null;
+  env?: CommandEnv[];
 };
 
 export type RunStatus = "starting" | "running" | "exited" | "timed_out" | "stopped" | "lost";
@@ -54,8 +60,21 @@ export type Run = {
   truncated: boolean;
   output_lost: boolean;
   started_by: string;
+  // started_by_user names the signed-in person (older records: absent).
+  started_by_user?: string;
   error?: string;
+  // variables: a raw run's env or a declared run's resolved env, secrets
+  // by name only.
+  variables?: RunVariable[];
 };
+
+// RunVariable is a variable as a run's record keeps it: a secret has no
+// value.
+export type RunVariable = { name: string; value?: string; secret: boolean };
+
+// HistoryRun is a run as the API's history keeps it (argv cut to 512
+// bytes, each variable value to 256).
+export type HistoryRun = Run & { server_id: string };
 
 // RunRead is a run's record and one output chunk from an offset. Offsets
 // count raw bytes: the next read starts at next_offset, never at a string
@@ -105,8 +124,8 @@ export const EXEC_LIMITS = {
 // one (service + argv); never both, and never user or workdir with a
 // declared command.
 export type RunRequest =
-  | { run_id: string; command: string; params?: Record<string, string> }
-  | { run_id: string; service: string; argv: string[] };
+  | { run_id: string; command: string; params?: Record<string, string>; secrets?: Record<string, string> }
+  | { run_id: string; service: string; argv: string[]; env?: { name: string; value: string; secret: boolean }[] };
 
 // Client waits, each a little past the API's own: a start up to 2 minutes,
 // a stop up to 4 (the agent answers within about 3.5, a wait for a kill
@@ -199,6 +218,69 @@ export async function getRuns(waitFor: WaitFor, serverId: string, appId: string)
   return (await dispatchCommand(waitFor, `${apiBase}/api/v1/app/exec/get-runs?${q}`, { method: "GET" })) as RunList;
 }
 
+// HISTORY_WAIT_MS bounds one history read: a hung read must not hold the
+// next.
+const HISTORY_WAIT_MS = 20_000;
+
+// getRunHistory reads one page of the API's stored runs (no agent asked):
+// live ones (live) or ended ones, newest first.
+export async function getRunHistory(
+  f: { serverId?: string; appId?: string; live: boolean; cursor?: string; limit?: number },
+  signal?: AbortSignal,
+): Promise<{ runs: HistoryRun[]; next_cursor: string }> {
+  const q = new URLSearchParams();
+  if (f.serverId) q.set("server_id", f.serverId);
+  if (f.appId) q.set("app_id", f.appId);
+  q.set("live", String(f.live));
+  if (f.cursor) q.set("cursor", f.cursor);
+  if (f.limit) q.set("limit", String(f.limit));
+  const ctl = new AbortController();
+  const stop = () => ctl.abort();
+  signal?.addEventListener("abort", stop);
+  const timer = setTimeout(stop, HISTORY_WAIT_MS);
+  try {
+    const out = await createJsonClient(apiBase).call<{ runs: HistoryRun[] | null; next_cursor: string }>(
+      `/api/v1/app/exec/get-history?${q}`,
+      { signal: ctl.signal },
+    );
+    return { runs: out.runs ?? [], next_cursor: out.next_cursor ?? "" };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
+  }
+}
+
+// NO_KEY_TEXT: the server's agent never reported its key.
+export const NO_KEY_TEXT = "This server has no encryption key yet, so secrets can't be sent";
+
+// getPublicKey reads the server's ECIES public key, to encrypt a run's
+// secrets for its agent.
+export async function getPublicKey(serverId: string): Promise<string> {
+  const path = `/api/v1/server/get-public-key?server_id=${encodeURIComponent(serverId)}`;
+  let key = "";
+  try {
+    key = (await createJsonClient(apiBase).call<{ public_key?: string }>(path)).public_key ?? "";
+  } catch (e) {
+    if (e instanceof ApiError && /public key unavailable/i.test(e.message)) throw new Error(NO_KEY_TEXT);
+    throw e;
+  }
+  if (!key) throw new Error(NO_KEY_TEXT);
+  return key;
+}
+
+// runWho names who started a run: the person, and the MCP client they used
+// ("ana@example.com via Claude Code"). Older records, without the person,
+// read as they are.
+export function runWho(run: Pick<Run, "started_by" | "started_by_user">): string {
+  const user = run.started_by_user;
+  if (!user) return run.started_by;
+  if (run.started_by.startsWith("mcp:")) {
+    const client = run.started_by.slice(4);
+    return `${user} via ${client === "session" || client === "" ? "MCP" : client}`;
+  }
+  return user;
+}
+
 export async function getSettings(serverId: string): Promise<CachedSettings> {
   return createJsonClient(apiBase).call<CachedSettings>(`/api/v1/server/get-settings?server_id=${encodeURIComponent(serverId)}`);
 }
@@ -276,6 +358,20 @@ export function paramErrors(cmd: DeclaredCommand, values: Record<string, string>
 // a default (Run stays disabled until each has one).
 export function missingRequired(cmd: DeclaredCommand, values: Record<string, string>): boolean {
   return (cmd.params ?? []).some((p) => p.required && !(values[p.name] || p.default));
+}
+
+// PARAM_RE is a {param} in a declared command (xwinterflow placeholderRE).
+const PARAM_RE = /\{([a-z][a-z0-9_]{0,63})\}/g;
+
+// secretArgs are the secret parameters a declared command puts in its
+// command line, where the server's process list shows them.
+export function secretArgs(cmd: DeclaredCommand): string[] {
+  const secret = new Set((cmd.params ?? []).filter((p) => p.secret).map((p) => p.name));
+  const out: string[] = [];
+  for (const a of cmd.argv ?? []) {
+    for (const m of a.matchAll(PARAM_RE)) if (secret.has(m[1]) && !out.includes(m[1])) out.push(m[1]);
+  }
+  return out;
 }
 
 // runTitle names a run: its declared command, else its argv.

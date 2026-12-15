@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 
-import { serviceNames, type DeclaredCommand } from "@/lib/app-commands";
+import {
+  getRunHistory,
+  missingRequired,
+  paramErrors,
+  runWho,
+  secretArgs,
+  serviceNames,
+  type DeclaredCommand,
+  type Run,
+} from "@/lib/app-commands";
+import { fakeAPI } from "@/test/fake-api";
 
 const ACTIVE = 1;
 const RESTARTING = 3;
@@ -48,5 +58,72 @@ describe("serviceNames", () => {
   it("adds the services the declared commands name", () => {
     const cmd: DeclaredCommand = { name: "m", service: "db", argv: ["true"], confirm: false, params: null };
     expect(serviceNames("a1", [{ name: "x", service: "app", status_code: ACTIVE }], [cmd])).toEqual(["app", "db"]);
+  });
+});
+
+const RUN: Run = {
+  run_id: "r1",
+  app_id: "a1",
+  service: "app",
+  command: "",
+  argv: ["ls"],
+  status: "exited",
+  exit_code: 0,
+  started_at: "2026-12-15T10:00:00Z",
+  ended_at: "2026-12-15T10:00:01Z",
+  timeout_seconds: 300,
+  output_bytes: 0,
+  truncated: false,
+  output_lost: false,
+  started_by: "ui:ana@example.com",
+};
+
+describe("runWho", () => {
+  it("names the person, and the MCP client they used", () => {
+    expect(runWho({ ...RUN, started_by: "ui:ana@example.com", started_by_user: "ana@example.com" })).toBe("ana@example.com");
+    expect(runWho({ ...RUN, started_by: "mcp:Claude Code", started_by_user: "ana@example.com" })).toBe("ana@example.com via Claude Code");
+    expect(runWho({ ...RUN, started_by: "mcp:session", started_by_user: "ana@example.com" })).toBe("ana@example.com via MCP");
+  });
+
+  it("shows an older record as it is", () => {
+    expect(runWho({ ...RUN, started_by: "ui:ana@example.com" })).toBe("ui:ana@example.com");
+    expect(runWho({ ...RUN, started_by: "mcp:Claude Code" })).toBe("mcp:Claude Code");
+    expect(runWho({ ...RUN, started_by: "" })).toBe("");
+  });
+});
+
+describe("getRunHistory", () => {
+  it("asks with the filters given and reads a null list as empty", async () => {
+    const api = fakeAPI({ "/api/v1/app/exec/get-history": { runs: null, next_cursor: "" } });
+    expect(await getRunHistory({ serverId: "s1", appId: "a1", live: true, limit: 20 })).toEqual({ runs: [], next_cursor: "" });
+    expect(new URLSearchParams(api.calls[0].query)).toEqual(new URLSearchParams("server_id=s1&app_id=a1&live=true&limit=20"));
+    await getRunHistory({ live: false, cursor: "c2" });
+    expect(new URLSearchParams(api.calls[1].query)).toEqual(new URLSearchParams("live=false&cursor=c2"));
+  });
+});
+
+describe("secret parameters", () => {
+  const cmd: DeclaredCommand = {
+    name: "reset",
+    service: "app",
+    argv: ["./cli", "reset", "{user}", "--password={password}"],
+    confirm: false,
+    params: [
+      { name: "user", required: true },
+      { name: "password", required: true, secret: true, pattern: "^.{8,}$" },
+    ],
+  };
+
+  it("checks a secret's value like a plain one, without quoting it", () => {
+    expect(missingRequired(cmd, { user: "ana" })).toBe(true);
+    expect(missingRequired(cmd, { user: "ana", password: "longenough" })).toBe(false);
+    const errs = paramErrors(cmd, { user: "ana", password: "short" });
+    expect(errs.password).toBeTruthy();
+    expect(errs.password).not.toContain("short");
+  });
+
+  it("finds the secret parameters the command line uses", () => {
+    expect(secretArgs(cmd)).toEqual(["password"]);
+    expect(secretArgs({ ...cmd, argv: ["./cli", "reset", "{user}"] })).toEqual([]);
   });
 });

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { RefreshCw, TerminalSquare } from "lucide-react";
 
 import { RunOutputPanel } from "@/components/app-page/run-output-panel";
@@ -6,8 +7,10 @@ import { EmptyState } from "@/components/empty-state";
 import { ErrorText } from "@/components/error-text";
 import { FormField } from "@/components/form-field";
 import { ResponsiveDialog } from "@/components/responsive-dialog";
+import { RunEnvFields } from "@/components/runs/run-env-fields";
+import { RunRow } from "@/components/runs/run-row";
+import { useRunHistory } from "@/components/runs/use-run-history";
 import { Row, RowList, Section } from "@/components/section";
-import { StatusDot } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -21,6 +24,7 @@ import { useServers } from "@/context/use-servers";
 import {
   commandsHint,
   formatDuration,
+  getPublicKey,
   getRuns,
   getSettings,
   isLive,
@@ -28,20 +32,31 @@ import {
   paramErrors,
   quoteArg,
   runCommand,
-  runStatusText,
   runTitle,
-  runTone,
+  secretArgs,
   serviceNames,
   startRefused,
   stopRun,
   type DeclaredCommand,
   type ExecSettings,
+  type HistoryRun,
   type Run,
   type RunList,
   type RunRequest,
 } from "@/lib/app-commands";
 import { splitArgv } from "@/lib/argv";
-import { relativeTime } from "@/lib/utils";
+import {
+  encryptEnv,
+  encryptSecrets,
+  envError,
+  envRowError,
+  envWarnings,
+  inputKey,
+  nextRev,
+  secretInArgv,
+  sentRows,
+  type EnvRow,
+} from "@/lib/run-env";
 import { newUUID } from "@/lib/uuid";
 
 // A start whose outcome is unknown (no answer in time, the request broke,
@@ -49,6 +64,15 @@ import { newUUID } from "@/lib/uuid";
 // in the run list; until found it may have started.
 const MAY_HAVE_STARTED = "the command may have started. Check the runs below; running it again with the same input won't start it twice.";
 const UNKNOWN_START = `No answer yet: ${MAY_HAVE_STARTED}`;
+
+// TAB_ROWS: the tab lists the live runs, then the newest ended ones, this
+// many rows in all (live runs are never left out).
+const TAB_ROWS = 20;
+// LIVE_PAGE: live runs are read in pages this large (an app has at most 50).
+const LIVE_PAGE = 100;
+
+// MASKED stands for a secret's value on the confirm step.
+const MASKED = "••••••";
 
 function unknownStartText(e: unknown): string {
   if (e instanceof WaitTimeoutError || e instanceof TypeError) return UNKNOWN_START;
@@ -63,9 +87,35 @@ function unknownOutcome(e: unknown): boolean {
 
 const message = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback);
 
+// StartInput is what a start sends. plain holds no secret's value (it keys
+// the retry with secrets' names and revs); build makes the request with
+// the secrets encrypted for the server's key ("" when none has a value).
+type StartInput = {
+  plain: object;
+  secrets: EnvRow[];
+  build: (publicKey: string) => Promise<Omit<RunRequest, "run_id">>;
+};
+
+// shownRuns are the tab's rows: the live runs, then the newest ended ones,
+// TAB_ROWS in all. A run the database already has as ended is not shown as
+// live, and a record the agent answered since (known) that ended wins over
+// a stored one still live.
+function shownRuns(live: HistoryRun[] | null, ended: HistoryRun[] | null, known: Record<string, Run>): HistoryRun[] | null {
+  if (!live || !ended) return null;
+  const endedIds = new Set(ended.map((r) => r.run_id));
+  const liveRows = live.filter((r) => !endedIds.has(r.run_id));
+  const rows = [...liveRows, ...ended.slice(0, Math.max(0, TAB_ROWS - liveRows.length))];
+  return rows.map((r) => {
+    const k = known[r.run_id];
+    return k && isLive(r) && !isLive(k) ? { ...r, ...k, server_id: r.server_id } : r;
+  });
+}
+
 // AppCommandsTab is the app page's Commands tab: the commands the compose
-// files declare, a free-form command line, the app's kept runs, and the
-// output of the run opened. Nothing polls unless a run's output is open.
+// files declare, a free-form command line with its variables, the app's
+// stored runs, and the output of the run opened. The tab always opens: a
+// stopped app, an offline server or an old agent replace the forms with a
+// hint, and the stored runs stay readable.
 export function AppCommandsTab({
   appId,
   serverId,
@@ -86,14 +136,18 @@ export function AppCommandsTab({
   const { containersByApp } = useApps();
   const server = servers.find((s) => s.id === serverId);
   const hasExec = !!server?.features?.exec;
+  // hasEnv: the agent reports its runs (the history) and takes variables.
+  const hasEnv = !!server?.features?.exec_env;
   const hint = commandsHint({ hasExec, running });
   const online = isStandalone || statusByServer?.[serverId] === "online";
 
   const [cached, setCached] = useState<ExecSettings | null>(null);
   const [list, setList] = useState<RunList | null>(null);
-  const [listError, setListError] = useState("");
   const [listing, setListing] = useState(false);
   const [open, setOpen] = useState<Run | null>(null);
+  // known: run records the agent answered (a start, a stop, the open
+  // run's reads), newer than the database's for a moment.
+  const [known, setKnown] = useState<Record<string, Run>>({});
   const [stopping, setStopping] = useState<Record<string, boolean>>({});
   const [stopErrors, setStopErrors] = useState<Record<string, string>>({});
   const [starting, setStarting] = useState<string | null>(null);
@@ -102,7 +156,7 @@ export function AppCommandsTab({
   const [now, setNow] = useState(() => Date.now());
   // pending holds, per place (a declared command, the free-form line), the
   // start whose outcome is unknown: the same input again reuses its run id,
-  // which the agent never starts twice.
+  // which the agent never starts twice. Its key never holds a secret.
   const pending = useRef<Record<string, { key: string; runId: string }>>({});
   // The list read last asked for wins; an older answer is dropped.
   const listSeq = useRef(0);
@@ -115,6 +169,15 @@ export function AppCommandsTab({
   }, []);
 
   const usable = hint === "" && online;
+
+  const liveRuns = useRunHistory({ serverId, appId, live: true, allPages: true, limit: LIVE_PAGE, enabled: hasEnv });
+  const endedRuns = useRunHistory({ serverId, appId, live: false, limit: TAB_ROWS, enabled: hasEnv });
+  const { reload: reloadLive } = liveRuns;
+  const { reload: reloadEnded } = endedRuns;
+  const reloadHistory = useCallback(() => {
+    reloadLive();
+    reloadEnded();
+  }, [reloadLive, reloadEnded]);
 
   useEffect(() => {
     if (!hasExec) return;
@@ -131,7 +194,9 @@ export function AppCommandsTab({
   }, [serverId, hasExec]);
 
   // latestList is the list read asked for last: a superseded read answers
-  // with it, so a caller looking for a run sees the newest list.
+  // with it, so a caller looking for a run sees the newest list. The agent's
+  // list gives the limits and live counts, and finds a start of unknown
+  // outcome; the rows come from the stored history.
   const latestList = useRef<Promise<RunList | null> | null>(null);
   const loadRuns = useCallback((): Promise<RunList | null> => {
     const seq = ++listSeq.current;
@@ -143,13 +208,11 @@ export function AppCommandsTab({
         if (!alive.current) return null;
         if (seq !== listSeq.current) return newest();
         setList(out);
-        setListError("");
         setNow(Date.now());
         return out;
-      } catch (e) {
+      } catch {
         if (!alive.current) return null;
         if (seq !== listSeq.current) return newest();
-        setListError(message(e, "Couldn't list the runs"));
         return null;
       } finally {
         if (alive.current && seq === listSeq.current) setListing(false);
@@ -163,18 +226,9 @@ export function AppCommandsTab({
     if (usable) void loadRuns();
   }, [usable, loadRuns]);
 
-  // putRun records a run's newer record in the list (first when new).
+  // putRun records a run's newer record.
   const putRun = useCallback((run: Run) => {
-    setList((cur) => {
-      if (!cur) return cur;
-      const runs = cur.runs ?? [];
-      const at = runs.findIndex((r) => r.run_id === run.run_id);
-      if (at === -1) return { ...cur, runs: [run, ...runs] };
-      // An exec.list record may carry a cut argv: keep a full one.
-      const next = runs.slice();
-      next[at] = run;
-      return { ...cur, runs: next };
-    });
+    setKnown((cur) => ({ ...cur, [run.run_id]: run }));
   }, []);
 
   // wasLive remembers whether each followed run was live when last seen,
@@ -186,7 +240,7 @@ export function AppCommandsTab({
   }, []);
 
   // onPanelRun hears the open run's reads: the list follows, and when the
-  // run ends its counts are read again.
+  // run ends its counts and the history are read again.
   const onPanelRun = useCallback(
     (run: Run) => {
       setNow(Date.now());
@@ -195,18 +249,34 @@ export function AppCommandsTab({
       const ended = wasLive.current[run.run_id] === true && !live;
       wasLive.current[run.run_id] = live;
       if (!live) setStopping((s) => omit(s, run.run_id));
-      if (ended) void loadRuns();
+      if (ended) {
+        if (usable) void loadRuns();
+        reloadHistory();
+      }
     },
-    [putRun, loadRuns],
+    [putRun, loadRuns, reloadHistory, usable],
   );
 
-  const start = async (where: string, req: Omit<RunRequest, "run_id">): Promise<boolean> => {
-    const key = JSON.stringify(req);
+  const start = async (where: string, input: StartInput): Promise<boolean> => {
+    const key = inputKey(input.plain, input.secrets);
+    setStarting(where);
+    setStartErrors((s) => omit(s, where));
+    // Encrypting comes first: nothing is sent when it fails, so a held run
+    // id stays for its retry.
+    let req: Omit<RunRequest, "run_id">;
+    try {
+      const publicKey = input.secrets.some((s) => s.value !== "") ? await getPublicKey(serverId) : "";
+      req = await input.build(publicKey);
+    } catch (e) {
+      if (alive.current) {
+        setStartErrors((s) => ({ ...s, [where]: message(e, "Couldn't encrypt the secrets") }));
+        setStarting(null);
+      }
+      return false;
+    }
     const held = pending.current[where];
     const runId = held?.key === key ? held.runId : newUUID();
     pending.current[where] = { key, runId };
-    setStarting(where);
-    setStartErrors((s) => omit(s, where));
     try {
       const run = await runCommand(waitFor, serverId, appId, { run_id: runId, ...req } as RunRequest);
       delete pending.current[where];
@@ -214,6 +284,7 @@ export function AppCommandsTab({
       putRun(run);
       openRun(run);
       void loadRuns();
+      reloadHistory();
       return true;
     } catch (e) {
       if (startRefused(e)) {
@@ -227,6 +298,7 @@ export function AppCommandsTab({
       if (found) {
         delete pending.current[where];
         openRun(found);
+        reloadHistory();
         return true;
       }
       setStartErrors((s) => ({ ...s, [where]: unknownStartText(e) }));
@@ -245,6 +317,7 @@ export function AppCommandsTab({
       putRun(run);
       setStopping((s) => omit(s, runId));
       void loadRuns();
+      reloadHistory();
     } catch (e) {
       if (!alive.current) return;
       if (unknownOutcome(e)) {
@@ -267,7 +340,10 @@ export function AppCommandsTab({
       : `Timeout ${formatDuration(limits.timeout_seconds)} · up to ${limits.per_app} running`
     : "";
 
-  if (!hasExec) return <EmptyState icon={TerminalSquare} title={hint} />;
+  const rows = shownRuns(liveRuns.runs, endedRuns.runs, known);
+  const historyError = liveRuns.error || endedRuns.error;
+  const shownAt = Math.max(now, liveRuns.at, endedRuns.at);
+  const canStop = online && hasExec;
 
   return (
     <div className="space-y-8">
@@ -293,95 +369,105 @@ export function AppCommandsTab({
             asking={dialog?.name ?? null}
             onRun={(cmd) => {
               if ((cmd.params ?? []).length > 0 || cmd.confirm) setDialog(cmd);
-              else void start(cmd.name, { command: cmd.name });
+              else void start(cmd.name, { plain: { command: cmd.name }, secrets: [], build: async () => ({ command: cmd.name }) });
             }}
             errors={startErrors}
           />
           <FreeForm
             appId={appId}
             services={serviceNames(appId, containersByApp?.[appId] ?? [], commands)}
+            withEnv={hasEnv}
             busy={starting === FREE}
             locked={starting !== null}
             error={startErrors[FREE] ?? ""}
-            onRun={(service, argv) => void start(FREE, { service, argv })}
+            onRun={(service, argv, env) => {
+              // A secret travels as ciphertext; the key holds its name.
+              const plainEnv = env.map((r) => (r.secret ? { name: r.name, secret: true } : { name: r.name, value: r.value, secret: false }));
+              return start(FREE, {
+                plain: env.length > 0 ? { service, argv, env: plainEnv } : { service, argv },
+                secrets: env.filter((r) => r.secret),
+                build: async (publicKey) => (env.length > 0 ? { service, argv, env: await encryptEnv(env, publicKey) } : { service, argv }),
+              });
+            }}
           />
-          {open ? (
-            <RunOutputPanel
-              key={open.run_id}
-              serverId={serverId}
-              appId={appId}
-              initial={open}
-              commands={commands}
-              stopping={!!stopping[open.run_id]}
-              stopError={stopErrors[open.run_id] ?? ""}
-              canStop
-              onStop={() => void stop(open.run_id)}
-              onClose={() => setOpen(null)}
-              onRun={onPanelRun}
-            />
-          ) : null}
-          <Section
-            title="Runs"
-            actions={
-              <Button variant="ghost" size="sm" onClick={() => void loadRuns()} aria-label="Refresh runs">
+        </>
+      )}
+
+      {open ? (
+        <RunOutputPanel
+          key={open.run_id}
+          serverId={serverId}
+          appId={appId}
+          initial={open}
+          commands={commands}
+          online={online}
+          stopping={!!stopping[open.run_id]}
+          stopError={stopErrors[open.run_id] ?? ""}
+          canStop={canStop}
+          onStop={() => void stop(open.run_id)}
+          onClose={() => setOpen(null)}
+          onRun={onPanelRun}
+        />
+      ) : null}
+
+      <Section
+        title="Runs"
+        actions={
+          hasEnv ? (
+            <>
+              <Button variant="ghost" size="sm" asChild>
+                <Link to={`/runs?${new URLSearchParams({ server: serverId, app: appId })}`}>All runs</Link>
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  if (usable) void loadRuns();
+                  reloadHistory();
+                }}
+                aria-label="Refresh runs"
+              >
                 <RefreshCw className={listing ? "size-4 animate-spin motion-reduce:animate-none" : "size-4"} />
               </Button>
-            }
-          >
-            {listError ? <ErrorText text={listError} prefix="Couldn't list the runs: " /> : null}
-            {!list ? (
-              listError ? null : (
+            </>
+          ) : undefined
+        }
+      >
+        {!hasEnv ? (
+          <p className="text-sm text-muted-foreground">Update the server's agent to see its command history</p>
+        ) : (
+          <>
+            {historyError ? <ErrorText text={historyError} prefix="Couldn't read the runs: " /> : null}
+            {!rows ? (
+              historyError ? null : (
                 <div className="flex justify-center py-6">
                   <Spinner />
                 </div>
               )
-            ) : (list.runs ?? []).length === 0 ? (
+            ) : rows.length === 0 ? (
               <p className="text-sm text-muted-foreground">No runs yet.</p>
             ) : (
               <RowList label="Runs">
-                {(list.runs ?? []).map((run) => {
-                  const name = runTitle(run, commands);
-                  return (
-                  <Row
+                {rows.map((run) => (
+                  <RunRow
                     key={run.run_id}
-                    testId={`run-${run.run_id}`}
-                    leading={<StatusDot tone={runTone(run)} pulse={isLive(run)} />}
-                    title={<span className="font-mono">{name}</span>}
-                    description={[runStatusText(run, now), run.started_by].filter(Boolean).join(" · ")}
-                    detail={stopErrors[run.run_id] && open?.run_id !== run.run_id ? <ErrorText text={stopErrors[run.run_id]} prefix="Couldn't stop: " /> : undefined}
-                    meta={run.started_at ? relativeTime(new Date(run.started_at), now) : undefined}
-                    actions={
-                      <>
-                        {isLive(run) ? (
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={!!stopping[run.run_id]}
-                            aria-label={`${stopping[run.run_id] ? "Stopping" : "Stop"} ${name}`}
-                            onClick={() => void stop(run.run_id)}
-                          >
-                            {stopping[run.run_id] ? "Stopping…" : "Stop"}
-                          </Button>
-                        ) : null}
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          aria-label={`View ${name}`}
-                          onClick={() => openRun(run)}
-                          disabled={open?.run_id === run.run_id}
-                        >
-                          View
-                        </Button>
-                      </>
-                    }
+                    run={run}
+                    title={runTitle(run, commands)}
+                    now={shownAt}
+                    offline={!online}
+                    canStop={canStop}
+                    stopping={!!stopping[run.run_id]}
+                    stopError={open?.run_id !== run.run_id ? stopErrors[run.run_id] : undefined}
+                    viewing={open?.run_id === run.run_id}
+                    onStop={() => void stop(run.run_id)}
+                    onView={() => openRun(run)}
                   />
-                  );
-                })}
+                ))}
               </RowList>
             )}
-          </Section>
-        </>
-      )}
+          </>
+        )}
+      </Section>
 
       {dialog ? (
         <ParamsDialog
@@ -390,9 +476,17 @@ export function AppCommandsTab({
           busy={starting === dialog.name}
           error={startErrors[dialog.name] ?? ""}
           onClose={() => setDialog(null)}
-          onRun={async (params) => {
+          onRun={async (params, secretFields) => {
             const name = dialog.name;
-            const ok = await start(name, (dialog.params ?? []).length > 0 ? { command: name, params } : { command: name });
+            const plain = Object.keys(params).length > 0 ? { command: name, params } : { command: name };
+            const ok = await start(name, {
+              plain,
+              secrets: secretFields,
+              build: async (publicKey) => {
+                const secrets = publicKey ? await encryptSecrets(secretFields, publicKey) : {};
+                return Object.keys(secrets).length > 0 ? { ...plain, secrets } : plain;
+              },
+            });
             if (ok && alive.current) setDialog((d) => (d?.name === name ? null : d));
           }}
         />
@@ -481,12 +575,28 @@ function ArgvChips({ argv, label }: { argv: string[]; label: string }) {
   );
 }
 
+// Warnings lists warnings that don't block a run.
+function Warnings({ items }: { items: string[] }) {
+  if (items.length === 0) return null;
+  return (
+    <ul className="space-y-1">
+      {items.map((w) => (
+        <li key={w} className="text-xs text-status-warn">
+          {w}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 // FreeForm runs a typed command line in a service's container. The line is
 // split in the browser (quotes and backslashes only, no shell): the chips
-// under it are the arguments that will run.
+// under it are the arguments that will run. withEnv adds variable rows; a
+// start that was accepted clears the secrets' values.
 function FreeForm({
   appId,
   services,
+  withEnv,
   busy,
   locked,
   error,
@@ -494,18 +604,23 @@ function FreeForm({
 }: {
   appId: string;
   services: string[];
+  withEnv: boolean;
   // busy: this line's start runs; locked: some start runs (one at a time).
   busy: boolean;
   locked: boolean;
   error: string;
-  onRun: (service: string, argv: string[]) => void;
+  onRun: (service: string, argv: string[], env: EnvRow[]) => Promise<boolean>;
 }) {
   const [picked, setPicked] = useState("");
   const [line, setLine] = useState("");
+  const [rows, setRows] = useState<EnvRow[]>([]);
   const service = picked || services[0] || "";
   const parsed = useMemo(() => splitArgv(line), [line]);
   const argv = "argv" in parsed ? parsed.argv : [];
-  const canRun = !locked && service.trim() !== "" && argv.length > 0;
+  const env = withEnv ? sentRows(rows) : [];
+  const envBad = withEnv && (env.some((r) => envRowError(rows, r) !== "") || envError(rows) !== "");
+  const canRun = !locked && service.trim() !== "" && argv.length > 0 && !envBad;
+  const warnings = withEnv ? envWarnings(argv, rows) : [];
   const lineId = `cmd-line-${appId}`;
   const serviceId = `cmd-service-${appId}`;
   return (
@@ -514,7 +629,10 @@ function FreeForm({
         className="space-y-3 rounded-xl border bg-card p-4"
         onSubmit={(e) => {
           e.preventDefault();
-          if (canRun) onRun(service.trim(), argv);
+          if (!canRun) return;
+          void onRun(service.trim(), argv, env).then((ok) => {
+            if (ok) setRows((rs) => rs.map((r) => (r.secret ? { ...r, value: "", rev: nextRev() } : r)));
+          });
         }}
       >
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
@@ -559,8 +677,13 @@ function FreeForm({
         ) : argv.length > 0 ? (
           <ArgvChips argv={argv} label="Arguments" />
         ) : (
-          <p className="text-xs text-muted-foreground">Runs without a shell: quotes and backslashes work, $VARS, pipes and globs don't.</p>
+          <p className="text-xs text-muted-foreground">
+            Runs without a shell: quotes and backslashes work, $VARS, pipes and globs don't.
+            {withEnv ? " {NAME} takes a variable's value." : ""}
+          </p>
         )}
+        {withEnv ? <RunEnvFields idPrefix={`cmd-env-${appId}`} rows={rows} onChange={setRows} /> : null}
+        <Warnings items={warnings} />
         {error ? <ErrorText text={error} alert /> : null}
       </form>
     </Section>
@@ -568,7 +691,9 @@ function FreeForm({
 }
 
 // ParamsDialog asks for a declared command's values (and, when it asks for
-// one, a confirm) before it runs.
+// one, a confirm) before it runs. A secret parameter is a masked field,
+// kept apart from the plain values and never shown again; each edit gives
+// it a new rev, and so does opening the dialog.
 function ParamsDialog({
   command,
   busy,
@@ -580,28 +705,42 @@ function ParamsDialog({
   busy: boolean;
   error: string;
   onClose: () => void;
-  onRun: (params: Record<string, string>) => Promise<void>;
+  // params are the plain values; secrets the secret fields.
+  onRun: (params: Record<string, string>, secrets: EnvRow[]) => Promise<void>;
 }) {
   const params = command.params ?? [];
+  const plainParams = params.filter((p) => !p.secret);
   const [values, setValues] = useState<Record<string, string>>(() =>
-    Object.fromEntries(params.map((p) => [p.name, p.default ?? ""])),
+    Object.fromEntries(plainParams.map((p) => [p.name, p.default ?? ""])),
+  );
+  const [secrets, setSecrets] = useState<EnvRow[]>(() =>
+    params.filter((p) => p.secret).map((p) => ({ id: p.name, name: p.name, value: "", secret: true, rev: nextRev() })),
   );
   const [checked, setChecked] = useState(false);
   const [confirming, setConfirming] = useState(params.length === 0);
-  const errors = checked ? paramErrors(command, values) : {};
+  // all holds every value, for the checks only.
+  const all = { ...values, ...Object.fromEntries(secrets.map((s) => [s.name, s.value])) };
+  const errors = checked ? paramErrors(command, all) : {};
   const label = command.label || command.name;
   const formId = `cmd-params-${command.name}`;
-  const blocked = busy || missingRequired(command, values);
+  const blocked = busy || missingRequired(command, all);
+  const warnings = secretArgs(command).map(secretInArgv);
 
   const submit = () => {
     if (blocked) return;
     setChecked(true);
-    if (Object.keys(paramErrors(command, values)).length > 0) return;
+    if (Object.keys(paramErrors(command, all)).length > 0) return;
     if (command.confirm && !confirming) {
       setConfirming(true);
       return;
     }
-    void onRun(values);
+    void onRun(values, secrets);
+  };
+
+  const shown = (name: string, secret?: boolean) => {
+    const v = all[name] || params.find((p) => p.name === name)?.default || "";
+    if (v === "") return "(empty)";
+    return secret ? MASKED : v;
   };
 
   return (
@@ -649,7 +788,7 @@ function ParamsDialog({
               <ul className="space-y-0.5 text-xs text-muted-foreground">
                 {params.map((p) => (
                   <li key={p.name} className="break-all">
-                    <span className="font-mono">{p.name}</span> = <span className="font-mono text-foreground">{values[p.name] || p.default || "(empty)"}</span>
+                    <span className="font-mono">{p.name}</span> = <span className="font-mono text-foreground">{shown(p.name, p.secret)}</span>
                   </li>
                 ))}
               </ul>
@@ -659,6 +798,7 @@ function ParamsDialog({
           params.map((p) => {
             const id = `${formId}-${p.name}`;
             const hint = [p.description, p.pattern ? `Format: ${p.pattern}` : ""].filter(Boolean).join(" · ");
+            const secret = secrets.find((s) => s.name === p.name);
             return (
               <FormField
                 key={p.name}
@@ -668,25 +808,44 @@ function ParamsDialog({
                     {p.name}
                     {p.required ? <span className="text-destructive"> *</span> : null}
                     {p.required ? <span className="sr-only"> (required)</span> : null}
+                    {p.secret ? <span className="font-normal text-muted-foreground"> (secret)</span> : null}
                   </>
                 }
                 hint={hint || undefined}
                 error={errors[p.name]}
               >
-                <Input
-                  id={id}
-                  className="font-mono"
-                  autoComplete="off"
-                  autoCapitalize="off"
-                  spellCheck={false}
-                  aria-invalid={!!errors[p.name]}
-                  value={values[p.name] ?? ""}
-                  onChange={(e) => setValues((v) => ({ ...v, [p.name]: e.target.value }))}
-                />
+                {secret ? (
+                  <Input
+                    id={id}
+                    className="font-mono"
+                    type="password"
+                    autoComplete="new-password"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    aria-invalid={!!errors[p.name]}
+                    value={secret.value}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setSecrets((ss) => ss.map((s) => (s.name === p.name ? { ...s, value, rev: nextRev() } : s)));
+                    }}
+                  />
+                ) : (
+                  <Input
+                    id={id}
+                    className="font-mono"
+                    autoComplete="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    aria-invalid={!!errors[p.name]}
+                    value={values[p.name] ?? ""}
+                    onChange={(e) => setValues((v) => ({ ...v, [p.name]: e.target.value }))}
+                  />
+                )}
               </FormField>
             );
           })
         )}
+        <Warnings items={warnings} />
         {error ? <ErrorText text={error} alert /> : null}
       </form>
     </ResponsiveDialog>

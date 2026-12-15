@@ -1,0 +1,66 @@
+import { useState } from "react";
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+
+import { RunEnvFields } from "@/components/runs/run-env-fields";
+import type { EnvRow } from "@/lib/run-env";
+
+// seen holds the rows as last changed.
+const seen: { rows: EnvRow[] } = { rows: [] };
+function Harness({ initial = [] }: { initial?: EnvRow[] }) {
+  const [rows, setRows] = useState<EnvRow[]>(initial);
+  return (
+    <RunEnvFields
+      idPrefix="t"
+      rows={rows}
+      onChange={(next) => {
+        seen.rows = next;
+        setRows(next);
+      }}
+    />
+  );
+}
+
+describe("RunEnvFields", () => {
+  it("adds a row, takes a name and a value, and removes it", async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+    await user.click(screen.getByRole("button", { name: "Add variable" }));
+    await user.type(screen.getByLabelText("Variable name"), "USER");
+    await user.type(screen.getByLabelText("Variable value"), "ana");
+    expect(seen.rows).toMatchObject([{ name: "USER", value: "ana", secret: false }]);
+    await user.click(screen.getByRole("button", { name: "Remove USER" }));
+    expect(seen.rows).toEqual([]);
+  });
+
+  it("masks a secret's value and takes a new rev on every edit", async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+    await user.click(screen.getByRole("button", { name: "Add variable" }));
+    await user.type(screen.getByLabelText("Variable name"), "PASS");
+    await user.click(screen.getByRole("switch", { name: "Secret" }));
+    const value = screen.getByLabelText("Variable value");
+    expect(value).toHaveAttribute("type", "password");
+    expect(value).toHaveAttribute("autocomplete", "new-password");
+    await user.type(value, "x");
+    const rev = seen.rows[0].rev;
+    await user.type(value, "{Backspace}x");
+    expect(seen.rows[0].value).toBe("x");
+    expect(seen.rows[0].rev).not.toBe(rev);
+  });
+
+  it("says what is wrong with a row", async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+    await user.click(screen.getByRole("button", { name: "Add variable" }));
+    await user.type(screen.getByLabelText("Variable name"), "WF_X");
+    expect(screen.getByText("WF_ names and COMPOSE_PROJECT_NAME are reserved.")).toBeInTheDocument();
+  });
+
+  it("stops adding at 50 rows", () => {
+    const rows = Array.from({ length: 50 }, (_, i): EnvRow => ({ id: String(i), name: `V${i}`, value: "", secret: false, rev: i }));
+    render(<Harness initial={rows} />);
+    expect(screen.getByRole("button", { name: "Add variable" })).toBeDisabled();
+  });
+});

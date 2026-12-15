@@ -1,0 +1,71 @@
+import type { ReactNode } from "react";
+
+import { ErrorText } from "@/components/error-text";
+import { Row } from "@/components/section";
+import { StatusDot } from "@/components/status";
+import { Button } from "@/components/ui/button";
+import { isLive, runStatusText, runTone, runWho, type Run } from "@/lib/app-commands";
+import { relativeTime } from "@/lib/utils";
+
+// OFFLINE_LIVE: a run the history holds as live, on a server that is not
+// connected: it was running when the server went offline.
+export const OFFLINE_LIVE = "Running when the server went offline";
+
+// RunRow is one run in a RowList: its command, outcome and running time,
+// who started it and when; Stop while live on a connected server, and
+// View. place names where it ran (a page of several apps).
+export function RunRow({
+  run,
+  title,
+  now,
+  offline,
+  place,
+  canStop,
+  stopping,
+  stopError,
+  viewing,
+  onStop,
+  onView,
+}: {
+  run: Run;
+  title: string;
+  now: number;
+  offline?: boolean;
+  place?: ReactNode;
+  canStop?: boolean;
+  stopping?: boolean;
+  stopError?: string;
+  viewing?: boolean;
+  onStop?: () => void;
+  onView: () => void;
+}) {
+  const live = isLive(run);
+  const status = live && offline ? OFFLINE_LIVE : runStatusText(run, now);
+  return (
+    <Row
+      testId={`run-${run.run_id}`}
+      leading={<StatusDot tone={live && offline ? "idle" : runTone(run)} pulse={live && !offline} />}
+      title={<span className="font-mono">{title}</span>}
+      description={
+        <>
+          {place ? <>{place} · </> : null}
+          {[status, runWho(run)].filter(Boolean).join(" · ")}
+        </>
+      }
+      detail={stopError ? <ErrorText text={stopError} prefix="Couldn't stop: " /> : undefined}
+      meta={run.started_at ? relativeTime(new Date(run.started_at), now) : undefined}
+      actions={
+        <>
+          {live && canStop && !offline && onStop ? (
+            <Button variant="outline" size="sm" disabled={!!stopping} aria-label={`${stopping ? "Stopping" : "Stop"} ${title}`} onClick={onStop}>
+              {stopping ? "Stopping…" : "Stop"}
+            </Button>
+          ) : null}
+          <Button variant="ghost" size="sm" aria-label={`View ${title}`} onClick={onView} disabled={!!viewing}>
+            View
+          </Button>
+        </>
+      }
+    />
+  );
+}

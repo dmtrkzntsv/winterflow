@@ -289,59 +289,28 @@ describe("AppDetailsPage", () => {
     expect(await screen.findByRole("tab", { name: "Metrics" })).toHaveAttribute("aria-selected", "true");
   });
 
-  it("offers the Commands tab only while the app runs on an agent that runs commands", async () => {
+  it("always opens the Commands tab: a stopped app or an old agent gets the hint in place of the form", async () => {
     // An agent without the exec feature.
     const old = renderPage("/app/a1");
     let tab = await screen.findByRole("tab", { name: "Commands" });
-    expect(tab).toBeDisabled();
-    expect(tab.closest("[title]")).toHaveAttribute("title", "Update the server's agent to run commands");
+    expect(tab).toBeEnabled();
     old.unmount();
-    serverList.push({ id: "s", features: { exec: true } });
+    serverList.push({ id: "s", features: { exec: true, exec_env: true } });
     try {
-      const stopped = renderPage("/app/a1", {}, { ctx: { statusByApp: { a1: 5 } } });
+      const ctr = (status_code: number) => ({ container_id: `c${status_code}`, name: `wf-a1-app-${status_code}`, status_code, exit_code: 0 });
+      const stopped = renderPage("/app/a1", {}, { ctx: { statusByApp: { a1: 2 }, containersByApp: { a1: [ctr(2)] } } });
       tab = await screen.findByRole("tab", { name: "Commands" });
-      expect(tab).toBeDisabled();
-      expect(tab).toHaveAttribute("aria-description", "Start the app to run commands");
+      expect(tab).toBeEnabled();
       stopped.unmount();
       // A link to the tab of a stopped app says why instead of a form.
       const linked = renderPage("/app/a1?tab=commands", {}, { ctx: { statusByApp: { a1: 5 } } });
       expect(await screen.findByText("Start the app to run commands")).toBeInTheDocument();
       expect(screen.queryByLabelText("Command")).not.toBeInTheDocument();
       linked.unmount();
-      renderPage("/app/a1");
-      expect(await screen.findByRole("tab", { name: "Commands" })).toBeEnabled();
-    } finally {
-      serverList.length = 0;
-    }
-  });
-
-  it("offers the Commands tab only while a container of the app reads running", async () => {
-    serverList.push({ id: "s", features: { exec: true } });
-    const ctr = (status_code: number) => ({ container_id: `c${status_code}`, name: `wf-a1-app-${status_code}`, status_code, exit_code: 0 });
-    const tabFor = async (ctx: Partial<AppsContextValue>) => {
-      const page = renderPage("/app/a1", {}, { ctx });
-      const tab = await screen.findByRole("tab", { name: "Commands" });
-      page.unmount();
-      return tab;
-    };
-    try {
-      // Idle: a paused and a created container, none running.
-      let tab = await tabFor({ statusByApp: { a1: 2 }, containersByApp: { a1: [ctr(2), { ...ctr(2), container_id: "c9" }] } });
-      expect(tab).toBeDisabled();
-      expect(tab).toHaveAttribute("aria-description", "Start the app to run commands");
-      // Restarting: its one container restarts.
-      tab = await tabFor({ statusByApp: { a1: 3 }, containersByApp: { a1: [ctr(3)] } });
-      expect(tab).toBeDisabled();
-      expect(tab).toHaveAttribute("aria-description", "Start the app to run commands");
-      // Problematic: one container failed beside one that runs.
-      tab = await tabFor({ statusByApp: { a1: 4 }, containersByApp: { a1: [ctr(4), ctr(1)] } });
-      expect(tab).toBeEnabled();
       // Only a compose run one-off runs: never a command's target.
-      tab = await tabFor({ statusByApp: { a1: 2 }, containersByApp: { a1: [ctr(5), { ...ctr(1), one_off: true }] } });
-      expect(tab).toBeDisabled();
-      // A status without a container list: the app's own status decides.
-      expect(await tabFor({ statusByApp: { a1: 2 }, containersByApp: {} })).toBeDisabled();
-      expect(await tabFor({ statusByApp: { a1: 1 }, containersByApp: {} })).toBeEnabled();
+      const oneOff = renderPage("/app/a1?tab=commands", {}, { ctx: { statusByApp: { a1: 2 }, containersByApp: { a1: [ctr(5), { ...ctr(1), one_off: true }] } } });
+      expect(await screen.findByText("Start the app to run commands")).toBeInTheDocument();
+      oneOff.unmount();
     } finally {
       serverList.length = 0;
     }

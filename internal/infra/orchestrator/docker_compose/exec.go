@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"winterflow/internal/domain/compose/xwinterflow"
 	"winterflow/internal/infra/dockerapi"
 	"winterflow/internal/infra/execrun"
+	"winterflow/pkg/crypto"
 )
 
 // ErrRunsLive is why the agent does not update itself: its exit would leave
@@ -113,65 +115,145 @@ func (r *Repository) ExecApp(ctx context.Context, in command.ExecRequest) (comma
 	if !r.appExists(in.AppID) {
 		return command.Run{}, fmt.Errorf("app %s not found", in.AppID)
 	}
-	run, err := r.execRun(in)
+	start, err := r.execRun(in)
 	if err != nil {
 		return command.Run{}, err
 	}
-	return r.exec.Start(ctx, execrun.StartInput{
-		Run:     run,
-		Project: projectName(in.AppID),
-		Limits:  r.settings.Exec(),
-		Hold:    func() (func(), error) { return r.beginExec(in.AppID) },
-	})
+	start.Project = projectName(in.AppID)
+	start.Limits = r.settings.Exec()
+	start.Hold = func() (func(), error) { return r.beginExec(in.AppID) }
+	return r.exec.Start(ctx, start)
 }
 
 // execRun resolves the run a request asks for against the app's compose
-// files as they are on disk (the files compose runs with).
-func (r *Repository) execRun(in command.ExecRequest) (command.Run, error) {
+// files as they are on disk (the files compose runs with): the record, and
+// apart from it the argv and env to execute, secrets decrypted. No error
+// quotes a value.
+func (r *Repository) execRun(in command.ExecRequest) (execrun.StartInput, error) {
 	dir := r.appDataDir(in.AppID)
 	files := r.appComposeFiles(dir)
 	if len(files) == 0 {
-		return command.Run{}, errors.New("the app has no compose file")
+		return execrun.StartInput{}, errors.New("the app has no compose file")
 	}
 	contents, err := composeContents(dir, files)
 	if err != nil {
-		return command.Run{}, fmt.Errorf("read compose files: %w", err)
+		return execrun.StartInput{}, fmt.Errorf("read compose files: %w", err)
 	}
-	run := command.Run{RunID: in.RunID, AppID: in.AppID, StartedBy: in.StartedBy}
+	run := command.Run{RunID: in.RunID, AppID: in.AppID, StartedBy: in.StartedBy, StartedByUser: in.StartedByUser}
 	if in.Command != "" {
 		spec, err := xwinterflow.Parse(xwinterflow.ModeApp, contents...)
 		if err != nil {
-			return command.Run{}, fmt.Errorf("read the app's commands: %w", err)
+			return execrun.StartInput{}, fmt.Errorf("read the app's commands: %w", err)
 		}
 		c, ok := spec.Command(in.Command)
 		if !ok {
-			return command.Run{}, fmt.Errorf("the app declares no command %q", in.Command)
+			return execrun.StartInput{}, fmt.Errorf("the app declares no command %q", in.Command)
 		}
-		argv, err := c.ResolveArgv(in.Params)
+		secrets := make(map[string]string, len(in.Secrets))
+		for _, name := range slices.Sorted(maps.Keys(in.Secrets)) {
+			v, err := r.decryptRunSecret(name, in.Secrets[name])
+			if err != nil {
+				return execrun.StartInput{}, err
+			}
+			secrets[name] = v
+		}
+		res, err := c.Resolve(in.Params, secrets)
 		if err != nil {
-			return command.Run{}, err
+			return execrun.StartInput{}, err
 		}
-		if err := command.ValidateArgv(argv); err != nil {
-			return command.Run{}, fmt.Errorf("command %s: %w", c.Name, err)
+		if err := command.ValidateArgv(res.Argv); err != nil {
+			return execrun.StartInput{}, fmt.Errorf("command %s: %w", c.Name, err)
+		}
+		env := make([]command.ExecEnv, 0, len(res.Env))
+		for _, e := range res.Env {
+			env = append(env, command.ExecEnv{Name: e.Name, Value: e.Value, Secret: e.Secret})
+		}
+		if err := command.ValidatePlainEnv(env); err != nil {
+			return execrun.StartInput{}, fmt.Errorf("command %s: %w", c.Name, err)
 		}
 		// The declaration decides where and as whom it runs (Validate
 		// refuses a user or workdir beside a command); the request may only
 		// ask for a shorter timeout.
-		run.Command, run.Service, run.Argv = c.Name, c.Service, argv
+		run.Command, run.Service, run.Argv = c.Name, c.Service, res.RecordArgv
 		run.User, run.Workdir = c.User, c.Workdir
 		run.TimeoutSeconds = shorterTimeout(c.TimeoutSeconds, in.TimeoutSeconds)
-		return run, nil
+		run.Variables, run.SecretArgs = runVariables(env), res.SecretArgs
+		return execrun.StartInput{Run: run, Argv: res.Argv, Env: envLines(env), UsesSecret: res.UsesSecret}, nil
 	}
 	comp, err := recipe.ParseComposeNodes(recipe.DecodeFiles(contents...)...)
 	if err != nil {
-		return command.Run{}, fmt.Errorf("read compose files: %w", err)
+		return execrun.StartInput{}, fmt.Errorf("read compose files: %w", err)
 	}
 	if _, ok := comp.Services[in.Service]; !ok {
-		return command.Run{}, fmt.Errorf("the app has no service %q", in.Service)
+		return execrun.StartInput{}, fmt.Errorf("the app has no service %q", in.Service)
 	}
-	run.Service, run.Argv = in.Service, in.Argv
+	env := make([]command.ExecEnv, 0, len(in.Env))
+	usesSecret := false
+	for _, e := range in.Env {
+		if e.Secret {
+			v, err := r.decryptRunSecret(e.Name, e.Value)
+			if err != nil {
+				return execrun.StartInput{}, err
+			}
+			e.Value, usesSecret = v, true
+		}
+		env = append(env, e)
+	}
+	if err := command.ValidatePlainEnv(env); err != nil {
+		return execrun.StartInput{}, err
+	}
+	argv, secretArgs, err := command.ExpandArgv(in.Argv, env)
+	if err != nil {
+		return execrun.StartInput{}, err
+	}
+	run.Service, run.Argv = in.Service, slices.Clone(in.Argv)
 	run.User, run.Workdir, run.TimeoutSeconds = in.User, in.Workdir, in.TimeoutSeconds
-	return run, nil
+	run.Variables, run.SecretArgs = runVariables(env), secretArgs
+	return execrun.StartInput{Run: run, Argv: argv, Env: envLines(env), UsesSecret: usesSecret}, nil
+}
+
+// decryptRunSecret decrypts a run's secret with the agent's key. The
+// failure names the entry only: the cause's text stays out of the answer.
+func (r *Repository) decryptRunSecret(name, ciphertext string) (string, error) {
+	v, err := crypto.DecryptWithPrivateKey(r.cfg.GetAgentKeyPath(), ciphertext)
+	if err != nil {
+		return "", fmt.Errorf("%s: the secret could not be decrypted; reload the page and try again", name)
+	}
+	return v, nil
+}
+
+// runVariables is env as a run's record keeps it: secrets by name only.
+func runVariables(env []command.ExecEnv) []command.RunVariable {
+	if len(env) == 0 {
+		return nil
+	}
+	vars := make([]command.RunVariable, len(env))
+	for i, e := range env {
+		vars[i] = command.RunVariable{Name: e.Name, Secret: e.Secret}
+		if !e.Secret {
+			vars[i].Value = e.Value
+		}
+	}
+	return vars
+}
+
+// envLines is env as the daemon takes it: NAME=value.
+func envLines(env []command.ExecEnv) []string {
+	lines := make([]string, len(env))
+	for i, e := range env {
+		lines[i] = e.Name + "=" + e.Value
+	}
+	return lines
+}
+
+// ExecSecretContainers answers the containers whose command lines
+// Monitoring hides (execrun.Registry.SecretContainers); nil when app
+// commands are off.
+func (r *Repository) ExecSecretContainers(since time.Time) []string {
+	if r.exec == nil {
+		return nil
+	}
+	return r.exec.SecretContainers(since)
 }
 
 // shorterTimeout is the shorter of two requested timeouts, 0 meaning none

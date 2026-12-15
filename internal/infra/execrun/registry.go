@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -39,7 +40,18 @@ var (
 
 	errAppClosed = errors.New("the app is being deleted")
 	errShutdown  = errors.New("the agent is stopping")
+
+	// errSecretHidden replaces Docker's error for a run with secrets: the
+	// daemon may quote an argument, escaped or cut.
+	errSecretHidden = errors.New(SecretHiddenText)
 )
+
+// SecretHiddenText stands for Docker's error text of a run with secrets.
+const SecretHiddenText = "Docker could not run the command; its message is hidden because this run uses secrets"
+
+// secretKeep is how long the container of an ended run with a secret in its
+// argv is still reported by SecretContainers.
+const secretKeep = time.Hour
 
 // Timings and bounds; package vars so tests shorten them. A registry copies
 // them when it is made.
@@ -70,8 +82,13 @@ var (
 	stopQueue = 45 * time.Second
 )
 
-// listArgvMax bounds a listed record's argv in total bytes.
-const listArgvMax = 512
+// Bounds of a listed record: its argv in total bytes, each variable's value,
+// and the values in all.
+const (
+	listArgvMax     = 512
+	listValueMax    = 256
+	listVariableMax = 2048
+)
 
 type timings struct {
 	termGrace, retryEvery, retryMax, inspectEvery, startBound time.Duration
@@ -90,12 +107,18 @@ func currentTimings() timings {
 	}
 }
 
-// StartInput is one run to start.
+// StartInput is one run to start. Run is the record: its argv as typed and
+// its variables without secret values. Argv and Env are what is executed;
+// they are passed to the daemon and kept nowhere else.
 type StartInput struct {
-	Run     command.Run // RunID, AppID, Service, Command, Argv, User, Workdir, StartedBy, TimeoutSeconds (requested, 0 = default)
-	Project string      // compose project name
-	Limits  command.ExecSettings
-	Hold    func() (release func(), err error) // beginOp for the run's life; nil in tests
+	Run  command.Run // RunID, AppID, Service, Command, Argv, User, Workdir, StartedBy, StartedByUser, Variables, SecretArgs, TimeoutSeconds (requested, 0 = default)
+	Argv []string    // what is executed; nil: Run.Argv
+	Env  []string    // NAME=value, without WF_RUN_ID (appended last)
+	// UsesSecret hides Docker's error texts: the daemon may quote a value.
+	UsesSecret bool
+	Project    string // compose project name
+	Limits     command.ExecSettings
+	Hold       func() (release func(), err error) // beginOp for the run's life; nil in tests
 }
 
 type runKey struct{ app, run string }
@@ -112,14 +135,16 @@ type live struct {
 	timedOut  bool                 // mu: its timeout fired
 	confirmed *dockerapi.ExecState // mu: a stop confirmed the end; the watcher writes it
 	startErr  error                // mu: why the start failed
-	release   func()               // the hold; called once, by end or detach
-	done      chan struct{}        // closed when the run is no longer tracked
-	left      chan struct{}        // closed when the run leaves starting (or ends)
-	leftOnce  sync.Once
-	endOnce   sync.Once
-	wake      chan struct{} // cap 1: the watcher looks at confirmed, or inspects now
-	killSem   chan struct{} // cap 1: one helper per run at a time
-	putMu     sync.Mutex    // orders the record writes
+	// usesSecret: Docker's errors are replaced by errSecretHidden.
+	usesSecret bool
+	release    func()        // the hold; called once, by end or detach
+	done       chan struct{} // closed when the run is no longer tracked
+	left       chan struct{} // closed when the run leaves starting (or ends)
+	leftOnce   sync.Once
+	endOnce    sync.Once
+	wake       chan struct{} // cap 1: the watcher looks at confirmed, or inspects now
+	killSem    chan struct{} // cap 1: one helper per run at a time
+	putMu      sync.Mutex    // orders the record writes
 }
 
 func newLive(rec command.Run) *live {
@@ -201,6 +226,9 @@ type Registry struct {
 	// the stale live record on disk until a retry writes them.
 	unsaved map[runKey]command.Run
 	flushMu sync.Mutex // orders unsaved retries against Forget's folder removal
+	// secretEnded is the last end of a run with SecretArgs per container,
+	// kept secretKeep.
+	secretEnded map[string]time.Time
 
 	swept     chan struct{}
 	sweepOnce sync.Once
@@ -221,6 +249,8 @@ func NewRegistry(life context.Context, store *Store, eng Engine, kill Killer, ad
 		closed:  map[string]bool{},
 		unsaved: map[runKey]command.Run{},
 		swept:   make(chan struct{}),
+
+		secretEnded: map[string]time.Time{},
 	}
 }
 
@@ -253,7 +283,82 @@ func (g *Registry) waitSwept(ctx context.Context) error {
 // outward hides the agent's own bookkeeping from an answer.
 func outward(r command.Run) command.Run {
 	r.ContainerID, r.ExecID = "", ""
+	r.SecretArgs = false
 	return r
+}
+
+// listed is a record as a list shows it, the one projection of a record
+// that leaves the agent with others: outward, its argv cut to listArgvMax
+// bytes, each variable's value to listValueMax and the values to
+// listVariableMax in all.
+func listed(r command.Run) command.Run {
+	return outward(cutVariables(cutArgv(r)))
+}
+
+// cutVariables cuts r's variable values (never inside a character), into a
+// new slice.
+func cutVariables(r command.Run) command.Run {
+	if len(r.Variables) == 0 {
+		return r
+	}
+	vars := make([]command.RunVariable, len(r.Variables))
+	room := listVariableMax
+	for i, v := range r.Variables {
+		v.Value = cutText(v.Value, min(listValueMax, room))
+		room -= len(v.Value)
+		vars[i] = v
+	}
+	r.Variables = vars
+	return r
+}
+
+// noteSecretEndLocked keeps the end of a run with a secret in its argv for
+// SecretContainers, and drops ends older than secretKeep. g.mu held.
+func (g *Registry) noteSecretEndLocked(r command.Run, at time.Time) {
+	if !r.SecretArgs || r.ContainerID == "" || time.Since(at) > secretKeep {
+		return
+	}
+	if at.After(g.secretEnded[r.ContainerID]) {
+		g.secretEnded[r.ContainerID] = at
+	}
+	for id, t := range g.secretEnded {
+		if time.Since(t) > secretKeep {
+			delete(g.secretEnded, id)
+		}
+	}
+}
+
+// SecretContainers answers the containers in which a run with a secret in
+// its argv lives (started or adopted), or ended at since or later (ends are
+// kept an hour). Monitoring hides their command lines.
+func (g *Registry) SecretContainers(since time.Time) []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	seen := map[string]bool{}
+	var ids []string
+	add := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	for _, lv := range g.runs {
+		if lv.rec.SecretArgs {
+			add(lv.rec.ContainerID)
+		}
+	}
+	for id, t := range g.secretEnded {
+		if !t.Before(since) && time.Since(t) <= secretKeep {
+			add(id)
+		}
+	}
+	return ids
+}
+
+// startFailed reports a run that ends without ever having run: it never
+// left starting and has no exit code.
+func startFailed(prev command.RunStatus, code *int) bool {
+	return prev == command.RunStarting && code == nil
 }
 
 // view is lv's record as an answer would show it: a live run's output
@@ -357,16 +462,17 @@ func (g *Registry) Start(ctx context.Context, in StartInput) (command.Run, error
 	if r.TimeoutSeconds > 0 && r.TimeoutSeconds < timeout {
 		timeout = r.TimeoutSeconds
 	}
-	argv := append([]string(nil), r.Argv...)
 	// The record is whole once reserved: a resend answers it as it stands.
 	// StartedAt is set again once the container is found, just before the
 	// record is first written; the timeout clock counts from that one.
 	lv := newLive(command.Run{
 		RunID: r.RunID, AppID: r.AppID, Service: r.Service, Command: r.Command,
-		Argv: argv, User: r.User, Workdir: r.Workdir,
-		StartedBy: r.StartedBy, Status: command.RunStarting,
-		StartedAt: time.Now().UTC(), TimeoutSeconds: timeout,
+		Argv: slices.Clone(r.Argv), User: r.User, Workdir: r.Workdir,
+		StartedBy: r.StartedBy, StartedByUser: r.StartedByUser, Status: command.RunStarting,
+		StartedAt: nowMilli(), TimeoutSeconds: timeout,
+		Variables: slices.Clone(r.Variables), SecretArgs: r.SecretArgs,
 	})
+	lv.usesSecret = in.UsesSecret
 	g.runs[k] = lv
 	g.mu.Unlock()
 
@@ -399,7 +505,7 @@ func (g *Registry) Start(ctx context.Context, in StartInput) (command.Run, error
 		return g.failStart(lv, errAppClosed)
 	}
 	lv.rec.ContainerID = cid
-	lv.rec.StartedAt = time.Now().UTC() // the lookup may have taken up to startBound
+	lv.rec.StartedAt = nowMilli() // the lookup may have taken up to startBound
 	g.mu.Unlock()
 	if err := g.save(lv); err != nil {
 		return g.failStart(lv, err)
@@ -413,13 +519,19 @@ func (g *Registry) Start(ctx context.Context, in StartInput) (command.Run, error
 	g.mu.Unlock()
 	lv.sink = &sink{out: out}
 
+	// What is executed goes to the daemon only.
+	argv := in.Argv
+	if argv == nil {
+		argv = r.Argv
+	}
+	env := append(slices.Clone(in.Env), "WF_RUN_ID="+r.RunID)
 	cctx, cancel = context.WithDeadline(ctx, startBy)
 	execID, err := g.eng.ExecCreate(cctx, cid, dockerapi.ExecSpec{
-		Cmd: argv, Env: []string{"WF_RUN_ID=" + r.RunID}, User: r.User, WorkingDir: r.Workdir,
+		Cmd: slices.Clone(argv), Env: env, User: r.User, WorkingDir: r.Workdir,
 	})
 	cancel()
 	if err != nil {
-		return g.failStart(lv, err)
+		return g.failStart(lv, g.dockerErr(lv, err))
 	}
 	// Created, never started: until the watcher runs no process exists, so
 	// a start that outlived Forget, or the agent, stops here.
@@ -486,6 +598,18 @@ func (g *Registry) known(k runKey) (command.Run, bool, error) {
 		return command.Run{}, false, fmt.Errorf("%w (%v)", ErrRecordUnsure, err)
 	}
 	return outward(old), ok, nil
+}
+
+// nowMilli is the time a record keeps: UTC, whole milliseconds.
+func nowMilli() time.Time { return time.Now().UTC().Truncate(time.Millisecond) }
+
+// dockerErr is err as a run may keep, log or answer it: the fixed text for a
+// run with secrets.
+func (g *Registry) dockerErr(lv *live, err error) error {
+	if err != nil && lv.usesSecret {
+		return errSecretHidden
+	}
+	return err
 }
 
 // failStart ends a run whose start failed before its watcher began: a
@@ -623,6 +747,7 @@ func (g *Registry) end(lv *live, f final) {
 		rec := lv.rec
 		written := lv.written
 		g.mu.Unlock()
+		rec.StartFailed = startFailed(rec.Status, f.code)
 		rec.Status, rec.ExitCode, rec.EndedAt = f.status, f.code, &now
 		if f.errText != "" && rec.Error == "" {
 			rec.Error = f.errText
@@ -649,6 +774,7 @@ func (g *Registry) end(lv *live, f final) {
 		lv.rec = rec
 		lv.startErr = f.startErr
 		delete(g.runs, runKey{rec.AppID, rec.RunID})
+		g.noteSecretEndLocked(rec, now)
 		closed := g.closed[rec.AppID]
 		if putErr != nil && !closed {
 			// The disk still says live: the final record is answered from
@@ -833,7 +959,7 @@ func (g *Registry) List(appID string) (runs []command.Run, runningApp, runningSe
 		stored[i] = g.view(lv)
 	}
 	for i := range stored {
-		stored[i] = outward(cutArgv(stored[i]))
+		stored[i] = listed(stored[i])
 	}
 	return stored, runningApp, runningServer, nil
 }

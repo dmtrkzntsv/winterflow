@@ -158,25 +158,31 @@ func TestParseWithoutCommands(t *testing.T) {
 	}
 }
 
-func TestResolveArgvValues(t *testing.T) {
+// resolveArgv is the argv Resolve executes, for a command without secrets.
+func resolveArgv(c DeclaredCommand, values map[string]string) ([]string, error) {
+	res, err := c.Resolve(values, nil)
+	return res.Argv, err
+}
+
+func TestResolveParamValues(t *testing.T) {
 	c := DeclaredCommand{Argv: []string{"occ", "user:add", "--display-name={display}", "{username}"},
 		Params: []CommandParam{{Name: "username", Required: true, Pattern: "^[a-z0-9_-]{1,32}$"}, {Name: "display"}}}
-	got, err := c.ResolveArgv(map[string]string{"username": "ann", "display": "Ann B"})
+	got, err := resolveArgv(c, map[string]string{"username": "ann", "display": "Ann B"})
 	if err != nil || !reflect.DeepEqual(got, []string{"occ", "user:add", "--display-name=Ann B", "ann"}) {
 		t.Fatalf("got %q, %v", got, err)
 	}
 	// An optional parameter without a value or default is "".
-	got, err = c.ResolveArgv(map[string]string{"username": "ann"})
+	got, err = resolveArgv(c, map[string]string{"username": "ann"})
 	if err != nil || !reflect.DeepEqual(got, []string{"occ", "user:add", "--display-name=", "ann"}) {
 		t.Fatalf("got %q, %v", got, err)
 	}
 	// A dash inside a larger argument is fine; the value is not split.
-	got, err = c.ResolveArgv(map[string]string{"username": "ann", "display": "-x {username} y"})
+	got, err = resolveArgv(c, map[string]string{"username": "ann", "display": "-x {username} y"})
 	if err != nil || !reflect.DeepEqual(got, []string{"occ", "user:add", "--display-name=-x {username} y", "ann"}) {
 		t.Fatalf("got %q, %v", got, err)
 	}
 	if c.Argv[3] != "{username}" {
-		t.Fatal("ResolveArgv changed the command's own argv")
+		t.Fatal("Resolve changed the command's own argv")
 	}
 	for name, values := range map[string]map[string]string{
 		"leading dash":   {"username": "--admin"},
@@ -187,35 +193,35 @@ func TestResolveArgvValues(t *testing.T) {
 		"nul":            {"username": "ann", "display": "a\x00b"},
 		"required empty": {"username": ""},
 	} {
-		_, err := c.ResolveArgv(values)
+		_, err := resolveArgv(c, values)
 		if !errors.Is(err, ErrParams) || !errors.Is(err, model.ErrRejected) || errors.Is(err, ErrInvalid) ||
 			!strings.HasPrefix(err.Error(), "invalid command parameters: ") {
 			t.Errorf("%s: err = %v, want ErrParams", name, err)
 		}
 	}
-	if _, err := c.ResolveArgv(map[string]string{}); err == nil || err.Error() != "invalid command parameters: username is required" {
+	if _, err := resolveArgv(c, map[string]string{}); err == nil || err.Error() != "invalid command parameters: username is required" {
 		t.Errorf("missing: err = %v", err)
 	}
 }
 
-func TestResolveArgvDefault(t *testing.T) {
+func TestResolveParamDefaults(t *testing.T) {
 	c := DeclaredCommand{Argv: []string{"run", "{mode}", "--n={n}"},
 		Params: []CommandParam{{Name: "mode", Required: true, Default: "fast"}, {Name: "n", Default: "3", Pattern: "[0-9]+"}}}
-	got, err := c.ResolveArgv(nil)
+	got, err := resolveArgv(c, nil)
 	if err != nil || !reflect.DeepEqual(got, []string{"run", "fast", "--n=3"}) {
 		t.Fatalf("got %q, %v", got, err)
 	}
-	got, err = c.ResolveArgv(map[string]string{"n": "10"})
+	got, err = resolveArgv(c, map[string]string{"n": "10"})
 	if err != nil || !reflect.DeepEqual(got, []string{"run", "fast", "--n=10"}) {
 		t.Fatalf("got %q, %v", got, err)
 	}
 	// A value given empty takes the default: a required one is not
 	// missing, a patterned one is not bypassed.
-	got, err = c.ResolveArgv(map[string]string{"mode": "", "n": ""})
+	got, err = resolveArgv(c, map[string]string{"mode": "", "n": ""})
 	if err != nil || !reflect.DeepEqual(got, []string{"run", "fast", "--n=3"}) {
 		t.Fatalf("got %q, %v", got, err)
 	}
-	if _, err := c.ResolveArgv(map[string]string{"n": "x"}); err == nil {
+	if _, err := resolveArgv(c, map[string]string{"n": "x"}); err == nil {
 		t.Fatal("a value failing its pattern was accepted")
 	}
 }

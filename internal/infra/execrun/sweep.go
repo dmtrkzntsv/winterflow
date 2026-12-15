@@ -15,7 +15,9 @@ import (
 // confirms over, is marked lost; any other (the kill failed, the exec still
 // reads live, no time was left) is re-adopted: it holds its slot and the
 // adopt guard, is followed by inspect and killed again with the backoff,
-// and ends lost. Its output is not captured any more.
+// and ends lost. Its output is not captured any more. A run that never left
+// starting and has no exit code is marked StartFailed; a starting one it
+// adopts reads running.
 func (g *Registry) Sweep(ctx context.Context) {
 	defer g.sweepOnce.Do(func() { close(g.swept) })
 	ctx, cancel := context.WithTimeout(ctx, g.tm.sweep)
@@ -28,6 +30,13 @@ func (g *Registry) Sweep(ctx context.Context) {
 	pruned := map[string]bool{}
 	for _, r := range runs {
 		if ended(r.Status) {
+			// Monitoring hides the container of a run with a secret in its
+			// argv for a while after it ended, across a restart too.
+			if r.EndedAt != nil {
+				g.mu.Lock()
+				g.noteSecretEndLocked(r, *r.EndedAt)
+				g.mu.Unlock()
+			}
 			continue
 		}
 		r.OutputBytes, r.Truncated = logTotals(g.store.Dir(r.AppID), r.RunID)
@@ -53,10 +62,14 @@ func (g *Registry) Sweep(ctx context.Context) {
 			}
 		}
 		now := time.Now().UTC()
-		r.Status, r.EndedAt = command.RunLost, &now
 		if st.Ended() {
 			r.ExitCode = st.ExitCode
 		}
+		r.StartFailed = startFailed(r.Status, r.ExitCode)
+		r.Status, r.EndedAt = command.RunLost, &now
+		g.mu.Lock()
+		g.noteSecretEndLocked(r, now)
+		g.mu.Unlock()
 		if r.Error == "" {
 			r.Error = why
 		}
@@ -101,6 +114,13 @@ func (g *Registry) sweepOne(ctx context.Context, r command.Run) (over bool, st d
 // adoptRun tracks a run Sweep could not end: it holds a slot and the adopt
 // guard until its watcher sees it end.
 func (g *Registry) adoptRun(r command.Run) {
+	if r.Status == command.RunStarting {
+		// Its exec exists and was not found over: it ran.
+		r.Status = command.RunRunning
+		if err := g.store.Put(r); err != nil {
+			g.warn("adopted exec run not written", "app", r.AppID, "run", r.RunID, "error", err)
+		}
+	}
 	var release func()
 	if g.adopt != nil {
 		rel, err := g.adopt(r.AppID)

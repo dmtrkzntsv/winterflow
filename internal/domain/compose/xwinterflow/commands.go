@@ -384,7 +384,7 @@ func readCommand(name string, def *yaml.Node, services map[string][]string) (Dec
 		if !used[p.Name] {
 			return DeclaredCommand{}, invalid(field+".parameters."+p.Name, "neither argv nor env uses {%s}", p.Name)
 		}
-		// A default ResolveArgv would refuse makes the command fail on
+		// A default Resolve would refuse makes the command fail on
 		// every run without a value.
 		if strings.HasPrefix(p.Default, "-") && slices.Contains(c.Argv, "{"+p.Name+"}") {
 			return DeclaredCommand{}, invalid(field+".parameters."+p.Name+".default", "may not start with - where {%s} is a whole argument", p.Name)
@@ -485,43 +485,4 @@ func (c *DeclaredCommand) readParams(m *yaml.Node, field string) error {
 // matches reports whether v satisfies p's pattern ("" matches anything).
 func (p CommandParam) matches(v string) bool {
 	return matches(DeclaredVariable{Pattern: p.Pattern}, v)
-}
-
-// ResolveArgv checks values against the parameters and returns the argv to
-// run: each {name} replaced, inside its one argument, by the value given,
-// else the parameter's default, else "". A value never splits an argument
-// and is not expanded again.
-func (c DeclaredCommand) ResolveArgv(values map[string]string) ([]string, error) {
-	for name := range values {
-		if !slices.ContainsFunc(c.Params, func(p CommandParam) bool { return p.Name == name }) {
-			return nil, fmt.Errorf("%w: %s is not a parameter of %s", ErrParams, name, c.Name)
-		}
-	}
-	resolved := make(map[string]string, len(c.Params))
-	for _, p := range c.Params {
-		v := values[p.Name]
-		if v == "" { // a value given empty is no value
-			v = p.Default
-		}
-		if p.Required && v == "" {
-			return nil, fmt.Errorf("%w: %s is required", ErrParams, p.Name)
-		}
-		if strings.ContainsRune(v, 0) {
-			return nil, fmt.Errorf("%w: %s holds a NUL byte", ErrParams, p.Name)
-		}
-		if v != "" && !p.matches(v) { // an optional parameter left empty substitutes ""
-			return nil, fmt.Errorf("%w: %s does not match %s", ErrParams, p.Name, p.Pattern)
-		}
-		resolved[p.Name] = v
-	}
-	out := make([]string, len(c.Argv))
-	for i, a := range c.Argv {
-		if m := placeholderRE.FindStringSubmatch(a); m != nil && m[0] == a && strings.HasPrefix(resolved[m[1]], "-") {
-			return nil, fmt.Errorf("%w: %s may not start with -", ErrParams, m[1])
-		}
-		out[i] = placeholderRE.ReplaceAllStringFunc(a, func(ph string) string {
-			return resolved[ph[1:len(ph)-1]]
-		})
-	}
-	return out, nil
 }

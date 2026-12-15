@@ -88,7 +88,9 @@ func (g *Registry) watch(lv *live) {
 		accepted = make(chan struct{})
 		var once sync.Once
 		started := func() { once.Do(func() { close(accepted) }) }
-		go func() { streamDone <- g.eng.ExecStart(streamCtx, rec.ExecID, lv.sink, started) }()
+		// A run with secrets never sees Docker's own text (the start call's
+		// error or the stream's).
+		go func() { streamDone <- g.dockerErr(lv, g.eng.ExecStart(streamCtx, rec.ExecID, lv.sink, started)) }()
 		// The clock started with the run and covers all of it, a broken
 		// stream included (TimeoutSeconds is at most a day).
 		tt := time.NewTimer(time.Until(rec.StartedAt.Add(time.Duration(rec.TimeoutSeconds) * g.tm.timeoutUnit)))

@@ -30,7 +30,18 @@ const (
 	// firstGap separates the two readings of a call without a usable
 	// previous one, so the first answer already has rates.
 	firstGap = time.Second
+	// hideMargin widens the hide window back from the reading's start: a
+	// run that ended just before it may still have had a process listed.
+	hideMargin = time.Minute
+	// hideSlow: a reading that took longer than this may have outlived the
+	// hour a registry keeps the ends of runs with secrets, so every command
+	// line is hidden.
+	hideSlow = 50 * time.Minute
 )
+
+// HiddenCmdline stands for the command lines of a container in which a
+// command with a secret in its arguments runs, or ran a moment ago.
+const HiddenCmdline = "(hidden: a command with a secret runs in this container)"
 
 // Processes reads every process under root/proc, and the disk I/O of
 // their cgroups under root/sys/fs/cgroup. It keeps the previous reading per
@@ -52,7 +63,48 @@ type Processes struct {
 	// disk. Never pruned: it holds one entry per block device seen.
 	disks map[string]bool
 
+	// hide answers the containers whose command lines are hidden: those of
+	// runs with a secret in their argv live at any time since then.
+	hide func(since time.Time) []string
+
 	ioStatRead func(id string) // test hook: a group's io.stat is read
+}
+
+// HideContainers sets where the containers whose command lines are hidden
+// come from (the run registry); call it before List is.
+func (p *Processes) HideContainers(f func(since time.Time) []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.hide = f
+}
+
+// hideCmdlines hides the command lines in cur's containers that hide names
+// for the reading that started at start and took took.
+func (p *Processes) hideCmdlines(cur reading, start time.Time, took time.Duration) {
+	if p.hide == nil {
+		return
+	}
+	if took > hideSlow {
+		for pid, r := range cur.procs {
+			r.p.Cmdline = ""
+			cur.procs[pid] = r
+		}
+		return
+	}
+	ids := p.hide(start.Add(-hideMargin))
+	if len(ids) == 0 {
+		return
+	}
+	hidden := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		hidden[id] = true
+	}
+	for pid, r := range cur.procs {
+		if r.p.ContainerID != "" && hidden[r.p.ContainerID] {
+			r.p.Cmdline = HiddenCmdline
+			cur.procs[pid] = r
+		}
+	}
 }
 
 // NewProcesses reads under root ("/" in production).
@@ -140,6 +192,7 @@ func (p *Processes) List() (command.ProcessListResponse, error) {
 	if err != nil {
 		return command.ProcessListResponse{}, err
 	}
+	p.hideCmdlines(cur, now, p.now().Sub(now))
 	var memTotal uint64
 	if b, err := os.ReadFile(p.path("proc", "meminfo")); err == nil {
 		if mi, err := parseMeminfo(b); err == nil {
@@ -366,6 +419,10 @@ func (p *Processes) readPID(pid int, btime int64, unified bool) (r procReading, 
 		if unified {
 			proc.Group, groupCID = groupFromCgroup(b)
 		}
+	} else {
+		// Its container is unknown, so whether its command line must be
+		// hidden is too.
+		proc.Cmdline = ""
 	}
 	return procReading{p: proc, c: c}, groupCID, true
 }

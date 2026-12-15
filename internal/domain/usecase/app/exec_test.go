@@ -175,23 +175,49 @@ func TestReadRunAwaitsWithoutUser(t *testing.T) {
 		t.Fatalf("dispatched %+v, want exec.get for no user", in)
 	}
 
-	// The agent's error is the error.
-	disp.answer = func(port.DispatchInput) *port.CommandResult {
+}
+
+// TestReadRunAgentFailureRejected: the agent's failure is model.Rejected
+// with the agent's text unchanged.
+func TestReadRunAgentFailureRejected(t *testing.T) {
+	disp := &answeringDispatcher{answer: func(port.DispatchInput) *port.CommandResult {
 		return &port.CommandResult{Error: "no run " + runID}
-	}
-	if _, err := uc.ReadRun(ctx, "srv-1", command.ExecGetRequest{AppID: "app-1", RunID: runID}); err == nil || err.Error() != "no run "+runID {
+	}}
+	uc := newExecUseCase(disp, bothFeatures, nil)
+	_, err := uc.ReadRun(context.Background(), "srv-1", command.ExecGetRequest{AppID: "app-1", RunID: runID})
+	if !errors.Is(err, model.ErrRejected) || err.Error() != "no run "+runID || errors.Is(err, ErrNoAnswer) {
 		t.Fatalf("agent error: %v", err)
 	}
+}
 
-	// No answer within the bound.
-	disp.answer = nil
+// TestReadRunNoAnswer: no answer within the bound is ErrNoAnswer, not a
+// rejection.
+func TestReadRunNoAnswer(t *testing.T) {
+	uc := newExecUseCase(&answeringDispatcher{}, bothFeatures, nil)
 	uc.readRunWait = 20 * time.Millisecond
 	start := time.Now()
-	if _, err := uc.ReadRun(ctx, "srv-1", command.ExecGetRequest{AppID: "app-1", RunID: runID}); err == nil {
-		t.Fatal("no answer read as success")
+	_, err := uc.ReadRun(context.Background(), "srv-1", command.ExecGetRequest{AppID: "app-1", RunID: runID})
+	if !errors.Is(err, ErrNoAnswer) || errors.Is(err, model.ErrRejected) {
+		t.Fatalf("no answer: %v", err)
 	}
 	if time.Since(start) > 5*time.Second {
 		t.Fatal("the wait was not bounded")
+	}
+}
+
+// failingDispatcher cannot dispatch.
+type failingDispatcher struct{ err error }
+
+func (d failingDispatcher) Dispatch(context.Context, port.DispatchInput) (string, error) { return "", d.err }
+
+// TestReadRunDispatchErrorInternal: a dispatch failure stays an internal
+// error: neither a rejection nor ErrNoAnswer.
+func TestReadRunDispatchErrorInternal(t *testing.T) {
+	boom := errors.New("redis: connection refused")
+	uc := newExecUseCase(failingDispatcher{err: boom}, bothFeatures, nil)
+	_, err := uc.ReadRun(context.Background(), "srv-1", command.ExecGetRequest{AppID: "app-1", RunID: runID})
+	if !errors.Is(err, boom) || errors.Is(err, model.ErrRejected) || errors.Is(err, ErrNoAnswer) {
+		t.Fatalf("dispatch error: %v", err)
 	}
 }
 

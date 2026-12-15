@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -63,7 +64,9 @@ type Deps struct {
 	// command and settings usecases (ErrAgentTooOld) and skips save-app's
 	// check that an app declaring commands runs on an agent serving them.
 	Features port.ServerFeatures
-	Log      *logger.Logger
+	// ReadRunWait bounds ReadRun's wait for exec.get's answer (0: 15 s).
+	ReadRunWait time.Duration
+	Log         *logger.Logger
 }
 
 func NewUseCase(d *Deps) *UseCase {
@@ -77,7 +80,7 @@ func NewUseCase(d *Deps) *UseCase {
 		instances:      d.Instances,
 		serverSettings: d.ServerSettings,
 		features:       d.Features,
-		readRunWait:    readRunWait,
+		readRunWait:    cmp.Or(d.ReadRunWait, readRunWait),
 		log:            d.Log,
 	}
 }

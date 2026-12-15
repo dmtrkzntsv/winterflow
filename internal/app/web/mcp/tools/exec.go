@@ -3,6 +3,8 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -178,16 +180,22 @@ func (t *tools) runAppCommand(ctx context.Context, in runCommandInput) *sdk.Call
 		return withRunID(result(rec), runID)
 	}
 	f, err := t.follow(ctx, in.ServerID, command.ExecGetRequest{AppID: in.AppID, RunID: runID}, deadline)
-	if !f.read {
-		// The run started; its output could not be read in time.
-		f.resp.Run = started
-		v := viewRun(f)
-		if err != nil {
-			v.Hint = "the run started, but its output could not be read (" + err.Error() + "); " + v.Hint
-		}
-		return webmcp.JSONResult(v)
+	if f.read {
+		return webmcp.JSONResult(viewRun(f))
 	}
-	return webmcp.JSONResult(viewRun(f))
+	// The run started; its output was not read: answer the start's record.
+	f.resp.Run = started
+	v := viewRun(f)
+	switch {
+	case err != nil && webmcp.IsDomainError(err):
+		v.Hint = "the run started, but reading its output failed: " + err.Error() + ". " + v.Hint
+	case err != nil:
+		t.Log.Error("mcp: read a command run", "error", err, "run_id", runID)
+		v.Hint = "the run started, but reading its output failed. " + v.Hint
+	default:
+		v.Hint = "the run started; the server's agent did not answer a read of its output in time. " + v.Hint
+	}
+	return webmcp.JSONResult(v)
 }
 
 // withRunID adds the run's id to a start's answer once app.exec was sent:
@@ -224,23 +232,26 @@ func (t *tools) getAppCommandRun(ctx context.Context, in readRunInput) *sdk.Call
 	}
 	f, err := t.follow(ctx, in.ServerID,
 		command.ExecGetRequest{AppID: in.AppID, RunID: in.RunID, Offset: in.Offset}, time.Now().Add(t.Wait))
-	if !f.read {
-		if err == nil {
-			return webmcp.ErrorText("the run could not be read in time; try again")
-		}
-		return t.readError(err)
+	switch {
+	case f.read:
+		return webmcp.JSONResult(viewRun(f))
+	case err != nil:
+		// A bad request, an agent without app commands or the agent's own
+		// failure in its words; anything else as the other tools answer it.
+		return t.fail(err, "read the command run")
 	}
-	return webmcp.JSONResult(viewRun(f))
+	// No read was answered: nothing is known of the run but its id.
+	return webmcp.JSONResult(unansweredView{RunID: in.RunID, NextOffset: in.Offset,
+		Hint: fmt.Sprintf("the server's agent did not answer within %s; call get_app_command_run again with "+
+			"run_id %s and offset %d", t.Wait.Round(time.Second), in.RunID, in.Offset)})
 }
 
-// readError answers a failed exec.get: a domain error (a bad request, an
-// agent without app commands) as itself, else the agent's own words.
-func (t *tools) readError(err error) *sdk.CallToolResult {
-	if webmcp.IsDomainError(err) {
-		return webmcp.ErrorResult(err)
-	}
-	t.Log.Warn("mcp: read a command run", "error", err)
-	return webmcp.ErrorText(err.Error())
+// unansweredView is get_app_command_run's answer when no read was
+// answered: the run's id, where to read from, and how to ask again.
+type unansweredView struct {
+	RunID      string `json:"run_id"`
+	NextOffset int64  `json:"next_offset"`
+	Hint       string `json:"hint"`
 }
 
 // followed is what a follow read: the last answer (when read) and the
@@ -254,10 +265,12 @@ type followed struct {
 // follow reads a run with exec.get from req.Offset, every
 // execPollInterval, until a read has output, the run has ended, the
 // deadline passes (the read in flight included) or the client goes away.
-// Each read continues from the previous answer's next_offset. exec.get is
-// awaited through ReadRun, never recorded: its output reaches only this
-// caller. The error is the first read's failure, or a later one's (the
-// answer read before it is kept).
+// Each read continues from the previous answer's next_offset. A read the
+// agent did not answer in time (appuc.ErrNoAnswer) is no news: it polls on.
+// exec.get is awaited through ReadRun, never recorded: its output reaches
+// only this caller. The error is a read's failure (a domain error carries
+// the agent's words); one after an answered read is logged and the answer
+// kept.
 func (t *tools) follow(ctx context.Context, serverID string, req command.ExecGetRequest, deadline time.Time) (followed, error) {
 	var f followed
 	for {
@@ -265,18 +278,26 @@ func (t *tools) follow(ctx context.Context, serverID string, req command.ExecGet
 		resp, err := t.Apps.ReadRun(rctx, serverID, req)
 		ended := rctx.Err() != nil
 		cancel()
-		if err != nil {
-			if ended {
-				// The deadline passed or the client went away.
+		switch {
+		case err != nil && ended:
+			// The deadline passed or the client went away.
+			return f, nil
+		case errors.Is(err, appuc.ErrNoAnswer):
+			// No news yet: ask again.
+		case err != nil && f.read:
+			if !webmcp.IsDomainError(err) {
+				t.Log.Error("mcp: read a command run", "error", err, "run_id", req.RunID)
+			}
+			return f, nil
+		case err != nil:
+			return f, err
+		default:
+			f.resp, f.read = resp, true
+			f.dropped += resp.DroppedBytes
+			req.Offset = resp.NextOffset
+			if resp.Output != "" || runEnded(resp.Run.Status) {
 				return f, nil
 			}
-			return f, err
-		}
-		f.resp, f.read = resp, true
-		f.dropped += resp.DroppedBytes
-		req.Offset = resp.NextOffset
-		if resp.Output != "" || runEnded(resp.Run.Status) {
-			return f, nil
 		}
 		pause := min(execPollInterval, time.Until(deadline))
 		if pause <= 0 {

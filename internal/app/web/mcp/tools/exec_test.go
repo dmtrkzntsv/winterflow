@@ -1,7 +1,9 @@
 package tools_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -10,6 +12,9 @@ import (
 	"winterflow/internal/app/web/mcp/tools"
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/compose/xwinterflow"
+	"winterflow/internal/domain/port"
+	appuc "winterflow/internal/domain/usecase/app"
+	"winterflow/internal/infra/bootstrap"
 	"winterflow/internal/infra/db/dbtest"
 	"winterflow/internal/infra/transport/codec"
 )
@@ -431,5 +436,110 @@ func TestRunAppCommandStartedByFallback(t *testing.T) {
 	}, &out)
 	if r := started(); len(r) != 1 || r[0].StartedBy != "mcp:session" {
 		t.Fatalf("app.exec requests = %+v", r)
+	}
+}
+
+// execUseCase is the app usecase over the core's deps, with dispatcher
+// (nil: the core's) and ReadRun's wait shortened to readWait.
+func execUseCase(core *bootstrap.Deps, dispatcher port.CommandDispatcher, readWait time.Duration) *appuc.UseCase {
+	if dispatcher == nil {
+		dispatcher = core.CommandDispatcher
+	}
+	return appuc.NewUseCase(&appuc.Deps{
+		CommandDispatcher: dispatcher, AppRepository: core.AppRepository, AppDomainRepository: core.AppDomainRepository,
+		ServerDomainRepository: core.ServerDomainRepository, ServerStorageRepository: core.ServerStorageRepository,
+		Servers: core.ServerRepository, ServerSettings: core.ServerSettingsRepository, Features: core.ServerRepository,
+		ReadRunWait: readWait, Log: testLog,
+	})
+}
+
+// TestGetRunPollsPastNoAnswer: a read the agent does not answer in time is
+// no news; the call polls on and answers the output that comes later.
+func TestGetRunPollsPastNoAnswer(t *testing.T) {
+	fastPoll(t)
+	e := newEnvCore(t, nil, func(d *tools.Deps, core *bootstrap.Deps) { d.Apps = execUseCase(core, nil, 100*time.Millisecond) })
+	alice := e.newUser(t, "alice@example.test")
+	e.withExec(t, alice)
+	var (
+		mu    sync.Mutex
+		calls int
+	)
+	e.agent.on(command.TypeExecGet, func(raw json.RawMessage) reply {
+		mu.Lock()
+		calls++
+		first := calls == 1
+		mu.Unlock()
+		if first {
+			time.Sleep(300 * time.Millisecond) // past ReadRun's wait
+		}
+		var in command.ExecGetRequest
+		_ = codec.DecodePayload(raw, &in)
+		return reply{Payload: command.ExecGetResponse{Run: command.Run{RunID: in.RunID, Status: command.RunRunning,
+			OutputBytes: 2}, Output: "hi", NextOffset: 2}}
+	})
+	var out execAnswer
+	ok(t, e.session(t, alice), "get_app_command_run", map[string]any{
+		"server_id": alice.serverID, "app_id": "app-1", "run_id": "run-00000001",
+	}, &out)
+	mu.Lock()
+	n := calls
+	mu.Unlock()
+	if out.Output != "hi" || out.NextOffset != 2 || n < 2 {
+		t.Fatalf("answer %+v after %d reads", out, n)
+	}
+}
+
+// TestGetRunNoAnswerToDeadline: no read answered within the call's wait
+// answers the run_id and how to ask again, without a status.
+func TestGetRunNoAnswerToDeadline(t *testing.T) {
+	fastPoll(t)
+	e := newEnvCore(t, nil, func(d *tools.Deps, core *bootstrap.Deps) { d.Apps = execUseCase(core, nil, 100*time.Millisecond) })
+	alice := e.newUser(t, "alice@example.test")
+	e.withExec(t, alice)
+	outputs(e, command.ExecGetResponse{Run: runningRun(0)})
+	e.agent.delay(command.TypeExecGet, 10*time.Second)
+	s := e.session(t, alice)
+	start := time.Now()
+	text, isErr := call(t, s, "get_app_command_run", map[string]any{
+		"server_id": alice.serverID, "app_id": "app-1", "run_id": "run-00000001", "offset": 7,
+	})
+	if d := time.Since(start); d < wait || d > wait+3*time.Second {
+		t.Fatalf("answered after %s, want about %s", d, wait)
+	}
+	var out map[string]any
+	if isErr || json.Unmarshal([]byte(text), &out) != nil {
+		t.Fatalf("answer = %q (isError %v)", text, isErr)
+	}
+	hint, _ := out["hint"].(string)
+	if out["run_id"] != "run-00000001" || out["next_offset"] != float64(7) || out["status"] != nil ||
+		!strings.Contains(hint, "did not answer") || !strings.Contains(hint, "get_app_command_run") {
+		t.Fatalf("answer = %s", text)
+	}
+}
+
+// failingExecGet fails every exec.get dispatch with an internal error.
+type failingExecGet struct{ port.CommandDispatcher }
+
+func (d failingExecGet) Dispatch(ctx context.Context, in port.DispatchInput) (string, error) {
+	if in.Type == command.TypeExecGet {
+		return "", errors.New("redis: dial tcp 10.0.0.7:6380: secret internal detail")
+	}
+	return d.CommandDispatcher.Dispatch(ctx, in)
+}
+
+// TestGetRunInternalErrorHidden: an internal failure reads as the other
+// tools answer one, without its text.
+func TestGetRunInternalErrorHidden(t *testing.T) {
+	e := newEnvCore(t, nil, func(d *tools.Deps, core *bootstrap.Deps) {
+		d.Apps = execUseCase(core, failingExecGet{core.CommandDispatcher}, 0)
+	})
+	alice := e.newUser(t, "alice@example.test")
+	e.withExec(t, alice)
+	text, isErr := call(t, e.session(t, alice), "get_app_command_run", map[string]any{
+		"server_id": alice.serverID, "app_id": "app-1", "run_id": "run-00000001",
+	})
+	if !isErr || strings.Contains(text, "redis") || strings.Contains(text, "secret internal detail") ||
+		text != "failed to read the command run" {
+		t.Fatalf("answer = %q (isError %v)", text, isErr)
 	}
 }

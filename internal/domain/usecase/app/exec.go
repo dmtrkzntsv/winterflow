@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 
 	"winterflow/internal/domain/command"
@@ -15,6 +14,10 @@ import (
 // ErrAgentTooOld refuses a request the server's agent does not serve: it
 // did not report the feature it needs (a 400).
 var ErrAgentTooOld = model.Rejected("update the server's agent to use this")
+
+// ErrNoAnswer is ReadRun's answer when the agent did not answer exec.get
+// within its wait (15 s): no news, not a failure of the run; ask again.
+var ErrNoAnswer = errors.New("the server's agent did not answer in time")
 
 const (
 	// execStartWait is how long the API awaits an app.exec answer: the
@@ -82,7 +85,11 @@ func (uc *UseCase) GetRun(ctx context.Context, userID, serverID string, req comm
 
 // ReadRun is GetRun awaited: dispatched for no user (the answer reaches no
 // SSE stream), waiting at most 15 s for it. The caller has checked the
-// server's ownership.
+// server's ownership. Its errors: a bad request, an agent without the
+// feature and the agent's own failure (its text unchanged) are
+// model.Rejected; no answer in time is ErrNoAnswer; ctx's end is ctx.Err();
+// anything else (dispatching, the feature lookup, an unreadable answer) is
+// an internal error.
 func (uc *UseCase) ReadRun(ctx context.Context, serverID string, req command.ExecGetRequest) (command.ExecGetResponse, error) {
 	if err := uc.checkExec(ctx, serverID, req); err != nil {
 		return command.ExecGetResponse{}, err
@@ -98,10 +105,10 @@ func (uc *UseCase) ReadRun(ctx context.Context, serverID string, req command.Exe
 		if err := ctx.Err(); err != nil {
 			return command.ExecGetResponse{}, err
 		}
-		return command.ExecGetResponse{}, fmt.Errorf("the agent did not answer within %s", uc.readRunWait)
+		return command.ExecGetResponse{}, ErrNoAnswer
 	}
 	if err := res.Err(); err != nil {
-		return command.ExecGetResponse{}, err
+		return command.ExecGetResponse{}, model.Rejected(err.Error())
 	}
 	var out command.ExecGetResponse
 	if err := json.Unmarshal(res.Payload, &out); err != nil {

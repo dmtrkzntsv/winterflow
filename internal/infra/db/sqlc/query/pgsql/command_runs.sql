@@ -1,0 +1,83 @@
+-- The history of app command runs (command_runs).
+
+-- name: LockAppOnServer :one
+-- LockAppOnServer reads the app's row on the server inside a run write's
+-- transaction: it is the existence check and serializes the writes (and
+-- the pruning) of one app.
+SELECT app_id FROM apps WHERE app_id = $1 AND server_id = $2
+FOR UPDATE;
+
+-- name: UpsertCommandRun :exec
+-- A later start replaces the row; the same start is overwritten by an
+-- ended record, and by a live one only while the row is live; an earlier
+-- start changes nothing.
+INSERT INTO command_runs (
+    server_id, app_id, run_id, command, service, argv, argv_truncated, run_user, workdir, variables,
+    status, exit_code, started_at, ended_at, timeout_seconds, output_bytes, truncated, output_lost,
+    error, started_by, started_by_user
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+ON CONFLICT (server_id, app_id, run_id) DO UPDATE
+SET command = EXCLUDED.command,
+    service = EXCLUDED.service,
+    argv = EXCLUDED.argv,
+    argv_truncated = EXCLUDED.argv_truncated,
+    run_user = EXCLUDED.run_user,
+    workdir = EXCLUDED.workdir,
+    variables = EXCLUDED.variables,
+    status = EXCLUDED.status,
+    exit_code = EXCLUDED.exit_code,
+    started_at = EXCLUDED.started_at,
+    ended_at = EXCLUDED.ended_at,
+    timeout_seconds = EXCLUDED.timeout_seconds,
+    output_bytes = EXCLUDED.output_bytes,
+    truncated = EXCLUDED.truncated,
+    output_lost = EXCLUDED.output_lost,
+    error = EXCLUDED.error,
+    started_by = EXCLUDED.started_by,
+    started_by_user = EXCLUDED.started_by_user
+WHERE EXCLUDED.started_at > command_runs.started_at
+   OR (EXCLUDED.started_at = command_runs.started_at
+       AND (EXCLUDED.ended_at IS NOT NULL OR command_runs.ended_at IS NULL));
+
+-- name: ListLiveCommandRuns :many
+SELECT app_id, run_id, started_at FROM command_runs
+WHERE server_id = $1 AND ended_at IS NULL
+ORDER BY app_id, run_id;
+
+-- name: MarkCommandRunLost :execrows
+UPDATE command_runs
+SET status = 'lost', ended_at = sqlc.arg(ended_at), error = sqlc.arg(error)
+WHERE server_id = sqlc.arg(server_id) AND app_id = sqlc.arg(app_id) AND run_id = sqlc.arg(run_id)
+  AND started_at = sqlc.arg(started_at) AND ended_at IS NULL;
+
+-- name: PruneCommandRuns :execrows
+-- Deletes the app's ended runs beyond the newest keep.
+DELETE FROM command_runs
+WHERE command_runs.server_id = sqlc.arg(server_id) AND command_runs.app_id = sqlc.arg(app_id)
+  AND command_runs.ended_at IS NOT NULL
+  AND command_runs.run_id NOT IN (
+    SELECT k.run_id FROM command_runs AS k
+    WHERE k.server_id = sqlc.arg(server_id) AND k.app_id = sqlc.arg(app_id) AND k.ended_at IS NOT NULL
+    ORDER BY k.started_at DESC, k.run_id DESC
+    LIMIT sqlc.arg(keep)::bigint
+  );
+
+-- name: ListCommandRuns :many
+-- The runs on the servers of the user's organizations (the scope
+-- UserOwnsServer checks), newest first, after the cursor. An empty
+-- server or app id is no filter; live picks live or ended runs. The ids
+-- are compared as uuid, so the caller passes only valid ones.
+SELECT r.server_id, r.app_id, r.run_id, r.command, r.service, r.argv, r.argv_truncated, r.run_user,
+       r.workdir, r.variables, r.status, r.exit_code, r.started_at, r.ended_at, r.timeout_seconds,
+       r.output_bytes, r.truncated, r.output_lost, r.error, r.started_by, r.started_by_user
+FROM command_runs AS r
+JOIN servers AS s ON s.server_id = r.server_id
+WHERE s.organization_id IN (SELECT organization_id FROM organization_users WHERE user_id = sqlc.arg(user_id))
+  AND (sqlc.arg(server_id)::text = '' OR r.server_id = NULLIF(sqlc.arg(server_id)::text, '')::uuid)
+  AND (sqlc.arg(app_id)::text = '' OR r.app_id = NULLIF(sqlc.arg(app_id)::text, '')::uuid)
+  AND (r.ended_at IS NULL) = sqlc.arg(live)::boolean
+  AND (r.started_at, r.server_id, r.app_id, r.run_id)
+      < (sqlc.arg(c_started_at)::bigint, sqlc.arg(c_server_id)::uuid,
+         sqlc.arg(c_app_id)::uuid, sqlc.arg(c_run_id)::text)
+ORDER BY r.started_at DESC, r.server_id DESC, r.app_id DESC, r.run_id DESC
+LIMIT sqlc.arg(row_limit)::bigint;

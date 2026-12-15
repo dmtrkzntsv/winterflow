@@ -25,8 +25,8 @@ func (r recordingAppRepo) SaveApp(_ context.Context, a model.App) error {
 	return nil
 }
 
-func (r recordingAppRepo) DeleteApp(_ context.Context, id string) error {
-	*r.events = append(*r.events, "delete "+id)
+func (r recordingAppRepo) DeleteApp(_ context.Context, serverID, id string) error {
+	*r.events = append(*r.events, "delete "+serverID+"/"+id)
 	return nil
 }
 
@@ -68,7 +68,7 @@ func TestObserversRunAfterTheDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	disp.last().OnResult(port.CommandResult{Success: true})
-	want := "persist a1 template=t1,observe ok,observe fail,observe ok,delete a1,observe ok"
+	want := "persist a1 template=t1,observe ok,observe fail,observe ok,delete srv/a1,observe ok"
 	if got := strings.Join(events, ","); got != want {
 		t.Fatalf("events = %s\nwant     %s", got, want)
 	}

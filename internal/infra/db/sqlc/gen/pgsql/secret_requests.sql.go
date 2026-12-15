@@ -86,7 +86,7 @@ func (q *Queries) ExpireSecretRequests(ctx context.Context, now *types.DateTime)
 
 const getSecretRequest = `-- name: GetSecretRequest :one
 SELECT id, org_id, server_id, app_id, created_by, names, notes, message, token_hash, status, ciphertexts,
-       created_at, expires_at, submitted_at, used_at, ended_at, claim_id, claimed_until
+       created_at, expires_at, submitted_at, used_at, ended_at, claim_id, claimed_until, purpose
 FROM secret_requests
 WHERE id = $1 AND org_id = $2
 `
@@ -118,13 +118,14 @@ func (q *Queries) GetSecretRequest(ctx context.Context, arg GetSecretRequestPara
 		&i.EndedAt,
 		&i.ClaimID,
 		&i.ClaimedUntil,
+		&i.Purpose,
 	)
 	return i, err
 }
 
 const getSecretRequestByTokenHash = `-- name: GetSecretRequestByTokenHash :one
 SELECT id, org_id, server_id, app_id, created_by, names, notes, message, token_hash, status, ciphertexts,
-       created_at, expires_at, submitted_at, used_at, ended_at, claim_id, claimed_until
+       created_at, expires_at, submitted_at, used_at, ended_at, claim_id, claimed_until, purpose
 FROM secret_requests
 WHERE token_hash = $1
 `
@@ -151,14 +152,15 @@ func (q *Queries) GetSecretRequestByTokenHash(ctx context.Context, tokenHash str
 		&i.EndedAt,
 		&i.ClaimID,
 		&i.ClaimedUntil,
+		&i.Purpose,
 	)
 	return i, err
 }
 
 const insertSecretRequest = `-- name: InsertSecretRequest :exec
 
-INSERT INTO secret_requests (id, org_id, server_id, app_id, created_by, names, notes, message, token_hash, status, created_at, expires_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $10, $11)
+INSERT INTO secret_requests (id, org_id, server_id, app_id, created_by, names, notes, message, token_hash, status, created_at, expires_at, purpose)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $10, $11, $12)
 `
 
 type InsertSecretRequestParams struct {
@@ -173,6 +175,7 @@ type InsertSecretRequestParams struct {
 	TokenHash string
 	CreatedAt types.DateTime
 	ExpiresAt types.DateTime
+	Purpose   string
 }
 
 // Secret links (secret_requests).
@@ -189,6 +192,7 @@ func (q *Queries) InsertSecretRequest(ctx context.Context, arg InsertSecretReque
 		arg.TokenHash,
 		arg.CreatedAt,
 		arg.ExpiresAt,
+		arg.Purpose,
 	)
 	return err
 }

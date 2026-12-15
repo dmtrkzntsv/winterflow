@@ -38,7 +38,7 @@ func (f *fakeAppRepo) GetApp(context.Context, string) (model.App, error) {
 	return model.App{}, model.ErrAppNotFound
 }
 func (f *fakeAppRepo) SaveApp(context.Context, model.App) error            { return nil }
-func (f *fakeAppRepo) DeleteApp(context.Context, string) error             { return nil }
+func (f *fakeAppRepo) DeleteApp(context.Context, string, string) error     { return nil }
 func (f *fakeAppRepo) RenameApp(context.Context, string, string) error     { return nil }
 func (f *fakeAppRepo) SyncApps(context.Context, string, []model.App) error { return nil }
 

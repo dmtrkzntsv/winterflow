@@ -8,6 +8,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
+
+	"github.com/google/uuid"
 
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
@@ -21,6 +24,8 @@ type (
 	appRow       = sqlitegen.App
 	upsertParams = sqlitegen.UpsertAppParams
 	renameParams = sqlitegen.RenameAppParams
+	scopeParams  = sqlitegen.DeleteAppParams
+	lockParams   = sqlitegen.LockAppOnServerParams
 )
 
 type querier interface {
@@ -28,12 +33,13 @@ type querier interface {
 	ListAppIDsByServer(ctx context.Context, db backend.DBTX, serverID string) ([]string, error)
 	GetApp(ctx context.Context, db backend.DBTX, appID string) (appRow, error)
 	UpsertApp(ctx context.Context, db backend.DBTX, p upsertParams) error
-	DeleteApp(ctx context.Context, db backend.DBTX, appID string) error
+	LockAppOnServer(ctx context.Context, db backend.DBTX, p lockParams) (string, error)
+	DeleteApp(ctx context.Context, db backend.DBTX, p scopeParams) error
 	RenameApp(ctx context.Context, db backend.DBTX, p renameParams) error
-	DeleteMetricSamplesByApp(ctx context.Context, db backend.DBTX, appID string) error
-	DeleteAlertOverridesByApp(ctx context.Context, db backend.DBTX, appID string) error
-	DeleteAlertStatesByApp(ctx context.Context, db backend.DBTX, appID string) error
-	DeleteAlertEventsByApp(ctx context.Context, db backend.DBTX, appID string) error
+	DeleteMetricSamplesByApp(ctx context.Context, db backend.DBTX, p scopeParams) error
+	DeleteAlertOverridesByApp(ctx context.Context, db backend.DBTX, p scopeParams) error
+	DeleteAlertStatesByApp(ctx context.Context, db backend.DBTX, p scopeParams) error
+	DeleteAlertEventsByApp(ctx context.Context, db backend.DBTX, p scopeParams) error
 }
 
 // Repo is the apps repository.
@@ -41,6 +47,8 @@ type Repo struct {
 	tx  *backend.TxManager
 	q   querier
 	log *logger.Logger
+	// uuidIDs: ids are compared as uuid (Postgres).
+	uuidIDs bool
 }
 
 var _ port.AppRepository = (*Repo)(nil)
@@ -51,7 +59,7 @@ func New(tx *backend.TxManager, driver string, log *logger.Logger) (*Repo, error
 	case backend.SQLite:
 		return &Repo{tx: tx, q: sqliteQuerier{}, log: log}, nil
 	case backend.Postgres:
-		return &Repo{tx: tx, q: pgsqlQuerier{}, log: log}, nil
+		return &Repo{tx: tx, q: pgsqlQuerier{}, log: log, uuidIDs: true}, nil
 	}
 	return nil, fmt.Errorf("app repository: unknown database driver %q", driver)
 }
@@ -88,34 +96,53 @@ func (r *Repo) SaveApp(ctx context.Context, a model.App) error {
 	return r.q.UpsertApp(ctx, r.tx.Querier(ctx), upsertFor(a))
 }
 
-// DeleteApp removes the app row with its monitoring samples and alert
-// overrides, states and history in one transaction (no error when it does
-// not exist).
-func (r *Repo) DeleteApp(ctx context.Context, appID string) error {
+// DeleteApp removes the app's row on serverID with its monitoring samples,
+// alert overrides, states and history in one transaction; its runs go with
+// the row (ON DELETE CASCADE). Nothing happens when serverID has no such app,
+// so a delete addressed to one server never touches another's app.
+func (r *Repo) DeleteApp(ctx context.Context, serverID, appID string) error {
 	return r.tx.WithTx(ctx, func(ctx context.Context) error {
-		return r.deleteApp(ctx, appID)
+		return r.deleteApp(ctx, serverID, appID)
 	})
 }
 
-// deleteApp drops the app's samples and alert data, then the row; ctx must
-// carry the caller's transaction. An empty id is a no-op: app_id = ""
-// marks the servers' own metric rows and alert targets.
-func (r *Repo) deleteApp(ctx context.Context, appID string) error {
-	if appID == "" {
+// deleteApp locks the app's row on serverID, then drops its samples and
+// alert data and the row; ctx must carry the caller's transaction. An empty
+// id is a no-op: app_id = "" marks the servers' own metric rows and alert
+// targets. Every statement is scoped by server.
+func (r *Repo) deleteApp(ctx context.Context, serverID, appID string) error {
+	if appID == "" || !r.validID(serverID) || !r.validID(appID) {
 		return nil
 	}
 	q := r.tx.Querier(ctx)
-	for _, del := range []func(context.Context, backend.DBTX, string) error{
+	if _, err := r.q.LockAppOnServer(ctx, q, lockParams{AppID: appID, ServerID: serverID}); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	p := scopeParams{ServerID: serverID, AppID: appID}
+	for _, del := range []func(context.Context, backend.DBTX, scopeParams) error{
 		r.q.DeleteMetricSamplesByApp,
 		r.q.DeleteAlertOverridesByApp,
 		r.q.DeleteAlertStatesByApp,
 		r.q.DeleteAlertEventsByApp,
 	} {
-		if err := del(ctx, q, appID); err != nil {
+		if err := del(ctx, q, p); err != nil {
 			return err
 		}
 	}
-	return r.q.DeleteApp(ctx, q, appID)
+	return r.q.DeleteApp(ctx, q, p)
+}
+
+// validID reports whether id can name a row: Postgres compares app and
+// server ids as uuid, so anything else could only fail the statement.
+func (r *Repo) validID(id string) bool {
+	if !r.uuidIDs {
+		return true
+	}
+	_, err := uuid.Parse(id)
+	return err == nil && len(id) == 36
 }
 
 // RenameApp sets the app's name (no error when it does not exist).
@@ -128,23 +155,35 @@ func (r *Repo) RenameApp(ctx context.Context, appID, name string) error {
 // has, in one transaction.
 func (r *Repo) SyncApps(ctx context.Context, serverID string, apps []model.App) error {
 	return r.tx.WithTx(ctx, func(ctx context.Context) error {
-		keep := make(map[string]bool, len(apps))
+		keep := make(map[string]model.App, len(apps))
 		for _, a := range apps {
 			a.ServerID = serverID
-			if err := r.q.UpsertApp(ctx, r.tx.Querier(ctx), upsertFor(a)); err != nil {
-				return err
-			}
-			keep[a.ID] = true
+			keep[a.ID] = a
 		}
-		ids, err := r.q.ListAppIDsByServer(ctx, r.tx.Querier(ctx), serverID)
+		stored, err := r.q.ListAppIDsByServer(ctx, r.tx.Querier(ctx), serverID)
 		if err != nil {
 			return err
 		}
+		// One pass in app id order: apps rows are locked in that order, as
+		// the run history's writes lock them, so the two never deadlock.
+		ids := make([]string, 0, len(keep)+len(stored))
+		for id := range keep {
+			ids = append(ids, id)
+		}
+		for _, id := range stored {
+			if _, ok := keep[id]; !ok {
+				ids = append(ids, id)
+			}
+		}
+		sort.Strings(ids)
 		for _, id := range ids {
-			if keep[id] {
+			if a, ok := keep[id]; ok {
+				if err := r.q.UpsertApp(ctx, r.tx.Querier(ctx), upsertFor(a)); err != nil {
+					return err
+				}
 				continue
 			}
-			if err := r.deleteApp(ctx, id); err != nil {
+			if err := r.deleteApp(ctx, serverID, id); err != nil {
 				return err
 			}
 		}

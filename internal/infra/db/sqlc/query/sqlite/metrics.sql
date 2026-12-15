@@ -24,4 +24,4 @@ ORDER BY server_id ASC, app_id ASC, bucket_start ASC;
 DELETE FROM metric_samples WHERE tier = ? AND bucket_start < ?;
 
 -- name: DeleteMetricSamplesByApp :exec
-DELETE FROM metric_samples WHERE app_id = ?;
+DELETE FROM metric_samples WHERE server_id = ? AND app_id = ?;

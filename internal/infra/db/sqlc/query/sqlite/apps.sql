@@ -22,7 +22,7 @@ SET name = excluded.name,
     template_id = excluded.template_id;
 
 -- name: DeleteApp :exec
-DELETE FROM apps WHERE app_id = ?;
+DELETE FROM apps WHERE server_id = ? AND app_id = ?;
 
 -- name: RenameApp :exec
 UPDATE apps SET name = ? WHERE app_id = ?;

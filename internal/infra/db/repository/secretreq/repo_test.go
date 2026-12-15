@@ -243,3 +243,40 @@ func TestDispatched(t *testing.T) {
 		t.Fatalf("use after the sweep = %v, %v", ok, err)
 	}
 }
+
+func TestSecretRequestPurpose(t *testing.T) {
+	d := dbtest.Open(t)
+	dbtest.SeedServer(t, d, org, server)
+	dbtest.SeedMember(t, d, user, org)
+	r, err := New(d.Tx, d.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	id := dbtest.ID(10)
+	if err := r.Create(ctx, model.SecretRequest{
+		ID: id, OrgID: org, ServerID: server, AppID: "app-1", CreatedBy: user, Purpose: model.SecretForRun,
+		Names: []string{"PASS"}, Message: "m", CreatedAt: t0, ExpiresAt: t0.Add(24 * time.Hour),
+	}, "hash-run"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.GetByTokenHash(ctx, "hash-run"); err != nil || got.Purpose != model.SecretForRun {
+		t.Fatalf("by token = %q, %v", got.Purpose, err)
+	}
+	if ok, err := r.Submit(ctx, id, map[string]string{"PASS": "c"}, t0.Add(time.Hour), t0.Add(25*time.Hour)); err != nil || !ok {
+		t.Fatalf("submit = %v, %v", ok, err)
+	}
+	if got, err := r.Get(ctx, org, id); err != nil || got.Purpose != model.SecretForRun || got.Status != model.SecretSubmitted {
+		t.Fatalf("by id = %q %q, %v", got.Purpose, got.Status, err)
+	}
+
+	// No purpose given, and a row from before purposes: save.
+	create(t, r, dbtest.ID(11), "hash-save", "", t0)
+	dbtest.Exec(t, d, `INSERT INTO secret_requests (id, org_id, server_id, created_by, names, notes, message, token_hash, status, expires_at)
+		VALUES (?, ?, ?, ?, '[]', '{}', '', 'hash-old', 'pending', ?)`, dbtest.ID(12), org, server, user, "2026-10-02 12:00:00")
+	for _, hash := range []string{"hash-save", "hash-old"} {
+		if got, err := r.GetByTokenHash(ctx, hash); err != nil || got.Purpose != model.SecretForSave {
+			t.Fatalf("%s = %q, %v", hash, got.Purpose, err)
+		}
+	}
+}

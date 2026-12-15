@@ -127,6 +127,30 @@ type CommandResult struct {
 	FinishedAt *types.DateTime
 }
 
+type CommandRun struct {
+	ServerID       string
+	AppID          string
+	RunID          string
+	Command        string
+	Service        string
+	Argv           string
+	ArgvTruncated  bool
+	RunUser        string
+	Workdir        string
+	Variables      string
+	Status         string
+	ExitCode       *int64
+	StartedAt      int64
+	EndedAt        *int64
+	TimeoutSeconds int64
+	OutputBytes    int64
+	Truncated      bool
+	OutputLost     bool
+	Error          string
+	StartedBy      string
+	StartedByUser  string
+}
+
 type HubCertificate struct {
 	Fingerprint string
 	HubID       string
@@ -275,6 +299,7 @@ type SecretRequest struct {
 	EndedAt      *types.DateTime
 	ClaimID      *string
 	ClaimedUntil *types.DateTime
+	Purpose      string
 }
 
 type Server struct {

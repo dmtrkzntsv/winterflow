@@ -36,26 +36,30 @@ func (pgsqlQuerier) UpsertApp(ctx context.Context, db backend.DBTX, p upsertPara
 	return pgsqlgen.New(db).UpsertApp(ctx, pgsqlgen.UpsertAppParams(p))
 }
 
-func (pgsqlQuerier) DeleteApp(ctx context.Context, db backend.DBTX, appID string) error {
-	return pgsqlgen.New(db).DeleteApp(ctx, appID)
+func (pgsqlQuerier) DeleteApp(ctx context.Context, db backend.DBTX, p scopeParams) error {
+	return pgsqlgen.New(db).DeleteApp(ctx, pgsqlgen.DeleteAppParams(p))
 }
 
 func (pgsqlQuerier) RenameApp(ctx context.Context, db backend.DBTX, p renameParams) error {
 	return pgsqlgen.New(db).RenameApp(ctx, pgsqlgen.RenameAppParams(p))
 }
 
-func (pgsqlQuerier) DeleteMetricSamplesByApp(ctx context.Context, db backend.DBTX, appID string) error {
-	return pgsqlgen.New(db).DeleteMetricSamplesByApp(ctx, appID)
+func (pgsqlQuerier) DeleteMetricSamplesByApp(ctx context.Context, db backend.DBTX, p scopeParams) error {
+	return pgsqlgen.New(db).DeleteMetricSamplesByApp(ctx, pgsqlgen.DeleteMetricSamplesByAppParams(p))
 }
 
-func (pgsqlQuerier) DeleteAlertOverridesByApp(ctx context.Context, db backend.DBTX, appID string) error {
-	return pgsqlgen.New(db).DeleteAlertOverridesByApp(ctx, appID)
+func (pgsqlQuerier) DeleteAlertOverridesByApp(ctx context.Context, db backend.DBTX, p scopeParams) error {
+	return pgsqlgen.New(db).DeleteAlertOverridesByApp(ctx, pgsqlgen.DeleteAlertOverridesByAppParams(p))
 }
 
-func (pgsqlQuerier) DeleteAlertStatesByApp(ctx context.Context, db backend.DBTX, appID string) error {
-	return pgsqlgen.New(db).DeleteAlertStatesByApp(ctx, appID)
+func (pgsqlQuerier) DeleteAlertStatesByApp(ctx context.Context, db backend.DBTX, p scopeParams) error {
+	return pgsqlgen.New(db).DeleteAlertStatesByApp(ctx, pgsqlgen.DeleteAlertStatesByAppParams(p))
 }
 
-func (pgsqlQuerier) DeleteAlertEventsByApp(ctx context.Context, db backend.DBTX, appID string) error {
-	return pgsqlgen.New(db).DeleteAlertEventsByApp(ctx, appID)
+func (pgsqlQuerier) DeleteAlertEventsByApp(ctx context.Context, db backend.DBTX, p scopeParams) error {
+	return pgsqlgen.New(db).DeleteAlertEventsByApp(ctx, pgsqlgen.DeleteAlertEventsByAppParams(p))
+}
+
+func (pgsqlQuerier) LockAppOnServer(ctx context.Context, db backend.DBTX, p lockParams) (string, error) {
+	return pgsqlgen.New(db).LockAppOnServer(ctx, pgsqlgen.LockAppOnServerParams(p))
 }

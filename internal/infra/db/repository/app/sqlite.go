@@ -27,26 +27,30 @@ func (sqliteQuerier) UpsertApp(ctx context.Context, db backend.DBTX, p upsertPar
 	return sqlitegen.New(db).UpsertApp(ctx, p)
 }
 
-func (sqliteQuerier) DeleteApp(ctx context.Context, db backend.DBTX, appID string) error {
-	return sqlitegen.New(db).DeleteApp(ctx, appID)
+func (sqliteQuerier) DeleteApp(ctx context.Context, db backend.DBTX, p scopeParams) error {
+	return sqlitegen.New(db).DeleteApp(ctx, sqlitegen.DeleteAppParams(p))
 }
 
 func (sqliteQuerier) RenameApp(ctx context.Context, db backend.DBTX, p renameParams) error {
 	return sqlitegen.New(db).RenameApp(ctx, p)
 }
 
-func (sqliteQuerier) DeleteMetricSamplesByApp(ctx context.Context, db backend.DBTX, appID string) error {
-	return sqlitegen.New(db).DeleteMetricSamplesByApp(ctx, appID)
+func (sqliteQuerier) DeleteMetricSamplesByApp(ctx context.Context, db backend.DBTX, p scopeParams) error {
+	return sqlitegen.New(db).DeleteMetricSamplesByApp(ctx, sqlitegen.DeleteMetricSamplesByAppParams(p))
 }
 
-func (sqliteQuerier) DeleteAlertOverridesByApp(ctx context.Context, db backend.DBTX, appID string) error {
-	return sqlitegen.New(db).DeleteAlertOverridesByApp(ctx, appID)
+func (sqliteQuerier) DeleteAlertOverridesByApp(ctx context.Context, db backend.DBTX, p scopeParams) error {
+	return sqlitegen.New(db).DeleteAlertOverridesByApp(ctx, sqlitegen.DeleteAlertOverridesByAppParams(p))
 }
 
-func (sqliteQuerier) DeleteAlertStatesByApp(ctx context.Context, db backend.DBTX, appID string) error {
-	return sqlitegen.New(db).DeleteAlertStatesByApp(ctx, appID)
+func (sqliteQuerier) DeleteAlertStatesByApp(ctx context.Context, db backend.DBTX, p scopeParams) error {
+	return sqlitegen.New(db).DeleteAlertStatesByApp(ctx, sqlitegen.DeleteAlertStatesByAppParams(p))
 }
 
-func (sqliteQuerier) DeleteAlertEventsByApp(ctx context.Context, db backend.DBTX, appID string) error {
-	return sqlitegen.New(db).DeleteAlertEventsByApp(ctx, appID)
+func (sqliteQuerier) DeleteAlertEventsByApp(ctx context.Context, db backend.DBTX, p scopeParams) error {
+	return sqlitegen.New(db).DeleteAlertEventsByApp(ctx, sqlitegen.DeleteAlertEventsByAppParams(p))
+}
+
+func (sqliteQuerier) LockAppOnServer(ctx context.Context, db backend.DBTX, p lockParams) (string, error) {
+	return sqlitegen.New(db).LockAppOnServer(ctx, p)
 }

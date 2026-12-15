@@ -99,6 +99,12 @@ sql:
             go_type:
               type: "int64"
               pointer: true
+          # Nullable BIGINT (command_runs.ended_at, Unix milliseconds).
+          - db_type: "pg_catalog.int8"
+            nullable: true
+            go_type:
+              type: "int64"
+              pointer: true
           - db_type: "pg_catalog.float8"
             nullable: true
             go_type:

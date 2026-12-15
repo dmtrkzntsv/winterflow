@@ -29,6 +29,20 @@ func (q *Queries) DeleteAppDomainsByServer(ctx context.Context, serverID string)
 	return err
 }
 
+const deleteAppDomainsByServerApp = `-- name: DeleteAppDomainsByServerApp :exec
+DELETE FROM app_domains WHERE server_id = ? AND app_id = ?
+`
+
+type DeleteAppDomainsByServerAppParams struct {
+	ServerID string
+	AppID    string
+}
+
+func (q *Queries) DeleteAppDomainsByServerApp(ctx context.Context, arg DeleteAppDomainsByServerAppParams) error {
+	_, err := q.db.ExecContext(ctx, deleteAppDomainsByServerApp, arg.ServerID, arg.AppID)
+	return err
+}
+
 const getDomainClaim = `-- name: GetDomainClaim :one
 
 SELECT d.domain, d.app_id, d.server_id, COALESCE(a.name, '') AS app_name

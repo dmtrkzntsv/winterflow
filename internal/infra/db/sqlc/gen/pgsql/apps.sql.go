@@ -12,11 +12,16 @@ import (
 )
 
 const deleteApp = `-- name: DeleteApp :exec
-DELETE FROM apps WHERE app_id = $1
+DELETE FROM apps WHERE server_id = $1 AND app_id = $2
 `
 
-func (q *Queries) DeleteApp(ctx context.Context, appID string) error {
-	_, err := q.db.ExecContext(ctx, deleteApp, appID)
+type DeleteAppParams struct {
+	ServerID string
+	AppID    string
+}
+
+func (q *Queries) DeleteApp(ctx context.Context, arg DeleteAppParams) error {
+	_, err := q.db.ExecContext(ctx, deleteApp, arg.ServerID, arg.AppID)
 	return err
 }
 

@@ -29,7 +29,7 @@ type noopAppRepo struct{}
 func (noopAppRepo) GetApps(_ context.Context, _ string) ([]model.App, error) { return nil, nil }
 func (noopAppRepo) GetApp(_ context.Context, _ string) (model.App, error)    { return model.App{}, nil }
 func (noopAppRepo) SaveApp(_ context.Context, _ model.App) error             { return nil }
-func (noopAppRepo) DeleteApp(_ context.Context, _ string) error              { return nil }
+func (noopAppRepo) DeleteApp(_ context.Context, _, _ string) error           { return nil }
 func (noopAppRepo) RenameApp(_ context.Context, _, _ string) error           { return nil }
 func (noopAppRepo) SyncApps(_ context.Context, _ string, _ []model.App) error {
 	return nil
@@ -107,8 +107,8 @@ func (f *fakeDomainRepo) ReplaceForApp(_ context.Context, appID, serverID string
 	f.replaced.appID, f.replaced.serverID, f.replaced.ing = appID, serverID, ing
 	return nil
 }
-func (f *fakeDomainRepo) DeleteForApp(_ context.Context, appID string) error {
-	f.deleted = appID
+func (f *fakeDomainRepo) DeleteForApp(_ context.Context, serverID, appID string) error {
+	f.deleted = serverID + "/" + appID
 	return nil
 }
 func (f *fakeDomainRepo) ReplaceForServer(_ context.Context, serverID string, _ []model.App) error {
@@ -197,8 +197,8 @@ func TestDeleteAppRemovesDomainRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	disp.last.OnResult(port.CommandResult{Success: true})
-	if repo.deleted != "app-7" {
-		t.Fatalf("DeleteForApp = %q, want app-7", repo.deleted)
+	if repo.deleted != "s/app-7" {
+		t.Fatalf("DeleteForApp = %q, want s/app-7", repo.deleted)
 	}
 }
 

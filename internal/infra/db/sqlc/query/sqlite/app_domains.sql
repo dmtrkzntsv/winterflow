@@ -13,6 +13,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
 -- name: DeleteAppDomainsByApp :exec
 DELETE FROM app_domains WHERE app_id = ?;
 
+-- name: DeleteAppDomainsByServerApp :exec
+DELETE FROM app_domains WHERE server_id = ? AND app_id = ?;
+
 -- name: DeleteAppDomainsByServer :exec
 DELETE FROM app_domains WHERE server_id = ?;
 

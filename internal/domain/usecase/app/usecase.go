@@ -178,11 +178,11 @@ func (uc *UseCase) DeleteAppObserved(ctx context.Context, userID, serverID, appI
 			if !res.Success {
 				return
 			}
-			if err := uc.repo.DeleteApp(context.Background(), appID); err != nil {
+			if err := uc.repo.DeleteApp(context.Background(), serverID, appID); err != nil {
 				uc.log.Error("DeleteApp: remove row", "error", err, "app_id", appID)
 			}
 			if uc.domains != nil {
-				if err := uc.domains.DeleteForApp(context.Background(), appID); err != nil {
+				if err := uc.domains.DeleteForApp(context.Background(), serverID, appID); err != nil {
 					uc.log.Error("DeleteApp: remove domain rows", "error", err, "app_id", appID)
 				}
 			}

@@ -1,18 +1,18 @@
 -- Secret links (secret_requests).
 
 -- name: InsertSecretRequest :exec
-INSERT INTO secret_requests (id, org_id, server_id, app_id, created_by, names, notes, message, token_hash, status, created_at, expires_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?);
+INSERT INTO secret_requests (id, org_id, server_id, app_id, created_by, names, notes, message, token_hash, status, created_at, expires_at, purpose)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?);
 
 -- name: GetSecretRequestByTokenHash :one
 SELECT id, org_id, server_id, app_id, created_by, names, notes, message, token_hash, status, ciphertexts,
-       created_at, expires_at, submitted_at, used_at, ended_at, claim_id, claimed_until
+       created_at, expires_at, submitted_at, used_at, ended_at, claim_id, claimed_until, purpose
 FROM secret_requests
 WHERE token_hash = ?;
 
 -- name: GetSecretRequest :one
 SELECT id, org_id, server_id, app_id, created_by, names, notes, message, token_hash, status, ciphertexts,
-       created_at, expires_at, submitted_at, used_at, ended_at, claim_id, claimed_until
+       created_at, expires_at, submitted_at, used_at, ended_at, claim_id, claimed_until, purpose
 FROM secret_requests
 WHERE id = ? AND org_id = ?;
 

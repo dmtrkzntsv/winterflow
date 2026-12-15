@@ -25,6 +25,17 @@ const (
 	SecretExpired SecretRequestStatus = "expired"
 )
 
+// SecretPurpose is what a secret request's values are for.
+type SecretPurpose string
+
+const (
+	// SecretForSave: the values go into an app's save (save_app); the
+	// default, and every request made before purposes.
+	SecretForSave SecretPurpose = "save"
+	// SecretForRun: the values go into one run of an app's command.
+	SecretForRun SecretPurpose = "run"
+)
+
 // SecretRequest is a secret link: an agent's request for an app's secret
 // values, filled in by a member of OrgID in the browser, which encrypts each
 // value to ServerID's key. Only the ciphertexts are ever stored.
@@ -37,7 +48,9 @@ type SecretRequest struct {
 	Names     []string
 	Notes     map[string]string
 	Message   string
-	Status    SecretRequestStatus
+	// Purpose is what the values are for ("" is stored as save).
+	Purpose SecretPurpose
+	Status  SecretRequestStatus
 	// Ciphertexts are the submitted values by name (submitted only).
 	Ciphertexts map[string]string
 	CreatedAt   time.Time

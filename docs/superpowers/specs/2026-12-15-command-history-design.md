@@ -102,9 +102,11 @@ App commands work, but three things are missing for the owner of a server:
   ended record from the agent still corrects that. A revision counts as seen
   only once its records are stored. A failed catch-up is tried again with the
   next reports, with a growing pause; one that met records of unknown apps
-  (the app list may not have arrived yet) at most 5 times per revision. A late
-  start event older than the last catch-up, or from another agent start than
-  the one last caught up with, is ignored: the next report brings it.
+  (the app list may not have arrived yet) is tried 1 + 5 times per revision,
+  then its revision counts as seen. A late start event the last catch-up
+  already covers is ignored. A live event from another agent start than the
+  one last caught up with is not stored either, but starts a catch-up: it may
+  be a late start whose end is already stored.
 - At most 1,000 ended runs are kept per app, pruned when a run ends.
 - **Who:** the record names the person in every case. A run from MCP names
   the signed-in user and the client ("ana@... via Claude Code"); today it
@@ -256,8 +258,9 @@ The agent reports one new feature, `exec_env`, for everything here. Without
 it:
 
 - a run with variables or secrets, and a save whose compose files use the new
-  keys, get "update the server's agent to use this": an older agent would run
-  `{PASS}` literally;
+  keys, get "update the server's agent to use this": an older agent ignores a
+  raw run's new keys and would run `{PASS}` literally, and refuses a declared
+  command's new keys less clearly;
 - the API does not ask for `exec.history`, and the Commands tab and the
   Runs page say "Update the server's agent to see its command history" for
   that server. Only edge builds made since #47 have app commands without this

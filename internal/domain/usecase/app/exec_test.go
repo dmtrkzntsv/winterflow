@@ -1,0 +1,303 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	"winterflow/internal/domain/command"
+	"winterflow/internal/domain/model"
+	"winterflow/internal/domain/port"
+	"winterflow/pkg/logger"
+)
+
+const runID = "0d6f3c2e-1b7a-4c8e-9f00-123456789abc"
+
+// fakeFeatures answers features per server: "srv-1" -> name -> enabled.
+type fakeFeatures map[string]map[string]bool
+
+func (f fakeFeatures) ServerHasFeature(_ context.Context, serverID, name string) (bool, error) {
+	return f[serverID][name], nil
+}
+
+// fakeSettings is an in-memory port.ServerSettingsRepository.
+type fakeSettings struct {
+	rows map[string]command.Settings
+	at   time.Time
+}
+
+func (f *fakeSettings) Put(_ context.Context, serverID string, s command.Settings) error {
+	if f.rows == nil {
+		f.rows = map[string]command.Settings{}
+	}
+	f.rows[serverID] = s
+	return nil
+}
+
+func (f *fakeSettings) Get(_ context.Context, serverID string) (command.Settings, time.Time, bool, error) {
+	s, ok := f.rows[serverID]
+	return s, f.at, ok, nil
+}
+
+// answeringDispatcher records each dispatch and, when answer is set, runs
+// its OnResult with answer's result.
+type answeringDispatcher struct {
+	recordingDispatcher
+	answer func(port.DispatchInput) *port.CommandResult
+}
+
+func (d *answeringDispatcher) Dispatch(ctx context.Context, in port.DispatchInput) (string, error) {
+	id, err := d.recordingDispatcher.Dispatch(ctx, in)
+	if d.answer != nil && in.OnResult != nil {
+		if res := d.answer(in); res != nil {
+			in.OnResult(*res)
+		}
+	}
+	return id, err
+}
+
+func newExecUseCase(d port.CommandDispatcher, f port.ServerFeatures, s port.ServerSettingsRepository) *UseCase {
+	return NewUseCase(&Deps{
+		CommandDispatcher: d, AppRepository: noopAppRepo{}, Features: f, ServerSettings: s,
+		Log: logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"}),
+	})
+}
+
+var bothFeatures = fakeFeatures{"srv-1": {command.FeatureExec: true, command.FeatureSettings: true}}
+
+func TestRunCommandNeedsFeature(t *testing.T) {
+	ctx := context.Background()
+	req := command.ExecRequest{AppID: "app-1", RunID: runID, Command: "migrate", StartedBy: "ui:a@example.test"}
+	for name, f := range map[string]port.ServerFeatures{
+		"no features source": nil,
+		"not reported":       fakeFeatures{},
+		"reported off":       fakeFeatures{"srv-1": {command.FeatureExec: false}},
+	} {
+		disp := &recordingDispatcher{}
+		if _, err := newExecUseCase(disp, f, nil).RunCommand(ctx, "u", "srv-1", req, nil); !errors.Is(err, ErrAgentTooOld) || !errors.Is(err, model.ErrRejected) {
+			t.Errorf("%s: err = %v, want ErrAgentTooOld", name, err)
+		}
+		if len(disp.all) != 0 {
+			t.Errorf("%s: %d dispatches", name, len(disp.all))
+		}
+	}
+	disp := &recordingDispatcher{}
+	uc := newExecUseCase(disp, bothFeatures, nil)
+	if _, err := uc.RunCommand(ctx, "u", "srv-1", req, nil); err != nil {
+		t.Fatal(err)
+	}
+	in := disp.last()
+	if in.Type != command.TypeAppExec || in.UserID != "u" || in.Wait < 2*time.Minute || in.Payload.(command.ExecRequest).StartedBy != "ui:a@example.test" {
+		t.Fatalf("dispatched %+v", in)
+	}
+	if _, err := uc.StopRun(ctx, "u", "srv-1", command.ExecStopRequest{AppID: "app-1", RunID: runID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if in := disp.last(); in.Type != command.TypeExecStop || in.Wait < 3*time.Minute {
+		t.Fatalf("stop dispatched %+v", in)
+	}
+	if _, err := uc.ListRuns(ctx, "u", "srv-1", "app-1", nil); err != nil || disp.last().Type != command.TypeExecList {
+		t.Fatalf("list: %v, %+v", err, disp.last())
+	}
+	if _, err := uc.GetRun(ctx, "u", "srv-1", command.ExecGetRequest{AppID: "app-1", RunID: runID, Offset: 10}); err != nil {
+		t.Fatal(err)
+	}
+	if in := disp.last(); in.Type != command.TypeExecGet || in.OnResult != nil || in.Wait != 0 {
+		t.Fatalf("get dispatched %+v", in)
+	}
+	// Every exec usecase is gated, not only the start.
+	old := newExecUseCase(disp, fakeFeatures{}, nil)
+	n := len(disp.all)
+	if _, err := old.GetRun(ctx, "u", "srv-1", command.ExecGetRequest{AppID: "app-1", RunID: runID}); !errors.Is(err, ErrAgentTooOld) {
+		t.Errorf("get on an old agent: %v", err)
+	}
+	if _, err := old.StopRun(ctx, "u", "srv-1", command.ExecStopRequest{AppID: "app-1", RunID: runID}, nil); !errors.Is(err, ErrAgentTooOld) {
+		t.Errorf("stop on an old agent: %v", err)
+	}
+	if _, err := old.ListRuns(ctx, "u", "srv-1", "app-1", nil); !errors.Is(err, ErrAgentTooOld) {
+		t.Errorf("list on an old agent: %v", err)
+	}
+	if _, err := old.ReadRun(ctx, "srv-1", command.ExecGetRequest{AppID: "app-1", RunID: runID}); !errors.Is(err, ErrAgentTooOld) {
+		t.Errorf("read on an old agent: %v", err)
+	}
+	if len(disp.all) != n {
+		t.Errorf("an old agent was sent %d commands", len(disp.all)-n)
+	}
+}
+
+func TestRunCommandValidates(t *testing.T) {
+	ctx := context.Background()
+	disp := &recordingDispatcher{}
+	uc := newExecUseCase(disp, bothFeatures, nil)
+	for name, req := range map[string]command.ExecRequest{
+		"no run id":    {AppID: "app-1", Command: "migrate"},
+		"path run id":  {AppID: "app-1", RunID: "../x", Command: "migrate"},
+		"path app id":  {AppID: "../x", RunID: runID, Command: "migrate"},
+		"no command":   {AppID: "app-1", RunID: runID},
+		"empty argv":   {AppID: "app-1", RunID: runID, Service: "app"},
+		"bad timeout":  {AppID: "app-1", RunID: runID, Command: "migrate", TimeoutSeconds: -1},
+		"both kinds":   {AppID: "app-1", RunID: runID, Command: "migrate", Service: "app", Argv: []string{"ls"}},
+		"raw + params": {AppID: "app-1", RunID: runID, Service: "app", Argv: []string{"ls"}, Params: map[string]string{"a": "b"}},
+	} {
+		if _, err := uc.RunCommand(ctx, "u", "srv-1", req, nil); !errors.Is(err, model.ErrRejected) || errors.Is(err, ErrAgentTooOld) {
+			t.Errorf("%s: err = %v, want a rejection", name, err)
+		}
+	}
+	if _, err := uc.GetRun(ctx, "u", "srv-1", command.ExecGetRequest{AppID: "app-1", RunID: runID, Offset: -1}); !errors.Is(err, model.ErrRejected) {
+		t.Errorf("negative offset: %v", err)
+	}
+	if _, err := uc.StopRun(ctx, "u", "srv-1", command.ExecStopRequest{AppID: "app-1", RunID: "short"}, nil); !errors.Is(err, model.ErrRejected) {
+		t.Errorf("short run id: %v", err)
+	}
+	if _, err := uc.ListRuns(ctx, "u", "srv-1", "a/b", nil); !errors.Is(err, model.ErrRejected) {
+		t.Errorf("bad app id: %v", err)
+	}
+	if len(disp.all) != 0 {
+		t.Fatalf("%d dispatches for invalid requests", len(disp.all))
+	}
+}
+
+func TestReadRunAwaitsWithoutUser(t *testing.T) {
+	ctx := context.Background()
+	want := command.ExecGetResponse{Run: command.Run{RunID: runID, Status: command.RunRunning}, Output: "hello\n", NextOffset: 6}
+	disp := &answeringDispatcher{answer: func(in port.DispatchInput) *port.CommandResult {
+		raw, _ := json.Marshal(want)
+		return &port.CommandResult{Success: true, Payload: raw}
+	}}
+	uc := newExecUseCase(disp, bothFeatures, nil)
+	got, err := uc.ReadRun(ctx, "srv-1", command.ExecGetRequest{AppID: "app-1", RunID: runID})
+	if err != nil || got.Output != want.Output || got.NextOffset != 6 || got.Run.RunID != runID {
+		t.Fatalf("ReadRun = %+v, %v", got, err)
+	}
+	if in := disp.last(); in.UserID != "" || in.Type != command.TypeExecGet {
+		t.Fatalf("dispatched %+v, want exec.get for no user", in)
+	}
+
+	// The agent's error is the error.
+	disp.answer = func(port.DispatchInput) *port.CommandResult {
+		return &port.CommandResult{Error: "no run " + runID}
+	}
+	if _, err := uc.ReadRun(ctx, "srv-1", command.ExecGetRequest{AppID: "app-1", RunID: runID}); err == nil || err.Error() != "no run "+runID {
+		t.Fatalf("agent error: %v", err)
+	}
+
+	// No answer within the bound.
+	disp.answer = nil
+	uc.readRunWait = 20 * time.Millisecond
+	start := time.Now()
+	if _, err := uc.ReadRun(ctx, "srv-1", command.ExecGetRequest{AppID: "app-1", RunID: runID}); err == nil {
+		t.Fatal("no answer read as success")
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatal("the wait was not bounded")
+	}
+}
+
+func TestSaveSettingsValidates(t *testing.T) {
+	ctx := context.Background()
+	disp := &recordingDispatcher{}
+	uc := newExecUseCase(disp, bothFeatures, &fakeSettings{})
+	bad := command.DefaultExecSettings()
+	bad.PerApp = 0
+	if _, err := uc.SaveSettings(ctx, "u", "srv-1", command.SettingsSaveRequest{Exec: &bad}); !errors.Is(err, model.ErrRejected) {
+		t.Fatalf("per_app 0: %v", err)
+	}
+	if _, err := uc.SaveSettings(ctx, "u", "srv-1", command.SettingsSaveRequest{}); !errors.Is(err, model.ErrRejected) {
+		t.Fatalf("no exec section: %v", err)
+	}
+	good := command.DefaultExecSettings()
+	if _, err := newExecUseCase(disp, fakeFeatures{"srv-1": {command.FeatureExec: true}}, nil).
+		SaveSettings(ctx, "u", "srv-1", command.SettingsSaveRequest{Exec: &good}); !errors.Is(err, ErrAgentTooOld) {
+		t.Fatalf("without the settings feature: %v", err)
+	}
+	if len(disp.all) != 0 {
+		t.Fatalf("%d dispatches", len(disp.all))
+	}
+	if _, err := uc.SaveSettings(ctx, "u", "srv-1", command.SettingsSaveRequest{Exec: &good}); err != nil {
+		t.Fatal(err)
+	}
+	if in := disp.last(); in.Type != command.TypeSettingsSave || in.UserID != "u" {
+		t.Fatalf("dispatched %+v", in)
+	}
+}
+
+func TestSettingsResultMirrors(t *testing.T) {
+	ctx := context.Background()
+	saved := command.Settings{Exec: command.DefaultExecSettings()}
+	saved.Exec.PerApp = 7
+	answer := &port.CommandResult{Success: true}
+	answer.Payload, _ = json.Marshal(command.SettingsResponse{Settings: saved, Warning: "values clamped"})
+	disp := &answeringDispatcher{answer: func(port.DispatchInput) *port.CommandResult { return answer }}
+	repo := &fakeSettings{at: time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)}
+	uc := newExecUseCase(disp, bothFeatures, repo)
+
+	// Never reported: the defaults and no time.
+	got, at, err := uc.CachedSettings(ctx, "srv-1")
+	if err != nil || at != nil || got.Exec != command.DefaultExecSettings() {
+		t.Fatalf("before a report: %+v, %v, %v", got, at, err)
+	}
+	exec := saved.Exec
+	if _, err := uc.SaveSettings(ctx, "u", "srv-1", command.SettingsSaveRequest{Exec: &exec}); err != nil {
+		t.Fatal(err)
+	}
+	if repo.rows["srv-1"] != saved {
+		t.Fatalf("mirror = %+v, want %+v", repo.rows["srv-1"], saved)
+	}
+	got, at, err = uc.CachedSettings(ctx, "srv-1")
+	if err != nil || at == nil || !at.Equal(repo.at) || got != saved {
+		t.Fatalf("after a report: %+v, %v, %v", got, at, err)
+	}
+
+	// settings.get (the sync) mirrors too, and is not feature-gated.
+	saved.Exec.PerApp = 3
+	answer.Payload, _ = json.Marshal(command.SettingsResponse{Settings: saved})
+	if _, err := newExecUseCase(disp, nil, repo).SyncSettings(ctx, "", "srv-1"); err != nil {
+		t.Fatal(err)
+	}
+	if disp.last().Type != command.TypeSettingsGet || repo.rows["srv-1"].Exec.PerApp != 3 {
+		t.Fatalf("sync: %+v, mirror %+v", disp.last(), repo.rows["srv-1"])
+	}
+
+	// A failure writes nothing.
+	*answer = port.CommandResult{Error: "fake agent: unsupported command type settings.get"}
+	if _, err := uc.SyncSettings(ctx, "", "srv-1"); err != nil {
+		t.Fatal(err)
+	}
+	if repo.rows["srv-1"].Exec.PerApp != 3 {
+		t.Fatalf("a failed answer changed the mirror: %+v", repo.rows["srv-1"])
+	}
+}
+
+const commandsCompose = `services:
+  app:
+    image: nginx
+x-winterflow:
+  commands:
+    migrate:
+      service: app
+      argv: [php, artisan, migrate]
+`
+
+func TestCheckSaveRefusesCommandsOnOldAgent(t *testing.T) {
+	ctx := context.Background()
+	payload := func(compose string) command.AppPayload {
+		return command.AppPayload{Config: []byte(`{}`), Files: []command.ContentItem{{Name: "compose.yml", Content: []byte(compose)}}}
+	}
+	old := newExecUseCase(&recordingDispatcher{}, fakeFeatures{}, nil)
+	if _, err := old.CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload(commandsCompose), false); !errors.Is(err, ErrAgentTooOld) {
+		t.Fatalf("commands on an old agent: %v", err)
+	}
+	// Without commands an old agent is fine.
+	if _, err := old.CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload("services:\n  app:\n    image: nginx\n"), false); err != nil {
+		t.Fatalf("no commands: %v", err)
+	}
+	if _, err := newExecUseCase(&recordingDispatcher{}, bothFeatures, nil).CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload(commandsCompose), false); err != nil {
+		t.Fatalf("commands on a current agent: %v", err)
+	}
+	// No features source skips the gate.
+	if _, err := newExecUseCase(&recordingDispatcher{}, nil, nil).CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload(commandsCompose), false); err != nil {
+		t.Fatalf("without a features source: %v", err)
+	}
+}

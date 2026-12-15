@@ -28,7 +28,14 @@ type UseCase struct {
 	servers ServerAccess
 	// instances knows the apps template instances manage (nil: none do).
 	instances port.InstanceLinks
-	log       *logger.Logger
+	// serverSettings mirrors each agent's settings file (nil: no mirror).
+	serverSettings port.ServerSettingsRepository
+	// features answers the agents' reported features (nil: the exec and
+	// settings commands are refused, save-app's commands gate is skipped).
+	features port.ServerFeatures
+	// readRunWait bounds ReadRun's wait for the agent.
+	readRunWait time.Duration
+	log         *logger.Logger
 }
 
 // ServerAccess answers whether a server belongs to one of a user's
@@ -49,7 +56,14 @@ type Deps struct {
 	// rollback-app refuse them, delete-app retires their keys (nil: no
 	// templates).
 	Instances port.InstanceLinks
-	Log       *logger.Logger
+	// ServerSettings mirrors each agent's settings file (nil: settings
+	// read as the defaults, never reported).
+	ServerSettings port.ServerSettingsRepository
+	// Features answers the agents' reported features. Nil refuses the app
+	// command and settings usecases (ErrAgentTooOld) and skips save-app's
+	// check that an app declaring commands runs on an agent serving them.
+	Features port.ServerFeatures
+	Log      *logger.Logger
 }
 
 func NewUseCase(d *Deps) *UseCase {
@@ -61,6 +75,9 @@ func NewUseCase(d *Deps) *UseCase {
 		serverStorages: d.ServerStorageRepository,
 		servers:        d.Servers,
 		instances:      d.Instances,
+		serverSettings: d.ServerSettings,
+		features:       d.Features,
+		readRunWait:    readRunWait,
 		log:            d.Log,
 	}
 }
@@ -574,6 +591,11 @@ func (uc *UseCase) CheckSave(ctx context.Context, serverID string, app model.App
 	}
 	if err := checkDeclared(spec, payload, draft); err != nil {
 		return CheckedSave{}, err
+	}
+	if spec != nil && len(spec.Commands) > 0 && uc.features != nil {
+		if err := uc.requireFeature(ctx, serverID, command.FeatureExec); err != nil {
+			return CheckedSave{}, err
+		}
 	}
 
 	// Ingress rides the config blob. Parse + validate + conflict-check here so

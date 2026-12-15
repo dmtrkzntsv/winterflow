@@ -297,3 +297,46 @@ func TestDeletingATemplateRemovesItsQueuedUpgrade(t *testing.T) {
 		t.Fatalf("rollouts after the delete = %+v, %v (queued %s)", got, err, v.ID)
 	}
 }
+
+// agentFeatures answers the exec feature from a switch.
+type agentFeatures struct{ exec atomic.Bool }
+
+func (f *agentFeatures) ServerHasFeature(_ context.Context, _, name string) (bool, error) {
+	return name == command.FeatureExec && f.exec.Load(), nil
+}
+
+// An instance whose agent is too old for the revision (it declares
+// commands, the agent does not serve them) is skipped like one that needs
+// values; the others move on.
+func TestUpgradeSkipsAgentTooOld(t *testing.T) {
+	e := newEnv(t)
+	a, _ := e.withAgent(t)
+	feats := &agentFeatures{}
+	apps, err := apprepo.New(e.d.Tx, e.d.Driver, dbtest.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tu := templates.New(templates.Deps{Repo: e.tpl, Log: dbtest.Log,
+		Apps: appuc.NewUseCase(&appuc.Deps{CommandDispatcher: a, AppRepository: apps, Features: feats, Log: dbtest.Log})})
+	e.deps.Instances = tu
+	e.uc = e.newUseCase()
+	ctx := dbtest.Ctx(t)
+
+	tpl, _ := e.shop(t, tu, "acme")
+	body := shopBody("^[a-z]+$")
+	body.Files["compose.yaml"] += "  commands:\n    migrate:\n      service: app\n      argv: [migrate]\n"
+	if _, err := tu.SaveTemplate(ctx, "u1", org1, templates.SaveInput{ID: tpl.ID, Name: "shop", Body: body, BaseRevision: 1}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := e.uc.QueueUpgrade(ctx, "u1", org1, tpl.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.uc.pass(ctx)
+	if r := e.get(t, v.ID); r.State != model.RolloutDone || r.Skipped != 1 || r.Done != 0 {
+		t.Fatalf("rollout = %+v", r)
+	}
+	if got := revisions(t, e); got["acme"] != 1 {
+		t.Fatalf("revisions = %v", got)
+	}
+}

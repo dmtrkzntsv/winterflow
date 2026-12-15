@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"winterflow/internal/domain/model"
+	appuc "winterflow/internal/domain/usecase/app"
 	tuc "winterflow/internal/domain/usecase/templates"
 	"winterflow/pkg/util"
 )
@@ -81,7 +82,8 @@ func (k upgrader) next(ctx context.Context, r model.Rollout) (pick, error) {
 
 // run re-renders the instance at the target revision with its stored
 // values (the upgrade-instance path) and waits for the save and for the
-// app to run. An instance the revision needs new values for, or one gone
+// app to run. An instance the revision needs new values for, one whose
+// agent is too old for the revision (it declares commands), or one gone
 // meanwhile, is skipped. A step that went through but left the instance
 // below the target (recording the save failed) puts it on the skip list
 // too, so it is not picked again.
@@ -94,7 +96,7 @@ func (k upgrader) run(ctx context.Context, r model.Rollout, p pick) stepResult {
 		ServerID: p.inst.ServerID, Key: p.inst.Key, Revision: s.Revision,
 	})
 	switch {
-	case errors.Is(err, tuc.ErrNeedsValues), errors.Is(err, model.ErrNotFound), errors.Is(err, model.ErrKeyRetired):
+	case errors.Is(err, tuc.ErrNeedsValues), errors.Is(err, appuc.ErrAgentTooOld), errors.Is(err, model.ErrNotFound), errors.Is(err, model.ErrKeyRetired):
 		return skipped()
 	case err != nil:
 		return failed(err.Error())

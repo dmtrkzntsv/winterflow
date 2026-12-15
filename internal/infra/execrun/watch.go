@@ -318,12 +318,6 @@ const (
 	launchGone                  // the daemon no longer knows it: it may have run
 )
 
-// launchState inspects an exec whose start answered an error: the error may
-// have come after the request reached the daemon, which may launch it a
-// moment later. Not launched takes two reads inspectEvery apart that both
-// read it created and never started (as the sweep's neverLaunched); an exec
-// the daemon does not know on either read is gone, and may have run. Start
-// answers starting if that outlasts its bound.
 // startAnswer is what Start answers for a start call that failed with err
 // and whose launch reads l: a start Docker no longer knows may have run, so
 // its answer begins with command.ExecRunGone (err, already the fixed text
@@ -335,6 +329,12 @@ func startAnswer(l launch, err error) error {
 	return err
 }
 
+// launchState inspects an exec whose start answered an error: the error may
+// have come after the request reached the daemon, which may launch it a
+// moment later. Not launched takes two reads inspectEvery apart that both
+// read it created and never started (as the sweep's neverLaunched); an exec
+// the daemon does not know on either read is gone, and may have run. Start
+// answers starting if that outlasts its bound.
 func (g *Registry) launchState(execID string) launch {
 	read := func() launch {
 		ictx, cancel := context.WithTimeout(g.life, g.tm.callBound)

@@ -238,9 +238,11 @@ func (t *tools) runAppCommand(ctx context.Context, in runCommandInput) *sdk.Call
 	switch {
 	case fail == nil:
 	case gateFailed:
-		// The request was not marked dispatched (or its claim lapsed): the
-		// deferred release returns it to submitted when it can, so its
-		// state is the request's own to tell.
+		// Nothing was sent. The request was not marked dispatched (or its
+		// claim lapsed), and the deferred release returns it to submitted;
+		// or the write that marks it dispatched went through but answered
+		// an error, and it stays dispatched (release never returns one), so
+		// it reads used. Either way its state is the request's own to tell.
 		return withNote(fail, "the command was not sent; get_secret_request "+in.SecretsFrom+
 			" tells whether the secret request can be used again")
 	case !sent:

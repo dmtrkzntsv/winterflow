@@ -129,6 +129,9 @@ func (r ExecRequest) Validate() error {
 		if r.Service != "" || len(r.Argv) > 0 {
 			return errors.New("give either command or service and argv, not both")
 		}
+		if r.User != "" || r.Workdir != "" {
+			return errors.New("a declared command runs as the user and in the folder it declares: give no user or workdir with it")
+		}
 		return nil
 	}
 	if r.Service == "" && len(r.Argv) == 0 {

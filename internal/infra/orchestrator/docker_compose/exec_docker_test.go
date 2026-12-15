@@ -29,7 +29,7 @@ func TestExecDockerRunStopTimeout(t *testing.T) {
 	}
 	life, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	if !r.EnableExec(life) {
+	if r.EnableExec(life); r.exec == nil {
 		t.Fatal("app commands are off on a unix socket endpoint")
 	}
 	appID := "exec-itg-" + strconv.FormatInt(time.Now().UnixNano(), 36)

@@ -27,6 +27,11 @@ var ErrRunsLive = errors.New("commands are running")
 // directly).
 var ErrExecUnavailable = errors.New("commands cannot run on this server: its Docker endpoint is not a local unix socket")
 
+// ErrExecEndpointUnknown answers the exec commands on an agent that could
+// not find its Docker endpoint when it started (the daemon was down, say):
+// it is looked up once, at start.
+var ErrExecEndpointUnknown = errors.New("commands cannot run on this server: the Docker endpoint could not be found when the agent started; restart the agent")
+
 // execStopBound bounds stopping an app's live runs before a delete takes its
 // containers and volumes away.
 const execStopBound = 30 * time.Second
@@ -34,17 +39,23 @@ const execStopBound = 30 * time.Second
 // EnableExec resolves the Docker endpoint the CLI uses and, when it is a
 // unix socket, sets up the run registry on it (life is the agent's
 // lifetime: runs end with it) and sweeps the runs a previous agent left
-// live, which takes at most a minute. It reports whether app commands are
-// served; call it once, before commands are dispatched.
-func (r *Repository) EnableExec(life context.Context) bool {
-	socket, err := dockerapi.ResolveEndpoint(os.Getenv, dockerStdout)
+// live, which takes at most a minute. Call it once, before commands are
+// dispatched. Without a usable endpoint the exec commands answer why.
+func (r *Repository) EnableExec(life context.Context) {
+	r.enableExec(life, func() (string, error) { return dockerapi.ResolveEndpoint(os.Getenv, dockerStdout) })
+}
+
+func (r *Repository) enableExec(life context.Context, resolve func() (string, error)) {
+	socket, err := resolve()
 	if err != nil {
 		if errors.Is(err, dockerapi.ErrNotUnixSocket) {
 			r.log.Info("app commands are off: the Docker endpoint is not a unix socket", "error", err)
+			r.execOff = ErrExecUnavailable
 		} else {
-			r.log.Warn("app commands are off: the Docker endpoint could not be resolved", "error", err)
+			r.log.Warn("app commands are off: the Docker endpoint could not be resolved; restart the agent once Docker runs", "error", err)
+			r.execOff = fmt.Errorf("%w (%v)", ErrExecEndpointUnknown, err)
 		}
-		return false
+		return
 	}
 	client := dockerapi.New(socket)
 	// Every call pings again until one succeeds, so a daemon that is down
@@ -56,7 +67,14 @@ func (r *Repository) EnableExec(life context.Context) bool {
 	}()
 	r.useExecEngine(life, client, execrun.DockerKiller(dockerCombinedOutput))
 	r.exec.Sweep(life)
-	return true
+}
+
+// execUnavailable is why the exec commands are not served (r.exec is nil).
+func (r *Repository) execUnavailable() error {
+	if r.execOff != nil {
+		return r.execOff
+	}
+	return ErrExecUnavailable
 }
 
 // useExecEngine sets up the run registry on eng (tests pass a fake).
@@ -84,7 +102,7 @@ func dockerCombinedOutput(ctx context.Context, args []string) ([]byte, error) {
 // parameters, or a raw argv in one of their services.
 func (r *Repository) ExecApp(ctx context.Context, in command.ExecRequest) (command.Run, error) {
 	if r.exec == nil {
-		return command.Run{}, ErrExecUnavailable
+		return command.Run{}, r.execUnavailable()
 	}
 	if !r.appExists(in.AppID) {
 		return command.Run{}, fmt.Errorf("app %s not found", in.AppID)
@@ -130,8 +148,9 @@ func (r *Repository) execRun(in command.ExecRequest) (command.Run, error) {
 		if err := command.ValidateArgv(argv); err != nil {
 			return command.Run{}, fmt.Errorf("command %s: %w", c.Name, err)
 		}
-		// The declaration decides where and as whom it runs; the request
-		// may only ask for a shorter timeout.
+		// The declaration decides where and as whom it runs (Validate
+		// refuses a user or workdir beside a command); the request may only
+		// ask for a shorter timeout.
 		run.Command, run.Service, run.Argv = c.Name, c.Service, argv
 		run.User, run.Workdir = c.User, c.Workdir
 		run.TimeoutSeconds = shorterTimeout(c.TimeoutSeconds, in.TimeoutSeconds)
@@ -164,7 +183,7 @@ func shorterTimeout(a, b int) int {
 // ExecGet answers a run's record and its output from an offset.
 func (r *Repository) ExecGet(_ context.Context, in command.ExecGetRequest) (command.ExecGetResponse, error) {
 	if r.exec == nil {
-		return command.ExecGetResponse{}, ErrExecUnavailable
+		return command.ExecGetResponse{}, r.execUnavailable()
 	}
 	return r.exec.Get(in.AppID, in.RunID, in.Offset, in.MaxBytes)
 }
@@ -172,7 +191,7 @@ func (r *Repository) ExecGet(_ context.Context, in command.ExecGetRequest) (comm
 // ExecStop stops a run and answers its record.
 func (r *Repository) ExecStop(ctx context.Context, in command.ExecStopRequest) (command.Run, error) {
 	if r.exec == nil {
-		return command.Run{}, ErrExecUnavailable
+		return command.Run{}, r.execUnavailable()
 	}
 	return r.exec.Stop(ctx, in.AppID, in.RunID)
 }
@@ -181,7 +200,7 @@ func (r *Repository) ExecStop(ctx context.Context, in command.ExecStopRequest) (
 // counts.
 func (r *Repository) ExecList(_ context.Context, in command.ExecListRequest) (command.ExecListResponse, error) {
 	if r.exec == nil {
-		return command.ExecListResponse{}, ErrExecUnavailable
+		return command.ExecListResponse{}, r.execUnavailable()
 	}
 	runs, app, server, err := r.exec.List(in.AppID)
 	if err != nil {

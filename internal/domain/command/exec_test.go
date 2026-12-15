@@ -56,6 +56,26 @@ func TestExecRequestValidate(t *testing.T) {
 	}
 }
 
+// A declared command runs as the user and in the folder it declares: a
+// request may not name either beside it.
+func TestExecRequestDeclaredRefusesUserAndWorkdir(t *testing.T) {
+	declared := ExecRequest{AppID: "a1", RunID: testRunID, Command: "occ-status", TimeoutSeconds: 30}
+	if err := declared.Validate(); err != nil {
+		t.Fatalf("a declared command with a timeout: %v", err)
+	}
+	for name, f := range map[string]func(*ExecRequest){
+		"user":    func(r *ExecRequest) { r.User = "root" },
+		"workdir": func(r *ExecRequest) { r.Workdir = "/" },
+	} {
+		r := declared
+		f(&r)
+		err := r.Validate()
+		if err == nil || !strings.Contains(err.Error(), "give no user or workdir") {
+			t.Errorf("%s beside a command: %v", name, err)
+		}
+	}
+}
+
 func TestValidateArgv(t *testing.T) {
 	if err := ValidateArgv(nil); err == nil {
 		t.Error("empty argv: want an error")

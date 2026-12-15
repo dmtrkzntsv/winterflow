@@ -7,7 +7,6 @@ import (
 	"time"
 	appagent "winterflow/internal/app/agent"
 	"winterflow/internal/app/agent/backup"
-	"winterflow/internal/domain/command"
 	agentsrv "winterflow/internal/infra/agent/service"
 	"winterflow/internal/infra/db"
 	serverrepo "winterflow/internal/infra/db/repository/server"
@@ -84,7 +83,7 @@ func BootstrapStandalone(ctx context.Context, log *logger.Logger, cfg *config.Se
 	// App commands talk to the Docker daemon's unix socket; the runs a
 	// previous start left live are swept (at most a minute, instant with
 	// none) before the bridge serves a command.
-	execEnabled := orchestrator.EnableExec(ctx)
+	orchestrator.EnableExec(ctx)
 	bridge := appagent.NewInProcessBridge(b, cfg, agentDispatcher, log)
 	if err := bridge.Start(ctx); err != nil {
 		log.Fatalf("failed to start in-process bridge: %v", err)
@@ -98,7 +97,7 @@ func BootstrapStandalone(ctx context.Context, log *logger.Logger, cfg *config.Se
 	// key) through the same events path a distributed agent's registration
 	// uses. Retries until the server has been claimed (no id to attach them to
 	// before that), then exits.
-	go publishEmbeddedCapabilities(ctx, b, serverRepo, cfg, log, ingressManager.Enabled(), execEnabled)
+	go publishEmbeddedCapabilities(ctx, b, serverRepo, cfg, log, ingressManager.Enabled())
 
 	// Standalone has no gRPC Hub forwarding agent events; the embedded agent is
 	// the box itself. Run the same status reporter the distributed agent runs,
@@ -147,7 +146,7 @@ func BootstrapStandalone(ctx context.Context, log *logger.Logger, cfg *config.Se
 // events queue — the same EventCapabilities a distributed agent's registration
 // produces — so the DB and the UI see specs/IP/version without a hub. The
 // embedded server may not be claimed yet at boot; poll until it exists.
-func publishEmbeddedCapabilities(ctx context.Context, b bus.Bus, serverRepo *serverrepo.Repo, cfg *config.ServerConfig, log *logger.Logger, ingressEnabled, execEnabled bool) {
+func publishEmbeddedCapabilities(ctx context.Context, b bus.Bus, serverRepo *serverrepo.Repo, cfg *config.ServerConfig, log *logger.Logger, ingressEnabled bool) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -157,16 +156,7 @@ func publishEmbeddedCapabilities(ctx context.Context, b bus.Bus, serverRepo *ser
 			if point, err := crypto.PublicKeyPointFromCertPath(cfg.GetAgentCertPath()); err == nil {
 				caps["public_key"] = point
 			}
-			features := map[string]bool{
-				"can_install":    true,
-				"can_execute":    true,
-				"can_fetch_logs": true,
-				"can_monitor":    true,
-				"ingress":        ingressEnabled,
-				// App commands, and the settings they are limited by.
-				command.FeatureExec:     execEnabled,
-				command.FeatureSettings: true,
-			}
+			features := appagent.Features(ingressEnabled)
 			body, err := json.Marshal(capabilitiesEvent{Capabilities: caps, Features: features})
 			if err != nil {
 				log.Error("marshal embedded capabilities", err)

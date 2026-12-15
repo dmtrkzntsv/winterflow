@@ -48,3 +48,14 @@ func TestDispatchExecUnavailableAndSettings(t *testing.T) {
 		t.Fatalf("settings.get = %+v", got)
 	}
 }
+
+// Every build reports exec and settings: exec means the agent knows the
+// commands, whatever its Docker endpoint.
+func TestFeaturesReportExecAndSettings(t *testing.T) {
+	for _, ingress := range []bool{true, false} {
+		f := Features(ingress)
+		if !f[command.FeatureExec] || !f[command.FeatureSettings] || f["ingress"] != ingress || !f["can_install"] {
+			t.Errorf("Features(%v) = %v", ingress, f)
+		}
+	}
+}

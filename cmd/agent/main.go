@@ -12,7 +12,6 @@ import (
 	"winterflow/internal/app/agent/backup"
 	"winterflow/internal/app/agent/enroll"
 	backupcli "winterflow/internal/app/backup/cli"
-	"winterflow/internal/domain/command"
 	ingresscaddy "winterflow/internal/infra/ingress/caddy"
 	dockercompose "winterflow/internal/infra/orchestrator/docker_compose"
 	"winterflow/internal/infra/sysmetrics"
@@ -82,18 +81,11 @@ func main() {
 
 	// App commands talk to the Docker daemon's unix socket; the runs a
 	// previous agent left live are swept (at most a minute) before any
-	// command can arrive.
-	execEnabled := orchestrator.EnableExec(ctx)
+	// command can arrive. The feature exec says this agent knows the exec
+	// commands; without a usable endpoint they answer why.
+	orchestrator.EnableExec(ctx)
 
-	features := map[string]bool{
-		"can_install":           true,
-		"can_execute":           true,
-		"can_fetch_logs":        true,
-		"can_monitor":           true,
-		"ingress":               ingressManager.Enabled(),
-		command.FeatureExec:     execEnabled,
-		command.FeatureSettings: true,
-	}
+	features := appagent.Features(ingressManager.Enabled())
 
 	apps := []*proto.App{
 		{

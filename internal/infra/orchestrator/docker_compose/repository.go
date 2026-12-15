@@ -178,7 +178,9 @@ type Repository struct {
 	// not a unix socket); settings is the agent's settings file.
 	exec      *execrun.Registry
 	execStore *execrun.Store
-	settings  *agentsettings.Store
+	// execOff is why exec is nil after EnableExec (nil: not called).
+	execOff  error
+	settings *agentsettings.Store
 }
 
 // versionEntry is a cached commit count, valid while HEAD is unchanged.

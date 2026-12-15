@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -177,10 +178,10 @@ func declared(runID string) command.ExecRequest {
 func TestExecAppDeclared(t *testing.T) {
 	r, eng := newExecRepo(t)
 	ctx := context.Background()
-	// A user or workdir asked for by a declared request does not override
-	// the declaration's; a shorter timeout does apply.
+	// A shorter timeout asked for by the request applies (a user or
+	// workdir beside a command is refused by Validate).
 	in := declared("run-0001")
-	in.User, in.Workdir, in.TimeoutSeconds = "root", "/", 30
+	in.TimeoutSeconds = 30
 	if err := in.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -275,6 +276,46 @@ func TestExecUnavailableWithoutRegistry(t *testing.T) {
 	}
 	undo()
 	r.forgetApp("app-1")
+}
+
+// Without a usable Docker endpoint the exec commands say why: not a unix
+// socket, or not found at start (restart the agent).
+func TestExecUnavailableReasons(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		err  error
+		want error
+		text string
+	}{
+		"not a unix socket": {fmt.Errorf("%w: tcp://10.0.0.1:2375", dockerapi.ErrNotUnixSocket), ErrExecUnavailable, "not a local unix socket"},
+		"not found":         {errors.New("docker context inspect: exit status 1"), ErrExecEndpointUnknown, "restart the agent"},
+	} {
+		r := newTestRepo(t)
+		r.enableExec(ctx, func() (string, error) { return "", tc.err })
+		if r.exec != nil {
+			t.Fatalf("%s: a registry was set up", name)
+		}
+		for op, err := range map[string]error{
+			"ExecApp": func() error { _, err := r.ExecApp(ctx, declared("run-0001")); return err }(),
+			"ExecGet": func() error {
+				_, err := r.ExecGet(ctx, command.ExecGetRequest{AppID: "app-1", RunID: "run-0001"})
+				return err
+			}(),
+			"ExecStop": func() error {
+				_, err := r.ExecStop(ctx, command.ExecStopRequest{AppID: "app-1", RunID: "run-0001"})
+				return err
+			}(),
+			"ExecList": func() error { _, err := r.ExecList(ctx, command.ExecListRequest{AppID: "app-1"}); return err }(),
+		} {
+			if !errors.Is(err, tc.want) || !strings.Contains(err.Error(), tc.text) {
+				t.Errorf("%s: %s = %v", name, op, err)
+			}
+		}
+	}
+	// The two messages differ.
+	if strings.Contains(ErrExecEndpointUnknown.Error(), "unix socket") || strings.Contains(ErrExecUnavailable.Error(), "restart") {
+		t.Fatal("the two reasons read alike")
+	}
 }
 
 func TestExecRefusedDuringRestore(t *testing.T) {
@@ -488,6 +529,30 @@ func TestGetAppListsCommands(t *testing.T) {
 	if len(resp.Commands) != 1 || resp.Commands[0].Name != "add-user" || resp.Commands[0].User != "www-data" ||
 		len(resp.Commands[0].Params) != 1 {
 		t.Fatalf("commands = %+v", resp.Commands)
+	}
+
+	// A git-sourced app: the commands come from the repo's compose file
+	// under source/.
+	if _, err := saveConfig(t, r, "app-git", "services:\n  web:\n    image: x\n", plainConfig); err != nil {
+		t.Fatal(err)
+	}
+	gitDir := r.appDataDir("app-git")
+	if err := os.WriteFile(filepath.Join(gitDir, configRel),
+		[]byte(`{"name":"git","source":{"repo_url":"https://example.invalid/app.git","compose_path":"deploy/compose.yml"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(gitDir, sourceDirRel, "deploy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, sourceDirRel, "deploy", "compose.yml"), []byte(execCompose), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resp, err = r.GetApp(context.Background(), "app-git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.App.Source == nil || len(resp.Commands) != 1 || resp.Commands[0].Name != "add-user" {
+		t.Fatalf("git-sourced app: source %+v, commands %+v", resp.App.Source, resp.Commands)
 	}
 
 	// None declared, or a block that no longer reads (the file changed on

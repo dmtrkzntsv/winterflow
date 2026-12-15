@@ -98,9 +98,11 @@ App commands work, but three things are missing for the owner of a server:
   last saw, it asks for `exec.history`, one question at a time per server and
   process. It notes the rows it has as live before asking; those missing from
   the agent's live runs become `lost`, only after every page was read. An
-  ended record from the agent still corrects that. Records of unknown apps
-  leave the catch-up open, so it is tried again with the next reports (the app
-  list may not have arrived yet), at most 5 times per revision.
+  ended record from the agent still corrects that. A revision counts as seen
+  only once its records are stored. A failed catch-up is tried again with the
+  next reports, with a growing pause; one that met records of unknown apps
+  (the app list may not have arrived yet) at most 5 times per revision. A late
+  start event older than the last catch-up is ignored.
 - At most 1,000 ended runs are kept per app, pruned when a run ends.
 - **Who:** the record names the person in every case. A run from MCP names
   the signed-in user and the client ("ana@... via Claude Code"); today it
@@ -182,8 +184,10 @@ Earlier
   secrets its error text is never kept, logged or answered: a fixed text says
   that Docker's message is hidden because the run uses secrets. (The container
   runtime's own line, such as "executable not found", is part of the output.)
-- Monitoring's process list hides the live runs' secret values wherever they
-  occur in a command line, on top of its own redaction.
+- While a run with a secret in its arguments lives, and for a minute after,
+  Monitoring's process list hides every command line of that container. The
+  record keeps a flag for this (not the value), so it holds after an agent
+  restart too.
 
 The form gets "Add variable" rows (name, value, a Secret switch). Secret
 fields are masked and cleared after a start was accepted; they are never kept

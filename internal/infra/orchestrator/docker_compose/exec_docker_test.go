@@ -2,6 +2,8 @@ package dockercompose
 
 import (
 	"context"
+	"errors"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -9,6 +11,7 @@ import (
 
 	"winterflow/internal/domain/command"
 	"winterflow/internal/infra/backup/helper"
+	"winterflow/internal/infra/dockerapi"
 )
 
 // TestExecDockerRunStopTimeout runs app commands in a real container (an
@@ -17,10 +20,17 @@ import (
 func TestExecDockerRunStopTimeout(t *testing.T) {
 	requireDocker(t)
 	r := newTestRepo(t)
+	// Only an endpoint that is not a unix socket skips; one that cannot be
+	// resolved with a working daemon is a failure.
+	if _, err := dockerapi.ResolveEndpoint(os.Getenv, dockerStdout); errors.Is(err, dockerapi.ErrNotUnixSocket) {
+		t.Skip("the Docker endpoint is not a unix socket:", err)
+	} else if err != nil {
+		t.Fatalf("resolve the Docker endpoint: %v", err)
+	}
 	life, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	if !r.EnableExec(life) {
-		t.Skip("the Docker endpoint is not a unix socket")
+		t.Fatal("app commands are off on a unix socket endpoint")
 	}
 	appID := "exec-itg-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	compose := "services:\n  app:\n    image: " + helper.Image + "\n    user: \"1000\"\n    command: [sleep, \"600\"]\n"

@@ -99,11 +99,9 @@ func BootstrapStandalone(ctx context.Context, log *logger.Logger, cfg *config.Se
 	// Settings saves apply at once; the bridge runs them off its goroutine
 	// (command.OffBridge). Wired before the bridge serves a command, after
 	// the proxy and the monitor started: their Start sets what they run,
-	// which an earlier save would lose. The service sends agent.settings
-	// on every change and once a minute.
+	// which an earlier save would lose.
 	settings := appagent.NewSettingsService(orchestrator.Settings(), ingressManager, monitor, board, log)
 	agentDispatcher.SetSettings(settings)
-	go settings.Run(ctx, sink)
 	go appagent.RunBackups(ctx, orchestrator, backups, log)
 	// App commands talk to the Docker daemon's unix socket; the runs a
 	// previous start left live are swept (at most a minute, instant with
@@ -118,7 +116,11 @@ func BootstrapStandalone(ctx context.Context, log *logger.Logger, cfg *config.Se
 		log.Fatalf("failed to start in-process bridge: %v", err)
 	}
 	// Only now can a dispatched command be consumed (membus drops messages
-	// without a subscriber), so the rollout worker starts after the bridge.
+	// without a subscriber), so the rollout worker starts after the bridge,
+	// and so does the settings service, which sends agent.settings on every
+	// change and once a minute: the API answers its first event by reading
+	// the settings.
+	go settings.Run(ctx, sink)
 	StartRollouts(ctx, deps)
 	StartCatalog(ctx, deps)
 

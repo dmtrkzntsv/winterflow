@@ -202,7 +202,11 @@ func (r *Repository) RunBackup(ctx context.Context, job BackupJob) (BackupResult
 		}
 		p := layout.Point{ID: id, Time: now.Truncate(time.Second), Kind: job.Kind, DataKey: dataKey,
 			ManifestKey: layout.ManifestKey(job.AppID, b.Name, id), Size: dump.size}
-		info := p.Info(ceiling)
+		expiry := ceiling
+		if !retentionClean {
+			expiry = 0 // nothing is deleted then, so there is no date
+		}
+		info := p.Info(expiry)
 		res.Point, res.Fingerprint, res.Size = &info, m.Fingerprint, dump.size
 		points = append([]layout.Point{p}, points...)
 	}

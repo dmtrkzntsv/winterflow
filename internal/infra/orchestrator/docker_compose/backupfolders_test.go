@@ -532,3 +532,35 @@ func TestDeleteAppSettlesCopiesInAStorageItNoLongerUses(t *testing.T) {
 		}
 	}
 }
+
+// While retention_days can't be read cleanly nothing is deleted, so no
+// copy and no deleted app's folder names a deletion date.
+func TestNoDeletionDatesWhileCleanupIsPaused(t *testing.T) {
+	b := newBackupRepo(t)
+	putPoint(t, b.disk, "gone", "db", b.clock.Add(-2*24*time.Hour), command.PointScheduled)
+	putObject(t, b.disk, "gone/.deleted", `{"deleted_at":"`+b.clock.Format(time.RFC3339)+`"}`, b.clock)
+	dates := func() (point, listed, purge int64) {
+		t.Helper()
+		b.clock = b.clock.Add(time.Minute)
+		res, err := b.run(t, "database", command.PointManual)
+		if err != nil || res.Point == nil {
+			t.Fatalf("run: %+v, %v", res, err)
+		}
+		points, err := b.ListRestorePoints(context.Background(), "app-1", "database")
+		if err != nil || len(points) == 0 {
+			t.Fatalf("points: %+v, %v", points, err)
+		}
+		orphans, err := b.ListOrphans(context.Background(), "disk")
+		if err != nil || len(orphans) != 1 || orphans[0].DeletedAt == 0 {
+			t.Fatalf("orphans: %+v, %v", orphans, err)
+		}
+		return res.Point.Expires, points[0].Expires, orphans[0].PurgeAt
+	}
+	if point, listed, purge := dates(); point == 0 || listed == 0 || purge == 0 {
+		t.Fatalf("clean: %d, %d, %d", point, listed, purge)
+	}
+	setSetting(t, b.Repository, "backups", `{"retention_days":-1}`)
+	if point, listed, purge := dates(); point != 0 || listed != 0 || purge != 0 {
+		t.Fatalf("paused: %d, %d, %d", point, listed, purge)
+	}
+}

@@ -249,7 +249,7 @@ func TestMonitoringOffIgnoresLateSample(t *testing.T) {
 	if l, _ := sink.latest.Get("srv-1"); l.At.Unix() != first {
 		t.Fatalf("latest moved to %v", l.At)
 	}
-	want := []string{"metrics:srv-1", "monitoring:srv-1:false:false", "heartbeat:srv-1"}
+	want := []string{"metrics:srv-1", "monitoring:srv-1:false:false", "heartbeat:srv-1", "heartbeat:srv-1"}
 	if !reflect.DeepEqual(obs.calls, want) {
 		t.Fatalf("calls = %v", obs.calls)
 	}
@@ -309,7 +309,7 @@ func TestOlderAgentResetsMonitoring(t *testing.T) {
 	if len(store.calls) != 1 {
 		t.Fatalf("inserts = %d", len(store.calls))
 	}
-	if !reflect.DeepEqual(obs.calls[:2], []string{"monitoring:srv-1:false:false", "monitoring:srv-1:true:true"}) {
+	if !reflect.DeepEqual(obs.calls[:3], []string{"monitoring:srv-1:false:false", "heartbeat:srv-1", "monitoring:srv-1:true:true"}) {
 		t.Fatalf("calls = %v", obs.calls)
 	}
 	// One with it keeps them.
@@ -351,5 +351,18 @@ func TestMonitoringFlagsPruned(t *testing.T) {
 	sink.sweep(ctx, cache, time.Now().Add(monitorIdle+time.Minute))
 	if sink.monitor.len() != 0 {
 		t.Fatal("flags kept")
+	}
+}
+
+// With monitoring off and Docker down an embedded agent sends neither
+// samples nor app statuses: its settings event alone says the server is
+// up, so no server-down alert starts.
+func TestSettingsEventIsAHeartbeat(t *testing.T) {
+	sink, _ := newTestSink(&recorder{}, nil)
+	obs := &fakeObserver{}
+	sink.alerts = obs
+	sink.handle(context.Background(), settingsEvent(t, false, false))
+	if want := []string{"monitoring:srv-1:false:false", "heartbeat:srv-1"}; !reflect.DeepEqual(obs.calls, want) {
+		t.Fatalf("calls = %v", obs.calls)
 	}
 }

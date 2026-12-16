@@ -425,7 +425,7 @@ func (r *Repository) ListOrphans(ctx context.Context, name string) ([]command.Or
 		if err != nil {
 			return nil, fmt.Errorf("list %s: %w", name, err)
 		}
-		days, _ := r.settings.Retention()
+		days := r.expiryDays()
 		out := []command.Orphan{}
 		for _, f := range appFolders(objs) {
 			if !command.ValidAppID(f.appID) || r.appExists(f.appID) || (f.marker == "" && len(f.points) == 0) {

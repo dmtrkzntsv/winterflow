@@ -366,7 +366,7 @@ func (s *eventSink) handle(ctx context.Context, ev bus.EventMessage) {
 		}
 		return
 	case bus.EventAgentSettings:
-		// The settings' rev is not a liveness or status signal.
+		// Not a status signal: the liveness cache is left alone.
 		s.agentSettings(ctx, ev, now)
 		return
 	case bus.EventVarsReloaded:
@@ -406,6 +406,12 @@ func (s *eventSink) agentSettings(ctx context.Context, ev bus.EventMessage, now 
 	_ = json.Unmarshal(ev.Payload, &flags)
 	s.observeMonitoring(ctx, ev.ServerID, flags.Metrics == nil || *flags.Metrics,
 		flags.DiskScan == nil || *flags.DiskScan, now)
+	// The event proves the server is up. With monitoring off and Docker
+	// down it is the only one an embedded agent sends, and a server-down
+	// alert must not start then.
+	if s.alerts != nil {
+		s.alerts.ObserveHeartbeat(ctx, ev.ServerID)
+	}
 	if s.settings != nil {
 		s.settings.event(ctx, ev.ServerID, body)
 	}

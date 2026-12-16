@@ -76,19 +76,38 @@ server's environment can't be used as written and isn't used any more. Check
 the setting here, then remove that line." Check that setting on the page,
 then remove the line.
 
-Removing them is not urgent. Keep them, with the values the pages show, if
-you might go back to an older release (see below).
+Removing them is not urgent. If you might go back to an older release,
+keep at least `INGRESS_ENABLED` and `BACKUP_RETENTION_DAYS`, set to what the
+pages show (see below).
 
 ## Going back to an older release
 
 An older release doesn't know the new settings: it reads the env lines again
-and ignores what you changed in the web UI. **If the lines are gone, it runs
-with the old defaults, and that means the ingress is off: every domain on the
-server stops working** until you put `INGRESS_ENABLED=true` back and restart.
-Backups would be kept for 180 days and app ports taken from 20000 to 29999.
+and ignores what you changed in the web UI. Without the lines it runs with the
+old defaults, and two of them do real harm:
 
-So before going back, make sure the env file holds the values you want, most
-of all `INGRESS_ENABLED=true` if you use domains.
+- **Backups older than 180 days are deleted, for good.** Without
+  `BACKUP_RETENTION_DAYS` an older release keeps copies for 180 days and
+  applies that to every copy of every app. If the Backups section says 0
+  (keep everything) or more than 180 days, every copy older than 180 days is
+  deleted at the next backup run or the daily cleanup, and can't be brought
+  back.
+- **The ingress is off: every domain on the server stops working** until you
+  put `INGRESS_ENABLED=true` back and restart.
+
+App ports would also be taken from 20000 to 29999 again.
+
+So **before** going back, put these two lines in the env file, with the values
+the pages show:
+
+- `BACKUP_RETENTION_DAYS=` the number of days in Settings → Server → Agent,
+  Backups (`0` if it keeps everything);
+- `INGRESS_ENABLED=true` if the ingress is on in Settings → Server → Domains.
+
+The other options (`METRICS_ENABLED`, `METRICS_DISK_INTERVAL`,
+`EXPOSE_PORT_RANGE`, `INGRESS_ACME_EMAIL`, `INGRESS_RATE_LIMIT_RPS`,
+`INGRESS_RATE_LIMIT_BURST`, `INGRESS_TRUSTED_PROXIES`) are worth setting the
+same way if you changed them.
 
 ## Good to know
 
@@ -104,8 +123,10 @@ of all `INGRESS_ENABLED=true` if you use domains.
 - **Deleting both files starts over.** If both `settings.json` and
   `settings.last-good.json` are deleted, the next start looks like the first
   one: the settings are copied from the env lines again, or set to the
-  defaults if the lines are gone, which turns the ingress off. The page then
-  says the settings were just created, and from what.
+  defaults if the lines are gone, which turns the ingress off and sets the
+  backup retention to 180 days: copies older than that are then deleted at
+  the next backup run or daily cleanup. The page then says the settings were
+  just created, and from what.
 - **An apps folder on its own disk.** If the apps folder (`apps-data` in the
   data folder) is itself where a separate disk is mounted, and that disk goes
   missing so the folder reads as empty, Winterflow can't tell that from a

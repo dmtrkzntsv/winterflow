@@ -360,7 +360,11 @@ come back. Server-down and app-down alerts are unaffected.
   used, not before: until then the copy may have failed.
 - A downgraded agent reads env again and ignores the new sections. If the env
   lines are gone, it runs on the old defaults, **with ingress off**. Keep the
-  lines until you're sure you won't go back.
+  lines until you're sure you won't go back. Worse, without
+  `BACKUP_RETENTION_DAYS` it keeps backups for 180 days, so a retention of 0
+  or above 180 set in the UI loses every copy older than 180 days for good at
+  the next run or daily cleanup: set that line to the UI's value before going
+  back.
 - `.env.example`, the ship env examples, the generated env in
   `scripts/install.sh`, the README and the Cloudflare tunnel recipe change
   with the code. The installer stops listing the moved options except the

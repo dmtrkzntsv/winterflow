@@ -267,7 +267,7 @@ export default function MonitoringPage() {
           {error ? <p className="text-sm text-destructive">{error}</p> : null}
 
           {monitoringOff ? (
-            <p className="text-sm text-muted-foreground">
+            <p className="rounded-xl border bg-card px-4 py-2.5 text-sm text-muted-foreground">
               Monitoring is off for this server.{" "}
               <Link
                 to={serverSettingsPath(activeServerId, "agent")}

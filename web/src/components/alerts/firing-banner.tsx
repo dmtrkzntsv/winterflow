@@ -58,18 +58,22 @@ export function FiringBanner({ serverId, appId }: { serverId: string; appId?: st
               // An app's alert on its server's page leads to the app, a
               // problem to its settings page; an alert about the page itself
               // needs no link.
-              const linked = isProblem(a) || (Boolean(a.app_id) && !appId);
+              const problem = isProblem(a);
+              const linked = problem || (Boolean(a.app_id) && !appId);
+              // A problem's message is all it says: it wraps instead of
+              // being cut.
+              const text = problem ? "min-w-0 break-words font-medium [overflow-wrap:anywhere]" : "truncate font-medium";
               return (
-                <li key={activeKey(a)} className="flex min-w-0 items-center gap-2">
-                  <StatusDot tone="bad" />
+                <li key={activeKey(a)} className="flex min-w-0 items-start gap-2">
+                  <StatusDot tone="bad" className="mt-[7px]" />
                   {linked ? (
-                    <Link to={entryPath(a)} className="truncate font-medium hover:underline">
+                    <Link to={entryPath(a)} className={`${text} hover:underline`}>
                       {title}
                     </Link>
                   ) : (
-                    <span className="truncate font-medium">{title}</span>
+                    <span className={text}>{title}</span>
                   )}
-                  <span className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">
+                  <span className="ml-auto shrink-0 pt-0.5 text-xs text-muted-foreground tabular-nums">
                     for {sinceText(a.since, now)}
                   </span>
                 </li>

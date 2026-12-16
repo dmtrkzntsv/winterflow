@@ -4,8 +4,8 @@ import { ArrowRight, TriangleAlert } from "lucide-react";
 import { StatusDot } from "@/components/status";
 import { useActiveAlerts } from "@/hooks/use-alerts";
 import { useNow } from "@/hooks/use-now";
-import { alertTargetPath, sinceText } from "@/lib/alerts";
-import { activeTitle } from "@/lib/alert-text";
+import { activeKey, entryPath, isProblem, isWarning, sinceText } from "@/lib/alerts";
+import { activeTitle, firingSummary } from "@/lib/alert-text";
 import { INBOX_PATH } from "@/lib/routes";
 
 // FiringBanner is the top banner of a server's Monitoring page (or an
@@ -15,13 +15,15 @@ import { INBOX_PATH } from "@/lib/routes";
 // Inbox, so a storm of alerts cannot push the charts off the screen. It
 // shows nothing while all is quiet. A screen reader hears only the count of
 // firing alerts, when it changes (a polite status line); the ticking
-// "for N min" is not announced.
+// "for N min" is not announced. A server's settings errors are listed too,
+// each leading to the page that fixes it; its warnings are only in the
+// Inbox.
 const MAX_LINES = 5;
 
 export function FiringBanner({ serverId, appId }: { serverId: string; appId?: string }) {
   const { data } = useActiveAlerts(serverId, appId || null);
   const now = useNow();
-  const firing = appId ? data.filter((a) => a.app_id === appId) : data;
+  const firing = (appId ? data.filter((a) => a.app_id === appId) : data).filter((a) => !isWarning(a));
   const count = firing.length;
   const shown = firing.slice(0, MAX_LINES);
   const more = count - shown.length;
@@ -29,7 +31,7 @@ export function FiringBanner({ serverId, appId }: { serverId: string; appId?: st
     <>
       {/* Always mounted, so a change of its text is announced. */}
       <p role="status" className="sr-only">
-        {count > 0 ? `${count} alert${count === 1 ? "" : "s"} firing` : ""}
+        {count > 0 ? firingSummary(firing) : ""}
       </p>
       {count > 0 ? (
         <div
@@ -40,7 +42,7 @@ export function FiringBanner({ serverId, appId }: { serverId: string; appId?: st
           <div className="flex items-center justify-between gap-3">
             <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
               <TriangleAlert className="size-4 text-status-bad" aria-hidden />
-              {count} alert{count === 1 ? "" : "s"} firing
+              {firingSummary(firing)}
             </h2>
             <Link
               to={INBOX_PATH}
@@ -53,14 +55,15 @@ export function FiringBanner({ serverId, appId }: { serverId: string; appId?: st
           <ul className="mt-1 grid gap-1 text-sm">
             {shown.map((a) => {
               const title = activeTitle(a);
-              // An app's alert on its server's page leads to the app; an alert
-              // about the page itself needs no link.
-              const linked = Boolean(a.app_id) && !appId;
+              // An app's alert on its server's page leads to the app, a
+              // problem to its settings page; an alert about the page itself
+              // needs no link.
+              const linked = isProblem(a) || (Boolean(a.app_id) && !appId);
               return (
-                <li key={`${a.rule_id}-${a.app_id}`} className="flex min-w-0 items-center gap-2">
+                <li key={activeKey(a)} className="flex min-w-0 items-center gap-2">
                   <StatusDot tone="bad" />
                   {linked ? (
-                    <Link to={alertTargetPath(a.server_id, a.app_id)} className="truncate font-medium hover:underline">
+                    <Link to={entryPath(a)} className="truncate font-medium hover:underline">
                       {title}
                     </Link>
                   ) : (

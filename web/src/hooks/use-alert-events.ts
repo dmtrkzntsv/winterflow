@@ -1,8 +1,9 @@
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 
 import { NotificationsContext } from "@/context/notifications-context-base";
 import { alertsGet } from "@/hooks/use-alerts";
-import { ALERT_NOTIFICATION, type AlertEvent } from "@/lib/alerts";
+import { ALERT_NOTIFICATION, SETTINGS_NOTIFICATION, type AlertEvent } from "@/lib/alerts";
+import { oneAtATime } from "@/lib/one-at-a-time";
 
 type Page = { events: AlertEvent[] | null; next_cursor: string };
 
@@ -30,9 +31,11 @@ function eventParams(kind: EventKindFilter, serverId: string | null, cursor: str
 // and server and paged by the API's cursor. A filter change starts over. A
 // response to an older request (filters changed meanwhile) is dropped
 // instead of overwriting the newer list. While mounted, every "alert"
-// notification reads the first page again and puts the events not shown
-// yet on top (also while the first page itself is still loading: the two are
-// joined by id). The loaded pages and the cursor stay, and there is no
+// notification and every server_settings event (a settings problem another
+// API process recorded) reads the first page again, one read at a time
+// with one more for a burst, and puts the events not shown yet on top
+// (also while the first page itself is still loading: the two are joined
+// by id). The loaded pages and the cursor stay, and there is no
 // polling. Until the first page of the current filters is in, the hook shows
 // no events, never the previous filters' list. A live read that lands before
 // any first page did (that one failed, or is still on its way) is the first
@@ -116,13 +119,14 @@ export function useAlertEvents(kind: EventKindFilter, serverId: string | null): 
     }
   }, [kind, serverId]);
 
+  const liveRead = useMemo(() => oneAtATime(mergeNewest), [mergeNewest]);
   const subscribe = useContext(NotificationsContext)?.subscribe;
   useEffect(() => {
     if (!subscribe) return;
     return subscribe((n) => {
-      if (n.type === ALERT_NOTIFICATION) void mergeNewest();
+      if (n.type === ALERT_NOTIFICATION || n.type === SETTINGS_NOTIFICATION) void liveRead();
     });
-  }, [subscribe, mergeNewest]);
+  }, [subscribe, liveRead]);
 
   const loadMore = useCallback(() => {
     if (cursor) void load(cursor);

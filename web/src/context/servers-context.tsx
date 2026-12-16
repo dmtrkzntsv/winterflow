@@ -31,6 +31,8 @@ import {
   type ServerLiveness,
 } from "./servers-context-base";
 import { apiFetch } from "@/lib/api";
+import { SETTINGS_NOTIFICATION } from "@/lib/alerts";
+import { oneAtATime } from "@/lib/one-at-a-time";
 
 type ServerResponse = {
   id: string;
@@ -94,7 +96,11 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const fetchServers = useCallback(async () => {
+  // fetchServers reads the servers. A quiet read (news about one of them)
+  // shows no loading state and keeps the list it has when it fails, so an
+  // open page is never emptied by a background read.
+  const fetchServers = useCallback(async (opts: { quiet?: boolean } = {}) => {
+    const quiet = opts.quiet ?? false;
     if (!isAuthenticated) {
       if (isMountedRef.current) {
         setServers([]);
@@ -105,7 +111,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    if (isMountedRef.current) {
+    if (isMountedRef.current && !quiet) {
       setLoading(true);
       setError(null);
     }
@@ -124,9 +130,10 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       }
       const list = (result.data?.servers ?? []).map(toServer);
       setServers(list);
+      if (quiet) setError(null);
     } catch (fetchError) {
       console.error("Failed to load servers", fetchError);
-      if (!isMountedRef.current) {
+      if (!isMountedRef.current || quiet) {
         return;
       }
       setServers([]);
@@ -136,7 +143,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
           : "Failed to load servers",
       );
     } finally {
-      if (isMountedRef.current) {
+      if (isMountedRef.current && !quiet) {
         setLoading(false);
         setLoaded(true);
       }
@@ -146,6 +153,16 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void fetchServers();
   }, [fetchServers]);
+
+  // A server's settings changed (ingress turned on or off changes its
+  // features): read the list again, quietly, one read at a time.
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const read = oneAtATime(() => fetchServers({ quiet: true }));
+    return subscribe((n) => {
+      if (n.type === SETTINGS_NOTIFICATION) void read();
+    });
+  }, [isAuthenticated, subscribe, fetchServers]);
 
   // Seed liveness on login and re-seed when the SSE stream (re)connects — a
   // dropped stream can miss a server_status transition. Steady-state updates
@@ -243,6 +260,8 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const refresh = useCallback(() => fetchServers(), [fetchServers]);
+
   const value = useMemo(() => {
     return {
       servers,
@@ -253,7 +272,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       loading,
       loaded,
       error,
-      refresh: fetchServers,
+      refresh,
     };
   }, [
     loaded,
@@ -264,7 +283,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     statusByServer,
     loading,
     error,
-    fetchServers,
+    refresh,
   ]);
 
   return (

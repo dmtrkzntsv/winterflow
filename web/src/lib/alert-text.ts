@@ -1,9 +1,12 @@
 import {
   formatAlertValue,
   hasThreshold,
+  isProblem,
   metricInfo,
+  problemLabel,
   type ActiveAlert,
   type AlertEvent,
+  type AlertNotice,
   type Delivery,
 } from "@/lib/alerts";
 
@@ -55,14 +58,40 @@ export function alertTitle(kind: "fired" | "resolved", subject: AlertSubject, fa
     : `${name} ${word} back to ${formatAlertValue(info.unit, subject.value)}`;
 }
 
+// problemTitle titles a settings problem's entry: its message, which
+// stays the same when it clears, so its end says so.
+function problemTitle(kind: "fired" | "resolved", message: string, metric: string): string {
+  const text = message.trim() || `${problemLabel(metric)} needs attention.`;
+  return kind === "resolved" ? `Resolved: ${text}` : text;
+}
+
 // eventTitle titles a history event.
 export function eventTitle(ev: AlertEvent): string {
+  if (isProblem(ev)) return problemTitle(ev.kind, ev.title || ev.message, ev.metric);
   return alertTitle(ev.kind, ev, ev.title);
 }
 
-// activeTitle titles an alert that is firing now.
+// activeTitle titles an alert that is firing now, or a problem open now.
 export function activeTitle(a: ActiveAlert): string {
+  if (isProblem(a)) return problemTitle("fired", a.title ?? "", a.metric);
   return alertTitle("fired", a);
+}
+
+// noticeTitle is a toast's text for an SSE alert notice: the
+// notification's own title, and a problem's end said as such.
+export function noticeTitle(n: Pick<AlertNotice, "kind" | "metric" | "title">): string {
+  return isProblem(n) ? problemTitle(n.kind, n.title, n.metric) : n.title;
+}
+
+// firingSummary counts what a banner lists: "2 alerts firing", "1 problem",
+// "1 alert firing, 2 problems".
+export function firingSummary(list: { metric: string }[]): string {
+  const problems = list.filter(isProblem).length;
+  const alerts = list.length - problems;
+  const parts: string[] = [];
+  if (alerts > 0) parts.push(`${alerts} alert${alerts === 1 ? "" : "s"} firing`);
+  if (problems > 0) parts.push(`${problems} problem${problems === 1 ? "" : "s"}`);
+  return parts.join(", ");
 }
 
 // targetText says where an alert is: "homelab", or "Website on homelab".
@@ -73,7 +102,9 @@ export function targetText(t: Target): string {
 
 // placeText is where an alert is beyond what its title names: an app
 // alert's server; nothing for a server alert (its title names the server).
-export function placeText(t: Target): string {
+// A problem's message names neither: its server and section.
+export function placeText(t: Target & { metric?: string }): string {
+  if (t.metric && isProblem({ metric: t.metric })) return `${serverName(t)} · ${problemLabel(t.metric)}`;
   return t.target_kind === "app" ? t.server_name.trim() || "a server" : "";
 }
 

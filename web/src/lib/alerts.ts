@@ -3,6 +3,7 @@
 // and the notification services the channel form turns into Shoutrrr URLs.
 
 import { appPath, monitoringPath } from "@/lib/routes";
+import { problemPath } from "@/lib/server-settings";
 
 export type TargetKind = "server" | "app";
 
@@ -15,7 +16,9 @@ export type AlertMetric =
   | "load5"
   | "load15"
   | "bandwidth"
-  | "temperature";
+  | "temperature"
+  // A settings problem's entries: "settings." and its section.
+  | `settings.${string}`;
 
 export type AlertUnit = "" | "%" | "load" | "MB/s" | "°C" | "GB";
 
@@ -107,6 +110,8 @@ export type AlertEvent = {
   threshold: number;
   title: string;
   message: string;
+  // severity: "error" or "warning" for a settings problem, "" for a rule's.
+  severity?: string;
   deliveries: Delivery[] | null;
   created_at: string;
 };
@@ -122,6 +127,11 @@ export type ActiveAlert = {
   threshold: number;
   server_name: string;
   app_name: string;
+  // A settings problem: rule_id is "", problem_id names it, title is its
+  // message and severity "error" or "warning" ("" for a rule's alert).
+  problem_id?: string;
+  severity?: string;
+  title?: string;
 };
 
 // AlertNotice is the payload of an SSE "alert" notification.
@@ -135,9 +145,61 @@ export type AlertNotice = {
   value: number;
   threshold: number;
   title: string;
+  severity?: string;
 };
 
 export const ALERT_NOTIFICATION = "alert";
+
+// SETTINGS_NOTIFICATION says a server's settings (and so its problems)
+// changed. Only the API process that recorded a problem sends "alert", so
+// the Inbox reads again on this too.
+export const SETTINGS_NOTIFICATION = "server_settings";
+
+const PROBLEM_PREFIX = "settings.";
+
+// problemSection is the settings section a problem's metric names, null
+// for an alert rule's metric.
+export function problemSection(metric: string): string | null {
+  return metric.startsWith(PROBLEM_PREFIX) ? metric.slice(PROBLEM_PREFIX.length) : null;
+}
+
+// isProblem: the entry is a settings problem's, not an alert rule's.
+export function isProblem(e: { metric: string }): boolean {
+  return problemSection(e.metric) !== null;
+}
+
+// isWarning: a problem that is a warning (the banners leave those out).
+export function isWarning(e: { metric: string; severity?: string }): boolean {
+  return isProblem(e) && e.severity === "warning";
+}
+
+const SECTION_LABELS: Record<string, string> = {
+  exec: "Commands",
+  backups: "Backups",
+  monitoring: "Monitoring",
+  ports: "App ports",
+  ingress: "Ingress",
+  file: "Settings file",
+};
+
+// problemLabel names a problem's section: "Ingress", "App ports".
+export function problemLabel(metric: string): string {
+  const section = problemSection(metric) ?? "";
+  return SECTION_LABELS[section] ?? "Settings";
+}
+
+// activeKey names a firing entry among the others: a rule's alert by rule,
+// server and app; a problem by server and problem id (its rule id is "").
+export function activeKey(a: Pick<ActiveAlert, "rule_id" | "server_id" | "app_id" | "metric" | "problem_id">): string {
+  return isProblem(a) ? `problem:${a.server_id}:${a.problem_id ?? ""}` : `${a.rule_id}-${a.server_id}-${a.app_id}`;
+}
+
+// entryPath is where an entry leads: a problem to the settings page that
+// fixes it, an alert to its target (alertTargetPath).
+export function entryPath(e: { server_id: string; app_id: string; metric: string }): string {
+  const section = problemSection(e.metric);
+  return section !== null ? problemPath(e.server_id, section) : alertTargetPath(e.server_id, e.app_id);
+}
 
 // sortRules lists rules in the metrics' order — down first, then CPU,
 // memory, disk and the rest — keeping the API's order within a metric.

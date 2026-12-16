@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { HardDrive, Server as ServerIcon } from "lucide-react";
 
 import { FiringBanner } from "@/components/alerts/firing-banner";
@@ -19,8 +20,10 @@ import { UnderlineTabs } from "@/components/underline-tabs";
 import { useApps } from "@/context/use-apps";
 import { useServers } from "@/context/use-servers";
 import { useMetricsOverview, useServerMetrics } from "@/hooks/use-metrics";
+import { useServerSettings } from "@/hooks/use-server-settings";
 import { useTabParam } from "@/hooks/use-tab-param";
 import { appLabel, hottestSensor, kpiNow, latestValue, nowItems, withNetTotal } from "@/lib/kpi";
+import { serverSettingsPath } from "@/lib/routes";
 import {
   chartColor,
   dockerDiskUsage,
@@ -149,6 +152,9 @@ function DockerDisk({ df }: { df: DockerDF | undefined }) {
 // (what each uses now, then CPU and memory by app); System (Load, and
 // Temperature where there are sensors); the server's alert rules.
 // Processes: the live process list, polled only while that tab is open.
+// While the agent says metrics don't run (what runs, not the stored switch,
+// which may be a hand edit not applied yet), the charts keep their history
+// under a line that says so, and the live line, which would be stale, goes.
 export default function MonitoringPage() {
   const { activeServer, activeServerId } = useServers();
   const { apps, loading: appsLoading, error: appsError } = useApps();
@@ -159,6 +165,8 @@ export default function MonitoringPage() {
   const [tab, setTab] = useTabParam<Tab>(TABS, "overview");
   const { data, loading, error, updatedAt, refresh } = useServerMetrics(activeServerId, range);
   const { data: overview, refresh: refreshOverview } = useMetricsOverview();
+  const settings = useServerSettings(activeServerId ?? "");
+  const monitoringOff = settings.answer?.monitoring?.metrics === false;
 
   const points = useMemo(() => withDiskIO(withNetTotal(withPercents(data?.points ?? []))), [data]);
   const names = useMemo(
@@ -258,7 +266,18 @@ export default function MonitoringPage() {
         <TabsContent value="overview" className="mt-6 space-y-8">
           {error ? <p className="text-sm text-destructive">{error}</p> : null}
 
-          {initial ? null : <NowStrip items={strip} />}
+          {monitoringOff ? (
+            <p className="text-sm text-muted-foreground">
+              Monitoring is off for this server.{" "}
+              <Link
+                to={serverSettingsPath(activeServerId, "agent")}
+                className="font-medium text-foreground underline-offset-4 hover:underline"
+              >
+                Agent settings
+              </Link>
+            </p>
+          ) : null}
+          {initial || monitoringOff ? null : <NowStrip items={strip} />}
           {initial ? (
             <div className={CHART_GRID}>
               {HOST_CHARTS.map((t) => (

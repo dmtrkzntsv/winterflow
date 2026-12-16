@@ -40,16 +40,15 @@ function profileOf(userId: string | null) {
 
 function renderProbe(userId: string | null = "u1") {
   const handlers = new Set<NotificationHandler>();
-  const notifications = {
-    connected: true,
-    subscribe: (h: NotificationHandler) => {
-      handlers.add(h);
-      return () => handlers.delete(h);
-    },
-    waitFor: vi.fn(),
-  } as unknown as NotificationsContextValue;
+  const subscribe = (h: NotificationHandler) => {
+    handlers.add(h);
+    return () => handlers.delete(h);
+  };
+  const waitFor = vi.fn();
+  let connected = true;
+  let user = userId;
   const tree = (id: string | null) => (
-    <NotificationsContext.Provider value={notifications}>
+    <NotificationsContext.Provider value={{ connected, subscribe, waitFor } as unknown as NotificationsContextValue}>
       <ProfileContext.Provider value={profileOf(id)}>
         <InboxUnreadProvider>
           <Probe />
@@ -62,8 +61,20 @@ function renderProbe(userId: string | null = "u1") {
   const { rerender } = render(tree(userId));
   return {
     emit: (n: Notification) => act(() => handlers.forEach((h) => h(n))),
-    switchUser: (id: string | null) => rerender(tree(id)),
+    switchUser: (id: string | null) => {
+      user = id;
+      rerender(tree(id));
+    },
+    setConnected: (up: boolean) => {
+      connected = up;
+      rerender(tree(user));
+    },
   };
+}
+
+function setVisibility(state: "visible" | "hidden") {
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+  document.dispatchEvent(new Event("visibilitychange"));
 }
 
 const event = (id: string, at: string, kind = "fired") => ({ id, created_at: at, kind });
@@ -146,6 +157,40 @@ describe("useInboxUnread", () => {
       window.dispatchEvent(new StorageEvent("storage", { key: inboxSeenKey("u1") }));
     });
     expect(count()).toHaveTextContent("0");
+  });
+
+  it("counts as unread", async () => {
+    localStorage.setItem(inboxSeenKey("u1"), String(Date.parse("2026-10-13T10:00:00Z")));
+    let events: Record<string, unknown>[] = [];
+    fakeAPI({ "/api/v1/alerts/get-events": () => ({ events, next_cursor: "" }) });
+    const { emit } = renderProbe();
+    await waitFor(() => expect(count()).toHaveTextContent("0"));
+    // Another API process recorded the problems: only server_settings comes here.
+    const problem = { rule_id: "", metric: "settings.ingress", server_id: "s1", app_id: "" };
+    events = [
+      { ...problem, ...event("p2", "2026-10-13T11:05:00Z"), severity: "warning" },
+      { ...problem, ...event("p1", "2026-10-13T11:00:00Z"), severity: "error" },
+    ];
+    emit({ type: "server_settings", ref: "", payload: { server_id: "s1" } });
+    await waitFor(() => expect(count()).toHaveTextContent("2"));
+  });
+
+  it("reads again when the stream comes back or the page is visible", async () => {
+    localStorage.setItem(inboxSeenKey("u1"), "0");
+    let events: ReturnType<typeof event>[] = [];
+    const api = fakeAPI({ "/api/v1/alerts/get-events": () => ({ events, next_cursor: "" }) });
+    const { setConnected } = renderProbe();
+    await waitFor(() => expect(api.calls).toHaveLength(1));
+    events = [event("e1", "2026-10-13T11:00:00Z")];
+    setConnected(false);
+    setConnected(true);
+    await waitFor(() => expect(count()).toHaveTextContent("1"));
+    expect(api.calls).toHaveLength(2);
+    events = [event("e2", "2026-10-13T11:05:00Z"), ...events];
+    setVisibility("hidden");
+    setVisibility("visible");
+    await waitFor(() => expect(count()).toHaveTextContent("2"));
+    expect(api.calls).toHaveLength(3);
   });
 
   it("re-reads the events when an alert fires", async () => {

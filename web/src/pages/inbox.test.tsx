@@ -62,6 +62,24 @@ const firingCPU: ActiveAlert = {
   since: at(13, 11, 48), value: 95, threshold: 90, server_name: "homelab", app_name: "",
 };
 
+// Two problems of homelab's settings, as the API lists them: no rule, the
+// message as title, the severity.
+const ingressDown: ActiveAlert = {
+  rule_id: "", target_kind: "server", metric: "settings.ingress", server_id: "s1", app_id: "",
+  since: at(13, 11, 50), value: 0, threshold: 0, server_name: "homelab", app_name: "",
+  problem_id: "ingress.running", severity: "error",
+  title: "Ingress isn't running: port 80 or 443 is already taken by another program.",
+};
+const scanFailed: ActiveAlert = {
+  ...ingressDown, metric: "settings.monitoring", since: at(13, 11, 40), problem_id: "monitoring.disk_scan",
+  severity: "warning", title: "The last disk scan failed.",
+};
+const problemEvent = (id: string, over: Partial<AlertEvent> = {}): AlertEvent =>
+  event(id, {
+    rule_id: "", metric: "settings.ingress", value: 0, threshold: 0, severity: "error",
+    title: ingressDown.title, message: ingressDown.title, ...over,
+  });
+
 function renderPage(
   {
     events = history,
@@ -254,5 +272,57 @@ describe("InboxPage", () => {
     expect(await screen.findByText("Nothing is firing right now.")).toBeInTheDocument();
     await user.click(screen.getByRole("radio", { name: "Resolved" }));
     expect(await screen.findByText("No resolved alerts yet.")).toBeInTheDocument();
+  });
+
+  it("lists two problems of one server", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    renderPage({ active: [firingCPU, ingressDown, scanFailed] });
+    const firing = await screen.findByRole("region", { name: "Firing now" });
+    const rows = within(firing).getAllByTestId("firing-row");
+    expect(rows).toHaveLength(3);
+    expect(rows[1]).toHaveTextContent(ingressDown.title!);
+    expect(rows[2]).toHaveTextContent("The last disk scan failed.");
+    // The message doesn't name the server: the line under it does, with how long.
+    expect(rows[1]).toHaveTextContent(/homelab · Ingress · for 10 min$/);
+    expect(rows[2]).toHaveTextContent(/homelab · Monitoring · for 20 min$/);
+    expect(within(rows[1]).getByRole("img", { name: "Error" })).toHaveClass("text-status-bad");
+    expect(within(rows[2]).getByRole("img", { name: "Warning" })).toHaveClass("text-status-warn");
+    // Each row has a key of its own (the rule id is empty for both).
+    expect(errors.mock.calls.flat().join(" ")).not.toMatch(/same key/);
+    errors.mockRestore();
+  });
+
+  it("opens the settings page", async () => {
+    renderPage({
+      active: [ingressDown, scanFailed],
+      events: [problemEvent("p1", { created_at: at(13, 11, 50) }), problemEvent("p2", { metric: "settings.backups", created_at: at(13, 11, 45) })],
+    });
+    const firing = await screen.findByRole("region", { name: "Firing now" });
+    expect(within(firing).getByRole("link", { name: ingressDown.title })).toHaveAttribute("href", "/server/s1/settings/domains");
+    expect(within(firing).getByRole("link", { name: "The last disk scan failed." })).toHaveAttribute("href", "/server/s1/settings/agent");
+    const today = await screen.findByRole("region", { name: "Today" });
+    const rows = within(today).getAllByTestId("event-row");
+    expect(within(rows[0]).getByRole("link")).toHaveAttribute("href", "/server/s1/settings/domains");
+    expect(within(rows[1]).getByRole("link")).toHaveAttribute("href", "/server/s1/settings/agent");
+  });
+
+  it("resolved problem reads as resolved", async () => {
+    renderPage({
+      active: [],
+      events: [
+        problemEvent("p2", { kind: "resolved", created_at: at(13, 11, 55) }),
+        problemEvent("p1", { severity: "warning", created_at: at(13, 11, 50) }),
+      ],
+    });
+    const today = await screen.findByRole("region", { name: "Today" });
+    const [resolved, started] = within(today).getAllByTestId("event-row");
+    expect(within(resolved).getByRole("link", { name: `Resolved: ${ingressDown.title}` })).toBeInTheDocument();
+    expect(within(resolved).getByRole("img", { name: "Resolved" })).toHaveClass("text-status-ok");
+    expect(resolved).toHaveTextContent("homelab · Ingress · ");
+    expect(within(resolved).queryByRole("img", { name: "Unread" })).not.toBeInTheDocument();
+    // The start of a warning: its own amber mark, unread like an alert.
+    expect(within(started).getByRole("link", { name: ingressDown.title })).toBeInTheDocument();
+    expect(within(started).getByRole("img", { name: "Warning" })).toHaveClass("text-status-warn");
+    expect(within(started).getByRole("img", { name: "Unread" })).toBeInTheDocument();
   });
 });

@@ -25,3 +25,18 @@ export function oneAtATime(read: () => Promise<void>): () => Promise<void> {
     return queued;
   };
 }
+
+// READ_DEADLINE_MS bounds a background read, so one that never answers
+// can't hold up the reads queued behind it.
+export const READ_DEADLINE_MS = 30_000;
+
+// withDeadline runs fn with a signal that aborts after ms.
+export async function withDeadline<T>(ms: number, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), ms);
+  try {
+    return await fn(ctl.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}

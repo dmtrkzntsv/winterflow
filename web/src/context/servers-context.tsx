@@ -32,7 +32,7 @@ import {
 } from "./servers-context-base";
 import { apiFetch } from "@/lib/api";
 import { SETTINGS_NOTIFICATION } from "@/lib/alerts";
-import { oneAtATime } from "@/lib/one-at-a-time";
+import { oneAtATime, READ_DEADLINE_MS, withDeadline } from "@/lib/one-at-a-time";
 
 type ServerResponse = {
   id: string;
@@ -117,14 +117,15 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     }
 
     try {
-      const response = await apiFetch(serversEndpoint, {
-        credentials: "include",
-      });
-      if (!response.ok) {
-        throw new Error(`Failed to load servers: ${response.status}`);
-      }
-
-      const result = (await response.json()) as GetServersResponse;
+      const read = async (signal?: AbortSignal) => {
+        const response = await apiFetch(serversEndpoint, { credentials: "include", signal });
+        if (!response.ok) {
+          throw new Error(`Failed to load servers: ${response.status}`);
+        }
+        return (await response.json()) as GetServersResponse;
+      };
+      // A quiet read runs one at a time: one that never answers must end.
+      const result = await (quiet ? withDeadline(READ_DEADLINE_MS, read) : read());
       if (!isMountedRef.current) {
         return;
       }

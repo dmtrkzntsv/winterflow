@@ -3,7 +3,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "r
 import { NotificationsContext } from "@/context/notifications-context-base";
 import { alertsGet } from "@/hooks/use-alerts";
 import { ALERT_NOTIFICATION, SETTINGS_NOTIFICATION, type AlertEvent } from "@/lib/alerts";
-import { oneAtATime } from "@/lib/one-at-a-time";
+import { oneAtATime, READ_DEADLINE_MS, withDeadline } from "@/lib/one-at-a-time";
 
 type Page = { events: AlertEvent[] | null; next_cursor: string };
 
@@ -102,7 +102,9 @@ export function useAlertEvents(kind: EventKindFilter, serverId: string | null): 
   const mergeNewest = useCallback(async () => {
     const gen = generation.current;
     try {
-      const page = await alertsGet<Page>("get-events", eventParams(kind, serverId, ""));
+      const page = await withDeadline(READ_DEADLINE_MS, (signal) =>
+        alertsGet<Page>("get-events", eventParams(kind, serverId, ""), signal),
+      );
       if (gen !== generation.current) return;
       setEvents((prev) => {
         const known = new Set(prev.map((e) => e.id));

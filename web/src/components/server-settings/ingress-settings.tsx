@@ -121,6 +121,7 @@ export function IngressSettingsSection(props: SectionProps) {
       successText="Ingress settings saved"
       problemAction={problemAction}
       busy={retrying}
+      onSaveStart={() => setRetryLost(false)}
       build={() =>
         f && valid && rps && burst && "value" in rps && "value" in burst
           ? {

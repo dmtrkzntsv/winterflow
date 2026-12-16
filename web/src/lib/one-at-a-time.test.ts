@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { oneAtATime } from "@/lib/one-at-a-time";
+import { oneAtATime, withDeadline } from "@/lib/one-at-a-time";
 
 describe("oneAtATime", () => {
   it("runs one call at a time and one more after asks that came meanwhile", async () => {
@@ -42,5 +42,24 @@ describe("oneAtATime", () => {
     await ask();
     await ask();
     expect(calls).toBe(2);
+  });
+});
+
+describe("withDeadline", () => {
+  it("aborts a call that outlives its deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      let aborted = false;
+      const call = withDeadline(1000, (signal) => {
+        signal.addEventListener("abort", () => (aborted = true));
+        return new Promise<void>((_, reject) => signal.addEventListener("abort", () => reject(new Error("aborted"))));
+      });
+      const done = call.catch((e: unknown) => e);
+      vi.advanceTimersByTime(1000);
+      expect(await done).toBeInstanceOf(Error);
+      expect(aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

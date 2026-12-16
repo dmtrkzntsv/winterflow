@@ -6,7 +6,7 @@ import { ProfileContext } from "@/context/profile-context-base";
 import { alertsGet } from "@/hooks/use-alerts";
 import { ALERT_NOTIFICATION, SETTINGS_NOTIFICATION, type AlertEvent } from "@/lib/alerts";
 import { countUnread, readInboxSeen, subscribeInboxSeen, writeInboxSeen } from "@/lib/inbox";
-import { oneAtATime } from "@/lib/one-at-a-time";
+import { oneAtATime, READ_DEADLINE_MS, withDeadline } from "@/lib/one-at-a-time";
 
 // How many of the newest events the unread count looks at (the badge says
 // 99+ above 99 anyway).
@@ -52,7 +52,9 @@ export function useInboxUnreadState(): InboxUnread {
     let active = true;
     const read = oneAtATime(async () => {
       try {
-        const page = await alertsGet<EventsPage>("get-events", { limit: String(UNREAD_SCAN) });
+        const page = await withDeadline(READ_DEADLINE_MS, (signal) =>
+          alertsGet<EventsPage>("get-events", { limit: String(UNREAD_SCAN) }, signal),
+        );
         if (active) setLoaded({ userId, events: page.events ?? [] });
       } catch {
         // The badge is best effort: keep the last count.

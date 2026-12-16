@@ -186,6 +186,11 @@ describe("IngressSettingsSection", () => {
     expect(await screen.findByText(LOST)).toBeInTheDocument();
     await waitFor(() => expect(reads()).toBe(2));
     expect(toast.error).not.toHaveBeenCalled();
+    // A later save starts afresh: the line goes.
+    view.waitFor.mockReturnValue(new Promise<Notification>(() => {}));
+    await user.type(screen.getByLabelText("Let's Encrypt email"), "x");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByText(LOST)).not.toBeInTheDocument());
   });
 
   it("doesn't save and try again at once", async () => {

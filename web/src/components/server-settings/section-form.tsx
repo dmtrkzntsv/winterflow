@@ -39,6 +39,7 @@ export function SectionShell<V, F>({
   problemAction,
   extraStatus,
   busy = false,
+  onSaveStart,
   children,
 }: {
   title: string;
@@ -53,6 +54,8 @@ export function SectionShell<V, F>({
   problemAction?: (p: Problem, saving: boolean) => ReactNode;
   extraStatus?: ReactNode;
   busy?: boolean;
+  // onSaveStart hears that Save was pressed (and confirmed).
+  onSaveStart?: () => void;
   children: (editable: boolean) => ReactNode;
 }) {
   const { state, online, supported } = props;
@@ -64,10 +67,12 @@ export function SectionShell<V, F>({
   const next = form.form ? build() : null;
   const canSubmit = editable && form.dirty && next !== null;
 
-  const run = (value: V) =>
+  const run = (value: V) => {
+    onSaveStart?.();
     void save.run(value, form, {
       onSaved: () => toast.success(successText),
     });
+  };
 
   const submit = () => {
     if (!canSubmit || !next || !form.loaded) return;

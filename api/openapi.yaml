@@ -566,7 +566,7 @@ paths:
       security:
       - bearer: []
       - cookie: []
-      summary: Firing alerts
+      summary: Firing alerts and open settings problems
       tags:
       - alerts
   /api/v1/alerts/get-channels:
@@ -699,7 +699,7 @@ paths:
       security:
       - bearer: []
       - cookie: []
-      summary: Alert history, newest first
+      summary: Alert and settings problem history, newest first
       tags:
       - alerts
   /api/v1/alerts/get-overrides:
@@ -7576,11 +7576,15 @@ components:
           type: string
         metric:
           type: string
+        problem_id:
+          type: string
         rule_id:
           type: string
         server_id:
           type: string
         server_name:
+          type: string
+        severity:
           type: string
         since:
           format: date-time
@@ -7590,6 +7594,8 @@ components:
         threshold:
           format: double
           type: number
+        title:
+          type: string
         value:
           format: double
           type: number
@@ -7604,6 +7610,9 @@ components:
       - threshold
       - server_name
       - app_name
+      - problem_id
+      - severity
+      - title
       type: object
     App:
       properties:
@@ -9255,6 +9264,8 @@ components:
           type: string
         server_name:
           type: string
+        severity:
+          type: string
         target_kind:
           type: string
         threshold:
@@ -9279,6 +9290,7 @@ components:
       - threshold
       - title
       - message
+      - severity
       - deliveries
       - created_at
       type: object
@@ -10370,6 +10382,8 @@ components:
           type: string
         server_id:
           type: string
+        severity:
+          type: string
         target_kind:
           type: string
         threshold:
@@ -10390,6 +10404,7 @@ components:
       - value
       - threshold
       - title
+      - severity
       type: object
     Notification:
       allOf:

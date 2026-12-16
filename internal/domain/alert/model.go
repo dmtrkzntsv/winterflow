@@ -33,7 +33,10 @@ type Delivery struct {
 	Error       string `json:"error"`
 }
 
-// Event is one history row. Names are captured at event time.
+// Event is one history row. Names are captured at event time. A settings
+// problem's start and end are events without a rule: RuleID is "", Metric
+// is ProblemMetric of its section, Title and Message are its text and
+// Severity is its severity ("" for an alert rule's event).
 type Event struct {
 	ID         string     `json:"id"`
 	OrgID      string     `json:"-"`
@@ -49,6 +52,7 @@ type Event struct {
 	Threshold  float64    `json:"threshold"`
 	Title      string     `json:"title"`
 	Message    string     `json:"message"`
+	Severity   string     `json:"severity"`
 	Deliveries []Delivery `json:"deliveries"`
 	CreatedAt  time.Time  `json:"created_at"`
 }
@@ -102,7 +106,10 @@ type StateRow struct {
 }
 
 // Active is a firing alert of an enabled rule for the badges, strip and
-// cards, with its target's names (AppName is "" for a server target).
+// cards, with its target's names (AppName is "" for a server target), or an
+// open settings problem: RuleID is "", ProblemID names it, Metric is
+// ProblemMetric of its section, Title is its text and Severity its
+// severity (both "" for an alert rule's).
 type Active struct {
 	RuleID     string     `json:"rule_id"`
 	TargetKind TargetKind `json:"target_kind"`
@@ -114,7 +121,13 @@ type Active struct {
 	Threshold  float64    `json:"threshold"`
 	ServerName string     `json:"server_name"`
 	AppName    string     `json:"app_name"`
+	ProblemID  string     `json:"problem_id"`
+	Severity   string     `json:"severity"`
+	Title      string     `json:"title"`
 }
+
+// ProblemMetric is the metric of a settings problem's entries.
+func ProblemMetric(section string) Metric { return Metric("settings." + section) }
 
 // Notice is the payload of the SSE "alert" notification.
 type Notice struct {
@@ -127,6 +140,7 @@ type Notice struct {
 	Value      float64    `json:"value"`
 	Threshold  float64    `json:"threshold"`
 	Title      string     `json:"title"`
+	Severity   string     `json:"severity"`
 }
 
 // EventQuery filters the history (empty fields match all) and pages it

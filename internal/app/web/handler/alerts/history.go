@@ -26,20 +26,24 @@ type EventsQuery struct {
 	Limit    int    `query:"limit" minimum:"1" maximum:"200" description:"Page size (default 50)."`
 }
 
-// EventsResponse is one history page, newest first. next_cursor is empty
-// on the last page.
+// EventsResponse is one history page, newest first: alert transitions and
+// the starts and ends of settings problems (rule_id "", metric
+// "settings.<section>", severity set). next_cursor is empty on the last
+// page.
 type EventsResponse struct {
 	Events     []alert.Event `json:"events"`
 	NextCursor string        `json:"next_cursor"`
 }
 
-// ActiveQuery narrows the firing alerts to a server or one of its apps.
+// ActiveQuery narrows the firing alerts and open problems to a server or
+// one of its apps (problems belong to no app).
 type ActiveQuery struct {
 	ServerID string `query:"server_id" description:"Only this server's alerts (and its apps')."`
 	AppID    string `query:"app_id" description:"Only this app's alerts; needs server_id."`
 }
 
-// ActiveAlert is a firing alert with its target's names.
+// ActiveAlert is a firing alert with its target's names, or an open
+// settings problem (problem_id set, rule_id "").
 type ActiveAlert struct {
 	alert.Active
 }
@@ -106,7 +110,8 @@ func (h *Handler) GetEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 // GetActive serves GET /api/v1/alerts/get-active: the org's firing
-// alerts, newest first, optionally for one server or app.
+// alerts and its servers' open settings problems, newest first, optionally
+// for one server or app.
 func (h *Handler) GetActive(w http.ResponseWriter, r *http.Request) {
 	userID, orgID, ok := h.callerOrg(w, r)
 	if !ok {

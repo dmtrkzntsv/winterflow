@@ -58,6 +58,7 @@ type AlertEvent struct {
 	Message        string
 	Deliveries     string
 	CreatedAt      types.DateTime
+	Severity       string
 }
 
 type AlertOverride struct {
@@ -341,6 +342,15 @@ type ServerFeature struct {
 	ServerID  string
 	Name      string
 	IsEnabled bool
+}
+
+type ServerProblem struct {
+	ServerID  string
+	ProblemID string
+	Section   string
+	Severity  string
+	Message   string
+	Since     types.DateTime
 }
 
 type ServerRegistration struct {

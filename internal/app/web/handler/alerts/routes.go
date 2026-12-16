@@ -80,12 +80,12 @@ func (h *Handler) Routes(g api.Guards) []api.Route {
 		},
 		{
 			Method: http.MethodGet, Path: "/api/v1/alerts/get-events", Handler: h.GetEvents, Auth: api.User,
-			Summary: "Alert history, newest first", Tag: "alerts",
+			Summary: "Alert and settings problem history, newest first", Tag: "alerts",
 			Query: EventsQuery{}, Response: EventsResponse{}, Errors: target,
 		},
 		{
 			Method: http.MethodGet, Path: "/api/v1/alerts/get-active", Handler: h.GetActive, Auth: api.User,
-			Summary: "Firing alerts", Tag: "alerts",
+			Summary: "Firing alerts and open settings problems", Tag: "alerts",
 			Query: ActiveQuery{}, Response: []ActiveAlert{}, Errors: target,
 		},
 	}

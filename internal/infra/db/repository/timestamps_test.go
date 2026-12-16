@@ -104,7 +104,8 @@ func TestSQLiteTimestampsAreDateTimeText(t *testing.T) {
 	if err := servers.TouchLastSeen(ctx, srv.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := servers.SaveCapabilities(ctx, srv.ID, map[string]string{"version": "1"}, map[string]bool{"ingress": true}); err != nil {
+	if err := servers.SaveCapabilities(ctx, srv.ID, map[string]string{"version": "1"},
+		map[string]bool{"ingress": true, command.FeatureSettingsServer: true}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -205,7 +206,7 @@ func TestSQLiteTimestampsAreDateTimeText(t *testing.T) {
 	}
 
 	settings := must(serversettingsrepo.New(d.Tx, d.Driver))
-	if err := settings.Put(ctx, srv.ID, command.SettingsResponse{Settings: command.Settings{Exec: command.DefaultExecSettings()}}); err != nil {
+	if err := settings.Put(ctx, srv.ID, command.SettingsResponse{Settings: command.Settings{Exec: command.DefaultExecSettings()}, Rev: "r1"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -224,6 +225,10 @@ func TestSQLiteTimestampsAreDateTimeText(t *testing.T) {
 	if _, err := alerts.Fire(ctx, key, 93, 90, alert.Event{ID: util.GenerateID(), OrgID: orgID, RuleID: rule.ID,
 		ServerID: srv.ID, TargetKind: alert.TargetServer, Metric: alert.MetricCPU, Kind: alert.EventFired, CreatedAt: at}); err != nil {
 		t.Fatal(err)
+	}
+	if _, applied, err := alerts.ReconcileProblems(ctx, srv.ID, "r1", []command.Problem{{ID: "ingress.running", Section: "ingress",
+		Severity: command.SeverityError, Message: "Ingress isn't running."}}, at); err != nil || !applied {
+		t.Fatalf("reconcile problems: %v, %v", applied, err)
 	}
 
 	if err := sharedVars.Save(ctx, model.SharedVariableSave{Create: true, Variable: model.SharedVariable{

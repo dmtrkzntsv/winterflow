@@ -20,15 +20,23 @@ const (
 	MaxEventsPage = 200
 )
 
+// noRule is the rule_id of an event without a rule (a settings problem's):
+// rule_id is a UUID column on Postgres. Callers see "".
+const noRule = "00000000-0000-0000-0000-000000000000"
+
 // farFuture starts the first history page.
 var farFuture = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
 
 func (r *Repo) insertEvent(ctx context.Context, ev alert.Event) error {
+	ruleID := ev.RuleID
+	if ruleID == "" {
+		ruleID = noRule
+	}
 	return r.q.InsertAlertEvent(ctx, r.tx.Querier(ctx), insertEventParam{
-		EventID: ev.ID, OrganizationID: ev.OrgID, RuleID: ev.RuleID, ServerID: ev.ServerID, AppID: ev.AppID,
+		EventID: ev.ID, OrganizationID: ev.OrgID, RuleID: ruleID, ServerID: ev.ServerID, AppID: ev.AppID,
 		ServerName: ev.ServerName, AppName: ev.AppName, TargetKind: string(ev.TargetKind), Metric: string(ev.Metric),
 		Kind: string(ev.Kind), Value: ev.Value, Threshold: ev.Threshold, Title: ev.Title, Message: ev.Message,
-		CreatedAt: stamp(ev.CreatedAt),
+		Severity: ev.Severity, CreatedAt: stamp(ev.CreatedAt),
 	})
 }
 
@@ -53,7 +61,11 @@ func (r *Repo) ListEvents(ctx context.Context, q alert.EventQuery) ([]alert.Even
 			ID: row.EventID, OrgID: row.OrganizationID, RuleID: row.RuleID, ServerID: row.ServerID, AppID: row.AppID,
 			ServerName: row.ServerName, AppName: row.AppName, TargetKind: alert.TargetKind(row.TargetKind),
 			Metric: alert.Metric(row.Metric), Kind: alert.EventKind(row.Kind), Value: row.Value, Threshold: row.Threshold,
-			Title: row.Title, Message: row.Message, Deliveries: []alert.Delivery{}, CreatedAt: utc(row.CreatedAt),
+			Title: row.Title, Message: row.Message, Severity: row.Severity, Deliveries: []alert.Delivery{},
+			CreatedAt: utc(row.CreatedAt),
+		}
+		if ev.RuleID == noRule {
+			ev.RuleID = ""
 		}
 		if err := json.Unmarshal([]byte(row.Deliveries), &ev.Deliveries); err != nil {
 			r.log.Warn("alerts: undecodable deliveries", "event_id", row.EventID, "error", err)

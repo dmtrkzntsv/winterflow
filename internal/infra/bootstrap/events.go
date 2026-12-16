@@ -98,6 +98,22 @@ func (f *statusFanout) alert(ctx context.Context, serverID string, n alert.Notic
 	f.send(ctx, serverID, model.Notification{Type: model.NotificationAlert, Payload: n, Timestamp: time.Now()})
 }
 
+// alerts pushes several alert transitions of one server to its org,
+// looking the members up once.
+func (f *statusFanout) alerts(ctx context.Context, serverID string, notices []alert.Notice) error {
+	users, err := f.userIDs(ctx, serverID)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	for _, n := range notices {
+		for _, uid := range users {
+			f.publish(uid, model.Notification{Type: model.NotificationAlert, Payload: n, Timestamp: now})
+		}
+	}
+	return nil
+}
+
 func (f *statusFanout) appsStatus(ctx context.Context, serverID string, apps []command.AppStatus) {
 	f.send(ctx, serverID, model.Notification{
 		Type:      model.NotificationAppsStatus,

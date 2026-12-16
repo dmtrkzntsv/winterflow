@@ -2,6 +2,7 @@ package alert
 
 import (
 	"context"
+	"slices"
 
 	"winterflow/internal/domain/alert"
 )
@@ -65,13 +66,17 @@ func (r *Repo) FiringStates(ctx context.Context) ([]alert.StateRow, error) {
 }
 
 // ListActive returns an org's firing alerts of enabled rules with their
-// target names, newest first.
+// target names and its servers' open settings problems, newest first.
 func (r *Repo) ListActive(ctx context.Context, orgID string) ([]alert.Active, error) {
 	rows, err := r.q.ListOrgFiringAlertStates(ctx, r.tx.Querier(ctx), orgID)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]alert.Active, 0, len(rows))
+	probs, err := r.q.ListOrgServerProblems(ctx, r.tx.Querier(ctx), orgID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]alert.Active, 0, len(rows)+len(probs))
 	for _, row := range rows {
 		out = append(out, alert.Active{
 			RuleID: row.RuleID, TargetKind: alert.TargetKind(row.TargetKind), Metric: alert.Metric(row.Metric),
@@ -79,19 +84,36 @@ func (r *Repo) ListActive(ctx context.Context, orgID string) ([]alert.Active, er
 			ServerName: row.ServerName, AppName: row.AppName,
 		})
 	}
+	for _, p := range probs {
+		out = append(out, alert.Active{
+			TargetKind: alert.TargetServer, Metric: alert.ProblemMetric(p.Section), ServerID: p.ServerID,
+			Since: utc(p.Since), ServerName: p.ServerName, ProblemID: p.ProblemID, Severity: p.Severity, Title: p.Message,
+		})
+	}
+	// Both lists are newest first; a stable sort keeps each one's order
+	// within a second.
+	slices.SortStableFunc(out, func(a, b alert.Active) int { return b.Since.Compare(a.Since) })
 	return out, nil
 }
 
-// CountFiring returns the number of firing alerts of enabled rules per
-// server (servers without any are absent).
+// CountFiring returns the number of firing alerts of enabled rules and
+// open settings problems of severity error per server (servers without
+// any are absent).
 func (r *Repo) CountFiring(ctx context.Context) (map[string]int, error) {
 	rows, err := r.q.CountFiringAlertsByServer(ctx, r.tx.Querier(ctx))
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]int, len(rows))
+	errs, err := r.q.CountServerProblemErrors(ctx, r.tx.Querier(ctx))
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]int, len(rows)+len(errs))
 	for _, row := range rows {
-		out[row.ServerID] = int(row.Firing)
+		out[row.ServerID] += int(row.Firing)
+	}
+	for _, row := range errs {
+		out[row.ServerID] += int(row.Errors)
 	}
 	return out, nil
 }

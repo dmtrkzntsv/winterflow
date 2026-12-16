@@ -8,13 +8,18 @@ import (
 	"testing"
 	"time"
 
+	"winterflow/internal/domain/alert"
 	"winterflow/internal/domain/command"
+	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/dbtest"
+	alertrepo "winterflow/internal/infra/db/repository/alert"
+	serverrepo "winterflow/internal/infra/db/repository/server"
 	serversettingsrepo "winterflow/internal/infra/db/repository/serversettings"
 	"winterflow/internal/infra/db/types"
 	"winterflow/pkg/logger"
+	"winterflow/pkg/util"
 )
 
 var (
@@ -495,20 +500,55 @@ func TestDowngradeForgets(t *testing.T) {
 	h.want(1, 1)
 
 	h.w.connected(dbtest.Ctx(t), ssSrv, map[string]bool{command.FeatureSettings: true})
+	h.settle()
 	if n := len(h.w.servers); n != 0 {
 		t.Fatalf("%d servers kept", n)
 	}
+	// The organization is told, so its pages drop the problems.
+	h.want(1, 2)
 	if err := h.repo.Put(dbtest.Ctx(t), ssSrv, settingsAnswer("r2")); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(h.w.servers); n != 0 {
 		t.Fatalf("a save made %d servers", n)
 	}
-	h.want(1, 1)
+	h.want(1, 2)
 
 	// Upgraded again: the stored answer is announced anew.
 	h.event("r2")
-	h.want(1, 2)
+	h.want(1, 3)
+}
+
+// A downgrade's notice is sent by the server's worker, not on the caller's
+// goroutine, and after a handling under way; a server the watch does not
+// know sends none.
+func TestDowngradeNotifiesOffCaller(t *testing.T) {
+	h := newSettingsHarness(t, newSettingsDB(t), time.Minute)
+	ctx := dbtest.Ctx(t)
+	h.w.downgraded(ctx, ssSrv)
+	h.settle()
+	h.want(0, 0)
+
+	if err := h.raw.Put(ctx, ssSrv, settingsAnswer("r1")); err != nil {
+		t.Fatal(err)
+	}
+	release, entered := make(chan struct{}), make(chan struct{})
+	h.mu.Lock()
+	h.beforeReconcile = func() {
+		close(entered)
+		<-release
+	}
+	h.mu.Unlock()
+	h.w.event(ctx, ssSrv, command.AgentSettingsEvent{Rev: "r1"})
+	<-entered
+	returnsAtOnce(t, "a downgrade", func() { h.w.downgraded(ctx, ssSrv) })
+	h.want(0, 0)
+	close(release)
+	h.settle()
+	h.want(0, 2)
+	if n := len(h.w.servers); n != 0 {
+		t.Fatalf("%d servers kept", n)
+	}
 }
 
 // Prune forgets servers silent for a day and servers that are gone, but
@@ -739,8 +779,9 @@ func TestSaveHandledDuringRead(t *testing.T) {
 	h.want(1, h.notifies())
 }
 
-// A downgrade while a read runs, then a connect, starts no second read;
-// the old read's answer is not taken as announced.
+// A downgrade while a read runs, then a connect, starts no second read
+// beside it, and the old read's answer is not taken as announced; once it
+// ends, the read the connect needs starts at once.
 func TestDowngradeDuringReadThenConnect(t *testing.T) {
 	h := newSettingsHarness(t, newSettingsDB(t), time.Minute)
 	ctx := dbtest.Ctx(t)
@@ -750,10 +791,47 @@ func TestDowngradeDuringReadThenConnect(t *testing.T) {
 	h.w.connected(ctx, ssSrv, map[string]bool{command.FeatureSettingsServer: true})
 	h.want(1, 0)
 	h.agent.answer(0, "r1")
+	waitFor(t, "the connect's read", func() bool { return h.agent.calls() == 2 })
+	waitFor(t, "the downgrade's notice", func() bool { return h.notifies() == 1 })
+	h.agent.answer(1, "r1")
 	h.settle()
-	h.want(1, 0)
+	h.want(2, 2)
 	h.event("r1")
+	h.want(2, 2)
+}
+
+// Revived by an event during the old read: once it ends, the worker
+// compares again and reads.
+func TestDowngradeDuringReadThenEvent(t *testing.T) {
+	h := newSettingsHarness(t, newSettingsDB(t), time.Minute)
+	ctx := dbtest.Ctx(t)
+	h.event("r1")
+	waitFor(t, "the read", func() bool { return h.agent.calls() == 1 })
+	h.w.downgraded(ctx, ssSrv)
+	h.event("r2")
 	h.want(1, 1)
+	h.agent.answer(0, "r1")
+	waitFor(t, "the event's read", func() bool { return h.agent.calls() == 2 })
+	h.agent.answer(1, "r2")
+	h.settle()
+	h.want(2, 2)
+	if rev := h.rowRev(); rev != "r2" {
+		t.Fatalf("row rev = %q", rev)
+	}
+}
+
+// Still forgotten when the old read ends: nothing more is read.
+func TestDowngradeDuringReadStaysForgotten(t *testing.T) {
+	h := newSettingsHarness(t, newSettingsDB(t), time.Minute)
+	h.event("r1")
+	waitFor(t, "the read", func() bool { return h.agent.calls() == 1 })
+	h.w.downgraded(dbtest.Ctx(t), ssSrv)
+	h.agent.answer(0, "r1")
+	h.settle()
+	h.want(1, 1)
+	if n := len(h.w.servers); n != 0 {
+		t.Fatalf("%d servers kept", n)
+	}
 }
 
 // A handling under way when the server is forgotten writes no handled
@@ -778,7 +856,153 @@ func TestDowngradeDuringHandlingWritesNoMark(t *testing.T) {
 	h.w.event(ctx, ssSrv, command.AgentSettingsEvent{Rev: "r1"})
 	close(release)
 	h.settle()
-	h.want(0, 2)
+	h.want(0, 3) // the two handlings and the downgrade's notice
 	h.event("r1")
-	h.want(0, 2)
+	h.want(0, 3)
+}
+
+// A row cleared while it was being handled is handled again, even when
+// it comes back with the same rev within the same second.
+func TestHandledMarkNotOverNewerClear(t *testing.T) {
+	h := newSettingsHarness(t, newSettingsDB(t), time.Minute)
+	ctx := dbtest.Ctx(t)
+	if err := h.raw.Put(ctx, ssSrv, settingsAnswer("r1")); err != nil {
+		t.Fatal(err)
+	}
+	_, at, _, err := h.raw.Get(ctx, ssSrv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, entered := make(chan struct{}), make(chan struct{})
+	h.mu.Lock()
+	h.beforeReconcile = func() {
+		close(entered)
+		<-release
+	}
+	h.mu.Unlock()
+	h.w.event(ctx, ssSrv, command.AgentSettingsEvent{Rev: "r1"})
+	<-entered
+	for _, rev := range []string{"r0", "r1"} {
+		if err := h.repo.Put(ctx, ssSrv, settingsAnswer(rev)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dbtest.Exec(t, h.d, `UPDATE server_settings SET updated_at = ? WHERE server_id = ?`, types.DateTime(at), ssSrv)
+	close(release)
+	h.idle()
+	if n := h.count(&h.reconciles); n != 2 {
+		t.Fatalf("%d reconciles, want the repaired row handled again", n)
+	}
+}
+
+// problemsAgent answers settings.get with probs under rev.
+type problemsAgent struct {
+	rev   string
+	probs []command.Problem
+}
+
+func (a problemsAgent) Dispatch(_ context.Context, in port.DispatchInput) (string, error) {
+	answer := settingsAnswer(a.rev)
+	answer.Problems = a.probs
+	raw, _ := json.Marshal(answer)
+	in.OnResult(port.CommandResult{Success: true, Payload: raw})
+	return "req", nil
+}
+
+// problemsProcess is one API process watching a database with the real
+// reconcile; it records what reaches the organization.
+type problemsProcess struct {
+	w        *settingsWatch
+	cancel   context.CancelFunc
+	mu       sync.Mutex
+	notices  []alert.Notice
+	settings int
+}
+
+func newProblemsProcess(t *testing.T, d *db.DB, agent port.CommandDispatcher) *problemsProcess {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
+	raw, err := serversettingsrepo.New(d.Tx, d.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alerts, err := alertrepo.New(d.Tx, d.Driver, log, util.GenerateID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &problemsProcess{cancel: cancel}
+	fan := &statusFanout{
+		userIDs: func(context.Context, string) ([]string, error) { return []string{"u1"}, nil },
+		publish: func(_ string, n model.Notification) {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			switch n.Type {
+			case model.NotificationAlert:
+				p.notices = append(p.notices, n.Payload.(alert.Notice))
+			case model.NotificationServerSettings:
+				p.settings++
+			}
+		},
+		log: log,
+	}
+	var repo port.ServerSettingsRepository
+	p.w = newSettingsWatch(ctx, raw, newSettingsRead(agent, func() port.ServerSettingsRepository { return repo }, time.Minute, log),
+		newProblemReconcile(ctx, alerts, fan, time.Now, log), fan.serverSettings, log)
+	repo = watchedSettings{ServerSettingsRepository: raw, watch: p.w}
+	t.Cleanup(p.stop)
+	return p
+}
+
+func (p *problemsProcess) stop() {
+	p.cancel()
+	p.w.wg.Wait()
+}
+
+func (p *problemsProcess) heard() ([]alert.Notice, int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]alert.Notice(nil), p.notices...), p.settings
+}
+
+// An open problem is kept across an API restart: the restarted process
+// finds the same answer and writes no new entry.
+func TestProblemSurvivesRestartWithoutNewEntry(t *testing.T) {
+	d := newSettingsDB(t)
+	ctx := dbtest.Ctx(t)
+	servers, err := serverrepo.New(d.Tx, d.Driver, dbtest.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := servers.SaveCapabilities(ctx, ssSrv, nil, map[string]bool{command.FeatureSettingsServer: true}); err != nil {
+		t.Fatal(err)
+	}
+	agent := problemsAgent{rev: "r1", probs: []command.Problem{
+		{ID: "ingress.running", Section: "ingress", Severity: command.SeverityError, Message: "Ingress isn't running."},
+		{ID: "env.unused", Section: "file", Severity: command.SeverityInfo, Message: "Env lines are no longer used."},
+	}}
+
+	first := newProblemsProcess(t, d, agent)
+	first.w.event(ctx, ssSrv, command.AgentSettingsEvent{Rev: "r1"})
+	waitFor(t, "the first process to tell", func() bool { _, n := first.heard(); return n == 1 })
+	first.stop()
+	notices, _ := first.heard()
+	if len(notices) != 1 || notices[0].Kind != alert.EventFired || notices[0].Title != "Ingress isn't running." ||
+		notices[0].Severity != "error" || notices[0].Metric != "settings.ingress" || notices[0].ServerID != ssSrv || notices[0].RuleID != "" {
+		t.Fatalf("notices = %+v", notices)
+	}
+
+	restarted := newProblemsProcess(t, d, agent)
+	restarted.w.event(ctx, ssSrv, command.AgentSettingsEvent{Rev: "r1"})
+	waitFor(t, "the restarted process to tell", func() bool { _, n := restarted.heard(); return n == 1 })
+	restarted.stop()
+	if notices, _ := restarted.heard(); len(notices) != 0 {
+		t.Fatalf("the restart wrote %+v", notices)
+	}
+	if n := dbtest.QueryString(t, d, `SELECT CAST(COUNT(*) AS TEXT) FROM alert_events`); n != "1" {
+		t.Fatalf("events = %s", n)
+	}
+	if n := dbtest.QueryString(t, d, `SELECT CAST(COUNT(*) AS TEXT) FROM server_problems`); n != "1" {
+		t.Fatalf("problems = %s", n)
+	}
 }

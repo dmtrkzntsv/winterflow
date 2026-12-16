@@ -47,6 +47,41 @@ func (q *Queries) CountFiringAlertsByServer(ctx context.Context) ([]CountFiringA
 	return items, nil
 }
 
+const countServerProblemErrors = `-- name: CountServerProblemErrors :many
+SELECT server_id, COUNT(*) AS errors
+FROM server_problems
+WHERE severity = 'error'
+GROUP BY server_id
+`
+
+type CountServerProblemErrorsRow struct {
+	ServerID string
+	Errors   int64
+}
+
+func (q *Queries) CountServerProblemErrors(ctx context.Context) ([]CountServerProblemErrorsRow, error) {
+	rows, err := q.db.QueryContext(ctx, countServerProblemErrors)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CountServerProblemErrorsRow{}
+	for rows.Next() {
+		var i CountServerProblemErrorsRow
+		if err := rows.Scan(&i.ServerID, &i.Errors); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deleteAlertEventsBefore = `-- name: DeleteAlertEventsBefore :execrows
 DELETE FROM alert_events WHERE created_at < ?
 `
@@ -189,6 +224,24 @@ func (q *Queries) DeleteNotificationChannel(ctx context.Context, arg DeleteNotif
 	return result.RowsAffected()
 }
 
+const deleteServerProblem = `-- name: DeleteServerProblem :execrows
+DELETE FROM server_problems
+WHERE server_id = ? AND problem_id = ?
+`
+
+type DeleteServerProblemParams struct {
+	ServerID  string
+	ProblemID string
+}
+
+func (q *Queries) DeleteServerProblem(ctx context.Context, arg DeleteServerProblemParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteServerProblem, arg.ServerID, arg.ProblemID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const fireAlertState = `-- name: FireAlertState :execrows
 INSERT INTO alert_states (rule_id, server_id, app_id, state, since, value, threshold)
 VALUES (?, ?, ?, 'firing', ?, ?, ?)
@@ -319,8 +372,8 @@ func (q *Queries) GetNotificationChannel(ctx context.Context, arg GetNotificatio
 const insertAlertEvent = `-- name: InsertAlertEvent :exec
 INSERT INTO alert_events (
     event_id, organization_id, rule_id, server_id, app_id, server_name, app_name,
-    target_kind, metric, kind, value, threshold, title, message, deliveries, created_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?)
+    target_kind, metric, kind, value, threshold, title, message, severity, deliveries, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?)
 `
 
 type InsertAlertEventParams struct {
@@ -338,6 +391,7 @@ type InsertAlertEventParams struct {
 	Threshold      float64
 	Title          string
 	Message        string
+	Severity       string
 	CreatedAt      types.DateTime
 }
 
@@ -357,6 +411,7 @@ func (q *Queries) InsertAlertEvent(ctx context.Context, arg InsertAlertEventPara
 		arg.Threshold,
 		arg.Title,
 		arg.Message,
+		arg.Severity,
 		arg.CreatedAt,
 	)
 	return err
@@ -430,6 +485,36 @@ func (q *Queries) InsertNotificationChannel(ctx context.Context, arg InsertNotif
 	return err
 }
 
+const insertServerProblem = `-- name: InsertServerProblem :execrows
+INSERT INTO server_problems (server_id, problem_id, section, severity, message, since)
+VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT (server_id, problem_id) DO NOTHING
+`
+
+type InsertServerProblemParams struct {
+	ServerID  string
+	ProblemID string
+	Section   string
+	Severity  string
+	Message   string
+	Since     types.DateTime
+}
+
+func (q *Queries) InsertServerProblem(ctx context.Context, arg InsertServerProblemParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertServerProblem,
+		arg.ServerID,
+		arg.ProblemID,
+		arg.Section,
+		arg.Severity,
+		arg.Message,
+		arg.Since,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const listAlertDirectoryApps = `-- name: ListAlertDirectoryApps :many
 SELECT app_id, server_id, name FROM apps ORDER BY app_id ASC
 `
@@ -497,7 +582,7 @@ func (q *Queries) ListAlertDirectoryServers(ctx context.Context) ([]ListAlertDir
 }
 
 const listAlertEvents = `-- name: ListAlertEvents :many
-SELECT event_id, organization_id, rule_id, server_id, app_id, server_name, app_name, target_kind, metric, kind, value, threshold, title, message, deliveries, created_at FROM alert_events
+SELECT event_id, organization_id, rule_id, server_id, app_id, server_name, app_name, target_kind, metric, kind, value, threshold, title, message, deliveries, created_at, severity FROM alert_events
 WHERE organization_id = ?1
   AND (CAST(?2 AS TEXT) = '' OR server_id = CAST(?2 AS TEXT))
   AND (CAST(?3 AS TEXT) = '' OR app_id = CAST(?3 AS TEXT))
@@ -558,6 +643,7 @@ func (q *Queries) ListAlertEvents(ctx context.Context, arg ListAlertEventsParams
 			&i.Message,
 			&i.Deliveries,
 			&i.CreatedAt,
+			&i.Severity,
 		); err != nil {
 			return nil, err
 		}
@@ -802,6 +888,57 @@ func (q *Queries) ListOrgFiringAlertStates(ctx context.Context, organizationID s
 	return items, nil
 }
 
+const listOrgServerProblems = `-- name: ListOrgServerProblems :many
+SELECT p.server_id, p.problem_id, p.section, p.severity, p.message, p.since, sv.name AS server_name
+FROM server_problems AS p
+JOIN servers AS sv ON sv.server_id = p.server_id
+WHERE sv.organization_id = ?
+ORDER BY p.since DESC, p.server_id ASC, p.problem_id ASC
+`
+
+type ListOrgServerProblemsRow struct {
+	ServerID   string
+	ProblemID  string
+	Section    string
+	Severity   string
+	Message    string
+	Since      types.DateTime
+	ServerName string
+}
+
+// ListOrgServerProblems is an org's open problems with their server's
+// name, newest first.
+func (q *Queries) ListOrgServerProblems(ctx context.Context, organizationID string) ([]ListOrgServerProblemsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listOrgServerProblems, organizationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListOrgServerProblemsRow{}
+	for rows.Next() {
+		var i ListOrgServerProblemsRow
+		if err := rows.Scan(
+			&i.ServerID,
+			&i.ProblemID,
+			&i.Section,
+			&i.Severity,
+			&i.Message,
+			&i.Since,
+			&i.ServerName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOversizedAlertOrganizations = `-- name: ListOversizedAlertOrganizations :many
 SELECT organization_id FROM alert_events
 GROUP BY organization_id
@@ -824,6 +961,40 @@ func (q *Queries) ListOversizedAlertOrganizations(ctx context.Context) ([]string
 			return nil, err
 		}
 		items = append(items, organization_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listServerProblems = `-- name: ListServerProblems :many
+SELECT server_id, problem_id, section, severity, message, since FROM server_problems WHERE server_id = ? ORDER BY problem_id ASC
+`
+
+func (q *Queries) ListServerProblems(ctx context.Context, serverID string) ([]ServerProblem, error) {
+	rows, err := q.db.QueryContext(ctx, listServerProblems, serverID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ServerProblem{}
+	for rows.Next() {
+		var i ServerProblem
+		if err := rows.Scan(
+			&i.ServerID,
+			&i.ProblemID,
+			&i.Section,
+			&i.Severity,
+			&i.Message,
+			&i.Since,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -905,6 +1076,44 @@ func (q *Queries) ListUnseededOrganizationIDs(ctx context.Context) ([]string, er
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockServerProblems = `-- name: LockServerProblems :one
+SELECT ss.settings, sv.name AS server_name, sv.organization_id, f.is_enabled
+FROM server_features AS f
+JOIN server_settings AS ss ON ss.server_id = f.server_id
+JOIN servers AS sv ON sv.server_id = f.server_id
+WHERE f.server_id = ?1 AND f.name = ?2
+`
+
+type LockServerProblemsParams struct {
+	ServerID string
+	Feature  string
+}
+
+type LockServerProblemsRow struct {
+	Settings       string
+	ServerName     string
+	OrganizationID string
+	IsEnabled      bool
+}
+
+// LockServerProblems answers what a reconcile of a server's problems
+// checks: the stored settings, the server's name and organization and
+// whether the agent has the feature. It locks the feature row, then the
+// settings row, so a capabilities report that turns the feature off waits
+// for the reconcile or is waited for. No row: no feature row or no
+// settings.
+func (q *Queries) LockServerProblems(ctx context.Context, arg LockServerProblemsParams) (LockServerProblemsRow, error) {
+	row := q.db.QueryRowContext(ctx, lockServerProblems, arg.ServerID, arg.Feature)
+	var i LockServerProblemsRow
+	err := row.Scan(
+		&i.Settings,
+		&i.ServerName,
+		&i.OrganizationID,
+		&i.IsEnabled,
+	)
+	return i, err
 }
 
 const markAlertDefaultsSeeded = `-- name: MarkAlertDefaultsSeeded :execrows
@@ -1047,6 +1256,34 @@ func (q *Queries) UpdateNotificationChannel(ctx context.Context, arg UpdateNotif
 		arg.LastError,
 		arg.OrganizationID,
 		arg.ChannelID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const updateServerProblem = `-- name: UpdateServerProblem :execrows
+UPDATE server_problems
+SET section = ?, severity = ?, message = ?
+WHERE server_id = ? AND problem_id = ?
+`
+
+type UpdateServerProblemParams struct {
+	Section   string
+	Severity  string
+	Message   string
+	ServerID  string
+	ProblemID string
+}
+
+func (q *Queries) UpdateServerProblem(ctx context.Context, arg UpdateServerProblemParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateServerProblem,
+		arg.Section,
+		arg.Severity,
+		arg.Message,
+		arg.ServerID,
+		arg.ProblemID,
 	)
 	if err != nil {
 		return 0, err

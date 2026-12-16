@@ -59,6 +59,7 @@ type querier interface {
 	GetCapability(ctx context.Context, db backend.DBTX, p getCapParams) (string, error)
 	GetServerFeature(ctx context.Context, db backend.DBTX, p getFeatureParams) (bool, error)
 	DisableServerFeatures(ctx context.Context, db backend.DBTX, serverID string) error
+	DeleteServerProblems(ctx context.Context, db backend.DBTX, serverID string) error
 	InsertRegistration(ctx context.Context, db backend.DBTX, p registrationParams) error
 	DeleteRegistration(ctx context.Context, db backend.DBTX, serverID string) error
 	DeleteAllRegistrations(ctx context.Context, db backend.DBTX) error
@@ -255,7 +256,10 @@ func (r *Repo) TouchLastSeen(ctx context.Context, serverID string) error {
 
 // SaveCapabilities upserts a server's capabilities and features in one
 // transaction. features is the agent's whole report: a feature it no
-// longer reports is disabled (nil disables every one).
+// longer reports is disabled (nil disables every one). Without
+// settings_server the server's settings problems are removed, without an
+// event, after the feature rows changed: a reconcile locks the feature row
+// first, so it either ends before and is cleaned up, or sees it off.
 func (r *Repo) SaveCapabilities(ctx context.Context, serverID string, capabilities map[string]string, features map[string]bool) error {
 	now := types.NewDateTime()
 	return r.tx.WithTx(ctx, func(ctx context.Context) error {
@@ -272,6 +276,9 @@ func (r *Repo) SaveCapabilities(ctx context.Context, serverID string, capabiliti
 			if err := r.q.UpsertFeature(ctx, db, featureParams{ServerID: serverID, Name: name, IsEnabled: enabled}); err != nil {
 				return err
 			}
+		}
+		if !features[command.FeatureSettingsServer] {
+			return r.q.DeleteServerProblems(ctx, db, serverID)
 		}
 		return nil
 	})

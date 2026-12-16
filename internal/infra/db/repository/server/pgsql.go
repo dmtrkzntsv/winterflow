@@ -171,3 +171,7 @@ func (pgsqlQuerier) GetServerFeature(ctx context.Context, db backend.DBTX, p get
 func (pgsqlQuerier) DisableServerFeatures(ctx context.Context, db backend.DBTX, serverID string) error {
 	return pgsqlgen.New(db).DisableServerFeatures(ctx, serverID)
 }
+
+func (pgsqlQuerier) DeleteServerProblems(ctx context.Context, db backend.DBTX, serverID string) error {
+	return pgsqlgen.New(db).DeleteServerProblems(ctx, serverID)
+}

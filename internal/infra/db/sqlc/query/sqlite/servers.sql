@@ -72,6 +72,11 @@ SELECT is_enabled FROM server_features WHERE server_id = ? AND name = ?;
 -- reports reads disabled.
 UPDATE server_features SET is_enabled = FALSE WHERE server_id = ?;
 
+-- name: DeleteServerProblems :exec
+-- After a capabilities report without the server settings: the agent no
+-- longer reports problems.
+DELETE FROM server_problems WHERE server_id = ?;
+
 -- name: GetCapability :one
 SELECT value FROM server_capabilities WHERE server_id = ? AND name = ?;
 

@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"time"
 	enrollmentrepo "winterflow/internal/infra/db/repository/enrollment"
 	hubcertrepo "winterflow/internal/infra/db/repository/hubcert"
 	hubtokenrepo "winterflow/internal/infra/db/repository/hubtoken"
@@ -92,12 +93,14 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 	// catches up from an agent's history when a report shows a gap.
 	runs := newRunsSync(ctx, r.commandRun, dispatcher, newStatusFanout(r.server, nm, log), serverExists(r.server), log)
 	// Agent settings: the watch keeps the copy current from the agents'
-	// events. Every user of the copy writes through settingsRepo, so the
-	// watch sees each answer stored.
+	// events and makes each current answer's problems Inbox entries. Every
+	// user of the copy writes through settingsRepo, so the watch sees each
+	// answer stored.
 	var settingsRepo port.ServerSettingsRepository
+	settingsFan := newStatusFanout(r.server, nm, log)
 	settings := newSettingsWatch(ctx, r.serverSettings,
 		newSettingsRead(dispatcher, func() port.ServerSettingsRepository { return settingsRepo }, settingsReadWait, log),
-		reconcileNothing, newStatusFanout(r.server, nm, log).serverSettings, log)
+		newProblemReconcile(ctx, r.alert, settingsFan, time.Now, log), settingsFan.serverSettings, log)
 	settings.exists = serverExists(r.server)
 	settingsRepo = watchedSettings{ServerSettingsRepository: r.serverSettings, watch: settings}
 	startHourlyMaintenance(ctx, log,

@@ -126,12 +126,13 @@ take every site down or delete backups.
 
 - After a save or a hand edit that read completely clean, the agent keeps a
   copy in `settings.last-good.json` (0600), written only when the content
-  changed. A file with any bad value never becomes the last good copy.
+  changed. A file with a bad value in one of the four sections never becomes
+  the last good copy; `exec` doesn't matter here, since it never falls back to it.
 - While the file doesn't parse, a section is missing, or a value is missing or
   unusable, the last good value applies, then the default. Each case is
   reported by name.
-- **No backup is deleted for its age while retention can't be read cleanly
-  from `settings.json`.** The last good value may be the shorter one the user
+- **No backup is deleted automatically, by any rule, while retention can't be
+  read cleanly from `settings.json`.** The last good value may be the shorter one the user
   was just changing. Backups keep running, and the problem says cleanup is
   paused.
 - A save is refused while the file doesn't parse, so a hand edit is never
@@ -161,6 +162,9 @@ Commands never applies someone's unfinished ingress edit.
 example ingress on while port 80 is taken. Saving again, which the page offers
 as "Try again", retries it.
 
+A save replaces whole sections, so a section with a missing, empty (`null`) or
+unknown key is refused: a forgotten `enabled` must not switch ingress off.
+
 **Two people editing.** Each section in an answer has a `base`, a hash of its
 stored values. A save of a new section sends it back, and the agent refuses the
 save when the section has changed since: "These settings were changed
@@ -175,7 +179,8 @@ refused: the previous routing stays and the problem is reported. The same goes
 for a folder that is missing although the running configuration has routes (a
 lost mount reads as "no apps" today), and for a domain file that exists but
 can't be read (skipped silently today). One app's bad routing is still only
-left out, as today.
+left out, as today. Adding or removing a domain is refused in the same cases,
+because it would recreate the missing list with one entry in it.
 
 **Locks and lifetimes.**
 - Saves are applied one at a time. The settings file's lock is never held
@@ -215,8 +220,8 @@ means it works but differs from what was asked; `info` means nothing is wrong. M
 by itself (no times, no counters), so an unchanged problem stays the same
 problem. Text from Caddy or a certificate authority is cut to 300 bytes and
 stripped of control characters. A problem is logged when it appears or changes,
-and once when it clears. At most 50 are sent; the rest are counted in a last
-one.
+and once when it clears. At most 50 are sent in full. The rest are counted in a
+last one, and their ids are sent too, so a hidden problem never reads as solved.
 
 | What is wrong | Severity |
 |---|---|
@@ -273,6 +278,10 @@ updates the browser.
 - It does this only for an answer whose `rev` is the newest the agent
   announced. A late answer would otherwise resolve a problem that still exists
   and report it again a minute later.
+- **Known limit:** a hash has no order. If one API process lags behind another
+  at the moment a problem changes, it can write a needless resolved and started
+  pair; the next event, within a minute, settles on the right state. A sequence
+  by clock isn't used, because small boards boot with a wrong clock.
 - An offline server's problems stay as last known. A server whose agent went
   back to a version without these settings has its problems removed without an
   entry.
@@ -281,8 +290,8 @@ updates the browser.
 
 - `command.Settings` and `SettingsSaveRequest` get the four sections. A save
   replaces the sections it carries and needs at least one.
-- `SettingsResponse` adds `problems`, `bases`, `rev` and `ingress` (`running`,
-  `http_port`, `https_port`). `warning` stays for an older API.
+- `SettingsResponse` adds `problems`, `bases`, `rev`, `ingress` (`running`,
+  `http_port`, `https_port`) and `monitoring` (what runs now). `warning` stays for an older API.
 - `rev` is a short hash of the rest of the answer. The agent sends it in a new
   `agent.settings` event on every change and once a minute, together with
   whether metrics and the disk scan are running. An older API logs the unknown
@@ -305,7 +314,7 @@ updates the browser.
 - A new feature, `settings_server`, marks agents that know these sections.
   Without it the API refuses to save them ("update the server's agent to use
   this"): an older agent would ignore them and report success. For the same
-  reason an answer without `rev` to such a save counts as a failure.
+  reason the API turns an answer without `rev` to such a save into a failure.
 
 **Turning monitoring off ends the samples**, so a firing CPU or disk alert would
 never clear. While a server's last `agent.settings` event says metrics aren't
@@ -389,7 +398,7 @@ come back. Server-down and app-down alerts are unaffected.
 
 1. Problems travel by a hash the agent sends once a minute and on change.
 2. A last good copy protects ingress and retention from a broken file, and no
-   backup is deleted for its age while retention can't be read.
+   backup is deleted while retention can't be read.
 3. A value that can't be applied stays saved and is reported, not undone.
 4. A save based on settings someone changed meanwhile is refused.
 5. A reload that can't read the apps or domains keeps the previous routing.

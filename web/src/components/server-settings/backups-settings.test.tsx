@@ -65,6 +65,19 @@ describe("BackupsSettings", () => {
     expect(await field()).toHaveValue(365);
   });
 
+  it("reads again after a refusal, so a stale form can be reloaded", async () => {
+    const view = renderSection((p) => <BackupsSettings {...p} />);
+    view.waitFor.mockResolvedValue({ status: 1, error: "These settings were changed meanwhile. Reload and try again." } as Notification);
+    const user = await typeDays("365");
+    // Someone else saved; this page missed the event.
+    view.stored(withRetention(90, "b-other"));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("These settings changed on the server.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Keep copies for (days)")).toHaveValue(365);
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+    expect(screen.getByLabelText("Keep copies for (days)")).toHaveValue(90);
+  });
+
   it("asks before shortening retention, also from no limit", async () => {
     for (const from of [180, 0]) {
       const view = renderSection((p) => <BackupsSettings {...p} />, { answer: withRetention(from) });

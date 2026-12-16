@@ -73,11 +73,19 @@ export function IngressSettingsSection(props: SectionProps) {
   // retry saves the stored ingress unchanged, which starts or reloads the
   // proxy again.
   const retry = async () => {
-    const answer = state.answer;
-    if (!answer?.settings.ingress) return;
+    const s = state.answer?.settings.ingress;
+    if (!s || !state.answer) return;
+    // The stored section key by key: a save refuses keys it doesn't know.
+    const ingress = {
+      enabled: s.enabled,
+      acme_email: s.acme_email,
+      rate_limit_rps: s.rate_limit_rps,
+      rate_limit_burst: s.rate_limit_burst,
+      trusted_proxies: s.trusted_proxies ?? [],
+    };
     setRetrying(true);
     try {
-      const out = await updateSettings(waitFor, serverId, { ingress: answer.settings.ingress }, answer.bases);
+      const out = await updateSettings(waitFor, serverId, { ingress }, state.answer.bases);
       state.accept(out);
     } catch (e) {
       if (answerLost(e)) void state.reload();

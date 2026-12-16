@@ -66,6 +66,10 @@ export function renderSection(
     api,
     waitFor,
     saved: () => api.posted("/api/v1/server/update-settings"),
+    // stored stores a new answer without telling the page.
+    stored: (answer: ServerSettingsAnswer) => {
+      holder.answer = answer;
+    },
     // changed stores a new answer and sends the server_settings event.
     changed: (answer: ServerSettingsAnswer) => {
       holder.answer = answer;

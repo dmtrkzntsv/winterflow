@@ -66,8 +66,9 @@ export function useSectionForm<V, F>(section: SectionName, state: ServerSettings
 export type Confirmation = { title: string; description: string; confirmLabel: string };
 
 // useSectionSave saves one section with the base its form was loaded
-// with. A refusal keeps the changes and shows the agent's text as is; a
-// lost answer drops them, says so and reads the settings again.
+// with. A refusal keeps the changes, shows the agent's text as is and
+// reads the settings again; a lost answer drops the changes, says so and
+// reads the settings again.
 export function useSectionSave(section: SectionName, { serverId, state }: Pick<SectionProps, "serverId" | "state">) {
   const { waitFor } = useNotifications();
   const [saving, setSaving] = useState(false);
@@ -98,7 +99,10 @@ export function useSectionSave(section: SectionName, { serverId, state }: Pick<S
         form.reset();
         void state.reload();
       } else {
+        // A refusal keeps the edits; reading again shows whether the
+        // server's settings changed meanwhile (then Reload is offered).
         setError(e instanceof Error && e.message ? e.message : "Couldn't save the settings");
+        void state.reload();
       }
     } finally {
       setSaving(false);

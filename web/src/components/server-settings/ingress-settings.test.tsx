@@ -126,7 +126,10 @@ describe("IngressSettingsSection", () => {
   it("try again resends the stored ingress", async () => {
     const user = userEvent.setup();
     const reload = { id: "ingress.reload", section: "ingress", severity: "error" as const, message: "A reload failed; the previous routing is still active." };
-    const view = renderSection((p) => <IngressSettingsSection {...p} />, { answer: withIngress(STORED, { problems: [DOWN, reload] }) });
+    // A newer agent may answer keys this page doesn't know: never sent back.
+    const view = renderSection((p) => <IngressSettingsSection {...p} />, {
+      answer: withIngress({ ...STORED, future_key: 1 } as IngressSettings, { problems: [DOWN, reload] }),
+    });
     view.waitFor.mockResolvedValue({ status: 0, payload: { settings: withIngress(STORED).settings, problems: [], bases: { ingress: "b-ingress" } } } as Notification);
     // An unsaved edit is not what Try again sends.
     const email = await screen.findByLabelText("Let's Encrypt email");

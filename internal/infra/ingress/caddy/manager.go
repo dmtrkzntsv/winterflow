@@ -279,9 +279,10 @@ func (m *Manager) Stop() {
 // lifetime ended it returns at once.
 func (m *Manager) Apply(s command.IngressSettings) {
 	s.TrustedProxies = slices.Clone(s.TrustedProxies)
-	w, ok := m.register(func() {
+	w, ok := m.register(func() bool {
 		m.want = s
 		m.applyPending = true
+		return true
 	})
 	if ok {
 		<-w
@@ -295,19 +296,14 @@ func (m *Manager) Apply(s command.IngressSettings) {
 // answers busyText and the reload runs once the proxy is free. With
 // ingress off it does nothing.
 func (m *Manager) Reload(ctx context.Context) []string {
-	off := false
-	w, ok := m.register(func() {
+	w, ok := m.register(func() bool {
 		if !m.want.Enabled {
-			off = true
-			return
+			return false
 		}
 		m.dirty = true
+		return true
 	})
 	if !ok {
-		return nil
-	}
-	if off {
-		m.dropWaiter(w)
 		return nil
 	}
 	t := time.NewTimer(m.reloadWait)
@@ -327,15 +323,15 @@ func (m *Manager) Reload(ctx context.Context) []string {
 	return []string{busyText}
 }
 
-// register runs set and adds a waiter under mu, then wakes the worker. ok
-// is false before Start and once the lifetime ended.
-func (m *Manager) register(set func()) (chan []string, bool) {
+// register runs set under mu and, when it answers true, adds a waiter and
+// wakes the worker. ok is false when set declined, before Start and once
+// the lifetime ended.
+func (m *Manager) register(set func() bool) (chan []string, bool) {
 	m.mu.Lock()
-	if !m.started || m.closed {
+	if !m.started || m.closed || !set() {
 		m.mu.Unlock()
 		return nil, false
 	}
-	set()
 	w := make(chan []string, 1)
 	m.waiters = append(m.waiters, w)
 	m.mu.Unlock()

@@ -920,6 +920,70 @@ func TestNothingStartsAfterShutdown(t *testing.T) {
 	})
 }
 
+func TestApplyOffWaitsForThePortsToClose(t *testing.T) {
+	_, httpPort, _ := testEnv(t)
+	m, _ := newTestManager(t)
+	// Caddy's stop returns before its listeners are closed; this one's
+	// listener closes 300 ms after the stop.
+	var l net.Listener
+	m.load = func([]byte, bool) error {
+		var err error
+		l, err = net.Listen("tcp", fmt.Sprintf(":%d", httpPort))
+		return err
+	}
+	m.stop = func() error {
+		go func(l net.Listener) {
+			time.Sleep(300 * time.Millisecond)
+			l.Close()
+		}(l)
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.Start(ctx, ingressOn())
+	if !m.Enabled() || !listening(httpPort) {
+		t.Fatal("not running")
+	}
+	m.Apply(ingressOff())
+	if listening(httpPort) {
+		t.Fatal("the port still accepts once ingress is off")
+	}
+}
+
+func TestLifetimeEndStopsTheProxy(t *testing.T) {
+	dataDir, httpPort, httpsPort := testEnv(t)
+	registerDomain(t, dataDir, "*.test", model.DomainTLSOff)
+	m, _ := newTestManager(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	m.Start(ctx, ingressOn())
+	if !m.Enabled() {
+		t.Fatal("not running")
+	}
+	cancel()
+	m.Stop()
+	if m.Enabled() || listening(httpPort) || listening(httpsPort) {
+		t.Fatal("the proxy outlived the agent's lifetime")
+	}
+}
+
+func TestReloadWhileOffTakesNoRound(t *testing.T) {
+	testEnv(t)
+	m, _ := newTestManager(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.Start(ctx, ingressOff())
+	before := m.roundCount()
+	for range 5 {
+		if w := m.Reload(ctx); w != nil {
+			t.Fatalf("reload while off = %v", w)
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := m.roundCount(); n != before || m.waiting() != 0 {
+		t.Fatalf("rounds %d then %d, waiters %d", before, n, m.waiting())
+	}
+}
+
 func TestOldManagerStopLeavesNewOneRunning(t *testing.T) {
 	dataDir, _, _ := testEnv(t)
 	registerDomain(t, dataDir, "*.test", model.DomainTLSOff)

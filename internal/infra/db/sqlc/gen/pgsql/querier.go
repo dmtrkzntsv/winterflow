@@ -301,6 +301,8 @@ type Querier interface {
 	ListServerAppMetricSamples(ctx context.Context, arg ListServerAppMetricSamplesParams) ([]MetricSample, error)
 	// The server_domains index (mirrors each agent's domain registrations).
 	ListServerDomains(ctx context.Context, serverID string) ([]ServerDomain, error)
+	// The stored settings of the servers of the user's organizations.
+	ListServerSettingsByUser(ctx context.Context, userID string) ([]ListServerSettingsByUserRow, error)
 	ListServerSharedVariables(ctx context.Context, serverID *string) ([]SharedVariable, error)
 	// The server_storages index (mirrors each agent's storages; never a secret).
 	ListServerStorages(ctx context.Context, serverID string) ([]ServerStorage, error)

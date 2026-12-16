@@ -30,16 +30,22 @@ func (h *Handler) Routes(api.Guards) []api.Route {
 		{
 			Method: http.MethodGet, Path: "/api/v1/server/get-settings", Handler: h.GetSettings, Auth: api.User,
 			Summary: "A server's agent settings from the API's copy (no agent round-trip)", Tag: "server",
-			Description: "`updated_at` is when the agent last reported its settings; null (with the defaults) when it never did.",
-			Query:       api.ServerQuery{}, Response: GetSettingsResponse{},
+			Description: "The agent's last answer as the API stored it: the sections (one the agent never reported is absent), " +
+				"`problems`, `bases` (what a save of a section sends back), and what `ingress` and `monitoring` run now " +
+				"(null when never reported). `updated_at` is when the agent last reported its settings; null (with the exec " +
+				"defaults) when it never did.",
+			Query: api.ServerQuery{}, Response: GetSettingsResponse{},
 			Errors: []int{http.StatusBadRequest, http.StatusForbidden},
 		},
 		{
 			Method: http.MethodPost, Path: "/api/v1/server/update-settings", Handler: h.UpdateSettings, Auth: api.User,
 			Summary: "Save a server's agent settings", Tag: "server",
-			Description: "`exec` replaces the app command limits as a whole. The result is the agent's whole settings file. " +
-				"A value out of range fails the save and changes nothing (only the agent's own read of a hand-edited file " +
-				"clamps values, with a `warning`). A server whose agent does not serve settings is a 400.",
+			Description: "Each section given (`exec`, `backups`, `monitoring`, `ports`, `ingress`) replaces that section as a " +
+				"whole, so every key of `backups`, `monitoring`, `ports` and `ingress` is required and not null, and an unknown " +
+				"key or section is a 400. `bases` sends back each section's base from get-settings; the agent refuses a section " +
+				"changed since. The result is the agent's whole settings with its problems. A value out of range is a 400 and " +
+				"changes nothing. A server whose agent does not serve the sections given is a 400; an agent that answers a save " +
+				"of the server sections without `rev` ignored them, and the result is a failure.",
 			Request: UpdateSettingsRequest{}, Accepted: true, Result: command.SettingsResponse{},
 			Errors: []int{http.StatusBadRequest, http.StatusForbidden},
 		},

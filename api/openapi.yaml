@@ -5275,8 +5275,11 @@ paths:
       - server
   /api/v1/server/get-settings:
     get:
-      description: '`updated_at` is when the agent last reported its settings; null
-        (with the defaults) when it never did.'
+      description: 'The agent''s last answer as the API stored it: the sections (one
+        the agent never reported is absent), `problems`, `bases` (what a save of a
+        section sends back), and what `ingress` and `monitoring` run now (null when
+        never reported). `updated_at` is when the agent last reported its settings;
+        null (with the exec defaults) when it never did.'
       operationId: serverGetSettings
       parameters:
       - description: Target server id.
@@ -5498,10 +5501,15 @@ paths:
       - variables
   /api/v1/server/update-settings:
     post:
-      description: '`exec` replaces the app command limits as a whole. The result
-        is the agent''s whole settings file. A value out of range fails the save and
-        changes nothing (only the agent''s own read of a hand-edited file clamps values,
-        with a `warning`). A server whose agent does not serve settings is a 400.'
+      description: Each section given (`exec`, `backups`, `monitoring`, `ports`, `ingress`)
+        replaces that section as a whole, so every key of `backups`, `monitoring`,
+        `ports` and `ingress` is required and not null, and an unknown key or section
+        is a 400. `bases` sends back each section's base from get-settings; the agent
+        refuses a section changed since. The result is the agent's whole settings
+        with its problems. A value out of range is a 400 and changes nothing. A server
+        whose agent does not serve the sections given is a 400; an agent that answers
+        a save of the server sections without `rev` ignored them, and the result is
+        a failure.
       operationId: serverUpdateSettings
       requestBody:
         content:
@@ -7949,6 +7957,13 @@ components:
       required:
       - retention_days
       type: object
+    BackupSettingsInput:
+      properties:
+        retention_days:
+          type: integer
+      required:
+      - retention_days
+      type: object
     Body:
       properties:
         color:
@@ -9628,6 +9643,26 @@ components:
       type: object
     GetSettingsResponse:
       properties:
+        bases:
+          additionalProperties:
+            type: string
+          type:
+          - object
+          - "null"
+        ingress:
+          anyOf:
+          - type: "null"
+          - $ref: '#/components/schemas/IngressStatus'
+        monitoring:
+          anyOf:
+          - type: "null"
+          - $ref: '#/components/schemas/MonitoringStatus'
+        problems:
+          items:
+            $ref: '#/components/schemas/Problem'
+          type:
+          - array
+          - "null"
         settings:
           $ref: '#/components/schemas/Settings'
         updated_at:
@@ -9637,6 +9672,10 @@ components:
           - string
       required:
       - settings
+      - problems
+      - bases
+      - ingress
+      - monitoring
       - updated_at
       type: object
     GetStoragesResponse:
@@ -9793,6 +9832,28 @@ components:
           type:
           - array
           - "null"
+      required:
+      - enabled
+      - acme_email
+      - rate_limit_rps
+      - rate_limit_burst
+      - trusted_proxies
+      type: object
+    IngressSettingsInput:
+      properties:
+        acme_email:
+          type: string
+        enabled:
+          type: boolean
+        rate_limit_burst:
+          type: integer
+        rate_limit_rps:
+          format: double
+          type: number
+        trusted_proxies:
+          items:
+            type: string
+          type: array
       required:
       - enabled
       - acme_email
@@ -10254,6 +10315,16 @@ components:
       - enabled
       - disk_interval_minutes
       type: object
+    MonitoringSettingsInput:
+      properties:
+        disk_interval_minutes:
+          type: integer
+        enabled:
+          type: boolean
+      required:
+      - enabled
+      - disk_interval_minutes
+      type: object
     MonitoringStatus:
       properties:
         disk_scan:
@@ -10583,6 +10654,16 @@ components:
           type: string
       type: object
     PortSettings:
+      properties:
+        high:
+          type: integer
+        low:
+          type: integer
+      required:
+      - low
+      - high
+      type: object
+    PortSettingsInput:
       properties:
         high:
           type: integer
@@ -12429,8 +12510,20 @@ components:
       type: object
     UpdateSettingsRequest:
       properties:
+        backups:
+          $ref: '#/components/schemas/BackupSettingsInput'
+        bases:
+          additionalProperties:
+            type: string
+          type: object
         exec:
           $ref: '#/components/schemas/ExecSettingsInput'
+        ingress:
+          $ref: '#/components/schemas/IngressSettingsInput'
+        monitoring:
+          $ref: '#/components/schemas/MonitoringSettingsInput'
+        ports:
+          $ref: '#/components/schemas/PortSettingsInput'
         server_id:
           type: string
       type: object

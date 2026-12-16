@@ -74,12 +74,13 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 	statusCache := status.NewCache(statusTTL)
 
 	// Metrics: the events sink stores server.metrics samples and the
-	// maintenance loop rolls them up and prunes them. Both are off when
-	// METRICS_ENABLED=false; the chart routes then serve empty series.
+	// maintenance loop rolls them up and prunes them. Both are off when the
+	// API stores no metrics (distributed with METRICS_ENABLED=false); the
+	// chart routes then serve empty series.
 	latest := metrics.NewLatestStore()
 	var ms metricsStore
 	var history alerting.History
-	if cfg.IsMetricsEnabled() {
+	if cfg.StoresMetrics() {
 		ms = r.metric
 		history = r.metric
 	}
@@ -106,7 +107,7 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 
 	// After the alert warm start: the first rollup tick would otherwise
 	// hold SQLite's single connection while Load reads.
-	if cfg.IsMetricsEnabled() {
+	if cfg.StoresMetrics() {
 		startMetricsMaintenance(ctx, r.metric, latest, log)
 	}
 

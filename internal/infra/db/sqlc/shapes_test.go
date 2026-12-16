@@ -62,6 +62,8 @@ var (
 	_ = pgsqlgen.ServerSetting(sqlitegen.ServerSetting{})
 	_ = sqlitegen.UpsertServerSettingsParams(pgsqlgen.UpsertServerSettingsParams{})
 	_ = pgsqlgen.UpsertServerSettingsParams(sqlitegen.UpsertServerSettingsParams{})
+	_ = sqlitegen.ListServerSettingsByUserRow(pgsqlgen.ListServerSettingsByUserRow{})
+	_ = pgsqlgen.ListServerSettingsByUserRow(sqlitegen.ListServerSettingsByUserRow{})
 	_ = sqlitegen.GetServerFeatureParams(pgsqlgen.GetServerFeatureParams{})
 	_ = pgsqlgen.GetServerFeatureParams(sqlitegen.GetServerFeatureParams{})
 	_ = sqlitegen.SetServerHubParams(pgsqlgen.SetServerHubParams{})

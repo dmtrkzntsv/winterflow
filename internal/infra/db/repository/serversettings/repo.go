@@ -1,6 +1,6 @@
 // Package serversettings implements port.ServerSettingsRepository: the
-// API's copy of each agent's settings file (server_settings), the JSON the
-// agent answered. The agent's file stays authoritative.
+// API's copy of each agent's settings file (server_settings), the agent's
+// whole answer as JSON. The agent's file stays authoritative.
 package serversettings
 
 import (
@@ -49,9 +49,40 @@ func New(tx *backend.TxManager, driver string) (*Repo, error) {
 	return nil, fmt.Errorf("serversettings repository: unknown database driver %q", driver)
 }
 
-// Put records the settings the agent answered, updated now.
-func (r *Repo) Put(ctx context.Context, serverID string, settings command.Settings) error {
-	raw, err := json.Marshal(settings)
+// row is the stored JSON. It stays flat: the sections at the top level, as
+// rows written before the server sections have them, and the rest of the
+// answer beside them. The answer's ingress and monitoring (what runs) are
+// stored as ingress_status and monitoring_status, since ingress and
+// monitoring name the sections there. An older replica's write lacks
+// everything but the sections.
+type row struct {
+	command.Settings
+	Problems         []command.Problem         `json:"problems,omitempty"`
+	Bases            map[string]string         `json:"bases,omitempty"`
+	Rev              string                    `json:"rev,omitempty"`
+	IngressStatus    *command.IngressStatus    `json:"ingress_status,omitempty"`
+	MonitoringStatus *command.MonitoringStatus `json:"monitoring_status,omitempty"`
+}
+
+// IngressRunning reads whether the ingress runs from a stored row; ok is
+// false when the row has no ingress state (an older agent, or a row that
+// does not decode).
+func IngressRunning(raw string) (running, ok bool) {
+	var r struct {
+		IngressStatus *command.IngressStatus `json:"ingress_status"`
+	}
+	if json.Unmarshal([]byte(raw), &r) != nil || r.IngressStatus == nil {
+		return false, false
+	}
+	return r.IngressStatus.Running, true
+}
+
+// Put records the agent's answer, updated now.
+func (r *Repo) Put(ctx context.Context, serverID string, answer command.SettingsResponse) error {
+	raw, err := json.Marshal(row{
+		Settings: answer.Settings, Problems: answer.Problems, Bases: answer.Bases, Rev: answer.Rev,
+		IngressStatus: answer.Ingress, MonitoringStatus: answer.Monitoring,
+	})
 	if err != nil {
 		return err
 	}
@@ -60,18 +91,21 @@ func (r *Repo) Put(ctx context.Context, serverID string, settings command.Settin
 	})
 }
 
-// Get returns the recorded settings; ok is false when there are none.
-func (r *Repo) Get(ctx context.Context, serverID string) (command.Settings, time.Time, bool, error) {
-	row, err := r.q.GetServerSettings(ctx, r.tx.Querier(ctx), serverID)
+// Get returns the recorded answer; ok is false when there is none.
+func (r *Repo) Get(ctx context.Context, serverID string) (command.SettingsResponse, time.Time, bool, error) {
+	got, err := r.q.GetServerSettings(ctx, r.tx.Querier(ctx), serverID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return command.Settings{}, time.Time{}, false, nil
+		return command.SettingsResponse{}, time.Time{}, false, nil
 	}
 	if err != nil {
-		return command.Settings{}, time.Time{}, false, err
+		return command.SettingsResponse{}, time.Time{}, false, err
 	}
-	var s command.Settings
-	if err := json.Unmarshal([]byte(row.Settings), &s); err != nil {
-		return command.Settings{}, time.Time{}, false, fmt.Errorf("decode the settings of server %s: %w", serverID, err)
+	var s row
+	if err := json.Unmarshal([]byte(got.Settings), &s); err != nil {
+		return command.SettingsResponse{}, time.Time{}, false, fmt.Errorf("decode the settings of server %s: %w", serverID, err)
 	}
-	return s, time.Time(row.UpdatedAt).UTC(), true, nil
+	return command.SettingsResponse{
+		Settings: s.Settings, Problems: s.Problems, Bases: s.Bases, Rev: s.Rev,
+		Ingress: s.IngressStatus, Monitoring: s.MonitoringStatus,
+	}, time.Time(got.UpdatedAt).UTC(), true, nil
 }

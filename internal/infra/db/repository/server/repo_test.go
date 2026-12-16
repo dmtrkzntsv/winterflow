@@ -9,10 +9,13 @@ import (
 	"testing"
 	"time"
 
+	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/dto"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/dbtest"
+	"winterflow/internal/infra/db/repository/serversettings"
+	"winterflow/internal/infra/db/types"
 )
 
 var (
@@ -142,6 +145,84 @@ func TestGetServersIncludesCapabilitiesAndFeatures(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), `"name":"server_ip"`) || !strings.Contains(string(raw), `"value":"203.0.113.7"`) {
 		t.Fatalf("serialized server = %s", raw)
+	}
+}
+
+// For an agent that knows the server settings, the ingress feature is
+// whether its ingress runs, from the stored settings; without the feature
+// or a stored state it is what the agent registered with.
+func TestIngressFeatureFollowsSettings(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	dbtest.SeedServer(t, d, org1, srv1)
+	dbtest.SeedServer(t, d, org2, srv2)
+	dbtest.SeedMember(t, d, alice, org1)
+	settings, err := serversettings.New(d.Tx, d.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(serverID string, running bool) {
+		t.Helper()
+		if err := settings.Put(ctx, serverID, command.SettingsResponse{
+			Settings: command.Settings{Exec: command.DefaultExecSettings()},
+			Ingress:  &command.IngressStatus{Running: running, HTTPPort: 80, HTTPSPort: 443},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ingress := func() (bool, bool) {
+		t.Helper()
+		servers := mustServers(t, repo, alice)
+		if len(servers) != 2 {
+			t.Fatalf("servers = %+v", servers)
+		}
+		for _, s := range servers {
+			if s.ID == srv1 {
+				v, ok := s.Features["ingress"]
+				return v, ok
+			}
+		}
+		t.Fatalf("servers = %+v", servers)
+		return false, false
+	}
+	// Another server of the org has settings_server, so the settings are
+	// read; another org's server is not listed.
+	srv3 := dbtest.ID(13)
+	dbtest.Exec(t, d, `INSERT INTO servers (server_id, organization_id, name, created_at) VALUES (?, ?, 'box', ?)`,
+		srv3, org1, types.NewDateTime())
+	for _, s := range []string{srv2, srv3} {
+		if err := repo.SaveCapabilities(ctx, s, nil, map[string]bool{command.FeatureSettingsServer: true}); err != nil {
+			t.Fatal(err)
+		}
+		put(s, true)
+	}
+
+	// No settings_server: the registration's value, whatever the row says.
+	if err := repo.SaveCapabilities(ctx, srv1, nil, map[string]bool{"ingress": true}); err != nil {
+		t.Fatal(err)
+	}
+	put(srv1, false)
+	if v, ok := ingress(); !ok || !v {
+		t.Fatalf("without settings_server: ingress %v, %v", v, ok)
+	}
+
+	// settings_server but no row: the registration's value.
+	dbtest.Exec(t, d, `DELETE FROM server_settings WHERE server_id = ?`, srv1)
+	if err := repo.SaveCapabilities(ctx, srv1, nil, map[string]bool{"ingress": false, command.FeatureSettingsServer: true}); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := ingress(); !ok || v {
+		t.Fatalf("without a row: ingress %v, %v", v, ok)
+	}
+
+	// With a row: what runs, as it changes.
+	put(srv1, true)
+	if v, ok := ingress(); !ok || !v {
+		t.Fatalf("running: ingress %v, %v", v, ok)
+	}
+	put(srv1, false)
+	if v, ok := ingress(); !ok || v {
+		t.Fatalf("stopped: ingress %v, %v", v, ok)
 	}
 }
 

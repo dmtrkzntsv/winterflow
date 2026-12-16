@@ -142,6 +142,18 @@ func isResponse(rc *jsonschema.ReflectContext) bool {
 	return ok && oc.IsProcessingResponse() && oc.ProcessingIn() == oapi.InBody
 }
 
+// isRequest reports whether rc reflects a request (body, query or form).
+// The reflector also probes a response type outside any operation (does it
+// have a JSON body); that probe is not a request, so it must not claim the
+// type's Input name.
+func isRequest(rc *jsonschema.ReflectContext) bool {
+	if isResponse(rc) {
+		return false
+	}
+	oc, ok := oapi.OperationCtx(rc)
+	return ok && !oc.IsProcessingResponse()
+}
+
 // builder holds one generation run.
 type builder struct {
 	r *openapi31.Reflector
@@ -174,7 +186,7 @@ func Build(routes []api.Route) (*openapi31.Spec, error) {
 			// Installed per reflection so the name can depend on which
 			// side rc reflects.
 			jsonschema.InterceptDefName(func(t reflect.Type, _ string) string {
-				return b.defName(t, isResponse(rc))
+				return b.defName(t, !isRequest(rc))
 			})(rc)
 		},
 		jsonschema.InterceptProp(interceptProp),

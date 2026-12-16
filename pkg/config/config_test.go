@@ -443,6 +443,21 @@ func TestIsMetricsEnabled(t *testing.T) {
 	}
 }
 
+// A standalone API stores metrics whatever METRICS_ENABLED says (the
+// agent's monitoring setting is the switch there); the distributed API
+// follows the variable.
+func TestStoresMetrics(t *testing.T) {
+	standalone, api := NewServerConfig("standalone"), NewServerConfig("distributed")
+	unsetenv(t, "METRICS_ENABLED")
+	if !standalone.StoresMetrics() || !api.StoresMetrics() {
+		t.Fatal("unset: both store")
+	}
+	t.Setenv("METRICS_ENABLED", "false")
+	if !standalone.StoresMetrics() || api.StoresMetrics() {
+		t.Fatal("METRICS_ENABLED=false: standalone stores, distributed does not")
+	}
+}
+
 func TestAllowsPrivateAlertTargets(t *testing.T) {
 	standalone, api := NewServerConfig("standalone"), NewServerConfig("distributed")
 	unsetenv(t, "ALERTS_ALLOW_PRIVATE_TARGETS")

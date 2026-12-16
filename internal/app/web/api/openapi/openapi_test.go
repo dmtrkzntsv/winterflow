@@ -388,6 +388,28 @@ func TestBuildErrors(t *testing.T) {
 	}
 }
 
+// thingInput is a request-only type defined over thing, as
+// command.BackupSettingsInput is over command.BackupSettings.
+type thingInput thing
+
+// A type named <Name>Input with <Name>'s fields and tags, used where <Name>
+// itself is a response type only, takes the name <Name>Input: the reflector
+// also passes response types outside a body, which claims that name for
+// <Name>, but it documents the same schema.
+func TestInputTypeOfResponseType(t *testing.T) {
+	doc := load(t, []api.Route{
+		{Method: http.MethodGet, Path: "/a", Response: thing{}},
+		{Method: http.MethodPost, Path: "/c", Request: thingInput{}},
+	})
+	mt := doc.Paths.Find("/c").Post.RequestBody.Value.Content.Get("application/json")
+	if mt == nil || mt.Schema.Ref != "#/components/schemas/thingInput" {
+		t.Errorf("body = %+v, want $ref thingInput", mt)
+	}
+	if got := doc.Components.Schemas["thing"].Value.Required; len(got) != 1 {
+		t.Errorf("thing.required = %v, want [name]", got)
+	}
+}
+
 func TestOperationID(t *testing.T) {
 	for path, want := range map[string]string{
 		"/api/v1/app/save-app":    "appSaveApp",

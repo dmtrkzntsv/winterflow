@@ -35,6 +35,18 @@ func (pgsqlQuerier) ListCapabilitiesByUser(ctx context.Context, db backend.DBTX,
 	return out, nil
 }
 
+func (pgsqlQuerier) ListServerSettingsByUser(ctx context.Context, db backend.DBTX, userID string) ([]settingsRow, error) {
+	rows, err := pgsqlgen.New(db).ListServerSettingsByUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]settingsRow, len(rows))
+	for i, row := range rows {
+		out[i] = settingsRow(row)
+	}
+	return out, nil
+}
+
 func (pgsqlQuerier) ListFeaturesByUser(ctx context.Context, db backend.DBTX, userID string) ([]featureRow, error) {
 	rows, err := pgsqlgen.New(db).ListFeaturesByUser(ctx, userID)
 	if err != nil {

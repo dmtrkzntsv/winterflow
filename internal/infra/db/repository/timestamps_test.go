@@ -205,7 +205,7 @@ func TestSQLiteTimestampsAreDateTimeText(t *testing.T) {
 	}
 
 	settings := must(serversettingsrepo.New(d.Tx, d.Driver))
-	if err := settings.Put(ctx, srv.ID, command.Settings{Exec: command.DefaultExecSettings()}); err != nil {
+	if err := settings.Put(ctx, srv.ID, command.SettingsResponse{Settings: command.Settings{Exec: command.DefaultExecSettings()}}); err != nil {
 		t.Fatal(err)
 	}
 

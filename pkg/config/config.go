@@ -388,10 +388,9 @@ func (c *ServerConfig) ValidateHub() error {
 	return nil
 }
 
-// IsMetricsEnabled reports whether the API stores resource metrics and
-// serves their charts. Default on; METRICS_ENABLED=false (or 0) turns it
-// off. The agent's own switch is its monitoring setting, copied from this
-// variable once.
+// IsMetricsEnabled reports METRICS_ENABLED: default on, false (or 0) turns
+// it off. The agent's own switch is its monitoring setting, copied from
+// this variable once; whether the API stores metrics is StoresMetrics.
 func (c *ServerConfig) IsMetricsEnabled() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("METRICS_ENABLED"))) {
 	case "false", "0", "no", "off":
@@ -526,6 +525,14 @@ func (c *ServerConfig) GetAgentCACertPath() string {
 		return p
 	}
 	return c.GetHubCACertPath()
+}
+
+// StoresMetrics reports whether the API stores resource metrics and serves
+// their charts. A standalone API always does: its agent's monitoring
+// setting is the switch, so an old METRICS_ENABLED line cannot override it.
+// The distributed API follows IsMetricsEnabled, the operator's option.
+func (c *ServerConfig) StoresMetrics() bool {
+	return c.IsStandalone() || c.IsMetricsEnabled()
 }
 
 func (c *ServerConfig) IsStandalone() bool {

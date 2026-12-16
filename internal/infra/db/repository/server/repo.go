@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"time"
 
+	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/dto"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/infra/db/backend"
+	"winterflow/internal/infra/db/repository/serversettings"
 	sqlitegen "winterflow/internal/infra/db/sqlc/gen/sqlite"
 	"winterflow/internal/infra/db/types"
 	"winterflow/pkg/logger"
@@ -23,6 +25,7 @@ type (
 	serverRow          = sqlitegen.Server
 	capabilityRow      = sqlitegen.ListCapabilitiesByUserRow
 	featureRow         = sqlitegen.ServerFeature
+	settingsRow        = sqlitegen.ListServerSettingsByUserRow
 	registrationRow    = sqlitegen.ServerRegistration
 	ownsParams         = sqlitegen.UserOwnsServerParams
 	inOrgParams        = sqlitegen.ServerInOrganizationParams
@@ -42,6 +45,7 @@ type querier interface {
 	ListServersByUser(ctx context.Context, db backend.DBTX, userID string) ([]serverRow, error)
 	ListCapabilitiesByUser(ctx context.Context, db backend.DBTX, userID string) ([]capabilityRow, error)
 	ListFeaturesByUser(ctx context.Context, db backend.DBTX, userID string) ([]featureRow, error)
+	ListServerSettingsByUser(ctx context.Context, db backend.DBTX, userID string) ([]settingsRow, error)
 	ListServerUserIDs(ctx context.Context, db backend.DBTX, serverID string) ([]string, error)
 	ListOrgUserIDs(ctx context.Context, db backend.DBTX, orgID string) ([]string, error)
 	UserOwnsServer(ctx context.Context, db backend.DBTX, p ownsParams) (bool, error)
@@ -91,7 +95,9 @@ func New(tx *backend.TxManager, driver string, log *logger.Logger) (*Repo, error
 }
 
 // GetServers returns the servers owned by any organization the user belongs
-// to, oldest first, with their capabilities (by name) and features.
+// to, oldest first, with their capabilities (by name) and features. For an
+// agent that knows the server settings, the ingress feature is whether its
+// ingress runs, from the stored settings, once they hold that state.
 func (r *Repo) GetServers(ctx context.Context, userID string) ([]model.Server, error) {
 	db := r.tx.Querier(ctx)
 	rows, err := r.q.ListServersByUser(ctx, db, userID)
@@ -117,6 +123,9 @@ func (r *Repo) GetServers(ctx context.Context, userID string) ([]model.Server, e
 		}
 		featsBy[f.ServerID][f.Name] = f.IsEnabled
 	}
+	if err := r.ingressFromSettings(ctx, db, userID, featsBy); err != nil {
+		return nil, err
+	}
 	out := make([]model.Server, 0, len(rows))
 	for _, row := range rows {
 		s := hydrate(row)
@@ -127,6 +136,36 @@ func (r *Repo) GetServers(ctx context.Context, userID string) ([]model.Server, e
 	}
 	return out, nil
 }
+
+// ingressFromSettings sets featsBy's ingress to the stored running state
+// for each server whose agent reports settings_server. The settings are
+// read only when one does.
+func (r *Repo) ingressFromSettings(ctx context.Context, db backend.DBTX, userID string, featsBy map[string]map[string]bool) error {
+	wanted := false
+	for _, f := range featsBy {
+		wanted = wanted || f[command.FeatureSettingsServer]
+	}
+	if !wanted {
+		return nil
+	}
+	rows, err := r.q.ListServerSettingsByUser(ctx, db, userID)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		f := featsBy[row.ServerID]
+		if !f[command.FeatureSettingsServer] {
+			continue
+		}
+		if running, ok := serversettings.IngressRunning(row.Settings); ok {
+			f[featureIngress] = running
+		}
+	}
+	return nil
+}
+
+// featureIngress is the feature the domain pages and the app editor need.
+const featureIngress = "ingress"
 
 func hydrate(row serverRow) model.Server {
 	s := model.Server{

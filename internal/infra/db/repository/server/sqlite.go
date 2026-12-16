@@ -19,6 +19,10 @@ func (sqliteQuerier) ListCapabilitiesByUser(ctx context.Context, db backend.DBTX
 	return sqlitegen.New(db).ListCapabilitiesByUser(ctx, userID)
 }
 
+func (sqliteQuerier) ListServerSettingsByUser(ctx context.Context, db backend.DBTX, userID string) ([]settingsRow, error) {
+	return sqlitegen.New(db).ListServerSettingsByUser(ctx, userID)
+}
+
 func (sqliteQuerier) ListFeaturesByUser(ctx context.Context, db backend.DBTX, userID string) ([]featureRow, error) {
 	return sqlitegen.New(db).ListFeaturesByUser(ctx, userID)
 }

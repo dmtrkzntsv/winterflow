@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -187,5 +188,45 @@ func TestDispatchWait(t *testing.T) {
 		if left < want-time.Minute || left > want {
 			t.Errorf("%s waits %s, want %s", id, left, want)
 		}
+	}
+}
+
+// Check turns a successful result into a failure before OnResult and SSE
+// see it, without its payload; a failure is not checked.
+func TestCheckFailsResult(t *testing.T) {
+	m, nm := newManager(t)
+	var got []port.CommandResult
+	in := portInput("a", "u", command.TypeSettingsSave, command.SettingsSaveRequest{})
+	in.OnResult = func(res port.CommandResult) { got = append(got, res) }
+	checked := 0
+	in.Check = func(payload []byte) error {
+		checked++
+		if string(payload) != `{"settings":{}}` {
+			t.Errorf("check got %s", payload)
+		}
+		return errors.New("update the server's agent to use this")
+	}
+	reqID, err := m.Dispatch(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.HandleResult(model.Notification{Type: model.NotificationOperationResult, Ref: reqID,
+		Status: model.NotificationStatusSuccess, Payload: json.RawMessage(`{"settings":{}}`)})
+
+	if checked != 1 || len(got) != 1 || got[0].Success || got[0].Error != "update the server's agent to use this" || got[0].Payload != nil {
+		t.Fatalf("checked %d, OnResult saw %+v", checked, got)
+	}
+	nm.mu.Lock()
+	ntf := nm.seen[0].ntf
+	nm.mu.Unlock()
+	if ntf.Status != model.NotificationStatusError || ntf.Error != "update the server's agent to use this" || ntf.Payload != nil {
+		t.Fatalf("SSE saw %+v", ntf)
+	}
+
+	// A failure is not checked and keeps its own error.
+	reqID, _ = m.Dispatch(context.Background(), in)
+	m.HandleResult(model.Notification{Ref: reqID, Status: model.NotificationStatusError, Error: "disk full"})
+	if checked != 1 || got[1].Error != "disk full" {
+		t.Fatalf("checked %d, OnResult saw %+v", checked, got[1])
 	}
 }

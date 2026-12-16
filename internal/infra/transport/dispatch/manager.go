@@ -30,6 +30,7 @@ type pending struct {
 	userID   string
 	expires  time.Time
 	onResult func(port.CommandResult)
+	check    func([]byte) error
 }
 
 // Manager publishes commands and routes their results to users via the
@@ -77,7 +78,7 @@ func (m *Manager) Dispatch(ctx context.Context, in port.DispatchInput) (string, 
 	if in.Wait > ttl {
 		ttl = in.Wait
 	}
-	m.remember(requestID, in.UserID, in.OnResult, ttl)
+	m.remember(requestID, pending{userID: in.UserID, onResult: in.OnResult, check: in.Check}, ttl)
 
 	if err := m.bus.Publish(ctx, queue, bus.CommandMessage{
 		AgentID:   in.AgentID,
@@ -91,15 +92,20 @@ func (m *Manager) Dispatch(ctx context.Context, in port.DispatchInput) (string, 
 	return requestID, nil
 }
 
-// HandleResult runs the request's OnResult hook (DB side effects) and then
-// routes the notification to the originating user over SSE. Called by the bus
-// response subscriber.
+// HandleResult runs the request's Check on a success, then its OnResult
+// hook (DB side effects), and then routes the notification to the
+// originating user over SSE. Called by the bus response subscriber.
 func (m *Manager) HandleResult(ntf model.Notification) {
 	p, ok := m.take(ntf.Ref)
 	if !ok {
 		// Unknown/expired request id — nothing to deliver to.
 		m.log.Debug("dispatch: no owner for result", "request_id", ntf.Ref)
 		return
+	}
+	if p.check != nil && ntf.Status == model.NotificationStatusSuccess {
+		if err := p.check(rawPayload(ntf.Payload)); err != nil {
+			ntf.Status, ntf.Error, ntf.Payload = model.NotificationStatusError, err.Error(), nil
+		}
 	}
 	if p.onResult != nil {
 		p.onResult(port.CommandResult{
@@ -127,11 +133,12 @@ func rawPayload(v any) []byte {
 	}
 }
 
-func (m *Manager) remember(requestID, userID string, onResult func(port.CommandResult), ttl time.Duration) {
+func (m *Manager) remember(requestID string, p pending, ttl time.Duration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.evictExpiredLocked()
-	m.pending[requestID] = pending{userID: userID, expires: time.Now().Add(ttl), onResult: onResult}
+	p.expires = time.Now().Add(ttl)
+	m.pending[requestID] = p
 }
 
 func (m *Manager) forget(requestID string) {

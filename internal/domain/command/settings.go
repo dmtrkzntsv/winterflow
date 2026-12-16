@@ -143,8 +143,8 @@ type IngressSettings struct {
 	RateLimitRPS   float64 `json:"rate_limit_rps" required:"true"`
 	RateLimitBurst int     `json:"rate_limit_burst" required:"true"`
 	// TrustedProxies are the IPs and CIDRs whose forwarded headers are
-	// believed; always encoded as a list.
-	TrustedProxies []string `json:"trusted_proxies" required:"true"`
+	// believed; always encoded as a list, and a save refuses null.
+	TrustedProxies []string `json:"trusted_proxies" required:"true" nullable:"false"`
 }
 
 // DefaultIngressSettings are the ingress settings when the file has none.

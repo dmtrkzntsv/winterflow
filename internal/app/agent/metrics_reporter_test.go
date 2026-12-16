@@ -200,4 +200,3 @@ func TestMetricsReporterSampleReadsOnlyRunningContainers(t *testing.T) {
 		t.Fatalf("host calls = %d", host.calls)
 	}
 }
-

@@ -498,7 +498,12 @@ func (s *Store) snapshot(f fileRead) Snapshot {
 		})
 	}
 	if s.inited && !pending {
-		probs = append(probs, s.env.Changed...)
+		for _, p := range s.env.Changed {
+			if envInUse {
+				p = envStandsIn(p)
+			}
+			probs = append(probs, p)
+		}
 		if p, ok := unusedProblem(s.env); ok && !envInUse {
 			probs = append(probs, p)
 		}
@@ -565,7 +570,7 @@ func readServer(top, lastGood map[string]json.RawMessage, src fallbackSource) (s
 			}
 			out.problems = append(out.problems, command.Problem{
 				ID: "value." + name + "." + key, Section: name, Key: key, Severity: command.SeverityWarning,
-				Message: key + " in the " + name + " section of " + FileName +
+				Message: "The " + key + " value in the " + name + " section of " + FileName +
 					" is missing or can't be used, so " + used + ".",
 			})
 		}

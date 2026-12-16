@@ -485,6 +485,7 @@ func TestUnusableLastGoodUsesEnv(t *testing.T) {
 		EnvIngressEnabled:      "true",
 		EnvBackupRetentionDays: "30",
 		EnvExposePortRange:     "31000-31999",
+		EnvIngressRateLimitRPS: "fast", // can't be used: the default stands in
 	}
 	want := defaultValues()
 	want.Ingress.Enabled = true
@@ -527,6 +528,11 @@ func TestUnusableLastGoodUsesEnv(t *testing.T) {
 						if strings.HasPrefix(q.ID, "section.") && !strings.Contains(q.Message, "environment's values") {
 							t.Fatalf("%+v does not name the environment", q)
 						}
+					}
+					// The lines are still read: nothing says they may go.
+					rps := problem(snap, "env."+EnvIngressRateLimitRPS)
+					if rps.ID == "" || strings.Contains(rps.Message, "remove") || strings.Contains(rps.Message, "isn't used") {
+						t.Fatalf("rps warning = %+v", rps)
 					}
 				}
 				s := initStore(t, dir, env)
@@ -585,7 +591,9 @@ func TestUnusableLastGoodUsesEnv(t *testing.T) {
 				if !bytes.Equal(readBytes(t, lastGood), readBytes(t, path)) {
 					t.Fatal("last good copy not rewritten")
 				}
-				if snap := initStore(t, dir, env).Load(); hasProblem(snap, "file.lost") || !hasProblem(snap, "env.unused") {
+				snap = initStore(t, dir, env).Load()
+				if hasProblem(snap, "file.lost") || !hasProblem(snap, "env.unused") ||
+					!strings.Contains(problem(snap, "env."+EnvIngressRateLimitRPS).Message, "remove that line") {
 					t.Fatalf("after restart: %+v", snap.Problems)
 				}
 			})
@@ -726,7 +734,7 @@ func TestSectionRemovedLater(t *testing.T) {
 		if !strings.Contains(problem(snap, "section.ingress").Message, "last good") {
 			t.Fatalf("section problem = %+v", problem(snap, "section.ingress"))
 		}
-		if p := problem(snap, "value.ports.low"); strings.Contains(p.Message, "`") || !strings.Contains(p.Message, "low in the ports section") {
+		if p := problem(snap, "value.ports.low"); strings.Contains(p.Message, "`") || !strings.Contains(p.Message, "The low value in the ports section") {
 			t.Fatalf("value problem = %+v", p)
 		}
 	}

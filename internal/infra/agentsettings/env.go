@@ -225,6 +225,14 @@ func envProblem(name string) command.Problem {
 	}
 }
 
+// envStandsIn rewords an env.<NAME> warning for while env stands in for an
+// unusable last good copy: the line is still read then, so it must stay.
+func envStandsIn(p command.Problem) command.Problem {
+	p.Message = strings.TrimPrefix(p.ID, "env.") + " in the server's environment can't be used as written. " +
+		"Check the setting here."
+	return p
+}
+
 // unusedProblem is the env.unused note for the names still set that have
 // no warning of their own; ok is false when there are none.
 func unusedProblem(env EnvCopy) (command.Problem, bool) {

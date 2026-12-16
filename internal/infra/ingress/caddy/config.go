@@ -439,6 +439,10 @@ func build(apps []AppIngress, regs []domains.Registration, opts Options) (built,
 	if tlsCfg.Automation != nil || tlsCfg.Certificates != nil {
 		appsCfg["tls"] = tlsCfg
 	}
+	if len(acmeSubjects) > 0 {
+		// Reports the certificates that could not be issued.
+		appsCfg[certsAppID] = struct{}{}
+	}
 
 	cfg := caddyConfig{
 		Admin:   &adminConfig{Disabled: true},

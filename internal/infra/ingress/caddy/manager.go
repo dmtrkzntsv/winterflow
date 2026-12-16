@@ -116,6 +116,9 @@ type Manager struct {
 	// loadedDomains names the registrations it was built with.
 	hadApps       bool
 	loadedDomains map[string]bool
+	// certs is the certificates app of the loaded configuration; nil when
+	// it has none.
+	certs *certWatcher
 	// rounds counts the worker's rounds.
 	rounds int
 }
@@ -548,7 +551,9 @@ func (m *Manager) do(ctx context.Context, r round) []string {
 	}
 	// A start forces the load: Caddy skips a configuration equal to the
 	// last one it loaded, also after a stop.
+	beginCertLoad(m)
 	err = m.load(b.JSON, !running)
+	certs := endCertLoad(m)
 	if err == nil {
 		caddyOwner = m
 	}
@@ -565,7 +570,7 @@ func (m *Manager) do(ctx context.Context, r round) []string {
 		m.setProblem(problemReload, "", command.SeverityError, msg)
 		return append(warnings, msg)
 	}
-	m.loaded(d, b)
+	m.loaded(d, b, certs)
 	if !running {
 		m.log.Info("ingress started", "http_port", m.cfg.GetIngressHTTPPort(), "https_port", m.cfg.GetIngressHTTPSPort())
 	}
@@ -587,21 +592,35 @@ func (m *Manager) do(ctx context.Context, r round) []string {
 }
 
 // loaded records a configuration Caddy accepted. b.ACMEHosts are the
-// hostnames it now gets certificates for.
-func (m *Manager) loaded(d disk, b built) {
+// hostnames it now gets certificates for; certs is the certificates app the
+// load started, nil when Caddy kept the running configuration or it has
+// none. Caddy has returned, so the configuration it replaced is closed:
+// certs reports from now on, and only problems of b.ACMEHosts stay.
+func (m *Manager) loaded(d disk, b built, certs *certWatcher) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.running = true
 	m.hadApps = len(d.apps) > 0
 	m.loadedDomains = make(map[string]bool, len(d.regs))
 	for _, r := range d.regs {
 		m.loadedDomains[r.Name] = true
 	}
+	switch {
+	case len(b.ACMEHosts) == 0:
+		m.certs = nil
+	case certs != nil:
+		m.certs = certs
+	}
+	m.mu.Unlock()
+	if certs != nil {
+		certs.activate()
+	}
+	retainCertProblems(m.board, b.ACMEHosts)
 }
 
-// stopCaddy stops Caddy if it runs this manager's configuration, then waits
-// until the ports no longer accept: caddy.Stop returns before its listeners
-// are necessarily closed, and a quick start after it would trip over them.
+// stopCaddy stops Caddy if it runs this manager's configuration and clears
+// the certificate problems, then waits until the ports no longer accept:
+// caddy.Stop returns before its listeners are necessarily closed, and a
+// quick start after it would trip over them.
 func (m *Manager) stopCaddy() {
 	caddyMu.Lock()
 	owned := caddyOwner == m
@@ -615,8 +634,10 @@ func (m *Manager) stopCaddy() {
 	m.mu.Lock()
 	wasRunning := m.running
 	m.running = false
-	m.hadApps, m.loadedDomains = false, nil
+	m.hadApps, m.loadedDomains, m.certs = false, nil, nil
 	m.mu.Unlock()
+	// Its certificates app closed with the configuration.
+	retainCertProblems(m.board, nil)
 	if owned {
 		m.waitPortsClosed()
 	}

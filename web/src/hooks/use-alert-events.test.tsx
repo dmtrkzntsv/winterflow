@@ -199,6 +199,38 @@ describe("useAlertEvents", () => {
     return pending;
   }
 
+  it.each([
+    ["kind", { kind: "resolved", server: null } as Props, "?kind=resolved"],
+    ["server", { kind: "all", server: "s2" } as Props, "?server_id=s2"],
+  ])("drops a queued live read of the old filter when the %s filter changes", async (_name, next, nextQuery) => {
+    const pending = pendingFetch();
+    const sse = fakeNotifications();
+    const { result, rerender } = renderHook(({ kind, server }: Props) => useAlertEvents(kind, server), {
+      initialProps: { kind: "all", server: null },
+      wrapper: sse.Provider,
+    });
+    await waitFor(() => expect(pending).toHaveLength(1));
+    pending[0].resolve({ events: [event("e1")], next_cursor: "" });
+    await waitFor(() => expect(result.current.events.map((e) => e.id)).toEqual(["e1"]));
+    // One live read in flight, one more queued behind it.
+    act(() => sse.emit({ type: "alert", ref: "", payload: {} }));
+    act(() => sse.emit({ type: "alert", ref: "", payload: {} }));
+    await waitFor(() => expect(pending).toHaveLength(2));
+    rerender(next);
+    await waitFor(() => expect(pending).toHaveLength(3));
+    expect(pending[2].query).toBe(nextQuery);
+    pending[1].resolve({ events: [event("old1")], next_cursor: "" });
+    await flushPending();
+    // Answer any read of the old filter that still went out.
+    for (const p of pending.slice(3)) p.resolve({ events: [event("old2")], next_cursor: "old-cursor" });
+    await flushPending();
+    pending[2].fail("database is locked");
+    await waitFor(() => expect(result.current.error).toBe("database is locked"));
+    expect(pending.slice(3).map((p) => p.query)).toEqual([]);
+    expect(result.current.events).toEqual([]);
+    expect(result.current.hasMore).toBe(false);
+  });
+
   it("keeps an event a live update added while the first page was still loading", async () => {
     const pending = pendingFetch();
     const sse = fakeNotifications();

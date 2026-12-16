@@ -57,6 +57,10 @@ export function useAlertEvents(kind: EventKindFilter, serverId: string | null): 
   // is the loaded pages' (a live read leaves it alone; without one, the
   // live read's cursor is the only way on).
   const paged = useRef(false);
+  // shownKey names the filters the last first-page load was for. A live
+  // read made for other filters (one queued before they changed) reads
+  // nothing and changes nothing.
+  const shownKey = useRef(key);
 
   const load = useCallback(
     async (after: string) => {
@@ -66,6 +70,7 @@ export function useAlertEvents(kind: EventKindFilter, serverId: string | null): 
         // its cursor) go at once, so they never show under the new filter,
         // not even when this read fails.
         generation.current++;
+        shownKey.current = key;
         paged.current = false;
         setListKey(key);
         setEvents([]);
@@ -100,12 +105,13 @@ export function useAlertEvents(kind: EventKindFilter, serverId: string | null): 
   }, [load]);
 
   const mergeNewest = useCallback(async () => {
+    if (shownKey.current !== key) return;
     const gen = generation.current;
     try {
       const page = await withDeadline(READ_DEADLINE_MS, (signal) =>
         alertsGet<Page>("get-events", eventParams(kind, serverId, ""), signal),
       );
-      if (gen !== generation.current) return;
+      if (gen !== generation.current || shownKey.current !== key) return;
       setEvents((prev) => {
         const known = new Set(prev.map((e) => e.id));
         const fresh = (page.events ?? []).filter((e) => !known.has(e.id));
@@ -119,7 +125,7 @@ export function useAlertEvents(kind: EventKindFilter, serverId: string | null): 
     } catch {
       // A live update is best effort: the list stays as it is.
     }
-  }, [kind, serverId]);
+  }, [kind, serverId, key]);
 
   const liveRead = useMemo(() => oneAtATime(mergeNewest), [mergeNewest]);
   const subscribe = useContext(NotificationsContext)?.subscribe;

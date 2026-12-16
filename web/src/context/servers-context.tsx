@@ -88,6 +88,14 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const isMountedRef = useRef(false);
+  // Reads are numbered as they start; applied is the newest one whose
+  // outcome is on screen. A read that ends after a newer one was applied
+  // (a quiet read from before a server was added or removed, answering
+  // late) changes nothing. fullReads counts the full reads under way: the
+  // loading state lasts while any is.
+  const readSeq = useRef(0);
+  const applied = useRef(0);
+  const fullReads = useRef(0);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -98,7 +106,8 @@ export function ServersProvider({ children }: { children: ReactNode }) {
 
   // fetchServers reads the servers. A quiet read (news about one of them)
   // shows no loading state and keeps the list it has when it fails, so an
-  // open page is never emptied by a background read.
+  // open page is never emptied by a background read. Only a read newer than
+  // the one on screen is applied.
   const fetchServers = useCallback(async (opts: { quiet?: boolean } = {}) => {
     const quiet = opts.quiet ?? false;
     if (!isAuthenticated) {
@@ -111,9 +120,14 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    if (isMountedRef.current && !quiet) {
-      setLoading(true);
-      setError(null);
+    const seq = ++readSeq.current;
+    const newest = () => isMountedRef.current && seq > applied.current;
+    if (!quiet) {
+      fullReads.current++;
+      if (isMountedRef.current) {
+        setLoading(true);
+        setError(null);
+      }
     }
 
     try {
@@ -126,17 +140,19 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       };
       // A quiet read runs one at a time: one that never answers must end.
       const result = await (quiet ? withDeadline(READ_DEADLINE_MS, read) : read());
-      if (!isMountedRef.current) {
+      if (!newest()) {
         return;
       }
+      applied.current = seq;
       const list = (result.data?.servers ?? []).map(toServer);
       setServers(list);
-      if (quiet) setError(null);
+      setError(null);
     } catch (fetchError) {
       console.error("Failed to load servers", fetchError);
-      if (!isMountedRef.current || quiet) {
+      if (quiet || !newest()) {
         return;
       }
+      applied.current = seq;
       setServers([]);
       setError(
         fetchError instanceof Error
@@ -144,9 +160,12 @@ export function ServersProvider({ children }: { children: ReactNode }) {
           : "Failed to load servers",
       );
     } finally {
-      if (isMountedRef.current && !quiet) {
-        setLoading(false);
-        setLoaded(true);
+      if (!quiet) {
+        fullReads.current--;
+        if (isMountedRef.current && fullReads.current === 0) {
+          setLoading(false);
+          setLoaded(true);
+        }
       }
     }
   }, [isAuthenticated]);

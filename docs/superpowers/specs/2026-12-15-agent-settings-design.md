@@ -18,6 +18,7 @@ take effect without a restart, and say so when something is wrong.
   `settings.json` at its first start after the update. After that the file is
   the only source.
 - Anything wrong is logged by the agent **and** shown in the UI.
+- **Problems are in the Inbox.**
 
 Everything else below is a proposal; the ones worth checking are under
 "My calls".
@@ -29,7 +30,8 @@ Everything else below is a proposal; the ones worth checking are under
 - Moving `INGRESS_HTTP_PORT` and `INGRESS_HTTPS_PORT`: they depend on system
   permissions and on what else uses the ports. The UI shows them read-only.
 - The API's own options (catalog, alerts, sign-in).
-- Sending these problems to notification channels. UI and log only.
+- Sending these problems to notification channels (email, Telegram and so on).
+  They are in the Inbox, on the settings page and in the log.
 - An MCP tool for settings.
 
 ## Approaches
@@ -202,13 +204,14 @@ domain commands check the setting instead of env.
 ## Problems
 
 ```json
-{"section": "ingress", "key": "enabled", "severity": "error",
+{"id": "ingress.running", "section": "ingress", "key": "enabled", "severity": "error",
  "message": "Ingress isn't running: port 80 or 443 is already taken by another program."}
 ```
 
-`section` is one of the settings sections or `file`; `key` may be empty.
-`error` means something isn't working; `warning` means it works but differs
-from what was asked. Messages are whole sentences and hold nothing that changes
+`id` names the problem and stays the same while its text changes (a
+certificate's holds the hostname). `section` is one of the settings sections or
+`file`; `key` may be empty. `error` means something isn't working; `warning`
+means it works but differs from what was asked; `info` means nothing is wrong. Messages are whole sentences and hold nothing that changes
 by itself (no times, no counters), so an unchanged problem stays the same
 problem. Text from Caddy or a certificate authority is cut to 300 bytes and
 stripped of control characters. A problem is logged when it appears or changes,
@@ -219,7 +222,8 @@ one.
 |---|---|
 | The file can't be read, parsed or written; cleanup of old backups is paused | error |
 | A value or section in the file is missing or unusable | warning |
-| An env value was changed or left out when copied; env lines no longer used | warning |
+| An env value was changed or left out when copied, until its line is removed | warning |
+| Env lines that are no longer used | info |
 | A hand edit isn't applied yet | warning |
 | Ingress is on but not running: port taken, no permission, its port is the API's port, the proxy refused to start | error |
 | `INGRESS_HTTP_PORT` or `INGRESS_HTTPS_PORT` isn't a valid port, so the default is used | warning |
@@ -239,6 +243,40 @@ Warnings about a single app's routing stay where they are, in the answer to
 that app's save. An app that can't get a port still fails its save; the text
 now points to the App ports setting instead of `EXPOSE_PORT_RANGE`.
 
+## Problems in the Inbox
+
+The Inbox lists alerts: active ones pinned on top, then a history of what
+started and what was resolved, with unread marks and a count in the sidebar.
+Errors and warnings become entries there. `info` stays on the settings page,
+since keeping old env lines for a while is fine.
+
+- A new problem is pinned on top with its message as the title, the server and
+  how long it has lasted, and counts as unread. Errors have the red mark,
+  warnings an amber one. When it clears, a resolved entry follows. A problem
+  whose text changes stays one entry.
+- An entry opens the settings page that fixes it, not Monitoring.
+- The Inbox's filters, "Mark all as read" and history limits apply as they do
+  to alerts. The banner on a server's Monitoring page lists its errors too.
+- Problems aren't alert rules: there is nothing to configure, and they can't be
+  switched off or deleted by mistake. Alert rules also keep one state per
+  server, while a server can have several problems at once.
+
+**How.** Migration `0027` adds `server_problems`, the open problems per server
+(`server_id`, problem id, section, severity, message, since; removed with the
+server). The start and the end of one are ordinary `alert_events` rows without
+a rule. The existing alert routes return both, and the existing `alert` event
+updates the browser.
+
+- The API compares the problems of a settings answer with the open ones. Each
+  is opened or closed by one conditional write together with its Inbox entry,
+  so several API replicas make one entry.
+- It does this only for an answer whose `rev` is the newest the agent
+  announced. A late answer would otherwise resolve a problem that still exists
+  and report it again a minute later.
+- An offline server's problems stay as last known. A server whose agent went
+  back to a version without these settings has its problems removed without an
+  entry.
+
 ## Agent and API
 
 - `command.Settings` and `SettingsSaveRequest` get the four sections. A save
@@ -254,7 +292,7 @@ now points to the App ports setting instead of `EXPOSE_PORT_RANGE`.
   after a failure. This replaces the read at connect for these agents. Answers
   that arrive out of order are repaired the same way, because the row is always
   compared with what the agent has now.
-- No migration: the row's JSON holds the whole answer beside the sections. An
+- The settings row needs no migration: its JSON holds the whole answer beside the sections. An
   older API replica that writes the row during an update drops `rev`, so the
   next event reads it again.
 - A section the row doesn't have reads as "not reported yet", never as zeros.
@@ -289,9 +327,8 @@ come back. Server-down and app-down alerts are unaffected.
   Monitoring and App ports. Each section saves on its own.
 - A section lists its problems above its fields, errors before warnings. File
   and env problems are at the top of the Agent page.
-- **Errors also show outside Settings**: one line on the server's app list,
-  such as "Ingress isn't running: port 80 or 443 is already taken by another
-  program", linking to the page that fixes it. Warnings stay in Settings.
+- **Outside Settings, problems are in the Inbox** (see above), and the sidebar
+  count shows them from any page.
 - Two changes ask first:
   - turning ingress off: "Every domain on this server stops working until you
     turn it on again."
@@ -337,10 +374,14 @@ come back. Server-down and app-down alerts are unaffected.
   an older replica's write is repaired, two processes both notify, the
   `ingress` feature follows, an old agent is refused. Contract tests on both
   databases.
+- Inbox: a problem appears once with two API processes, changes its text
+  without a new entry, resolves, survives an API restart and an offline server;
+  a late answer changes nothing; another organization never sees it; an entry
+  opens the right page; `info` never appears.
 - Alerts: monitoring off, disk scan only off, late samples, a late settings
   answer, a restart with a firing alert, two evaluators.
 - Web: each form, both confirmations, a form with unsaved changes, the app
-  list's error line, the app editor during a switch, older agents.
+  editor during a switch, older agents.
 - By hand: turn ingress on and off in a browser, with port 80 free and taken;
   one run of the distributed setup.
 
@@ -353,7 +394,8 @@ come back. Server-down and app-down alerts are unaffected.
 4. A save based on settings someone changed meanwhile is refused.
 5. A reload that can't read the apps or domains keeps the previous routing.
 6. Certificate failures count as problems.
-7. Errors also show on the app list; warnings only in Settings.
+7. In the Inbox, problems are entries of their own, not an alert rule. Errors
+   and warnings appear there; leftover env lines only in Settings.
 8. A new Agent page, with ingress on the Domains page.
 9. Turning ingress off and shortening retention ask first.
 10. In standalone, `METRICS_ENABLED` no longer limits the API.

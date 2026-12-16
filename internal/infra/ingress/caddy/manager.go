@@ -219,10 +219,16 @@ func (d disk) refusal() string {
 func (d disk) partial() string { return unreadableDomains(d.badOther) }
 
 // blocksChange answers whether a change of the registration name must wait:
-// a folder can't be used, or another registration the loaded configuration
-// has doesn't read.
+// a folder can't be used, or name reads while a registration the loaded
+// configuration has doesn't. A name that doesn't read may always be
+// replaced or removed: that writes only its own files, a reload stays
+// refused while another loaded one doesn't read, and with those left out
+// a delete's check can only refuse more.
 func (d disk) blocksChange(name string) bool {
-	return d.folder != "" || slices.ContainsFunc(d.badLoaded, func(n string) bool { return n != name })
+	if d.folder != "" {
+		return true
+	}
+	return !d.unreadable(name) && len(d.badLoaded) > 0
 }
 
 func (d disk) unreadable(name string) bool {

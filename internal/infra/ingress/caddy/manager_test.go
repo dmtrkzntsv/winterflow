@@ -1253,3 +1253,98 @@ func unsetAPIPort(t *testing.T) {
 	t.Setenv("API_PORT", "")
 	_ = os.Unsetenv("API_PORT")
 }
+
+// damage makes a registration's file give none.
+func damage(t *testing.T, dataDir, name string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dataDir, "domains", name+".json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestSeveralDamagedDomainsRepairOneByOne: two loaded registrations damaged
+// don't block each other's repair; the routing is kept until both read.
+func TestSeveralDamagedDomainsRepairOneByOne(t *testing.T) {
+	dataDir, httpPort, _ := testEnv(t)
+	serveApp(t, dataDir, "app-1", "a.test")
+	serveApp(t, dataDir, "app-2", "b.test")
+	m, b := newTestManager(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.Start(ctx, ingressOn())
+	damage(t, dataDir, "a.test")
+	damage(t, dataDir, "b.test")
+	m.Reload(ctx)
+	if p, _ := boardProblem(b, "ingress.reload"); p.Message != "Ingress kept its previous routing because the domains a.test, b.test can't be read. Add them again in Domains to replace them." {
+		t.Fatalf("problem = %+v", p)
+	}
+	off := command.CreateDomainRequest{TLS: model.DomainTLSOff}
+	off.Name = "c.test"
+	if _, err := m.CreateDomain(ctx, off); !errors.Is(err, ErrDomainListUnreadable) {
+		t.Fatalf("a healthy name beside damaged loaded ones = %v", err)
+	}
+
+	off.Name = "a.test"
+	if _, err := m.CreateDomain(ctx, off); err != nil {
+		t.Fatalf("repair a.test = %v", err)
+	}
+	m.Reload(ctx)
+	if p, _ := boardProblem(b, "ingress.reload"); p.Message != "Ingress kept its previous routing because the domain b.test can't be read. Add it again in Domains to replace it." {
+		t.Fatalf("after the first repair: %+v", p)
+	}
+	for _, h := range []string{"a.test", "b.test"} {
+		if got := getOnce(httpPort, h, "/"); got != 200 {
+			t.Fatalf("after the first repair %s: %d", h, got)
+		}
+	}
+
+	off.Name = "b.test"
+	if _, err := m.CreateDomain(ctx, off); err != nil {
+		t.Fatalf("repair b.test = %v", err)
+	}
+	if w := m.Reload(ctx); len(w) != 0 {
+		t.Fatalf("reload after both = %v", w)
+	}
+	if _, ok := boardProblem(b, "ingress.reload"); ok {
+		t.Fatal("the problem stayed")
+	}
+	for _, h := range []string{"a.test", "b.test"} {
+		if got := getOnce(httpPort, h, "/"); got != 200 {
+			t.Fatalf("after both repairs %s: %d", h, got)
+		}
+	}
+}
+
+// TestDamagedUnloadedDomainRepairBesideLoadedOne: a damaged registration the
+// running configuration doesn't have can be replaced or deleted while a
+// loaded one is damaged too; a healthy name still waits.
+func TestDamagedUnloadedDomainRepairBesideLoadedOne(t *testing.T) {
+	dataDir, httpPort, _ := testEnv(t)
+	serveApp(t, dataDir, "app-1", "a.test")
+	m, _ := newTestManager(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.Start(ctx, ingressOn())
+	registerDomain(t, dataDir, "x.test", model.DomainTLSOff)
+	registerDomain(t, dataDir, "y.test", model.DomainTLSOff)
+	damage(t, dataDir, "x.test")
+	damage(t, dataDir, "y.test")
+	damage(t, dataDir, "a.test")
+
+	if _, err := m.CreateDomain(ctx, command.CreateDomainRequest{Name: "c.test", TLS: model.DomainTLSOff}); !errors.Is(err, ErrDomainListUnreadable) {
+		t.Fatalf("a healthy name = %v", err)
+	}
+	if err := m.DeleteDomain(ctx, "c.test"); !errors.Is(err, ErrDomainListUnreadable) {
+		t.Fatalf("delete a healthy name = %v", err)
+	}
+	if _, err := m.CreateDomain(ctx, command.CreateDomainRequest{Name: "x.test", TLS: model.DomainTLSOff}); err != nil {
+		t.Fatalf("replace the unloaded damaged one = %v", err)
+	}
+	if err := m.DeleteDomain(ctx, "y.test"); err != nil {
+		t.Fatalf("delete the unloaded damaged one = %v", err)
+	}
+	m.Reload(ctx)
+	if got := getOnce(httpPort, "a.test", "/"); got != 200 {
+		t.Fatalf("the loaded damaged one lost its route: %d", got)
+	}
+}

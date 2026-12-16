@@ -94,6 +94,30 @@ describe("CommandsSettings", () => {
     expect(screen.getByLabelText("Runs at a time per app")).toHaveValue(8);
   });
 
+  it("offers Save unchanged while a save clears one of its problems", async () => {
+    const user = userEvent.setup();
+    const answer = settingsAnswer({
+      settings: { exec: STORED },
+      problems: [{ id: "value.exec.per_app", section: "exec", key: "per_app", severity: "warning", message: "exec.per_app is not an integer; using 5" }],
+    });
+    view = renderSection(
+      (p) => <CommandsSettings serverId={p.serverId} state={p.state} online={p.online} canSave />,
+      { answer },
+    );
+    const save = await screen.findByRole("button", { name: "Save" });
+    await waitFor(() => expect(save).toBeEnabled());
+    await user.click(save);
+    await waitFor(() => expect(view.saved()).toHaveLength(1));
+    expect(view.saved()[0]).toEqual({ server_id: "s1", exec: STORED });
+    view.unmount();
+
+    // Another section's problem leaves it off.
+    renderSection((p) => <CommandsSettings serverId={p.serverId} state={p.state} online={p.online} canSave />, {
+      answer: settingsAnswer({ settings: { exec: STORED }, problems: [{ id: "section.backups", section: "backups", severity: "warning", message: "x" }] }),
+    });
+    expect(await screen.findByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
   it("shows the agent's refusal", async () => {
     const user = userEvent.setup();
     renderSettings();

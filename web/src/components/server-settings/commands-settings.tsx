@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import { ErrorText } from "@/components/error-text";
 import { FormField } from "@/components/form-field";
 import { ProblemList } from "@/components/server-settings/problem-list";
-import { ANSWER_LOST, CHANGED_ON_SERVER, useSectionForm, useSectionSave } from "@/components/server-settings/section-state";
+import { ANSWER_LOST, CHANGED_ON_SERVER, saveRepairs, useSectionForm, useSectionSave } from "@/components/server-settings/section-state";
 import { Section } from "@/components/section";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -108,7 +108,7 @@ export function CommandsSettings({
   const editable = online && canSave && !save.saving;
   const parsed = loaded && fields ? (Object.keys(FIELDS) as Field[]).map((f) => [f, parseField(f, fields[f], loaded.value)] as const) : [];
   const errors = Object.fromEntries(parsed.flatMap(([f, p]) => ("error" in p ? [[f, p.error]] : []))) as Partial<Record<Field, string>>;
-  const canSubmit = editable && form.dirty && Object.keys(errors).length === 0;
+  const canSubmit = editable && (form.dirty || saveRepairs(state.answer?.problems, "exec")) && Object.keys(errors).length === 0;
 
   const submit = () => {
     if (!canSubmit || !loaded) return;

@@ -16,6 +16,7 @@ import {
   useSectionSave,
   type Confirmation,
   type SectionName,
+  saveRepairs,
   type SectionProps,
   type useSectionForm,
 } from "@/components/server-settings/section-state";
@@ -23,7 +24,8 @@ import type { Problem } from "@/lib/server-settings";
 
 // SectionShell is one settings section: its problems above it, why it
 // can't be changed (an older agent, not reported yet, offline), and the
-// form with its own Save. build makes the section from the fields;
+// form with its own Save, also offered unchanged while a save would clear
+// one of the section's problems. build makes the section from the fields;
 // confirm, when it answers a text, asks before saving. busy holds Save
 // while another call of the section runs; problemAction hears whether a
 // save is under way.
@@ -65,7 +67,7 @@ export function SectionShell<V, F>({
   const reported = form.stored !== undefined;
   const editable = online && supported && reported && !save.saving && !busy;
   const next = form.form ? build() : null;
-  const canSubmit = editable && form.dirty && next !== null;
+  const canSubmit = editable && (form.dirty || saveRepairs(answer?.problems, section)) && next !== null;
 
   const run = (value: V) => {
     onSaveStart?.();

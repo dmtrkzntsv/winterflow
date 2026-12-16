@@ -2,7 +2,14 @@ import { useEffect, useRef, useState } from "react";
 
 import { useNotifications } from "@/context/use-notifications";
 import type { ServerSettingsState } from "@/hooks/use-server-settings";
-import { answerLost, updateSettings, type SavedSettings, type ServerSettings, type SettingsChange } from "@/lib/server-settings";
+import {
+  answerLost,
+  updateSettings,
+  type Problem,
+  type SavedSettings,
+  type ServerSettings,
+  type SettingsChange,
+} from "@/lib/server-settings";
 
 export type SectionName = keyof ServerSettings;
 
@@ -61,6 +68,21 @@ export function useSectionForm<V, F>(section: SectionName, state: ServerSettings
     },
     take,
   };
+}
+
+// saveRepairs tells whether saving the section, even unchanged, clears one
+// of its open problems: a missing section or value, a hand edit not applied
+// yet, or paused backup cleanup. Never while the file can't be read: the
+// agent refuses every save then.
+export function saveRepairs(problems: Problem[] | undefined, section: SectionName): boolean {
+  if (!problems || problems.some((p) => p.id === "file.read")) return false;
+  return problems.some(
+    (p) =>
+      p.id === `section.${section}` ||
+      p.id.startsWith(`value.${section}.`) ||
+      p.id === `${section}.pending` ||
+      (section === "backups" && p.id === "backups.cleanup"),
+  );
 }
 
 export type Confirmation = { title: string; description: string; confirmLabel: string };

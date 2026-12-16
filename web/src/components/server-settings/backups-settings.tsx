@@ -11,9 +11,12 @@ const toForm = (s: BackupSettings): Form => ({ days: String(s.retention_days) })
 const days = (n: number) => `${n} ${n === 1 ? "day" : "days"}`;
 
 // BackupsSettings is how long the server keeps backup copies. Shortening
-// it asks first: the cleanup deletes what is older.
+// it asks first: the cleanup deletes what is older. So does a save while
+// cleanup is paused: the value shown may be shorter than the one meant,
+// and the save resumes the cleanup.
 export function BackupsSettings(props: SectionProps) {
   const form = useSectionForm<BackupSettings, Form>("backups", props.state, toForm);
+  const cleanupPaused = !!props.state.answer?.problems.some((p) => p.id === "backups.cleanup");
   const parsed = form.form ? parseNumber(form.form.days, { min: 1, max: SERVER_LIMITS.retentionDays, allowZero: true }) : null;
   const error = parsed && "error" in parsed ? parsed.error : undefined;
 
@@ -33,7 +36,13 @@ export function BackupsSettings(props: SectionProps) {
               description: `Copies older than ${days(next.retention_days)} will be deleted. This can't be undone.`,
               confirmLabel: "Save",
             }
-          : null
+          : cleanupPaused && next.retention_days > 0
+            ? {
+                title: "Resume deleting older backup copies?",
+                description: `Cleanup is paused now. Once saved, copies older than ${days(next.retention_days)} will be deleted. This can't be undone.`,
+                confirmLabel: "Save",
+              }
+            : null
       }
     >
       {(editable) =>

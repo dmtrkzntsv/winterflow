@@ -93,6 +93,32 @@ describe("BackupsSettings", () => {
     }
   });
 
+  it("asks before a save that resumes paused cleanup, also unchanged", async () => {
+    const cleanup = { id: "backups.cleanup", section: "backups", key: "retention_days", severity: "error" as const, message: "Cleanup is paused." };
+    const answer = { ...withRetention(30), problems: [cleanup] };
+    const view = renderSection((p) => <BackupsSettings {...p} />, { answer });
+    const user = userEvent.setup();
+    const save = await screen.findByRole("button", { name: "Save" });
+    await waitFor(() => expect(save).toBeEnabled());
+    await user.click(save);
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText("Resume deleting older backup copies?")).toBeInTheDocument();
+    expect(within(dialog).getByText("Cleanup is paused now. Once saved, copies older than 30 days will be deleted. This can't be undone.")).toBeInTheDocument();
+    expect(view.saved()).toHaveLength(0);
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(view.saved()).toHaveLength(1));
+    expect(view.saved()[0]).toEqual({ server_id: "s1", backups: { retention_days: 30 }, bases: { backups: "b-backups" } });
+    view.unmount();
+
+    // Keeping every copy deletes nothing: no question.
+    const keepAll = renderSection((p) => <BackupsSettings {...p} />, { answer: { ...withRetention(0), problems: [cleanup] } });
+    const button = await screen.findByRole("button", { name: "Save" });
+    await waitFor(() => expect(button).toBeEnabled());
+    await user.click(button);
+    await waitFor(() => expect(keepAll.saved()).toHaveLength(1));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
   it("does not ask when lengthening or removing the limit", async () => {
     for (const to of ["365", "0"]) {
       const view = renderSection((p) => <BackupsSettings {...p} />, { answer: withRetention(30) });

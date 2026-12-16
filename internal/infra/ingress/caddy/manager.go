@@ -108,9 +108,10 @@ type Manager struct {
 	// runs this manager's configuration.
 	applied command.IngressSettings
 	running bool
-	// hadApps and hadDomains: the loaded configuration has routing from
-	// apps-data and from the domain list.
-	hadApps, hadDomains bool
+	// hadApps: the loaded configuration has routing from apps-data.
+	// loadedDomains names the registrations it was built with.
+	hadApps       bool
+	loadedDomains map[string]bool
 	// rounds counts the worker's rounds.
 	rounds int
 }
@@ -195,17 +196,59 @@ type disk struct {
 	apps     []AppIngress
 	regs     []domains.Registration
 	warnings []string
-	// refusal says why a reload must keep the previous routing (and a
-	// domain change must wait); "" when nothing is wrong.
-	refusal string
+	// folder says why a folder can't be used: it can't be read, or it is
+	// missing although the loaded configuration has routing from it.
+	folder string
+	// badLoaded and badOther name the registrations whose file gives none,
+	// split by whether the loaded configuration has them.
+	badLoaded, badOther []string
 }
 
-// maxNamedDomains bounds the unreadable domains a refusal names.
+// refusal says why a reload must keep the previous routing: a folder, or a
+// registration the loaded configuration has that no longer reads. "" when
+// none.
+func (d disk) refusal() string {
+	if d.folder != "" {
+		return d.folder + "."
+	}
+	return unreadableDomains(d.badLoaded)
+}
+
+// partial names the registrations left out that the loaded configuration
+// doesn't have; "" when none.
+func (d disk) partial() string { return unreadableDomains(d.badOther) }
+
+// blocksChange answers whether a change of the registration name must wait:
+// a folder can't be used, or another registration the loaded configuration
+// has doesn't read.
+func (d disk) blocksChange(name string) bool {
+	return d.folder != "" || slices.ContainsFunc(d.badLoaded, func(n string) bool { return n != name })
+}
+
+func (d disk) unreadable(name string) bool {
+	return slices.Contains(d.badLoaded, name) || slices.Contains(d.badOther, name)
+}
+
+// maxNamedDomains bounds the unreadable domains a problem names.
 const maxNamedDomains = 5
 
-// readDisk reads the apps and the domain list. A folder that can't be read,
-// a registration file that gives no registration, or a folder missing
-// although the loaded configuration has routing from it is a refusal; one
+// unreadableDomains is the clause and what to do about them; "" for none.
+func unreadableDomains(names []string) string {
+	switch {
+	case len(names) == 0:
+		return ""
+	case len(names) == 1:
+		return "the domain " + names[0] + " can't be read. Add it again in Domains to replace it."
+	case len(names) > maxNamedDomains:
+		return "the domains " + strings.Join(names[:maxNamedDomains], ", ") + " and others can't be read. Add them again in Domains to replace them."
+	default:
+		return "the domains " + strings.Join(names, ", ") + " can't be read. Add them again in Domains to replace them."
+	}
+}
+
+// readDisk reads the apps and the domain list. A folder that can't be read
+// or is missing although the loaded configuration has routing from it, and
+// a registration file that gives no registration, are reported in it; one
 // app's unreadable config is only a warning.
 func (m *Manager) readDisk() disk {
 	var d disk
@@ -213,25 +256,26 @@ func (m *Manager) readDisk() disk {
 	regs, unreadable, domainsMissing, domainsErr := m.domains.Read()
 	d.apps, d.regs, d.warnings = apps, regs, warnings
 	m.mu.Lock()
-	hadApps, hadDomains := m.hadApps, m.hadDomains
+	hadApps, loaded := m.hadApps, m.loadedDomains
 	m.mu.Unlock()
 	switch {
 	case appsErr != nil:
 		m.log.Warn("ingress: read apps-data", "error", appsErr)
-		d.refusal = "the apps folder can't be read"
+		d.folder = "the apps folder can't be read"
 	case domainsErr != nil:
 		m.log.Warn("ingress: read the domain list", "error", domainsErr)
-		d.refusal = "the domain list can't be read"
-	case len(unreadable) == 1:
-		d.refusal = "the domain " + unreadable[0] + " can't be read"
-	case len(unreadable) > maxNamedDomains:
-		d.refusal = "the domains " + strings.Join(unreadable[:maxNamedDomains], ", ") + " and others can't be read"
-	case len(unreadable) > 1:
-		d.refusal = "the domains " + strings.Join(unreadable, ", ") + " can't be read"
+		d.folder = "the domain list can't be read"
 	case appsMissing && hadApps:
-		d.refusal = "the apps folder is missing"
-	case domainsMissing && hadDomains:
-		d.refusal = "the domain list is missing"
+		d.folder = "the apps folder is missing"
+	case domainsMissing && len(loaded) > 0:
+		d.folder = "the domain list is missing"
+	}
+	for _, n := range unreadable {
+		if loaded[n] {
+			d.badLoaded = append(d.badLoaded, n)
+		} else {
+			d.badOther = append(d.badOther, n)
+		}
 	}
 	return d
 }
@@ -467,8 +511,8 @@ func (m *Manager) do(ctx context.Context, r round) []string {
 	}
 
 	d := m.readDisk()
-	if running && d.refusal != "" {
-		msg := "Ingress kept its previous routing because " + d.refusal + "."
+	if running && d.refusal() != "" {
+		msg := "Ingress kept its previous routing because " + d.refusal()
 		m.setProblem(problemReload, "", command.SeverityError, msg)
 		return []string{msg}
 	}
@@ -514,8 +558,15 @@ func (m *Manager) do(ctx context.Context, r round) []string {
 		m.log.Info("ingress started", "http_port", m.cfg.GetIngressHTTPPort(), "https_port", m.cfg.GetIngressHTTPSPort())
 	}
 	m.board.Clear(problemSource, problemRunning)
-	if d.refusal != "" { // a start: nothing to keep, so it runs with what was read
-		msg := "Ingress started without some routing because " + d.refusal + "."
+	// At a start there is nothing to keep, so it runs with what was read;
+	// a registration the previous configuration didn't have keeps nothing
+	// either.
+	why := d.refusal()
+	if why == "" {
+		why = d.partial()
+	}
+	if why != "" {
+		msg := "Ingress runs without some routing because " + why
 		m.setProblem(problemReload, "", command.SeverityError, msg)
 		return append(warnings, msg)
 	}
@@ -530,7 +581,10 @@ func (m *Manager) loaded(d disk, b built) {
 	defer m.mu.Unlock()
 	m.running = true
 	m.hadApps = len(d.apps) > 0
-	m.hadDomains = len(d.regs) > 0
+	m.loadedDomains = make(map[string]bool, len(d.regs))
+	for _, r := range d.regs {
+		m.loadedDomains[r.Name] = true
+	}
 }
 
 // stopCaddy stops Caddy if it runs this manager's configuration, then waits
@@ -549,7 +603,7 @@ func (m *Manager) stopCaddy() {
 	m.mu.Lock()
 	wasRunning := m.running
 	m.running = false
-	m.hadApps, m.hadDomains = false, false
+	m.hadApps, m.loadedDomains = false, nil
 	m.mu.Unlock()
 	if owned {
 		m.waitPortsClosed()

@@ -563,7 +563,7 @@ func TestReloadKeepsRoutingWhenUnreadable(t *testing.T) {
 	}{
 		{"apps-data", "the apps folder can't be read", func() func() { return breakDir(filepath.Join(dataDir, "apps-data")) }},
 		{"domains", "the domain list can't be read", func() func() { return breakDir(filepath.Join(dataDir, "domains")) }},
-		{"one domain file", "the domain other.test can't be read", func() func() {
+		{"one domain file", "the domain other.test can't be read. Add it again in Domains to replace it", func() func() {
 			if err := os.WriteFile(other, []byte("{"), 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -616,8 +616,55 @@ func TestReloadStartsWithWhatCanBeRead(t *testing.T) {
 	if !m.Enabled() || getOnce(httpPort, "app.test", "/") != 200 {
 		t.Fatal("the proxy did not start with what it could read")
 	}
-	if p, ok := boardProblem(b, "ingress.reload"); !ok || p.Message != "Ingress started without some routing because the domain other.test can't be read." {
+	if p, ok := boardProblem(b, "ingress.reload"); !ok || p.Message != "Ingress runs without some routing because the domain other.test can't be read. Add it again in Domains to replace it." {
 		t.Fatalf("problem = %+v", p)
+	}
+}
+
+// TestReloadGoesOnWithoutAnUnloadedBadDomain: a damaged registration the
+// running configuration never had keeps no route, so it doesn't stop other
+// changes from being routed; the problem stays until it reads again.
+func TestReloadGoesOnWithoutAnUnloadedBadDomain(t *testing.T) {
+	dataDir, httpPort, _ := testEnv(t)
+	serveApp(t, dataDir, "app-1", "app.test")
+	registerDomain(t, dataDir, "other.test", model.DomainTLSOff)
+	other := filepath.Join(dataDir, "domains", "other.test.json")
+	good, err := os.ReadFile(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, b := newTestManager(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.Start(ctx, ingressOn())
+	const want = "Ingress runs without some routing because the domain other.test can't be read. Add it again in Domains to replace it."
+	if p, ok := boardProblem(b, "ingress.reload"); !ok || p.Message != want {
+		t.Fatalf("at the start: %+v", p)
+	}
+
+	serveApp(t, dataDir, "app-2", "new.test")
+	w := m.Reload(ctx)
+	if len(w) != 1 || w[0] != want {
+		t.Fatalf("reload = %v", w)
+	}
+	if got := getOnce(httpPort, "new.test", "/"); got != 200 {
+		t.Fatalf("the new app was not routed: %d", got)
+	}
+	if p, ok := boardProblem(b, "ingress.reload"); !ok || p.Message != want {
+		t.Fatalf("after the reload: %+v", p)
+	}
+
+	if err := os.WriteFile(other, good, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if w := m.Reload(ctx); len(w) != 0 {
+		t.Fatalf("reload once it reads = %v", w)
+	}
+	if _, ok := boardProblem(b, "ingress.reload"); ok {
+		t.Fatal("the problem stayed")
 	}
 }
 
@@ -1146,7 +1193,7 @@ func TestManagerSurvivesADamagedCertificate(t *testing.T) {
 	}
 	registerDomain(t, dataDir, "*.tunnel.test", model.DomainTLSOff)
 
-	m, _ := newTestManager(t)
+	m, b := newTestManager(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if m.Start(ctx, ingressOn()); !m.Enabled() {
@@ -1189,6 +1236,13 @@ func TestManagerSurvivesADamagedCertificate(t *testing.T) {
 	}
 	if st, err := handshake("x.broken.test"); err == nil {
 		t.Fatalf("the damaged registration still served %v", st.PeerCertificates[0].DNSNames)
+	}
+	if p, ok := boardProblem(b, "ingress.reload"); !ok || p.Message != "Ingress runs without some routing because the domain *.broken.test can't be read. Add it again in Domains to replace it." {
+		t.Fatalf("problem = %+v", p)
+	}
+	// It blocks no later reload.
+	if w := m.Reload(ctx); len(w) != 1 {
+		t.Fatalf("reload = %v", w)
 	}
 }
 

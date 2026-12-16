@@ -311,3 +311,50 @@ func TestDomainCommandsFollowSetting(t *testing.T) {
 		t.Fatalf("delete while on = %v", err)
 	}
 }
+
+// TestDeleteDomainBesideAnUnloadedDamagedOne: a damaged registration the
+// running configuration doesn't have blocks no delete of another domain,
+// and it can be deleted itself unless an app would lose its route; a
+// damaged registration that was loaded still blocks.
+func TestDeleteDomainBesideAnUnloadedDamagedOne(t *testing.T) {
+	m, dataDir := startedManager(t)
+	ctx := context.Background()
+	registerDomain(t, dataDir, "keep.test", model.DomainTLSOff)
+	registerDomain(t, dataDir, "bad.test", model.DomainTLSOff)
+	registerDomain(t, dataDir, "used.test", model.DomainTLSOff)
+	writeApp(t, dataDir, "app-1", `{"name":"Shop","ingress":{"domains":[{"domain":"used.test","upstream_port":1}]}}`)
+	for _, name := range []string{"bad.test", "used.test"} {
+		if err := os.WriteFile(filepath.Join(dataDir, "domains", name+".json"), []byte("{"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := m.DeleteDomain(ctx, "keep.test"); err != nil {
+		t.Fatalf("delete beside unloaded damaged ones = %v", err)
+	}
+	if err := m.DeleteDomain(ctx, "bad.test"); err != nil {
+		t.Fatalf("delete the unused damaged one = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "domains", "bad.test.json")); !os.IsNotExist(err) {
+		t.Fatalf("the damaged file stayed: %v", err)
+	}
+	if err := m.DeleteDomain(ctx, "used.test"); err == nil || !strings.Contains(err.Error(), "used by Shop") {
+		t.Fatalf("delete a damaged one an app uses = %v", err)
+	}
+
+	// Loaded, then damaged: it holds routing, so it blocks other changes.
+	registerDomain(t, dataDir, "loaded.test", model.DomainTLSOff)
+	registerDomain(t, dataDir, "other.test", model.DomainTLSOff)
+	if err := os.Remove(filepath.Join(dataDir, "domains", "used.test.json")); err != nil {
+		t.Fatal(err)
+	}
+	m.Reload(ctx)
+	if err := os.WriteFile(filepath.Join(dataDir, "domains", "loaded.test.json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.DeleteDomain(ctx, "other.test"); !errors.Is(err, ErrDomainListUnreadable) {
+		t.Fatalf("delete beside a loaded damaged one = %v", err)
+	}
+	if _, err := m.CreateDomain(ctx, command.CreateDomainRequest{Name: "new.test", TLS: model.DomainTLSOff}); !errors.Is(err, ErrDomainListUnreadable) {
+		t.Fatalf("create beside a loaded damaged one = %v", err)
+	}
+}

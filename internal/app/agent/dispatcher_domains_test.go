@@ -123,11 +123,19 @@ func TestDispatchDomainCommandsWithoutIngress(t *testing.T) {
 // or off, for the agent's data dir already set.
 func startIngress(t *testing.T, enabled bool) (*ingresscaddy.Manager, *logger.Logger) {
 	t.Helper()
+	m, log, _ := startIngressBoard(t, enabled)
+	return m, log
+}
+
+// startIngressBoard is startIngress that also answers the board.
+func startIngressBoard(t *testing.T, enabled bool) (*ingresscaddy.Manager, *logger.Logger, *agentsettings.Board) {
+	t.Helper()
 	t.Setenv("INGRESS_HTTP_PORT", fmt.Sprint(freeTCPPort(t)))
 	t.Setenv("INGRESS_HTTPS_PORT", fmt.Sprint(freeTCPPort(t)))
 	t.Setenv("LOG_LEVEL", "error")
 	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
-	m := ingresscaddy.NewManager(config.NewServerConfig("standalone"), agentsettings.NewBoard(log), log)
+	board := agentsettings.NewBoard(log)
+	m := ingresscaddy.NewManager(config.NewServerConfig("standalone"), board, log)
 	t.Cleanup(m.Stop)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -137,7 +145,7 @@ func startIngress(t *testing.T, enabled bool) (*ingresscaddy.Manager, *logger.Lo
 	if m.Enabled() != enabled {
 		t.Fatalf("running = %v", m.Enabled())
 	}
-	return m, log
+	return m, log, board
 }
 
 // TestDispatchDomainCreateWithRealManager runs domain.create in certificate
@@ -318,5 +326,107 @@ func TestDomainChangeRefusedWhenFolderMissing(t *testing.T) {
 	}
 	if got := served(); got != 200 {
 		t.Fatalf("the app lost its route: %d", got)
+	}
+}
+
+// TestAddDomainReplacesDamagedRegistration: a registration whose file was
+// damaged (broken JSON, a truncated key) while it served holds routing, so
+// reloads keep the previous routing; adding the same name again replaces
+// it, and the reload after it routes again and clears the problem.
+func TestAddDomainReplacesDamagedRegistration(t *testing.T) {
+	dataDir, certDir := t.TempDir(), t.TempDir()
+	t.Setenv("AGENT_DATA_DIR", dataDir)
+	t.Setenv("HUB_CERT_DIR", certDir)
+	pub := cryptotest.AgentKey(t, certDir)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "app") }))
+	defer up.Close()
+	appDir := filepath.Join(dataDir, "apps-data", "app-1", ".winterflow")
+	if err := os.MkdirAll(appDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgJSON := fmt.Sprintf(`{"name":"Shop","ingress":{"domains":[{"domain":"app.test","upstream_port":%d}]}}`, up.Listener.Addr().(*net.TCPAddr).Port)
+	if err := os.WriteFile(filepath.Join(appDir, "config.json"), []byte(cfgJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store := domains.NewStore(filepath.Join(dataDir, "domains"))
+	if _, err := store.Put("app.test", model.DomainTLSOff, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Caddy's certificate cache is process-global; a per-run name keeps
+	// another run's certificate from answering.
+	zone := fmt.Sprintf("r%d.damaged.test", time.Now().UnixNano())
+	certName, certHost := "*."+zone, "x."+zone
+	cert, key := certtest.Issue(t, time.Now().Add(30*24*time.Hour), certName)
+	reg, err := store.Put(certName, model.DomainTLSCertificate, cert, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, log, board := startIngressBoard(t, true)
+	d := NewDispatcher(dockercompose.NewRepository(config.NewServerConfig("standalone"), log), m, log)
+	httpPort, httpsPort := m.Status().HTTPPort, m.Status().HTTPSPort
+	served := func() int {
+		req, _ := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d/", httpPort), nil)
+		req.Host = "app.test"
+		resp, err := (&http.Client{Transport: &http.Transport{DisableKeepAlives: true}}).Do(req)
+		if err != nil {
+			return 0
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if got := served(); got != 200 {
+		t.Fatalf("before: %d", got)
+	}
+	reloadProblem := func() (command.Problem, bool) {
+		for _, p := range board.List() {
+			if p.ID == "ingress.reload" {
+				return p, true
+			}
+		}
+		return command.Problem{}, false
+	}
+
+	// Broken JSON.
+	if err := os.WriteFile(filepath.Join(dataDir, "domains", "app.test.json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m.Reload(context.Background())
+	if _, ok := reloadProblem(); !ok {
+		t.Fatal("the damaged registration was not reported")
+	}
+	resp := dispatchJSON(t, d, command.TypeDomainCreate, command.CreateDomainRequest{Name: "app.test", TLS: model.DomainTLSOff})
+	if resp.Base.ResponseCode != proto.ResponseCode_RESPONSE_CODE_SUCCESS {
+		t.Fatalf("replace the broken file: %+v", resp.Base)
+	}
+	if p, ok := reloadProblem(); ok {
+		t.Fatalf("the problem stayed: %+v", p)
+	}
+	if got := served(); got != 200 {
+		t.Fatalf("after replacing: %d", got)
+	}
+
+	// A truncated key: the same certificate uploaded again.
+	if err := os.Truncate(reg.KeyFile, 17); err != nil {
+		t.Fatal(err)
+	}
+	m.Reload(context.Background())
+	if p, ok := reloadProblem(); !ok || !strings.Contains(p.Message, certName) {
+		t.Fatalf("the truncated key was not reported: %+v", p)
+	}
+	resp = dispatchJSON(t, d, command.TypeDomainCreate, command.CreateDomainRequest{
+		Name: certName, TLS: model.DomainTLSCertificate,
+		Certificate: string(cert), Key: cryptotest.Encrypt(t, pub, string(key)),
+	})
+	if resp.Base.ResponseCode != proto.ResponseCode_RESPONSE_CODE_SUCCESS {
+		t.Fatalf("replace the damaged pair: %+v", resp.Base)
+	}
+	if p, ok := reloadProblem(); ok {
+		t.Fatalf("the problem stayed: %+v", p)
+	}
+	if got := servedNotAfter(t, httpsPort, certHost); got.IsZero() {
+		t.Fatal("the certificate is not served")
+	}
+	if got := served(); got != 200 {
+		t.Fatalf("after replacing the pair: %d", got)
 	}
 }

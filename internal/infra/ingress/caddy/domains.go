@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -141,7 +142,7 @@ func (m *Manager) CreateDomain(ctx context.Context, in command.CreateDomainReque
 	if err := ctx.Err(); err != nil {
 		return command.Domain{}, err
 	}
-	d, err := m.readForChange()
+	d, err := m.readForChange(in.Name)
 	if err != nil {
 		return command.Domain{}, err
 	}
@@ -157,13 +158,15 @@ func (m *Manager) CreateDomain(ctx context.Context, in command.CreateDomainReque
 	return describe(reg, domainUsers(d.apps, regs)[reg.Name]), nil
 }
 
-// readForChange reads the apps and domains for a domain change, refusing
-// with ErrDomainListUnreadable when a reload would have to keep the
-// previous routing.
-func (m *Manager) readForChange() (disk, error) {
+// readForChange reads the apps and domains for a change of the
+// registration name, refusing with ErrDomainListUnreadable while a folder
+// can't be used or another registration the running configuration has
+// doesn't read. name itself may be unreadable: the change replaces or
+// removes it.
+func (m *Manager) readForChange(name string) (disk, error) {
 	d := m.readDisk()
-	if d.refusal != "" {
-		m.log.Warn("ingress: domain change refused because " + d.refusal)
+	if d.blocksChange(name) {
+		m.log.Warn("ingress: domain change refused because " + d.refusal())
 		return d, ErrDomainListUnreadable
 	}
 	return d, nil
@@ -203,14 +206,20 @@ func (m *Manager) DeleteDomain(_ context.Context, name string) error {
 	if !m.Applied().Enabled {
 		return ErrIngressDisabled
 	}
-	d, err := m.readForChange()
+	d, err := m.readForChange(name)
 	if err != nil {
 		return err
 	}
 	if len(d.warnings) > 0 {
 		return fmt.Errorf("cannot remove %s: the apps using it can't be checked: %s", name, strings.Join(d.warnings, "; "))
 	}
-	if users := orphanedBy(d.apps, d.regs, name); len(users) > 0 {
+	regs := d.regs
+	if d.unreadable(name) {
+		// Its file gives no registration, so count it by name: the hosts it
+		// would win are the ones its removal could leave uncovered.
+		regs = append(slices.Clone(regs), domains.Registration{RegisteredDomain: model.RegisteredDomain{Name: name}})
+	}
+	if users := orphanedBy(d.apps, regs, name); len(users) > 0 {
 		names := make([]string, 0, len(users))
 		for _, a := range users {
 			names = append(names, a.label())

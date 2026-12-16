@@ -253,6 +253,13 @@ func (s *IngressSettingsInput) UnmarshalJSON(data []byte) error {
 		"enabled", "acme_email", "rate_limit_rps", "rate_limit_burst", "trusted_proxies")
 }
 
+// ClosedSchema marks the request-side sections as refusing unknown keys
+// in the API's documentation.
+func (BackupSettingsInput) ClosedSchema()     {}
+func (MonitoringSettingsInput) ClosedSchema() {}
+func (PortSettingsInput) ClosedSchema()       {}
+func (IngressSettingsInput) ClosedSchema()    {}
+
 // MarshalJSON writes trusted_proxies as a list, also when it is nil.
 func (s IngressSettingsInput) MarshalJSON() ([]byte, error) {
 	return IngressSettings(s).MarshalJSON()

@@ -242,8 +242,8 @@ func TestServerSettingsRefused(t *testing.T) {
 	})
 }
 
-// The generated request schema requires every key of a server section and
-// refuses null in each.
+// The generated request schema requires every key of a server section,
+// refuses null in each and refuses unknown keys.
 func TestServerSettingsSchemaRequiresEveryKey(t *testing.T) {
 	loadSpec(t)
 	sections := map[string]map[string]any{
@@ -273,6 +273,14 @@ func TestServerSettingsSchemaRequiresEveryKey(t *testing.T) {
 			if checkSchema(component, raw) == nil {
 				t.Errorf("%s accepts %s: null", component, key)
 			}
+		}
+		extra := map[string]any{"unknown": 1}
+		for k, v := range body {
+			extra[k] = v
+		}
+		raw, _ := json.Marshal(extra)
+		if checkSchema(component, raw) == nil {
+			t.Errorf("%s accepts an unknown key", component)
 		}
 	}
 	// The request names them.

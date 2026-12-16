@@ -3,7 +3,7 @@ info:
   description: |-
     Generated from the route tables in internal/app/web by `make openapi`; do not edit.
 
-    JSON responses use the envelope {success, message, data}. Response schemas list every field the server always writes as required; request schemas require only what the handler rejects without. Unknown properties are allowed everywhere, so new response fields are not a breaking change.
+    JSON responses use the envelope {success, message, data}. Response schemas list every field the server always writes as required; request schemas require only what the handler rejects without. Unknown properties are allowed everywhere but in a few request objects that refuse them (additionalProperties: false), so new response fields are not a breaking change.
 
     ## Asynchronous operations and GET /api/v1/sse
 
@@ -7958,6 +7958,7 @@ components:
       - retention_days
       type: object
     BackupSettingsInput:
+      additionalProperties: false
       properties:
         retention_days:
           type: integer
@@ -9840,6 +9841,7 @@ components:
       - trusted_proxies
       type: object
     IngressSettingsInput:
+      additionalProperties: false
       properties:
         acme_email:
           type: string
@@ -10316,6 +10318,7 @@ components:
       - disk_interval_minutes
       type: object
     MonitoringSettingsInput:
+      additionalProperties: false
       properties:
         disk_interval_minutes:
           type: integer
@@ -10664,6 +10667,7 @@ components:
       - high
       type: object
     PortSettingsInput:
+      additionalProperties: false
       properties:
         high:
           type: integer

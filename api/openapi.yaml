@@ -1083,7 +1083,7 @@ paths:
     post:
       description: 'Without `delete_backups` the app''s backups are kept, marked as
         a deleted app''s: the agent''s daily sweep deletes them once older than its
-        BACKUP_RETENTION_DAYS. Deleting an app a template instance manages deletes
+        backup retention setting. Deleting an app a template instance manages deletes
         the instance: its key stays retired.'
       operationId: appDeleteApp
       requestBody:

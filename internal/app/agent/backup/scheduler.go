@@ -588,7 +588,7 @@ func (s *Scheduler) startLocked(parent context.Context, j *job) *job {
 	return j
 }
 
-// sweep deletes what is past BACKUP_RETENTION_DAYS in deleted apps' backup
+// sweep deletes what is past backups.retention_days in deleted apps' backup
 // folders (bounded by sweepTimeout), logging what failed.
 func (s *Scheduler) sweep(parent context.Context) {
 	ctx, cancel := context.WithTimeout(parent, sweepTimeout)

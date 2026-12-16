@@ -158,7 +158,7 @@ export type AppDetailPayload = {
   // WF_STORAGE_ variables the compose files reference (never values).
   storage_variables?: StorageVariable[] | null;
   // The app's backups (recipe + its settings), why they can't be read,
-  // where a new one can point, and the server's BACKUP_RETENTION_DAYS.
+  // where a new one can point, and the server's backups.retention_days.
   backups?: EffectiveBackup[] | null;
   backups_error?: string;
   // Identifies the stored backups list: sent back with the next update, so

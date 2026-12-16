@@ -37,8 +37,9 @@ type Deps struct {
 	Metrics     port.MetricRepository
 	Latest      *metrics.LatestStore
 	StatusCache *status.Cache
-	// Disabled mirrors METRICS_ENABLED=false: the API stores nothing then,
-	// so the routes answer 200 with empty series and an empty overview.
+	// Disabled: the API stores no metrics (a distributed API with
+	// METRICS_ENABLED=false), so the routes answer 200 with empty series and
+	// an empty overview.
 	Disabled bool
 	// Alerts feeds the overview's firing-alert badges; nil counts none.
 	Alerts FiringCounter

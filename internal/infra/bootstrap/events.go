@@ -134,8 +134,9 @@ type eventSink struct {
 	store eventStore
 	fan   *statusFanout
 	log   *logger.Logger
-	// metrics stores server.metrics samples; nil when METRICS_ENABLED=false
-	// (the events are then dropped). latest keeps each server's newest host
+	// metrics stores server.metrics samples; nil when the API stores no
+	// metrics (a distributed API with METRICS_ENABLED=false: the events are
+	// then dropped). latest keeps each server's newest host
 	// sample for the dashboard.
 	metrics metricsStore
 	latest  *metrics.LatestStore

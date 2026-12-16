@@ -19,7 +19,7 @@ import (
 
 // An app's backups live in <storage>/<app-id>/. When the app is deleted
 // without its backups, the folder gets a .deleted marker: the daily sweep
-// then applies BACKUP_RETENTION_DAYS to it and removes it once empty.
+// then applies backups.retention_days to it and removes it once empty.
 // Folders without a marker are never deleted automatically — they may be
 // another server's.
 
@@ -142,7 +142,7 @@ func (r *Repository) settleBackups(ctx context.Context, appID, appName string, s
 		switch {
 		case !purge:
 		case out.marked:
-			msg += "; the folder stays marked as deleted: the daily sweep removes what is left past BACKUP_RETENTION_DAYS"
+			msg += "; the folder stays marked as deleted: the daily sweep removes what is left past the backup retention setting"
 		default:
 			msg += "; the folder may still hold backups: delete it from the backups of other apps"
 		}

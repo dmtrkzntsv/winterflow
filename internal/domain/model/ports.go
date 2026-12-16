@@ -12,7 +12,7 @@ import (
 const PortsKey = "ports"
 
 // PortAllocation is the host port of one expose entry. Pinned ports are the
-// user's choice; the agent allocated the others from EXPOSE_PORT_RANGE.
+// user's choice; the agent allocated the others from the ports setting.
 type PortAllocation struct {
 	Host   int  `json:"host"`
 	Pinned bool `json:"pinned"`

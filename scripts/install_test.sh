@@ -116,17 +116,19 @@ assert_contains "env: api port applied" "$out" "API_PORT=9090"
 assert_contains "env: sqlite database" "$out" "DATABASE_URL=sqlite:///var/lib/winterflow/winterflow.sqlite"
 assert_contains "env: encryption key placeholder (not generated in dry-run)" "$out" "ENCRYPTION_KEY=<generated-at-install-time>"
 assert_not_contains "env: no legacy JWT_SECRET" "$out" "JWT_SECRET"
-assert_contains "env: ingress documented as off by default" "$out" "#INGRESS_ENABLED=false"
+assert_contains "env: ingress http port documented" "$out" "#INGRESS_HTTP_PORT=80"
+assert_contains "env: ingress https port documented" "$out" "#INGRESS_HTTPS_PORT=443"
+# The other ingress options are settings now (Settings -> Server -> Domains):
+# copied from env once at the first start, then ignored, so the installer
+# no longer lists them.
+for moved in INGRESS_ENABLED INGRESS_ACME_EMAIL INGRESS_RATE_LIMIT_RPS INGRESS_RATE_LIMIT_BURST \
+    INGRESS_TRUSTED_PROXIES BACKUP_RETENTION_DAYS EXPOSE_PORT_RANGE METRICS_ENABLED METRICS_DISK_INTERVAL; do
+    assert_not_contains "env: moved option $moved not listed" "$out" "$moved"
+done
 assert_contains "env: agent identity directory" "$out" "HUB_CERT_DIR=/var/lib/winterflow/data/hub-certs"
 assert_not_contains "env: no legacy CA subject" "$out" "HUB_CA_SUBJECT"
 assert_not_contains "env: no legacy server subject" "$out" "HUB_SERVER_SUBJECT"
 assert_not_contains "env: no legacy extensions file" "$out" "HUB_CERT_EXT_PATH"
-# The installer must never write an active (uncommented) enable line.
-if grep -qE '^INGRESS_ENABLED=true' <<<"$out"; then
-    fail "env: ingress is never enabled by the installer" "found uncommented INGRESS_ENABLED=true"
-else
-    pass "env: ingress is never enabled by the installer"
-fi
 
 # --- Port prompt --------------------------------------------------------------
 

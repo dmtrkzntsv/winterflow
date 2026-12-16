@@ -1,6 +1,6 @@
 # Agent settings: backups, monitoring, app ports and ingress in the UI
 
-Date: 2026-12-15. Status: draft for approval. Builds on the agent's
+Date: 2026-12-15. Status: approved by the owner on 2026-12-15. Builds on the agent's
 `settings.json` from `2026-12-14-app-commands-design.md` (#47).
 
 ## Intent
@@ -292,9 +292,9 @@ updates the browser.
   after a failure. This replaces the read at connect for these agents. Answers
   that arrive out of order are repaired the same way, because the row is always
   compared with what the agent has now.
-- The settings row needs no migration: its JSON holds the whole answer beside the sections. An
-  older API replica that writes the row during an update drops `rev`, so the
-  next event reads it again.
+- The settings row needs no migration: its JSON holds the whole answer beside
+  the sections. An older API replica that writes the row during an update drops
+  `rev`, so the next event reads it again.
 - A section the row doesn't have reads as "not reported yet", never as zeros.
 - Each API process sends its browsers a `server_settings` event naming the
   server when the stored `rev` differs from the one it last announced, so every

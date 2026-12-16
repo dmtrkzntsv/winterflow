@@ -42,6 +42,11 @@ func (*certTestApp) CaddyModule() caddy.ModuleInfo {
 	return caddy.ModuleInfo{ID: "winterflow_cert_test", New: func() caddy.Module { return new(certTestApp) }}
 }
 
+// certTestHook, when set, is called at the end of the test app's
+// Provision with a function that emits through the new configuration's
+// events app.
+var certTestHook func(emit func(name string, data map[string]any))
+
 func (a *certTestApp) Provision(ctx caddy.Context) error {
 	if _, err := ctx.App(certsAppID); err != nil {
 		return err
@@ -50,8 +55,12 @@ func (a *certTestApp) Provision(ctx caddy.Context) error {
 	if err != nil {
 		return err
 	}
+	emit := func(name string, data map[string]any) { ev.(*caddyevents.App).Emit(ctx, name, data) }
 	for _, e := range a.Emit {
-		ev.(*caddyevents.App).Emit(ctx, e.Name, certData(e.Host, e.Error))
+		emit(e.Name, certData(e.Host, e.Error))
+	}
+	if certTestHook != nil {
+		certTestHook(emit)
 	}
 	return nil
 }
@@ -170,8 +179,9 @@ func activeWatcher(t *testing.T, m *Manager) *certWatcher {
 	return w
 }
 
-// handle calls the watcher's handler directly, as CertMagic's goroutine of
-// its configuration would, even after the configuration ended.
+// handle calls the watcher's handler directly. Caddy stops calling an
+// instance once its configuration's context is cancelled; a call after that
+// only checks the handler's own rules for a closed instance.
 func handle(t *testing.T, w *certWatcher, name, host, errText string) {
 	t.Helper()
 	if err := handleErr(w, name, host, errText); err != nil {
@@ -215,6 +225,49 @@ func TestCertEventsReachBoard(t *testing.T) {
 	w.events.Emit(w.ctx, "cert_obtained", certData(autoHost, ""))
 	if _, ok := certProblem(b, autoHost); ok {
 		t.Fatal("the certificate arrived but the problem stayed")
+	}
+
+	// A renewal that failed: the old certificate still serves.
+	renewal := certData(autoHost, "rate limited")
+	renewal["renewal"] = true
+	w.events.Emit(w.ctx, "cert_failed", renewal)
+	p, ok = certProblem(b, autoHost)
+	want.Message = "The certificate for " + autoHost + " could not be renewed: rate limited."
+	if !ok || p != want {
+		t.Fatalf("problem = %+v, %v; want %+v", p, ok, want)
+	}
+}
+
+func TestCandidateFailureDroppedAfterOthersSuccess(t *testing.T) {
+	m, b, _, extra := certEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.Start(ctx, ingressOn())
+	running := activeWatcher(t, m)
+
+	// While the new configuration loads, its attempt for autoHost fails and
+	// then the running one obtains it; for autoHost2 the running one obtains
+	// it first and the new one's attempt fails after.
+	certTestHook = func(emit func(string, map[string]any)) {
+		emit("cert_failed", certData(autoHost, "refused"))
+		handle(t, running, "cert_obtained", autoHost, "")
+		handle(t, running, "cert_obtained", autoHost2, "")
+		emit("cert_failed", certData(autoHost2, "refused"))
+	}
+	t.Cleanup(func() { certTestHook = nil })
+	*extra = func() map[string]any { return map[string]any{} }
+	s := ingressOn()
+	s.RateLimitRPS = 7
+	m.Apply(s)
+	certTestHook = nil
+	if activeWatcher(t, m) == running {
+		t.Fatal("the configuration was not replaced")
+	}
+	if p, ok := certProblem(b, autoHost); ok {
+		t.Fatalf("a failure before the certificate arrived = %+v", p)
+	}
+	if _, ok := certProblem(b, autoHost2); !ok {
+		t.Fatal("a failure after the certificate arrived was dropped")
 	}
 }
 
@@ -358,9 +411,11 @@ func TestLateCertSuccessClears(t *testing.T) {
 	if _, ok := certProblem(b, autoHost); !ok {
 		t.Fatal("the problem went with the configuration although the host stayed")
 	}
+	// Caddy no longer calls the replaced instance; this checks that its
+	// handler counts a success whatever its state.
 	handle(t, old, "cert_obtained", autoHost, "")
 	if _, ok := certProblem(b, autoHost); ok {
-		t.Fatal("a certificate the replaced configuration obtained did not clear the problem")
+		t.Fatal("a closed instance's success did not clear the problem")
 	}
 }
 
@@ -481,7 +536,7 @@ func TestConfigHasCertsAppOnlyWithACME(t *testing.T) {
 		if err := json.Unmarshal(raw, &c); err != nil {
 			t.Fatal(err)
 		}
-		_, ok := c.Apps[certsAppID]
+		_, ok := c.Apps["winterflow_certs"]
 		return ok
 	}
 	app := func(host string, ssl bool) []AppIngress {
@@ -495,8 +550,5 @@ func TestConfigHasCertsAppOnlyWithACME(t *testing.T) {
 	}
 	if has(nil, []domains.Registration{{Name: "*.example.com", TLS: model.DomainTLSAuto}}) {
 		t.Fatal("the certificates app for a registration no app uses")
-	}
-	if !strings.Contains(certsAppID, "winterflow_certs") {
-		t.Fatal(certsAppID)
 	}
 }

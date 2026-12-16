@@ -119,6 +119,9 @@ type Manager struct {
 	// certs is the certificates app of the loaded configuration; nil when
 	// it has none.
 	certs *certWatcher
+	// certOK records the certificates that arrived, for every certificates
+	// app this manager loads. It has its own lock.
+	certOK certSuccesses
 	// rounds counts the worker's rounds.
 	rounds int
 }
@@ -615,6 +618,7 @@ func (m *Manager) loaded(d disk, b built, certs *certWatcher) {
 		certs.activate()
 	}
 	retainCertProblems(m.board, b.ACMEHosts)
+	m.certOK.retain(b.ACMEHosts)
 }
 
 // stopCaddy stops Caddy if it runs this manager's configuration and clears
@@ -638,6 +642,7 @@ func (m *Manager) stopCaddy() {
 	m.mu.Unlock()
 	// Its certificates app closed with the configuration.
 	retainCertProblems(m.board, nil)
+	m.certOK.retain(nil)
 	if owned {
 		m.waitPortsClosed()
 	}

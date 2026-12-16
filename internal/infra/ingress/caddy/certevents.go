@@ -59,6 +59,63 @@ func endCertLoad(m *Manager) *certWatcher {
 	return w
 }
 
+// certSuccesses records, per host, when a certificate last arrived for any
+// configuration of one manager, as a sequence number. Its lock is a leaf;
+// it holds only hosts the loaded configuration gets certificates for.
+type certSuccesses struct {
+	mu   sync.Mutex
+	seq  uint64
+	last map[string]uint64
+}
+
+// now answers the current sequence number.
+func (c *certSuccesses) now() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.seq
+}
+
+// obtained records a certificate for host.
+func (c *certSuccesses) obtained(host string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.seq++
+	if c.last == nil {
+		c.last = map[string]uint64{}
+	}
+	c.last[host] = c.seq
+}
+
+// since answers whether a certificate for host arrived after seq.
+func (c *certSuccesses) since(host string, seq uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.last[host] > seq
+}
+
+// retain forgets the hosts not in hosts; nil forgets all.
+func (c *certSuccesses) retain(hosts []string) {
+	keep := make(map[string]bool, len(hosts))
+	for _, h := range hosts {
+		keep[h] = true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for h := range c.last {
+		if !keep[h] {
+			delete(c.last, h)
+		}
+	}
+}
+
+// certFailure is a failure a candidate remembers: the reason, whether it
+// was a renewal, and the sequence number of successes when it happened.
+type certFailure struct {
+	reason  string
+	renewal bool
+	seq     uint64
+}
+
 // The states of a certWatcher.
 const (
 	// watcherCandidate: its configuration may still fail to load; it only
@@ -78,8 +135,16 @@ const (
 // as a candidate and writes failures only once its manager activated it. A
 // certificate obtained clears its problem in every state: it exists
 // whoever obtained it, and CertMagic's storage lock keeps the attempts for
-// one host in order. Handlers run on CertMagic's goroutines and take only
-// the instance's lock and the board's.
+// one host in order. The old and the new configuration may each run an
+// attempt for one host, so a success is also recorded for the manager, and
+// a candidate's remembered failure that a success followed is dropped when
+// it is activated. Handlers run on CertMagic's goroutines and take only the
+// instance's lock, the manager's success record and the board's lock.
+//
+// After a load Caddy refused, renewals report nothing until the next
+// successful load: CertMagic's certificate cache is process-wide, and the
+// refused configuration's TLS app, when provisioned, made it take the
+// configuration for every renewal from that app, whose events end with it.
 type certWatcher struct {
 	ctx    caddy.Context
 	events *caddyevents.App
@@ -88,8 +153,9 @@ type certWatcher struct {
 	state  int
 	loader *Manager
 	board  *agentsettings.Board
+	oks    *certSuccesses
 	// failed holds a candidate's last failure per host.
-	failed map[string]string
+	failed map[string]certFailure
 }
 
 func (*certWatcher) CaddyModule() caddy.ModuleInfo {
@@ -110,9 +176,9 @@ func (w *certWatcher) Provision(ctx caddy.Context) error {
 	w.mu.Lock()
 	w.loader = loader
 	if loader != nil {
-		w.board = loader.board
+		w.board, w.oks = loader.board, &loader.certOK
 	}
-	w.failed = map[string]string{}
+	w.failed = map[string]certFailure{}
 	w.mu.Unlock()
 	for _, name := range []string{"cert_failed", "cert_obtained"} {
 		if err := w.events.On(name, w); err != nil {
@@ -152,8 +218,9 @@ func (w *certWatcher) close() {
 	w.failed = nil
 }
 
-// activate writes what a candidate remembered and makes it write from now
-// on. It does nothing to an instance no longer a candidate.
+// activate writes what a candidate remembered, but a failure a certificate
+// for its host followed, and makes it write from now on. It does nothing to
+// an instance no longer a candidate.
 func (w *certWatcher) activate() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -161,8 +228,11 @@ func (w *certWatcher) activate() {
 		return
 	}
 	w.state = watcherActive
-	for host, reason := range w.failed {
-		w.setFailedLocked(host, reason)
+	for host, f := range w.failed {
+		if w.oks != nil && w.oks.since(host, f.seq) {
+			continue
+		}
+		w.setFailedLocked(host, f)
 	}
 	w.failed = nil
 }
@@ -179,39 +249,52 @@ func (w *certWatcher) Handle(_ context.Context, e caddy.Event) error {
 	switch e.Name() {
 	case "cert_obtained":
 		delete(w.failed, host)
+		if w.oks != nil {
+			w.oks.obtained(host)
+		}
 		if w.board != nil {
 			w.board.Clear(certSource, certProblemPrefix+host)
 		}
 	case "cert_failed":
-		reason := ""
+		var f certFailure
 		switch v := e.Data["error"].(type) {
 		case error:
-			reason = v.Error()
+			f.reason = v.Error()
 		case nil:
 		default:
-			reason = fmt.Sprint(v)
+			f.reason = fmt.Sprint(v)
 		}
+		f.renewal, _ = e.Data["renewal"].(bool)
 		switch w.state {
 		case watcherCandidate:
-			w.failed[host] = reason
+			if w.oks != nil {
+				f.seq = w.oks.now()
+			}
+			w.failed[host] = f
 		case watcherActive:
-			w.setFailedLocked(host, reason)
+			w.setFailedLocked(host, f)
 		}
 	}
 	return nil
 }
 
-func (w *certWatcher) setFailedLocked(host, reason string) {
+// setFailedLocked reports f. A failed renewal says so: the old certificate
+// still serves.
+func (w *certWatcher) setFailedLocked(host string, f certFailure) {
 	if w.board == nil {
 		return
 	}
-	text := sentence(command.ExternalText(reason))
+	text := sentence(command.ExternalText(f.reason))
 	if text == "" {
 		text = "the certificate authority gave no reason."
 	}
+	msg := "No certificate for " + host + ": " + text
+	if f.renewal {
+		msg = "The certificate for " + host + " could not be renewed: " + text
+	}
 	w.board.Set(certSource, command.Problem{
 		ID: certProblemPrefix + host, Section: "ingress", Severity: command.SeverityError,
-		Message: "No certificate for " + host + ": " + text,
+		Message: msg,
 	})
 }
 

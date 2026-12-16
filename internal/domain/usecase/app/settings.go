@@ -78,6 +78,10 @@ func (uc *UseCase) SyncSettings(ctx context.Context, userID, serverID string) (s
 	})
 }
 
+// mirrorTimeout bounds the mirror's write; it runs on the goroutine that
+// delivers every command's result.
+const mirrorTimeout = 10 * time.Second
+
 // mirrorSettings records a successful settings answer as a whole, also an
 // older agent's (exec alone, no rev). The payload itself goes on unchanged
 // (its warning reaches the browser).
@@ -91,7 +95,9 @@ func (uc *UseCase) mirrorSettings(serverID string) func(port.CommandResult) {
 			uc.log.Error("settings: decode result", "error", err, "server_id", serverID)
 			return
 		}
-		if err := uc.serverSettings.Put(context.Background(), serverID, got); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), mirrorTimeout)
+		defer cancel()
+		if err := uc.serverSettings.Put(ctx, serverID, got); err != nil {
 			uc.log.Error("settings: update the mirror", "error", err, "server_id", serverID)
 		}
 	}

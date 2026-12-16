@@ -86,11 +86,55 @@ type settingsHarness struct {
 	w     *settingsWatch
 	agent *settingsAgent
 
-	mu        sync.Mutex
-	notified  int
-	notifyErr int // the next n notifies fail
+	mu         sync.Mutex
+	notified   int
+	notifyErr  int // the next n notifies fail
+	reconciles int
+	gets       int
+	// getGate, when set, holds the watch's reads of the row until closed.
+	getGate chan struct{}
 	// beforeReconcile runs at the start of the next reconcile only.
 	beforeReconcile func()
+}
+
+// gatedSettings is the repository as the watch reads it: each Get is
+// counted and waits for the harness's gate.
+type gatedSettings struct {
+	*serversettingsrepo.Repo
+	h *settingsHarness
+}
+
+func (g gatedSettings) Get(ctx context.Context, serverID string) (command.SettingsResponse, time.Time, bool, error) {
+	g.h.mu.Lock()
+	g.h.gets++
+	gate := g.h.getGate
+	g.h.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
+	return g.Repo.Get(ctx, serverID)
+}
+
+// count reads one of the harness's counters.
+func (h *settingsHarness) count(n *int) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return *n
+}
+
+// returnsAtOnce fails unless f returns within a few seconds.
+func returnsAtOnce(t *testing.T, what string, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s waited for the handling", what)
+	}
 }
 
 // newSettingsDB is a database with one server.
@@ -114,6 +158,7 @@ func newSettingsHarness(t *testing.T, d *db.DB, wait time.Duration) *settingsHar
 		h.mu.Lock()
 		hook := h.beforeReconcile
 		h.beforeReconcile = nil
+		h.reconciles++
 		h.mu.Unlock()
 		if hook != nil {
 			hook()
@@ -136,7 +181,7 @@ func newSettingsHarness(t *testing.T, d *db.DB, wait time.Duration) *settingsHar
 	}
 	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
 	var repo port.ServerSettingsRepository
-	h.w = newSettingsWatch(ctx, raw, newSettingsRead(h.agent, func() port.ServerSettingsRepository { return repo }, wait, log),
+	h.w = newSettingsWatch(ctx, gatedSettings{raw, h}, newSettingsRead(h.agent, func() port.ServerSettingsRepository { return repo }, wait, log),
 		reconcile, notify, log)
 	repo = watchedSettings{ServerSettingsRepository: raw, watch: h.w}
 	h.repo = repo
@@ -147,8 +192,21 @@ func newSettingsHarness(t *testing.T, d *db.DB, wait time.Duration) *settingsHar
 	return h
 }
 
+// event sends an agent.settings event and waits for the worker it starts.
 func (h *settingsHarness) event(rev string) {
 	h.w.event(dbtest.Ctx(h.t), ssSrv, command.AgentSettingsEvent{Rev: rev, Metrics: true, DiskScan: true})
+	h.idle()
+}
+
+// idle waits for the server's worker to end (not for a read).
+func (h *settingsHarness) idle() {
+	h.t.Helper()
+	waitFor(h.t, "the worker to end", func() bool {
+		h.w.mu.Lock()
+		defer h.w.mu.Unlock()
+		st, ok := h.w.servers[ssSrv]
+		return !ok || !st.working
+	})
 }
 
 func (h *settingsHarness) notifies() int {
@@ -164,10 +222,15 @@ func (h *settingsHarness) reading() bool {
 	return ok && st.reading
 }
 
-// settle waits for the reads in flight to end.
+// settle waits for the server's read and worker to end.
 func (h *settingsHarness) settle() {
 	h.t.Helper()
-	waitFor(h.t, "the read to end", func() bool { return !h.reading() })
+	waitFor(h.t, "the read and the worker to end", func() bool {
+		h.w.mu.Lock()
+		defer h.w.mu.Unlock()
+		st, ok := h.w.servers[ssSrv]
+		return !ok || (!st.reading && !st.working)
+	})
 	h.w.wg.Wait()
 }
 
@@ -449,11 +512,11 @@ func TestDowngradeForgets(t *testing.T) {
 }
 
 // Prune forgets servers silent for a day and servers that are gone, but
-// not one whose read runs.
+// not one whose read runs; a connect counts as a sign of life.
 func TestWatchPrunes(t *testing.T) {
 	d := newSettingsDB(t)
-	silent, deleted, reading, fresh := dbtest.ID(12), dbtest.ID(13), dbtest.ID(14), dbtest.ID(15)
-	for _, id := range []string{silent, deleted, reading, fresh} {
+	silent, deleted, reading, fresh, reconnected := dbtest.ID(12), dbtest.ID(13), dbtest.ID(14), dbtest.ID(15), dbtest.ID(16)
+	for _, id := range []string{silent, deleted, reading, fresh, reconnected} {
 		dbtest.Exec(t, d, `INSERT INTO servers (server_id, organization_id, name, created_at) VALUES (?, ?, 'box', ?)`,
 			id, ssOrg, types.NewDateTime())
 	}
@@ -464,7 +527,7 @@ func TestWatchPrunes(t *testing.T) {
 	h.w.exists = func(_ context.Context, id string) (bool, error) { return !gone[id], nil }
 	ctx := dbtest.Ctx(t)
 	h.agent.set("r1", "")
-	for _, id := range []string{silent, deleted} {
+	for _, id := range []string{silent, deleted, reconnected} {
 		h.w.event(ctx, id, command.AgentSettingsEvent{Rev: "r1"})
 	}
 	h.w.wg.Wait()
@@ -477,13 +540,14 @@ func TestWatchPrunes(t *testing.T) {
 	})
 	clock.add(23 * time.Hour)
 	h.w.event(ctx, fresh, command.AgentSettingsEvent{Rev: "r1"})
+	h.w.connected(ctx, reconnected, map[string]bool{command.FeatureSettingsServer: true})
 	clock.add(2 * time.Hour)
 	if err := h.w.prune(ctx); err != nil {
 		t.Fatal(err)
 	}
 	h.w.mu.Lock()
 	defer h.w.mu.Unlock()
-	for id, want := range map[string]bool{silent: false, deleted: false, reading: true, fresh: true} {
+	for id, want := range map[string]bool{silent: false, deleted: false, reading: true, fresh: true, reconnected: true} {
 		if _, ok := h.w.servers[id]; ok != want {
 			t.Errorf("%s kept: %v, want %v", id, ok, want)
 		}
@@ -577,4 +641,144 @@ func TestConnectSyncSkipsNewAgents(t *testing.T) {
 	if len(s.pending) != 0 {
 		t.Fatalf("pending = %v", s.pending)
 	}
+}
+
+// A stored answer is only noted on the caller's goroutine (the one that
+// delivers every command's result): the handling runs afterwards, once.
+func TestStoredDoesNotBlockCaller(t *testing.T) {
+	h := newSettingsHarness(t, newSettingsDB(t), time.Minute)
+	ctx := dbtest.Ctx(t)
+	h.event("r1") // the agent does not answer: the read stays
+	waitFor(t, "the read", func() bool { return h.agent.calls() == 1 })
+	release := make(chan struct{})
+	h.mu.Lock()
+	h.beforeReconcile = func() { <-release }
+	h.mu.Unlock()
+	returnsAtOnce(t, "a save's Put", func() {
+		if err := h.repo.Put(ctx, ssSrv, settingsAnswer("r1")); err != nil {
+			t.Error(err)
+		}
+	})
+	h.want(1, 0)
+	close(release)
+	waitFor(t, "the notification", func() bool { return h.notifies() == 1 })
+	h.idle()
+	h.want(1, 1)
+}
+
+// An event is only noted on the events goroutine: even the row's read
+// happens afterwards.
+func TestEventDoesNotBlockCaller(t *testing.T) {
+	h := newSettingsHarness(t, newSettingsDB(t), time.Minute)
+	ctx := dbtest.Ctx(t)
+	if err := h.raw.Put(ctx, ssSrv, settingsAnswer("r1")); err != nil {
+		t.Fatal(err)
+	}
+	gate := make(chan struct{})
+	h.mu.Lock()
+	h.getGate = gate
+	h.mu.Unlock()
+	returnsAtOnce(t, "an event", func() {
+		h.w.event(ctx, ssSrv, command.AgentSettingsEvent{Rev: "r1"})
+	})
+	h.want(0, 0)
+	close(gate)
+	h.idle()
+	h.want(0, 1)
+}
+
+// Requests made during one handling merge into at most one more round.
+func TestHandlingRequestsMerge(t *testing.T) {
+	h := newSettingsHarness(t, newSettingsDB(t), time.Minute)
+	ctx := dbtest.Ctx(t)
+	if err := h.raw.Put(ctx, ssSrv, settingsAnswer("r1")); err != nil {
+		t.Fatal(err)
+	}
+	release, entered := make(chan struct{}), make(chan struct{})
+	h.mu.Lock()
+	h.beforeReconcile = func() {
+		close(entered)
+		<-release
+	}
+	h.mu.Unlock()
+	h.w.event(ctx, ssSrv, command.AgentSettingsEvent{Rev: "r1"})
+	<-entered
+	for range 3 {
+		h.w.event(ctx, ssSrv, command.AgentSettingsEvent{Rev: "r1"})
+		if err := h.repo.Put(ctx, ssSrv, settingsAnswer("r1")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(release)
+	h.idle()
+	if n := h.count(&h.gets); n > 2 {
+		t.Fatalf("the row was read %d times, want at most 2", n)
+	}
+	if n := h.count(&h.reconciles); n > 2 {
+		t.Fatalf("%d reconciles, want at most 2", n)
+	}
+	if h.notifies() < 1 {
+		t.Fatal("not notified")
+	}
+}
+
+// A save's answer is handled while a read still waits for the agent.
+func TestSaveHandledDuringRead(t *testing.T) {
+	h := newSettingsHarness(t, newSettingsDB(t), time.Minute)
+	h.event("r1")
+	waitFor(t, "the read", func() bool { return h.agent.calls() == 1 })
+	if err := h.repo.Put(dbtest.Ctx(t), ssSrv, settingsAnswer("r1")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the notification", func() bool { return h.notifies() == 1 })
+	if !h.reading() {
+		t.Fatal("the read ended on a save's answer")
+	}
+	h.agent.answer(0, "r1")
+	h.settle()
+	h.want(1, h.notifies())
+}
+
+// A downgrade while a read runs, then a connect, starts no second read;
+// the old read's answer is not taken as announced.
+func TestDowngradeDuringReadThenConnect(t *testing.T) {
+	h := newSettingsHarness(t, newSettingsDB(t), time.Minute)
+	ctx := dbtest.Ctx(t)
+	h.event("r1")
+	waitFor(t, "the read", func() bool { return h.agent.calls() == 1 })
+	h.w.connected(ctx, ssSrv, map[string]bool{command.FeatureSettings: true})
+	h.w.connected(ctx, ssSrv, map[string]bool{command.FeatureSettingsServer: true})
+	h.want(1, 0)
+	h.agent.answer(0, "r1")
+	h.settle()
+	h.want(1, 0)
+	h.event("r1")
+	h.want(1, 1)
+}
+
+// A handling under way when the server is forgotten writes no handled
+// mark: back before it ended, the server's row is announced again.
+func TestDowngradeDuringHandlingWritesNoMark(t *testing.T) {
+	h := newSettingsHarness(t, newSettingsDB(t), time.Minute)
+	ctx := dbtest.Ctx(t)
+	if err := h.raw.Put(ctx, ssSrv, settingsAnswer("r1")); err != nil {
+		t.Fatal(err)
+	}
+	release, entered := make(chan struct{}), make(chan struct{})
+	h.mu.Lock()
+	h.beforeReconcile = func() {
+		close(entered)
+		<-release
+	}
+	h.mu.Unlock()
+	h.w.event(ctx, ssSrv, command.AgentSettingsEvent{Rev: "r1"})
+	<-entered
+	h.w.downgraded(ctx, ssSrv)
+	// Upgraded again before the handling ended.
+	h.w.event(ctx, ssSrv, command.AgentSettingsEvent{Rev: "r1"})
+	close(release)
+	h.settle()
+	h.want(0, 2)
+	h.event("r1")
+	h.want(0, 2)
 }

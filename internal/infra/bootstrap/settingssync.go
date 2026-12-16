@@ -50,8 +50,12 @@ func reconcileNothing(context.Context, string, command.SettingsResponse) (bool, 
 // the announced rev loses its mark, so a repair within the same second is
 // handled again too.
 //
-// Nothing here waits for an agent on the caller's goroutine: event and
-// stored make bounded database calls, a read runs on its own goroutine.
+// event, connected and stored run on goroutines every command and event
+// shares (the events subscriber, the result handler): they only change the
+// server's state in memory. The work runs on the server's own goroutines:
+// at most one worker, which compares the row with the announced rev and
+// handles a current answer (repeated requests merge), and at most one
+// read beside it, so a save's answer is handled while a read waits.
 type settingsWatch struct {
 	ctx       context.Context
 	repo      port.ServerSettingsRepository // reads only
@@ -62,23 +66,31 @@ type settingsWatch struct {
 	exists func(ctx context.Context, serverID string) (bool, error)
 	log    *logger.Logger
 	now    func() time.Time
-	// wg tracks the reads (tests wait on it).
+	// wg tracks the workers and the reads (tests wait on it).
 	wg sync.WaitGroup
 
 	mu      sync.Mutex
 	servers map[string]*settingsServer
 }
 
-// settingsServer is one server's state. handle serializes the handling of
-// a current answer; the other fields are guarded by settingsWatch.mu.
+// settingsServer is one server's state, guarded by settingsWatch.mu.
 type settingsServer struct {
-	handle sync.Mutex
-
 	announced  string    // the newest announced rev ("" none)
-	reading    bool      // a read runs
 	handledRev string    // the rev and updated_at of the row handled last
 	handledAt  time.Time //
 	lastEvent  time.Time
+
+	reading bool // the read runs
+	working bool // the worker runs
+	// check asks the worker to compare the row with the announced rev and
+	// read when they differ; handle to handle the row when it is current.
+	check, handle bool
+	// epoch changes when the server is forgotten while its goroutines
+	// run; what they started before writes no handled mark.
+	epoch int
+	// forgotten: downgraded while its goroutines run; the last to end
+	// removes the state.
+	forgotten bool
 }
 
 // connectReadKey marks the context of a read started at connect; its value
@@ -93,110 +105,177 @@ func newSettingsWatch(ctx context.Context, repo port.ServerSettingsRepository, r
 	}
 }
 
-// stateLocked is serverID's state, made on first use.
+// stateLocked is serverID's state, made on first use; a forgotten one is
+// taken up again.
 func (w *settingsWatch) stateLocked(serverID string) *settingsServer {
 	st, ok := w.servers[serverID]
 	if !ok {
-		st = &settingsServer{lastEvent: w.now()}
+		st = &settingsServer{}
 		w.servers[serverID] = st
 	}
+	st.forgotten, st.lastEvent = false, w.now()
 	return st
 }
 
-// event remembers the newest announced rev and compares it with the
-// stored row: the same rev is a current answer, another one starts a read
-// (or is left to the read that runs).
-func (w *settingsWatch) event(ctx context.Context, serverID string, ev command.AgentSettingsEvent) {
+// event remembers the newest announced rev; the worker compares it with
+// the stored row.
+func (w *settingsWatch) event(_ context.Context, serverID string, ev command.AgentSettingsEvent) {
 	if ev.Rev == "" {
 		return
 	}
 	w.mu.Lock()
+	defer w.mu.Unlock()
 	st := w.stateLocked(serverID)
-	st.announced, st.lastEvent = ev.Rev, w.now()
-	w.mu.Unlock()
-
-	gctx, cancel := context.WithTimeout(ctx, settingsDBTimeout)
-	row, at, ok, err := w.repo.Get(gctx, serverID)
-	cancel()
-	if err != nil {
-		w.log.Warn("settings: read the stored copy", "error", err, "server_id", serverID)
-		return
-	}
-	if ok && row.Rev == ev.Rev {
-		w.mu.Lock()
-		done := st.handledRev == row.Rev && st.handledAt.Equal(at)
-		w.mu.Unlock()
-		if !done {
-			w.stored(ctx, serverID, row)
-		}
-		return
-	}
-	w.mu.Lock()
-	st.handledRev, st.handledAt = "", time.Time{}
-	w.mu.Unlock()
-	w.startRead(serverID, st, false)
+	st.announced, st.check = ev.Rev, true
+	w.workLocked(serverID, st)
 }
 
 // connected is told a server's features when its agent (re)registers,
 // after they were stored. Without settings_server the server is forgotten;
 // with it and nothing announced yet, one read starts at once, since the
 // agent's first event is sent before its stream exists.
-func (w *settingsWatch) connected(_ context.Context, serverID string, features map[string]bool) {
+func (w *settingsWatch) connected(ctx context.Context, serverID string, features map[string]bool) {
 	if !features[command.FeatureSettingsServer] {
-		w.downgraded(w.ctx, serverID)
+		w.downgraded(ctx, serverID)
 		return
 	}
 	w.mu.Lock()
+	defer w.mu.Unlock()
 	st := w.stateLocked(serverID)
-	start := st.announced == ""
-	w.mu.Unlock()
-	if start {
-		w.startRead(serverID, st, true)
+	if st.announced == "" {
+		w.readLocked(serverID, st, true)
 	}
 }
 
 // stored is told every answer written to the copy. Only an answer whose
-// rev is the newest announced is current; the row is read back and, when
-// it still has that rev and was not handled at its updated_at, handled.
-// The answer of a read started at connect counts as announced when no
-// event came meanwhile.
+// rev is the newest announced is current: the worker reads the row back
+// and handles it. The answer of a read started at connect counts as
+// announced when no event came meanwhile.
 func (w *settingsWatch) stored(ctx context.Context, serverID string, answer command.SettingsResponse) {
 	w.mu.Lock()
+	defer w.mu.Unlock()
 	st, ok := w.servers[serverID]
-	if !ok {
-		w.mu.Unlock()
+	if !ok || st.forgotten {
 		return
 	}
 	if id, _ := ctx.Value(connectReadKey{}).(string); id == serverID && st.announced == "" {
 		st.announced = answer.Rev
 	}
-	current := answer.Rev != "" && answer.Rev == st.announced
-	if !current {
+	if answer.Rev == "" || answer.Rev != st.announced {
 		st.handledRev, st.handledAt = "", time.Time{}
-	}
-	w.mu.Unlock()
-	if !current {
 		return
 	}
+	st.handle = true
+	w.workLocked(serverID, st)
+}
 
-	st.handle.Lock()
-	defer st.handle.Unlock()
-	gctx, cancel := context.WithTimeout(ctx, settingsDBTimeout)
-	row, at, found, err := w.repo.Get(gctx, serverID)
+// downgraded forgets a server whose agent no longer has settings_server.
+// While its goroutines run the state stays, emptied, so a connect then
+// starts no second read; they end without a handled mark.
+func (w *settingsWatch) downgraded(_ context.Context, serverID string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	st, ok := w.servers[serverID]
+	if !ok {
+		return
+	}
+	if !st.reading && !st.working {
+		delete(w.servers, serverID)
+		return
+	}
+	st.announced, st.handledRev, st.handledAt = "", "", time.Time{}
+	st.check, st.handle, st.forgotten = false, false, true
+	st.epoch++
+}
+
+// workLocked starts the server's worker unless it runs.
+func (w *settingsWatch) workLocked(serverID string, st *settingsServer) {
+	if st.working {
+		return
+	}
+	st.working = true
+	w.wg.Add(1)
+	go func() {
+		defer w.wg.Done()
+		w.work(serverID, st)
+	}()
+}
+
+// readLocked starts the server's read unless it runs.
+func (w *settingsWatch) readLocked(serverID string, st *settingsServer, connect bool) {
+	if st.reading {
+		return
+	}
+	st.reading = true
+	w.wg.Add(1)
+	go func() {
+		defer w.wg.Done()
+		w.readOnce(serverID, st, connect)
+	}()
+}
+
+// endLocked removes a forgotten state once its last goroutine ended.
+func (w *settingsWatch) endLocked(serverID string, st *settingsServer) {
+	if st.forgotten && !st.reading && !st.working && w.servers[serverID] == st {
+		delete(w.servers, serverID)
+	}
+}
+
+// work runs the requests made meanwhile, merged, until none is left.
+func (w *settingsWatch) work(serverID string, st *settingsServer) {
+	for {
+		w.mu.Lock()
+		if !st.check && !st.handle {
+			st.working = false
+			w.endLocked(serverID, st)
+			w.mu.Unlock()
+			return
+		}
+		check, epoch := st.check, st.epoch
+		st.check, st.handle = false, false
+		w.mu.Unlock()
+		if w.ctx.Err() != nil {
+			w.mu.Lock()
+			st.working = false
+			w.mu.Unlock()
+			return
+		}
+		w.settle(serverID, st, check, epoch)
+	}
+}
+
+// settle reads the row: one with the announced rev is handled unless it
+// was at its updated_at; another one loses the handled mark and, when
+// check, is read from the agent.
+func (w *settingsWatch) settle(serverID string, st *settingsServer, check bool, epoch int) {
+	gctx, cancel := context.WithTimeout(w.ctx, settingsDBTimeout)
+	row, at, ok, err := w.repo.Get(gctx, serverID)
 	cancel()
 	if err != nil {
 		w.log.Warn("settings: read the stored copy", "error", err, "server_id", serverID)
 		return
 	}
 	w.mu.Lock()
-	current = found && row.Rev == st.announced
-	done := current && st.handledRev == row.Rev && st.handledAt.Equal(at)
+	if st.epoch != epoch {
+		w.mu.Unlock()
+		return
+	}
+	current := ok && row.Rev != "" && row.Rev == st.announced
+	if !current {
+		st.handledRev, st.handledAt = "", time.Time{}
+		if check && st.announced != "" {
+			w.readLocked(serverID, st, false)
+		}
+		w.mu.Unlock()
+		return
+	}
+	done := st.handledRev == row.Rev && st.handledAt.Equal(at)
 	w.mu.Unlock()
-	if !current || done {
+	if done {
 		return
 	}
 
-	rctx, cancel := context.WithTimeout(ctx, settingsDBTimeout)
+	rctx, cancel := context.WithTimeout(w.ctx, settingsDBTimeout)
 	applied, err := w.reconcile(rctx, serverID, row)
 	cancel()
 	if err != nil {
@@ -206,7 +285,7 @@ func (w *settingsWatch) stored(ctx context.Context, serverID string, answer comm
 	if !applied {
 		return
 	}
-	nctx, cancel := context.WithTimeout(ctx, settingsDBTimeout)
+	nctx, cancel := context.WithTimeout(w.ctx, settingsDBTimeout)
 	err = w.notify(nctx, serverID)
 	cancel()
 	if err != nil {
@@ -214,91 +293,48 @@ func (w *settingsWatch) stored(ctx context.Context, serverID string, answer comm
 		return
 	}
 	w.mu.Lock()
-	if w.servers[serverID] == st {
+	if st.epoch == epoch {
 		st.handledRev, st.handledAt = row.Rev, at
 	}
 	w.mu.Unlock()
 }
 
-// downgraded forgets a server whose agent no longer has settings_server.
-func (w *settingsWatch) downgraded(_ context.Context, serverID string) {
+// readOnce reads the agent's settings; its answer is stored (and passed to
+// stored) before it returns. When the announced rev changed during the
+// read, the worker compares again, which reads once more if the row still
+// differs. A failed read is not retried; the next event tries again.
+func (w *settingsWatch) readOnce(serverID string, st *settingsServer, connect bool) {
 	w.mu.Lock()
-	delete(w.servers, serverID)
+	want, epoch := st.announced, st.epoch
 	w.mu.Unlock()
-}
-
-// startRead starts the server's read unless one runs.
-func (w *settingsWatch) startRead(serverID string, st *settingsServer, connect bool) {
-	w.mu.Lock()
-	if st.reading || w.servers[serverID] != st {
-		w.mu.Unlock()
-		return
+	ctx := w.ctx
+	if connect {
+		ctx = context.WithValue(ctx, connectReadKey{}, serverID)
 	}
-	st.reading = true
-	w.mu.Unlock()
-	w.wg.Add(1)
-	go func() {
-		defer w.wg.Done()
-		w.readLoop(serverID, st, connect)
-	}()
-}
-
-// readLoop reads the agent's settings. When the announced rev changed
-// during a read and the row still differs from it, one more follows at
-// once. A failed read ends the loop; the next event tries again.
-func (w *settingsWatch) readLoop(serverID string, st *settingsServer, connect bool) {
-	for {
-		w.mu.Lock()
-		want := st.announced
-		w.mu.Unlock()
-		ctx := w.ctx
-		if connect {
-			ctx = context.WithValue(ctx, connectReadKey{}, serverID)
-		}
-		connect = false
-		if err := w.read(ctx, serverID); err != nil {
-			w.endRead(st)
-			if w.ctx.Err() == nil {
-				w.log.Warn("settings: read the agent's settings", "error", err, "server_id", serverID)
-			}
-			return
-		}
-		gctx, cancel := context.WithTimeout(w.ctx, settingsDBTimeout)
-		row, _, ok, err := w.repo.Get(gctx, serverID)
-		cancel()
-		if err != nil {
-			w.endRead(st)
-			w.log.Warn("settings: read the stored copy", "error", err, "server_id", serverID)
-			return
-		}
-		w.mu.Lock()
-		again := st.announced != want && (!ok || row.Rev != st.announced) && w.servers[serverID] == st
-		if !again {
-			st.reading = false
-		}
-		w.mu.Unlock()
-		if !again {
-			return
-		}
+	err := w.read(ctx, serverID)
+	if err != nil && w.ctx.Err() == nil {
+		w.log.Warn("settings: read the agent's settings", "error", err, "server_id", serverID)
 	}
-}
-
-func (w *settingsWatch) endRead(st *settingsServer) {
 	w.mu.Lock()
+	defer w.mu.Unlock()
 	st.reading = false
-	w.mu.Unlock()
+	if err == nil && st.epoch == epoch && st.announced != want && w.ctx.Err() == nil {
+		st.check = true
+		w.workLocked(serverID, st)
+	}
+	w.endLocked(serverID, st)
 }
 
 // prune forgets the servers without an event for a day and the servers
 // that are gone (deleted, possibly on another replica). A server whose
-// read runs is kept.
+// worker or read runs is kept.
 func (w *settingsWatch) prune(ctx context.Context) error {
 	now := w.now()
 	var ids []string
 	w.mu.Lock()
 	for id, st := range w.servers {
 		switch {
-		case st.reading:
+		case st.reading || st.working:
 		case now.Sub(st.lastEvent) > settingsIdle:
 			delete(w.servers, id)
 		default:
@@ -318,7 +354,7 @@ func (w *settingsWatch) prune(ctx context.Context) error {
 			continue
 		}
 		w.mu.Lock()
-		if st, found := w.servers[id]; found && !st.reading {
+		if st, found := w.servers[id]; found && !st.reading && !st.working {
 			delete(w.servers, id)
 		}
 		w.mu.Unlock()

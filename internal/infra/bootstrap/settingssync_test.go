@@ -82,6 +82,14 @@ func (a *settingsAgent) answer(i int, rev string) {
 	in.OnResult(port.CommandResult{Success: true, Payload: raw})
 }
 
+// fail answers call i with an error.
+func (a *settingsAgent) fail(i int, errText string) {
+	a.mu.Lock()
+	in := a.pending[i]
+	a.mu.Unlock()
+	in.OnResult(port.CommandResult{Error: errText})
+}
+
 // settingsHarness is one API process's watch on a database.
 type settingsHarness struct {
 	t     *testing.T
@@ -307,6 +315,23 @@ func TestRevChangedDuringRead(t *testing.T) {
 	waitFor(t, "the second read", func() bool { return h.agent.calls() == 2 })
 	h.want(2, 0)
 	h.agent.answer(1, "r2")
+	h.settle()
+	h.want(2, 1)
+	if rev := h.rowRev(); rev != "r2" {
+		t.Fatalf("row rev = %q", rev)
+	}
+}
+
+// The same when that read fails: the newer rev is read at once, not at the
+// next event.
+func TestRevChangedDuringFailedRead(t *testing.T) {
+	h := newSettingsHarness(t, newSettingsDB(t), time.Minute)
+	h.event("r1")
+	waitFor(t, "the read", func() bool { return h.agent.calls() == 1 })
+	h.event("r2")
+	h.agent.set("r2", "")
+	h.agent.fail(0, "settings: the file could not be read")
+	waitFor(t, "the second read", func() bool { return h.agent.calls() == 2 })
 	h.settle()
 	h.want(2, 1)
 	if rev := h.rowRev(); rev != "r2" {

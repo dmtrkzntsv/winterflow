@@ -69,6 +69,7 @@ function createStore(qs: string, params: Record<string, string>): ActiveStore {
   };
 
   const load = async () => {
+    if (listeners.size === 0) return; // queued, and the last reader left
     inflight?.abort();
     const ctl = new AbortController();
     inflight = ctl;

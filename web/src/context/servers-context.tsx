@@ -180,10 +180,18 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   // features): read the list again, quietly, one read at a time.
   useEffect(() => {
     if (!isAuthenticated) return;
-    const read = oneAtATime(() => fetchServers({ quiet: true }));
-    return subscribe((n) => {
+    // A read still queued when the user logs out never starts.
+    let live = true;
+    const read = oneAtATime(async () => {
+      if (live) await fetchServers({ quiet: true });
+    });
+    const unsubscribe = subscribe((n) => {
       if (n.type === SETTINGS_NOTIFICATION) void read();
     });
+    return () => {
+      live = false;
+      unsubscribe();
+    };
   }, [isAuthenticated, subscribe, fetchServers]);
 
   // Seed liveness on login and re-seed when the SSE stream (re)connects — a

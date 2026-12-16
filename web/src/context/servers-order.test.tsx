@@ -117,6 +117,22 @@ describe("server list reads", () => {
     expect(shown("servers")).toBe("");
   });
 
+  it("starts no queued read after logout", async () => {
+    renderWithLogOut();
+    await waitFor(() => expect(reads).toHaveLength(1));
+    reads[0].answer(["s1"]);
+    await waitFor(() => expect(shown("servers")).toBe("s1"));
+
+    settingsChanged();
+    await waitFor(() => expect(reads).toHaveLength(2));
+    settingsChanged(); // waits for the read under way
+    act(() => screen.getByText("log out").click());
+    reads[1].answer(["s1"]);
+    await settle();
+    expect(reads).toHaveLength(2);
+    expect(shown("servers")).toBe("");
+  });
+
   it("drops a quiet read that started before a full one and ended after it", async () => {
     renderProbe();
     await waitFor(() => expect(reads).toHaveLength(1));

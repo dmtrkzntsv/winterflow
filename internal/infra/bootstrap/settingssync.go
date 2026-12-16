@@ -361,7 +361,7 @@ func (w *settingsWatch) settle(serverID string, st *settingsServer, check bool, 
 // readOnce reads the agent's settings; its answer is stored (and passed to
 // stored) before it returns. When the announced rev changed during the
 // read, the worker compares again, which reads once more if the row still
-// differs. A failed read is not retried; the next event tries again. A
+// differs. Otherwise a failed read waits for the next event. A
 // server forgotten during the read and taken up again needs a read of its
 // own, which this one held back: it starts now (a connect's read when
 // nothing is announced yet).
@@ -392,7 +392,7 @@ func (w *settingsWatch) readOnce(serverID string, st *settingsServer, connect bo
 			st.check = true
 			w.workLocked(serverID, st)
 		}
-	case err == nil && st.announced != want:
+	case st.announced != want:
 		st.check = true
 		w.workLocked(serverID, st)
 	}

@@ -571,6 +571,12 @@ func TestCertFailureText(t *testing.T) {
 			want:   "contact email has a forbidden domain [see docs]: attempts exhausted (rate limited).",
 		},
 		{
+			name: "order and CA",
+			reason: "[wfcheck.example.com] solving challenges: wfcheck.example.com: no solvers available " +
+				"(order=https://acme-v02.api.letsencrypt.org/acme/order/1/2) (ca=https://acme-v02.api.letsencrypt.org/directory)",
+			want: "solving challenges: wfcheck.example.com: no solvers available.",
+		},
+		{
 			name:   "another attempt",
 			reason: "[wfcheck.example.com] creating new order: attempt 12: rate limited (ca=https://acme-staging-v02.api.letsencrypt.org/directory)",
 			want:   "creating new order: rate limited.",

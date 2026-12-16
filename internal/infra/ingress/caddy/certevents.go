@@ -302,19 +302,20 @@ func (w *certWatcher) setFailedLocked(host string, f certFailure) {
 var (
 	// certAttempt is CertMagic's retry counter, "attempt 3: ".
 	certAttempt = regexp.MustCompile(`\battempt \d+:\s*`)
-	// certCA is the "(ca=<directory URL>)" CertMagic ends with.
-	certCA = regexp.MustCompile(`\s*\(ca=[^)]*\)?\s*$`)
+	// certURLNote is the "(ca=<directory URL>)" CertMagic ends with and
+	// the "(order=<order URL>)" acmez adds.
+	certURLNote = regexp.MustCompile(`\s*\((?:ca|order)=[^)]*\)?`)
 )
 
 // certFailureText is a failure's reason as a sentence, without what the
 // problem already says or what changes on each retry: the leading
-// "[<host>]", the attempt counter and the CA's URL. It goes through
+// "[<host>]", the attempt counter and the CA's and order's URLs. It goes through
 // command.ExternalText; "" when nothing is left.
 func certFailureText(host, reason string) string {
 	reason = strings.TrimSpace(reason)
 	reason = strings.TrimSpace(strings.TrimPrefix(reason, "["+host+"]"))
 	reason = certAttempt.ReplaceAllString(reason, "")
-	reason = certCA.ReplaceAllString(reason, "")
+	reason = certURLNote.ReplaceAllString(reason, "")
 	return sentence(command.ExternalText(reason))
 }
 

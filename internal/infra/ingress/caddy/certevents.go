@@ -3,6 +3,7 @@ package caddy
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -284,7 +285,7 @@ func (w *certWatcher) setFailedLocked(host string, f certFailure) {
 	if w.board == nil {
 		return
 	}
-	text := sentence(command.ExternalText(f.reason))
+	text := certFailureText(host, f.reason)
 	if text == "" {
 		text = "the certificate authority gave no reason."
 	}
@@ -296,6 +297,25 @@ func (w *certWatcher) setFailedLocked(host string, f certFailure) {
 		ID: certProblemPrefix + host, Section: "ingress", Severity: command.SeverityError,
 		Message: msg,
 	})
+}
+
+var (
+	// certAttempt is CertMagic's retry counter, "attempt 3: ".
+	certAttempt = regexp.MustCompile(`\battempt \d+:\s*`)
+	// certCA is the "(ca=<directory URL>)" CertMagic ends with.
+	certCA = regexp.MustCompile(`\s*\(ca=[^)]*\)?\s*$`)
+)
+
+// certFailureText is a failure's reason as a sentence, without what the
+// problem already says or what changes on each retry: the leading
+// "[<host>]", the attempt counter and the CA's URL. It goes through
+// command.ExternalText; "" when nothing is left.
+func certFailureText(host, reason string) string {
+	reason = strings.TrimSpace(reason)
+	reason = strings.TrimSpace(strings.TrimPrefix(reason, "["+host+"]"))
+	reason = certAttempt.ReplaceAllString(reason, "")
+	reason = certCA.ReplaceAllString(reason, "")
+	return sentence(command.ExternalText(reason))
 }
 
 // retainCertProblems keeps the certificate problems of hosts only; nil

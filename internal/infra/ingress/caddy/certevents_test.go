@@ -552,3 +552,34 @@ func TestConfigHasCertsAppOnlyWithACME(t *testing.T) {
 		t.Fatal("the certificates app for a registration no app uses")
 	}
 }
+
+func TestCertFailureText(t *testing.T) {
+	const host = "wfcheck.example.com"
+	for _, tc := range []struct{ name, reason, want string }{
+		{
+			name: "live text",
+			reason: "[wfcheck.example.com] creating new order: attempt 1: HTTP 400 urn:ietf:params:acme:error:rejectedIdentifier - " +
+				`Error creating new order :: Cannot issue for "wfcheck.example.com": The ACME server refuses to issue a certificate ` +
+				"for this domain name, because it is forbidden by policy (ca=https://acme-v02.api.letsencrypt.org/directory)",
+			want: "creating new order: HTTP 400 urn:ietf:params:acme:error:rejectedIdentifier - " +
+				`Error creating new order :: Cannot issue for "wfcheck.example.com": The ACME server refuses to issue a certificate ` +
+				"for this domain name, because it is forbidden by policy.",
+		},
+		{
+			name:   "none of the parts",
+			reason: "contact email has a forbidden domain [see docs]: attempts exhausted (rate limited)",
+			want:   "contact email has a forbidden domain [see docs]: attempts exhausted (rate limited).",
+		},
+		{
+			name:   "another attempt",
+			reason: "[wfcheck.example.com] creating new order: attempt 12: rate limited (ca=https://acme-staging-v02.api.letsencrypt.org/directory)",
+			want:   "creating new order: rate limited.",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := certFailureText(host, tc.reason); got != tc.want {
+				t.Fatalf("text = %q\nwant %q", got, tc.want)
+			}
+		})
+	}
+}

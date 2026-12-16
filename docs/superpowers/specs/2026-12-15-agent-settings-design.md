@@ -48,10 +48,15 @@ How a problem reaches the UI (my call):
 
 1. Only in the answer to a save. Misses what breaks later: a port taken after
    a reboot, a certificate refused.
-2. An event per problem. Lost while the agent is offline.
-3. **A revision in each status report; the API reads the settings again when
-   it changed. Chosen.** Nothing is lost, an offline server keeps its last
-   known state, and the command history already works this way.
+2. The problem itself in an event. Lost while the agent is offline.
+3. **A small event with a hash of the current state, sent on every change and
+   once a minute; the API reads the settings again when its copy differs.
+   Chosen.** Any lost or late message is repaired within a minute, and an
+   offline server keeps its last known state. It doesn't ride on the status
+   report, which is skipped while Docker is down.
+
+This shows the current state. A problem that came and went between two reads is
+only in the agent's log.
 
 ## The settings
 
@@ -59,91 +64,127 @@ How a problem reaches the UI (my call):
 |---|---|---|---|---|
 | `backups` | `retention_days` | `BACKUP_RETENTION_DAYS` | 180 | 0..36500, 0 = no limit |
 | `monitoring` | `enabled` | `METRICS_ENABLED` | true | |
-| | `disk_interval_minutes` | `METRICS_DISK_INTERVAL` | 60 | 0 = off, else 5..10080 |
+| | `disk_interval_minutes` | `METRICS_DISK_INTERVAL` | 60 | 0 = off, else 5..525600 |
 | `ports` | `low`, `high` | `EXPOSE_PORT_RANGE` | 20000, 29999 | 1..65535, low <= high |
 | `ingress` | `enabled` | `INGRESS_ENABLED` | false | |
-| | `acme_email` | `INGRESS_ACME_EMAIL` | empty | empty or one plain address, at most 254 bytes |
-| | `rate_limit_rps` | `INGRESS_RATE_LIMIT_RPS` | 50 | 0 = no limit, else up to 100000 |
+| | `acme_email` | `INGRESS_ACME_EMAIL` | empty | empty or one plain address, at most 254 bytes, no `{` or `}` |
+| | `rate_limit_rps` | `INGRESS_RATE_LIMIT_RPS` | 50 | 0 = no limit, else up to 100000; fractions allowed |
 | | `rate_limit_burst` | `INGRESS_RATE_LIMIT_BURST` | 100 | 1..1000000 |
 | | `trusted_proxies` | `INGRESS_TRUSTED_PROXIES` | none | at most 200 IPs or CIDRs |
 
 Bounds live in `internal/domain/command` next to `ExecSettings`. The API
-checks a save with them, and the agent checks it again.
+checks a save with them, and the agent checks it again. Braces are refused in
+the email because Caddy expands `{env.X}` and `{file.X}` there, which would let
+a setting read files and variables on the server.
 
 ## Copying from env
 
-At start, before anything reads a setting, the agent looks at the four
-sections. **A section missing from `settings.json` is written from env;** one
-that exists is left alone. All missing sections go in one atomic write.
+At start, before anything reads a setting, the agent checks whether it has ever
+had these sections: they are in `settings.json` or in the last good copy (see
+below). **If not, it writes them from env,** all in one atomic write that keeps
+the rest of the file.
 
-- No marker is needed, and a fresh install can still be prepared through env.
-- It runs once per section: a later change to the env line does nothing.
-- A key missing inside an existing section takes its default, not env.
-- An unusable env value copies the default; one out of range copies the
-  nearest allowed value. A disk interval is rounded up to whole minutes.
-- If the file can't be written, the agent runs on the env values for this
-  start, reports the problem and tries again at the next start.
+- A fresh install can still be prepared through env.
+- It runs once: a later change to an env line does nothing.
+- A section or file that disappears later is **not** copied from env again; it
+  comes back from the last good copy.
+- What is copied is what the agent **runs with today**. A negative retention or
+  a malformed port range copies the default, an unusable trusted proxy is left
+  out and the others kept, a disk interval under 5 minutes becomes 5. Anything
+  changed on the way is reported. Intervals are rounded up to whole minutes.
+- If the file is broken or can't be written at that first start, the agent runs
+  on the env values, reports it, tries again at the next start, and the page
+  says to keep the env lines until then.
 
-Env variables of moved options that are still set are reported at every start
-and on the settings page:
+Once copied, env variables of moved options that are still set are reported at
+every start and on the settings page:
 
 > `INGRESS_ENABLED` and `BACKUP_RETENTION_DAYS` are still set in the server's
 > environment but no longer used. Change these options here; you can remove
 > those lines.
 
-One whose value was unusable is named with the value (cut to 64 bytes). None
-of these options is a secret.
+Reports name the variable, never its value: anything can be in an env line.
 
 **Monitoring and the API.** `METRICS_ENABLED` also tells the API whether to
 store metrics. In standalone that would let an old env line break the new
 switch, so a standalone API always stores what arrives and the variable is
-only copied. The distributed API keeps it as the operator's option, read from
+only copied. That covers the storing, the charts and the alert history. The distributed API keeps it as the operator's option, read from
 the API's own environment.
 
 ## A broken file
 
-Today a `settings.json` that doesn't parse means defaults. For these sections
-that would switch ingress off: one typo and a reboot would take every site
-down. So after every clean read or save the agent keeps a copy in
-`settings.last-good.json` (0600) and uses it while the main file doesn't
-parse. With neither readable it uses defaults. Each case is reported, and a
-save is still refused until the file is fixed, so a hand edit is never
-overwritten.
+Today a `settings.json` that doesn't parse means defaults. Here that would
+switch ingress off and could shorten retention, so one typo and a reboot would
+take every site down or delete backups.
 
-A single bad value (wrong type, out of range) is handled as today: default or
-nearest allowed value, reported by name.
+- After a save or a hand edit that read completely clean, the agent keeps a
+  copy in `settings.last-good.json` (0600), written only when the content
+  changed. A file with any bad value never becomes the last good copy.
+- While the file doesn't parse, a section is missing, or a value is missing or
+  unusable, the last good value applies, then the default. Each case is
+  reported by name.
+- **No backup is deleted for its age while retention can't be read cleanly
+  from `settings.json`.** The last good value may be the shorter one the user
+  was just changing. Backups keep running, and the problem says cleanup is
+  paused.
+- A save is refused while the file doesn't parse, so a hand edit is never
+  overwritten.
+
+`exec` keeps its current rules: default or nearest allowed value.
 
 ## Applying a change
 
 | Setting | Takes effect |
 |---|---|
-| Retention | at the next backup and the next daily cleanup |
+| Retention | at the next backup and the next daily cleanup; one already running finishes with the old value |
 | Port range | for the next port given out; apps keep the ports they have |
 | Monitoring, disk interval | at once: the reporter and the disk scan stop or start |
 | Ingress on or off | at once: the proxy starts or stops |
-| Other ingress options | at once, by reloading the proxy |
+| Other ingress options | at once, by reloading the proxy; the email is used for the next certificate request |
 
-No change needs an agent restart. Ingress and monitoring changes made by
-editing the file apply at the next save or agent start.
+No change needs an agent restart.
 
-`settings.save` writes the file, applies it, then answers with the settings
-and problems. **A value that is saved but can't be applied stays saved and is
-reported**, for example ingress on while port 80 is taken. Saving again, which
-the page offers as "Try again", retries it. A reload that fails keeps the
-previous routing.
+`settings.save` writes the file, applies **the sections it carries**, then
+answers with the settings and problems. A hand edit of `ingress` or
+`monitoring` applies at the next agent start, or when that section is saved.
+Until then a warning says the file differs from what is running, so saving
+Commands never applies someone's unfinished ingress edit.
 
-Saves are applied one at a time, in the order they were written. Because
-starting the proxy can take a moment, `settings.save` moves off the standalone
-bridge's single goroutine. The proxy and the reporter run for the agent's
-lifetime, never the request's.
+**A value that is saved but can't be applied stays saved and is reported**, for
+example ingress on while port 80 is taken. Saving again, which the page offers
+as "Try again", retries it.
 
-Stopping ingress closes its ports. Connections already open finish on their
-own.
+**Two people editing.** Each section in an answer has a `base`, a hash of its
+stored values. A save of a new section sends it back, and the agent refuses the
+save when the section has changed since: "These settings were changed
+meanwhile. Reload and try again." Backups already work this way. Without it, a
+page opened while ingress was off would turn it off again when only the email
+was changed.
 
-**The `ingress` feature** (Domains and hostname editing depend on it) is fixed
-at registration today. It has to follow the switch: the agent updates what it
-registers with, and the settings answer carries whether the proxy is running,
-which the API writes to the server's feature with the settings.
+**Keeping routing on a failed reload.** Today a reload that can't read the app
+folders or the domain list loads a configuration without them, which takes
+every site offline. Since more actions now reload the proxy, such a reload is
+refused: the previous routing stays and the problem is reported. One app's bad
+routing is still only left out, as today.
+
+**Locks and lifetimes.**
+- Saves are applied one at a time. The settings file's lock is never held
+  while the proxy or the reporter starts, stops or reloads, and the proxy gets
+  a snapshot of its settings instead of reading the store under its own lock.
+- Certificate events only record a problem; they take none of these locks.
+- `settings.save` joins `OffBridge` and `OutlivesStream`: starting the proxy
+  can take a moment, and a reconnect must not lose the answer.
+- The proxy and the reporter run for the agent's lifetime, with one shutdown
+  watcher however often they are switched.
+
+Stopping ingress closes its ports. Ordinary requests in progress finish;
+WebSockets are closed, as they already are on every reload.
+
+**The `ingress` feature.** The domain pages and the app editor depend on it,
+and it is fixed at registration today. For an agent with these settings, the
+API derives it from its copy of the settings (is the proxy running) instead of
+the registration, so there is one source and nothing to race. The agent's
+domain commands check the setting instead of env.
 
 ## Problems
 
@@ -154,27 +195,32 @@ which the API writes to the server's feature with the settings.
 
 `section` is one of the settings sections or `file`; `key` may be empty.
 `error` means something isn't working; `warning` means it works but differs
-from what was asked. Messages are whole sentences for the UI and hold nothing
-that changes by itself (no times, no counters), so an unchanged problem is the
-same problem. A problem is logged when it appears or changes, and once when
-it clears. At most 50 are sent; the rest are counted in a last one.
+from what was asked. Messages are whole sentences and hold nothing that changes
+by itself (no times, no counters), so an unchanged problem stays the same
+problem. Text from Caddy or a certificate authority is cut to 300 bytes and
+stripped of control characters. A problem is logged when it appears or changes,
+and once when it clears. At most 50 are sent; the rest are counted in a last
+one.
 
 | What is wrong | Severity |
 |---|---|
-| The file can't be read, parsed or written | error |
-| A value in the file is of the wrong type or out of range | warning |
-| An env value wasn't usable when copied; env lines no longer used | warning |
+| The file can't be read, parsed or written; cleanup of old backups is paused | error |
+| A value or section in the file is missing or unusable | warning |
+| An env value was changed or left out when copied; env lines no longer used | warning |
+| A hand edit isn't applied yet | warning |
 | Ingress is on but not running: port taken, no permission, its port is the API's port, the proxy refused to start | error |
-| A proxy reload failed and the previous routing is still active | error |
-| A certificate couldn't be obtained: the hostname and the reason | error |
+| `INGRESS_HTTP_PORT` or `INGRESS_HTTPS_PORT` isn't a valid port, so the default is used | warning |
+| A reload failed and the previous routing is still active | error |
+| A certificate couldn't be issued or renewed: the hostname and the reason | error |
 | `trusted_proxies` trusts every address (`0.0.0.0/0`, `::/0`) | warning |
 | The last disk scan failed | warning |
 
 Certificate problems matter because that is the only place a refused ACME
-email shows up. Caddy already emits `cert_failed` and `cert_obtained`; a small
-module next to `winterflow_rate_limit` listens to them. The problem goes away
-when the certificate arrives, the hostname leaves the configuration or ingress
-is turned off.
+email shows up. A small module next to `winterflow_rate_limit` subscribes to
+Caddy's `cert_failed` and `cert_obtained` events. A problem goes away when the
+certificate arrives, when the hostname no longer gets its certificate
+automatically, or when ingress is turned off. This covers what the certificate
+authority refuses; a failure to store or load a certificate stays in the log.
 
 Warnings about a single app's routing stay where they are, in the answer to
 that app's save. An app that can't get a port still fails its save; the text
@@ -184,32 +230,44 @@ now points to the App ports setting instead of `EXPOSE_PORT_RANGE`.
 
 - `command.Settings` and `SettingsSaveRequest` get the four sections. A save
   replaces the sections it carries and needs at least one.
-- `SettingsResponse` adds `problems`, `rev` and `ingress` (`running`,
+- `SettingsResponse` adds `problems`, `bases`, `rev` and `ingress` (`running`,
   `http_port`, `https_port`). `warning` stays for an older API.
-- `rev` is a short hash of the rest of the answer. Every `apps.status` carries
-  it as `settings_rev`. When it differs from the API's copy, the API sends
-  `settings.get`; one at a time per server, and the next report tries again
-  after a failure. A problem or a hand edit shows within about 30 seconds.
-- Migration `0027` adds `problems`, `rev` and `ingress` to `server_settings`.
-- When a process sees a new `rev`, it sends its browsers a `server_settings`
-  event naming the server. Each API replica compares with what it last
-  announced, not with the row, since another replica may have written that.
-- `get-settings` answers the stored settings with problems and ingress state;
-  `update-settings` accepts any of the sections.
+- `rev` is a short hash of the rest of the answer. The agent sends it in a new
+  `agent.settings` event on every change and once a minute. An older API logs
+  the unknown event and carries on.
+- On that event the API compares `rev` with its stored row. If they differ, it
+  sends `settings.get`, one at a time per server; the next event tries again
+  after a failure. This replaces the read at connect for these agents. Answers
+  that arrive out of order are repaired the same way, because the row is always
+  compared with what the agent has now.
+- No migration: the row's JSON holds the whole answer beside the sections. An
+  older API replica that writes the row during an update drops `rev`, so the
+  next event reads it again.
+- A section the row doesn't have reads as "not reported yet", never as zeros.
+- Each API process sends its browsers a `server_settings` event naming the
+  server when the stored `rev` differs from the one it last announced, so every
+  replica's browsers hear of it.
+- `get-settings` answers the stored settings with problems, bases and ingress
+  state; `update-settings` accepts any of the sections.
 - A new feature, `settings_server`, marks agents that know these sections.
   Without it the API refuses to save them ("update the server's agent to use
-  this"): an older agent would ignore them and report success.
-- Turning monitoring off ends the samples, so a firing CPU or disk alert would
-  never clear. When the copy changes to off, the API resolves that server's
-  firing metric alerts. Server-down and app-down alerts are unaffected.
+  this"): an older agent would ignore them and report success. For the same
+  reason an answer without `rev` to such a save counts as a failure.
+
+**Turning monitoring off ends the samples**, so a firing CPU or disk alert would
+never clear. While a server's settings say monitoring is off, each API process
+drops that server's firing metric alerts silently, forgets its recent samples
+and ignores late ones. With only the disk scan off, the same goes for app disk
+usage, and the agent stops sending the last measurement. Server-down and
+app-down alerts are unaffected.
 
 ## The UI
 
 - **Domains** is always in the menu. At the top is Ingress: the switch, the
   ports it listens on (read-only), the Let's Encrypt email and, under
   Advanced, the request limit and trusted proxies. While ingress is off, the
-  page says what it does and offers the switch; the domain list follows once
-  it runs.
+  page says what it does and offers the switch. When it is on but not running,
+  the domain list stays visible below the error.
 - **Agent** is a new page with Commands (moved from Overview), Backups,
   Monitoring and App ports. Each section saves on its own.
 - A section lists its problems above its fields, errors before warnings. File
@@ -218,12 +276,17 @@ now points to the App ports setting instead of `EXPOSE_PORT_RANGE`.
   such as "Ingress isn't running: port 80 or 443 is already taken by another
   program", linking to the page that fixes it. Warnings stay in Settings.
 - Two changes ask first:
-  - turning ingress off: "The domains of 4 apps stop working until you turn it
-    on again."
+  - turning ingress off: "Every domain on this server stops working until you
+    turn it on again."
   - shortening retention, including from no limit: "Copies older than 30 days
     will be deleted. This can't be undone."
-- Monitoring pages of a server with monitoring off say so and link to the
-  setting, instead of "No data yet".
+- News from the server never overwrites a form with unsaved changes; the page
+  says the settings changed and offers to reload. An app editor open while
+  ingress is switched off keeps its hostnames and doesn't drop them from the
+  save.
+- With monitoring off, a server's charts keep their history and say monitoring
+  is off, with a link to the setting. Processes stays available, since it is
+  read on request.
 - An offline server's settings are shown as last reported and can't be saved,
   like Commands today.
 
@@ -240,29 +303,43 @@ now points to the App ports setting instead of `EXPOSE_PORT_RANGE`.
 
 ## Tests
 
-- Copying: each option set, unset, unusable and out of range; only missing
-  sections; a second start changes nothing; a file that can't be written.
-- Broken file: the last good copy is used, ingress stays on, a save is refused.
-- Applying: ingress on, off and on again; a taken port is reported and "Try
-  again" clears it; a failed reload keeps routing; monitoring stops and
-  starts without leaking goroutines; saves of two sections at once keep both.
-- Problems: each row of the table appears and clears, and is logged once.
-- API: a changed `rev` triggers one read, a failed read is retried, two
-  replicas both notify their browsers, the `ingress` feature follows, an old
-  agent is refused, metric alerts resolve. Contract tests on both databases.
-- Web: each form, both confirmations, the app list's error line, older agents.
-- By hand: turn ingress on and off in a browser, with port 80 free and taken.
+- Copying: each option set, unset, unusable and out of range gives what the
+  agent runs with today; a second start changes nothing; a broken or
+  unwritable file at the first start; sections or the file removed later.
+- Broken file: ingress stays on, a save is refused, and neither a backup run
+  nor the daily cleanup deletes anything, also with the last good copy gone
+  and retention set to no limit.
+- Applying: ingress on, off and on again many times; a taken port is reported
+  and "Try again" clears it; unreadable app or domain folders keep routing; an
+  open WebSocket; app saves and domain changes during a settings save (race
+  run in CI); saves of two sections at once keep both; a stale save is refused.
+- Problems: each row of the table appears and clears, and is logged once, also
+  with Docker down. An email with `{env.X}` is refused and never expanded.
+- API: a changed `rev` triggers one read, a failed or late answer is repaired,
+  an older replica's write is repaired, two processes both notify, the
+  `ingress` feature follows, an old agent is refused. Contract tests on both
+  databases.
+- Alerts: monitoring off, disk scan only off, late samples, a restart with a
+  firing alert, two evaluators.
+- Web: each form, both confirmations, a form with unsaved changes, the app
+  list's error line, the app editor during a switch, older agents.
+- By hand: turn ingress on and off in a browser, with port 80 free and taken;
+  one run of the distributed setup.
 
 ## My calls
 
-1. Problems travel by a revision in the status report.
-2. A last good copy protects ingress from a typo in the file.
+1. Problems travel by a hash the agent sends once a minute and on change.
+2. A last good copy protects ingress and retention from a broken file, and no
+   backup is deleted for its age while retention can't be read.
 3. A value that can't be applied stays saved and is reported, not undone.
-4. Certificate failures count as problems.
-5. Errors also show on the app list; warnings only in Settings.
-6. A new Agent page, with ingress on the Domains page.
-7. Turning ingress off and shortening retention ask first.
-8. In standalone, `METRICS_ENABLED` no longer limits the API.
+4. A save based on settings someone changed meanwhile is refused.
+5. A reload that can't read the apps or domains keeps the previous routing.
+6. Certificate failures count as problems.
+7. Errors also show on the app list; warnings only in Settings.
+8. A new Agent page, with ingress on the Domains page.
+9. Turning ingress off and shortening retention ask first.
+10. In standalone, `METRICS_ENABLED` no longer limits the API.
+11. Turning monitoring off clears its firing alerts without a notification.
 
 Left to the builder: file and type names inside these packages, the exact
 wording of messages, and how the store caches the file between reads.

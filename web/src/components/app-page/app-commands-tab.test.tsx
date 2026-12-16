@@ -13,7 +13,7 @@ import {
   type NotificationHandler,
   type NotificationsContextValue,
 } from "@/context/notifications-context-base";
-import type { DeclaredCommand, HistoryRun, Run, RunList } from "@/lib/app-commands";
+import { DELIVERY_FAILED, type DeclaredCommand, type HistoryRun, type Run, type RunList } from "@/lib/app-commands";
 import { fakeAPI } from "@/test/fake-api";
 
 // A secret is "encrypted" to its length only: a body that holds the
@@ -525,6 +525,18 @@ describe("AppCommandsTab", () => {
     await user.click(within(row).getByRole("button", { name: "Stop php occ status" }));
     await waitFor(() => expect(screen.getByTestId("run-run-0002-bbbb")).toHaveTextContent("Stopped"));
     expect(screen.queryByRole("button", { name: "Stop php occ status" })).not.toBeInTheDocument();
+  });
+
+  it("looks up a stop the hub could not deliver: it may have arrived", async () => {
+    const user = userEvent.setup();
+    setup({ runs: list([run({ run_id: "run-0002-bbbb", ...live })], 1) });
+    history.live = [stored({ run_id: "run-0002-bbbb", ...live })];
+    results.stop = () => Promise.resolve({ status: 1, error: DELIVERY_FAILED } as Notification);
+    renderTab();
+    const row = await screen.findByTestId("run-run-0002-bbbb");
+    await user.click(within(row).getByRole("button", { name: "Stop php occ status" }));
+    expect(await within(row).findByText(/the stop may still be under way/)).toBeInTheDocument();
+    expect(row).not.toHaveTextContent("Couldn't stop");
   });
 
   it("drops a stop's note once the run reads ended", async () => {

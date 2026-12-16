@@ -13,12 +13,11 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { apiBase, isStandalone } from "@/config";
-import { WaitTimeoutError } from "@/context/notifications-context-base";
 import { useNotifications } from "@/context/use-notifications";
 import { useServers } from "@/context/use-servers";
 import { useNow } from "@/hooks/use-now";
 import { createJsonClient } from "@/lib/api";
-import { atLeastAsFar, getRuns, isLive, runTitle, STOP_NO_ANSWER, STOP_UNCONFIRMED, stopRun, type HistoryRun, type Run } from "@/lib/app-commands";
+import { atLeastAsFar, getRuns, isLive, runTitle, STOP_NO_ANSWER, STOP_UNCONFIRMED, stopRun, stopUnknown, type HistoryRun, type Run } from "@/lib/app-commands";
 import { appPath } from "@/lib/routes";
 
 const ALL = "all";
@@ -38,12 +37,6 @@ const runKey = (r: HistoryRun): RunKey => keyOf(r.server_id, r.app_id, r.run_id)
 type Part = "running" | "earlier";
 
 const testIdOf = (r: HistoryRun) => `run-${r.server_id}-${r.app_id}-${r.run_id}`;
-
-// unknownOutcome: a stop's request may have reached the agent (no answer
-// in time, or the connection broke), as on the Commands tab.
-function unknownOutcome(e: unknown): boolean {
-  return e instanceof WaitTimeoutError || e instanceof TypeError;
-}
 
 const message = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback);
 
@@ -221,7 +214,7 @@ export default function RunsPage() {
       reload();
     } catch (e) {
       if (!alive.current) return;
-      if (unknownOutcome(e)) {
+      if (stopUnknown(e)) {
         // The stop may still be under way: the agent's run list (or the
         // open run's next read) tells; a list that could not be read tells
         // nothing.

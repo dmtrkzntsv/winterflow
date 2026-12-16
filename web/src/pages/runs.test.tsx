@@ -10,7 +10,7 @@ import {
   type NotificationHandler,
   type NotificationsContextValue,
 } from "@/context/notifications-context-base";
-import type { HistoryRun, Run } from "@/lib/app-commands";
+import { DELIVERY_FAILED, type HistoryRun, type Run } from "@/lib/app-commands";
 import RunsPage from "@/pages/runs";
 import { flushPending } from "@/test/flush";
 
@@ -239,6 +239,13 @@ describe("RunsPage", () => {
 
     await user.click(within(rowOf(b)).getByRole("button", { name: "Stop sleep 2" }));
     expect(await within(rowOf(b)).findByText(/^No answer from the server: the stop may still be under way\.$/)).toBeInTheDocument();
+    expect(rowOf(b)).not.toHaveTextContent("Couldn't stop");
+
+    // A hub that could not hand the stop over: it may have arrived.
+    results["stop:s2:b1:run-slow-0001"] = () => Promise.resolve({ status: 1, error: DELIVERY_FAILED } as Notification);
+    results["runs:s2:b1"] = ok({ runs: [{ ...b, status: "stopped", ended_at: b.started_at }], limits: {}, running_app: 0, running_server: 0 });
+    await user.click(within(rowOf(b)).getByRole("button", { name: "Stop sleep 2" }));
+    await waitFor(() => expect(rowOf(b)).toHaveTextContent("Stopped"));
     expect(rowOf(b)).not.toHaveTextContent("Couldn't stop");
     // The agent's run list is asked for the run's own server and app.
     expect(calls.find((c) => c.path === "/api/v1/app/exec/get-runs")?.query.toString()).toBe("server_id=s2&app_id=b1");

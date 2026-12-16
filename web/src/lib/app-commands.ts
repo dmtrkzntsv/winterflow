@@ -5,6 +5,7 @@
 // of the API's copy.
 import { apiBase } from "@/config";
 import { AppStatusCode } from "@/context/apps-context-base";
+import { WaitTimeoutError } from "@/context/notifications-context-base";
 import { ApiError, apiFetch, createJsonClient, dispatchCommand, jsonPost, readApiError } from "@/lib/api";
 import type { ContainerStatusWire } from "@/lib/app-status";
 import { matchesPattern } from "@/lib/declared-variables";
@@ -240,6 +241,13 @@ export async function stopRun(waitFor: WaitFor, serverId: string, appId: string,
   return (await dispatchCommand(waitFor, `${apiBase}/api/v1/app/exec/stop-run`, jsonPost({ ...appBody(serverId, appId), run_id: runId }), {
     timeoutMs: STOP_WAIT_MS,
   })) as Run;
+}
+
+// stopUnknown: a stop that failed with e may have reached the agent all
+// the same (no answer in time, a broken connection, or a hub that could not
+// tell whether it delivered it), so the run has to be looked up.
+export function stopUnknown(e: unknown): boolean {
+  return e instanceof WaitTimeoutError || e instanceof TypeError || (e instanceof Error && e.message === DELIVERY_FAILED);
 }
 
 export async function getRuns(waitFor: WaitFor, serverId: string, appId: string): Promise<RunList> {

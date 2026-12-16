@@ -41,6 +41,7 @@ import {
   STOP_NO_ANSWER,
   STOP_UNCONFIRMED,
   stopRun,
+  stopUnknown,
   type DeclaredCommand,
   type ExecSettings,
   type HistoryRun,
@@ -85,12 +86,6 @@ const MASKED = "••••••";
 function unknownStartText(e: unknown): string {
   if (e instanceof WaitTimeoutError || e instanceof TypeError) return UNKNOWN_START;
   return `${message(e, "The start failed")}: ${MAY_HAVE_STARTED}`;
-}
-
-// unknownOutcome: a stop's request may have reached the agent (no answer
-// in time, or the connection broke).
-function unknownOutcome(e: unknown): boolean {
-  return e instanceof WaitTimeoutError || e instanceof TypeError;
 }
 
 const message = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback);
@@ -338,7 +333,7 @@ export function AppCommandsTab({
       reloadHistory();
     } catch (e) {
       if (!alive.current) return;
-      if (unknownOutcome(e)) {
+      if (stopUnknown(e)) {
         // The stop may still be under way: the list (or the open run's
         // next read) tells; a list that could not be read tells nothing.
         const runs = await loadRuns();

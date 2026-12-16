@@ -210,9 +210,9 @@ DELETE FROM alert_states WHERE server_id = ? AND app_id = ?;
 -- name: DeleteAlertEventsByApp :exec
 DELETE FROM alert_events WHERE server_id = ? AND app_id = ?;
 
--- LockServerForProblems is a reconcile's first statement: whether the
--- server still exists (Postgres also holds its row). No row: the server
--- is gone.
+-- LockServerForProblems is the first statement of a reconcile and of a
+-- capabilities save: whether the server still exists (Postgres also holds
+-- its row). No row: the server is gone.
 -- name: LockServerForProblems :one
 SELECT server_id FROM servers WHERE server_id = ?;
 

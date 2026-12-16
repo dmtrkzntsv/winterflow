@@ -1113,10 +1113,10 @@ const lockServerForProblems = `-- name: LockServerForProblems :one
 SELECT server_id FROM servers WHERE server_id = $1 FOR KEY SHARE
 `
 
-// LockServerForProblems is a reconcile's first statement: it holds the
-// server row as its later writes would (their foreign keys), before the
-// lock below, so a server delete, which locks that row first too, waits
-// for the reconcile or is waited for instead of deadlocking. No row: the
+// LockServerForProblems is the first statement of a reconcile and of a
+// capabilities save: it holds the server row as their later writes would
+// (their foreign keys), so a server delete, which locks that row first
+// too, waits for them or is waited for instead of deadlocking. No row: the
 // server is gone.
 func (q *Queries) LockServerForProblems(ctx context.Context, serverID string) (string, error) {
 	row := q.db.QueryRowContext(ctx, lockServerForProblems, serverID)

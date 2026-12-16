@@ -1113,9 +1113,9 @@ const lockServerForProblems = `-- name: LockServerForProblems :one
 SELECT server_id FROM servers WHERE server_id = ?
 `
 
-// LockServerForProblems is a reconcile's first statement: whether the
-// server still exists (Postgres also holds its row). No row: the server
-// is gone.
+// LockServerForProblems is the first statement of a reconcile and of a
+// capabilities save: whether the server still exists (Postgres also holds
+// its row). No row: the server is gone.
 func (q *Queries) LockServerForProblems(ctx context.Context, serverID string) (string, error) {
 	row := q.db.QueryRowContext(ctx, lockServerForProblems, serverID)
 	var server_id string

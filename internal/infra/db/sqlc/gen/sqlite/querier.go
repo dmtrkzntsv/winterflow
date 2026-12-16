@@ -358,9 +358,9 @@ type Querier interface {
 	// RemoveMember's transaction. SQLite has no row locks (its writers are
 	// serialized), so this is a plain SELECT; Postgres adds FOR UPDATE.
 	LockOrganizationMember(ctx context.Context, arg LockOrganizationMemberParams) (string, error)
-	// LockServerForProblems is a reconcile's first statement: whether the
-	// server still exists (Postgres also holds its row). No row: the server
-	// is gone.
+	// LockServerForProblems is the first statement of a reconcile and of a
+	// capabilities save: whether the server still exists (Postgres also holds
+	// its row). No row: the server is gone.
 	LockServerForProblems(ctx context.Context, serverID string) (string, error)
 	// LockServerProblems answers what a reconcile of a server's problems
 	// checks: the stored settings, the server's name and organization and

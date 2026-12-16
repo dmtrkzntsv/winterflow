@@ -9,6 +9,7 @@ import (
 	appagent "winterflow/internal/app/agent"
 	"winterflow/internal/app/agent/backup"
 	agentsrv "winterflow/internal/infra/agent/service"
+	"winterflow/internal/infra/agentsettings"
 	"winterflow/internal/infra/db"
 	serverrepo "winterflow/internal/infra/db/repository/server"
 	ingresscaddy "winterflow/internal/infra/ingress/caddy"
@@ -54,10 +55,13 @@ func BootstrapStandalone(ctx context.Context, log *logger.Logger, cfg *config.Se
 	// Settings first: a first start copies the old env options into
 	// settings.json before anything reads or saves one.
 	orchestrator.Settings().Init(os.LookupEnv)
-	ingressManager := ingresscaddy.NewManager(cfg, log)
-	if err := ingressManager.Start(ctx); err != nil {
-		log.Warn("ingress manager start", "error", err)
-	}
+	// One board holds the agent's settings problems; everything that
+	// reports one gets this board.
+	board := agentsettings.NewBoard(log)
+	// The proxy follows the ingress settings for the agent's lifetime;
+	// what it can't do is reported on the board, never fatal.
+	ingressManager := ingresscaddy.NewManager(cfg, board, log)
+	ingressManager.Start(ctx, orchestrator.Settings().Load().Values.Ingress)
 	// One sink for every embedded-agent event (status, reload outcomes,
 	// command runs):
 	// straight onto the in-process events queue. Until the embedded server

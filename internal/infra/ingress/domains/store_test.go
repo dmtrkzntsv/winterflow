@@ -115,6 +115,30 @@ func TestStoreListSkipsBrokenFiles(t *testing.T) {
 	if err != nil || len(regs) != 1 || regs[0].Name != "ok.app" {
 		t.Fatalf("List = %+v, %v", regs, err)
 	}
+	// Read names the files with a registration name that give none; a
+	// name no registration can have (BAD.app) and other files are ignored.
+	regs, unreadable, missing, err := s.Read()
+	want := []string{"garbage.app", "mode.app", "nofp.app", "nopair.app", "renamed.app"}
+	if err != nil || missing || len(regs) != 1 || strings.Join(unreadable, ",") != strings.Join(want, ",") {
+		t.Fatalf("Read = %+v, %v, %v, %v", regs, unreadable, missing, err)
+	}
+}
+
+func TestStoreReadMissingAndUnreadable(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "domains")
+	s := NewStore(dir)
+	if regs, unreadable, missing, err := s.Read(); err != nil || !missing || regs != nil || unreadable != nil {
+		t.Fatalf("missing dir: %v %v %v %v", regs, unreadable, missing, err)
+	}
+	if err := os.WriteFile(dir, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, missing, err := s.Read(); err == nil || missing {
+		t.Fatalf("a file where the dir should be: missing %v, err %v", missing, err)
+	}
+	if _, err := s.List(); err == nil {
+		t.Fatal("List hid the error")
+	}
 }
 
 func TestStoreSeedRunsOnce(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -415,6 +416,31 @@ func TestIsIngressEnabled(t *testing.T) {
 	}
 }
 
+func TestIngressPortIssues(t *testing.T) {
+	c := NewServerConfig("standalone")
+	for _, tt := range []struct {
+		http, https string // "" means unset
+		want        string
+	}{
+		{"", "", ""},
+		{"8080", "8443", ""},
+		{"junk", "", "INGRESS_HTTP_PORT"},
+		{"0", "70000", "INGRESS_HTTP_PORT,INGRESS_HTTPS_PORT"},
+		{"80", "-1", "INGRESS_HTTPS_PORT"},
+	} {
+		for env, val := range map[string]string{"INGRESS_HTTP_PORT": tt.http, "INGRESS_HTTPS_PORT": tt.https} {
+			if val == "" {
+				unsetenv(t, env)
+			} else {
+				t.Setenv(env, val)
+			}
+		}
+		if got := strings.Join(c.IngressPortIssues(), ","); got != tt.want {
+			t.Errorf("%q/%q: issues %q, want %q", tt.http, tt.https, got, tt.want)
+		}
+	}
+}
+
 func TestGetIngressPorts(t *testing.T) {
 	c := NewServerConfig("standalone")
 	tests := []struct {
@@ -430,6 +456,10 @@ func TestGetIngressPorts(t *testing.T) {
 		{"https unset defaults to 443", "INGRESS_HTTPS_PORT", c.GetIngressHTTPSPort, "", 443},
 		{"https override", "INGRESS_HTTPS_PORT", c.GetIngressHTTPSPort, "8443", 8443},
 		{"https malformed falls back to 443", "INGRESS_HTTPS_PORT", c.GetIngressHTTPSPort, "junk", 443},
+		{"http above 65535 falls back to 80", "INGRESS_HTTP_PORT", c.GetIngressHTTPPort, "70000", 80},
+		{"https zero falls back to 443", "INGRESS_HTTPS_PORT", c.GetIngressHTTPSPort, "0", 443},
+		{"http highest port", "INGRESS_HTTP_PORT", c.GetIngressHTTPPort, "65535", 65535},
+		{"https padded", "INGRESS_HTTPS_PORT", c.GetIngressHTTPSPort, " 8443 ", 8443},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

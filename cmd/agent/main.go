@@ -12,6 +12,7 @@ import (
 	"winterflow/internal/app/agent/backup"
 	"winterflow/internal/app/agent/enroll"
 	backupcli "winterflow/internal/app/backup/cli"
+	"winterflow/internal/infra/agentsettings"
 	ingresscaddy "winterflow/internal/infra/ingress/caddy"
 	dockercompose "winterflow/internal/infra/orchestrator/docker_compose"
 	"winterflow/internal/infra/sysmetrics"
@@ -77,10 +78,13 @@ func main() {
 	// Settings first: a first start copies the old env options into
 	// settings.json before anything reads or saves one.
 	orchestrator.Settings().Init(os.LookupEnv)
-	ingressManager := ingresscaddy.NewManager(cfg, log)
-	if err := ingressManager.Start(ctx); err != nil {
-		log.Warn("ingress manager start", "error", err)
-	}
+	// One board holds the agent's settings problems; everything that
+	// reports one gets this board.
+	board := agentsettings.NewBoard(log)
+	// The proxy follows the ingress settings for the agent's lifetime;
+	// what it can't do is reported on the board, never fatal.
+	ingressManager := ingresscaddy.NewManager(cfg, board, log)
+	ingressManager.Start(ctx, orchestrator.Settings().Load().Values.Ingress)
 
 	// App commands talk to the Docker daemon's unix socket; the runs a
 	// previous agent left live are swept (at most a minute) before any

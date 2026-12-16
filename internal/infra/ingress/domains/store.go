@@ -103,47 +103,68 @@ func (s *Store) Exists() bool {
 // or (certificate mode) points at a pair that is missing or does not load is
 // skipped: its hosts then fall out of ingress (fail closed) instead of one
 // broken file stopping all routing — Caddy refuses its whole TLS app when one
-// loaded pair is damaged.
+// loaded pair is damaged. A missing directory is no registrations.
 func (s *Store) List() ([]Registration, error) {
+	regs, _, _, err := s.Read()
+	return regs, err
+}
+
+// Read is List that also reports what List passes over: unreadable names
+// the registrations whose <name>.json exists (with a valid registration
+// name) but gives no registration, sorted; missing is true when the
+// directory does not exist. Files with other names are ignored.
+func (s *Store) Read() (regs []Registration, unreadable []string, missing bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil, nil, true, nil
 		}
-		return nil, fmt.Errorf("read domains: %w", err)
+		return nil, nil, false, fmt.Errorf("read domains: %w", err)
 	}
-	var out []Registration
 	for _, e := range entries {
 		stem, ok := strings.CutSuffix(e.Name(), ".json")
-		if !ok || e.IsDir() {
+		if !ok || model.ValidateDomainName(nameOf(stem)) != nil {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(s.dir, e.Name()))
-		if err != nil {
+		r, ok := s.readOne(e, stem)
+		if !ok {
+			unreadable = append(unreadable, nameOf(stem))
 			continue
 		}
-		var r Registration
-		if json.Unmarshal(raw, &r) != nil || r.Name != nameOf(stem) ||
-			model.ValidateDomainName(r.Name) != nil || !r.TLS.Valid() {
-			continue
-		}
-		if r.TLS == model.DomainTLSCertificate {
-			if !isFingerprint(r.Fingerprint) {
-				slog.Warn("skipping domain registration without a certificate fingerprint", "domain", r.Name)
-				continue
-			}
-			r.CertFile, r.KeyFile = s.pairPaths(r.Name, r.Fingerprint)
-			if err := loadPair(r.CertFile, r.KeyFile); err != nil {
-				slog.Warn("skipping domain registration whose certificate files are missing or damaged", "domain", r.Name, "error", err)
-				continue
-			}
-		}
-		out = append(out, r)
+		regs = append(regs, r)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, nil
+	sort.Slice(regs, func(i, j int) bool { return regs[i].Name < regs[j].Name })
+	sort.Strings(unreadable)
+	return regs, unreadable, false, nil
+}
+
+// readOne reads one registration file; ok is false when it gives none.
+func (s *Store) readOne(e os.DirEntry, stem string) (Registration, bool) {
+	if e.IsDir() {
+		return Registration{}, false
+	}
+	raw, err := os.ReadFile(filepath.Join(s.dir, e.Name()))
+	if err != nil {
+		return Registration{}, false
+	}
+	var r Registration
+	if json.Unmarshal(raw, &r) != nil || r.Name != nameOf(stem) || !r.TLS.Valid() {
+		return Registration{}, false
+	}
+	if r.TLS == model.DomainTLSCertificate {
+		if !isFingerprint(r.Fingerprint) {
+			slog.Warn("skipping domain registration without a certificate fingerprint", "domain", r.Name)
+			return Registration{}, false
+		}
+		r.CertFile, r.KeyFile = s.pairPaths(r.Name, r.Fingerprint)
+		if err := loadPair(r.CertFile, r.KeyFile); err != nil {
+			slog.Warn("skipping domain registration whose certificate files are missing or damaged", "domain", r.Name, "error", err)
+			return Registration{}, false
+		}
+	}
+	return r, true
 }
 
 // loadPair checks that a pair on disk loads the way Caddy's load_files will

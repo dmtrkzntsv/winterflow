@@ -492,20 +492,51 @@ func (c *ServerConfig) GetMetricsDiskInterval() time.Duration {
 	return max(d, minMetricsDiskInterval)
 }
 
-// GetIngressHTTPPort is the embedded proxy's HTTP port (default 80).
-func (c *ServerConfig) GetIngressHTTPPort() int {
-	if v, err := strconv.Atoi(os.Getenv("INGRESS_HTTP_PORT")); err == nil && v > 0 {
-		return v
+// The ingress port variables; they stay in env.
+const (
+	envIngressHTTPPort  = "INGRESS_HTTP_PORT"
+	envIngressHTTPSPort = "INGRESS_HTTPS_PORT"
+)
+
+// ingressPort reads a port variable: ok is false when it is set but not a
+// port from 1 to 65535.
+func ingressPort(name string) (port int, set, ok bool) {
+	v := strings.TrimSpace(os.Getenv(name))
+	if v == "" {
+		return 0, false, true
 	}
-	return 80
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 || n > 65535 {
+		return 0, true, false
+	}
+	return n, true, true
 }
 
-// GetIngressHTTPSPort is the embedded proxy's HTTPS port (default 443).
-func (c *ServerConfig) GetIngressHTTPSPort() int {
-	if v, err := strconv.Atoi(os.Getenv("INGRESS_HTTPS_PORT")); err == nil && v > 0 {
-		return v
+func ingressPortOr(name string, fallback int) int {
+	if p, set, ok := ingressPort(name); set && ok {
+		return p
 	}
-	return 443
+	return fallback
+}
+
+// GetIngressHTTPPort is the embedded proxy's HTTP port (default 80, also
+// for a value that is not a port).
+func (c *ServerConfig) GetIngressHTTPPort() int { return ingressPortOr(envIngressHTTPPort, 80) }
+
+// GetIngressHTTPSPort is the embedded proxy's HTTPS port (default 443, also
+// for a value that is not a port).
+func (c *ServerConfig) GetIngressHTTPSPort() int { return ingressPortOr(envIngressHTTPSPort, 443) }
+
+// IngressPortIssues names the ingress port variables that are set but not
+// a port from 1 to 65535, so their default is used.
+func (c *ServerConfig) IngressPortIssues() []string {
+	var out []string
+	for _, name := range []string{envIngressHTTPPort, envIngressHTTPSPort} {
+		if _, _, ok := ingressPort(name); !ok {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // GetIngressACMEEmail is the optional ACME account email.

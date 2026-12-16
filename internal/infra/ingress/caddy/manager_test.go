@@ -1,6 +1,7 @@
 package caddy
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -12,15 +13,22 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
+	"winterflow/internal/infra/agentsettings"
 	"winterflow/internal/infra/ingress/domains"
 	"winterflow/internal/infra/ingress/domains/certtest"
 	"winterflow/pkg/config"
 	"winterflow/pkg/logger"
+
+	caddy "github.com/caddyserver/caddy/v2"
 )
 
 // freePort grabs an ephemeral port. ssl:false only — no ACME in tests.
@@ -72,6 +80,168 @@ func getVia(t *testing.T, port int, host, path string) *http.Response {
 	return nil
 }
 
+// testEnv gives the test its own data dir and free proxy ports.
+func testEnv(t *testing.T) (dataDir string, httpPort, httpsPort int) {
+	t.Helper()
+	dataDir = t.TempDir()
+	httpPort, httpsPort = freePort(t), freePort(t)
+	t.Setenv("AGENT_DATA_DIR", dataDir)
+	t.Setenv("INGRESS_HTTP_PORT", fmt.Sprint(httpPort))
+	t.Setenv("INGRESS_HTTPS_PORT", fmt.Sprint(httpsPort))
+	t.Setenv("LOG_LEVEL", "error")
+	return dataDir, httpPort, httpsPort
+}
+
+func testLog() *logger.Logger {
+	return logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
+}
+
+// newTestManager returns a manager with its own board; Stop runs before the
+// next test touches Caddy's global state.
+func newTestManager(t *testing.T) (*Manager, *agentsettings.Board) {
+	t.Helper()
+	log := testLog()
+	b := agentsettings.NewBoard(log)
+	m := NewManager(config.NewServerConfig("standalone"), b, log)
+	t.Cleanup(m.Stop)
+	return m, b
+}
+
+func ingressOn() command.IngressSettings {
+	s := command.DefaultIngressSettings()
+	s.Enabled = true
+	return s
+}
+
+func ingressOff() command.IngressSettings { return command.DefaultIngressSettings() }
+
+func boardProblem(b *agentsettings.Board, id string) (command.Problem, bool) {
+	for _, p := range b.List() {
+		if p.ID == id {
+			return p, true
+		}
+	}
+	return command.Problem{}, false
+}
+
+// listening reports whether something accepts connections on the port.
+func listening(port int) bool {
+	c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 200*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
+}
+
+// getOnce makes one request without keep-alive; status 0 when it fails.
+func getOnce(port int, host, path string) int {
+	req, _ := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d%s", port, path), nil)
+	req.Host = host
+	client := &http.Client{
+		Timeout:       5 * time.Second,
+		Transport:     &http.Transport{DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+// serveApp writes app appID routing host to a fresh upstream, with its
+// domain registered, and returns the upstream's port.
+func serveApp(t *testing.T, dataDir, appID, host string) int {
+	t.Helper()
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "hello-from-"+appID)
+	}))
+	t.Cleanup(up.Close)
+	port := up.Listener.Addr().(*net.TCPAddr).Port
+	writeApp(t, dataDir, appID, appRouting(host, port))
+	registerDomain(t, dataDir, host, model.DomainTLSOff)
+	return port
+}
+
+func appRouting(host string, port int) string {
+	return fmt.Sprintf(`{"name":"t","ingress":{"domains":[{"domain":%q,"upstream_port":%d,"ssl":false}]}}`, host, port)
+}
+
+// waitFor polls cond for up to 5 s.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if cond() {
+			return
+		}
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+// blocker blocks the worker at one stage of its rounds while armed.
+type blocker struct {
+	stage   string
+	armed   atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+// newBlocker returns a blocker that opens at the latest when the test ends,
+// so a failed test never leaves the worker (and its Stop) waiting.
+func newBlocker(t *testing.T, stage string) *blocker {
+	b := &blocker{stage: stage, entered: make(chan struct{}, 100), release: make(chan struct{})}
+	t.Cleanup(b.open)
+	return b
+}
+
+func (b *blocker) hook(stage string) {
+	if stage != b.stage || !b.armed.Load() {
+		return
+	}
+	b.entered <- struct{}{}
+	<-b.release
+}
+
+func (b *blocker) waitEntered(t *testing.T) {
+	t.Helper()
+	select {
+	case <-b.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the worker never reached the blocked stage")
+	}
+}
+
+func (b *blocker) open() {
+	b.armed.Store(false)
+	b.once.Do(func() { close(b.release) })
+}
+
+// countLoads counts the manager's loads; they still reach Caddy.
+func countLoads(m *Manager) *atomic.Int32 {
+	var n atomic.Int32
+	m.load = func(cfg []byte, force bool) error {
+		n.Add(1)
+		return caddy.Load(cfg, force)
+	}
+	return &n
+}
+
+func (m *Manager) waiting() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.waiters)
+}
+
+func (m *Manager) roundCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.rounds
+}
+
 func TestManagerServesReloadsAndIsolates(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "hello-from-app")
@@ -79,15 +249,7 @@ func TestManagerServesReloadsAndIsolates(t *testing.T) {
 	defer upstream.Close()
 	upstreamPort := upstream.Listener.Addr().(*net.TCPAddr).Port
 
-	dataDir := t.TempDir()
-	httpPort := freePort(t)
-	httpsPort := freePort(t)
-	t.Setenv("AGENT_DATA_DIR", dataDir)
-	t.Setenv("INGRESS_ENABLED", "true")
-	t.Setenv("INGRESS_HTTP_PORT", fmt.Sprint(httpPort))
-	t.Setenv("INGRESS_HTTPS_PORT", fmt.Sprint(httpsPort))
-	t.Setenv("LOG_LEVEL", "error")
-
+	dataDir, httpPort, _ := testEnv(t)
 	appCfg := func(port int) string {
 		ing := map[string]any{
 			"name": "t",
@@ -107,17 +269,12 @@ func TestManagerServesReloadsAndIsolates(t *testing.T) {
 	// A second app with a broken config must not affect app-1.
 	writeApp(t, dataDir, "app-2", `{"name":"broken","ingress":{"domains":[{"domain":"BAD HOST","upstream_port":1}]}}`)
 
-	cfg := config.NewServerConfig("standalone")
-	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
-	m := NewManager(cfg, log)
-	t.Cleanup(m.Stop) // stop caddy before the next test touches its global state
+	m, _ := newTestManager(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if err := m.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if !m.Enabled() {
-		t.Fatal("manager not enabled after successful start")
+	m.Start(ctx, ingressOn())
+	if !m.Enabled() || !m.Status().Running {
+		t.Fatal("manager not running after a successful start")
 	}
 
 	// Proxying.
@@ -149,14 +306,12 @@ func TestManagerServesReloadsAndIsolates(t *testing.T) {
 	if warnings := m.Reload(ctx); len(warnings) != 1 { // app-2's bad fragment still warns
 		t.Fatalf("reload warnings = %v, want exactly the app-2 exclusion", warnings)
 	}
-	resp = getVia(t, httpPort, "app2.test", "/")
-	resp.Body.Close()
-	if resp.StatusCode != 200 {
-		t.Fatalf("reloaded domain not serving: %d", resp.StatusCode)
+	if got := getOnce(httpPort, "app2.test", "/"); got != 200 {
+		t.Fatalf("reloaded domain not serving: %d", got)
 	}
 }
 
-func TestManagerDisabledOnBindFailure(t *testing.T) {
+func TestApplyPortTaken(t *testing.T) {
 	// Occupy the HTTP port so caddy cannot bind it.
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -164,94 +319,686 @@ func TestManagerDisabledOnBindFailure(t *testing.T) {
 	}
 	defer l.Close()
 	taken := l.Addr().(*net.TCPAddr).Port
-
-	t.Setenv("AGENT_DATA_DIR", t.TempDir())
-	t.Setenv("INGRESS_ENABLED", "true")
+	_, _, httpsPort := testEnv(t)
 	t.Setenv("INGRESS_HTTP_PORT", fmt.Sprint(taken))
-	t.Setenv("INGRESS_HTTPS_PORT", fmt.Sprint(freePort(t)))
-	t.Setenv("LOG_LEVEL", "error")
 
-	cfg := config.NewServerConfig("standalone")
-	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
-	m := NewManager(cfg, log)
-	t.Cleanup(m.Stop) // stop caddy before the next test touches its global state
+	m, b := newTestManager(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if err := m.Start(ctx); err != nil {
-		t.Fatalf("bind failure must degrade, not error: %v", err)
+	m.Start(ctx, ingressOn())
+	if m.Enabled() || m.Status().Running {
+		t.Fatal("running despite the taken port")
 	}
-	if m.Enabled() {
-		t.Fatal("manager claims enabled despite bind failure")
+	if !m.Applied().Enabled {
+		t.Fatal("the setting itself was not kept")
+	}
+	p, ok := boardProblem(b, "ingress.running")
+	want := fmt.Sprintf("Ingress isn't running: port %d or %d is already taken by another program.", taken, httpsPort)
+	if !ok || p.Severity != command.SeverityError || p.Section != "ingress" || p.Key != "enabled" || p.Message != want {
+		t.Fatalf("problem = %+v (%v)", p, ok)
+	}
+	if st := m.Status(); st.HTTPPort != taken || st.HTTPSPort != httpsPort {
+		t.Fatalf("status = %+v", st)
 	}
 	if w := m.Reload(ctx); w != nil {
-		t.Fatalf("disabled manager Reload must no-op, got %v", w)
+		t.Fatalf("a reload of a proxy that isn't running = %v", w)
+	}
+	if m.Enabled() {
+		t.Fatal("a reload started the proxy")
+	}
+}
+
+func TestApplySameSettingsRetriesFailedStart(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	taken := l.Addr().(*net.TCPAddr).Port
+	dataDir, _, _ := testEnv(t)
+	t.Setenv("INGRESS_HTTP_PORT", fmt.Sprint(taken))
+	registerDomain(t, dataDir, "*.test", model.DomainTLSOff)
+
+	m, b := newTestManager(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.Start(ctx, ingressOn())
+	if _, ok := boardProblem(b, "ingress.running"); !ok || m.Enabled() {
+		t.Fatal("the taken port was not reported")
+	}
+	l.Close()
+	m.Apply(ingressOn())
+	if !m.Enabled() {
+		t.Fatal("the same settings did not retry the start")
+	}
+	if _, ok := boardProblem(b, "ingress.running"); ok {
+		t.Fatal("the problem stayed")
+	}
+	if got := getOnce(taken, "x.test", "/"); got != http.StatusNotFound {
+		t.Fatalf("catch-all = %d", got)
+	}
+}
+
+func TestApplyOnOffOnManyTimes(t *testing.T) {
+	dataDir, httpPort, httpsPort := testEnv(t)
+	registerDomain(t, dataDir, "*.test", model.DomainTLSOff)
+	m, b := newTestManager(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.Start(ctx, ingressOff())
+	if m.Enabled() || listening(httpPort) {
+		t.Fatal("started while off")
+	}
+	base := runtime.NumGoroutine()
+	for i := range 10 {
+		on := ingressOn()
+		on.TrustedProxies = []string{"0.0.0.0/0"}
+		m.Apply(on)
+		if !m.Enabled() || !m.Applied().Enabled {
+			t.Fatalf("round %d: not running", i)
+		}
+		if got := getOnce(httpPort, "x.test", "/"); got != http.StatusNotFound {
+			t.Fatalf("round %d: catch-all = %d", i, got)
+		}
+		if p, ok := boardProblem(b, "ingress.trusted_proxies"); !ok || p.Severity != command.SeverityWarning || p.Key != "trusted_proxies" {
+			t.Fatalf("round %d: trusting every address not reported: %+v", i, p)
+		}
+		m.Apply(ingressOff())
+		if m.Enabled() || m.Applied().Enabled {
+			t.Fatalf("round %d: still running", i)
+		}
+		if listening(httpPort) || listening(httpsPort) {
+			t.Fatalf("round %d: a port still accepts after off", i)
+		}
+		if _, ok := boardProblem(b, "ingress.trusted_proxies"); ok {
+			t.Fatalf("round %d: the warning stayed while off", i)
+		}
+	}
+	var now int
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if now = runtime.NumGoroutine(); now <= base+2 {
+			return
+		}
+	}
+	t.Fatalf("goroutines: %d before, %d after ten rounds", base, now)
+}
+
+func TestApplyChangesReachCaddy(t *testing.T) {
+	dataDir, httpPort, _ := testEnv(t)
+	registerDomain(t, dataDir, "*.tunnel.test", model.DomainTLSOff)
+	m, _ := newTestManager(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := ingressOn()
+	s.RateLimitRPS = 0 // no limit
+	m.Start(ctx, s)
+	status := func(cf string) int {
+		t.Helper()
+		req, _ := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d/", httpPort), nil)
+		req.Host = "x.tunnel.test"
+		req.Header.Set("CF-Connecting-IP", cf)
+		client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("request via caddy: %v", err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	for range 5 {
+		if got := status("198.51.100.1"); got != http.StatusNotFound {
+			t.Fatalf("without a limit: %d", got)
+		}
+	}
+
+	// A new limit applies at once.
+	s.RateLimitRPS, s.RateLimitBurst = 0.01, 1 // one token per 100s: no refill mid-test
+	m.Apply(s)
+	if a, b := status("198.51.100.1"), status("198.51.100.2"); a != http.StatusNotFound || b != http.StatusTooManyRequests {
+		t.Fatalf("with a limit, untrusted: %d, %d (want 404, 429)", a, b)
+	}
+
+	// A newly trusted proxy: the client address it forwards counts.
+	s.TrustedProxies = []string{"127.0.0.0/8"}
+	m.Apply(s)
+	if a, b := status("198.51.100.1"), status("198.51.100.2"); a != http.StatusNotFound || b != http.StatusNotFound {
+		t.Fatalf("distinct visitors behind the proxy: %d, %d", a, b)
+	}
+	if got := status("198.51.100.1"); got != http.StatusTooManyRequests {
+		t.Fatalf("a visitor behind the proxy escaped its bucket: %d", got)
+	}
+	m.Stop()
+
+	// The email reaches the loaded configuration. An automatic certificate
+	// would ask a real certificate authority, so this manager's loads are
+	// recorded instead of reaching Caddy.
+	writeApp(t, dataDir, "app-1", `{"name":"t","ingress":{"domains":[{"domain":"auto.example.com","upstream_port":1,"ssl":true}]}}`)
+	registerDomain(t, dataDir, "auto.example.com", model.DomainTLSAuto)
+	m2, _ := newTestManager(t)
+	var loaded []byte
+	m2.load = func(cfg []byte, _ bool) error { loaded = cfg; return nil }
+	m2.stop = func() error { return nil }
+	m2.Start(ctx, ingressOn())
+	s = ingressOn()
+	s.ACMEEmail = "ops@example.com"
+	m2.Apply(s)
+	if !strings.Contains(string(loaded), `"email":"ops@example.com"`) {
+		t.Fatalf("loaded = %s", loaded)
+	}
+}
+
+func TestReloadKeepsRoutingWhenFoldersMissing(t *testing.T) {
+	dataDir, httpPort, _ := testEnv(t)
+	serveApp(t, dataDir, "app-1", "app.test")
+	m, b := newTestManager(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.Start(ctx, ingressOn())
+	if got := getOnce(httpPort, "app.test", "/"); got != 200 {
+		t.Fatalf("before: %d", got)
+	}
+	for folder, why := range map[string]string{
+		"apps-data": "the apps folder is missing",
+		"domains":   "the domain list is missing",
+	} {
+		dir := filepath.Join(dataDir, folder)
+		if err := os.Rename(dir, dir+".away"); err != nil {
+			t.Fatal(err)
+		}
+		want := "Ingress kept its previous routing because " + why + "."
+		if w := m.Reload(ctx); len(w) != 1 || w[0] != want {
+			t.Fatalf("%s missing: reload = %v", folder, w)
+		}
+		if p, ok := boardProblem(b, "ingress.reload"); !ok || p.Message != want || p.Severity != command.SeverityError {
+			t.Fatalf("%s missing: problem = %+v", folder, p)
+		}
+		if got := getOnce(httpPort, "app.test", "/"); got != 200 {
+			t.Fatalf("%s missing: the app lost its route: %d", folder, got)
+		}
+		if err := os.Rename(dir+".away", dir); err != nil {
+			t.Fatal(err)
+		}
+		if w := m.Reload(ctx); len(w) != 0 {
+			t.Fatalf("%s back: reload = %v", folder, w)
+		}
+		if _, ok := boardProblem(b, "ingress.reload"); ok {
+			t.Fatalf("%s back: the problem stayed", folder)
+		}
+	}
+}
+
+func TestReloadKeepsRoutingWhenUnreadable(t *testing.T) {
+	dataDir, httpPort, _ := testEnv(t)
+	serveApp(t, dataDir, "app-1", "app.test")
+	registerDomain(t, dataDir, "other.test", model.DomainTLSOff)
+	m, b := newTestManager(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.Start(ctx, ingressOn())
+	if got := getOnce(httpPort, "app.test", "/"); got != 200 {
+		t.Fatalf("before: %d", got)
+	}
+	// A file where the folder should be can't be read by anyone.
+	breakDir := func(dir string) func() {
+		if err := os.Rename(dir, dir+".away"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dir, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return func() {
+			os.Remove(dir)
+			if err := os.Rename(dir+".away", dir); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	other := filepath.Join(dataDir, "domains", "other.test.json")
+	good, err := os.ReadFile(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, why string
+		breakIt   func() func()
+	}{
+		{"apps-data", "the apps folder can't be read", func() func() { return breakDir(filepath.Join(dataDir, "apps-data")) }},
+		{"domains", "the domain list can't be read", func() func() { return breakDir(filepath.Join(dataDir, "domains")) }},
+		{"one domain file", "the domain other.test can't be read", func() func() {
+			if err := os.WriteFile(other, []byte("{"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return func() {
+				if err := os.WriteFile(other, good, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}},
+	} {
+		restore := c.breakIt()
+		want := "Ingress kept its previous routing because " + c.why + "."
+		if w := m.Reload(ctx); len(w) != 1 || w[0] != want {
+			t.Fatalf("%s: reload = %v", c.name, w)
+		}
+		if p, ok := boardProblem(b, "ingress.reload"); !ok || p.Message != want {
+			t.Fatalf("%s: problem = %+v", c.name, p)
+		}
+		if got := getOnce(httpPort, "app.test", "/"); got != 200 {
+			t.Fatalf("%s: the app lost its route: %d", c.name, got)
+		}
+		restore()
+		if w := m.Reload(ctx); len(w) != 0 {
+			t.Fatalf("%s restored: reload = %v", c.name, w)
+		}
+	}
+	// A file with another name is still ignored.
+	if err := os.WriteFile(filepath.Join(dataDir, "domains", "notes.json.bak"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "domains", "Not A Name.json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if w := m.Reload(ctx); len(w) != 0 {
+		t.Fatalf("other files: reload = %v", w)
+	}
+}
+
+func TestReloadStartsWithWhatCanBeRead(t *testing.T) {
+	dataDir, httpPort, _ := testEnv(t)
+	serveApp(t, dataDir, "app-1", "app.test")
+	registerDomain(t, dataDir, "other.test", model.DomainTLSOff)
+	if err := os.WriteFile(filepath.Join(dataDir, "domains", "other.test.json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, b := newTestManager(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.Start(ctx, ingressOn())
+	if !m.Enabled() || getOnce(httpPort, "app.test", "/") != 200 {
+		t.Fatal("the proxy did not start with what it could read")
+	}
+	if p, ok := boardProblem(b, "ingress.reload"); !ok || p.Message != "Ingress started without some routing because the domain other.test can't be read." {
+		t.Fatalf("problem = %+v", p)
+	}
+}
+
+func TestReloadOneBadAppStillLeftOut(t *testing.T) {
+	dataDir, httpPort, _ := testEnv(t)
+	port := serveApp(t, dataDir, "app-1", "app.test")
+	m, b := newTestManager(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.Start(ctx, ingressOn())
+	writeApp(t, dataDir, "app-2", `{"name":"Broken"`)
+	writeApp(t, dataDir, "app-1", appRouting("app2.test", port))
+	registerDomain(t, dataDir, "app2.test", model.DomainTLSOff)
+	w := m.Reload(ctx)
+	if len(w) != 1 || !strings.Contains(w[0], "app app-2: unreadable config") {
+		t.Fatalf("reload = %v", w)
+	}
+	if _, ok := boardProblem(b, "ingress.reload"); ok {
+		t.Fatal("one bad app refused the reload")
+	}
+	if got := getOnce(httpPort, "app2.test", "/"); got != 200 {
+		t.Fatalf("the good app's new route: %d", got)
+	}
+}
+
+func TestReloadBusyWaitsThenRuns(t *testing.T) {
+	dataDir, httpPort, _ := testEnv(t)
+	port := serveApp(t, dataDir, "app-1", "app.test")
+	m, _ := newTestManager(t)
+	blk := newBlocker(t, "load")
+	m.hook = blk.hook
+	m.reloadWait = 300 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.Start(ctx, ingressOn())
+
+	blk.armed.Store(true)
+	applied := make(chan struct{})
+	go func() { m.Apply(ingressOn()); close(applied) }()
+	blk.waitEntered(t)
+	writeApp(t, dataDir, "app-1", appRouting("app2.test", port))
+	registerDomain(t, dataDir, "app2.test", model.DomainTLSOff)
+	began := time.Now()
+	w := m.Reload(ctx)
+	if len(w) != 1 || w[0] != "The reverse proxy is busy; the change applies as soon as it is free." {
+		t.Fatalf("busy reload = %v", w)
+	}
+	if took := time.Since(began); took < 300*time.Millisecond || took > 5*time.Second {
+		t.Fatalf("the reload waited %s", took)
+	}
+	if getOnce(httpPort, "app2.test", "/") == 200 {
+		t.Fatal("served before the worker was free")
+	}
+	blk.open()
+	<-applied
+	waitFor(t, "the new route", func() bool { return getOnce(httpPort, "app2.test", "/") == 200 })
+}
+
+func TestReloadRegisteredDuringRoundRunsNext(t *testing.T) {
+	dataDir, httpPort, _ := testEnv(t)
+	port := serveApp(t, dataDir, "app-1", "app.test")
+	m, _ := newTestManager(t)
+	blk := newBlocker(t, "load")
+	m.hook = blk.hook
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.Start(ctx, ingressOn())
+
+	blk.armed.Store(true)
+	go m.Apply(ingressOn())
+	blk.waitEntered(t) // this round read the disk before the change below
+	writeApp(t, dataDir, "app-1", appRouting("app2.test", port))
+	registerDomain(t, dataDir, "app2.test", model.DomainTLSOff)
+	before := m.roundCount()
+	got := make(chan []string, 1)
+	go func() { got <- m.Reload(ctx) }()
+	waitFor(t, "the reload to register", func() bool { return m.waiting() == 1 })
+	blk.open()
+	select {
+	case w := <-got:
+		if len(w) != 0 {
+			t.Fatalf("reload = %v", w)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the reload never returned")
+	}
+	if n := m.roundCount(); n != before+1 {
+		t.Fatalf("rounds: %d, then %d", before, n)
+	}
+	if got := getOnce(httpPort, "app2.test", "/"); got != 200 {
+		t.Fatalf("the change registered during the round: %d", got)
+	}
+}
+
+func TestReloadsCoalesce(t *testing.T) {
+	dataDir, _, _ := testEnv(t)
+	serveApp(t, dataDir, "app-1", "app.test")
+	m, _ := newTestManager(t)
+	blk := newBlocker(t, "load")
+	m.hook = blk.hook
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.Start(ctx, ingressOn())
+
+	blk.armed.Store(true)
+	go m.Apply(ingressOn())
+	blk.waitEntered(t)
+	before := m.roundCount()
+	done := make(chan []string, 20)
+	for range 20 {
+		go func() { done <- m.Reload(ctx) }()
+	}
+	waitFor(t, "20 reloads to register", func() bool { return m.waiting() == 20 })
+	blk.open()
+	for range 20 {
+		if w := <-done; len(w) != 0 {
+			t.Fatalf("reload = %v", w)
+		}
+	}
+	if n := m.roundCount(); n != before+1 {
+		t.Fatalf("20 reloads took %d rounds, want 1", n-before)
+	}
+}
+
+func TestReloadTimeoutsLeaveNoWaiters(t *testing.T) {
+	dataDir, _, _ := testEnv(t)
+	serveApp(t, dataDir, "app-1", "app.test")
+	m, _ := newTestManager(t)
+	blk := newBlocker(t, "load")
+	m.hook = blk.hook
+	m.reloadWait = 50 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.Start(ctx, ingressOn())
+
+	blk.armed.Store(true)
+	go m.Apply(ingressOn())
+	blk.waitEntered(t)
+	before := m.roundCount()
+	for range 5 {
+		if w := m.Reload(ctx); len(w) != 1 {
+			t.Fatalf("reload = %v", w)
+		}
+	}
+	gone, stop := context.WithCancel(ctx)
+	stop()
+	if w := m.Reload(gone); len(w) != 1 {
+		t.Fatalf("reload with an ended context = %v", w)
+	}
+	if n := m.waiting(); n != 0 {
+		t.Fatalf("%d waiters left", n)
+	}
+	blk.open()
+	// The work they registered still runs, once.
+	waitFor(t, "the registered reload", func() bool { return m.roundCount() == before+1 })
+	time.Sleep(100 * time.Millisecond)
+	if n := m.roundCount(); n != before+1 {
+		t.Fatalf("rounds after: %d", n-before)
+	}
+}
+
+func TestStopClosesConnections(t *testing.T) {
+	dataDir, httpPort, httpsPort := testEnv(t)
+	slowStarted := make(chan struct{})
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Upgrade") == "websocket" {
+			conn, rw, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+			rw.Flush()
+			io.Copy(conn, rw) // echo until either side closes
+			return
+		}
+		close(slowStarted)
+		time.Sleep(time.Second)
+		fmt.Fprint(w, "done")
+	}))
+	defer up.Close()
+	upPort := up.Listener.Addr().(*net.TCPAddr).Port
+	writeApp(t, dataDir, "app-1", appRouting("app.test", upPort))
+	registerDomain(t, dataDir, "app.test", model.DomainTLSOff)
+	m, _ := newTestManager(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.Start(ctx, ingressOn())
+
+	ws, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", httpPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	fmt.Fprint(ws, "GET /ws HTTP/1.1\r\nHost: app.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+	br := bufio.NewReader(ws)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("upgrade: %v %v", resp, err)
+	}
+	fmt.Fprint(ws, "ping")
+	echo := make([]byte, 4)
+	ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.ReadFull(br, echo); err != nil || string(echo) != "ping" {
+		t.Fatalf("echo: %q %v", echo, err)
+	}
+
+	slow := make(chan string, 1)
+	go func() {
+		req, _ := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d/slow", httpPort), nil)
+		req.Host = "app.test"
+		resp, err := (&http.Client{Transport: &http.Transport{DisableKeepAlives: true}}).Do(req)
+		if err != nil {
+			slow <- "error: " + err.Error()
+			return
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		slow <- string(body)
+	}()
+	<-slowStarted
+
+	m.Apply(ingressOff())
+	if listening(httpPort) || listening(httpsPort) {
+		t.Fatal("a port still accepts after off")
+	}
+	// Caddy may send a close frame first; then the connection ends.
+	ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.Copy(io.Discard, br); errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatal("the WebSocket stayed open")
+	}
+	select {
+	case got := <-slow:
+		if got != "done" {
+			t.Fatalf("the response in progress: %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the response in progress never finished")
+	}
+}
+
+func TestNothingStartsAfterShutdown(t *testing.T) {
+	t.Run("apply queued before the cancel", func(t *testing.T) {
+		_, httpPort, _ := testEnv(t)
+		m, _ := newTestManager(t)
+		loads := countLoads(m)
+		blk := newBlocker(t, "round")
+		m.hook = blk.hook
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		m.Start(ctx, ingressOff())
+
+		blk.armed.Store(true)
+		first := make(chan struct{})
+		go func() { m.Apply(ingressOff()); close(first) }()
+		blk.waitEntered(t)
+		rounds := m.roundCount()
+		queued := make(chan struct{})
+		go func() { m.Apply(ingressOn()); close(queued) }()
+		waitFor(t, "the apply to register", func() bool { return m.waiting() == 1 })
+		cancel()
+		blk.open()
+		for _, ch := range []chan struct{}{first, queued} {
+			select {
+			case <-ch:
+			case <-time.After(5 * time.Second):
+				t.Fatal("an apply never returned")
+			}
+		}
+		m.Stop()
+		if loads.Load() != 0 || m.Enabled() || listening(httpPort) {
+			t.Fatal("the proxy started after the shutdown")
+		}
+		if n := m.roundCount(); n != rounds {
+			t.Fatalf("a round was taken after the shutdown: %d, then %d", rounds, n)
+		}
+		began := time.Now()
+		m.Apply(ingressOn())
+		if m.Reload(context.Background()) != nil || time.Since(began) > time.Second {
+			t.Fatal("a closed manager did not return at once")
+		}
+	})
+	t.Run("cancel while a configuration is built", func(t *testing.T) {
+		_, httpPort, _ := testEnv(t)
+		m, _ := newTestManager(t)
+		loads := countLoads(m)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		m.hook = func(stage string) {
+			if stage == "load" {
+				cancel()
+			}
+		}
+		m.Start(ctx, ingressOff())
+		m.Apply(ingressOn())
+		m.Stop()
+		if loads.Load() != 0 || m.Enabled() || listening(httpPort) {
+			t.Fatal("the proxy started after the shutdown")
+		}
+	})
+}
+
+func TestOldManagerStopLeavesNewOneRunning(t *testing.T) {
+	dataDir, _, _ := testEnv(t)
+	registerDomain(t, dataDir, "*.test", model.DomainTLSOff)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	old, _ := newTestManager(t)
+	old.Start(ctx, ingressOn())
+	if !old.Enabled() {
+		t.Fatal("the old manager did not start")
+	}
+	httpPort := freePort(t)
+	t.Setenv("INGRESS_HTTP_PORT", fmt.Sprint(httpPort))
+	t.Setenv("INGRESS_HTTPS_PORT", fmt.Sprint(freePort(t)))
+	fresh, _ := newTestManager(t)
+	fresh.Start(ctx, ingressOn())
+	if !fresh.Enabled() {
+		t.Fatal("the new manager did not start")
+	}
+	old.Stop()
+	if got := getOnce(httpPort, "x.test", "/"); got != http.StatusNotFound || !fresh.Enabled() {
+		t.Fatalf("the old manager's stop stopped the new one: %d", got)
 	}
 }
 
 func TestManagerRespectsDisableSwitch(t *testing.T) {
 	// A free port proves the switch, not a bind failure, is what stops caddy:
 	// were it ignored, the manager would come up enabled here.
-	t.Setenv("AGENT_DATA_DIR", t.TempDir())
-	t.Setenv("INGRESS_ENABLED", "false")
-	t.Setenv("INGRESS_HTTP_PORT", fmt.Sprint(freePort(t)))
-	t.Setenv("INGRESS_HTTPS_PORT", fmt.Sprint(freePort(t)))
-	t.Setenv("LOG_LEVEL", "error")
-
-	cfg := config.NewServerConfig("standalone")
-	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
-	m := NewManager(cfg, log)
-	t.Cleanup(m.Stop) // stop caddy before the next test touches its global state
+	_, httpPort, _ := testEnv(t)
+	m, _ := newTestManager(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if err := m.Start(ctx); err != nil {
-		t.Fatalf("disabled ingress must not error: %v", err)
+	m.Start(ctx, ingressOff())
+	if m.Enabled() || listening(httpPort) {
+		t.Fatal("ingress off but the manager runs")
 	}
-	if m.Enabled() {
-		t.Fatal("INGRESS_ENABLED=false but manager reports enabled")
+}
+
+func TestManagerReportsInvalidPortVariables(t *testing.T) {
+	testEnv(t)
+	t.Setenv("INGRESS_HTTPS_PORT", "70000")
+	m, b := newTestManager(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.Start(ctx, ingressOff())
+	p, ok := boardProblem(b, "ingress.ports")
+	if !ok || p.Severity != command.SeverityWarning || p.Message != "INGRESS_HTTPS_PORT isn't a port from 1 to 65535, so ingress uses port 443." {
+		t.Fatalf("problem = %+v", p)
+	}
+	if st := m.Status(); st.HTTPSPort != 443 {
+		t.Fatalf("status = %+v", st)
 	}
 }
 
 func TestManagerRefusesPortCollisionWithAPI(t *testing.T) {
-	shared := freePort(t)
-	t.Setenv("AGENT_DATA_DIR", t.TempDir())
-	t.Setenv("INGRESS_ENABLED", "true")
-	t.Setenv("API_PORT", fmt.Sprint(shared))
-	t.Setenv("INGRESS_HTTP_PORT", fmt.Sprint(shared))
-	t.Setenv("INGRESS_HTTPS_PORT", fmt.Sprint(freePort(t)))
-	t.Setenv("LOG_LEVEL", "error")
-
-	cfg := config.NewServerConfig("standalone")
-	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
-	m := NewManager(cfg, log)
-	t.Cleanup(m.Stop) // stop caddy before the next test touches its global state
+	_, httpPort, _ := testEnv(t)
+	t.Setenv("API_PORT", fmt.Sprint(httpPort))
+	m, b := newTestManager(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if err := m.Start(ctx); err != nil {
-		t.Fatalf("collision must degrade, not error: %v", err)
-	}
+	m.Start(ctx, ingressOn())
 	if m.Enabled() {
 		t.Fatal("ingress started on the API's port")
+	}
+	p, ok := boardProblem(b, "ingress.running")
+	want := fmt.Sprintf("Ingress isn't running: INGRESS_HTTP_PORT (%d) is also the API's port (API_PORT); the proxy and the API need different ports.", httpPort)
+	if !ok || p.Message != want {
+		t.Fatalf("problem = %+v", p)
 	}
 
 	// The same ports with API_PORT unset are fine — the guard must not fire
 	// on a lone agent, which never runs the API.
 	unsetAPIPort(t)
-	m2 := NewManager(config.NewServerConfig("standalone"), log)
-	t.Cleanup(m2.Stop)
-	if err := m2.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if !m2.Enabled() {
+	m.Apply(ingressOn())
+	if !m.Enabled() {
 		t.Fatal("ingress refused to start with API_PORT unset")
 	}
-}
-
-// unsetAPIPort removes API_PORT for the test's duration (t.Setenv registers
-// the restore, then Unsetenv makes it genuinely absent rather than empty).
-func unsetAPIPort(t *testing.T) {
-	t.Helper()
-	t.Setenv("API_PORT", "")
-	_ = os.Unsetenv("API_PORT")
+	if _, ok := boardProblem(b, "ingress.running"); ok {
+		t.Fatal("the problem stayed")
+	}
 }
 
 // TestManagerServesUploadedCertificateAndCatchAll runs real Caddy with a
@@ -259,13 +1006,7 @@ func unsetAPIPort(t *testing.T) {
 // under the wildcard presents the uploaded certificate (no ACME involved),
 // and hosts no app claims answer the catch-all 404 on both servers.
 func TestManagerServesUploadedCertificateAndCatchAll(t *testing.T) {
-	dataDir := t.TempDir()
-	httpPort, httpsPort := freePort(t), freePort(t)
-	t.Setenv("AGENT_DATA_DIR", dataDir)
-	t.Setenv("INGRESS_ENABLED", "true")
-	t.Setenv("INGRESS_HTTP_PORT", fmt.Sprint(httpPort))
-	t.Setenv("INGRESS_HTTPS_PORT", fmt.Sprint(httpsPort))
-	t.Setenv("LOG_LEVEL", "error")
+	dataDir, httpPort, httpsPort := testEnv(t)
 
 	cert, key := certtest.Issue(t, time.Now().Add(90*24*time.Hour), "*.cert.test")
 	store := domains.NewStore(filepath.Join(dataDir, "domains"))
@@ -274,12 +1015,11 @@ func TestManagerServesUploadedCertificateAndCatchAll(t *testing.T) {
 	}
 	registerDomain(t, dataDir, "*.tunnel.test", model.DomainTLSOff)
 
-	m := NewManager(config.NewServerConfig("standalone"), logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"}))
-	t.Cleanup(m.Stop)
+	m, _ := newTestManager(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if err := m.Start(ctx); err != nil || !m.Enabled() {
-		t.Fatalf("start: %v, enabled %v", err, m.Enabled())
+	if m.Start(ctx, ingressOn()); !m.Enabled() {
+		t.Fatal("not running")
 	}
 
 	// Off mode: plain HTTP, unknown host under the wildcard is a clean 404.
@@ -324,13 +1064,7 @@ func TestManagerServesUploadedCertificateAndCatchAll(t *testing.T) {
 // certificate registration keep serving — Caddy refuses its whole TLS app
 // when one loaded pair is damaged, which took the ingress down.
 func TestManagerSurvivesADamagedCertificate(t *testing.T) {
-	dataDir := t.TempDir()
-	httpPort, httpsPort := freePort(t), freePort(t)
-	t.Setenv("AGENT_DATA_DIR", dataDir)
-	t.Setenv("INGRESS_ENABLED", "true")
-	t.Setenv("INGRESS_HTTP_PORT", fmt.Sprint(httpPort))
-	t.Setenv("INGRESS_HTTPS_PORT", fmt.Sprint(httpsPort))
-	t.Setenv("LOG_LEVEL", "error")
+	dataDir, httpPort, httpsPort := testEnv(t)
 
 	store := domains.NewStore(filepath.Join(dataDir, "domains"))
 	future := time.Now().Add(90 * 24 * time.Hour)
@@ -348,12 +1082,11 @@ func TestManagerSurvivesADamagedCertificate(t *testing.T) {
 	}
 	registerDomain(t, dataDir, "*.tunnel.test", model.DomainTLSOff)
 
-	m := NewManager(config.NewServerConfig("standalone"), logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"}))
-	t.Cleanup(m.Stop)
+	m, _ := newTestManager(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if err := m.Start(ctx); err != nil || !m.Enabled() {
-		t.Fatalf("start: %v, enabled %v", err, m.Enabled())
+	if m.Start(ctx, ingressOn()); !m.Enabled() {
+		t.Fatal("not running")
 	}
 
 	resp := getVia(t, httpPort, "x.tunnel.test", "/")
@@ -393,4 +1126,12 @@ func TestManagerSurvivesADamagedCertificate(t *testing.T) {
 	if st, err := handshake("x.broken.test"); err == nil {
 		t.Fatalf("the damaged registration still served %v", st.PeerCertificates[0].DNSNames)
 	}
+}
+
+// unsetAPIPort removes API_PORT for the test's duration (t.Setenv registers
+// the restore, then Unsetenv makes it genuinely absent rather than empty).
+func unsetAPIPort(t *testing.T) {
+	t.Helper()
+	t.Setenv("API_PORT", "")
+	_ = os.Unsetenv("API_PORT")
 }

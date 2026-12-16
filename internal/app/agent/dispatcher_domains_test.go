@@ -7,6 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,7 +17,9 @@ import (
 
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
+	"winterflow/internal/infra/agentsettings"
 	ingresscaddy "winterflow/internal/infra/ingress/caddy"
+	"winterflow/internal/infra/ingress/domains"
 	"winterflow/internal/infra/ingress/domains/certtest"
 	dockercompose "winterflow/internal/infra/orchestrator/docker_compose"
 	"winterflow/internal/infra/transport/grpc/proto"
@@ -114,19 +119,37 @@ func TestDispatchDomainCommandsWithoutIngress(t *testing.T) {
 	}
 }
 
+// startIngress starts a real Caddy manager on free ports, with ingress on
+// or off, for the agent's data dir already set.
+func startIngress(t *testing.T, enabled bool) (*ingresscaddy.Manager, *logger.Logger) {
+	t.Helper()
+	t.Setenv("INGRESS_HTTP_PORT", fmt.Sprint(freeTCPPort(t)))
+	t.Setenv("INGRESS_HTTPS_PORT", fmt.Sprint(freeTCPPort(t)))
+	t.Setenv("LOG_LEVEL", "error")
+	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
+	m := ingresscaddy.NewManager(config.NewServerConfig("standalone"), agentsettings.NewBoard(log), log)
+	t.Cleanup(m.Stop)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	s := command.DefaultIngressSettings()
+	s.Enabled = enabled
+	m.Start(ctx, s)
+	if m.Enabled() != enabled {
+		t.Fatalf("running = %v", m.Enabled())
+	}
+	return m, log
+}
+
 // TestDispatchDomainCreateWithRealManager runs domain.create in certificate
-// mode through the real dispatcher and Caddy manager (not started, so no
-// ports): the browser-encrypted key is decrypted, checked and stored, and
+// mode through the real dispatcher and Caddy manager: the browser-encrypted key is decrypted, checked and stored, and
 // domain.list reports the certificate.
 func TestDispatchDomainCreateWithRealManager(t *testing.T) {
 	dataDir, certDir := t.TempDir(), t.TempDir()
 	t.Setenv("AGENT_DATA_DIR", dataDir)
 	t.Setenv("HUB_CERT_DIR", certDir)
-	t.Setenv("INGRESS_ENABLED", "true")
 	pub := cryptotest.AgentKey(t, certDir)
-	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
-	cfg := config.NewServerConfig("standalone")
-	d := NewDispatcher(dockercompose.NewRepository(cfg, log), ingresscaddy.NewManager(cfg, log), log)
+	m, log := startIngress(t, true)
+	d := NewDispatcher(dockercompose.NewRepository(config.NewServerConfig("standalone"), log), m, log)
 
 	cert, key := certtest.Issue(t, time.Now().Add(30*24*time.Hour), "*.twillingate.app")
 	resp := dispatchJSON(t, d, command.TypeDomainCreate, command.CreateDomainRequest{
@@ -190,24 +213,12 @@ func freeTCPPort(t *testing.T) int {
 // changes the generated config and a plain (unforced) reload picks it up.
 func TestDomainCreateReplacingCertificateReloadsCaddy(t *testing.T) {
 	dataDir, certDir := t.TempDir(), t.TempDir()
-	httpPort, httpsPort := freeTCPPort(t), freeTCPPort(t)
 	t.Setenv("AGENT_DATA_DIR", dataDir)
 	t.Setenv("HUB_CERT_DIR", certDir)
-	t.Setenv("INGRESS_ENABLED", "true")
-	t.Setenv("INGRESS_HTTP_PORT", fmt.Sprint(httpPort))
-	t.Setenv("INGRESS_HTTPS_PORT", fmt.Sprint(httpsPort))
-	t.Setenv("LOG_LEVEL", "error")
 	pub := cryptotest.AgentKey(t, certDir)
-	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
-	cfg := config.NewServerConfig("standalone")
-	m := ingresscaddy.NewManager(cfg, log)
-	t.Cleanup(m.Stop)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	if err := m.Start(ctx); err != nil || !m.Enabled() {
-		t.Fatalf("start: %v, enabled %v", err, m.Enabled())
-	}
-	d := NewDispatcher(dockercompose.NewRepository(cfg, log), m, log)
+	m, log := startIngress(t, true)
+	httpsPort := m.Status().HTTPSPort
+	d := NewDispatcher(dockercompose.NewRepository(config.NewServerConfig("standalone"), log), m, log)
 
 	// Caddy's certificate cache is process-global and survives caddy.Stop,
 	// so a fixed name would let a previous run's (-count=N) certificate
@@ -236,4 +247,76 @@ func TestDomainCreateReplacingCertificateReloadsCaddy(t *testing.T) {
 		t.Fatalf("after replacing the certificate Caddy still serves NotAfter %s, want %s (first was %s)", got, second, first)
 	}
 	t.Logf("served NotAfter: first %s, after replacement %s", first, second)
+}
+
+// TestDomainChangeRefusedWhenFolderMissing: a domain change while the
+// domain list or the apps folder is gone would recreate the list with one
+// entry and drop every other route at the next reload, so it is refused and
+// nothing changes.
+func TestDomainChangeRefusedWhenFolderMissing(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Setenv("AGENT_DATA_DIR", dataDir)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "app") }))
+	defer up.Close()
+	appDir := filepath.Join(dataDir, "apps-data", "app-1", ".winterflow")
+	if err := os.MkdirAll(appDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgJSON := fmt.Sprintf(`{"name":"Shop","ingress":{"domains":[{"domain":"app.test","upstream_port":%d}]}}`, up.Listener.Addr().(*net.TCPAddr).Port)
+	if err := os.WriteFile(filepath.Join(appDir, "config.json"), []byte(cfgJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := domains.NewStore(filepath.Join(dataDir, "domains")).Put("app.test", model.DomainTLSOff, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	m, log := startIngress(t, true)
+	d := NewDispatcher(dockercompose.NewRepository(config.NewServerConfig("standalone"), log), m, log)
+	httpPort := m.Status().HTTPPort
+	served := func() int {
+		req, _ := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d/", httpPort), nil)
+		req.Host = "app.test"
+		resp, err := (&http.Client{Transport: &http.Transport{DisableKeepAlives: true}}).Do(req)
+		if err != nil {
+			return 0
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if got := served(); got != 200 {
+		t.Fatalf("before: %d", got)
+	}
+	const refused = "The server's domain list can't be read; nothing was changed."
+
+	domainsDir := filepath.Join(dataDir, "domains")
+	if err := os.Rename(domainsDir, domainsDir+".away"); err != nil {
+		t.Fatal(err)
+	}
+	resp := dispatchJSON(t, d, command.TypeDomainCreate, command.CreateDomainRequest{Name: "other.test", TLS: model.DomainTLSOff})
+	if resp.Base.ResponseCode == proto.ResponseCode_RESPONSE_CODE_SUCCESS || resp.Base.Detail != refused {
+		t.Fatalf("create without the domain list = %+v", resp.Base)
+	}
+	if _, err := os.Stat(domainsDir); !os.IsNotExist(err) {
+		t.Fatalf("the domain list was recreated: %v", err)
+	}
+	if got := served(); got != 200 {
+		t.Fatalf("the app lost its route: %d", got)
+	}
+	if err := os.Rename(domainsDir+".away", domainsDir); err != nil {
+		t.Fatal(err)
+	}
+
+	appsData := filepath.Join(dataDir, "apps-data")
+	if err := os.Rename(appsData, appsData+".away"); err != nil {
+		t.Fatal(err)
+	}
+	resp = dispatchJSON(t, d, command.TypeDomainDelete, command.DeleteDomainRequest{Name: "app.test"})
+	if resp.Base.ResponseCode == proto.ResponseCode_RESPONSE_CODE_SUCCESS || resp.Base.Detail != refused {
+		t.Fatalf("delete without the apps folder = %+v", resp.Base)
+	}
+	if _, err := os.Stat(filepath.Join(domainsDir, "app.test.json")); err != nil {
+		t.Fatalf("the domain went: %v", err)
+	}
+	if got := served(); got != 200 {
+		t.Fatalf("the app lost its route: %d", got)
+	}
 }

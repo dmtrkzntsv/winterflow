@@ -48,7 +48,7 @@ type Options struct {
 	// host.
 	RateLimitRPS   float64
 	RateLimitBurst int
-	// TrustedProxies (INGRESS_TRUSTED_PROXIES) are the CIDRs or IPs whose
+	// TrustedProxies (the setting trusted_proxies) are the CIDRs or IPs whose
 	// CF-Connecting-IP / X-Forwarded-For headers Caddy believes for the
 	// client IP the throttle keys on. Invalid entries are dropped with a
 	// warning (fail closed: never trusted).
@@ -250,7 +250,7 @@ func throttle(opts Options) (rt route, ok bool) {
 	}}}, true
 }
 
-// trustedRanges splits INGRESS_TRUSTED_PROXIES entries into the CIDRs/IPs
+// trustedRanges splits trusted_proxies entries into the CIDRs/IPs
 // Caddy accepts (normalized to prefixes) and the ones it would reject.
 func trustedRanges(entries []string) (valid, bad []string) {
 	for _, e := range entries {
@@ -267,7 +267,22 @@ func trustedRanges(entries []string) (valid, bad []string) {
 	return valid, bad
 }
 
-// BuildConfig merges per-app ingress fragments into one Caddy config, placing
+// built is one generated Caddy configuration: its JSON, the warnings about
+// routing left out, and the hostnames that get certificates automatically
+// (the ACME subjects).
+type built struct {
+	JSON      []byte
+	Warnings  []string
+	ACMEHosts []string
+}
+
+// BuildConfig is build that answers the JSON and the warnings.
+func BuildConfig(apps []AppIngress, regs []domains.Registration, opts Options) ([]byte, []string, error) {
+	b, err := build(apps, regs, opts)
+	return b.JSON, b.Warnings, err
+}
+
+// build merges per-app ingress fragments into one Caddy config, placing
 // each hostname by the TLS mode of the registration that wins it (exact over
 // wildcard): auto and certificate on the HTTPS server, off on the HTTP
 // server; only auto hosts are ACME subjects. A hostname no registration
@@ -275,7 +290,7 @@ func trustedRanges(entries []string) (valid, bad []string) {
 // failures and cross-app duplicates are warnings too, never errors: one
 // app's bad routing must not take down another's. Apps are processed in
 // sorted-AppID order so duplicate resolution is deterministic.
-func BuildConfig(apps []AppIngress, regs []domains.Registration, opts Options) ([]byte, []string, error) {
+func build(apps []AppIngress, regs []domains.Registration, opts Options) (built, error) {
 	httpPort, httpsPort := opts.HTTPPort, opts.HTTPSPort
 	if httpPort == 0 {
 		httpPort = 80
@@ -370,7 +385,7 @@ func BuildConfig(apps []AppIngress, regs []domains.Registration, opts Options) (
 
 	trusted, bad := trustedRanges(opts.TrustedProxies)
 	for _, b := range bad {
-		warnings = append(warnings, fmt.Sprintf("INGRESS_TRUSTED_PROXIES: ignoring %q: not an IP or CIDR", b))
+		warnings = append(warnings, fmt.Sprintf("trusted proxies: ignoring %q: not an IP or CIDR", b))
 	}
 
 	httpsServer := &httpServer{Listen: []string{":" + strconv.Itoa(httpsPort)}, Routes: httpsRoutes}
@@ -433,7 +448,7 @@ func BuildConfig(apps []AppIngress, regs []domains.Registration, opts Options) (
 	}
 	raw, err := json.Marshal(cfg)
 	if err != nil {
-		return nil, warnings, err
+		return built{Warnings: warnings}, err
 	}
-	return raw, warnings, nil
+	return built{JSON: raw, Warnings: warnings, ACMEHosts: acmeSubjects}, nil
 }

@@ -13,9 +13,16 @@ import (
 	"winterflow/pkg/crypto"
 )
 
-// ErrIngressDisabled refuses domain mutations on an agent started with
-// INGRESS_ENABLED=false: there is no proxy to apply them to.
+// ErrIngressDisabled refuses domain mutations while the ingress setting is
+// off: there is no proxy to apply them to.
 var ErrIngressDisabled = errors.New("ingress is disabled on this server")
+
+// ErrDomainListUnreadable refuses a domain change while the domain list, a
+// registration in it or the apps folder can't be read, or a folder is
+// missing although the running configuration has routing from it: the
+// change would recreate the list with one entry, and the next reload would
+// drop every other domain.
+var ErrDomainListUnreadable = errors.New("The server's domain list can't be read; nothing was changed.")
 
 // seedDomains is the upgrade path: on the first start without a domains/
 // dir, register every hostname existing apps use as an exact registration —
@@ -27,7 +34,7 @@ func (m *Manager) seedDomains() {
 	if m.domains.Exists() {
 		return
 	}
-	apps, warnings, err := m.readApps()
+	apps, warnings, _, err := m.readApps()
 	if err != nil {
 		m.log.Warn("ingress: apps-data unreadable, domain registrations not seeded (retried on the next start)", "error", err)
 		return
@@ -106,7 +113,7 @@ func (m *Manager) ListDomains(context.Context) ([]command.Domain, error) {
 	if err != nil {
 		return nil, err
 	}
-	apps, _ := m.scanApps()
+	apps, _, _, _ := m.readApps()
 	users := domainUsers(apps, regs)
 	out := make([]command.Domain, 0, len(regs))
 	for _, r := range regs {
@@ -120,7 +127,7 @@ func (m *Manager) ListDomains(context.Context) ([]command.Domain, error) {
 // the store checks the pair (match, coverage, expiry) before writing
 // anything. The caller reloads the proxy.
 func (m *Manager) CreateDomain(ctx context.Context, in command.CreateDomainRequest) (command.Domain, error) {
-	if !m.cfg.IsIngressEnabled() {
+	if !m.Applied().Enabled {
 		return command.Domain{}, ErrIngressDisabled
 	}
 	var cert, key []byte
@@ -134,6 +141,10 @@ func (m *Manager) CreateDomain(ctx context.Context, in command.CreateDomainReque
 	if err := ctx.Err(); err != nil {
 		return command.Domain{}, err
 	}
+	d, err := m.readForChange()
+	if err != nil {
+		return command.Domain{}, err
+	}
 	reg, err := m.domains.Put(in.Name, in.TLS, cert, key)
 	if err != nil {
 		return command.Domain{}, err
@@ -143,8 +154,19 @@ func (m *Manager) CreateDomain(ctx context.Context, in command.CreateDomainReque
 	if err != nil {
 		regs = []domains.Registration{reg}
 	}
-	apps, _ := m.scanApps()
-	return describe(reg, domainUsers(apps, regs)[reg.Name]), nil
+	return describe(reg, domainUsers(d.apps, regs)[reg.Name]), nil
+}
+
+// readForChange reads the apps and domains for a domain change, refusing
+// with ErrDomainListUnreadable when a reload would have to keep the
+// previous routing.
+func (m *Manager) readForChange() (disk, error) {
+	d := m.readDisk()
+	if d.refusal != "" {
+		m.log.Warn("ingress: domain change refused because " + d.refusal)
+		return d, ErrDomainListUnreadable
+	}
+	return d, nil
 }
 
 // orphanedBy returns the apps (in scan order) with a hostname that name wins
@@ -178,21 +200,17 @@ func orphanedBy(apps []AppIngress, regs []domains.Registration, name string) []A
 // closed: when apps-data or an app's config can't be read, it can't tell
 // whether the name is in use, so it refuses too.
 func (m *Manager) DeleteDomain(_ context.Context, name string) error {
-	if !m.cfg.IsIngressEnabled() {
+	if !m.Applied().Enabled {
 		return ErrIngressDisabled
 	}
-	regs, err := m.domains.List()
+	d, err := m.readForChange()
 	if err != nil {
 		return err
 	}
-	apps, warnings, err := m.readApps()
-	if err == nil && len(warnings) > 0 {
-		err = errors.New(strings.Join(warnings, "; "))
+	if len(d.warnings) > 0 {
+		return fmt.Errorf("cannot remove %s: the apps using it can't be checked: %s", name, strings.Join(d.warnings, "; "))
 	}
-	if err != nil {
-		return fmt.Errorf("cannot remove %s: the apps using it can't be checked: %w", name, err)
-	}
-	if users := orphanedBy(apps, regs, name); len(users) > 0 {
+	if users := orphanedBy(d.apps, d.regs, name); len(users) > 0 {
 		names := make([]string, 0, len(users))
 		for _, a := range users {
 			names = append(names, a.label())

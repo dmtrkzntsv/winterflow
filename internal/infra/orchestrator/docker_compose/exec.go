@@ -343,11 +343,11 @@ func (r *Repository) GetSettings() command.SettingsResponse {
 
 // SaveSettings replaces the sections given and answers the settings saved.
 func (r *Repository) SaveSettings(in command.SettingsSaveRequest) (command.SettingsResponse, error) {
-	set, err := r.settings.Save(in)
+	snap, err := r.settings.Save(in)
 	if err != nil {
 		return command.SettingsResponse{}, err
 	}
-	return command.SettingsResponse{Settings: set}, nil
+	return command.SettingsResponse{Settings: snap.Values.Settings()}, nil
 }
 
 // stopAppRuns stops the app's live runs, all at once and within

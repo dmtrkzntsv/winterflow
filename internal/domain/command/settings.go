@@ -201,13 +201,14 @@ func validateACMEEmail(s string) error {
 	return nil
 }
 
-// parseProxy reads an IP address or a CIDR as a prefix.
+// parseProxy reads an IP address or a CIDR as a prefix. An address with a
+// zone (fe80::1%eth0) is refused, as Caddy refuses it.
 func parseProxy(s string) (netip.Prefix, bool) {
 	if p, err := netip.ParsePrefix(s); err == nil {
 		return p, true
 	}
 	a, err := netip.ParseAddr(s)
-	if err != nil {
+	if err != nil || a.Zone() != "" {
 		return netip.Prefix{}, false
 	}
 	return netip.PrefixFrom(a, a.BitLen()), true

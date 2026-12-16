@@ -98,6 +98,7 @@ func TestSettingsBounds(t *testing.T) {
 		{"201 proxies", ingress(func(s *IngressSettings) { s.TrustedProxies = proxies(201) })},
 		{"proxy nope", ingress(func(s *IngressSettings) { s.TrustedProxies = []string{"10.0.0.1", "nope"} })},
 		{"proxy empty", ingress(func(s *IngressSettings) { s.TrustedProxies = []string{""} })},
+		{"proxy with a zone", ingress(func(s *IngressSettings) { s.TrustedProxies = []string{"fe80::1%eth0"} })},
 		{"email with name", ingress(func(s *IngressSettings) { s.ACMEEmail = "A <a@b.co>" })},
 		{"email list", ingress(func(s *IngressSettings) { s.ACMEEmail = "a@b.co,c@d.co" })},
 		{"email placeholder", ingress(func(s *IngressSettings) { s.ACMEEmail = "{env.X}@b.co" })},

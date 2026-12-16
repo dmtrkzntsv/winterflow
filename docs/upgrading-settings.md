@@ -64,7 +64,7 @@ Open **Settings → Server → Agent** once after the update.
 Once the copy worked, the top of the Agent page lists the lines that are
 still set, for example:
 
-> `INGRESS_ENABLED` and `BACKUP_RETENTION_DAYS` are still set in the server's
+> INGRESS_ENABLED and BACKUP_RETENTION_DAYS are still set in the server's
 > environment but no longer used. Change these options here; you can remove
 > those lines.
 
@@ -109,6 +109,18 @@ The other options (`METRICS_ENABLED`, `METRICS_DISK_INTERVAL`,
 `INGRESS_RATE_LIMIT_BURST`, `INGRESS_TRUSTED_PROXIES`) are worth setting the
 same way if you changed them.
 
+**Upgrading again after going back.** The older release leaves
+`settings.json` where it is, so the next upgrade uses it again at once, with
+the values it had before you went back. Env changes made in between don't
+carry over, and that can delete backups: if the Backups section said 30 days
+and, while downgraded, you set `BACKUP_RETENTION_DAYS=0` to keep everything,
+the copies older than 30 days are deleted at the first backup run or daily
+cleanup after the upgrade. So before upgrading again, either set the
+retention you want in `settings.json` (`"backups": {"retention_days": ...}`),
+or delete both `settings.json` and `settings.last-good.json` so the env lines
+are copied again. Deleting them also resets the limits for app commands to
+their defaults.
+
 ## Good to know
 
 - **A mistake in `settings.json`.** The file is meant to be changed from the
@@ -120,6 +132,16 @@ same way if you changed them.
   itself, no old backup is deleted; backups keep running and the page says
   that cleanup is paused. A hand edit of the ingress or monitoring settings
   applies at the next restart, or when that section is saved in the web UI.
+- **Both files unusable.** If `settings.json` lacks the server's settings (or
+  is broken) and `settings.last-good.json` exists but can't be read either,
+  Winterflow doesn't copy the env lines into the file again, but uses their
+  values in memory where the file has none, so the ingress stays as the env
+  lines say. The page says "Neither settings.json nor its last good copy can
+  be used, so the environment's values are used where they are set." Keep
+  those lines, check each section and save it; once all of them are saved
+  the last good copy is written again. Old backups aren't deleted until then.
+  If `settings.json` itself is broken, fix it or delete it first: saving is
+  refused while it is broken, and without it the env values still apply.
 - **Deleting both files starts over.** If both `settings.json` and
   `settings.last-good.json` are deleted, the next start looks like the first
   one: the settings are copied from the env lines again, or set to the
@@ -133,6 +155,9 @@ same way if you changed them.
   server with no apps. Saving an app at that moment drops the other apps'
   domains from the ingress until the disk is back. When it is, restart
   Winterflow so the ingress reads every app again.
+- **Problems after a restart.** A certificate or disk scan problem lives in
+  Winterflow's memory. After a restart one that still holds shows in the
+  Inbox as resolved, then as a new entry once it happens again.
 - **Monitoring off.** Turning metrics off stops the charts (their history
   stays) and quietly ends that server's alerts on measurements (CPU, memory,
   disk, load, bandwidth, temperature, for the server and its apps), without a

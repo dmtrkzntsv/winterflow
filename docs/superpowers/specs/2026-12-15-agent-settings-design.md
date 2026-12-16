@@ -90,6 +90,20 @@ the rest of the file.
 - It runs once: a later change to an env line does nothing.
 - A section or file that disappears later is **not** copied from env again; it
   comes back from the last good copy.
+- A last good copy that exists but can't be used (unreadable, not JSON, or
+  holding none of the four sections) still counts as "copied once", so env is
+  never written into `settings.json` again, not at a start, a read or a save
+  of other sections. Wherever a value would come from that copy, env's value
+  stands in for it in memory, then the default, also after a restart and for
+  the sections still missing after one was saved. While that is so the error
+  `file.lost` says "Neither settings.json nor its last good copy can be used,
+  so the environment's values are used where they are set. Keep those lines,
+  then check and save each section here." (for a broken `settings.json`: fix
+  it or remove it first, since saves are refused; without it env still
+  applies), `env.unused` is not reported, and the section and value warnings
+  name the environment as the source. Retention still counts as clean only
+  when read from `settings.json`, so cleanup stays paused. Once a save leaves
+  the four sections clean, the last good copy is written again and this ends.
 - What is copied is what the agent **runs with today**. A negative retention or
   a malformed port range copies the default, an unusable trusted proxy is left
   out and the others kept, a disk interval under 5 minutes becomes 5. Anything
@@ -105,7 +119,7 @@ the rest of the file.
 Once copied, env variables of moved options that are still set are reported at
 every start and on the settings page:
 
-> `INGRESS_ENABLED` and `BACKUP_RETENTION_DAYS` are still set in the server's
+> INGRESS_ENABLED and BACKUP_RETENTION_DAYS are still set in the server's
 > environment but no longer used. Change these options here; you can remove
 > those lines.
 
@@ -227,6 +241,8 @@ shows the first 50 of a section.
 | What is wrong | Severity |
 |---|---|
 | The file can't be read, parsed or written; cleanup of old backups is paused | error |
+| Neither the file nor its last good copy can be used, so env stands in (`file.lost`) | error |
+| The last good copy can't be written (`file.last_good`) | warning |
 | A value or section in the file is missing or unusable | warning |
 | An env value was changed or left out when copied, until its line is removed | warning |
 | Env lines that are no longer used | info |
@@ -283,6 +299,9 @@ updates the browser.
   at the moment a problem changes, it can write a needless resolved and started
   pair; the next event, within a minute, settles on the right state. A sequence
   by clock isn't used, because small boards boot with a wrong clock.
+- **Known limit:** certificate and disk scan problems live in the agent's
+  memory. After an agent restart one that still holds is gone until it
+  happens again, so the Inbox shows it resolved, then as a new entry.
 - An offline server's problems stay as last known. A server whose agent went
   back to a version without these settings has its problems removed without an
   entry.

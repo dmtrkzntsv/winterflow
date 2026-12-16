@@ -93,9 +93,10 @@ func (r *Repository) ListRestorePoints(ctx context.Context, appID, name string) 
 		if err != nil {
 			return nil, err
 		}
+		days, _ := r.settings.Retention()
 		out := []command.RestorePoint{}
 		for _, p := range layout.Complete(points) {
-			out = append(out, p.Info(r.cfg.GetBackupRetentionDays()))
+			out = append(out, p.Info(days))
 		}
 		return out, nil
 	})

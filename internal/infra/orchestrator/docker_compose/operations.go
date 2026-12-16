@@ -103,6 +103,9 @@ func (r *Repository) save(app command.AppPayload, forDeploy bool) (string, []str
 	if err != nil {
 		return "", nil, err
 	}
+	if _, err := os.Stat(r.cfg.GetAppsDataDir()); errors.Is(err, fs.ErrNotExist) {
+		return "", nil, ErrAppsFolderMissing
+	}
 	dir := r.appDataDir(app.AppID)
 	_, statErr := os.Stat(dir)
 	created := errors.Is(statErr, fs.ErrNotExist) // this save creates the app's folder
@@ -125,7 +128,7 @@ func (r *Repository) save(app command.AppPayload, forDeploy bool) (string, []str
 			unlock()
 		}
 	}()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := makeAppDir(dir); err != nil {
 		return "", nil, err
 	}
 	if err := gitEnsure(dir); err != nil {
@@ -186,6 +189,25 @@ func (r *Repository) save(app command.AppPayload, forDeploy bool) (string, []str
 	return hash, warnings, nil
 }
 
+// ErrAppsFolderMissing refuses a save while the apps folder is gone. It is
+// made once at start, so a folder missing later is a disk that is no longer
+// mounted: made again, it would hold only the app being saved, and the next
+// ingress reload would drop every other site.
+var ErrAppsFolderMissing = errors.New("The apps folder is missing; check that its disk is mounted.")
+
+// makeAppDir makes an app's folder inside the apps folder (an existing one
+// is fine), never the apps folder itself.
+func makeAppDir(dir string) error {
+	err := os.Mkdir(dir, 0o755)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return ErrAppsFolderMissing
+	case err == nil || errors.Is(err, fs.ErrExist):
+		return nil
+	}
+	return err
+}
+
 // payloadSourceSpec is the source configuration of the config blob a save
 // carries; nil for an editor-authored app (or an unreadable blob, which
 // writeAppStore and cleanBackups then report).
@@ -211,7 +233,7 @@ func (r *Repository) syncSourceForSave(dir string, app command.AppPayload, spec 
 		}
 		token = r.decryptSourceToken(ct)
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := makeAppDir(dir); err != nil {
 		return err
 	}
 	unlock, _ := r.lockSource(context.Background(), app.AppID)

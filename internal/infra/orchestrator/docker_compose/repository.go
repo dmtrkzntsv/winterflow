@@ -20,7 +20,8 @@
 //	backups/state.json           -- the backup scheduler's state
 //	backups/tmp/                 -- restore downloads (removed after each restore)
 //	exec/{appID}/                -- app command runs: records and output (0600)
-//	settings.json                -- the agent's settings (exec limits)
+//	settings.json                -- the agent's settings
+//	settings.last-good.json      -- the last of them that read clean
 //
 // The folder IS the deployment: compose runs in it directly, every save is a
 // commit, and rollbacks restore old trees as new commits.
@@ -225,8 +226,16 @@ func NewRepository(cfg *config.ServerConfig, log *logger.Logger) *Repository {
 	}
 	r.runningProjects = r.composeProjectsUp
 	r.redeploy = r.deploy
+	// The apps folder is made here only: a save never makes it again.
+	if err := os.MkdirAll(cfg.GetAppsDataDir(), 0o755); err != nil {
+		log.Warn("create the apps folder", "path", cfg.GetAppsDataDir(), "error", err)
+	}
 	return r
 }
+
+// Settings is the agent's settings file. Its Init runs once at start, before
+// anything reads a setting.
+func (r *Repository) Settings() *agentsettings.Store { return r.settings }
 
 // forgetApp drops an app's in-memory bookkeeping after deletion, first
 // closing the run registry to it (its runs stopped and removed). The

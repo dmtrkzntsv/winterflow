@@ -118,13 +118,14 @@ func New(dataDir string) *Store {
 // them), writes them from env in one write. It runs once, before anything
 // reads a setting; later calls do nothing.
 func (s *Store) Init(lookup func(string) (string, bool)) {
+	env := FromEnv(lookup) // before the lock: lookup is the caller's
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.inited {
 		return
 	}
 	s.inited = true
-	s.env = FromEnv(lookup)
+	s.env = env
 	f := s.readFile()
 	if s.settle(&f, true) {
 		s.keepLastGood(f)

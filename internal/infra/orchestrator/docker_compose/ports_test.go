@@ -46,8 +46,8 @@ func exposePayload(appID, compose, extra string) command.AppPayload {
 // that refuses the ports in busy (and records what it was asked).
 func portRepo(t *testing.T, busy ...int) (*Repository, *[]int) {
 	t.Helper()
-	t.Setenv("EXPOSE_PORT_RANGE", "31000-31009")
 	r := newTestRepo(t)
+	setSetting(t, r, "ports", `{"low":31000,"high":31009}`)
 	var mu sync.Mutex
 	var probed []int
 	r.probePort = func(_ string, port int, _ string) error {
@@ -89,6 +89,30 @@ func TestSavedExposeEntriesGetPortsFromTheRange(t *testing.T) {
 	}
 	if got := portsOf(t, r, "app-1"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("committed ports = %+v", got)
+	}
+}
+
+// The range comes from settings.json, read for each port given out: a new
+// range serves the next app, and apps keep the ports they hold.
+func TestPortRangeFromSettings(t *testing.T) {
+	r, _ := portRepo(t)
+	if _, err := r.saveWithoutDeploy(exposePayload("app-1", exposeCompose, "")); err != nil {
+		t.Fatal(err)
+	}
+	first := portsOf(t, r, "app-1")
+	setSetting(t, r, "ports", `{"low":32000,"high":32009}`)
+	if _, err := r.saveWithoutDeploy(exposePayload("app-2", exposeCompose, "")); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]model.PortAllocation{"app:8080/http": {Host: 32000}, "db:5432/tcp": {Host: 32001}}
+	if got := portsOf(t, r, "app-2"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("ports = %+v", got)
+	}
+	if _, err := r.saveWithoutDeploy(exposePayload("app-1", exposeCompose, "")); err != nil {
+		t.Fatal(err)
+	}
+	if got := portsOf(t, r, "app-1"); !reflect.DeepEqual(got, first) || first["app:8080/http"].Host != 31000 {
+		t.Fatalf("held ports moved: %+v -> %+v", first, got)
 	}
 }
 
@@ -150,7 +174,7 @@ func TestPortsDoNotCollideBetweenApps(t *testing.T) {
 func TestRangeExhausted(t *testing.T) {
 	r, _ := portRepo(t, 31000, 31001, 31002, 31003, 31004, 31005, 31006, 31007, 31008)
 	_, err := r.saveWithoutDeploy(exposePayload("app-1", exposeCompose, ""))
-	if err == nil || !strings.Contains(err.Error(), "db:5432/tcp: no free port left in EXPOSE_PORT_RANGE 31000-31009") {
+	if err == nil || !strings.Contains(err.Error(), "db:5432/tcp: no free port left in the app port range 31000-31009; widen it in the server's Settings, Agent, App ports") {
 		t.Fatalf("err = %v", err)
 	}
 	if r.appExists("app-1") {

@@ -129,13 +129,13 @@ func TestSweepDeleted(t *testing.T) {
 	}
 
 	// No ceiling: no sweep.
-	t.Setenv("BACKUP_RETENTION_DAYS", "0")
+	setSetting(t, b.Repository, "backups", `{"retention_days":0}`)
 	putPoint(t, b.disk, "gone-1", "db", now.Add(-900*day), command.PointScheduled)
 	if problems := b.SweepDeleted(context.Background()); problems != nil || len(b.stored(t)) != len(want)+2 {
 		t.Fatalf("swept with no ceiling: %v %v", problems, b.stored(t))
 	}
 	// A storage that can't be opened is reported.
-	t.Setenv("BACKUP_RETENTION_DAYS", "30")
+	setSetting(t, b.Repository, "backups", `{"retention_days":30}`)
 	if err := os.RemoveAll(b.disk); err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestOrphans(t *testing.T) {
 // app.get reports where a new backup can point and the server's ceiling.
 func TestGetAppReportsBackupTargets(t *testing.T) {
 	b := newBackupRepo(t)
-	t.Setenv("BACKUP_RETENTION_DAYS", "90")
+	setSetting(t, b.Repository, "backups", `{"retention_days":90}`)
 	resp, err := b.GetApp(context.Background(), "app-1")
 	if err != nil {
 		t.Fatal(err)

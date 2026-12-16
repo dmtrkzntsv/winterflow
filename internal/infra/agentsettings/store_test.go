@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"winterflow/internal/domain/command"
 )
@@ -605,10 +606,19 @@ func TestSectionRemovedLater(t *testing.T) {
 
 func TestBothFilesRemoved(t *testing.T) {
 	dir := t.TempDir()
-	initStore(t, dir, copyEnv)
+	running := initStore(t, dir, copyEnv)
 	for _, name := range []string{FileName, LastGoodFileName} {
 		if err := os.Remove(filepath.Join(dir, name)); err != nil {
 			t.Fatal(err)
+		}
+	}
+	// The store already running never copies from env again: the defaults.
+	if snap := running.Load(); !reflect.DeepEqual(snap.Values, defaultValues()) || snap.RetentionClean {
+		t.Fatalf("running store: %+v", snap)
+	}
+	for _, name := range []string{FileName, LastGoodFileName} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s written by a load: %v", name, err)
 		}
 	}
 	snap := initStore(t, dir, otherEnv).Load()
@@ -627,6 +637,44 @@ func TestBothFilesRemoved(t *testing.T) {
 	if p := problem(initStore(t, dir, nil).Load(), "file.created"); !strings.Contains(p.Message, "default") {
 		t.Fatalf("created = %+v", p)
 	}
+}
+
+// settings.json gone but the last good copy kept: a fresh store does not
+// copy from env, and the last good values apply.
+func TestFileRemovedLastGoodKept(t *testing.T) {
+	dir := t.TempDir()
+	initStore(t, dir, copyEnv)
+	if err := os.Remove(filepath.Join(dir, FileName)); err != nil {
+		t.Fatal(err)
+	}
+	snap := initStore(t, dir, otherEnv).Load()
+	sameServer(t, snap.Values, copied())
+	if hasProblem(snap, "file.created") || hasProblem(snap, "file.copy") || snap.RetentionClean {
+		t.Fatalf("snapshot = %+v", snap)
+	}
+	if _, err := os.Stat(filepath.Join(dir, FileName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("settings.json written: %v", err)
+	}
+}
+
+// Init reads env before it takes the store's lock: a lookup that reads the
+// store does not deadlock.
+func TestInitReadsEnvOutsideTheLock(t *testing.T) {
+	s := New(t.TempDir())
+	done := make(chan struct{})
+	go func() {
+		s.Init(func(name string) (string, bool) {
+			s.Load()
+			return copyEnv[name], copyEnv[name] != ""
+		})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Init holds the lock while it reads env")
+	}
+	sameServer(t, s.Load().Values, copied())
 }
 
 func TestBadValueNeverBecomesLastGood(t *testing.T) {

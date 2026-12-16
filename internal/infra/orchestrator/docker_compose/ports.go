@@ -111,8 +111,8 @@ func (r *Repository) ensurePortIndex() {
 // entry keeps its previous port (prev: what the app had before this
 // change, or what a rolled-back revision had) unless another app holds it
 // now or, new to the app, the probe finds it busy. The rest get the first
-// free port of EXPOSE_PORT_RANGE. Entries the compose file no longer has
-// lose their port. One server-wide lock serializes allocations and keeps
+// free port of the settings' app port range, read at each allocation.
+// Entries the compose file no longer has lose their port. One server-wide lock serializes allocations and keeps
 // the index of every app's ports in step; ports the app already holds are
 // never probed (its own containers hold them).
 func (r *Repository) syncPorts(appID, dir string, entries []xwinterflow.Expose, prev, pins map[string]model.PortAllocation) error {
@@ -156,7 +156,8 @@ func (r *Repository) syncPorts(appID, dir string, entries []xwinterflow.Expose, 
 		next[e.ID()] = model.PortAllocation{Host: p.Host}
 		used[p.Host] = true
 	}
-	low, high := r.cfg.GetExposePortRange()
+	rng := r.settings.Load().Values.Ports
+	low, high := rng.Low, rng.High
 	for _, e := range entries {
 		if _, done := next[e.ID()]; done {
 			continue
@@ -171,7 +172,7 @@ func (r *Repository) syncPorts(appID, dir string, entries []xwinterflow.Expose, 
 			}
 		}
 		if host == 0 {
-			return fmt.Errorf("%s: no free port left in EXPOSE_PORT_RANGE %d-%d", e.ID(), low, high)
+			return fmt.Errorf("%s: no free port left in the app port range %d-%d; widen it in the server's Settings, Agent, App ports", e.ID(), low, high)
 		}
 		next[e.ID()] = model.PortAllocation{Host: host}
 		used[host] = true

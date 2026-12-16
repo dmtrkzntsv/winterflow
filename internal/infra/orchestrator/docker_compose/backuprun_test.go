@@ -23,6 +23,7 @@ import (
 	"winterflow/internal/domain/backup/recipe"
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
+	"winterflow/internal/infra/agentsettings"
 	"winterflow/internal/infra/backup/helper"
 	"winterflow/internal/infra/backup/layout"
 	"winterflow/internal/infra/backup/store"
@@ -230,7 +231,7 @@ func TestRunBackupFiles(t *testing.T) {
 // uploads even unchanged data, so an idle backup keeps a copy.
 func TestRunBackupRefreshesBeforeTheCeiling(t *testing.T) {
 	b := newBackupRepo(t)
-	t.Setenv("BACKUP_RETENTION_DAYS", "10")
+	setSetting(t, b.Repository, "backups", `{"retention_days":10}`)
 	if _, err := b.run(t, "database", command.PointScheduled); err != nil {
 		t.Fatal(err)
 	}
@@ -745,5 +746,130 @@ func TestRunBackupUnchangedOfADeletedAppKeepsTheMarker(t *testing.T) {
 	}
 	if !slices.Contains(b.stored(t), "app-1/"+DeletedMarkerName) {
 		t.Fatalf("stored = %v", b.stored(t))
+	}
+}
+
+// retentionPoints are copies each retention rule deletes at the clock under
+// a 90-day ceiling and tiers that keep only the newest scheduled copy, plus
+// a deleted app's folder the daily sweep empties. It answers their keys.
+func retentionPoints(t *testing.T, b *backupRepo) []string {
+	t.Helper()
+	if _, err := saveConfig(t, b.Repository, "app-1", backupCompose, withBackups(
+		`[{"name":"database","enabled":true,"storage":"disk","keep":{"recent":"1h","daily":0,"monthly":0}}]`)); err != nil {
+		t.Fatal(err)
+	}
+	b.Repository.forgetApp("app-1")
+	day := 24 * time.Hour
+	now := b.clock
+	putPoint(t, b.disk, "app-1", "database", now.Add(-100*day), command.PointManual)    // past the ceiling
+	putPoint(t, b.disk, "app-1", "database", now.Add(-95*day), command.PointScheduled)  // past the ceiling
+	putPoint(t, b.disk, "app-1", "database", now.Add(-2*day), command.PointScheduled)   // no tier keeps it
+	putPoint(t, b.disk, "app-1", "database", now.Add(-40*day), command.PointPreRestore) // past PreRestoreKeep
+	incomplete := "app-1/database/" + now.Add(-2*day-time.Hour).Format("20060102T150405Z") + "-scheduled.db.zst"
+	putObject(t, b.disk, incomplete, "partial", now.Add(-2*day))
+	putObject(t, b.disk, "gone-1/.deleted", `{"deleted_at":"`+now.Add(-5*day).Format(time.RFC3339)+`","app_name":"Shop"}`, now)
+	putPoint(t, b.disk, "gone-1", "db", now.Add(-100*day), command.PointScheduled)
+	keys := b.stored(t)
+	if len(keys) != 12 {
+		t.Fatalf("stored = %v", keys)
+	}
+	return keys
+}
+
+// retentionPass runs a scheduled backup and the daily sweep.
+func retentionPass(t *testing.T, b *backupRepo) {
+	t.Helper()
+	if _, err := b.run(t, "database", command.PointScheduled); err != nil {
+		t.Fatal(err)
+	}
+	if problems := b.SweepDeleted(context.Background()); len(problems) != 0 {
+		t.Fatal(problems)
+	}
+}
+
+// No retention rule deletes a copy while retention_days can't be read
+// cleanly from settings.json; once it can, the same copies go.
+func TestRetentionUnreadableDeletesNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		spoil func(t *testing.T, b *backupRepo)
+	}{
+		{"broken file", func(t *testing.T, b *backupRepo) {
+			if err := os.WriteFile(settingsPath(b.Repository), []byte(`{"backups":`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"bad value", func(t *testing.T, b *backupRepo) {
+			setSetting(t, b.Repository, "backups", `{"retention_days":-1}`)
+		}},
+		{"section missing", func(t *testing.T, b *backupRepo) {
+			setSetting(t, b.Repository, "backups", `null`)
+		}},
+		{"broken file, no last good copy", func(t *testing.T, b *backupRepo) {
+			if err := os.Remove(filepath.Join(b.cfg.GetAgentDataDir(), agentsettings.LastGoodFileName)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(settingsPath(b.Repository), []byte(`{oops`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBackupRepo(t)
+			setSetting(t, b.Repository, "backups", `{"retention_days":90}`)
+			b.Settings().Load() // 90 becomes the last good value
+			old := retentionPoints(t, b)
+			tc.spoil(t, b)
+			if _, clean := b.Settings().Retention(); clean {
+				t.Fatal("retention reads clean")
+			}
+			retentionPass(t, b)
+			got := b.stored(t)
+			for _, k := range old {
+				if !slices.Contains(got, k) {
+					t.Errorf("%s deleted", k)
+				}
+			}
+
+			// Repaired: the next run and sweep delete them.
+			if err := os.WriteFile(settingsPath(b.Repository), []byte(`{"backups":{"retention_days":90}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			b.clock = b.clock.Add(time.Minute)
+			b.helper.fp = "sqlite:2"
+			retentionPass(t, b)
+			got = b.stored(t)
+			for _, k := range old {
+				if slices.Contains(got, k) {
+					t.Errorf("%s kept after the repair", k)
+				}
+			}
+		})
+	}
+}
+
+// A change of retention_days applies to the next run.
+func TestRetentionAppliesToNextRun(t *testing.T) {
+	b := newBackupRepo(t)
+	setSetting(t, b.Repository, "backups", `{"retention_days":90}`)
+	putPoint(t, b.disk, "app-1", "database", b.clock.Add(-60*24*time.Hour), command.PointManual)
+	old := b.stored(t)[0]
+	if _, err := b.run(t, "database", command.PointManual); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(b.stored(t), old) {
+		t.Fatal("deleted under 90 days")
+	}
+	setSetting(t, b.Repository, "backups", `{"retention_days":30}`)
+	b.clock = b.clock.Add(time.Minute)
+	res, err := b.run(t, "database", command.PointManual)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(b.stored(t), old) {
+		t.Fatal("kept under 30 days")
+	}
+	if res.Point == nil || res.Point.Expires != b.clock.Add(30*24*time.Hour).Unix() {
+		t.Fatalf("point = %+v", res.Point)
 	}
 }

@@ -346,7 +346,7 @@ func (r *Repository) GetApp(ctx context.Context, appID string) (command.GetAppRe
 		}
 		resp.Expose = exposedPorts(cfg.spec.Expose, ports)
 	}
-	resp.RetentionDays = r.cfg.GetBackupRetentionDays()
+	resp.RetentionDays, _ = r.settings.Retention()
 	return resp, nil
 }
 

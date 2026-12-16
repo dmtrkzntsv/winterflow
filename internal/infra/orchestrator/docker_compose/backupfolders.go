@@ -337,17 +337,18 @@ func (f *appFolder) readDeleted(ctx context.Context, st store.Store) (m DeletedM
 	return m, false
 }
 
-// SweepDeleted applies BACKUP_RETENTION_DAYS to the folders of deleted apps
-// (those with a .deleted marker) in every storage: what is older than the
-// ceiling is deleted — a point by its own time, any other object (a custom
-// tool's) by its mtime — and a folder left with nothing but its marker is
-// removed with it. A folder whose newest restore point is newer than its
+// SweepDeleted applies the settings' retention_days to the folders of
+// deleted apps (those with a .deleted marker) in every storage: what is older
+// than the ceiling is deleted — a point by its own time, any other object (a
+// custom tool's) by its mtime — and a folder left with nothing but its marker
+// is removed with it. A folder whose newest restore point is newer than its
 // marker is a live app's (stale marker): it is skipped and reported. The
-// backup goroutine runs it once a day; 0 disables it. It returns what
-// failed, per storage.
+// backup goroutine runs it once a day; 0 disables it, and so does a
+// retention that can't be read cleanly from settings.json (the settings
+// report it). It returns what failed, per storage.
 func (r *Repository) SweepDeleted(ctx context.Context) []string {
-	days := r.cfg.GetBackupRetentionDays()
-	if days <= 0 {
+	days, clean := r.settings.Retention()
+	if !clean || days <= 0 {
 		return nil
 	}
 	list, err := r.storages.List()
@@ -424,7 +425,7 @@ func (r *Repository) ListOrphans(ctx context.Context, name string) ([]command.Or
 		if err != nil {
 			return nil, fmt.Errorf("list %s: %w", name, err)
 		}
-		days := r.cfg.GetBackupRetentionDays()
+		days, _ := r.settings.Retention()
 		out := []command.Orphan{}
 		for _, f := range appFolders(objs) {
 			if !command.ValidAppID(f.appID) || r.appExists(f.appID) || (f.marker == "" && len(f.points) == 0) {

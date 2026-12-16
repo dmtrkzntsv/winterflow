@@ -74,6 +74,9 @@ func main() {
 	// the Docker Compose orchestrator. The ingress manager owns the embedded
 	// reverse proxy; a start failure disables ingress but never the agent.
 	orchestrator := dockercompose.NewRepository(cfg, log)
+	// Settings first: a first start copies the old env options into
+	// settings.json before anything reads or saves one.
+	orchestrator.Settings().Init(os.LookupEnv)
 	ingressManager := ingresscaddy.NewManager(cfg, log)
 	if err := ingressManager.Start(ctx); err != nil {
 		log.Warn("ingress manager start", "error", err)

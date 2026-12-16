@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"runtime"
 	"time"
 	appagent "winterflow/internal/app/agent"
@@ -50,6 +51,9 @@ func BootstrapStandalone(ctx context.Context, log *logger.Logger, cfg *config.Se
 	// ingress manager owns the embedded reverse proxy; a start failure
 	// disables ingress but never the server.
 	orchestrator := dockercompose.NewRepository(cfg, log)
+	// Settings first: a first start copies the old env options into
+	// settings.json before anything reads or saves one.
+	orchestrator.Settings().Init(os.LookupEnv)
 	ingressManager := ingresscaddy.NewManager(cfg, log)
 	if err := ingressManager.Start(ctx); err != nil {
 		log.Warn("ingress manager start", "error", err)

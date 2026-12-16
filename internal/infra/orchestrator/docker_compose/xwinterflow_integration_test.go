@@ -24,8 +24,8 @@ import (
 //	go test -tags integration -run TestDeployXWinterflow ./internal/infra/orchestrator/docker_compose/
 func TestDeployXWinterflow(t *testing.T) {
 	t.Setenv("AGENT_DATA_DIR", t.TempDir())
-	t.Setenv("EXPOSE_PORT_RANGE", "31200-31299")
 	repo := NewRepository(config.NewServerConfig("standalone"), logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"}))
+	setSetting(t, repo, "ports", `{"low":31200,"high":31299}`)
 	const compose = `services:
   web:
     image: nginx:alpine

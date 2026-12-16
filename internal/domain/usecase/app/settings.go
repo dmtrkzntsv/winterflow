@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"time"
 
 	"winterflow/internal/domain/command"
@@ -63,7 +62,7 @@ func requireRev(payload []byte) error {
 		Rev string `json:"rev"`
 	}
 	if err := json.Unmarshal(payload, &got); err != nil || got.Rev == "" {
-		return errors.New(ErrAgentTooOld.Error())
+		return ErrAgentTooOld
 	}
 	return nil
 }

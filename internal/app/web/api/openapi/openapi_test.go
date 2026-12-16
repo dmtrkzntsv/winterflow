@@ -410,6 +410,31 @@ func TestInputTypeOfResponseType(t *testing.T) {
 	}
 }
 
+// listed is a response whose lists are written as [] and {}, never null.
+type listed struct {
+	Items []string          `json:"items" nullable:"false"`
+	Index map[string]string `json:"index" nullable:"false"`
+	Other []string          `json:"other"`
+}
+
+// A response field tagged nullable:"false" is required and never null;
+// an untagged slice still allows null.
+func TestResponseFieldNotNullable(t *testing.T) {
+	doc := load(t, []api.Route{{Method: http.MethodGet, Path: "/a", Response: listed{}}})
+	s := doc.Components.Schemas["listed"].Value
+	for _, name := range []string{"items", "index"} {
+		if s.Properties[name].Value.Type.Includes("null") {
+			t.Errorf("%s allows null: %v", name, s.Properties[name].Value.Type)
+		}
+	}
+	if !s.Properties["other"].Value.Type.Includes("null") {
+		t.Errorf("other = %v, want null allowed", s.Properties["other"].Value.Type)
+	}
+	if len(s.Required) != 3 {
+		t.Errorf("required = %v, want every field", s.Required)
+	}
+}
+
 func TestOperationID(t *testing.T) {
 	for path, want := range map[string]string{
 		"/api/v1/app/save-app":    "appSaveApp",

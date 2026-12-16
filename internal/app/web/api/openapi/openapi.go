@@ -316,6 +316,10 @@ func interceptProp(p jsonschema.InterceptPropParams) error {
 	if !slices.Contains(p.ParentSchema.Required, p.Name) {
 		p.ParentSchema.Required = append(p.ParentSchema.Required, p.Name)
 	}
+	// A field tagged nullable:"false" is never encoded as null.
+	if p.Field.Tag.Get("nullable") == "false" {
+		return nil
+	}
 	switch p.Field.Type.Kind() {
 	case reflect.Pointer, reflect.Slice, reflect.Map:
 	default:

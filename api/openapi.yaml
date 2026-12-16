@@ -9647,9 +9647,7 @@ components:
         bases:
           additionalProperties:
             type: string
-          type:
-          - object
-          - "null"
+          type: object
         ingress:
           anyOf:
           - type: "null"
@@ -9661,9 +9659,7 @@ components:
         problems:
           items:
             $ref: '#/components/schemas/Problem'
-          type:
-          - array
-          - "null"
+          type: array
         settings:
           $ref: '#/components/schemas/Settings'
         updated_at:
@@ -9830,9 +9826,7 @@ components:
         trusted_proxies:
           items:
             type: string
-          type:
-          - array
-          - "null"
+          type: array
       required:
       - enabled
       - acme_email

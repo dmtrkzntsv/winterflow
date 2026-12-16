@@ -226,6 +226,41 @@ func TestIngressFeatureFollowsSettings(t *testing.T) {
 	}
 }
 
+// The settings list holds the rows of the user's organizations only.
+func TestSettingsListStaysInTheOrganization(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	dbtest.SeedServer(t, d, org1, srv1)
+	dbtest.SeedServer(t, d, org2, srv2)
+	dbtest.SeedMember(t, d, alice, org1)
+	dbtest.SeedMember(t, d, eve, org2)
+	settings, err := serversettings.New(d.Tx, d.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{srv1, srv2} {
+		if err := settings.Put(ctx, s, command.SettingsResponse{Settings: command.Settings{Exec: command.DefaultExecSettings()}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for user, want := range map[string]string{alice: srv1, eve: srv2} {
+		rows, err := repo.q.ListServerSettingsByUser(ctx, d.Tx.Querier(ctx), user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].ServerID != want {
+			t.Fatalf("user %s reads %+v, want only %s", user, rows, want)
+		}
+	}
+	rows, err := repo.q.ListServerSettingsByUser(ctx, d.Tx.Querier(ctx), dbtest.ID(29))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("a user of no organization reads %+v", rows)
+	}
+}
+
 // A capabilities report is the agent's whole feature list: a feature it no
 // longer reports reads disabled, one it still reports stays enabled.
 func TestSaveCapabilitiesClearsMissingFeatures(t *testing.T) {

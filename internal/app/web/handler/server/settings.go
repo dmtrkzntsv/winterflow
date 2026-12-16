@@ -26,9 +26,9 @@ type GetSettingsResponse struct {
 	// Settings holds the sections; one the agent never reported is absent.
 	Settings command.Settings `json:"settings"`
 	// Problems are what is wrong with the settings or what they run.
-	Problems []command.Problem `json:"problems"`
+	Problems []command.Problem `json:"problems" nullable:"false"`
 	// Bases are, per section, the base a save of it sends back.
-	Bases map[string]string `json:"bases"`
+	Bases map[string]string `json:"bases" nullable:"false"`
 	// Ingress is what the ingress runs now; null when never reported.
 	Ingress *command.IngressStatus `json:"ingress"`
 	// Monitoring is what monitoring runs now; null when never reported.

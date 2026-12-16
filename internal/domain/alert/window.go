@@ -43,6 +43,14 @@ func (b *Buffer) Add(p Point) bool {
 	return true
 }
 
+// Drop removes m from every point held; the points and their other
+// values stay.
+func (b *Buffer) Drop(m Metric) {
+	for _, p := range b.points {
+		delete(p.Values, m)
+	}
+}
+
 // Len is the number of points held.
 func (b *Buffer) Len() int { return len(b.points) }
 

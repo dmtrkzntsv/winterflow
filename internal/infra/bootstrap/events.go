@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"time"
 
 	"winterflow/internal/domain/alert"
@@ -155,6 +156,64 @@ type eventSink struct {
 	// settings, when set, keeps the API's copy of each agent's settings
 	// current from the agent.settings events and the registrations.
 	settings settingsEvents
+	// monitor is what each agent last said of its monitoring.
+	monitor monitorFlags
+}
+
+// monitorIdle is how long a server's monitoring flags are kept without an
+// agent.settings event.
+const monitorIdle = 24 * time.Hour
+
+// monitorFlags keeps what each server's agent.settings event last said is
+// off; a server without an entry runs both. Safe for concurrent use (the
+// events goroutine and the sweep).
+type monitorFlags struct {
+	mu sync.Mutex
+	m  map[string]monitorFlag
+}
+
+type monitorFlag struct {
+	metricsOff, diskOff bool
+	at                  time.Time
+}
+
+// set records serverID's flags at now.
+func (f *monitorFlags) set(serverID string, metricsOn, diskScanOn bool, now time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if metricsOn && diskScanOn {
+		delete(f.m, serverID)
+		return
+	}
+	if f.m == nil {
+		f.m = map[string]monitorFlag{}
+	}
+	f.m[serverID] = monitorFlag{metricsOff: !metricsOn, diskOff: !diskScanOn, at: now}
+}
+
+// get answers what is off on serverID.
+func (f *monitorFlags) get(serverID string) (metricsOff, diskOff bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fl := f.m[serverID]
+	return fl.metricsOff, fl.diskOff
+}
+
+// prune forgets the servers without an event since before cutoff.
+func (f *monitorFlags) prune(cutoff time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for id, fl := range f.m {
+		if fl.at.Before(cutoff) {
+			delete(f.m, id)
+		}
+	}
+}
+
+func (f *monitorFlags) len() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.m)
 }
 
 // settingsEvents are the settings hooks of the event sink (settingsWatch).
@@ -175,6 +234,7 @@ type alertObserver interface {
 	ObserveHeartbeat(ctx context.Context, serverID string)
 	ObserveMetrics(ctx context.Context, serverID string, at time.Time, server metrics.Values, apps map[string]metrics.Values)
 	ObserveAppStatus(ctx context.Context, serverID string, problematic map[string]bool)
+	ObserveMonitoring(ctx context.Context, serverID string, metricsOn, diskScanOn bool)
 	Sweep(ctx context.Context)
 }
 
@@ -243,6 +303,11 @@ func (s *eventSink) handle(ctx context.Context, ev bus.EventMessage) {
 			s.vars.capabilities(ctx, ev.ServerID, c.Capabilities)
 		}
 		transition = s.cache.MarkOnline(ev.ServerID, now)
+		if !c.Features[command.FeatureSettingsServer] {
+			// An older agent sends no agent.settings: what a newer one
+			// said no longer holds.
+			s.observeMonitoring(ctx, ev.ServerID, true, true, now)
+		}
 		if removed, err := s.store.SaveCapabilities(ctx, ev.ServerID, c.Capabilities, c.Features); err != nil {
 			s.log.Debug("save capabilities failed", "server_id", ev.ServerID, "error", err)
 		} else if s.settings != nil {
@@ -301,7 +366,7 @@ func (s *eventSink) handle(ctx context.Context, ev bus.EventMessage) {
 		return
 	case bus.EventAgentSettings:
 		// The settings' rev is not a liveness or status signal.
-		s.agentSettings(ctx, ev)
+		s.agentSettings(ctx, ev, now)
 		return
 	case bus.EventVarsReloaded:
 		// A reload outcome is not a liveness or status signal.
@@ -324,25 +389,48 @@ func (s *eventSink) handle(ctx context.Context, ev bus.EventMessage) {
 }
 
 // agentSettings takes an agent.settings event: the rev the agent's
-// settings have now and what monitoring runs.
-func (s *eventSink) agentSettings(ctx context.Context, ev bus.EventMessage) {
+// settings have now and what monitoring runs. The monitoring flags are
+// taken first, so the samples after the event see them.
+func (s *eventSink) agentSettings(ctx context.Context, ev bus.EventMessage, now time.Time) {
 	var body command.AgentSettingsEvent
 	if err := json.Unmarshal(ev.Payload, &body); err != nil {
 		s.log.Warn("failed to decode agent.settings event", "server_id", ev.ServerID, "error", err)
 		return
 	}
+	// A flag the event lacks reads as running, never as off.
+	var flags struct {
+		Metrics  *bool `json:"metrics"`
+		DiskScan *bool `json:"disk_scan"`
+	}
+	_ = json.Unmarshal(ev.Payload, &flags)
+	s.observeMonitoring(ctx, ev.ServerID, flags.Metrics == nil || *flags.Metrics,
+		flags.DiskScan == nil || *flags.DiskScan, now)
 	if s.settings != nil {
 		s.settings.event(ctx, ev.ServerID, body)
+	}
+}
+
+// observeMonitoring records what monitoring runs on serverID and tells the
+// alert evaluator, which drops what depends on what is off.
+func (s *eventSink) observeMonitoring(ctx context.Context, serverID string, metricsOn, diskScanOn bool, now time.Time) {
+	s.monitor.set(serverID, metricsOn, diskScanOn, now)
+	if s.alerts != nil {
+		s.alerts.ObserveMonitoring(ctx, serverID, metricsOn, diskScanOn)
 	}
 }
 
 // storeMetrics writes one server.metrics sample (tier 1) and remembers the
 // host part as the server's latest. A write failure is logged; the next
 // minute's sample is independent. Metrics never touch liveness or SSE.
+// While the server's agent says its metrics are off, a sample (sent
+// before) is not stored, kept or evaluated, so nothing brings it back;
+// with only its disk scan off, the apps' disk and image values are left
+// out.
 func (s *eventSink) storeMetrics(ctx context.Context, ev bus.EventMessage, now time.Time) {
-	if s.metrics == nil {
-		// Metrics are off: nothing to store or evaluate, but the event
-		// still proves the server is up.
+	metricsOff, diskOff := s.monitor.get(ev.ServerID)
+	if s.metrics == nil || metricsOff {
+		// Nothing to store or evaluate, but the event still proves the
+		// server is up.
 		if s.alerts != nil {
 			s.alerts.ObserveHeartbeat(ctx, ev.ServerID)
 		}
@@ -356,6 +444,9 @@ func (s *eventSink) storeMetrics(ctx context.Context, ev bus.EventMessage, now t
 	at := metrics.SampleTime(sample, now)
 	apps := make(map[string]metrics.Values, len(sample.Apps))
 	for _, a := range sample.Apps {
+		if diskOff {
+			a.Disk, a.Image = nil, nil
+		}
 		if a.AppID != "" {
 			apps[a.AppID] = a.Values()
 		}
@@ -392,6 +483,7 @@ func (s *eventSink) sweep(ctx context.Context, cache *status.Cache, now time.Tim
 	for _, serverID := range cache.ExpireStale(now) {
 		s.fan.serverStatus(ctx, serverID, status.LivenessUnknown)
 	}
+	s.monitor.prune(now.Add(-monitorIdle))
 	if s.alerts != nil {
 		s.alerts.Sweep(ctx)
 	}

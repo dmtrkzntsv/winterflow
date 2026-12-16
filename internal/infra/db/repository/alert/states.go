@@ -47,6 +47,16 @@ func (r *Repo) ClearState(ctx context.Context, k alert.Key) error {
 	return r.q.DeleteAlertState(ctx, r.tx.Querier(ctx), deleteStateParam{RuleID: k.RuleID, ServerID: k.ServerID, AppID: k.AppID})
 }
 
+// ClearServerStates drops serverID's firing states without an event (its
+// monitoring was switched off): those of every metric but down, or with
+// appDiskOnly those of its apps' disk. The metric is its rule's.
+func (r *Repo) ClearServerStates(ctx context.Context, serverID string, appDiskOnly bool) error {
+	if appDiskOnly {
+		return r.q.ClearServerAppDiskAlertStates(ctx, r.tx.Querier(ctx), serverID)
+	}
+	return r.q.ClearServerAlertStates(ctx, r.tx.Querier(ctx), serverID)
+}
+
 // FiringStates returns every firing (rule, target) with its rule's kind and
 // metric: the evaluator's state after a restart.
 func (r *Repo) FiringStates(ctx context.Context) ([]alert.StateRow, error) {

@@ -101,6 +101,25 @@ WHERE rule_id = $3 AND server_id = $4 AND app_id = $5 AND state = 'firing';
 -- name: DeleteAlertState :exec
 DELETE FROM alert_states WHERE rule_id = $1 AND server_id = $2 AND app_id = $3;
 
+-- ClearServerAlertStates drops a server's firing states of every metric
+-- but down, without an event (its monitoring was switched off). The rules
+-- of the server's organization lead, so it reads by index.
+-- name: ClearServerAlertStates :exec
+DELETE FROM alert_states
+WHERE alert_states.server_id = sqlc.arg(server_id) AND alert_states.state = 'firing' AND alert_states.rule_id IN (
+    SELECT r.rule_id FROM alert_rules AS r
+    JOIN servers AS sv ON sv.organization_id = r.organization_id
+    WHERE sv.server_id = sqlc.arg(server_id) AND r.metric <> 'down');
+
+-- ClearServerAppDiskAlertStates drops the firing disk states of a
+-- server's apps, without an event (its disk scan was switched off).
+-- name: ClearServerAppDiskAlertStates :exec
+DELETE FROM alert_states
+WHERE alert_states.server_id = sqlc.arg(server_id) AND alert_states.state = 'firing' AND alert_states.rule_id IN (
+    SELECT r.rule_id FROM alert_rules AS r
+    JOIN servers AS sv ON sv.organization_id = r.organization_id
+    WHERE sv.server_id = sqlc.arg(server_id) AND r.target_kind = 'app' AND r.metric = 'disk');
+
 -- name: ListFiringAlertStates :many
 SELECT s.rule_id, s.server_id, s.app_id, s.since, s.value, s.threshold, r.target_kind, r.metric
 FROM alert_states AS s

@@ -7,6 +7,7 @@ import (
 
 	"winterflow/internal/domain/alert"
 	"winterflow/internal/infra/db/dbtest"
+	"winterflow/internal/infra/db/types"
 )
 
 func event(r *Repo, org, ruleID, server, app string, kind alert.EventKind, at time.Time) alert.Event {
@@ -228,5 +229,92 @@ func TestListActiveNamesAndSkipsDisabledRules(t *testing.T) {
 	}
 	if counts, _ := r.CountFiring(ctx); counts[srv1] != 1 {
 		t.Fatalf("counts after disable = %v", counts)
+	}
+}
+
+// ClearServerStates drops one server's firing states of its scope without
+// an event; down alerts, other servers' states and settings problems stay.
+func TestClearServerStates(t *testing.T) {
+	r, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	srv3 := dbtest.ID(13)
+	dbtest.Exec(t, d, `INSERT INTO servers (server_id, organization_id, name, created_at) VALUES (?, ?, 'box', ?)`,
+		srv3, org1, types.NewDateTime())
+	rule := func(org string, kind alert.TargetKind, m alert.Metric) alert.Rule {
+		t.Helper()
+		got, err := r.CreateRule(ctx, alert.Rule{OrgID: org, TargetKind: kind, Metric: m, Threshold: 1,
+			DurationMinutes: 5, Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	cpu := rule(org1, alert.TargetServer, alert.MetricCPU)
+	hostDisk := rule(org1, alert.TargetServer, alert.MetricDisk)
+	down := rule(org1, alert.TargetServer, alert.MetricDown)
+	appDisk := rule(org1, alert.TargetApp, alert.MetricDisk)
+	appMem := rule(org1, alert.TargetApp, alert.MetricMemory)
+	appDown := rule(org1, alert.TargetApp, alert.MetricDown)
+	otherCPU := rule(org2, alert.TargetServer, alert.MetricCPU)
+	key := func(r alert.Rule, server, app string) alert.Key {
+		return alert.Key{RuleID: r.ID, Target: alert.Target{ServerID: server, AppID: app}}
+	}
+	keys := map[string]alert.Key{
+		"cpu": key(cpu, srv1, ""), "host disk": key(hostDisk, srv1, ""), "down": key(down, srv1, ""),
+		"app disk": key(appDisk, srv1, appA), "app memory": key(appMem, srv1, appA), "app down": key(appDown, srv1, appA),
+		"other server cpu": key(cpu, srv3, ""), "other org cpu": key(otherCPU, srv2, ""),
+	}
+	for name, k := range keys {
+		if won, err := r.Fire(ctx, k, 2, 1, event(r, org1, k.RuleID, k.ServerID, k.AppID, alert.EventFired, t0)); err != nil || !won {
+			t.Fatalf("fire %s: won=%v err=%v", name, won, err)
+		}
+	}
+	withSettings(t, d, srv1, true, "r1")
+	reconcile(t, r, srv1, "r1", t0, ingressDown("x."))
+	firing := func() map[string]bool {
+		t.Helper()
+		states, err := r.FiringStates(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]bool{}
+		for _, s := range states {
+			for name, k := range keys {
+				if s.Key == k {
+					out[name] = true
+				}
+			}
+		}
+		return out
+	}
+	all := func(names ...string) map[string]bool {
+		out := map[string]bool{}
+		for _, n := range names {
+			out[n] = true
+		}
+		return out
+	}
+
+	if err := r.ClearServerStates(ctx, srv1, true); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := firing(), all("cpu", "host disk", "down", "app memory", "app down", "other server cpu", "other org cpu"); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("after the app disk clear: %v", got)
+	}
+	if err := r.ClearServerStates(ctx, srv1, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := firing(), all("down", "app down", "other server cpu", "other org cpu"); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("after the whole clear: %v", got)
+	}
+	// Nothing left to clear: still fine.
+	if err := r.ClearServerStates(ctx, srv1, false); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, d, "alert_events", "1 = 1"); n != fmt.Sprint(len(keys)+1) {
+		t.Fatalf("events = %s, want no new one", n)
+	}
+	if n := count(t, d, "server_problems", "server_id = ?", srv1); n != "1" {
+		t.Fatalf("problems = %s", n)
 	}
 }

@@ -277,3 +277,21 @@ func TestEventNotice(t *testing.T) {
 		t.Fatalf("notice = %+v, want %+v", got, want)
 	}
 }
+
+func TestBufferDrop(t *testing.T) {
+	var b Buffer
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 3; i++ {
+		b.Add(Point{At: at.Add(time.Duration(i) * time.Minute), Values: map[Metric]float64{MetricCPU: 50, MetricDisk: 3}})
+	}
+	b.Drop(MetricDisk)
+	if b.Len() != 3 {
+		t.Fatalf("len = %d", b.Len())
+	}
+	if _, ok := b.Average(MetricDisk, 3*time.Minute); ok {
+		t.Fatal("disk kept")
+	}
+	if avg, ok := b.Average(MetricCPU, 3*time.Minute); !ok || avg != 50 {
+		t.Fatalf("cpu = %v, %v", avg, ok)
+	}
+}

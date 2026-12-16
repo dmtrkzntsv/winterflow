@@ -93,6 +93,8 @@ type querier interface {
 	FireAlertState(ctx context.Context, db backend.DBTX, p fireParams) (int64, error)
 	ResolveAlertState(ctx context.Context, db backend.DBTX, p resolveParams) (int64, error)
 	DeleteAlertState(ctx context.Context, db backend.DBTX, p deleteStateParam) error
+	ClearServerAlertStates(ctx context.Context, db backend.DBTX, serverID string) error
+	ClearServerAppDiskAlertStates(ctx context.Context, db backend.DBTX, serverID string) error
 	ListFiringAlertStates(ctx context.Context, db backend.DBTX) ([]firingRow, error)
 	ListOrgFiringAlertStates(ctx context.Context, db backend.DBTX, orgID string) ([]orgFiringRow, error)
 	CountFiringAlertsByServer(ctx context.Context, db backend.DBTX) ([]countRow, error)

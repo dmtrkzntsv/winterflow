@@ -38,6 +38,9 @@ type Store interface {
 	Fire(ctx context.Context, k alert.Key, value, threshold float64, ev alert.Event) (bool, error)
 	Resolve(ctx context.Context, k alert.Key, value float64, ev alert.Event) (bool, error)
 	ClearState(ctx context.Context, k alert.Key) error
+	// ClearServerStates drops the server's firing states without an event:
+	// every metric's but down, or only the disk of its apps.
+	ClearServerStates(ctx context.Context, serverID string, appDiskOnly bool) error
 	Directory(ctx context.Context) (alert.Directory, error)
 }
 
@@ -94,11 +97,23 @@ type Evaluator struct {
 	firing  map[alert.Key]alert.Metric
 	heard   map[string]time.Time
 	problem map[alert.Target]time.Time
+	// monitor is what each server's agent last said is off (absent: all
+	// runs).
+	monitor map[string]monitorState
 	dir     alert.Directory
 	dirAt   time.Time
 	// firingLoaded is whether the stored firing states were read; until
 	// they are, Sweep retries, or those alerts would never resolve.
 	firingLoaded bool
+}
+
+// monitorState is what is off on a server and which store clear failed:
+// a failed clear runs again before its scope turns back on.
+type monitorState struct {
+	// metricsOff: every metric but down; diskOff: the apps' disk.
+	metricsOff, diskOff bool
+	// clearAll, clearDisk: the clear of that scope failed.
+	clearAll, clearDisk bool
 }
 
 // NewEvaluator builds an evaluator; call Load before feeding it events.
@@ -116,6 +131,7 @@ func NewEvaluator(cfg Config) *Evaluator {
 		firing:  map[alert.Key]alert.Metric{},
 		heard:   map[string]time.Time{},
 		problem: map[alert.Target]time.Time{},
+		monitor: map[string]monitorState{},
 	}
 }
 
@@ -168,6 +184,9 @@ func (e *Evaluator) loadFiring(ctx context.Context) error {
 		return err
 	}
 	for _, s := range states {
+		if e.off(s.Key, s.Metric) {
+			continue // its monitoring was switched off meanwhile
+		}
 		if _, ok := e.firing[s.Key]; !ok {
 			e.firing[s.Key] = s.Metric
 		}
@@ -195,7 +214,8 @@ func (e *Evaluator) ObserveMetrics(ctx context.Context, serverID string, at time
 	dir := e.directory(ctx, now, serverID)
 	e.hear(ctx, dir, serverID, now)
 	srv, ok := dir.Servers[serverID]
-	if !ok {
+	mon := e.monitor[serverID]
+	if !ok || mon.metricsOff {
 		return
 	}
 	targets := []alert.Target{{ServerID: serverID}}
@@ -210,7 +230,11 @@ func (e *Evaluator) ObserveMetrics(ctx context.Context, serverID string, at time
 	sort.Strings(appIDs)
 	for _, id := range appIDs {
 		t := alert.Target{ServerID: serverID, AppID: id}
-		e.buffer(t).Add(alert.Point{At: at, Values: alert.AppValues(apps[id], hostMem)})
+		vals := alert.AppValues(apps[id], hostMem)
+		if mon.diskOff {
+			delete(vals, alert.MetricDisk)
+		}
+		e.buffer(t).Add(alert.Point{At: at, Values: vals})
 		targets = append(targets, t)
 	}
 	rules, overrides, ok := e.rules(ctx, srv.OrgID)
@@ -221,6 +245,80 @@ func (e *Evaluator) ObserveMetrics(ctx context.Context, serverID string, at time
 	for _, t := range targets {
 		e.evalThresholds(ctx, dir, srv, t, rules, overrides, now)
 	}
+}
+
+// ObserveMonitoring takes what an agent.settings event says runs on a
+// server. With metrics off, the server's firing alerts of every metric but
+// down are dropped silently (no event, no notice), in the store and here,
+// and the buffers of the server and its apps are forgotten; later samples
+// are ignored. With only the disk scan off, the same goes for its apps'
+// disk alerts, whose values leave the buffers; the other values stay. The
+// store's clear runs on every such event, whether or not this evaluator
+// knew of a firing alert, since another replica may have written one
+// since. A clear that failed runs again before its scope turns back on;
+// while it fails, the scope stays off. It makes one store call at most.
+func (e *Evaluator) ObserveMonitoring(ctx context.Context, serverID string, metricsOn, diskScanOn bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	st := e.monitor[serverID]
+	switch {
+	case !metricsOn || st.clearAll:
+		// The whole clear covers the apps' disk too.
+		if e.clearServer(ctx, serverID, false) {
+			st = monitorState{metricsOff: !metricsOn, diskOff: !diskScanOn}
+		} else {
+			st = monitorState{metricsOff: true, clearAll: true}
+		}
+	case !diskScanOn || st.clearDisk:
+		if e.clearServer(ctx, serverID, true) {
+			st = monitorState{diskOff: !diskScanOn}
+		} else {
+			st = monitorState{diskOff: true, clearDisk: true}
+		}
+	default:
+		st = monitorState{}
+	}
+	if st == (monitorState{}) {
+		delete(e.monitor, serverID)
+		return
+	}
+	e.monitor[serverID] = st
+	for k, m := range e.firing {
+		if k.ServerID == serverID && e.off(k, m) {
+			delete(e.firing, k)
+		}
+	}
+	for t, b := range e.buffers {
+		switch {
+		case t.ServerID != serverID:
+		case st.metricsOff:
+			delete(e.buffers, t)
+		case st.diskOff && t.AppID != "":
+			b.Drop(alert.MetricDisk)
+		}
+	}
+}
+
+// clearServer drops serverID's firing states in the store (see
+// Store.ClearServerStates); false when that failed.
+func (e *Evaluator) clearServer(ctx context.Context, serverID string, appDiskOnly bool) bool {
+	sctx, cancel := context.WithTimeout(ctx, storeTimeout)
+	defer cancel()
+	if err := e.cfg.Store.ClearServerStates(sctx, serverID, appDiskOnly); err != nil {
+		e.cfg.Log.Warn("alerts: clear the alerts of switched off monitoring failed; retrying with the next settings event",
+			"server_id", serverID, "app_disk_only", appDiskOnly, "error", err)
+		return false
+	}
+	return true
+}
+
+// off reports whether k's metric m is switched off on its server.
+func (e *Evaluator) off(k alert.Key, m alert.Metric) bool {
+	if m == alert.MetricDown {
+		return false
+	}
+	st := e.monitor[k.ServerID]
+	return st.metricsOff || (st.diskOff && k.AppID != "" && m == alert.MetricDisk)
 }
 
 // ObserveAppStatus feeds one apps.status report: problematic[appID] is
@@ -541,6 +639,11 @@ func (e *Evaluator) directory(ctx context.Context, now time.Time, serverID strin
 	for id := range e.heard {
 		if _, ok := d.Servers[id]; !ok {
 			delete(e.heard, id)
+		}
+	}
+	for id := range e.monitor {
+		if _, ok := d.Servers[id]; !ok {
+			delete(e.monitor, id)
 		}
 	}
 	return d

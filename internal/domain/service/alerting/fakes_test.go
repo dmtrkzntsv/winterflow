@@ -39,7 +39,9 @@ type fakeStore struct {
 	fail            error // returned by ListRules/ListOverrides
 	failTransitions error // returned by Fire and Resolve
 	failFiring      error // returned by FiringStates
+	failClear       error // returned by ClearServerStates
 	firingDelay     time.Duration
+	serverClears    []string // "server:all" or "server:app-disk"
 }
 
 func newStore() *fakeStore {
@@ -140,6 +142,41 @@ func (s *fakeStore) ClearState(_ context.Context, k alert.Key) error {
 	delete(s.states, k)
 	s.cleared = append(s.cleared, k)
 	return nil
+}
+
+func (s *fakeStore) ClearServerStates(_ context.Context, serverID string, appDiskOnly bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	scope := serverID + ":all"
+	if appDiskOnly {
+		scope = serverID + ":app-disk"
+	}
+	s.serverClears = append(s.serverClears, scope)
+	if s.failClear != nil {
+		return s.failClear
+	}
+	for k, st := range s.states {
+		if k.ServerID != serverID || st != alert.StateFiring {
+			continue
+		}
+		for _, r := range s.rules {
+			if r.ID != k.RuleID || r.Metric == alert.MetricDown {
+				continue
+			}
+			if appDiskOnly && (r.TargetKind != alert.TargetApp || r.Metric != alert.MetricDisk) {
+				continue
+			}
+			delete(s.states, k)
+		}
+	}
+	return nil
+}
+
+// firing reports whether k's stored state is firing.
+func (s *fakeStore) firing(k alert.Key) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.states[k] == alert.StateFiring
 }
 
 func (s *fakeStore) Directory(context.Context) (alert.Directory, error) {

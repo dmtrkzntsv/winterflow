@@ -419,3 +419,281 @@ func TestLoadReadsHaveIndependentDeadlines(t *testing.T) {
 		t.Fatalf("the history read had %v of its %v", left, storeTimeout)
 	}
 }
+
+// key is rule's key for the server (app "") or one of its apps.
+func key(r alert.Rule, appID string) alert.Key {
+	return alert.Key{RuleID: r.ID, Target: alert.Target{ServerID: srv, AppID: appID}}
+}
+
+// snapshot is what an evaluator has published, queued and recorded.
+func snapshot(h *harness) (events, notices, jobs int) {
+	h.store.mu.Lock()
+	defer h.store.mu.Unlock()
+	return len(h.store.events), len(h.notices), h.queue.len()
+}
+
+// monitoring sends an agent.settings event's flags.
+func (h *harness) monitoring(metricsOn, diskScanOn bool) {
+	h.ev.ObserveMonitoring(context.Background(), srv, metricsOn, diskScanOn)
+}
+
+// hostDisk feeds one minute with the host's disk at pct and the app's
+// values, then advances the clock a minute.
+func (h *harness) hostDisk(pct float64, appVals metrics.Values) {
+	h.ev.ObserveMetrics(context.Background(), srv, h.clock.t,
+		metrics.Values{"cpu": 10, "mem_used": 1e9, "mem_total": 8e9, "disk_pct": pct}, map[string]metrics.Values{app: appVals})
+	h.clock.t = h.clock.t.Add(time.Minute)
+}
+
+func TestMonitoringOffClearsSilently(t *testing.T) {
+	store := newStore()
+	cpu := cpuRule(store, 90, 2)
+	disk := store.addRule(alert.Rule{TargetKind: alert.TargetApp, Metric: alert.MetricDisk, Threshold: 1, DurationMinutes: 1})
+	h := newHarness(store)
+	h.sample(95, map[string]metrics.Values{app: {"disk": 5e9}})
+	h.sample(95, map[string]metrics.Values{app: {"disk": 5e9}})
+	if !store.firing(key(cpu, "")) || !store.firing(key(disk, app)) {
+		t.Fatalf("not firing: %v", store.eventKinds())
+	}
+	events, notices, jobs := snapshot(h)
+
+	h.monitoring(false, false)
+	if store.firing(key(cpu, "")) || store.firing(key(disk, app)) {
+		t.Fatal("the stored states are still firing")
+	}
+	if len(h.ev.firing) != 0 {
+		t.Fatalf("firing kept: %v", h.ev.firing)
+	}
+	if len(h.ev.buffers) != 0 {
+		t.Fatalf("%d buffers kept", len(h.ev.buffers))
+	}
+	// A sample that comes late is not evaluated.
+	h.sample(95, map[string]metrics.Values{app: {"disk": 5e9}})
+	h.sample(95, map[string]metrics.Values{app: {"disk": 5e9}})
+	if e, n, j := snapshot(h); e != events || n != notices || j != jobs {
+		t.Fatalf("events %d->%d, notices %d->%d, jobs %d->%d", events, e, notices, n, jobs, j)
+	}
+	if len(h.ev.buffers) != 0 {
+		t.Fatalf("a late sample filled %d buffers", len(h.ev.buffers))
+	}
+}
+
+func TestMonitoringOnAgainStartsFresh(t *testing.T) {
+	store := newStore()
+	cpu := cpuRule(store, 90, 5)
+	h := newHarness(store)
+	for i := 0; i < 5; i++ {
+		h.sample(95, nil)
+	}
+	h.monitoring(false, false)
+	h.monitoring(true, true)
+	h.sample(10, nil) // no resolve of what was cleared
+	h.clock.t = h.clock.t.Add(5 * time.Minute)
+	for i := 0; i < 3; i++ {
+		h.sample(95, nil)
+	}
+	if got := store.eventKinds(); !reflect.DeepEqual(got, []string{"fired:cpu:"}) {
+		t.Fatalf("decided on the samples from before: %v", got)
+	}
+	h.sample(95, nil)
+	if got := store.eventKinds(); !reflect.DeepEqual(got, []string{"fired:cpu:", "fired:cpu:"}) || !store.firing(key(cpu, "")) {
+		t.Fatalf("events = %v", got)
+	}
+}
+
+func TestDiskScanOffClearsAppDiskOnly(t *testing.T) {
+	store := newStore()
+	hostDisk := store.addRule(alert.Rule{TargetKind: alert.TargetServer, Metric: alert.MetricDisk, Threshold: 80, DurationMinutes: 1})
+	appDisk := store.addRule(alert.Rule{TargetKind: alert.TargetApp, Metric: alert.MetricDisk, Threshold: 1, DurationMinutes: 1})
+	appCPU := store.addRule(alert.Rule{TargetKind: alert.TargetApp, Metric: alert.MetricCPU, Threshold: 50, DurationMinutes: 4})
+	h := newHarness(store)
+	vals := metrics.Values{"cpu": 90, "disk": 5e9}
+	h.hostDisk(95, vals)
+	h.hostDisk(95, vals)
+	if !store.firing(key(hostDisk, "")) || !store.firing(key(appDisk, app)) || store.firing(key(appCPU, app)) {
+		t.Fatalf("events = %v", store.eventKinds())
+	}
+	events, notices, _ := snapshot(h)
+
+	h.monitoring(true, false)
+	if store.firing(key(appDisk, app)) || !store.firing(key(hostDisk, "")) {
+		t.Fatal("cleared the wrong states")
+	}
+	if _, ok := h.ev.firing[key(appDisk, app)]; ok {
+		t.Fatal("the app's disk alert is still firing here")
+	}
+	if _, ok := h.ev.buffers[alert.Target{ServerID: srv, AppID: app}].Average(alert.MetricDisk, time.Minute); ok {
+		t.Fatal("the app's disk values are kept")
+	}
+	// The CPU window, half full before, fills on time; an app disk value
+	// that still comes is not evaluated.
+	h.hostDisk(95, vals)
+	if e, n, _ := snapshot(h); e != events || n != notices {
+		t.Fatalf("events = %v", store.eventKinds())
+	}
+	h.hostDisk(95, vals)
+	if got := store.eventKinds(); !reflect.DeepEqual(got, []string{"fired:disk:", "fired:disk:app-1", "fired:cpu:app-1"}) {
+		t.Fatalf("events = %v", got)
+	}
+}
+
+// firingAfterRestart is an evaluator loaded from a store in which a CPU
+// alert, the server's down alert and the app's down alert fire.
+func firingAfterRestart(t *testing.T) (h *harness, cpu, down, appDown alert.Rule) {
+	t.Helper()
+	store := newStore()
+	cpu = cpuRule(store, 90, 1)
+	down = store.addRule(alert.Rule{TargetKind: alert.TargetServer, Metric: alert.MetricDown, DurationMinutes: 5})
+	appDown = store.addRule(alert.Rule{TargetKind: alert.TargetApp, Metric: alert.MetricDown, DurationMinutes: 5})
+	for _, k := range []alert.Key{key(cpu, ""), key(down, ""), key(appDown, app)} {
+		store.states[k] = alert.StateFiring
+	}
+	h = newHarness(store)
+	if err := h.ev.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return h, cpu, down, appDown
+}
+
+func TestMonitoringOffKeepsDownAlerts(t *testing.T) {
+	h, cpu, down, appDown := firingAfterRestart(t)
+	h.monitoring(false, false)
+	if h.store.firing(key(cpu, "")) || !h.store.firing(key(down, "")) || !h.store.firing(key(appDown, app)) {
+		t.Fatal("cleared the wrong states")
+	}
+	if _, ok := h.ev.firing[key(down, "")]; !ok {
+		t.Fatal("the server's down alert was dropped here")
+	}
+	if _, ok := h.ev.firing[key(appDown, app)]; !ok {
+		t.Fatal("the app's down alert was dropped here")
+	}
+	if e, n, j := snapshot(h); e+n+j != 0 {
+		t.Fatalf("events %d, notices %d, jobs %d", e, n, j)
+	}
+}
+
+func TestMonitoringOffAfterRestart(t *testing.T) {
+	h, cpu, _, _ := firingAfterRestart(t)
+	h.monitoring(false, false)
+	if h.store.firing(key(cpu, "")) {
+		t.Fatal("the loaded CPU alert still fires")
+	}
+	if _, ok := h.ev.firing[key(cpu, "")]; ok {
+		t.Fatal("the loaded CPU alert is still firing here")
+	}
+	h.monitoring(true, true)
+	h.sample(10, nil)
+	// Heard again, the server's down alert resolves; the CPU alert is gone
+	// without a word.
+	if got := h.store.eventKinds(); !reflect.DeepEqual(got, []string{"resolved:down:"}) {
+		t.Fatalf("events = %v", got)
+	}
+	for _, n := range h.notices {
+		if n.Metric != alert.MetricDown {
+			t.Fatalf("notice %+v", n)
+		}
+	}
+}
+
+func TestMonitoringOffTwoEvaluators(t *testing.T) {
+	store := newStore()
+	cpu := cpuRule(store, 90, 1)
+	a, b := newHarness(store), newHarness(store)
+	a.sample(95, nil)
+	if !store.firing(key(cpu, "")) {
+		t.Fatal("not firing")
+	}
+	b.monitoring(false, false)
+	if store.firing(key(cpu, "")) {
+		t.Fatal("the evaluator that never saw the alert left it firing")
+	}
+	if len(b.notices) != 0 || b.queue.len() != 0 || len(store.events) != 1 {
+		t.Fatalf("notices %d, jobs %d, events %v", len(b.notices), b.queue.len(), store.eventKinds())
+	}
+}
+
+func TestMonitoringOffClearRetried(t *testing.T) {
+	for _, next := range []string{"off", "on"} {
+		t.Run("then "+next, func(t *testing.T) {
+			store := newStore()
+			cpu := cpuRule(store, 90, 1)
+			h := newHarness(store)
+			h.sample(95, nil)
+			store.failClear = errStore
+			h.monitoring(false, false)
+			if !store.firing(key(cpu, "")) {
+				t.Fatal("the failing store cleared")
+			}
+			if next == "on" {
+				// Still failing: the scope stays off, a sample is not
+				// evaluated against the stale state.
+				h.monitoring(true, true)
+				h.sample(95, nil)
+				if len(h.notices) != 1 || len(store.events) != 1 {
+					t.Fatalf("notices %d, events %v", len(h.notices), store.eventKinds())
+				}
+			}
+			store.mu.Lock()
+			store.failClear = nil
+			store.mu.Unlock()
+			h.monitoring(next == "on", next == "on")
+			if store.firing(key(cpu, "")) {
+				t.Fatal("not cleared on the next event")
+			}
+			if next == "on" {
+				h.sample(95, nil)
+				if got := store.eventKinds(); !reflect.DeepEqual(got, []string{"fired:cpu:", "fired:cpu:"}) {
+					t.Fatalf("events = %v", got)
+				}
+			}
+		})
+	}
+}
+
+func TestMonitoringOffClearsLateFiring(t *testing.T) {
+	store := newStore()
+	cpu := cpuRule(store, 90, 1)
+	h := newHarness(store)
+	h.monitoring(false, false)
+	// A replica that lagged behind writes the state after the clear.
+	store.mu.Lock()
+	store.states[key(cpu, "")] = alert.StateFiring
+	store.mu.Unlock()
+	h.monitoring(false, false)
+	if store.firing(key(cpu, "")) {
+		t.Fatal("the late state was kept")
+	}
+}
+
+// The stored firing states read only after an off event skip what is off.
+func TestLoadFiringAfterOffSkipsWhatIsOff(t *testing.T) {
+	store := newStore()
+	cpu := cpuRule(store, 90, 1)
+	disk := store.addRule(alert.Rule{TargetKind: alert.TargetApp, Metric: alert.MetricDisk, Threshold: 1, DurationMinutes: 1})
+	down := store.addRule(alert.Rule{TargetKind: alert.TargetServer, Metric: alert.MetricDown, DurationMinutes: 5})
+	store.failFiring = errStore
+	h := newHarness(store)
+	if err := h.ev.Load(context.Background()); err == nil {
+		t.Fatal("Load succeeded")
+	}
+	h.monitoring(true, false)
+	h.ev.ObserveMonitoring(context.Background(), "srv-2", false, false)
+	store.mu.Lock()
+	store.dir.Servers["srv-2"] = alert.ServerRef{ID: "srv-2", OrgID: org, Name: "prod-2"}
+	// Written meanwhile by another replica.
+	for _, k := range []alert.Key{key(cpu, ""), key(disk, app), key(down, ""),
+		{RuleID: cpu.ID, Target: alert.Target{ServerID: "srv-2"}}, {RuleID: down.ID, Target: alert.Target{ServerID: "srv-2"}}} {
+		store.states[k] = alert.StateFiring
+	}
+	store.failFiring = nil
+	store.mu.Unlock()
+	h.ev.Sweep(context.Background())
+	got := map[alert.Key]bool{}
+	for k := range h.ev.firing {
+		got[k] = true
+	}
+	want := map[alert.Key]bool{key(cpu, ""): true, key(down, ""): true, {RuleID: down.ID, Target: alert.Target{ServerID: "srv-2"}}: true}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("firing = %v", got)
+	}
+}

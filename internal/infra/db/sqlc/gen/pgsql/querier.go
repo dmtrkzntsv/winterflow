@@ -24,6 +24,13 @@ type Querier interface {
 	ClaimSecretRequest(ctx context.Context, arg ClaimSecretRequestParams) (int64, error)
 	// A live key (the partial unique index) inserts nothing (0 rows).
 	ClaimTemplateInstance(ctx context.Context, arg ClaimTemplateInstanceParams) (int64, error)
+	// ClearServerAlertStates drops a server's firing states of every metric
+	// but down, without an event (its monitoring was switched off). The rules
+	// of the server's organization lead, so it reads by index.
+	ClearServerAlertStates(ctx context.Context, serverID string) error
+	// ClearServerAppDiskAlertStates drops the firing disk states of a
+	// server's apps, without an event (its disk scan was switched off).
+	ClearServerAppDiskAlertStates(ctx context.Context, serverID string) error
 	// Done, unless the scope was extended since the worker read it (0 rows: it
 	// looks again).
 	CompleteRollout(ctx context.Context, arg CompleteRolloutParams) (int64, error)

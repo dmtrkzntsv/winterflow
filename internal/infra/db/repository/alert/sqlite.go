@@ -100,6 +100,14 @@ func (sqliteQuerier) DeleteAlertState(ctx context.Context, db backend.DBTX, p de
 	return sqlitegen.New(db).DeleteAlertState(ctx, p)
 }
 
+func (sqliteQuerier) ClearServerAlertStates(ctx context.Context, db backend.DBTX, serverID string) error {
+	return sqlitegen.New(db).ClearServerAlertStates(ctx, serverID)
+}
+
+func (sqliteQuerier) ClearServerAppDiskAlertStates(ctx context.Context, db backend.DBTX, serverID string) error {
+	return sqlitegen.New(db).ClearServerAppDiskAlertStates(ctx, serverID)
+}
+
 func (sqliteQuerier) ListFiringAlertStates(ctx context.Context, db backend.DBTX) ([]firingRow, error) {
 	return sqlitegen.New(db).ListFiringAlertStates(ctx)
 }

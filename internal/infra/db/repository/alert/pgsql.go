@@ -134,6 +134,14 @@ func (pgsqlQuerier) DeleteAlertState(ctx context.Context, db backend.DBTX, p del
 	return pgsqlgen.New(db).DeleteAlertState(ctx, pgsqlgen.DeleteAlertStateParams(p))
 }
 
+func (pgsqlQuerier) ClearServerAlertStates(ctx context.Context, db backend.DBTX, serverID string) error {
+	return pgsqlgen.New(db).ClearServerAlertStates(ctx, serverID)
+}
+
+func (pgsqlQuerier) ClearServerAppDiskAlertStates(ctx context.Context, db backend.DBTX, serverID string) error {
+	return pgsqlgen.New(db).ClearServerAppDiskAlertStates(ctx, serverID)
+}
+
 func (pgsqlQuerier) ListFiringAlertStates(ctx context.Context, db backend.DBTX) ([]firingRow, error) {
 	rows, err := pgsqlgen.New(db).ListFiringAlertStates(ctx)
 	if err != nil {

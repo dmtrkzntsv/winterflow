@@ -649,6 +649,37 @@ func TestMonitoringOffClearRetried(t *testing.T) {
 	}
 }
 
+// A failed clear of the apps' disk alerts is retried with the next event,
+// also one that turns the disk scan on again; the host's alerts stay.
+func TestDiskScanOffClearRetried(t *testing.T) {
+	store := newStore()
+	hostDisk := store.addRule(alert.Rule{TargetKind: alert.TargetServer, Metric: alert.MetricDisk, Threshold: 80, DurationMinutes: 1})
+	appDisk := store.addRule(alert.Rule{TargetKind: alert.TargetApp, Metric: alert.MetricDisk, Threshold: 1, DurationMinutes: 1})
+	h := newHarness(store)
+	vals := metrics.Values{"disk": 5e9}
+	h.hostDisk(95, vals)
+	h.hostDisk(95, vals)
+	if !store.firing(key(appDisk, app)) {
+		t.Fatalf("events = %v", store.eventKinds())
+	}
+	store.failClear = errStore
+	h.monitoring(true, false)
+	if !store.firing(key(appDisk, app)) {
+		t.Fatal("the failing store cleared")
+	}
+	h.monitoring(true, true) // still failing
+	if !store.firing(key(appDisk, app)) {
+		t.Fatal("the failing store cleared")
+	}
+	store.mu.Lock()
+	store.failClear = nil
+	store.mu.Unlock()
+	h.monitoring(true, true)
+	if store.firing(key(appDisk, app)) || !store.firing(key(hostDisk, "")) {
+		t.Fatal("the app's disk alert not cleared on the next event, or the host's cleared")
+	}
+}
+
 func TestMonitoringOffClearsLateFiring(t *testing.T) {
 	store := newStore()
 	cpu := cpuRule(store, 90, 1)

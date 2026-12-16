@@ -21,17 +21,17 @@ export function RunEnvFields({
   disabled?: boolean;
 }) {
   const edit = (id: string, change: Partial<Omit<EnvRow, "id" | "rev">>) =>
-    onChange(rows.map((r) => (r.id === id ? { ...r, ...change, cleared: false, rev: nextRev() } : r)));
+    onChange(rows.map((r) => (r.id === id ? { ...r, ...change, asked: false, rev: nextRev() } : r)));
   const total = envError(rows);
   return (
     <div className="space-y-2">
       {rows.length > 0 ? (
         <ul aria-label="Variables" className="space-y-2">
           {rows.map((row) => {
-            // A secret the form cleared after a start is asked for again
-            // quietly, until the row is touched.
-            const quiet = row.cleared && envRowError(rows, row) === SECRET_MISSING;
-            const error = quiet ? "" : envRowError(rows, row);
+            // Run asks for a secret without a value: not an error.
+            const found = envRowError(rows, row);
+            const quiet = found === SECRET_MISSING;
+            const error = quiet ? "" : found;
             const errorId = `${idPrefix}-${row.id}-error`;
             return (
               <li key={row.id} className="space-y-1">
@@ -90,7 +90,7 @@ export function RunEnvFields({
                   </p>
                 ) : quiet ? (
                   <p id={errorId} className="text-xs text-muted-foreground">
-                    Enter the secret's value again to run.
+                    Run asks for the secret's value.
                   </p>
                 ) : null}
               </li>

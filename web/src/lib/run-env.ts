@@ -7,9 +7,9 @@ import { newUUID } from "@/lib/uuid";
 
 // EnvRow is one variable row. rev changes on every edit, so a held start
 // is matched by it and never by a secret's value.
-// cleared: the form emptied the secret's value after a start (asked for
-// again quietly until the row is edited).
-export type EnvRow = { id: string; name: string; value: string; secret: boolean; rev: number; cleared?: boolean };
+// asked: Run's popup made the row for a {NAME}, so it goes once the command
+// no longer uses it (commandRows); an edit in the form makes it the user's.
+export type EnvRow = { id: string; name: string; value: string; secret: boolean; rev: number; asked?: boolean };
 
 // The agent's bounds (xwinterflow.MaxEnvEntries, MaxEnvBytes, the name's).
 export const MAX_ENV_ROWS = 50;
@@ -42,7 +42,8 @@ export function sentRows(rows: EnvRow[]): EnvRow[] {
   return rows.filter((r) => !blank(r));
 }
 
-// SECRET_MISSING: a secret row without a value.
+// SECRET_MISSING: a secret row without a value. It doesn't block Run, which
+// asks for it (missingRows).
 export const SECRET_MISSING = "Enter the secret's value.";
 
 // envRowError is what is wrong with one row ("" when nothing).
@@ -78,20 +79,55 @@ export function placeholders(argv: string[]): string[] {
   return out;
 }
 
+// commandRows are the rows that belong to a run of argv: all but those the
+// popup made for a {NAME} argv no longer has.
+export function commandRows(argv: string[], rows: EnvRow[]): EnvRow[] {
+  const names = placeholders(argv);
+  return rows.filter((r) => !r.asked || names.includes(r.name));
+}
+
+// askable: a row may define the name (not a reserved or overlong one).
+const askable = (name: string) => envRowError([], { id: "", name, value: "x", secret: false, rev: 0 }) === "";
+
+// missingRows are the values Run asks for before it starts argv: each
+// {NAME} no row defines, as a new row (a secret until unticked, so a value
+// is never recorded by mistake), then each secret row without a value.
+export function missingRows(argv: string[], rows: EnvRow[]): EnvRow[] {
+  const sent = sentRows(rows);
+  const unknown = placeholders(argv).filter((n) => askable(n) && !sent.some((r) => r.name === n));
+  return [
+    ...unknown.map((name) => ({ ...newEnvRow(), name, secret: true, asked: true })),
+    ...sent.filter((r) => envRowError(rows, r) === SECRET_MISSING),
+  ];
+}
+
+// withRows is rows with the popup's filled ones put in: in place by id, new
+// ones at the end.
+export function withRows(rows: EnvRow[], filled: EnvRow[]): EnvRow[] {
+  return [...rows.map((r) => filled.find((f) => f.id === r.id) ?? r), ...filled.filter((f) => !rows.some((r) => r.id === f.id))];
+}
+
 // secretInArgv is the warning for a secret put in the command line.
 export function secretInArgv(name: string): string {
   return `{${name}} puts a secret in the command line: it shows in the server's process list while the command runs. Where the tool reads an environment variable, that is safer.`;
 }
 
+// SECRETS_IN_ARGV is the same warning for the popup, once for all it asks.
+export const SECRETS_IN_ARGV =
+  "A secret used as {NAME} shows in the server's process list while the command runs. Where the tool reads an environment variable, that is safer.";
+
 // envWarnings are the form's warnings (they never block): a secret used
-// as {NAME}, and a {NAME} no row defines (it runs as typed).
+// as {NAME}, and a {NAME} no row defines (Run asks for its value, but a
+// reserved name runs as typed).
 export function envWarnings(argv: string[], rows: EnvRow[]): string[] {
   const out: string[] = [];
   const names = placeholders(argv);
   const sent = sentRows(rows);
   for (const n of names) if (sent.some((r) => r.secret && r.name === n)) out.push(secretInArgv(n));
   for (const n of names) {
-    if (!sent.some((r) => r.name === n)) out.push(`No variable defines {${n}}: it is passed as typed.`);
+    if (!sent.some((r) => r.name === n)) {
+      out.push(askable(n) ? `Run asks for the value of {${n}}.` : `{${n}} is a reserved name: it is passed as typed.`);
+    }
   }
   return out;
 }

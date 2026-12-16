@@ -9,6 +9,7 @@ import { FormField } from "@/components/form-field";
 import { ResponsiveDialog } from "@/components/responsive-dialog";
 import { RunEnvFields } from "@/components/runs/run-env-fields";
 import { RunRow } from "@/components/runs/run-row";
+import { RunValuesDialog } from "@/components/runs/run-values-dialog";
 import { useRunHistory } from "@/components/runs/use-run-history";
 import { Row, RowList, Section } from "@/components/section";
 import { Button } from "@/components/ui/button";
@@ -49,15 +50,19 @@ import {
 } from "@/lib/app-commands";
 import { splitArgv } from "@/lib/argv";
 import {
+  commandRows,
   encryptEnv,
   encryptSecrets,
   envError,
   envRowError,
   envWarnings,
   inputKey,
+  missingRows,
   nextRev,
+  SECRET_MISSING,
   secretInArgv,
   sentRows,
+  withRows,
   type EnvRow,
 } from "@/lib/run-env";
 import { newUUID } from "@/lib/uuid";
@@ -610,7 +615,8 @@ function Warnings({ items }: { items: string[] }) {
 
 // FreeForm runs a typed command line in a service's container. The line is
 // split in the browser (quotes and backslashes only, no shell): the chips
-// under it are the arguments that will run. withEnv adds variable rows; a
+// under it are the arguments that will run. withEnv adds variable rows; Run
+// asks for the values still missing (RunValuesDialog), which become rows. A
 // start that was accepted clears the secrets' values.
 function FreeForm({
   appId,
@@ -637,9 +643,18 @@ function FreeForm({
   const parsed = useMemo(() => splitArgv(line), [line]);
   const argv = "argv" in parsed ? parsed.argv : [];
   const env = withEnv ? sentRows(rows) : [];
-  const envBad = withEnv && (env.some((r) => envRowError(rows, r) !== "") || envError(rows) !== "");
+  const badRow = (r: EnvRow) => !["", SECRET_MISSING].includes(envRowError(rows, r));
+  const envBad = withEnv && (env.some(badRow) || envError(rows) !== "");
   const canRun = !locked && service.trim() !== "" && argv.length > 0 && !envBad;
   const warnings = withEnv ? envWarnings(argv, rows) : [];
+  // asking: the values the popup asks for (null while closed).
+  const [asking, setAsking] = useState<EnvRow[] | null>(null);
+  const run = (all: EnvRow[]) => {
+    setRows(all);
+    void onRun(service.trim(), argv, withEnv ? sentRows(all) : []).then((ok) => {
+      if (ok) setRows((rs) => rs.map((r) => (r.secret ? { ...r, value: "", rev: nextRev() } : r)));
+    });
+  };
   const lineId = `cmd-line-${appId}`;
   const serviceId = `cmd-service-${appId}`;
   return (
@@ -649,9 +664,11 @@ function FreeForm({
         onSubmit={(e) => {
           e.preventDefault();
           if (!canRun) return;
-          void onRun(service.trim(), argv, env).then((ok) => {
-            if (ok) setRows((rs) => rs.map((r) => (r.secret ? { ...r, value: "", cleared: true, rev: nextRev() } : r)));
-          });
+          const kept = commandRows(argv, rows);
+          const missing = withEnv ? missingRows(argv, kept) : [];
+          if (missing.length === 0) return run(kept);
+          setRows(kept);
+          setAsking(missing);
         }}
       >
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
@@ -707,6 +724,18 @@ function FreeForm({
         <Warnings items={warnings} />
         {error ? <ErrorText text={error} alert /> : null}
       </form>
+      {asking && !locked ? (
+        <RunValuesDialog
+          argv={argv}
+          rows={rows}
+          missing={asking}
+          onClose={() => setAsking(null)}
+          onRun={(filled) => {
+            setAsking(null);
+            run(withRows(rows, filled));
+          }}
+        />
+      ) : null}
     </Section>
   );
 }

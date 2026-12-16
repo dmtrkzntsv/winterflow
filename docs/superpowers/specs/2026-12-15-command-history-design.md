@@ -199,8 +199,11 @@ The form gets "Add variable" rows (name, value, a Secret switch). Secret
 fields are masked and cleared after a start was accepted; they are never kept
 in browser storage. If the command line uses a secret as `{NAME}`, the form
 says it is visible in the server's process list while the command runs, and
-that an environment variable is safer where the tool reads one. If the line
-holds a `{NAME}` no row defines, the form says so before running. When a
+that an environment variable is safer where the tool reads one. Run asks in
+one popup for every value still missing: a `{NAME}` no row defines (a Secret
+checkbox, ticked until the user unticks it, or "Run as typed" to leave the
+text as it is) and a secret row without its value. The values become rows; a
+row the popup made goes once the command no longer uses its name. When a
 start's outcome is unknown, the same input again reuses its run id as today;
 the form compares the input without keeping a secret's value, and editing a
 secret counts as new input.

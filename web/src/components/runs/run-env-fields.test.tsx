@@ -59,19 +59,17 @@ describe("RunEnvFields", () => {
     expect(remove.parentElement).toHaveClass("shrink-0");
   });
 
-  it("asks quietly for a secret the form cleared, and in red once the row is touched", async () => {
+  it("says Run asks for a secret without a value, not as an error", async () => {
     const user = userEvent.setup();
-    render(<Harness initial={[{ id: "r1", rev: 1, name: "PASS", value: "", secret: true, cleared: true }]} />);
+    render(<Harness initial={[{ id: "r1", rev: 1, name: "PASS", value: "", secret: true, asked: true }]} />);
     const value = screen.getByLabelText("Variable value");
-    expect(screen.queryByText("Enter the secret's value.")).not.toBeInTheDocument();
-    const hint = screen.getByText("Enter the secret's value again to run.");
-    expect(hint).not.toHaveClass("text-destructive");
+    expect(screen.getByText("Run asks for the secret's value.")).not.toHaveClass("text-destructive");
     const name = screen.getByLabelText("Variable name");
     expect(name).not.toHaveAttribute("aria-invalid", "true");
     await user.type(value, "x{Backspace}");
-    expect(seen.rows[0].cleared).toBeFalsy();
-    expect(screen.getByText("Enter the secret's value.")).toHaveClass("text-destructive");
-    expect(name).toHaveAttribute("aria-invalid", "true");
+    // An edit makes the popup's row the user's own.
+    expect(seen.rows[0].asked).toBe(false);
+    expect(name).not.toHaveAttribute("aria-invalid", "true");
   });
 
   it("says what is wrong with a row", async () => {

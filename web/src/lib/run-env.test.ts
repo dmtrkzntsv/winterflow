@@ -4,14 +4,17 @@ const encryptSecret = vi.hoisted(() => vi.fn(async (plain: string, key: string) 
 vi.mock("@/lib/ecies", () => ({ encryptSecret }));
 
 import {
+  commandRows,
   encryptEnv,
   envError,
   envRowError,
   envWarnings,
   inputKey,
+  missingRows,
   nextRev,
   placeholders,
   sentRows,
+  withRows,
   type EnvRow,
 } from "@/lib/run-env";
 
@@ -99,6 +102,29 @@ describe("run-env", () => {
     expect(w[1]).toMatch(/\{HOST\}/);
     expect(w.join(" ")).not.toContain("s3cret");
     expect(envWarnings(["ls"], rows)).toEqual([]);
+  });
+
+  it("asks for the names no row defines and the secrets without a value, never a reserved name", () => {
+    const rows = [row({ name: "USER", value: "ana" }), row({ name: "PASS", secret: true }), row({ name: "EMPTY" })];
+    const missing = missingRows(["{USER}", "{HOST}", "{WF_X}", "{EMPTY}", "{HOST}", "{print $1}"], rows);
+    expect(missing.map((r) => [r.name, r.secret, r.value])).toEqual([
+      ["HOST", true, ""],
+      ["PASS", true, ""],
+    ]);
+    const filled = missing.map((r) => ({ ...r, value: "x" }));
+    expect(withRows(rows, filled).map((r) => [r.name, r.value])).toEqual([
+      ["USER", "ana"],
+      ["PASS", "x"],
+      ["EMPTY", ""],
+      ["HOST", "x"],
+    ]);
+    expect(missingRows(["{HOST}"], withRows(rows, filled))).toEqual([]);
+  });
+
+  it("drops the popup's rows once the command no longer uses them, never the user's", () => {
+    const rows = [row({ name: "MINE", value: "1" }), row({ name: "HOST", value: "db", asked: true })];
+    expect(commandRows(["ls"], rows).map((r) => r.name)).toEqual(["MINE"]);
+    expect(commandRows(["{HOST}"], rows)).toEqual(rows);
   });
 
   it("keys the input without a secret's value: by name and rev", () => {

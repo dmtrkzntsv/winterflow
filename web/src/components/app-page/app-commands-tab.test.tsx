@@ -707,11 +707,18 @@ describe("AppCommandsTab", () => {
       await waitFor(() => expect(posted()).toHaveLength(1));
       await waitFor(() => expect(screen.getAllByLabelText("Variable value")[1]).toHaveValue(""));
       expect(screen.getAllByLabelText("Variable value")[0]).toHaveValue("ana");
-      // An empty secret is asked for before the next run, not as an error:
-      // the form cleared it.
-      expect(screen.getByText("Enter the secret's value again to run.")).not.toHaveClass("text-destructive");
-      expect(screen.queryByText("Enter the secret's value.")).not.toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Run" })).toBeDisabled();
+      // The next run asks for it: not an error.
+      expect(screen.getByText("Run asks for the secret's value.")).not.toHaveClass("text-destructive");
+      await user.click(screen.getByRole("button", { name: "Run" }));
+      const dialog = await screen.findByRole("dialog", { name: "Enter values to run" });
+      await user.type(within(dialog).getByLabelText("PASS"), "hunter3{Enter}");
+      await waitFor(() => expect(posted()).toHaveLength(2));
+      expect(posted()[1].env).toEqual([
+        { name: "USER", value: "ana", secret: false },
+        { name: "PASS", value: expect.any(String), secret: true },
+      ]);
+      expect(JSON.stringify(posted())).not.toContain("hunter3");
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
 
     it("keeps a secret for the retry of a start with unknown outcome", async () => {
@@ -725,13 +732,90 @@ describe("AppCommandsTab", () => {
       expect(screen.getByLabelText("Variable value")).toHaveValue("hunter2");
     });
 
+    it("asks for the values of a {NAME} no row defines, as secrets unless unticked", async () => {
+      const user = userEvent.setup();
+      results.run = ok(run({ run_id: "v" }));
+      renderTab();
+      await user.type(screen.getByLabelText("Command"), "psql --password={{PASS} -h {{HOST}{Enter}");
+      const dialog = await screen.findByRole("dialog", { name: "Enter values to run" });
+      expect(posted()).toHaveLength(0);
+      const pass = within(dialog).getByLabelText("PASS");
+      expect(pass).toHaveAttribute("type", "password");
+      // A secret needs a value; a plain one may be empty.
+      expect(within(dialog).getByRole("button", { name: "Run" })).toBeDisabled();
+      await user.type(pass, "hunter2");
+      await user.click(within(dialog).getByRole("checkbox", { name: "HOST is a secret" }));
+      await user.type(within(dialog).getByLabelText("HOST"), "db");
+      expect(within(dialog).getByText(/^A secret used as \{NAME\} shows in the server's process list/)).toBeInTheDocument();
+      await user.click(within(dialog).getByRole("button", { name: "Run" }));
+      await waitFor(() => expect(posted()).toHaveLength(1));
+      expect(posted()[0]).toMatchObject({
+        argv: ["psql", "--password={PASS}", "-h", "{HOST}"],
+        env: [
+          { name: "PASS", value: expect.any(String), secret: true },
+          { name: "HOST", value: "db", secret: false },
+        ],
+      });
+      expect(JSON.stringify(posted())).not.toContain("hunter2");
+      // The values stay as rows, the secret's emptied.
+      await waitFor(() => expect(screen.getAllByLabelText("Variable value").map((i) => (i as HTMLInputElement).value)).toEqual(["", "db"]));
+
+      // Another command without them is not asked for them, nor sent them.
+      await user.clear(screen.getByLabelText("Command"));
+      await user.type(screen.getByLabelText("Command"), "ls{Enter}");
+      await waitFor(() => expect(posted()).toHaveLength(2));
+      expect(posted()[1]).not.toHaveProperty("env");
+      expect(screen.queryByLabelText("Variable name")).not.toBeInTheDocument();
+    });
+
+    it("runs a {NAME} as typed when told to, and sends nothing when the popup is closed", async () => {
+      const user = userEvent.setup();
+      results.run = ok(run({ run_id: "v" }));
+      renderTab();
+      await user.type(screen.getByLabelText("Command"), "echo {{HOST}{Enter}");
+      await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(posted()).toHaveLength(0);
+
+      await user.click(screen.getByRole("button", { name: "Run" }));
+      await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Run as typed" }));
+      await waitFor(() => expect(posted()).toHaveLength(1));
+      expect(posted()[0]).toMatchObject({ argv: ["echo", "{HOST}"] });
+      expect(posted()[0]).not.toHaveProperty("env");
+    });
+
+    it("keeps the run id and the popup's values for the retry of an unknown start", async () => {
+      const user = userEvent.setup();
+      results.run = () => Promise.reject(new WaitTimeoutError());
+      renderTab();
+      await user.type(screen.getByLabelText("Command"), "echo {{PASS}{Enter}");
+      const dialog = await screen.findByRole("dialog");
+      await user.type(within(dialog).getByLabelText("PASS"), "hunter2");
+      await user.click(within(dialog).getByRole("button", { name: "Run" }));
+      expect(await screen.findByText(/the command may have started/)).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Run" }));
+      await waitFor(() => expect(posted()).toHaveLength(2));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(posted()[1].run_id).toBe(posted()[0].run_id);
+    });
+
+    it("does not ask for a reserved name: it can only run as typed", async () => {
+      const user = userEvent.setup();
+      results.run = ok(run({ run_id: "v" }));
+      renderTab();
+      await user.type(screen.getByLabelText("Command"), "echo {{WF_X}");
+      expect(screen.getByText("{WF_X} is a reserved name: it is passed as typed.")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Run" }));
+      await waitFor(() => expect(posted()).toHaveLength(1));
+    });
+
     it("both warnings: a secret in the command line, and a {NAME} no row defines", async () => {
       const user = userEvent.setup();
       renderTab();
       await user.type(screen.getByLabelText("Command"), "psql --password={{PASS} -h {{HOST}");
       await addRow(user, "PASS", "hunter2", true);
       expect(screen.getByText(/\{PASS\} puts a secret in the command line: it shows in the server's process list/)).toBeInTheDocument();
-      expect(screen.getByText("No variable defines {HOST}: it is passed as typed.")).toBeInTheDocument();
+      expect(screen.getByText("Run asks for the value of {HOST}.")).toBeInTheDocument();
       // A warning doesn't block.
       expect(screen.getByRole("button", { name: "Run" })).toBeEnabled();
       expect(document.body.textContent).not.toContain("hunter2");

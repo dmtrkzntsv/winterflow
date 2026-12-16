@@ -111,6 +111,8 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   const fetchServers = useCallback(async (opts: { quiet?: boolean } = {}) => {
     const quiet = opts.quiet ?? false;
     if (!isAuthenticated) {
+      // Reads under way are outdated: none brings the old user's list back.
+      applied.current = ++readSeq.current;
       if (isMountedRef.current) {
         setServers([]);
         setStatusByServer({});

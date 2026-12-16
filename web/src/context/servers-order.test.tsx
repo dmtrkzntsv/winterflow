@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,7 +8,8 @@ import { ServersProvider } from "@/context/servers-context";
 import { useServers } from "@/context/use-servers";
 import { flushPending } from "@/test/flush";
 
-vi.mock("@/context/use-auth", () => ({ useAuth: () => ({ isAuthenticated: true }) }));
+const auth = vi.hoisted(() => ({ isAuthenticated: true }));
+vi.mock("@/context/use-auth", () => ({ useAuth: () => ({ isAuthenticated: auth.isAuthenticated }) }));
 const handlers = new Set<NotificationHandler>();
 vi.mock("@/context/use-notifications", () => ({
   useNotifications: () => ({
@@ -23,6 +25,7 @@ vi.mock("@/context/use-notifications", () => ({
 let reads: { answer: (ids: string[]) => void; fail: () => void }[] = [];
 
 beforeEach(() => {
+  auth.isAuthenticated = true;
   reads = [];
   handlers.clear();
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -74,11 +77,46 @@ function renderProbe() {
   );
 }
 
+// renderWithLogOut offers "log out", which signs the user out and renders
+// the provider again, as the auth context does.
+function renderWithLogOut() {
+  function Shell() {
+    const [, setTick] = useState(0);
+    return (
+      <MemoryRouter>
+        <ServersProvider>
+          <Probe />
+          <button
+            onClick={() => {
+              auth.isAuthenticated = false;
+              setTick((t) => t + 1);
+            }}
+          >
+            log out
+          </button>
+        </ServersProvider>
+      </MemoryRouter>
+    );
+  }
+  render(<Shell />);
+}
+
 const shown = (id: string) => screen.getByTestId(id).textContent;
 const settingsChanged = () => act(() => handlers.forEach((h) => h({ type: "server_settings", ref: "", payload: { server_id: "s1" } })));
 const settle = () => act(flushPending);
 
 describe("server list reads", () => {
+  it("drops a read that ends after logout", async () => {
+    renderWithLogOut();
+    await waitFor(() => expect(reads).toHaveLength(1));
+    act(() => screen.getByText("log out").click());
+    await settle();
+    expect(shown("servers")).toBe("");
+    reads[0].answer(["s1"]);
+    await settle();
+    expect(shown("servers")).toBe("");
+  });
+
   it("drops a quiet read that started before a full one and ended after it", async () => {
     renderProbe();
     await waitFor(() => expect(reads).toHaveLength(1));

@@ -1146,9 +1146,9 @@ type LockServerProblemsRow struct {
 // LockServerProblems answers what a reconcile of a server's problems
 // checks: the stored settings, the server's name and organization and
 // whether the agent has the feature. After LockServerForProblems it locks
-// the feature row, then the settings row, so a capabilities report that turns the feature off waits
-// for the reconcile or is waited for. No row: no feature row or no
-// settings.
+// the feature row, then the settings row, so a capabilities report that
+// turns the feature off waits for the reconcile or is waited for. No row:
+// no feature row or no settings.
 func (q *Queries) LockServerProblems(ctx context.Context, arg LockServerProblemsParams) (LockServerProblemsRow, error) {
 	row := q.db.QueryRowContext(ctx, lockServerProblems, arg.ServerID, arg.Feature)
 	var i LockServerProblemsRow

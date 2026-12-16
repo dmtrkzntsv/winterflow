@@ -60,6 +60,7 @@ type querier interface {
 	GetServerFeature(ctx context.Context, db backend.DBTX, p getFeatureParams) (bool, error)
 	DisableServerFeatures(ctx context.Context, db backend.DBTX, serverID string) error
 	DeleteServerProblems(ctx context.Context, db backend.DBTX, serverID string) (int64, error)
+	LockServerForProblems(ctx context.Context, db backend.DBTX, serverID string) (string, error)
 	InsertRegistration(ctx context.Context, db backend.DBTX, p registrationParams) error
 	DeleteRegistration(ctx context.Context, db backend.DBTX, serverID string) error
 	DeleteAllRegistrations(ctx context.Context, db backend.DBTX) error
@@ -80,6 +81,9 @@ type Repo struct {
 	tx  *backend.TxManager
 	q   querier
 	log *logger.Logger
+	// afterDisable, in tests, runs inside SaveCapabilities right after
+	// its features were disabled.
+	afterDisable func()
 }
 
 var _ port.ServerRepository = (*Repo)(nil)
@@ -260,14 +264,24 @@ func (r *Repo) TouchLastSeen(ctx context.Context, serverID string) error {
 // settings_server the server's settings problems are removed, without an
 // event, after the feature rows changed: a reconcile locks the feature row
 // first, so it either ends before and is cleaned up, or sees it off.
-// removedProblems is whether any were removed.
+// removedProblems is whether any were removed. The server row is held
+// first, as a server delete takes it first too, so the two never deadlock;
+// a server that is gone is model.ErrNotFound and nothing is written.
 func (r *Repo) SaveCapabilities(ctx context.Context, serverID string, capabilities map[string]string, features map[string]bool) (removedProblems bool, err error) {
 	now := types.NewDateTime()
 	err = r.tx.WithTx(ctx, func(ctx context.Context) error {
 		removedProblems = false
 		db := r.tx.Querier(ctx)
+		if _, err := r.q.LockServerForProblems(ctx, db, serverID); errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("server %s: %w", serverID, model.ErrNotFound)
+		} else if err != nil {
+			return err
+		}
 		if err := r.q.DisableServerFeatures(ctx, db, serverID); err != nil {
 			return err
+		}
+		if r.afterDisable != nil {
+			r.afterDisable()
 		}
 		for name, value := range capabilities {
 			if err := r.q.UpsertCapability(ctx, db, capabilityParams{ServerID: serverID, Name: name, Value: value, UpdatedAt: now}); err != nil {

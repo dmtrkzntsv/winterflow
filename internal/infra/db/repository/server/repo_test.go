@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"winterflow/internal/domain/dto"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/infra/db"
+	"winterflow/internal/infra/db/backend"
 	"winterflow/internal/infra/db/dbtest"
 	"winterflow/internal/infra/db/repository/serversettings"
 	"winterflow/internal/infra/db/types"
@@ -602,6 +604,66 @@ func TestDeleteServerCascades(t *testing.T) {
 	// Unknown id is a no-op.
 	if err := repo.DeleteServer(ctx, dbtest.ID(99)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A server deleted while a capabilities report holds its feature rows
+// waits for the report; neither deadlocks against the other. Postgres only.
+func TestSaveCapabilitiesDuringServerDelete(t *testing.T) {
+	repo, d := newRepo(t)
+	if d.Driver != backend.Postgres {
+		t.Skip("needs concurrent transactions (Postgres)")
+	}
+	dbtest.SeedServer(t, d, org1, srv1)
+	if _, err := repo.SaveCapabilities(dbtest.Ctx(t), srv1, map[string]string{"k": "v"}, map[string]bool{"f": true}); err != nil {
+		t.Fatal(err)
+	}
+	locked, release := make(chan struct{}), make(chan struct{})
+	repo.afterDisable = func() {
+		close(locked)
+		<-release
+	}
+	saved := make(chan error, 1)
+	go func() {
+		_, err := repo.SaveCapabilities(context.Background(), srv1, map[string]string{"k": "w"}, map[string]bool{"f": true})
+		saved <- err
+	}()
+	<-locked
+	repo.afterDisable = nil
+	deleted := make(chan error, 1)
+	go func() { deleted <- repo.DeleteServer(context.Background(), srv1) }()
+	select {
+	case err := <-deleted:
+		close(release)
+		t.Fatalf("the delete did not wait for the report (err %v)", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(release)
+	if err := <-saved; err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if err := <-deleted; err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	for _, table := range []string{"servers", "server_capabilities", "server_features"} {
+		if got := countRows(t, d, table, srv1); got != "0" {
+			t.Errorf("%s still has %s rows of the deleted server", table, got)
+		}
+	}
+}
+
+// A report for a server that is gone writes nothing and fails, as it did
+// when the foreign keys refused it.
+func TestSaveCapabilitiesUnknownServer(t *testing.T) {
+	repo, d := newRepo(t)
+	_, err := repo.SaveCapabilities(dbtest.Ctx(t), srv1, map[string]string{"k": "v"}, map[string]bool{"f": true})
+	if !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("err = %v", err)
+	}
+	for _, table := range []string{"server_capabilities", "server_features"} {
+		if got := countRows(t, d, table, srv1); got != "0" {
+			t.Errorf("%s has %s rows", table, got)
+		}
 	}
 }
 

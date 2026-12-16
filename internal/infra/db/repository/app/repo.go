@@ -44,6 +44,7 @@ type querier interface {
 	MarkAppMissing(ctx context.Context, db backend.DBTX, p missingParams) error
 	GetMissingAppServer(ctx context.Context, db backend.DBTX, p holderParams) (string, error)
 	GetApp(ctx context.Context, db backend.DBTX, appID string) (appRow, error)
+	GetAppServer(ctx context.Context, db backend.DBTX, appID string) (string, error)
 	UpsertApp(ctx context.Context, db backend.DBTX, p upsertParams) (int64, error)
 	LockAppOnServer(ctx context.Context, db backend.DBTX, p lockParams) (string, error)
 	DeleteApp(ctx context.Context, db backend.DBTX, p scopeParams) error
@@ -101,6 +102,16 @@ func (r *Repo) GetApp(ctx context.Context, appID string) (model.App, error) {
 		return model.App{}, err
 	}
 	return hydrate(row), nil
+}
+
+// AppServer returns the server that has the app, one its agent no longer
+// reports included; model.ErrAppNotFound when there is none.
+func (r *Repo) AppServer(ctx context.Context, appID string) (string, error) {
+	serverID, err := r.q.GetAppServer(ctx, r.tx.Querier(ctx), appID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", model.ErrAppNotFound
+	}
+	return serverID, err
 }
 
 // SaveApp upserts the catalog record. An existing row keeps its created_at;

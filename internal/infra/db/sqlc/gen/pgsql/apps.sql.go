@@ -47,6 +47,18 @@ func (q *Queries) GetApp(ctx context.Context, appID string) (App, error) {
 	return i, err
 }
 
+const getAppServer = `-- name: GetAppServer :one
+SELECT server_id FROM apps WHERE app_id = $1
+`
+
+// GetAppServer is the server that has the app, a missing one too.
+func (q *Queries) GetAppServer(ctx context.Context, appID string) (string, error) {
+	row := q.db.QueryRowContext(ctx, getAppServer, appID)
+	var server_id string
+	err := row.Scan(&server_id)
+	return server_id, err
+}
+
 const getMissingAppServer = `-- name: GetMissingAppServer :one
 SELECT a.server_id FROM apps AS a
 JOIN servers AS s ON s.server_id = a.server_id

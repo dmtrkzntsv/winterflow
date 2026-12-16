@@ -20,6 +20,10 @@ FOR UPDATE;
 -- name: GetApp :one
 SELECT * FROM apps WHERE app_id = $1 AND missing_since IS NULL;
 
+-- GetAppServer is the server that has the app, a missing one too.
+-- name: GetAppServer :one
+SELECT server_id FROM apps WHERE app_id = $1;
+
 -- UpsertApp changes a stored app only on its own server (else 0 rows), and
 -- one that was missing is back.
 -- name: UpsertApp :execrows

@@ -138,6 +138,8 @@ type Querier interface {
 	GetAlertServerOrganizationID(ctx context.Context, serverID string) (string, error)
 	// GetApp reads an app its agent reports (a missing one is not found).
 	GetApp(ctx context.Context, appID string) (App, error)
+	// GetAppServer is the server that has the app, a missing one too.
+	GetAppServer(ctx context.Context, appID string) (string, error)
 	GetCapability(ctx context.Context, arg GetCapabilityParams) (string, error)
 	GetCommandResult(ctx context.Context, arg GetCommandResultParams) (CommandResult, error)
 	GetConnectedAccountUserID(ctx context.Context, arg GetConnectedAccountUserIDParams) (string, error)

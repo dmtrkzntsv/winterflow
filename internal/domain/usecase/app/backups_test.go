@@ -120,14 +120,14 @@ type catalogRepo struct {
 	err  error
 }
 
-func (c catalogRepo) GetApp(_ context.Context, id string) (model.App, error) {
+func (c catalogRepo) AppServer(_ context.Context, id string) (string, error) {
 	if c.err != nil {
-		return model.App{}, c.err
+		return "", c.err
 	}
 	if a, ok := c.byID[id]; ok {
-		return a, nil
+		return a.ServerID, nil
 	}
-	return model.App{}, model.ErrAppNotFound
+	return "", model.ErrAppNotFound
 }
 
 // fakeOwnership is the servers each user's organizations own.
@@ -173,7 +173,7 @@ func TestDeleteOrphanRefusesAnAppLiveElsewhere(t *testing.T) {
 		uc := NewUseCase(&Deps{CommandDispatcher: disp, AppRepository: repo, Servers: servers})
 		_, err := uc.DeleteOrphan(context.Background(), "u", "srv-1", command.DeleteOrphanRequest{Name: "disk", AppID: app})
 		if wantRejected {
-			if !errors.Is(err, model.ErrRejected) || !strings.Contains(err.Error(), "live on another server") || len(disp.all) != 0 {
+			if !errors.Is(err, model.ErrRejected) || !strings.Contains(err.Error(), "belongs to another server") || len(disp.all) != 0 {
 				t.Errorf("%s: err %v, dispatches %d", app, err, len(disp.all))
 			}
 			if strings.Contains(err.Error(), "Shop") {

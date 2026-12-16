@@ -141,12 +141,13 @@ func (uc *UseCase) ListOrphans(ctx context.Context, userID, serverID string, req
 
 // DeleteOrphan dispatches storage.delete-orphan. The agent only knows its own
 // server's apps; the API's catalog knows the others', so a folder of an app
-// that is live on another server of the caller's organizations (the usual way
-// storages are shared) is refused here: its backups are not orphans. An app
+// that another server of the caller's organizations has (the usual way
+// storages are shared) is refused here: its backups are not orphans, not even
+// while that server's agent does not report the app (it may come back). An app
 // of another organization is not looked at: the answer would tell a caller
 // that an id is a live app elsewhere, so it is dispatched like an unknown one.
 func (uc *UseCase) DeleteOrphan(ctx context.Context, userID, serverID string, req command.DeleteOrphanRequest) (string, error) {
-	switch app, err := uc.repo.GetApp(ctx, req.AppID); {
+	switch appServer, err := uc.repo.AppServer(ctx, req.AppID); {
 	case errors.Is(err, model.ErrAppNotFound):
 	case err != nil:
 		// Advisory: the catalog may not even take the id (Postgres keys apps by
@@ -155,14 +156,14 @@ func (uc *UseCase) DeleteOrphan(ctx context.Context, userID, serverID string, re
 		if uc.log != nil {
 			uc.log.Debug("delete-orphan: the catalog could not be asked about the app", "app_id", req.AppID, "error", err)
 		}
-	case app.ID != "" && app.ServerID != serverID:
-		owns, err := uc.ownsServer(ctx, userID, app.ServerID)
+	case appServer != "" && appServer != serverID:
+		owns, err := uc.ownsServer(ctx, userID, appServer)
 		if err != nil {
 			// A deletion must not go ahead on an unanswered question.
 			return "", fmt.Errorf("check the app's server: %w", err)
 		}
 		if owns {
-			return "", model.Rejected("that app is live on another server: its backups are not orphans, and are deleted with the app")
+			return "", model.Rejected("that app belongs to another server: its backups are not orphans, and are deleted with the app")
 		}
 	}
 	return uc.dispatcher.Dispatch(ctx, port.DispatchInput{

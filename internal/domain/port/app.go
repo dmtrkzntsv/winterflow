@@ -12,6 +12,9 @@ import (
 type AppRepository interface {
 	GetApps(ctx context.Context, serverID string) ([]model.App, error)
 	GetApp(ctx context.Context, appID string) (model.App, error)
+	// AppServer returns the server that has the app, a hidden one (see
+	// SyncApps) included: for a check that must hold while it may come back.
+	AppServer(ctx context.Context, appID string) (string, error)
 	// SaveApp upserts the catalog record (create and edit share one path);
 	// nothing when the app is another server's.
 	SaveApp(ctx context.Context, app model.App) error

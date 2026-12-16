@@ -421,6 +421,10 @@ func TestSyncAppsMissingApp(t *testing.T) {
 		if list := mustList(t, ctx, repo, srv1); len(list) != 0 {
 			t.Fatalf("a missing app is listed: %+v", list)
 		}
+		// Its server is still known: its backups are no orphans.
+		if srv, err := repo.AppServer(ctx, appA); err != nil || srv != srv1 {
+			t.Fatalf("AppServer of a missing app = %q, %v", srv, err)
+		}
 	}
 	a := model.App{ID: appA, ServerID: srv1, Name: "a", CreatedAt: t0.Add(-time.Hour)}
 	for name, back := range map[string]func(){
@@ -459,6 +463,9 @@ func TestSyncAppsMissingApp(t *testing.T) {
 	sync()
 	if n := dbtest.QueryString(t, d, `SELECT CAST(COUNT(*) AS TEXT) FROM apps`); n != "0" {
 		t.Fatalf("an expired app is kept (%s rows)", n)
+	}
+	if _, err := repo.AppServer(ctx, appA); !errors.Is(err, model.ErrAppNotFound) {
+		t.Fatalf("AppServer of an expired app: %v", err)
 	}
 }
 

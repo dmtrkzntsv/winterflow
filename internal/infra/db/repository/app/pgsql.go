@@ -48,6 +48,10 @@ func (pgsqlQuerier) GetApp(ctx context.Context, db backend.DBTX, appID string) (
 	return appRow(row), err
 }
 
+func (pgsqlQuerier) GetAppServer(ctx context.Context, db backend.DBTX, appID string) (string, error) {
+	return pgsqlgen.New(db).GetAppServer(ctx, appID)
+}
+
 func (pgsqlQuerier) UpsertApp(ctx context.Context, db backend.DBTX, p upsertParams) (int64, error) {
 	return pgsqlgen.New(db).UpsertApp(ctx, pgsqlgen.UpsertAppParams(p))
 }

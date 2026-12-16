@@ -31,6 +31,10 @@ func (sqliteQuerier) GetApp(ctx context.Context, db backend.DBTX, appID string) 
 	return sqlitegen.New(db).GetApp(ctx, appID)
 }
 
+func (sqliteQuerier) GetAppServer(ctx context.Context, db backend.DBTX, appID string) (string, error) {
+	return sqlitegen.New(db).GetAppServer(ctx, appID)
+}
+
 func (sqliteQuerier) UpsertApp(ctx context.Context, db backend.DBTX, p upsertParams) (int64, error) {
 	return sqlitegen.New(db).UpsertApp(ctx, p)
 }

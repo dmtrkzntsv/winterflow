@@ -34,6 +34,7 @@ type fakeAppRepo struct {
 }
 
 func (f *fakeAppRepo) GetApps(context.Context, string) ([]model.App, error) { return f.apps, nil }
+func (f *fakeAppRepo) AppServer(context.Context, string) (string, error)    { return "", nil }
 func (f *fakeAppRepo) GetApp(context.Context, string) (model.App, error) {
 	return model.App{}, model.ErrAppNotFound
 }

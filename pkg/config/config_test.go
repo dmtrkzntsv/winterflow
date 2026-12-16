@@ -143,37 +143,6 @@ func TestAgentDataDirs(t *testing.T) {
 	}
 }
 
-func TestGetBackupRetentionDays(t *testing.T) {
-	c := NewServerConfig("standalone")
-	for v, want := range map[string]int{"": 180, "30": 30, "0": 0, "-1": 180, "a year": 180, "36500": 36500, "36501": 36500, "213504": 36500, "99999999": 36500} {
-		t.Setenv("BACKUP_RETENTION_DAYS", v)
-		if got := c.GetBackupRetentionDays(); got != want {
-			t.Errorf("BACKUP_RETENTION_DAYS=%q: %d, want %d", v, got, want)
-		}
-	}
-	unsetenv(t, "BACKUP_RETENTION_DAYS")
-	if got := c.GetBackupRetentionDays(); got != 180 {
-		t.Fatalf("unset: %d", got)
-	}
-}
-
-func TestGetExposePortRange(t *testing.T) {
-	c := NewServerConfig("standalone")
-	for v, want := range map[string][2]int{
-		"": {20000, 29999}, "30000-30099": {30000, 30099}, " 1 - 65535 ": {1, 65535}, "5000-5000": {5000, 5000},
-		"30000": {20000, 29999}, "a-b": {20000, 29999}, "0-10": {20000, 29999}, "10-70000": {20000, 29999}, "300-200": {20000, 29999},
-	} {
-		t.Setenv("EXPOSE_PORT_RANGE", v)
-		if lo, hi := c.GetExposePortRange(); lo != want[0] || hi != want[1] {
-			t.Errorf("EXPOSE_PORT_RANGE=%q: %d-%d, want %d-%d", v, lo, hi, want[0], want[1])
-		}
-	}
-	unsetenv(t, "EXPOSE_PORT_RANGE")
-	if lo, hi := c.GetExposePortRange(); lo != 20000 || hi != 29999 {
-		t.Fatalf("unset: %d-%d", lo, hi)
-	}
-}
-
 func TestCertPathsDeriveFromCertDir(t *testing.T) {
 	c := NewServerConfig("distributed")
 	t.Setenv("HUB_CERT_DIR", "/etc/wf/certs")
@@ -400,22 +369,6 @@ func TestIsRegistrationEnabled(t *testing.T) {
 	}
 }
 
-func TestIsIngressEnabled(t *testing.T) {
-	c := NewServerConfig("standalone")
-	// Opt-in: only an explicit true/1 turns the embedded proxy on.
-	cases := map[string]bool{"": false, "true": true, "1": true, "TRUE": true, "false": false, "0": false, "yes": false}
-	for val, want := range cases {
-		if val == "" {
-			unsetenv(t, "INGRESS_ENABLED")
-		} else {
-			t.Setenv("INGRESS_ENABLED", val)
-		}
-		if got := c.IsIngressEnabled(); got != want {
-			t.Errorf("INGRESS_ENABLED=%q: got %v, want %v", val, got, want)
-		}
-	}
-}
-
 func TestIngressPortIssues(t *testing.T) {
 	c := NewServerConfig("standalone")
 	for _, tt := range []struct {
@@ -475,31 +428,6 @@ func TestGetIngressPorts(t *testing.T) {
 	}
 }
 
-func TestGetIngressACMEEmail(t *testing.T) {
-	c := NewServerConfig("standalone")
-	unsetenv(t, "INGRESS_ACME_EMAIL")
-	if got := c.GetIngressACMEEmail(); got != "" {
-		t.Fatalf("unset GetIngressACMEEmail() = %q, want empty", got)
-	}
-	t.Setenv("INGRESS_ACME_EMAIL", "ops@example.com")
-	if got := c.GetIngressACMEEmail(); got != "ops@example.com" {
-		t.Fatalf("GetIngressACMEEmail() = %q, want ops@example.com", got)
-	}
-}
-
-func TestGetIngressTrustedProxies(t *testing.T) {
-	c := NewServerConfig("standalone")
-	unsetenv(t, "INGRESS_TRUSTED_PROXIES")
-	if got := c.GetIngressTrustedProxies(); len(got) != 0 {
-		t.Fatalf("unset = %v, want none", got)
-	}
-	t.Setenv("INGRESS_TRUSTED_PROXIES", " 172.16.0.0/12, ,10.0.0.1,")
-	got := c.GetIngressTrustedProxies()
-	if len(got) != 2 || got[0] != "172.16.0.0/12" || got[1] != "10.0.0.1" {
-		t.Fatalf("GetIngressTrustedProxies() = %q", got)
-	}
-}
-
 func TestIsMetricsEnabled(t *testing.T) {
 	c := NewServerConfig("standalone")
 	cases := map[string]bool{"": true, "true": true, "1": true, "false": false, "FALSE": false, "0": false, "off": false, "junk": true}
@@ -511,24 +439,6 @@ func TestIsMetricsEnabled(t *testing.T) {
 		}
 		if got := c.IsMetricsEnabled(); got != want {
 			t.Errorf("METRICS_ENABLED=%q: got %v, want %v", val, got, want)
-		}
-	}
-}
-
-func TestGetMetricsDiskInterval(t *testing.T) {
-	c := NewServerConfig("standalone")
-	cases := map[string]time.Duration{
-		"": time.Hour, "0": 0, "0s": 0, "2h": 2 * time.Hour, "30m": 30 * time.Minute,
-		"1m": 5 * time.Minute, "junk": time.Hour, "-1h": time.Hour,
-	}
-	for val, want := range cases {
-		if val == "" {
-			unsetenv(t, "METRICS_DISK_INTERVAL")
-		} else {
-			t.Setenv("METRICS_DISK_INTERVAL", val)
-		}
-		if got := c.GetMetricsDiskInterval(); got != want {
-			t.Errorf("METRICS_DISK_INTERVAL=%q: got %v, want %v", val, got, want)
 		}
 	}
 }

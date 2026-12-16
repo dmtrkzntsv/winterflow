@@ -91,6 +91,19 @@ func BootstrapStandalone(ctx context.Context, log *logger.Logger, cfg *config.Se
 	procs := sysmetrics.NewProcesses("/", runtime.NumCPU())
 	procs.HideContainers(orchestrator.ExecSecretContainers)
 	agentDispatcher.SetProcesses(appagent.NewProcessLister(procs, statusSnapshot))
+	// Resource metrics (server.metrics every 60 s, plus the disk scan)
+	// through the same events path, as the monitoring settings say; a save
+	// switches them while the agent runs.
+	monitor := appagent.NewMonitor(cfg.GetAgentDataDir(), statusSnapshot, orchestrator, sink, board, log)
+	monitor.Start(ctx, orchestrator.Settings().Load().Values.Monitoring)
+	// Settings saves apply at once; the bridge runs them off its goroutine
+	// (command.OffBridge). Wired before the bridge serves a command, after
+	// the proxy and the monitor started: their Start sets what they run,
+	// which an earlier save would lose. The service sends agent.settings
+	// on every change and once a minute.
+	settings := appagent.NewSettingsService(orchestrator.Settings(), ingressManager, monitor, board, log)
+	agentDispatcher.SetSettings(settings)
+	go settings.Run(ctx, sink)
 	go appagent.RunBackups(ctx, orchestrator, backups, log)
 	// App commands talk to the Docker daemon's unix socket; the runs a
 	// previous start left live are swept (at most a minute, instant with
@@ -113,19 +126,13 @@ func BootstrapStandalone(ctx context.Context, log *logger.Logger, cfg *config.Se
 	// key) through the same events path a distributed agent's registration
 	// uses. Retries until the server has been claimed (no id to attach them to
 	// before that), then exits.
-	go publishEmbeddedCapabilities(ctx, b, serverRepo, cfg, log, ingressManager.Enabled())
+	go publishEmbeddedCapabilities(ctx, b, serverRepo, cfg, log, ingressManager.Status().Running)
 
 	// Standalone has no gRPC Hub forwarding agent events; the embedded agent is
 	// the box itself. Run the same status reporter the distributed agent runs,
 	// publishing apps.status straight onto the in-process events queue — that
 	// feeds the status cache (doubling as the liveness pulse) and the SSE push.
 	go appagent.RunStatusReporter(ctx, statusSnapshot, sink, 30*time.Second, backups.Changed(), log)
-
-	// Resource metrics (server.metrics every 60 s, plus the disk scan)
-	// through the same events path, as the monitoring settings say; a save
-	// switches them while the agent runs.
-	monitor := appagent.NewMonitor(cfg.GetAgentDataDir(), statusSnapshot, orchestrator, sink, board, log)
-	monitor.Start(ctx, orchestrator.Settings().Load().Values.Monitoring)
 
 	// Auto-update for git-sourced apps.
 	go appagent.RunSourcePoller(ctx, orchestrator, appagent.AfterSourceUpdate(ctx, backups.Reload, ingressManager, log), log)

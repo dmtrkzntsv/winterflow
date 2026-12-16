@@ -335,21 +335,6 @@ func (r *Repository) runsRev() *command.RunsRev {
 	return &rev
 }
 
-// GetSettings answers the agent's settings, defaults filled in.
-func (r *Repository) GetSettings() command.SettingsResponse {
-	set, warning := r.settings.Get()
-	return command.SettingsResponse{Settings: set, Warning: warning}
-}
-
-// SaveSettings replaces the sections given and answers the settings saved.
-func (r *Repository) SaveSettings(in command.SettingsSaveRequest) (command.SettingsResponse, error) {
-	snap, err := r.settings.Save(in)
-	if err != nil {
-		return command.SettingsResponse{}, err
-	}
-	return command.SettingsResponse{Settings: snap.Values.Settings()}, nil
-}
-
 // stopAppRuns stops the app's live runs, all at once and within
 // execStopBound, before a delete removes its containers and volumes. The
 // registry stays open to the app: the delete may still fail (forgetApp

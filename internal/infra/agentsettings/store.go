@@ -159,13 +159,19 @@ func (s *Store) Retention() (days int, clean bool) {
 // wrong.
 func (s *Store) Get() (command.Settings, string) {
 	snap := s.Load()
+	return snap.Values.Settings(), snap.Warning()
+}
+
+// Warning is the text an older API shows for the snapshot: "" when the file
+// and its exec section read cleanly; otherwise what was wrong.
+func (snap Snapshot) Warning() string {
 	var warns []string
 	for _, p := range snap.Problems {
 		if p.ID == "file.read" || p.Section == sectionExec {
 			warns = append(warns, p.Message)
 		}
 	}
-	return snap.Values.Settings(), strings.Join(warns, "; ")
+	return strings.Join(warns, "; ")
 }
 
 // Exec answers the exec section, defaults filled in.

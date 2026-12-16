@@ -495,12 +495,8 @@ func TestExecListAndSettings(t *testing.T) {
 		t.Fatalf("empty list = %s", raw)
 	}
 	limits := command.ExecSettings{TimeoutSeconds: 10, OutputBytes: 1 << 16, PerApp: 1, PerServer: 3}
-	saved, err := r.SaveSettings(command.SettingsSaveRequest{Exec: &limits})
-	if err != nil || saved.Settings.Exec != limits {
-		t.Fatalf("save = %+v, %v", saved, err)
-	}
-	if got := r.GetSettings(); got.Settings.Exec != limits || got.Warning != "" {
-		t.Fatalf("get = %+v", got)
+	if _, err := r.Settings().Save(command.SettingsSaveRequest{Exec: &limits}); err != nil {
+		t.Fatal(err)
 	}
 	// A run takes the limits in force when it starts.
 	run, err := r.ExecApp(ctx, declared("run-0001"))
@@ -513,11 +509,6 @@ func TestExecListAndSettings(t *testing.T) {
 	list, err = r.ExecList(ctx, command.ExecListRequest{AppID: "app-1"})
 	if err != nil || len(list.Runs) != 1 || list.RunningApp != 1 || list.RunningServer != 1 || list.Limits != limits {
 		t.Fatalf("list = %+v, %v", list, err)
-	}
-	bad := limits
-	bad.PerApp = 0
-	if _, err := r.SaveSettings(command.SettingsSaveRequest{Exec: &bad}); err == nil {
-		t.Fatal("an out-of-range setting was saved")
 	}
 }
 

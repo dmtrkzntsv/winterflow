@@ -98,7 +98,7 @@ func main() {
 	orchestrator.OnExecChange(execEvents.Publish)
 	orchestrator.EnableExec(ctx)
 
-	features := appagent.Features(ingressManager.Enabled())
+	features := appagent.Features(ingressManager.Status().Running)
 
 	apps := []*proto.App{
 		{
@@ -139,6 +139,20 @@ func main() {
 	procs := sysmetrics.NewProcesses("/", runtime.NumCPU())
 	procs.HideContainers(orchestrator.ExecSecretContainers)
 	dispatcher.SetProcesses(appagent.NewProcessLister(procs, statusSnapshot))
+
+	// Resource metrics: a server.metrics event every 60 s (procfs/cgroupfs
+	// reads, no forks) plus the disk scan, as the monitoring settings say;
+	// a save switches them while the agent runs.
+	monitor := appagent.NewMonitor(cfg.GetAgentDataDir(), statusSnapshot, orchestrator, sink, board, log)
+	monitor.Start(ctx, orchestrator.Settings().Load().Values.Monitoring)
+
+	// Settings saves apply at once. Only now, with the proxy and the
+	// monitor started, may one be served: their Start sets what they run,
+	// which an earlier save would lose. The service sends agent.settings
+	// on every change and once a minute.
+	settings := appagent.NewSettingsService(orchestrator.Settings(), ingressManager, monitor, board, log)
+	dispatcher.SetSettings(settings)
+	go settings.Run(ctx, sink)
 	agent.SetDispatcher(dispatcher)
 
 	// Supervise the connection: connect, register, stream, and reconnect with
@@ -155,12 +169,6 @@ func main() {
 	// Periodic apps-status push: feeds the API's status cache and the SSE
 	// live-status pipeline. Ticks while the stream is down are skipped.
 	go appagent.RunStatusReporter(ctx, statusSnapshot, sink, 30*time.Second, backups.Changed(), log)
-
-	// Resource metrics: a server.metrics event every 60 s (procfs/cgroupfs
-	// reads, no forks) plus the disk scan, as the monitoring settings say;
-	// a save switches them while the agent runs.
-	monitor := appagent.NewMonitor(cfg.GetAgentDataDir(), statusSnapshot, orchestrator, sink, board, log)
-	monitor.Start(ctx, orchestrator.Settings().Load().Values.Monitoring)
 
 	// Auto-update for git-sourced apps: polls upstreams on each app's own
 	// interval and redeploys on new commits.

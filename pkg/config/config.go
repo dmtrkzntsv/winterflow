@@ -313,42 +313,6 @@ func (c *ServerConfig) GetAppsDataDir() string {
 	return path.Join(c.GetAgentDataDir(), "apps-data")
 }
 
-// MaxBackupRetentionDays caps BACKUP_RETENTION_DAYS (100 years).
-const MaxBackupRetentionDays = 36500
-
-// GetBackupRetentionDays is the ceiling on the age of every backup copy
-// (BACKUP_RETENTION_DAYS, default 180): no copy of any kind, of any app, is
-// kept longer. 0 means no ceiling; a negative or unparsable value is the
-// default. Values above MaxBackupRetentionDays (100 years, so "forever" can
-// be typed as a big number without overflowing durations) are capped to it.
-// Read by standalone and agent.
-func (c *ServerConfig) GetBackupRetentionDays() int {
-	if v, err := strconv.Atoi(os.Getenv("BACKUP_RETENTION_DAYS")); err == nil && v >= 0 {
-		return min(v, MaxBackupRetentionDays)
-	}
-	return 180
-}
-
-// Default EXPOSE_PORT_RANGE bounds.
-const (
-	DefaultExposePortLow  = 20000
-	DefaultExposePortHigh = 29999
-)
-
-// GetExposePortRange is the range the agent allocates host ports for
-// x-winterflow expose entries from (EXPOSE_PORT_RANGE, "low-high", default
-// 20000-29999). A malformed value, one outside 1-65535 or with low above
-// high, is the default. Read by standalone and agent.
-func (c *ServerConfig) GetExposePortRange() (low, high int) {
-	lo, hi, ok := strings.Cut(os.Getenv("EXPOSE_PORT_RANGE"), "-")
-	l, errL := strconv.Atoi(strings.TrimSpace(lo))
-	h, errH := strconv.Atoi(strings.TrimSpace(hi))
-	if !ok || errL != nil || errH != nil || l < 1 || h > 65535 || l > h {
-		return DefaultExposePortLow, DefaultExposePortHigh
-	}
-	return l, h
-}
-
 // GetAppsDir holds the rendered, ready-to-run deployments:
 // {dataDir}/apps/{appID}/.
 func (c *ServerConfig) GetAppsDir() string {
@@ -424,23 +388,10 @@ func (c *ServerConfig) ValidateHub() error {
 	return nil
 }
 
-// IsIngressEnabled reports whether the embedded reverse proxy should run.
-// Default off — many home servers already have a proxy (or a tunnel) owning
-// 80/443, so Caddy is opt-in: set INGRESS_ENABLED=true to serve app domains
-// from this process. Disabled means Caddy is never loaded — the agent
-// reports ingress:false and the UI hides per-app domain editing.
-func (c *ServerConfig) IsIngressEnabled() bool {
-	switch strings.ToLower(os.Getenv("INGRESS_ENABLED")) {
-	case "true", "1":
-		return true
-	default:
-		return false
-	}
-}
-
-// IsMetricsEnabled reports whether resource metrics are collected and sent
-// (agent, standalone) and stored (API). Default on; METRICS_ENABLED=false
-// (or 0) turns the whole pipeline off.
+// IsMetricsEnabled reports whether the API stores resource metrics and
+// serves their charts. Default on; METRICS_ENABLED=false (or 0) turns it
+// off. The agent's own switch is its monitoring setting, copied from this
+// variable once.
 func (c *ServerConfig) IsMetricsEnabled() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("METRICS_ENABLED"))) {
 	case "false", "0", "no", "off":
@@ -465,31 +416,6 @@ func (c *ServerConfig) AllowsPrivateAlertTargets() bool {
 	default:
 		return c.IsStandalone()
 	}
-}
-
-// minMetricsDiskInterval keeps the disk scan (one `docker system df -v`,
-// ~45 s of daemon work on a busy box) from being scheduled back to back.
-const minMetricsDiskInterval = 5 * time.Minute
-
-// GetMetricsDiskInterval is how often the agent measures per-app disk usage
-// (default 1h). "0" disables the scan; an unparsable value falls back to 1h
-// and anything shorter than 5m is raised to 5m.
-func (c *ServerConfig) GetMetricsDiskInterval() time.Duration {
-	v := strings.TrimSpace(os.Getenv("METRICS_DISK_INTERVAL"))
-	if v == "" {
-		return time.Hour
-	}
-	if v == "0" {
-		return 0
-	}
-	d, err := time.ParseDuration(v)
-	if err != nil || d < 0 {
-		return time.Hour
-	}
-	if d == 0 {
-		return 0
-	}
-	return max(d, minMetricsDiskInterval)
 }
 
 // The ingress port variables; they stay in env.
@@ -534,48 +460,6 @@ func (c *ServerConfig) IngressPortIssues() []string {
 	for _, name := range []string{envIngressHTTPPort, envIngressHTTPSPort} {
 		if _, _, ok := ingressPort(name); !ok {
 			out = append(out, name)
-		}
-	}
-	return out
-}
-
-// GetIngressACMEEmail is the optional ACME account email.
-func (c *ServerConfig) GetIngressACMEEmail() string {
-	return os.Getenv("INGRESS_ACME_EMAIL")
-}
-
-// GetIngressRateLimitRPS is the sustained per-client-IP request rate the
-// embedded ingress allows before answering 429 (default 50). Predefined
-// throttling so a traffic spike degrades politely instead of pinning the
-// host's CPU. Set 0 to disable.
-func (c *ServerConfig) GetIngressRateLimitRPS() float64 {
-	if v, ok := os.LookupEnv("INGRESS_RATE_LIMIT_RPS"); ok {
-		if f, err := strconv.ParseFloat(v, 64); err == nil && f >= 0 {
-			return f
-		}
-	}
-	return 50
-}
-
-// GetIngressRateLimitBurst is the short-burst allowance on top of the
-// sustained rate (default 100 requests).
-func (c *ServerConfig) GetIngressRateLimitBurst() int {
-	if v, err := strconv.Atoi(os.Getenv("INGRESS_RATE_LIMIT_BURST")); err == nil && v > 0 {
-		return v
-	}
-	return 100
-}
-
-// GetIngressTrustedProxies lists the proxies (comma-separated CIDRs or IPs in
-// INGRESS_TRUSTED_PROXIES, default none) whose CF-Connecting-IP /
-// X-Forwarded-For headers the ingress believes (Caddy's trusted_proxies).
-// Without them every request behind a tunnel or CDN shares the proxy's IP —
-// and one throttle bucket.
-func (c *ServerConfig) GetIngressTrustedProxies() []string {
-	var out []string
-	for _, v := range strings.Split(os.Getenv("INGRESS_TRUSTED_PROXIES"), ",") {
-		if v = strings.TrimSpace(v); v != "" {
-			out = append(out, v)
 		}
 	}
 	return out

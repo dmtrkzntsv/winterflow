@@ -296,8 +296,8 @@ func (m *Monitor) runScan(ctx context.Context) {
 		if !current {
 			continue
 		}
-		if err != nil {
-			m.log.Warn("disk scan failed", "error", err)
+		if err != nil { // the board logs the problem
+			m.log.Debug("disk scan failed", "error", err)
 		}
 
 		timer := time.NewTimer(time.Duration(every) * m.diskUnit)

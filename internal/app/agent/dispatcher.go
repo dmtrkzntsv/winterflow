@@ -28,6 +28,7 @@ type Dispatcher struct {
 	reloads   *ReloadWorker
 	backups   Backups
 	processes Processes
+	settings  *SettingsService
 	runWait   time.Duration // bound of a backup.run / backup.restore
 	// reloadWait bounds a single-app vars.reload.
 	reloadWait time.Duration
@@ -64,6 +65,15 @@ func (d *Dispatcher) WithReloads(w *ReloadWorker) *Dispatcher {
 // SetProcesses wires process.list (standalone and agent do, before the
 // first command can arrive); without it process.list answers an error.
 func (d *Dispatcher) SetProcesses(p Processes) { d.processes = p }
+
+// errNoSettings answers settings.get and settings.save on a dispatcher
+// without a settings service.
+var errNoSettings = errors.New("settings are not available on this agent")
+
+// SetSettings wires settings.get and settings.save (standalone and agent
+// do, before the first command can arrive); without it both answer an
+// error.
+func (d *Dispatcher) SetSettings(s *SettingsService) { d.settings = s }
 
 // reloadIngress rebuilds the proxy config after a mutation. Warnings are
 // returned for responses that carry them (app.save, domain.create/delete)
@@ -346,10 +356,18 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 		command.TypeExecList:    handle(d, d.orch.ExecList),
 		command.TypeExecHistory: handle(d, d.orch.ExecHistory),
 		command.TypeSettingsGet: handle(d, func(_ context.Context, _ command.SettingsGetRequest) (command.SettingsResponse, error) {
-			return d.orch.GetSettings(), nil
+			if d.settings == nil {
+				return command.SettingsResponse{}, errNoSettings
+			}
+			return d.settings.Get(), nil
 		}),
+		// The save applies its sections whatever becomes of the request;
+		// the transports run it off the bridge and past its stream.
 		command.TypeSettingsSave: handle(d, func(_ context.Context, in command.SettingsSaveRequest) (command.SettingsResponse, error) {
-			return d.orch.SaveSettings(in)
+			if d.settings == nil {
+				return command.SettingsResponse{}, errNoSettings
+			}
+			return d.settings.Save(in)
 		}),
 
 		command.TypeAgentUpdate: handle(d, func(ctx context.Context, in command.UpdateAgentRequest) (command.UpdateAgentResponse, error) {

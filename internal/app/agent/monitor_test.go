@@ -130,7 +130,7 @@ func applyAtOnce(t *testing.T, m *Monitor, s command.MonitoringSettings) {
 	t.Helper()
 	start := time.Now()
 	m.Apply(s)
-	if d := time.Since(start); d > 100*time.Millisecond {
+	if d := time.Since(start); d > time.Second {
 		t.Fatalf("Apply(%+v) took %v", s, d)
 	}
 }

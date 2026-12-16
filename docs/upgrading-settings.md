@@ -45,9 +45,12 @@ carry on as before.
 Open **Settings → Server → Agent** once after the update.
 
 - At the top it says "The settings were just created from the server's
-  environment." (until the next restart). Look through Backups, Monitoring
-  and App ports, then **Settings → Server → Domains** for the ingress: the
-  values should be the ones you had.
+  environment." when some of those lines were set, or "The settings were
+  just created with the default values." when none was (the installer
+  writes them commented out, so this is the usual one). It stays until the
+  next restart. Look through Backups, Monitoring and App ports, then
+  **Settings → Server → Domains** for the ingress: the values should be the
+  ones you had.
 - If it says "The settings couldn't be copied from the server's environment
   into …", the env lines are still what Winterflow uses. Keep them, fix what
   the message names (usually the data folder can't be written), and restart

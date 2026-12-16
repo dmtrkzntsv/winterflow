@@ -86,15 +86,18 @@ func (q *Queries) DeleteServerEnrollments(ctx context.Context, serverID *string)
 	return err
 }
 
-const deleteServerProblems = `-- name: DeleteServerProblems :exec
+const deleteServerProblems = `-- name: DeleteServerProblems :execrows
 DELETE FROM server_problems WHERE server_id = $1
 `
 
 // After a capabilities report without the server settings: the agent no
 // longer reports problems.
-func (q *Queries) DeleteServerProblems(ctx context.Context, serverID string) error {
-	_, err := q.db.ExecContext(ctx, deleteServerProblems, serverID)
-	return err
+func (q *Queries) DeleteServerProblems(ctx context.Context, serverID string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteServerProblems, serverID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const deleteServerRow = `-- name: DeleteServerRow :exec

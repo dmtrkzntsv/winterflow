@@ -108,6 +108,7 @@ type querier interface {
 	ListAlertDirectoryServers(ctx context.Context, db backend.DBTX) ([]dirServerRow, error)
 	ListAlertDirectoryApps(ctx context.Context, db backend.DBTX) ([]dirAppRow, error)
 
+	LockServerForProblems(ctx context.Context, db backend.DBTX, serverID string) (string, error)
 	LockServerProblems(ctx context.Context, db backend.DBTX, p lockProblemsParams) (lockProblemsRow, error)
 	ListServerProblems(ctx context.Context, db backend.DBTX, serverID string) ([]problemRow, error)
 	InsertServerProblem(ctx context.Context, db backend.DBTX, p insertProblemParams) (int64, error)

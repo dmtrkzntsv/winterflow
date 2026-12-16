@@ -34,7 +34,7 @@ type capabilitiesEvent struct {
 // eventStore is the slice of the server repository the event sink needs.
 type eventStore interface {
 	TouchLastSeen(ctx context.Context, serverID string) error
-	SaveCapabilities(ctx context.Context, serverID string, capabilities map[string]string, features map[string]bool) error
+	SaveCapabilities(ctx context.Context, serverID string, capabilities map[string]string, features map[string]bool) (removedProblems bool, err error)
 }
 
 // metricsStore is the slice of the metric repository the event sink needs.
@@ -160,7 +160,7 @@ type eventSink struct {
 // settingsEvents are the settings hooks of the event sink (settingsWatch).
 type settingsEvents interface {
 	event(ctx context.Context, serverID string, ev command.AgentSettingsEvent)
-	connected(ctx context.Context, serverID string, features map[string]bool)
+	connected(ctx context.Context, serverID string, features map[string]bool, removedProblems bool)
 }
 
 // runsEvents are the command history hooks of the event sink (runsSync).
@@ -243,12 +243,12 @@ func (s *eventSink) handle(ctx context.Context, ev bus.EventMessage) {
 			s.vars.capabilities(ctx, ev.ServerID, c.Capabilities)
 		}
 		transition = s.cache.MarkOnline(ev.ServerID, now)
-		if err := s.store.SaveCapabilities(ctx, ev.ServerID, c.Capabilities, c.Features); err != nil {
+		if removed, err := s.store.SaveCapabilities(ctx, ev.ServerID, c.Capabilities, c.Features); err != nil {
 			s.log.Debug("save capabilities failed", "server_id", ev.ServerID, "error", err)
 		} else if s.settings != nil {
 			// After the save: a read's answer is checked against the
 			// stored features.
-			s.settings.connected(ctx, ev.ServerID, c.Features)
+			s.settings.connected(ctx, ev.ServerID, c.Features, removed)
 		}
 		if transition {
 			s.fan.serverStatus(ctx, ev.ServerID, status.LivenessOnline)

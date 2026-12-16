@@ -100,6 +100,8 @@ type settingsHarness struct {
 	getGate chan struct{}
 	// beforeReconcile runs at the start of the next reconcile only.
 	beforeReconcile func()
+	// beforeNotify, when set, runs once at the start of a notice.
+	beforeNotify func()
 }
 
 // gatedSettings is the repository as the watch reads it: each Get is
@@ -175,6 +177,13 @@ func newSettingsHarness(t *testing.T, d *db.DB, wait time.Duration) *settingsHar
 		return ok && row.Rev == answer.Rev, nil
 	}
 	notify := func(context.Context, string) error {
+		h.mu.Lock()
+		hook := h.beforeNotify
+		h.beforeNotify = nil
+		h.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if h.notifyErr > 0 {
@@ -499,7 +508,7 @@ func TestDowngradeForgets(t *testing.T) {
 	h.settle()
 	h.want(1, 1)
 
-	h.w.connected(dbtest.Ctx(t), ssSrv, map[string]bool{command.FeatureSettings: true})
+	h.w.connected(dbtest.Ctx(t), ssSrv, map[string]bool{command.FeatureSettings: true}, false)
 	h.settle()
 	if n := len(h.w.servers); n != 0 {
 		t.Fatalf("%d servers kept", n)
@@ -525,7 +534,7 @@ func TestDowngradeForgets(t *testing.T) {
 func TestDowngradeNotifiesOffCaller(t *testing.T) {
 	h := newSettingsHarness(t, newSettingsDB(t), time.Minute)
 	ctx := dbtest.Ctx(t)
-	h.w.downgraded(ctx, ssSrv)
+	h.w.downgraded(ctx, ssSrv, false)
 	h.settle()
 	h.want(0, 0)
 
@@ -541,11 +550,45 @@ func TestDowngradeNotifiesOffCaller(t *testing.T) {
 	h.mu.Unlock()
 	h.w.event(ctx, ssSrv, command.AgentSettingsEvent{Rev: "r1"})
 	<-entered
-	returnsAtOnce(t, "a downgrade", func() { h.w.downgraded(ctx, ssSrv) })
+	returnsAtOnce(t, "a downgrade", func() { h.w.downgraded(ctx, ssSrv, false) })
 	h.want(0, 0)
 	close(release)
 	h.settle()
 	h.want(0, 2)
+	if n := len(h.w.servers); n != 0 {
+		t.Fatalf("%d servers kept", n)
+	}
+}
+
+// A downgrade that removed problems tells the organization also when the
+// watch has no state for the server (an API restart since its last
+// event); one that removed nothing, an older agent's every connect, does
+// not. The notice is sent off the caller's goroutine and leaves no state.
+func TestDowngradeOfUnknownServerTellsWhenProblemsWent(t *testing.T) {
+	h := newSettingsHarness(t, newSettingsDB(t), time.Minute)
+	ctx := dbtest.Ctx(t)
+	h.w.connected(ctx, ssSrv, map[string]bool{command.FeatureSettings: true}, false)
+	h.settle()
+	h.want(0, 0)
+
+	release, entered := make(chan struct{}), make(chan struct{})
+	h.mu.Lock()
+	h.beforeNotify = func() {
+		close(entered)
+		<-release
+	}
+	h.mu.Unlock()
+	returnsAtOnce(t, "a downgrade", func() {
+		h.w.connected(ctx, ssSrv, map[string]bool{command.FeatureSettings: true}, true)
+	})
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the organization was not told")
+	}
+	close(release)
+	h.settle()
+	h.want(0, 1)
 	if n := len(h.w.servers); n != 0 {
 		t.Fatalf("%d servers kept", n)
 	}
@@ -580,7 +623,7 @@ func TestWatchPrunes(t *testing.T) {
 	})
 	clock.add(23 * time.Hour)
 	h.w.event(ctx, fresh, command.AgentSettingsEvent{Rev: "r1"})
-	h.w.connected(ctx, reconnected, map[string]bool{command.FeatureSettingsServer: true})
+	h.w.connected(ctx, reconnected, map[string]bool{command.FeatureSettingsServer: true}, false)
 	clock.add(2 * time.Hour)
 	if err := h.w.prune(ctx); err != nil {
 		t.Fatal(err)
@@ -601,7 +644,7 @@ func TestConnectReadsWhenNothingAnnounced(t *testing.T) {
 	t.Run("no event meanwhile", func(t *testing.T) {
 		h := newSettingsHarness(t, newSettingsDB(t), time.Minute)
 		h.agent.set("r1", "")
-		h.w.connected(dbtest.Ctx(t), ssSrv, features)
+		h.w.connected(dbtest.Ctx(t), ssSrv, features, false)
 		h.settle()
 		h.want(1, 1)
 		h.event("r1")
@@ -609,7 +652,7 @@ func TestConnectReadsWhenNothingAnnounced(t *testing.T) {
 	})
 	t.Run("an event meanwhile", func(t *testing.T) {
 		h := newSettingsHarness(t, newSettingsDB(t), time.Minute)
-		h.w.connected(dbtest.Ctx(t), ssSrv, features)
+		h.w.connected(dbtest.Ctx(t), ssSrv, features, false)
 		waitFor(t, "the read", func() bool { return h.agent.calls() == 1 })
 		h.event("r2")
 		h.agent.answer(0, "r1")
@@ -621,7 +664,7 @@ func TestConnectReadsWhenNothingAnnounced(t *testing.T) {
 	})
 	t.Run("an older agent is not read", func(t *testing.T) {
 		h := newSettingsHarness(t, newSettingsDB(t), time.Minute)
-		h.w.connected(dbtest.Ctx(t), ssSrv, map[string]bool{command.FeatureSettings: true})
+		h.w.connected(dbtest.Ctx(t), ssSrv, map[string]bool{command.FeatureSettings: true}, false)
 		h.want(0, 0)
 	})
 }
@@ -633,7 +676,7 @@ func TestConnectWithKnownRevReadsNothing(t *testing.T) {
 	h.event("r1")
 	h.settle()
 	h.want(1, 1)
-	h.w.connected(dbtest.Ctx(t), ssSrv, map[string]bool{command.FeatureSettingsServer: true})
+	h.w.connected(dbtest.Ctx(t), ssSrv, map[string]bool{command.FeatureSettingsServer: true}, false)
 	h.settle()
 	h.want(1, 1)
 }
@@ -787,8 +830,8 @@ func TestDowngradeDuringReadThenConnect(t *testing.T) {
 	ctx := dbtest.Ctx(t)
 	h.event("r1")
 	waitFor(t, "the read", func() bool { return h.agent.calls() == 1 })
-	h.w.connected(ctx, ssSrv, map[string]bool{command.FeatureSettings: true})
-	h.w.connected(ctx, ssSrv, map[string]bool{command.FeatureSettingsServer: true})
+	h.w.connected(ctx, ssSrv, map[string]bool{command.FeatureSettings: true}, false)
+	h.w.connected(ctx, ssSrv, map[string]bool{command.FeatureSettingsServer: true}, false)
 	h.want(1, 0)
 	h.agent.answer(0, "r1")
 	waitFor(t, "the connect's read", func() bool { return h.agent.calls() == 2 })
@@ -807,7 +850,7 @@ func TestDowngradeDuringReadThenEvent(t *testing.T) {
 	ctx := dbtest.Ctx(t)
 	h.event("r1")
 	waitFor(t, "the read", func() bool { return h.agent.calls() == 1 })
-	h.w.downgraded(ctx, ssSrv)
+	h.w.downgraded(ctx, ssSrv, false)
 	h.event("r2")
 	h.want(1, 1)
 	h.agent.answer(0, "r1")
@@ -825,7 +868,7 @@ func TestDowngradeDuringReadStaysForgotten(t *testing.T) {
 	h := newSettingsHarness(t, newSettingsDB(t), time.Minute)
 	h.event("r1")
 	waitFor(t, "the read", func() bool { return h.agent.calls() == 1 })
-	h.w.downgraded(dbtest.Ctx(t), ssSrv)
+	h.w.downgraded(dbtest.Ctx(t), ssSrv, false)
 	h.agent.answer(0, "r1")
 	h.settle()
 	h.want(1, 1)
@@ -851,7 +894,7 @@ func TestDowngradeDuringHandlingWritesNoMark(t *testing.T) {
 	h.mu.Unlock()
 	h.w.event(ctx, ssSrv, command.AgentSettingsEvent{Rev: "r1"})
 	<-entered
-	h.w.downgraded(ctx, ssSrv)
+	h.w.downgraded(ctx, ssSrv, false)
 	// Upgraded again before the handling ended.
 	h.w.event(ctx, ssSrv, command.AgentSettingsEvent{Rev: "r1"})
 	close(release)
@@ -974,7 +1017,7 @@ func TestProblemSurvivesRestartWithoutNewEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := servers.SaveCapabilities(ctx, ssSrv, nil, map[string]bool{command.FeatureSettingsServer: true}); err != nil {
+	if _, err := servers.SaveCapabilities(ctx, ssSrv, nil, map[string]bool{command.FeatureSettingsServer: true}); err != nil {
 		t.Fatal(err)
 	}
 	agent := problemsAgent{rev: "r1", probs: []command.Problem{

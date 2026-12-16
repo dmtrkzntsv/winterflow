@@ -51,10 +51,7 @@ func newProblemReconcile(ctx context.Context, store problemStore, fan *statusFan
 		}
 		notices := make([]alert.Notice, 0, len(events))
 		for _, ev := range events {
-			notices = append(notices, alert.Notice{
-				Kind: ev.Kind, RuleID: ev.RuleID, TargetKind: ev.TargetKind, Metric: ev.Metric, ServerID: ev.ServerID,
-				AppID: ev.AppID, Value: ev.Value, Threshold: ev.Threshold, Title: ev.Title, Severity: ev.Severity,
-			})
+			notices = append(notices, ev.Notice())
 		}
 		pctx, cancel := context.WithTimeout(ctx, settingsDBTimeout)
 		defer cancel()
@@ -168,12 +165,13 @@ func (w *settingsWatch) event(_ context.Context, serverID string, ev command.Age
 }
 
 // connected is told a server's features when its agent (re)registers,
-// after they were stored. Without settings_server the server is forgotten;
-// with it and nothing announced yet, one read starts at once, since the
-// agent's first event is sent before its stream exists.
-func (w *settingsWatch) connected(ctx context.Context, serverID string, features map[string]bool) {
+// after they were stored, and whether storing them removed the server's
+// problems. Without settings_server the server is forgotten; with it and
+// nothing announced yet, one read starts at once, since the agent's first
+// event is sent before its stream exists.
+func (w *settingsWatch) connected(ctx context.Context, serverID string, features map[string]bool, removedProblems bool) {
 	if !features[command.FeatureSettingsServer] {
-		w.downgraded(ctx, serverID)
+		w.downgraded(ctx, serverID, removedProblems)
 		return
 	}
 	w.mu.Lock()
@@ -211,13 +209,19 @@ func (w *settingsWatch) stored(ctx context.Context, serverID string, answer comm
 // goroutines end the state stays, emptied, so a connect then starts no
 // second read, and they end without a handled mark. A server the watch
 // does not know (none of its events since this process started, or a day
-// ago) is not told.
-func (w *settingsWatch) downgraded(_ context.Context, serverID string) {
+// ago) is told only when its problems were removed now: an older agent's
+// every connect removes nothing and tells nobody.
+func (w *settingsWatch) downgraded(_ context.Context, serverID string, removedProblems bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	st, ok := w.servers[serverID]
 	if !ok {
-		return
+		if !removedProblems {
+			return
+		}
+		// A state of its own for the worker, forgotten from the start.
+		st = &settingsServer{forgotten: true, lastEvent: w.now()}
+		w.servers[serverID] = st
 	}
 	st.announced = ""
 	st.clearLocked()

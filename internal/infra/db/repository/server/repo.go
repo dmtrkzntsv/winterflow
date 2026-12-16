@@ -59,7 +59,7 @@ type querier interface {
 	GetCapability(ctx context.Context, db backend.DBTX, p getCapParams) (string, error)
 	GetServerFeature(ctx context.Context, db backend.DBTX, p getFeatureParams) (bool, error)
 	DisableServerFeatures(ctx context.Context, db backend.DBTX, serverID string) error
-	DeleteServerProblems(ctx context.Context, db backend.DBTX, serverID string) error
+	DeleteServerProblems(ctx context.Context, db backend.DBTX, serverID string) (int64, error)
 	InsertRegistration(ctx context.Context, db backend.DBTX, p registrationParams) error
 	DeleteRegistration(ctx context.Context, db backend.DBTX, serverID string) error
 	DeleteAllRegistrations(ctx context.Context, db backend.DBTX) error
@@ -260,9 +260,11 @@ func (r *Repo) TouchLastSeen(ctx context.Context, serverID string) error {
 // settings_server the server's settings problems are removed, without an
 // event, after the feature rows changed: a reconcile locks the feature row
 // first, so it either ends before and is cleaned up, or sees it off.
-func (r *Repo) SaveCapabilities(ctx context.Context, serverID string, capabilities map[string]string, features map[string]bool) error {
+// removedProblems is whether any were removed.
+func (r *Repo) SaveCapabilities(ctx context.Context, serverID string, capabilities map[string]string, features map[string]bool) (removedProblems bool, err error) {
 	now := types.NewDateTime()
-	return r.tx.WithTx(ctx, func(ctx context.Context) error {
+	err = r.tx.WithTx(ctx, func(ctx context.Context) error {
+		removedProblems = false
 		db := r.tx.Querier(ctx)
 		if err := r.q.DisableServerFeatures(ctx, db, serverID); err != nil {
 			return err
@@ -278,10 +280,18 @@ func (r *Repo) SaveCapabilities(ctx context.Context, serverID string, capabiliti
 			}
 		}
 		if !features[command.FeatureSettingsServer] {
-			return r.q.DeleteServerProblems(ctx, db, serverID)
+			n, err := r.q.DeleteServerProblems(ctx, db, serverID)
+			if err != nil {
+				return err
+			}
+			removedProblems = n > 0
 		}
 		return nil
 	})
+	if err != nil {
+		return false, err
+	}
+	return removedProblems, nil
 }
 
 // GetCapability returns one capability value; ok is false when the server

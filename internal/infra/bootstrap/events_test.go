@@ -19,8 +19,8 @@ import (
 type fakeStore struct{}
 
 func (fakeStore) TouchLastSeen(context.Context, string) error { return nil }
-func (fakeStore) SaveCapabilities(context.Context, string, map[string]string, map[string]bool) error {
-	return nil
+func (fakeStore) SaveCapabilities(context.Context, string, map[string]string, map[string]bool) (bool, error) {
+	return false, nil
 }
 
 // recorder captures fan-out publishes keyed by user.
@@ -207,9 +207,9 @@ func (f *fakeVars) reloaded(_ context.Context, id string, payload []byte) {
 	f.add("reloaded:" + id + ":" + string(payload))
 }
 func (f *fakeVars) TouchLastSeen(context.Context, string) error { return nil }
-func (f *fakeVars) SaveCapabilities(_ context.Context, id string, _ map[string]string, _ map[string]bool) error {
+func (f *fakeVars) SaveCapabilities(_ context.Context, id string, _ map[string]string, _ map[string]bool) (bool, error) {
 	f.add("save:" + id)
-	return nil
+	return false, nil
 }
 
 func TestEventSinkDrivesSharedVariables(t *testing.T) {
@@ -333,14 +333,16 @@ type orderStore struct {
 	fakeStore
 	log  *[]string
 	fail bool
+	// removed is what the save reports of the server's problems.
+	removed bool
 }
 
-func (s orderStore) SaveCapabilities(context.Context, string, map[string]string, map[string]bool) error {
+func (s orderStore) SaveCapabilities(context.Context, string, map[string]string, map[string]bool) (bool, error) {
 	*s.log = append(*s.log, "save")
 	if s.fail {
-		return fmt.Errorf("database is busy")
+		return false, fmt.Errorf("database is busy")
 	}
-	return nil
+	return s.removed, nil
 }
 
 // settingsHooks records what the settings watch was told.
@@ -353,8 +355,8 @@ func (h *settingsHooks) event(_ context.Context, _ string, ev command.AgentSetti
 	h.events = append(h.events, ev)
 }
 
-func (h *settingsHooks) connected(_ context.Context, _ string, features map[string]bool) {
-	*h.log = append(*h.log, fmt.Sprintf("connected settings_server=%v", features[command.FeatureSettingsServer]))
+func (h *settingsHooks) connected(_ context.Context, _ string, features map[string]bool, removed bool) {
+	*h.log = append(*h.log, fmt.Sprintf("connected settings_server=%v removed=%v", features[command.FeatureSettingsServer], removed))
 }
 
 // A registration tells the settings watch the features once they are
@@ -367,13 +369,26 @@ func TestCapabilitiesReachTheSettingsWatchAfterTheSave(t *testing.T) {
 		sink.settings = &settingsHooks{log: &log}
 		sink.handle(context.Background(), bus.EventMessage{ServerID: "srv-1", Kind: bus.EventCapabilities,
 			Payload: []byte(`{"capabilities":{},"features":{"settings_server":true}}`)})
-		want := "[save connected settings_server=true]"
+		want := "[save connected settings_server=true removed=false]"
 		if fail {
 			want = "[save]"
 		}
 		if got := fmt.Sprint(log); got != want {
 			t.Errorf("failed save %v: %s, want %s", fail, got, want)
 		}
+	}
+}
+
+// A save that removed the server's problems says so to the settings watch.
+func TestCapabilitiesTellTheWatchProblemsWent(t *testing.T) {
+	var log []string
+	sink, _ := newTestSink(&recorder{}, nil)
+	sink.store = orderStore{log: &log, removed: true}
+	sink.settings = &settingsHooks{log: &log}
+	sink.handle(context.Background(), bus.EventMessage{ServerID: "srv-1", Kind: bus.EventCapabilities,
+		Payload: []byte(`{"capabilities":{},"features":{"settings":true}}`)})
+	if got, want := fmt.Sprint(log), "[save connected settings_server=false removed=true]"; got != want {
+		t.Fatalf("%s, want %s", got, want)
 	}
 }
 

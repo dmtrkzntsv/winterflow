@@ -231,6 +231,10 @@ func (pgsqlQuerier) ListAlertDirectoryApps(ctx context.Context, db backend.DBTX)
 	return out, nil
 }
 
+func (pgsqlQuerier) LockServerForProblems(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
+	return pgsqlgen.New(db).LockServerForProblems(ctx, serverID)
+}
+
 func (pgsqlQuerier) LockServerProblems(ctx context.Context, db backend.DBTX, p lockProblemsParams) (lockProblemsRow, error) {
 	row, err := pgsqlgen.New(db).LockServerProblems(ctx, pgsqlgen.LockServerProblemsParams(p))
 	return lockProblemsRow(row), err

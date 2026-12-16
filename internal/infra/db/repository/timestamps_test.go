@@ -104,7 +104,7 @@ func TestSQLiteTimestampsAreDateTimeText(t *testing.T) {
 	if err := servers.TouchLastSeen(ctx, srv.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := servers.SaveCapabilities(ctx, srv.ID, map[string]string{"version": "1"},
+	if _, err := servers.SaveCapabilities(ctx, srv.ID, map[string]string{"version": "1"},
 		map[string]bool{"ingress": true, command.FeatureSettingsServer: true}); err != nil {
 		t.Fatal(err)
 	}

@@ -148,6 +148,10 @@ func (sqliteQuerier) ListAlertDirectoryApps(ctx context.Context, db backend.DBTX
 	return sqlitegen.New(db).ListAlertDirectoryApps(ctx)
 }
 
+func (sqliteQuerier) LockServerForProblems(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
+	return sqlitegen.New(db).LockServerForProblems(ctx, serverID)
+}
+
 func (sqliteQuerier) LockServerProblems(ctx context.Context, db backend.DBTX, p lockProblemsParams) (lockProblemsRow, error) {
 	return sqlitegen.New(db).LockServerProblems(ctx, p)
 }

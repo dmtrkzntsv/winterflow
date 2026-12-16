@@ -131,6 +131,6 @@ func (sqliteQuerier) DisableServerFeatures(ctx context.Context, db backend.DBTX,
 	return sqlitegen.New(db).DisableServerFeatures(ctx, serverID)
 }
 
-func (sqliteQuerier) DeleteServerProblems(ctx context.Context, db backend.DBTX, serverID string) error {
+func (sqliteQuerier) DeleteServerProblems(ctx context.Context, db backend.DBTX, serverID string) (int64, error) {
 	return sqlitegen.New(db).DeleteServerProblems(ctx, serverID)
 }

@@ -191,10 +191,16 @@ DELETE FROM alert_states WHERE server_id = ? AND app_id = ?;
 -- name: DeleteAlertEventsByApp :exec
 DELETE FROM alert_events WHERE server_id = ? AND app_id = ?;
 
+-- LockServerForProblems is a reconcile's first statement: whether the
+-- server still exists (Postgres also holds its row). No row: the server
+-- is gone.
+-- name: LockServerForProblems :one
+SELECT server_id FROM servers WHERE server_id = ?;
+
 -- LockServerProblems answers what a reconcile of a server's problems
 -- checks: the stored settings, the server's name and organization and
--- whether the agent has the feature. It locks the feature row, then the
--- settings row, so a capabilities report that turns the feature off waits
+-- whether the agent has the feature. After LockServerForProblems it locks
+-- the feature row, then the settings row, so a capabilities report that turns the feature off waits
 -- for the reconcile or is waited for. No row: no feature row or no
 -- settings.
 -- name: LockServerProblems :one

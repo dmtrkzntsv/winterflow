@@ -143,6 +143,14 @@ type Notice struct {
 	Severity   string     `json:"severity"`
 }
 
+// Notice is the SSE notice of ev.
+func (ev Event) Notice() Notice {
+	return Notice{
+		Kind: ev.Kind, RuleID: ev.RuleID, TargetKind: ev.TargetKind, Metric: ev.Metric, ServerID: ev.ServerID,
+		AppID: ev.AppID, Value: ev.Value, Threshold: ev.Threshold, Title: ev.Title, Severity: ev.Severity,
+	}
+}
+
 // EventQuery filters the history (empty fields match all) and pages it
 // newest first: rows strictly before (BeforeAt, BeforeID).
 type EventQuery struct {

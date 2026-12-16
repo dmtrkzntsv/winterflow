@@ -1078,6 +1078,22 @@ func (q *Queries) ListUnseededOrganizationIDs(ctx context.Context) ([]string, er
 	return items, nil
 }
 
+const lockServerForProblems = `-- name: LockServerForProblems :one
+SELECT server_id FROM servers WHERE server_id = $1 FOR KEY SHARE
+`
+
+// LockServerForProblems is a reconcile's first statement: it holds the
+// server row as its later writes would (their foreign keys), before the
+// lock below, so a server delete, which locks that row first too, waits
+// for the reconcile or is waited for instead of deadlocking. No row: the
+// server is gone.
+func (q *Queries) LockServerForProblems(ctx context.Context, serverID string) (string, error) {
+	row := q.db.QueryRowContext(ctx, lockServerForProblems, serverID)
+	var server_id string
+	err := row.Scan(&server_id)
+	return server_id, err
+}
+
 const lockServerProblems = `-- name: LockServerProblems :one
 SELECT ss.settings, sv.name AS server_name, sv.organization_id, f.is_enabled
 FROM server_features AS f
@@ -1101,8 +1117,8 @@ type LockServerProblemsRow struct {
 
 // LockServerProblems answers what a reconcile of a server's problems
 // checks: the stored settings, the server's name and organization and
-// whether the agent has the feature. It locks the feature row, then the
-// settings row, so a capabilities report that turns the feature off waits
+// whether the agent has the feature. After LockServerForProblems it locks
+// the feature row, then the settings row, so a capabilities report that turns the feature off waits
 // for the reconcile or is waited for. No row: no feature row or no
 // settings.
 func (q *Queries) LockServerProblems(ctx context.Context, arg LockServerProblemsParams) (LockServerProblemsRow, error) {

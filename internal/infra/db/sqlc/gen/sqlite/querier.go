@@ -80,7 +80,7 @@ type Querier interface {
 	DeleteServerProblem(ctx context.Context, arg DeleteServerProblemParams) (int64, error)
 	// After a capabilities report without the server settings: the agent no
 	// longer reports problems.
-	DeleteServerProblems(ctx context.Context, serverID string) error
+	DeleteServerProblems(ctx context.Context, serverID string) (int64, error)
 	// Cascades to the server's certificates, capabilities, features, apps,
 	// storages, shared variables, metrics, alerts and template instances.
 	DeleteServerRow(ctx context.Context, serverID string) error
@@ -351,10 +351,14 @@ type Querier interface {
 	// RemoveMember's transaction. SQLite has no row locks (its writers are
 	// serialized), so this is a plain SELECT; Postgres adds FOR UPDATE.
 	LockOrganizationMember(ctx context.Context, arg LockOrganizationMemberParams) (string, error)
+	// LockServerForProblems is a reconcile's first statement: whether the
+	// server still exists (Postgres also holds its row). No row: the server
+	// is gone.
+	LockServerForProblems(ctx context.Context, serverID string) (string, error)
 	// LockServerProblems answers what a reconcile of a server's problems
 	// checks: the stored settings, the server's name and organization and
-	// whether the agent has the feature. It locks the feature row, then the
-	// settings row, so a capabilities report that turns the feature off waits
+	// whether the agent has the feature. After LockServerForProblems it locks
+	// the feature row, then the settings row, so a capabilities report that turns the feature off waits
 	// for the reconcile or is waited for. No row: no feature row or no
 	// settings.
 	LockServerProblems(ctx context.Context, arg LockServerProblemsParams) (LockServerProblemsRow, error)

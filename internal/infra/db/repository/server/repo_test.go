@@ -112,15 +112,15 @@ func TestGetServersIncludesCapabilitiesAndFeatures(t *testing.T) {
 	dbtest.SeedServer(t, d, org1, srv1)
 	dbtest.SeedServer(t, d, org2, srv2)
 	dbtest.SeedMember(t, d, alice, org1)
-	if err := repo.SaveCapabilities(ctx, srv1,
+	if _, err := repo.SaveCapabilities(ctx, srv1,
 		map[string]string{"server_ip": "203.0.113.7", "system_cpu_cores": "8"}, map[string]bool{"ingress": true}); err != nil {
 		t.Fatal(err)
 	}
 	// Upsert: a second report replaces values.
-	if err := repo.SaveCapabilities(ctx, srv1, map[string]string{"system_cpu_cores": "4"}, map[string]bool{"ingress": false}); err != nil {
+	if _, err := repo.SaveCapabilities(ctx, srv1, map[string]string{"system_cpu_cores": "4"}, map[string]bool{"ingress": false}); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.SaveCapabilities(ctx, srv2, map[string]string{"server_ip": "198.51.100.1"}, nil); err != nil {
+	if _, err := repo.SaveCapabilities(ctx, srv2, map[string]string{"server_ip": "198.51.100.1"}, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -191,14 +191,14 @@ func TestIngressFeatureFollowsSettings(t *testing.T) {
 	dbtest.Exec(t, d, `INSERT INTO servers (server_id, organization_id, name, created_at) VALUES (?, ?, 'box', ?)`,
 		srv3, org1, types.NewDateTime())
 	for _, s := range []string{srv2, srv3} {
-		if err := repo.SaveCapabilities(ctx, s, nil, map[string]bool{command.FeatureSettingsServer: true}); err != nil {
+		if _, err := repo.SaveCapabilities(ctx, s, nil, map[string]bool{command.FeatureSettingsServer: true}); err != nil {
 			t.Fatal(err)
 		}
 		put(s, true)
 	}
 
 	// No settings_server: the registration's value, whatever the row says.
-	if err := repo.SaveCapabilities(ctx, srv1, nil, map[string]bool{"ingress": true}); err != nil {
+	if _, err := repo.SaveCapabilities(ctx, srv1, nil, map[string]bool{"ingress": true}); err != nil {
 		t.Fatal(err)
 	}
 	put(srv1, false)
@@ -208,7 +208,7 @@ func TestIngressFeatureFollowsSettings(t *testing.T) {
 
 	// settings_server but no row: the registration's value.
 	dbtest.Exec(t, d, `DELETE FROM server_settings WHERE server_id = ?`, srv1)
-	if err := repo.SaveCapabilities(ctx, srv1, nil, map[string]bool{"ingress": false, command.FeatureSettingsServer: true}); err != nil {
+	if _, err := repo.SaveCapabilities(ctx, srv1, nil, map[string]bool{"ingress": false, command.FeatureSettingsServer: true}); err != nil {
 		t.Fatal(err)
 	}
 	if v, ok := ingress(); !ok || v {
@@ -278,19 +278,19 @@ func TestSaveCapabilitiesClearsMissingFeatures(t *testing.T) {
 	if has("exec") {
 		t.Fatal("a feature never reported reads enabled")
 	}
-	if err := repo.SaveCapabilities(ctx, srv1, nil, map[string]bool{"exec": true, "settings": true}); err != nil {
+	if _, err := repo.SaveCapabilities(ctx, srv1, nil, map[string]bool{"exec": true, "settings": true}); err != nil {
 		t.Fatal(err)
 	}
 	if !has("exec") || !has("settings") {
 		t.Fatal("reported features read disabled")
 	}
-	if err := repo.SaveCapabilities(ctx, srv1, nil, map[string]bool{"settings": true}); err != nil {
+	if _, err := repo.SaveCapabilities(ctx, srv1, nil, map[string]bool{"settings": true}); err != nil {
 		t.Fatal(err)
 	}
 	if has("exec") || !has("settings") {
 		t.Fatalf("after a report without exec: exec %v, settings %v", has("exec"), has("settings"))
 	}
-	if err := repo.SaveCapabilities(ctx, srv1, nil, nil); err != nil {
+	if _, err := repo.SaveCapabilities(ctx, srv1, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if has("settings") {
@@ -372,7 +372,7 @@ func TestTouchLastSeenAndGetCapability(t *testing.T) {
 	if _, ok, err := repo.GetCapability(ctx, srv1, "public_key"); ok || err != nil {
 		t.Fatalf("missing capability = %v, %v", ok, err)
 	}
-	if err := repo.SaveCapabilities(ctx, srv1, map[string]string{"public_key": "BASE64"}, nil); err != nil {
+	if _, err := repo.SaveCapabilities(ctx, srv1, map[string]string{"public_key": "BASE64"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if v, ok, err := repo.GetCapability(ctx, srv1, "public_key"); v != "BASE64" || !ok || err != nil {
@@ -576,7 +576,7 @@ func TestDeleteServerCascades(t *testing.T) {
 	dbtest.SeedApp(t, d, app1, srv1, "one")
 	dbtest.SeedApp(t, d, app2, srv2, "two")
 	for _, s := range []string{srv1, srv2} {
-		if err := repo.SaveCapabilities(ctx, s, map[string]string{"k": "v"}, map[string]bool{"f": true}); err != nil {
+		if _, err := repo.SaveCapabilities(ctx, s, map[string]string{"k": "v"}, map[string]bool{"f": true}); err != nil {
 			t.Fatal(err)
 		}
 	}

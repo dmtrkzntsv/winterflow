@@ -22,7 +22,7 @@ import (
 // a current agent reports them.
 func (e *env) withExecEnv(t *testing.T, u user) {
 	t.Helper()
-	if err := e.deps.ServerRepository.SaveCapabilities(dbtest.Ctx(t), u.serverID, nil,
+	if _, err := e.deps.ServerRepository.SaveCapabilities(dbtest.Ctx(t), u.serverID, nil,
 		map[string]bool{command.FeatureExec: true, command.FeatureExecEnv: true}); err != nil {
 		t.Fatal(err)
 	}

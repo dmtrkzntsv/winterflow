@@ -263,3 +263,17 @@ func TestLink(t *testing.T) {
 		t.Errorf("no WEB_URL = %q", got)
 	}
 }
+
+// An event's notice carries every field the browser reads.
+func TestEventNotice(t *testing.T) {
+	ev := Event{
+		ID: "e1", OrgID: "o1", RuleID: "r1", ServerID: "s1", AppID: "a1", ServerName: "box", AppName: "app",
+		TargetKind: TargetApp, Metric: MetricCPU, Kind: EventFired, Value: 91, Threshold: 80,
+		Title: "CPU high", Message: "body", Severity: "error", CreatedAt: time.Unix(1, 0),
+	}
+	want := Notice{Kind: EventFired, RuleID: "r1", TargetKind: TargetApp, Metric: MetricCPU, ServerID: "s1",
+		AppID: "a1", Value: 91, Threshold: 80, Title: "CPU high", Severity: "error"}
+	if got := ev.Notice(); got != want {
+		t.Fatalf("notice = %+v, want %+v", got, want)
+	}
+}

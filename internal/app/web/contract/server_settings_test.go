@@ -16,7 +16,7 @@ import (
 // settings sections too.
 func (e *env) seedServerSettings(t *testing.T, serverID string) {
 	t.Helper()
-	if err := e.deps.ServerRepository.SaveCapabilities(e.dbCtx(t), serverID, nil, map[string]bool{
+	if _, err := e.deps.ServerRepository.SaveCapabilities(e.dbCtx(t), serverID, nil, map[string]bool{
 		command.FeatureExec: true, command.FeatureSettings: true, command.FeatureSettingsServer: true, "ingress": false,
 	}); err != nil {
 		t.Fatal(err)

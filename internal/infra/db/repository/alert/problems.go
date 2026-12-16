@@ -25,15 +25,21 @@ const (
 // section or severity changed is updated in place, and one no longer in
 // probs is deleted. Each insert or delete that changed a row writes one
 // event, and those events are returned. It does nothing (applied false)
-// unless the stored settings have rev and the agent has settings_server:
-// the rows checked are locked first (on Postgres), so a capabilities
-// report that turns the feature off either waits and then removes what
-// this wrote, or is seen here.
+// unless the server exists, the stored settings have rev and the agent
+// has settings_server. On Postgres the server row is held first (key
+// share), as a server delete takes it first, then the rows checked are
+// locked, so a capabilities report that turns the feature off either
+// waits and then removes what this wrote, or is seen here.
 func (r *Repo) ReconcileProblems(ctx context.Context, serverID, rev string, probs []command.Problem, now time.Time) (events []alert.Event, applied bool, err error) {
 	want := r.usableProblems(serverID, probs)
 	err = r.tx.WithTx(ctx, func(ctx context.Context) error {
 		events, applied = nil, false
 		db := r.tx.Querier(ctx)
+		if _, err := r.q.LockServerForProblems(ctx, db, serverID); errors.Is(err, sql.ErrNoRows) {
+			return nil // the server is gone
+		} else if err != nil {
+			return err
+		}
 		lock, err := r.q.LockServerProblems(ctx, db, lockProblemsParams{ServerID: serverID, Feature: command.FeatureSettingsServer})
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil

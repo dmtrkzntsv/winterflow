@@ -453,10 +453,7 @@ func (e *Evaluator) transition(ctx context.Context, dir alert.Directory, srv ale
 		delete(e.firing, k)
 	}
 	if e.cfg.Publish != nil {
-		e.cfg.Publish(sctx, k.ServerID, alert.Notice{
-			Kind: kind, RuleID: r.ID, TargetKind: r.TargetKind, Metric: r.Metric, ServerID: k.ServerID,
-			AppID: k.AppID, Value: value, Threshold: s.Threshold, Title: msg.Title,
-		})
+		e.cfg.Publish(sctx, k.ServerID, ev.Notice())
 	}
 	if won && e.cfg.Queue != nil {
 		e.cfg.Queue.Enqueue(Job{EventID: ev.ID, OrgID: srv.OrgID, ChannelIDs: s.ChannelIDs, Title: msg.Title, Body: msg.Body})

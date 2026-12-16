@@ -24,7 +24,7 @@ func withSettings(t *testing.T, d *db.DB, serverID string, feature bool, rev str
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := servers.SaveCapabilities(dbtest.Ctx(t), serverID, nil, map[string]bool{
+	if _, err := servers.SaveCapabilities(dbtest.Ctx(t), serverID, nil, map[string]bool{
 		command.FeatureSettings: true, command.FeatureSettingsServer: feature,
 	}); err != nil {
 		t.Fatal(err)
@@ -361,9 +361,20 @@ func TestDowngradeRemovesProblemsWithoutEvent(t *testing.T) {
 	if n := count(t, d, "server_problems", "server_id = ?", srv1); n != "2" {
 		t.Fatalf("problems after a report with the feature = %s", n)
 	}
-	withSettings(t, d, srv1, false, "r1")
+	servers, err := serverrepo.New(d.Tx, d.Driver, dbtest.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	older := map[string]bool{command.FeatureSettings: true}
+	if removed, err := servers.SaveCapabilities(dbtest.Ctx(t), srv1, nil, older); err != nil || !removed {
+		t.Fatalf("downgrade: removed=%v err=%v", removed, err)
+	}
 	if n := count(t, d, "server_problems", "server_id = ?", srv1); n != "0" {
 		t.Fatalf("problems after a downgrade = %s", n)
+	}
+	// The older agent's next connect removes nothing.
+	if removed, err := servers.SaveCapabilities(dbtest.Ctx(t), srv1, nil, older); err != nil || removed {
+		t.Fatalf("reconnect: removed=%v err=%v", removed, err)
 	}
 	if n := count(t, d, "alert_events", "server_id = ?", srv1); n != "2" {
 		t.Fatalf("events after a downgrade = %s, want the two fired only", n)
@@ -402,7 +413,8 @@ func TestDowngradeDuringReconcile(t *testing.T) {
 	<-locked
 	downgraded := make(chan error, 1)
 	go func() {
-		downgraded <- servers.SaveCapabilities(context.Background(), srv1, nil, map[string]bool{command.FeatureSettings: true})
+		_, err := servers.SaveCapabilities(context.Background(), srv1, nil, map[string]bool{command.FeatureSettings: true})
+		downgraded <- err
 	}()
 	select {
 	case err := <-downgraded:
@@ -424,5 +436,153 @@ func TestDowngradeDuringReconcile(t *testing.T) {
 	r.afterLock = nil
 	if _, applied, err := r.ReconcileProblems(dbtest.Ctx(t), srv1, "r1", []command.Problem{ingressDown("x.")}, t0); err != nil || applied {
 		t.Fatalf("after the downgrade: applied=%v err=%v", applied, err)
+	}
+}
+
+// A downgrade whose transaction holds the feature row first makes a
+// reconcile that starts meanwhile wait; once it commits, the reconcile
+// sees the feature off and writes nothing. Postgres only.
+func TestReconcileDuringDowngrade(t *testing.T) {
+	r, d := newRepo(t)
+	if d.Driver != backend.Postgres {
+		t.Skip("needs concurrent transactions (Postgres)")
+	}
+	withSettings(t, d, srv1, true, "r1")
+	servers, err := serverrepo.New(d.Tx, d.Driver, dbtest.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, release := make(chan struct{}), make(chan struct{})
+	downgraded := make(chan error, 1)
+	go func() {
+		downgraded <- d.Tx.WithTx(context.Background(), func(ctx context.Context) error {
+			_, err := servers.SaveCapabilities(ctx, srv1, nil, map[string]bool{command.FeatureSettings: true})
+			close(held)
+			<-release
+			return err
+		})
+	}()
+	<-held
+	type outcome struct {
+		applied bool
+		err     error
+	}
+	reconciled := make(chan outcome, 1)
+	go func() {
+		_, applied, err := r.ReconcileProblems(context.Background(), srv1, "r1", []command.Problem{ingressDown("x.")}, t0)
+		reconciled <- outcome{applied, err}
+	}()
+	select {
+	case o := <-reconciled:
+		close(release)
+		t.Fatalf("the reconcile did not wait for the downgrade (applied %v, err %v)", o.applied, o.err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(release)
+	if err := <-downgraded; err != nil {
+		t.Fatal(err)
+	}
+	if o := <-reconciled; o.err != nil || o.applied {
+		t.Fatalf("after the downgrade: applied=%v err=%v", o.applied, o.err)
+	}
+	if n := count(t, d, "server_problems", "1 = 1"); n != "0" {
+		t.Fatalf("problems left over = %s", n)
+	}
+	if n := count(t, d, "alert_events", "1 = 1"); n != "0" {
+		t.Fatalf("events left over = %s", n)
+	}
+}
+
+// A server deleted while a reconcile holds its rows waits for it; the
+// reconcile's writes never deadlock against the delete's cascade.
+// Postgres only.
+func TestReconcileDuringServerDelete(t *testing.T) {
+	r, d := newRepo(t)
+	if d.Driver != backend.Postgres {
+		t.Skip("needs concurrent transactions (Postgres)")
+	}
+	withSettings(t, d, srv1, true, "r1")
+	servers, err := serverrepo.New(d.Tx, d.Driver, dbtest.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked, release := make(chan struct{}), make(chan struct{})
+	r.afterLock = func() {
+		close(locked)
+		<-release
+	}
+	reconciled := make(chan error, 1)
+	go func() {
+		_, _, err := r.ReconcileProblems(context.Background(), srv1, "r1", []command.Problem{ingressDown("x.")}, t0)
+		reconciled <- err
+	}()
+	<-locked
+	deleted := make(chan error, 1)
+	go func() { deleted <- servers.DeleteServer(context.Background(), srv1) }()
+	select {
+	case err := <-deleted:
+		close(release)
+		t.Fatalf("the delete did not wait for the reconcile (err %v)", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(release)
+	if err := <-reconciled; err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if err := <-deleted; err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if n := count(t, d, "server_problems", "1 = 1"); n != "0" {
+		t.Fatalf("problems left over = %s", n)
+	}
+}
+
+// A server deleted first leaves a reconcile that waited for it with
+// nothing to apply. Postgres only.
+func TestReconcileAfterServerDelete(t *testing.T) {
+	r, d := newRepo(t)
+	if d.Driver != backend.Postgres {
+		t.Skip("needs concurrent transactions (Postgres)")
+	}
+	withSettings(t, d, srv1, true, "r1")
+	servers, err := serverrepo.New(d.Tx, d.Driver, dbtest.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, release := make(chan struct{}), make(chan struct{})
+	deleted := make(chan error, 1)
+	go func() {
+		deleted <- d.Tx.WithTx(context.Background(), func(ctx context.Context) error {
+			err := servers.DeleteServer(ctx, srv1)
+			close(held)
+			<-release
+			return err
+		})
+	}()
+	<-held
+	type outcome struct {
+		applied bool
+		err     error
+	}
+	reconciled := make(chan outcome, 1)
+	go func() {
+		_, applied, err := r.ReconcileProblems(context.Background(), srv1, "r1", []command.Problem{ingressDown("x.")}, t0)
+		reconciled <- outcome{applied, err}
+	}()
+	select {
+	case o := <-reconciled:
+		close(release)
+		t.Fatalf("the reconcile did not wait for the delete (applied %v, err %v)", o.applied, o.err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(release)
+	if err := <-deleted; err != nil {
+		t.Fatal(err)
+	}
+	if o := <-reconciled; o.err != nil || o.applied {
+		t.Fatalf("after the delete: applied=%v err=%v", o.applied, o.err)
+	}
+	if n := count(t, d, "server_problems", "1 = 1"); n != "0" {
+		t.Fatalf("problems left over = %s", n)
 	}
 }

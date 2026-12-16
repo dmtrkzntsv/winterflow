@@ -102,6 +102,29 @@ func certEnv(t *testing.T) (*Manager, *agentsettings.Board, string, *func() map[
 	registerDomain(t, dataDir, autoHost2, model.DomainTLSAuto)
 	m, b := newTestManager(t)
 	extra := func() map[string]any { return nil }
+	certTestLoads(m, &extra)
+	t.Cleanup(func() {
+		// No certificate was managed: CertMagic made no account, certificate
+		// or issue lock (only its storage cleaner's lock).
+		for _, dir := range []string{"acme", "certificates"} {
+			if _, err := os.Stat(filepath.Join(dataDir, "caddy", dir)); err == nil {
+				t.Errorf("certificate storage has %s", dir)
+			}
+		}
+		locks, _ := os.ReadDir(filepath.Join(dataDir, "caddy", "locks"))
+		for _, l := range locks {
+			if !strings.HasPrefix(l.Name(), "storage_clean") {
+				t.Errorf("certificate storage has the lock %s", l.Name())
+			}
+		}
+	})
+	return m, b, dataDir, &extra
+}
+
+// certTestLoads makes m's loads manage no certificate and name a
+// certificate authority nobody listens at; *extra, when it answers a value,
+// is added to the configuration as the test app.
+func certTestLoads(m *Manager, extra *func() map[string]any) {
 	m.load = func(cfg []byte, force bool) error {
 		var c map[string]any
 		if err := json.Unmarshal(cfg, &c); err != nil {
@@ -119,7 +142,7 @@ func certEnv(t *testing.T) (*Manager, *agentsettings.Board, string, *func() map[
 				}
 			}
 		}
-		if app := extra(); app != nil {
+		if app := (*extra)(); app != nil {
 			apps["winterflow_cert_test"] = app
 		}
 		raw, err := json.Marshal(c)
@@ -128,22 +151,6 @@ func certEnv(t *testing.T) (*Manager, *agentsettings.Board, string, *func() map[
 		}
 		return caddy.Load(raw, force)
 	}
-	t.Cleanup(func() {
-		// No certificate was managed: CertMagic made no account, certificate
-		// or issue lock (only its storage cleaner's lock).
-		for _, dir := range []string{"acme", "certificates"} {
-			if _, err := os.Stat(filepath.Join(dataDir, "caddy", dir)); err == nil {
-				t.Errorf("certificate storage has %s", dir)
-			}
-		}
-		locks, _ := os.ReadDir(filepath.Join(dataDir, "caddy", "locks"))
-		for _, l := range locks {
-			if !strings.HasPrefix(l.Name(), "storage_clean") {
-				t.Errorf("certificate storage has the lock %s", l.Name())
-			}
-		}
-	})
-	return m, b, dataDir, &extra
 }
 
 // activeWatcher is the certificates app of the running configuration.
@@ -236,10 +243,54 @@ func TestCertProblemsClearWhenOff(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	m.Start(ctx, ingressOn())
-	handle(t, activeWatcher(t, m), "cert_failed", autoHost, "refused")
+	w := activeWatcher(t, m)
+	handle(t, w, "cert_failed", autoHost, "refused")
 	m.Apply(ingressOff())
 	if _, ok := certProblem(b, autoHost); ok {
 		t.Fatal("the problem stayed after ingress was turned off")
+	}
+	handle(t, w, "cert_failed", autoHost, "refused")
+	if _, ok := certProblem(b, autoHost); ok {
+		t.Fatal("a configuration that was turned off reported a failure")
+	}
+}
+
+func TestCertProblemsStayWithTheirManager(t *testing.T) {
+	first, b1, _, extra := certEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	first.Start(ctx, ingressOn())
+	w1 := activeWatcher(t, first)
+	handle(t, w1, "cert_failed", autoHost, "refused")
+
+	t.Setenv("INGRESS_HTTP_PORT", fmt.Sprint(freePort(t)))
+	t.Setenv("INGRESS_HTTPS_PORT", fmt.Sprint(freePort(t)))
+	second, b2 := newTestManager(t)
+	certTestLoads(second, extra)
+	second.Start(ctx, ingressOn())
+	w2 := activeWatcher(t, second)
+	handle(t, w2, "cert_failed", autoHost2, "refused")
+	if _, ok := certProblem(b2, autoHost2); !ok {
+		t.Fatal("the running manager's failure was dropped")
+	}
+	if _, ok := certProblem(b1, autoHost2); ok {
+		t.Fatal("the replaced manager got the running one's failure")
+	}
+	if _, ok := certProblem(b2, autoHost); ok {
+		t.Fatal("the running manager got the replaced one's problem")
+	}
+
+	// The replaced manager's configuration reports nothing more.
+	handle(t, w1, "cert_failed", autoHost2, "refused")
+	if _, ok := certProblem(b1, autoHost2); ok {
+		t.Fatal("a replaced configuration reported a failure")
+	}
+	first.Stop()
+	if _, ok := certProblem(b1, autoHost); ok {
+		t.Fatal("the stopped manager kept its problem")
+	}
+	if _, ok := certProblem(b2, autoHost2); !ok || !second.Enabled() {
+		t.Fatal("the stopped manager cleared the running one's problem")
 	}
 }
 

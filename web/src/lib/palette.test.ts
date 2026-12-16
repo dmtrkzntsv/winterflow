@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { RECENT_KEY, paletteNavEntries, pushRecent, readRecent, visibleRecent } from "@/lib/palette";
 import { settingsSections } from "@/lib/settings-nav";
 
-const settings = settingsSections({ server: { id: "s1", name: "Alpha", hasIngress: false }, hasPassword: true });
+const settings = settingsSections({ server: { id: "s1", name: "Alpha" }, hasPassword: true });
 const servers = [
   { id: "s1", name: "Alpha" },
   { id: "s2", name: "Beta" },

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Globe, Plus } from "lucide-react";
 import { toast } from "sonner";
 
@@ -9,7 +9,7 @@ import { EmptyState } from "@/components/empty-state";
 import { ListPlaceholder } from "@/components/list-placeholder";
 import { PageHeader } from "@/components/page-header";
 import { RowMenu } from "@/components/row-menu";
-import { Row, RowList } from "@/components/section";
+import { Row, RowList, Section } from "@/components/section";
 import { StatusDot } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { useApps } from "@/context/use-apps";
@@ -34,10 +34,12 @@ function toastResult(done: string, warnings: string[]) {
   }
 }
 
-// DomainsSettings is Settings → Server → Domains: the names apps on this
-// server may use, each with its HTTPS state, its certificate's end when it
-// is near or past, and the apps using it. Add, edit and remove from here.
-export function DomainsSettings({ docker }: { docker: Docker }) {
+// DomainsSettings is Settings → Server → Domains: the ingress settings
+// (top), then the names apps on this server may use, each with its HTTPS
+// state, its certificate's end when it is near or past, and the apps using
+// it. Add, edit and remove from here. The list is there only while ingress
+// is on (listed).
+export function DomainsSettings({ docker, top, listed = true }: { docker: Docker; top?: ReactNode; listed?: boolean }) {
   const { apps } = useApps();
   // Certificates run out while the page stays open: the notes follow the clock.
   const now = useNow();
@@ -64,8 +66,8 @@ export function DomainsSettings({ docker }: { docker: Docker }) {
   }, [docker]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (listed) void load();
+  }, [load, listed]);
 
   // A create or delete answers with what changed, so the list is patched in
   // place rather than listed again (Refresh does that).
@@ -94,6 +96,56 @@ export function DomainsSettings({ docker }: { docker: Docker }) {
     setDialogOpen(true);
   };
 
+  const list = items === null ? (
+    <ListPlaceholder loading={loading} failed="Couldn't load domains." onRetry={() => void load()} />
+  ) : items.length === 0 ? (
+    <EmptyState icon={Globe} title="No domains yet. Add one, like *.example.com, before giving an app an address." />
+  ) : (
+    <RowList label="Domains">
+      {items.map((d) => {
+        const note = expiryNote(d, new Date(now));
+        return (
+          <Row
+            key={d.name}
+            // Names wrap rather than truncate: the suffix is the part that matters.
+            title={<span className="whitespace-normal font-mono [overflow-wrap:anywhere]">{d.name}</span>}
+            description={
+              <span className="flex flex-wrap gap-x-2">
+                <span>{TLS_MODES[d.tls].state}</span>
+                {note ? (
+                  <span
+                    title={d.issuer ? `Issued by ${d.issuer}` : undefined}
+                    className="inline-flex items-center gap-1.5 font-medium text-foreground"
+                  >
+                    <StatusDot tone={note.expired ? "bad" : "warn"} />
+                    {note.text}
+                  </span>
+                ) : null}
+              </span>
+            }
+            meta={<AppLinks ids={d.apps ?? []} names={names} />}
+            actions={
+              <RowMenu
+                label={`Actions for ${d.name}`}
+                items={[
+                  { label: "Edit", onSelect: (trigger) => openDialog(d, trigger) },
+                  {
+                    label: "Remove",
+                    destructive: true,
+                    onSelect: (trigger) => {
+                      opener.current = trigger;
+                      removal.ask(d);
+                    },
+                  },
+                ]}
+              />
+            }
+          />
+        );
+      })}
+    </RowList>
+  );
+
   const deleteApps = removal.target?.apps ?? [];
 
   return (
@@ -102,62 +154,15 @@ export function DomainsSettings({ docker }: { docker: Docker }) {
         title="Domains"
         subtitle="Addresses apps on this server can use, and how HTTPS works for each."
         actions={
-          <>
+          listed ? (
             <Button ref={addButton} onClick={(e) => openDialog(null, e.currentTarget)}>
               <Plus className="size-4" /> Add domain
             </Button>
-          </>
+          ) : null
         }
       />
-      {items === null ? (
-        <ListPlaceholder loading={loading} failed="Couldn't load domains." onRetry={() => void load()} />
-      ) : items.length === 0 ? (
-        <EmptyState icon={Globe} title="No domains yet. Add one, like *.example.com, before giving an app an address." />
-      ) : (
-        <RowList label="Domains">
-          {items.map((d) => {
-            const note = expiryNote(d, new Date(now));
-            return (
-              <Row
-                key={d.name}
-                // Names wrap rather than truncate: the suffix is the part that matters.
-                title={<span className="whitespace-normal font-mono [overflow-wrap:anywhere]">{d.name}</span>}
-                description={
-                  <span className="flex flex-wrap gap-x-2">
-                    <span>{TLS_MODES[d.tls].state}</span>
-                    {note ? (
-                      <span
-                        title={d.issuer ? `Issued by ${d.issuer}` : undefined}
-                        className="inline-flex items-center gap-1.5 font-medium text-foreground"
-                      >
-                        <StatusDot tone={note.expired ? "bad" : "warn"} />
-                        {note.text}
-                      </span>
-                    ) : null}
-                  </span>
-                }
-                meta={<AppLinks ids={d.apps ?? []} names={names} />}
-                actions={
-                  <RowMenu
-                    label={`Actions for ${d.name}`}
-                    items={[
-                      { label: "Edit", onSelect: (trigger) => openDialog(d, trigger) },
-                      {
-                        label: "Remove",
-                        destructive: true,
-                        onSelect: (trigger) => {
-                          opener.current = trigger;
-                          removal.ask(d);
-                        },
-                      },
-                    ]}
-                  />
-                }
-              />
-            );
-          })}
-        </RowList>
-      )}
+      {top}
+      {!listed ? null : top ? <Section title="Your domains">{list}</Section> : list}
       <DomainDialog
         key={dialogKey}
         docker={docker}

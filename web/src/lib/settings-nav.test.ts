@@ -7,11 +7,12 @@ const flat = (sections: ReturnType<typeof settingsSections>) =>
 
 describe("settingsSections", () => {
   it("lists the server's sections, then the organization's, then the account's", () => {
-    expect(flat(settingsSections({ server: { id: "s1", name: "homelab", hasIngress: true }, hasPassword: true }))).toEqual([
+    expect(flat(settingsSections({ server: { id: "s1", name: "homelab" }, hasPassword: true }))).toEqual([
       [
         "Server · homelab",
         [
           ["Overview", "/server/s1/settings/general"],
+          ["Agent", "/server/s1/settings/agent"],
           ["Domains", "/server/s1/settings/domains"],
           ["Storage", "/server/s1/settings/storages"],
           ["Docker", "/server/s1/settings/docker"],
@@ -36,9 +37,10 @@ describe("settingsSections", () => {
     ]);
   });
 
-  it("offers Domains only on a server with ingress", () => {
-    const [server] = settingsSections({ server: { id: "s1", name: "homelab", hasIngress: false }, hasPassword: true });
-    expect(server.items.map((i) => i.label)).toEqual(["Overview", "Storage", "Docker"]);
+  it("Domains is in the menu without ingress", () => {
+    // Its page holds the switch that turns ingress on.
+    const [server] = settingsSections({ server: { id: "s1", name: "homelab" }, hasPassword: true });
+    expect(server.items.map((i) => i.label)).toEqual(["Overview", "Agent", "Domains", "Storage", "Docker"]);
   });
 
   it("has no server section without a server, and offers Set a password without local credentials", () => {

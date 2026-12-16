@@ -28,7 +28,6 @@ import {
   formatDuration,
   getPublicKey,
   getRuns,
-  getSettings,
   isLive,
   missingRequired,
   paramErrors,
@@ -43,13 +42,13 @@ import {
   stopRun,
   stopUnknown,
   type DeclaredCommand,
-  type ExecSettings,
   type HistoryRun,
   type Run,
   type RunList,
   type RunRequest,
 } from "@/lib/app-commands";
 import { splitArgv } from "@/lib/argv";
+import { getSettings, type ExecSettings } from "@/lib/server-settings";
 import {
   commandRows,
   encryptEnv,

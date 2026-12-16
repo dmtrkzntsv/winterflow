@@ -1,14 +1,15 @@
-// App commands (the Commands tab) and the server's command settings: the
-// wire types (internal/domain/command/exec.go, xwinterflow/commands.go) and
-// the six API calls. Every call but get-settings answers 202 + request_id
-// and its result arrives over SSE (waitFor); get-settings is a plain read
-// of the API's copy.
+// App commands (the Commands tab): the wire types
+// (internal/domain/command/exec.go, xwinterflow/commands.go) and the API
+// calls. Every call but get-history answers 202 + request_id and its result
+// arrives over SSE (waitFor); get-history is a plain read of the API's
+// copy. The server's command settings are in server-settings.ts.
 import { apiBase } from "@/config";
 import { AppStatusCode } from "@/context/apps-context-base";
 import { WaitTimeoutError } from "@/context/notifications-context-base";
 import { ApiError, apiFetch, createJsonClient, dispatchCommand, jsonPost, readApiError } from "@/lib/api";
 import type { ContainerStatusWire } from "@/lib/app-status";
 import { matchesPattern } from "@/lib/declared-variables";
+import type { ExecSettings } from "@/lib/server-settings";
 import type { StatusTone } from "@/lib/status";
 
 // CommandParam is one parameter of a declared command.
@@ -87,13 +88,6 @@ export type RunRead = {
   dropped_bytes: number;
 };
 
-export type ExecSettings = {
-  timeout_seconds: number;
-  output_bytes: number;
-  per_app: number;
-  per_server: number;
-};
-
 // RunList is an app's kept runs (newest first) with the server's limits
 // and how many runs are live.
 export type RunList = {
@@ -102,24 +96,6 @@ export type RunList = {
   running_app: number;
   running_server: number;
 };
-
-export type ServerSettings = { exec: ExecSettings };
-
-export type CachedSettings = {
-  settings: ServerSettings;
-  // When the agent last reported them; null: never (the defaults).
-  updated_at: string | null;
-};
-
-export type SavedSettings = { settings: ServerSettings; warning?: string };
-
-// The bounds of the exec settings (command.MaxExec*, MinExecOutputBytes).
-export const EXEC_LIMITS = {
-  timeout: { min: 1, max: 86400 },
-  output: { min: 64 << 10, max: 64 << 20 },
-  perApp: { min: 1, max: 50 },
-  perServer: { min: 1, max: 50 },
-} as const;
 
 // RunRequest starts a declared command (command + params) or a free-form
 // one (service + argv); never both, and never user or workdir with a
@@ -316,14 +292,6 @@ export function runWho(run: Pick<Run, "started_by" | "started_by_user">): string
     return `${user} via ${client === "session" || client === "" ? "MCP" : client}`;
   }
   return user;
-}
-
-export async function getSettings(serverId: string): Promise<CachedSettings> {
-  return createJsonClient(apiBase).call<CachedSettings>(`/api/v1/server/get-settings?server_id=${encodeURIComponent(serverId)}`);
-}
-
-export async function updateSettings(waitFor: WaitFor, serverId: string, exec: ExecSettings): Promise<SavedSettings> {
-  return (await dispatchCommand(waitFor, `${apiBase}/api/v1/server/update-settings`, jsonPost({ server_id: serverId, exec }))) as SavedSettings;
 }
 
 // formatDuration reads seconds as "42 s", "5 min", "1 h 30 min".

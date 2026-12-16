@@ -106,15 +106,22 @@ describe("server-scoped URLs", () => {
     expect(await screen.findByText("Page not found")).toBeInTheDocument();
   });
 
-  it("opens General when switching from a server's settings section the new server lacks (Domains without ingress)", async () => {
+  it("keeps Domains on a server without ingress: its page turns ingress on", async () => {
     renderAt("/server/s1/settings/domains?x=1");
     await screen.findByText("Alpha");
     act(() => screen.getByText("switch").click());
-    expect(at()).toBe("/server/s2/settings/general");
+    expect(at()).toBe("/server/s2/settings/domains");
     expect(server()).toBe("Beta");
   });
 
-  it.each(["storages", "docker", "general"])("keeps the %s section when switching between servers' settings", async (section) => {
+  it("opens General when switching from a section that isn't one", async () => {
+    renderAt("/server/s1/settings/nope");
+    await screen.findByText("Alpha");
+    act(() => screen.getByText("switch").click());
+    expect(at()).toBe("/server/s2/settings/general");
+  });
+
+  it.each(["storages", "docker", "general", "agent"])("keeps the %s section when switching between servers' settings", async (section) => {
     renderAt(`/server/s1/settings/${section}`);
     await screen.findByText("Alpha");
     act(() => screen.getByText("switch").click());

@@ -1,14 +1,15 @@
-import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { ErrorText } from "@/components/error-text";
 import { FormField } from "@/components/form-field";
+import { ProblemList } from "@/components/server-settings/problem-list";
+import { ANSWER_LOST, CHANGED_ON_SERVER, useSectionForm, useSectionSave } from "@/components/server-settings/section-state";
 import { Section } from "@/components/section";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
-import { useNotifications } from "@/context/use-notifications";
-import { EXEC_LIMITS, getSettings, updateSettings, type ExecSettings } from "@/lib/app-commands";
+import type { ServerSettingsState } from "@/hooks/use-server-settings";
+import { EXEC_LIMITS, type ExecSettings } from "@/lib/server-settings";
 
 type Field = "timeout" | "output" | "perApp" | "perServer";
 type Form = Record<Field, string>;
@@ -85,62 +86,39 @@ function parseField(f: Field, text: string, loaded: ExecSettings): { value: numb
   return { value: stored };
 }
 
-// CommandsSettings is Settings → Server's Commands section: the limits of
+// CommandsSettings is the Agent page's Commands section: the limits of
 // app command runs, which the server's agent keeps. It shows the API's
 // copy at once; a save goes to the agent (so needs the server online).
-export function CommandsSettings({ serverId, online, canSave }: { serverId: string; online: boolean; canSave: boolean }) {
-  const { waitFor } = useNotifications();
-  const [loaded, setLoaded] = useState<ExecSettings | null>(null);
-  const [updatedAt, setUpdatedAt] = useState<string | null>(null);
-  const [form, setForm] = useState<Form | null>(null);
-  const [loadError, setLoadError] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState("");
-  const [warning, setWarning] = useState("");
+export function CommandsSettings({
+  serverId,
+  state,
+  online,
+  canSave,
+}: {
+  serverId: string;
+  state: ServerSettingsState;
+  online: boolean;
+  canSave: boolean;
+}) {
+  const form = useSectionForm<ExecSettings, Form>("exec", state, toForm);
+  const save = useSectionSave("exec", { serverId, state });
+  const loaded = form.loaded;
+  const fields = form.form;
 
-  useEffect(() => {
-    let live = true;
-    getSettings(serverId).then(
-      (s) => {
-        if (!live) return;
-        setLoaded(s.settings.exec);
-        setForm(toForm(s.settings.exec));
-        setUpdatedAt(s.updated_at);
-      },
-      (e) => {
-        if (live) setLoadError(e instanceof Error ? e.message : "Couldn't read the settings");
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [serverId]);
-
-  const editable = online && canSave && !saving;
-  const parsed = loaded && form ? (Object.keys(FIELDS) as Field[]).map((f) => [f, parseField(f, form[f], loaded)] as const) : [];
+  const editable = online && canSave && !save.saving;
+  const parsed = loaded && fields ? (Object.keys(FIELDS) as Field[]).map((f) => [f, parseField(f, fields[f], loaded.value)] as const) : [];
   const errors = Object.fromEntries(parsed.flatMap(([f, p]) => ("error" in p ? [[f, p.error]] : []))) as Partial<Record<Field, string>>;
-  const changed = !!loaded && !!form && (Object.keys(FIELDS) as Field[]).some((f) => form[f] !== toForm(loaded)[f]);
-  const canSubmit = editable && changed && Object.keys(errors).length === 0;
+  const canSubmit = editable && form.dirty && Object.keys(errors).length === 0;
 
-  const save = async () => {
+  const submit = () => {
     if (!canSubmit || !loaded) return;
-    const values = Object.fromEntries(parsed.map(([f, p]) => [FIELDS[f].key, "value" in p ? p.value : loaded[FIELDS[f].key]])) as ExecSettings;
-    setSaving(true);
-    setSaveError("");
-    try {
-      const out = await updateSettings(waitFor, serverId, values);
-      setLoaded(out.settings.exec);
-      setForm(toForm(out.settings.exec));
-      setUpdatedAt(new Date().toISOString());
-      setWarning(out.warning ?? "");
-      toast.success("Command settings saved");
-    } catch (e) {
-      setSaveError(e instanceof Error ? e.message : "Couldn't save the settings");
-    } finally {
-      setSaving(false);
-    }
+    const values = Object.fromEntries(
+      parsed.map(([f, p]) => [FIELDS[f].key, "value" in p ? p.value : loaded.value[FIELDS[f].key]]),
+    ) as ExecSettings;
+    void save.run(values, form, { onSaved: () => toast.success("Command settings saved") });
   };
 
+  const updatedAt = state.answer?.updated_at ?? null;
   const status = [
     !online ? "Server is offline." : !canSave ? "Update the server's agent to change these." : "",
     updatedAt ? `As of ${new Date(updatedAt).toLocaleString()}.` : "The agent hasn't reported these yet: they are the defaults.",
@@ -150,9 +128,10 @@ export function CommandsSettings({ serverId, online, canSave }: { serverId: stri
 
   return (
     <Section title="Commands" description="Limits for commands run in this server's apps. A change applies to the next run.">
-      {loadError ? (
-        <ErrorText text={loadError} prefix="Couldn't read the settings: " />
-      ) : !form || !loaded ? (
+      {state.answer ? <ProblemList problems={state.answer.problems} section="exec" /> : null}
+      {!state.answer && state.error ? (
+        <ErrorText text={state.error} prefix="Couldn't read the settings: " />
+      ) : !fields || !loaded ? (
         <div className="flex justify-center py-4">
           <Spinner />
         </div>
@@ -161,16 +140,24 @@ export function CommandsSettings({ serverId, online, canSave }: { serverId: stri
           className="space-y-4 rounded-xl border bg-card p-4"
           onSubmit={(e) => {
             e.preventDefault();
-            void save();
+            submit();
           }}
         >
           <p className="text-xs text-muted-foreground">{status}</p>
+          {form.changedOnServer ? (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-status-warn/15 px-3 py-2 text-sm">
+              <span>{CHANGED_ON_SERVER}</span>
+              <Button type="button" size="sm" variant="outline" onClick={form.reloadForm}>
+                Reload
+              </Button>
+            </div>
+          ) : null}
           <div className="grid gap-4 sm:grid-cols-2">
             {(Object.keys(FIELDS) as Field[]).map((f) => {
               const spec = FIELDS[f];
               const id = `exec-${f}`;
               return (
-                <FormField key={f} id={id} label={spec.unit ? `${spec.label} (${spec.unit})` : spec.label} hint={HINTS[f]} error={errors[f]}>
+                <FormField key={f} id={id} label={spec.unit ? `${spec.label} (${spec.unit})` : spec.label} hint={HINTS[f]} error={errors[f]} className="content-start">
                   <Input
                     id={id}
                     type="number"
@@ -180,23 +167,24 @@ export function CommandsSettings({ serverId, online, canSave }: { serverId: stri
                     step={spec.integer ? 1 : "any"}
                     disabled={!editable}
                     aria-invalid={!!errors[f]}
-                    value={form[f]}
-                    onChange={(e) => setForm({ ...form, [f]: e.target.value })}
+                    value={fields[f]}
+                    onChange={(e) => form.setForm({ ...fields, [f]: e.target.value })}
                   />
                 </FormField>
               );
             })}
           </div>
-          {warning ? <p className="text-sm text-status-warn">{warning}</p> : null}
-          {saveError ? <ErrorText text={saveError} prefix="Couldn't save: " alert /> : null}
+          {save.warning ? <p className="text-sm text-status-warn">{save.warning}</p> : null}
+          {save.lost ? <p className="text-sm text-status-warn">{ANSWER_LOST}</p> : null}
+          {save.error ? <ErrorText text={save.error} prefix="Couldn't save: " alert /> : null}
           <div className="flex justify-end gap-2">
-            {changed && !saving ? (
-              <Button type="button" variant="ghost" onClick={() => setForm(toForm(loaded))}>
+            {form.dirty && !save.saving ? (
+              <Button type="button" variant="ghost" onClick={form.reset}>
                 Reset
               </Button>
             ) : null}
             <Button type="submit" disabled={!canSubmit}>
-              {saving ? "Saving…" : "Save"}
+              {save.saving ? "Saving…" : "Save"}
             </Button>
           </div>
         </form>

@@ -204,11 +204,11 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   const activeServerId = activeServer?.id ?? null;
 
   // selectServer moves the tab to another server. Server settings keep the
-  // section when the new server has it (Domains only with ingress), else
-  // open its Overview; Monitoring stays Monitoring, and the organization's
-  // pages (Inbox, Runs, Templates, the organization's and the account's Settings)
-  // stay where they are with only the active server changing. Every other page (Apps, an
-  // app, New app) belongs to one server: the new server's Apps.
+  // section (every server has each one); Monitoring stays Monitoring, and
+  // the organization's pages (Inbox, Runs, Templates, the organization's
+  // and the account's Settings) stay where they are with only the active
+  // server changing. Every other page (Apps, an app, New app) belongs to
+  // one server: the new server's Apps.
   // Its identity is stable: the current place (and navigate, whose identity
   // follows the location in a non-data router) is read through a ref, so
   // sidebar and shortcut consumers don't re-render on every navigation.
@@ -222,7 +222,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   }, [pathname, urlServerId, activeServerId, navigate, servers]);
   const selectServer = useCallback(
     (id: string) => {
-      const { pathname: at, urlServerId: inServer, activeServerId: active, navigate, servers: known } = placeRef.current;
+      const { pathname: at, urlServerId: inServer, activeServerId: active, navigate } = placeRef.current;
       if (id === active) return;
       const orgWide = [INBOX_PATH, RUNS_PATH, TEMPLATES_PATH, SETTINGS_PATH];
       if (!inServer && orgWide.some((p) => isNavActive(at, p))) {
@@ -232,8 +232,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       const sub = inServer ? at.slice(serverPath(inServer).length) : "";
       if (isNavActive(sub, "/settings")) {
         const section = /^\/settings\/([^/]+)/.exec(sub)?.[1];
-        const hasIngress = Boolean(known.find((s) => s.id === id)?.features?.ingress);
-        const keep: ServerSettingsSection[] = hasIngress ? ["domains", "storages", "docker"] : ["storages", "docker"];
+        const keep: ServerSettingsSection[] = ["agent", "domains", "storages", "docker"];
         navigate(serverSettingsPath(id, keep.find((k) => k === section)));
       } else if (isNavActive(sub, "/monitoring")) {
         navigate(monitoringPath(id));

@@ -805,13 +805,13 @@ func TestReloadTimeoutsLeaveNoWaiters(t *testing.T) {
 	blk.waitEntered(t)
 	before := m.roundCount()
 	for range 5 {
-		if w := m.Reload(ctx); len(w) != 1 {
+		if w := m.Reload(ctx); len(w) != 1 || w[0] != busyText {
 			t.Fatalf("reload = %v", w)
 		}
 	}
 	gone, stop := context.WithCancel(ctx)
 	stop()
-	if w := m.Reload(gone); len(w) != 1 {
+	if w := m.Reload(gone); len(w) != 1 || w[0] != "The proxy reload was not waited for; the change still applies." {
 		t.Fatalf("reload with an ended context = %v", w)
 	}
 	if n := m.waiting(); n != 0 {

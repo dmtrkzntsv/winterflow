@@ -59,6 +59,10 @@ const (
 // busyText answers a Reload that gave up waiting; its work still runs.
 const busyText = "The reverse proxy is busy; the change applies as soon as it is free."
 
+// notWaitedText answers a Reload whose caller stopped waiting; its work
+// still runs.
+const notWaitedText = "The proxy reload was not waited for; the change still applies."
+
 // defaultReloadWait bounds how long Reload waits for a busy worker.
 const defaultReloadWait = 30 * time.Second
 
@@ -342,9 +346,9 @@ func (m *Manager) Apply(s command.IngressSettings) {
 // Reload rebuilds the configuration from the apps and domains on disk and
 // loads it. Returned strings are warnings for the triggering command's
 // response; a refused or failed reload keeps the previous routing. A busy
-// proxy is waited for at most reloadWait (or until ctx ends): then it
-// answers busyText and the reload runs once the proxy is free. With
-// ingress off it does nothing.
+// proxy is waited for at most reloadWait: then it answers busyText, or
+// notWaitedText when ctx ended first, and the reload runs once the proxy is
+// free. With ingress off it does nothing.
 func (m *Manager) Reload(ctx context.Context) []string {
 	w, ok := m.register(func() bool {
 		if !m.want.Enabled {
@@ -358,11 +362,13 @@ func (m *Manager) Reload(ctx context.Context) []string {
 	}
 	t := time.NewTimer(m.reloadWait)
 	defer t.Stop()
+	answer := busyText
 	select {
 	case ws := <-w:
 		return ws
 	case <-t.C:
 	case <-ctx.Done():
+		answer = notWaitedText
 	}
 	m.dropWaiter(w)
 	select {
@@ -370,7 +376,7 @@ func (m *Manager) Reload(ctx context.Context) []string {
 		return ws
 	default:
 	}
-	return []string{busyText}
+	return []string{answer}
 }
 
 // register runs set under mu and, when it answers true, adds a waiter and

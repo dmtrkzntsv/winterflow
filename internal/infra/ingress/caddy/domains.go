@@ -114,7 +114,10 @@ func (m *Manager) ListDomains(context.Context) ([]command.Domain, error) {
 	if err != nil {
 		return nil, err
 	}
-	apps, _, _, _ := m.readApps()
+	apps, _, _, err := m.readApps()
+	if err != nil {
+		m.log.Warn("ingress: list domains: apps-data unreadable, the apps using each domain are not named", "error", err)
+	}
 	users := domainUsers(apps, regs)
 	out := make([]command.Domain, 0, len(regs))
 	for _, r := range regs {

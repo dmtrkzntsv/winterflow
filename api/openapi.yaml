@@ -5678,7 +5678,7 @@ paths:
       description: |-
         Server-sent events, each `data: <Notification JSON>`.
 
-        Subscribe BEFORE dispatching a 202 operation: results are best-effort, not buffered or replayed. A result produced while no stream is open, or while this stream is not being read, is dropped. An operation_result is delivered only to the open streams of the user who dispatched it; match it on ref == the 202's data.request_id. server_status, apps_status, alert, command_run and vars.* events go to every member of the server's organization, rollout events to every member of the rollout's organization; they interleave with results; ignore types you do not handle.
+        Subscribe BEFORE dispatching a 202 operation: results are best-effort, not buffered or replayed. A result produced while no stream is open, or while this stream is not being read, is dropped. An operation_result is delivered only to the open streams of the user who dispatched it; match it on ref == the 202's data.request_id. server_status, apps_status, alert, command_run, server_settings and vars.* events go to every member of the server's organization, rollout events to every member of the rollout's organization; they interleave with results; ignore types you do not handle.
       operationId: sse
       responses:
         "200":
@@ -10473,6 +10473,16 @@ components:
         - properties:
             payload:
               $ref: '#/components/schemas/CommandRunPayload'
+      - anyOf:
+        - not:
+            properties:
+              type:
+                const: server_settings
+            required:
+            - type
+        - properties:
+            payload:
+              $ref: '#/components/schemas/ServerSettingsPayload'
       properties:
         error:
           type: string
@@ -10488,6 +10498,7 @@ components:
             - vars.reloaded: #/components/schemas/VarsReloadedPayload
             - rollout: #/components/schemas/RolloutView
             - command_run: #/components/schemas/CommandRunPayload
+            - server_settings: #/components/schemas/ServerSettingsPayload
         ref:
           type: string
         status:
@@ -11803,6 +11814,13 @@ components:
       - interval_seconds
       - points
       - apps
+      type: object
+    ServerSettingsPayload:
+      properties:
+        server_id:
+          type: string
+      required:
+      - server_id
       type: object
     ServerStatus:
       properties:

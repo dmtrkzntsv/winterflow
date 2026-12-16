@@ -58,14 +58,31 @@ func newStatusFanout(repo port.ServerRepository, nm port.NotificationManager, lo
 }
 
 func (f *statusFanout) send(ctx context.Context, serverID string, n model.Notification) {
+	if err := f.sendErr(ctx, serverID, n); err != nil {
+		f.log.Debug("status fan-out: resolve users failed", "server_id", serverID, "error", err)
+	}
+}
+
+// sendErr is send that returns the error of the members' look-up.
+func (f *statusFanout) sendErr(ctx context.Context, serverID string, n model.Notification) error {
 	users, err := f.userIDs(ctx, serverID)
 	if err != nil {
-		f.log.Debug("status fan-out: resolve users failed", "server_id", serverID, "error", err)
-		return
+		return err
 	}
 	for _, uid := range users {
 		f.publish(uid, n)
 	}
+	return nil
+}
+
+// serverSettings tells the server's organization that its settings copy
+// changed.
+func (f *statusFanout) serverSettings(ctx context.Context, serverID string) error {
+	return f.sendErr(ctx, serverID, model.Notification{
+		Type:      model.NotificationServerSettings,
+		Payload:   model.ServerSettingsPayload{ServerID: serverID},
+		Timestamp: time.Now(),
+	})
 }
 
 func (f *statusFanout) serverStatus(ctx context.Context, serverID string, liveness status.Liveness) {
@@ -119,6 +136,15 @@ type eventSink struct {
 	// runs, when set, stores the command runs agents publish and reads an
 	// agent's history when a report shows one was missed.
 	runs runsEvents
+	// settings, when set, keeps the API's copy of each agent's settings
+	// current from the agent.settings events and the registrations.
+	settings settingsEvents
+}
+
+// settingsEvents are the settings hooks of the event sink (settingsWatch).
+type settingsEvents interface {
+	event(ctx context.Context, serverID string, ev command.AgentSettingsEvent)
+	connected(ctx context.Context, serverID string, features map[string]bool)
 }
 
 // runsEvents are the command history hooks of the event sink (runsSync).
@@ -203,6 +229,10 @@ func (s *eventSink) handle(ctx context.Context, ev bus.EventMessage) {
 		transition = s.cache.MarkOnline(ev.ServerID, now)
 		if err := s.store.SaveCapabilities(ctx, ev.ServerID, c.Capabilities, c.Features); err != nil {
 			s.log.Debug("save capabilities failed", "server_id", ev.ServerID, "error", err)
+		} else if s.settings != nil {
+			// After the save: a read's answer is checked against the
+			// stored features.
+			s.settings.connected(ctx, ev.ServerID, c.Features)
 		}
 		if transition {
 			s.fan.serverStatus(ctx, ev.ServerID, status.LivenessOnline)
@@ -253,6 +283,10 @@ func (s *eventSink) handle(ctx context.Context, ev bus.EventMessage) {
 			s.runs.event(ctx, ev.ServerID, run)
 		}
 		return
+	case bus.EventAgentSettings:
+		// The settings' rev is not a liveness or status signal.
+		s.agentSettings(ctx, ev)
+		return
 	case bus.EventVarsReloaded:
 		// A reload outcome is not a liveness or status signal.
 		if s.vars != nil {
@@ -270,6 +304,19 @@ func (s *eventSink) handle(ctx context.Context, ev bus.EventMessage) {
 		s.sync.online(ev.ServerID)
 	} else if ev.Kind == bus.EventServerOnline {
 		s.sync.heartbeat(ev.ServerID)
+	}
+}
+
+// agentSettings takes an agent.settings event: the rev the agent's
+// settings have now and what monitoring runs.
+func (s *eventSink) agentSettings(ctx context.Context, ev bus.EventMessage) {
+	var body command.AgentSettingsEvent
+	if err := json.Unmarshal(ev.Payload, &body); err != nil {
+		s.log.Warn("failed to decode agent.settings event", "server_id", ev.ServerID, "error", err)
+		return
+	}
+	if s.settings != nil {
+		s.settings.event(ctx, ev.ServerID, body)
 	}
 }
 
@@ -338,17 +385,18 @@ func (s *eventSink) sweep(ctx context.Context, cache *status.Cache, now time.Tim
 // liveness, capabilities, status), updating the in-memory status cache and the
 // DB, and pushing transitions over SSE. It also runs the expiry sweeper. It is
 // the API's consumer of events:<region>.
-func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, serverRepo port.ServerRepository, nm port.NotificationManager, cfg *config.ServerConfig, log *logger.Logger, indexSync serverSync, vars varsDriver, ms metricsStore, latest *metrics.LatestStore, alerts alertObserver, runs runsEvents) {
+func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, serverRepo port.ServerRepository, nm port.NotificationManager, cfg *config.ServerConfig, log *logger.Logger, indexSync serverSync, vars varsDriver, ms metricsStore, latest *metrics.LatestStore, alerts alertObserver, runs runsEvents, settings settingsEvents) {
 	sink := &eventSink{
-		cache:   cache,
-		store:   serverRepo,
-		fan:     newStatusFanout(serverRepo, nm, log),
-		log:     log,
-		sync:    indexSync,
-		metrics: ms,
-		latest:  latest,
-		alerts:  alerts,
-		runs:    runs,
+		cache:    cache,
+		store:    serverRepo,
+		fan:      newStatusFanout(serverRepo, nm, log),
+		log:      log,
+		sync:     indexSync,
+		metrics:  ms,
+		latest:   latest,
+		alerts:   alerts,
+		runs:     runs,
+		settings: settings,
 	}
 	if !cfg.IsStandalone() {
 		sink.known = newKnownServers(serverRepo).known

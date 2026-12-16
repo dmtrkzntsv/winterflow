@@ -327,3 +327,73 @@ func TestKnownServersCacheBounded(t *testing.T) {
 		t.Fatalf("cache grew to %d", len(k.entries))
 	}
 }
+
+// orderStore records the capabilities saves into a shared log.
+type orderStore struct {
+	fakeStore
+	log  *[]string
+	fail bool
+}
+
+func (s orderStore) SaveCapabilities(context.Context, string, map[string]string, map[string]bool) error {
+	*s.log = append(*s.log, "save")
+	if s.fail {
+		return fmt.Errorf("database is busy")
+	}
+	return nil
+}
+
+// settingsHooks records what the settings watch was told.
+type settingsHooks struct {
+	log    *[]string
+	events []command.AgentSettingsEvent
+}
+
+func (h *settingsHooks) event(_ context.Context, _ string, ev command.AgentSettingsEvent) {
+	h.events = append(h.events, ev)
+}
+
+func (h *settingsHooks) connected(_ context.Context, _ string, features map[string]bool) {
+	*h.log = append(*h.log, fmt.Sprintf("connected settings_server=%v", features[command.FeatureSettingsServer]))
+}
+
+// A registration tells the settings watch the features once they are
+// stored, and not when storing them failed.
+func TestCapabilitiesReachTheSettingsWatchAfterTheSave(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		var log []string
+		sink, _ := newTestSink(&recorder{}, nil)
+		sink.store = orderStore{log: &log, fail: fail}
+		sink.settings = &settingsHooks{log: &log}
+		sink.handle(context.Background(), bus.EventMessage{ServerID: "srv-1", Kind: bus.EventCapabilities,
+			Payload: []byte(`{"capabilities":{},"features":{"settings_server":true}}`)})
+		want := "[save connected settings_server=true]"
+		if fail {
+			want = "[save]"
+		}
+		if got := fmt.Sprint(log); got != want {
+			t.Errorf("failed save %v: %s, want %s", fail, got, want)
+		}
+	}
+}
+
+// agent.settings reaches the watch decoded, and is no status signal.
+func TestAgentSettingsEventReachesTheWatch(t *testing.T) {
+	rec := &recorder{}
+	sink, cache := newTestSink(rec, []string{"alice"})
+	var log []string
+	hooks := &settingsHooks{log: &log}
+	sink.settings = hooks
+	ctx := context.Background()
+	sink.handle(ctx, bus.EventMessage{ServerID: "srv-1", Kind: bus.EventAgentSettings, Payload: []byte(`{"rev":"r1","metrics":true}`)})
+	sink.handle(ctx, bus.EventMessage{ServerID: "srv-1", Kind: bus.EventAgentSettings, Payload: []byte(`{"rev":`)})
+	if len(hooks.events) != 1 || hooks.events[0] != (command.AgentSettingsEvent{Rev: "r1", Metrics: true}) {
+		t.Fatalf("events = %+v", hooks.events)
+	}
+	if rec.count() != 0 {
+		t.Fatalf("%d notifications", rec.count())
+	}
+	if got := cache.ServerLiveness("srv-1", time.Now()); got == status.LivenessOnline {
+		t.Fatalf("liveness = %v", got)
+	}
+}

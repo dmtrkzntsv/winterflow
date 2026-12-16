@@ -91,11 +91,21 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 	// Command history: the events sink stores the runs agents publish and
 	// catches up from an agent's history when a report shows a gap.
 	runs := newRunsSync(ctx, r.commandRun, dispatcher, newStatusFanout(r.server, nm, log), serverExists(r.server), log)
+	// Agent settings: the watch keeps the copy current from the agents'
+	// events. Every user of the copy writes through settingsRepo, so the
+	// watch sees each answer stored.
+	var settingsRepo port.ServerSettingsRepository
+	settings := newSettingsWatch(ctx, r.serverSettings,
+		newSettingsRead(dispatcher, func() port.ServerSettingsRepository { return settingsRepo }, settingsReadWait, log),
+		reconcileNothing, newStatusFanout(r.server, nm, log).serverSettings, log)
+	settings.exists = serverExists(r.server)
+	settingsRepo = watchedSettings{ServerSettingsRepository: r.serverSettings, watch: settings}
 	startHourlyMaintenance(ctx, log,
 		hourlyJob{name: "access tokens: prune", run: tokens.Prune},
 		hourlyJob{name: "command results: sweep", run: results.Sweep},
 		hourlyJob{name: "secret requests: sweep", run: secrets.Sweep},
 		hourlyJob{name: "command history: forget idle servers", run: runs.prune},
+		hourlyJob{name: "agent settings: forget idle servers", run: settings.prune},
 	)
 	authServer := newAuthServer(r.authServer, tokens, conn, o, cfg, log)
 	// Removing a user revokes their OAuth grants too.
@@ -118,8 +128,8 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 	startEventsSubscriber(ctx, b, statusCache, r.server, nm, cfg, log, indexSyncs{
 		newDomainSync(ctx, dispatcher, r.serverDomain, log),
 		newStorageSync(ctx, dispatcher, r.serverStorage, log),
-		newSettingsSync(ctx, dispatcher, r.serverSettings, log),
-	}, vars, ms, latest, al.evaluator, runs)
+		newSettingsSync(ctx, dispatcher, settingsRepo, r.server.ServerHasFeature, log),
+	}, vars, ms, latest, al.evaluator, runs, settings)
 
 	// The rollout queue is built here (one value for the routes and the
 	// worker) but its worker is NOT started: its first pass may claim a
@@ -152,7 +162,7 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 		AppDomainRepository:      r.appDomain,
 		ServerDomainRepository:   r.serverDomain,
 		ServerStorageRepository:  r.serverStorage,
-		ServerSettingsRepository: r.serverSettings,
+		ServerSettingsRepository: settingsRepo,
 		SharedVariableRepository: r.sharedVar,
 		TemplateRepository:       r.template,
 		CatalogRepository:        r.template,

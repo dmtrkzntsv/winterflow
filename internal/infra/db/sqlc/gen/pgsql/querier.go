@@ -137,6 +137,7 @@ type Querier interface {
 	GetAlertEventTrimCutoff(ctx context.Context, arg GetAlertEventTrimCutoffParams) (GetAlertEventTrimCutoffRow, error)
 	GetAlertRule(ctx context.Context, arg GetAlertRuleParams) (AlertRule, error)
 	GetAlertServerOrganizationID(ctx context.Context, serverID string) (string, error)
+	// GetApp reads an app its agent reports (a missing one is not found).
 	GetApp(ctx context.Context, appID string) (App, error)
 	GetCapability(ctx context.Context, arg GetCapabilityParams) (string, error)
 	GetCommandResult(ctx context.Context, arg GetCommandResultParams) (CommandResult, error)
@@ -160,6 +161,9 @@ type Querier interface {
 	// The pending or created instance an app is, with its template's name
 	// ('' when the template is gone).
 	GetLiveTemplateInstanceForApp(ctx context.Context, arg GetLiveTemplateInstanceForAppParams) (string, error)
+	// GetMissingAppServer is the other server of the same organization that
+	// still keeps the app as missing: the app has moved.
+	GetMissingAppServer(ctx context.Context, arg GetMissingAppServerParams) (string, error)
 	GetNotificationChannel(ctx context.Context, arg GetNotificationChannelParams) (NotificationChannel, error)
 	GetOAuthClient(ctx context.Context, id string) (OauthClient, error)
 	GetOAuthGrant(ctx context.Context, id string) (OauthGrant, error)
@@ -260,13 +264,19 @@ type Querier interface {
 	// The history pages: the runs on the servers of the user's organizations
 	// (the scope UserOwnsServer checks), newest first by started_at, server_id,
 	// app_id, run_id, after the cursor. One query per shape, so each reads its
-	// own index and stops at the limit.
+	// own index and stops at the limit. The runs of an app its agent no longer
+	// reports (apps.missing_since) are left out; ListAppCommandRuns is asked
+	// only for an app GetApp found.
 	// One app's ended runs, from idx_command_runs_app_started. The caller turns
 	// the cursor into a (started_at, run_id) bound for this app.
 	ListAppCommandRuns(ctx context.Context, arg ListAppCommandRunsParams) ([]CommandRun, error)
 	ListAppDomainNames(ctx context.Context, arg ListAppDomainNamesParams) ([]string, error)
 	ListAppDomainsByServer(ctx context.Context, serverID string) ([]AppDomain, error)
+	// ListAppIDsByServer includes the missing apps: their samples are kept.
 	ListAppIDsByServer(ctx context.Context, serverID string) ([]string, error)
+	// ListAppPresence is every stored app of a server, the missing ones too.
+	// A sync reads it first, locking the rows in app id order.
+	ListAppPresence(ctx context.Context, serverID string) ([]ListAppPresenceRow, error)
 	// The apps catalog (a reconciled cache of what agents report).
 	ListAppsByServer(ctx context.Context, serverID string) ([]App, error)
 	ListCapabilitiesByUser(ctx context.Context, userID string) ([]ListCapabilitiesByUserRow, error)
@@ -390,6 +400,7 @@ type Querier interface {
 	// inserts that only reference the user (KEY SHARE) unblocked.
 	LockUserOAuthGrants(ctx context.Context, userID string) (string, error)
 	MarkAlertDefaultsSeeded(ctx context.Context, organizationID string) (int64, error)
+	MarkAppMissing(ctx context.Context, arg MarkAppMissingParams) error
 	MarkCommandRunLost(ctx context.Context, arg MarkCommandRunLostParams) (int64, error)
 	MarkEnrollmentFailed(ctx context.Context, enrollmentID string) error
 	MarkOAuthClientUsed(ctx context.Context, arg MarkOAuthClientUsedParams) error
@@ -490,7 +501,9 @@ type Querier interface {
 	UpdateServerProblem(ctx context.Context, arg UpdateServerProblemParams) (int64, error)
 	UpdateSharedVariable(ctx context.Context, arg UpdateSharedVariableParams) error
 	UpsertAlertOverride(ctx context.Context, arg UpsertAlertOverrideParams) error
-	UpsertApp(ctx context.Context, arg UpsertAppParams) error
+	// UpsertApp changes a stored app only on its own server (else 0 rows), and
+	// one that was missing is back.
+	UpsertApp(ctx context.Context, arg UpsertAppParams) (int64, error)
 	UpsertCapability(ctx context.Context, arg UpsertCapabilityParams) error
 	// A later start replaces the row; the same start is overwritten by an
 	// ended record, and by a live one only while the row is live; an earlier

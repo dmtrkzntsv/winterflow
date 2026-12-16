@@ -12,14 +12,18 @@ import (
 type AppRepository interface {
 	GetApps(ctx context.Context, serverID string) ([]model.App, error)
 	GetApp(ctx context.Context, appID string) (model.App, error)
-	// SaveApp upserts the catalog record (create and edit share one path).
+	// SaveApp upserts the catalog record (create and edit share one path);
+	// nothing when the app is another server's.
 	SaveApp(ctx context.Context, app model.App) error
 	// DeleteApp removes the app's row on serverID with its monitoring,
 	// alert and run history rows; nothing when the server has no such app.
 	DeleteApp(ctx context.Context, serverID, appID string) error
-	RenameApp(ctx context.Context, appID, name string) error
+	// RenameApp renames serverID's app; nothing when it has no such app.
+	RenameApp(ctx context.Context, serverID, appID, name string) error
 	// SyncApps makes the DB mirror the agent's reported apps for a server:
-	// upsert those present, remove those absent.
+	// upsert those present and hide those absent with their history, which
+	// are removed once absent for 30 days. A hidden app is in no reader's
+	// answer, and comes back when it is reported or saved again.
 	SyncApps(ctx context.Context, serverID string, apps []model.App) error
 }
 

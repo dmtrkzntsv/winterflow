@@ -547,7 +547,7 @@ func (q *Queries) InsertServerProblem(ctx context.Context, arg InsertServerProbl
 }
 
 const listAlertDirectoryApps = `-- name: ListAlertDirectoryApps :many
-SELECT app_id, server_id, name FROM apps ORDER BY app_id ASC
+SELECT app_id, server_id, name FROM apps WHERE missing_since IS NULL ORDER BY app_id ASC
 `
 
 type ListAlertDirectoryAppsRow struct {

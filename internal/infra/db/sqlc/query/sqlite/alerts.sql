@@ -199,7 +199,7 @@ WHERE organization_id = sqlc.arg(organization_id)
 SELECT server_id, organization_id, name FROM servers ORDER BY server_id ASC;
 
 -- name: ListAlertDirectoryApps :many
-SELECT app_id, server_id, name FROM apps ORDER BY app_id ASC;
+SELECT app_id, server_id, name FROM apps WHERE missing_since IS NULL ORDER BY app_id ASC;
 
 -- name: DeleteAlertOverridesByApp :exec
 DELETE FROM alert_overrides WHERE server_id = ? AND app_id = ?;

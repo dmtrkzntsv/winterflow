@@ -651,6 +651,31 @@ func TestRunsSyncOneAtATime(t *testing.T) {
 	}
 }
 
+// An agent that comes back with app commands off reports an epoch of its
+// own and an empty history: its live runs end, and a later start with
+// commands on is caught up with as usual.
+func TestRunsSyncCommandsOff(t *testing.T) {
+	h := newRunsHarness(t)
+	h.known(t, rev(epochE, 0))
+	run := liveRun(rsApp, "run-0001", rsT0)
+	h.event(run, rev(epochE, 1))
+	h.agent.set(onePage(rev("epoch-off", 0), nil))
+	h.report(rev("epoch-off", 0))
+	if got := h.status(t, "run-0001"); got != command.RunLost {
+		t.Fatalf("after commands went off: %q", got)
+	}
+	asked := h.agent.asked()
+	h.report(rev("epoch-off", 0))
+	if h.agent.asked() != asked {
+		t.Fatal("a known revision was asked for again")
+	}
+	h.agent.set(onePage(rev(epochF, 0), nil, endedRun(run)))
+	h.report(rev(epochF, 0))
+	if got := h.status(t, "run-0001"); got != endedRun(run).Status {
+		t.Fatalf("after commands came back: %q", got)
+	}
+}
+
 func TestRunsSyncNilReport(t *testing.T) {
 	h := newRunsHarness(t)
 	h.s.report(rsSrv, nil)

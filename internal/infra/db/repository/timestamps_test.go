@@ -187,7 +187,15 @@ func TestSQLiteTimestampsAreDateTimeText(t *testing.T) {
 	appID := dbtest.ID(301)
 	if err := apps.SaveApp(ctx, model.App{ID: appID, ServerID: srv.ID, Name: "a", CreatedAt: at}); err != nil {
 		t.Fatal(err)
+	} // An app the agent no longer reports gets missing_since.
+	gone := model.App{ID: dbtest.ID(599), ServerID: srv.ID, Name: "gone", CreatedAt: at}
+	if err := apps.SaveApp(ctx, gone); err != nil {
+		t.Fatal(err)
 	}
+	if err := apps.SyncApps(ctx, srv.ID, []model.App{{ID: appID, Name: "a"}}); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := appDomains.ReplaceForApp(ctx, appID, srv.ID, &model.Ingress{
 		Domains: []model.IngressDomain{{Domain: "a.example.com", UpstreamPort: 8080}},
 	}); err != nil {

@@ -94,14 +94,15 @@ type AlertState struct {
 }
 
 type App struct {
-	AppID      string
-	ServerID   string
-	TemplateID *string
-	Name       string
-	Version    string
-	Icon       string
-	Color      string
-	CreatedAt  types.DateTime
+	AppID        string
+	ServerID     string
+	TemplateID   *string
+	Name         string
+	Version      string
+	Icon         string
+	Color        string
+	CreatedAt    types.DateTime
+	MissingSince *types.DateTime
 }
 
 type AppDomain struct {

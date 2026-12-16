@@ -83,7 +83,7 @@ func TestUpdateKeepsTheNameAndHosts(t *testing.T) {
 	f.disp.reply(t, port.CommandResult{Success: true})
 	received(t, out.Done)
 	appID := f.disp.last(t).Payload.(command.SaveAppRequest).App.AppID
-	if err := f.apps.RenameApp(ctx, appID, "Renamed"); err != nil {
+	if err := f.apps.RenameApp(ctx, srv1, appID, "Renamed"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.uc.UpdateInstance(ctx, "u1", org1, templates.UpdateInput{ServerID: srv1, Key: "k1"}); err != nil {

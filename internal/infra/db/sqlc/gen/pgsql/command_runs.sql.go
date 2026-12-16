@@ -37,7 +37,9 @@ type ListAppCommandRunsParams struct {
 // The history pages: the runs on the servers of the user's organizations
 // (the scope UserOwnsServer checks), newest first by started_at, server_id,
 // app_id, run_id, after the cursor. One query per shape, so each reads its
-// own index and stops at the limit.
+// own index and stops at the limit. The runs of an app its agent no longer
+// reports (apps.missing_since) are left out; ListAppCommandRuns is asked
+// only for an app GetApp found.
 // One app's ended runs, from idx_command_runs_app_started. The caller turns
 // the cursor into a (started_at, run_id) bound for this app.
 func (q *Queries) ListAppCommandRuns(ctx context.Context, arg ListAppCommandRunsParams) ([]CommandRun, error) {
@@ -103,6 +105,7 @@ WHERE r.ended_at IS NOT NULL
     JOIN organization_users AS ou ON ou.organization_id = s.organization_id
     WHERE ou.user_id = $1)
   AND ($2::text = '' OR r.server_id = NULLIF($2::text, '')::uuid)
+  AND NOT EXISTS (SELECT 1 FROM apps AS a WHERE a.app_id = r.app_id AND a.missing_since IS NOT NULL)
   AND (r.started_at, r.server_id, r.app_id, r.run_id)
       < ($3::bigint, $4::uuid,
          $5::uuid, $6::text)
@@ -222,6 +225,7 @@ WHERE r.ended_at IS NULL
     WHERE ou.user_id = $1)
   AND ($2::text = '' OR r.server_id = NULLIF($2::text, '')::uuid)
   AND ($3::text = '' OR r.app_id = NULLIF($3::text, '')::uuid)
+  AND NOT EXISTS (SELECT 1 FROM apps AS a WHERE a.app_id = r.app_id AND a.missing_since IS NOT NULL)
   AND (r.started_at, r.server_id, r.app_id, r.run_id)
       < ($4::bigint, $5::uuid,
          $6::uuid, $7::text)

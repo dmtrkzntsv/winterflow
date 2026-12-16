@@ -2,8 +2,10 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { toast } from "sonner";
+
 import { IngressSettingsSection } from "@/components/server-settings/ingress-settings";
-import type { Notification } from "@/context/notifications-context-base";
+import { WaitTimeoutError, type Notification } from "@/context/notifications-context-base";
 import type { IngressSettings } from "@/lib/server-settings";
 import { renderSection, settingsAnswer } from "@/test/server-settings";
 
@@ -18,8 +20,14 @@ const withIngress = (ingress: IngressSettings, over = {}) => {
 
 const DOWN = { id: "ingress.running", section: "ingress", key: "enabled", severity: "error" as const, message: "Ingress isn't running: port 80 or 443 is already taken by another program." };
 
+const LOST = "The server didn't confirm the change. These are the settings it last reported.";
+
 describe("IngressSettingsSection", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.mocked(toast.success).mockReset();
+    vi.mocked(toast.error).mockReset();
+  });
 
   it("loads the stored settings and the ports it listens on", async () => {
     const user = userEvent.setup();
@@ -49,6 +57,10 @@ describe("IngressSettingsSection", () => {
     await user.clear(email);
     await user.type(email, "not an address");
     expect(screen.getByText("Enter one address, like name@example.com.")).toBeInTheDocument();
+    await user.clear(email);
+    // 130 letters of two bytes each: too long for the agent, though fewer than 254 characters.
+    await user.type(email, `${"é".repeat(130)}@example.com`);
+    expect(screen.getByText("Too long: an address can have at most 254 bytes, and some letters take more than one.")).toBeInTheDocument();
     await user.clear(email);
     await user.click(screen.getByRole("button", { name: "Advanced" }));
     const rps = screen.getByLabelText("Requests per second per visitor");
@@ -152,5 +164,63 @@ describe("IngressSettingsSection", () => {
     renderSection((p) => <IngressSettingsSection {...p} />, { answer: withIngress(STORED, { problems: [DOWN] }), online: false });
     expect(await screen.findByText(DOWN.message)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+  });
+
+  it("try again reads the settings again after a refusal", async () => {
+    const user = userEvent.setup();
+    const view = renderSection((p) => <IngressSettingsSection {...p} />, { answer: withIngress(STORED, { problems: [DOWN] }) });
+    view.waitFor.mockResolvedValue({ status: 1, error: "port 80 is still taken" } as Notification);
+    const reads = () => view.api.calls.filter((c) => c.path === "/api/v1/server/get-settings").length;
+    await user.click(await screen.findByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Couldn't try again", { description: "port 80 is still taken" }));
+    await waitFor(() => expect(reads()).toBe(2));
+    expect(screen.queryByText(LOST)).not.toBeInTheDocument();
+  });
+
+  it("try again says when the answer was lost", async () => {
+    const user = userEvent.setup();
+    const view = renderSection((p) => <IngressSettingsSection {...p} />, { answer: withIngress(STORED, { problems: [DOWN] }) });
+    view.waitFor.mockRejectedValue(new WaitTimeoutError());
+    const reads = () => view.api.calls.filter((c) => c.path === "/api/v1/server/get-settings").length;
+    await user.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(LOST)).toBeInTheDocument();
+    await waitFor(() => expect(reads()).toBe(2));
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("doesn't save and try again at once", async () => {
+    const user = userEvent.setup();
+    renderSection((p) => <IngressSettingsSection {...p} />, { answer: withIngress(STORED, { problems: [DOWN] }) });
+    // The waits never end: whichever starts first stays under way.
+    const email = await screen.findByLabelText("Let's Encrypt email");
+    await user.type(email, "x");
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("button", { name: "Trying…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
+  it("offers no Try again while a save is under way", async () => {
+    const user = userEvent.setup();
+    renderSection((p) => <IngressSettingsSection {...p} />, { answer: withIngress(STORED, { problems: [DOWN] }) });
+    const email = await screen.findByLabelText("Let's Encrypt email");
+    await user.type(email, "x");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("button", { name: "Saving…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeDisabled();
+  });
+
+  it("shows no success for a save that ends after the page closed", async () => {
+    const user = userEvent.setup();
+    const view = renderSection((p) => <IngressSettingsSection {...p} />, { answer: withIngress(STORED) });
+    let answer: (n: Notification) => void = () => {};
+    view.waitFor.mockImplementation(() => new Promise<Notification>((r) => (answer = r)));
+    const email = await screen.findByLabelText("Let's Encrypt email");
+    await user.type(email, "x");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(view.waitFor).toHaveBeenCalled());
+    view.unmount();
+    answer({ status: 0, payload: { settings: withIngress(STORED).settings } } as Notification);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(toast.success).not.toHaveBeenCalled();
   });
 });

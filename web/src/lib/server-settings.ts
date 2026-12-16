@@ -4,7 +4,7 @@
 // agent's answer arrives over SSE (waitFor).
 import { apiBase } from "@/config";
 import { WaitTimeoutError } from "@/context/notifications-context-base";
-import { createJsonClient, dispatchCommand, jsonPost } from "@/lib/api";
+import { ApiError, apiFetch, createJsonClient, dispatchCommand, jsonPost, readApiError } from "@/lib/api";
 import { serverSettingsPath } from "@/lib/routes";
 
 export type ExecSettings = {
@@ -138,9 +138,15 @@ export function savedAnswer(saved: SavedSettings): ServerSettingsAnswer {
 
 const SERVER_SECTIONS: ServerSection[] = ["backups", "monitoring", "ports", "ingress"];
 
+// SettingsFailure is a save the agent answered with an error (or that a
+// hub answered for it: see DELIVERY_FAILED).
+export class SettingsFailure extends Error {}
+
 // updateSettings saves whole sections; each server section goes with the
 // base it was loaded with, so the agent refuses it when it changed
-// meanwhile. exec needs no base (older agents know none).
+// meanwhile. exec needs no base (older agents know none). A refusal by the
+// API is an ApiError with its status, the agent's a SettingsFailure: see
+// answerLost.
 export async function updateSettings(
   waitFor: WaitFor,
   serverId: string,
@@ -150,19 +156,29 @@ export async function updateSettings(
   const sent: Record<string, string> = {};
   for (const s of SERVER_SECTIONS) if (change[s] !== undefined) sent[s] = bases[s] ?? "";
   const body = { server_id: serverId, ...change, ...(Object.keys(sent).length ? { bases: sent } : {}) };
-  return (await dispatchCommand(waitFor, `${apiBase}/api/v1/server/update-settings`, jsonPost(body), {
-    timeoutMs: SAVE_WAIT_MS,
-  })) as SavedSettings;
+  const res = await apiFetch(`${apiBase}/api/v1/server/update-settings`, jsonPost(body));
+  if (!res.ok) throw new ApiError((await readApiError(res)).message, res.status);
+  const ref = ((await res.json()) as { data?: { request_id?: string } }).data?.request_id;
+  if (!ref) throw new Error("No request id");
+  const result = await waitFor(ref, SAVE_WAIT_MS);
+  if (result.status && result.status !== 0) throw new SettingsFailure(result.error || "Couldn't save the settings");
+  return result.payload as SavedSettings;
 }
 
 // DELIVERY_FAILED is the hub's failure for a command it could not hand to
 // the agent (bus.ErrDeliveryFailed): the agent may have it all the same.
 const DELIVERY_FAILED = "failed to deliver command to agent";
 
-// answerLost: a save failed with e may have reached the agent all the same
-// (no answer in time, or a hub that could not tell).
+// answerLost: a save failed with e may have reached the agent all the
+// same. Only the API's 4xx (it answers one before anything is sent) and
+// the agent's own refusal are sure to have changed nothing; a 5xx, a
+// broken connection, no answer in time or a hub that could not tell are
+// not.
 export function answerLost(e: unknown): boolean {
-  return e instanceof WaitTimeoutError || (e instanceof Error && e.message === DELIVERY_FAILED);
+  if (e instanceof WaitTimeoutError) return true;
+  if (e instanceof ApiError) return e.status >= 500;
+  if (e instanceof SettingsFailure) return e.message === DELIVERY_FAILED;
+  return true;
 }
 
 // problemPath is the settings page that fixes a problem of section: the

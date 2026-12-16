@@ -24,7 +24,9 @@ import type { Problem } from "@/lib/server-settings";
 // SectionShell is one settings section: its problems above it, why it
 // can't be changed (an older agent, not reported yet, offline), and the
 // form with its own Save. build makes the section from the fields;
-// confirm, when it answers a text, asks before saving.
+// confirm, when it answers a text, asks before saving. busy holds Save
+// while another call of the section runs; problemAction hears whether a
+// save is under way.
 export function SectionShell<V, F>({
   title,
   description,
@@ -36,6 +38,7 @@ export function SectionShell<V, F>({
   confirm,
   problemAction,
   extraStatus,
+  busy = false,
   children,
 }: {
   title: string;
@@ -47,8 +50,9 @@ export function SectionShell<V, F>({
   // build is the section to save, or null while a field is invalid.
   build: () => V | null;
   confirm?: (next: V, current: V) => Confirmation | null;
-  problemAction?: (p: Problem) => ReactNode;
+  problemAction?: (p: Problem, saving: boolean) => ReactNode;
   extraStatus?: ReactNode;
+  busy?: boolean;
   children: (editable: boolean) => ReactNode;
 }) {
   const { state, online, supported } = props;
@@ -56,7 +60,7 @@ export function SectionShell<V, F>({
   const [asking, setAsking] = useState<{ next: V; text: Confirmation } | null>(null);
   const answer = state.answer;
   const reported = form.stored !== undefined;
-  const editable = online && supported && reported && !save.saving;
+  const editable = online && supported && reported && !save.saving && !busy;
   const next = form.form ? build() : null;
   const canSubmit = editable && form.dirty && next !== null;
 
@@ -126,7 +130,7 @@ export function SectionShell<V, F>({
 
   return (
     <Section title={title} description={description}>
-      {answer ? <ProblemList problems={answer.problems} section={section} action={problemAction} /> : null}
+      {answer ? <ProblemList problems={answer.problems} section={section} action={problemAction && ((p) => problemAction(p, save.saving))} /> : null}
       {body}
       <ConfirmDialog
         open={asking !== null}

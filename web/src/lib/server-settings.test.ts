@@ -52,10 +52,28 @@ describe("server settings", () => {
     });
   });
 
-  it("tells a lost answer from a refusal", () => {
+  it("tells a lost answer from a refusal", async () => {
     expect(answerLost(new WaitTimeoutError())).toBe(true);
-    expect(answerLost(new Error("failed to deliver command to agent"))).toBe(true);
-    expect(answerLost(new Error("These settings were changed meanwhile. Reload and try again."))).toBe(false);
+    // How a save failed: the API's status, a broken connection, the agent's answer.
+    const failure = async (api: unknown, agent: Partial<Notification> = { status: 0 }) => {
+      if (api instanceof TypeError) vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(api)));
+      else fakeAPI({ "/api/v1/server/update-settings": api });
+      const waitFor = vi.fn(async () => agent as Notification);
+      return updateSettings(waitFor, "s1", { ingress: INGRESS }, {}).then(
+        () => null,
+        (e: unknown) => e,
+      );
+    };
+    const status = (n: number) => Object.assign(new Error("no"), { status: n });
+    expect(answerLost(await failure(status(503)))).toBe(true);
+    expect(answerLost(await failure(status(500)))).toBe(true);
+    expect(answerLost(await failure(new TypeError("Failed to fetch")))).toBe(true);
+    expect(answerLost(await failure({ request_id: "r" }, { status: 1, error: "failed to deliver command to agent" }))).toBe(true);
+    expect(answerLost(await failure(status(400)))).toBe(false);
+    expect(answerLost(await failure(status(403)))).toBe(false);
+    const refused = await failure({ request_id: "r" }, { status: 1, error: "These settings were changed meanwhile. Reload and try again." });
+    expect(refused).toBeInstanceOf(Error);
+    expect(answerLost(refused)).toBe(false);
   });
 
   it("opens Domains for ingress problems and the Agent page for the rest", () => {

@@ -5,6 +5,7 @@ import { toast } from "sonner";
 
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Disclosure } from "@/components/disclosure";
+import { ErrorText } from "@/components/error-text";
 import { PageHeader } from "@/components/page-header";
 import { BackupsSettings } from "@/components/server-settings/backups-settings";
 import { CommandsSettings } from "@/components/server-settings/commands-settings";
@@ -216,13 +217,28 @@ function useSectionProps(server: Server, online: boolean): SectionProps {
 
 // AgentSettings is the Agent page of one server: the problems with the
 // settings file and env lines on top, then Commands (an agent that runs
-// them), Backups, Monitoring and App ports, each saved on its own.
+// them), Backups, Monitoring and App ports, each saved on its own. A read
+// that failed before any answer is said once, for the whole page.
 function AgentSettings({ server, online }: { server: Server; online: boolean }) {
   const props = useSectionProps(server, online);
   const answer = props.state.answer;
+  const header = <PageHeader title="Agent" subtitle="Settings the server's agent keeps. Each section is saved on its own." />;
+  if (!answer && props.state.error) {
+    return (
+      <div className="space-y-8">
+        {header}
+        <div className="space-y-3">
+          <ErrorText text={props.state.error} prefix="Couldn't read the settings: " />
+          <Button variant="outline" size="sm" onClick={() => void props.state.reload()}>
+            Try again
+          </Button>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="space-y-8">
-      <PageHeader title="Agent" subtitle="Settings the server's agent keeps. Each section is saved on its own." />
+      {header}
       {answer ? <ProblemList problems={answer.problems} section="file" /> : null}
       {server.features?.exec ? (
         <CommandsSettings serverId={server.id} state={props.state} online={online} canSave={!!server.features?.settings} />

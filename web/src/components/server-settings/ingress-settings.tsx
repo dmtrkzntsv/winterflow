@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Disclosure } from "@/components/disclosure";
 import { FormField } from "@/components/form-field";
 import { SectionShell, SwitchField } from "@/components/server-settings/section-form";
-import { parseNumber, useSectionForm, type SectionProps } from "@/components/server-settings/section-state";
+import { ANSWER_LOST, parseNumber, useSectionForm, useStillHere, type SectionProps } from "@/components/server-settings/section-state";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -31,7 +31,9 @@ const PROXY_RE = /^[0-9A-Fa-f:.]+(\/\d{1,3})?$/;
 function emailError(email: string): string | undefined {
   if (email === "") return undefined;
   if (/[{}]/.test(email)) return "Can't contain { or }.";
-  if (new TextEncoder().encode(email).length > SERVER_LIMITS.acmeEmailBytes) return `At most ${SERVER_LIMITS.acmeEmailBytes} characters.`;
+  if (new TextEncoder().encode(email).length > SERVER_LIMITS.acmeEmailBytes) {
+    return `Too long: an address can have at most ${SERVER_LIMITS.acmeEmailBytes} bytes, and some letters take more than one.`;
+  }
   if (!/^[^\s@]+@[^\s@]+$/.test(email)) return "Enter one address, like name@example.com.";
   return undefined;
 }
@@ -56,6 +58,8 @@ export function IngressSettingsSection(props: SectionProps) {
   const { waitFor } = useNotifications();
   const form = useSectionForm<IngressSettings, Form>("ingress", state, toForm);
   const [retrying, setRetrying] = useState(false);
+  const [retryLost, setRetryLost] = useState(false);
+  const stillHere = useStillHere(serverId);
   const f = form.form;
   const rps = f ? parseNumber(f.rps, { min: 0, max: SERVER_LIMITS.rateLimitRps, integer: false }) : null;
   const burst = f ? parseNumber(f.burst, SERVER_LIMITS.rateLimitBurst) : null;
@@ -71,10 +75,12 @@ export function IngressSettingsSection(props: SectionProps) {
   const stored = form.stored;
 
   // retry saves the stored ingress unchanged, which starts or reloads the
-  // proxy again.
+  // proxy again. Whatever fails, the settings are read again: a refusal may
+  // mean they changed meanwhile.
   const retry = async () => {
     const s = state.answer?.settings.ingress;
-    if (!s || !state.answer) return;
+    if (!s || !state.answer || retrying) return;
+    const id = serverId;
     // The stored section key by key: a save refuses keys it doesn't know.
     const ingress = {
       enabled: s.enabled,
@@ -84,20 +90,23 @@ export function IngressSettingsSection(props: SectionProps) {
       trusted_proxies: s.trusted_proxies ?? [],
     };
     setRetrying(true);
+    setRetryLost(false);
     try {
-      const out = await updateSettings(waitFor, serverId, { ingress }, state.answer.bases);
-      state.accept(out);
+      const out = await updateSettings(waitFor, id, { ingress }, state.answer.bases);
+      if (stillHere(id)) state.accept(out);
     } catch (e) {
-      if (answerLost(e)) void state.reload();
-      toast.error("Couldn't try again", { description: e instanceof Error ? e.message : undefined });
+      if (!stillHere(id)) return;
+      void state.reload();
+      if (answerLost(e)) setRetryLost(true);
+      else toast.error("Couldn't try again", { description: e instanceof Error ? e.message : undefined });
     } finally {
       setRetrying(false);
     }
   };
 
-  const problemAction = (p: Problem) =>
+  const problemAction = (p: Problem, saving: boolean) =>
     RETRY_PROBLEMS.has(p.id) && supported && online && stored ? (
-      <Button type="button" size="sm" variant="outline" disabled={retrying} onClick={() => void retry()}>
+      <Button type="button" size="sm" variant="outline" disabled={retrying || saving} onClick={() => void retry()}>
         {retrying ? "Trying…" : "Try again"}
       </Button>
     ) : null;
@@ -111,6 +120,7 @@ export function IngressSettingsSection(props: SectionProps) {
       form={form}
       successText="Ingress settings saved"
       problemAction={problemAction}
+      busy={retrying}
       build={() =>
         f && valid && rps && burst && "value" in rps && "value" in burst
           ? {
@@ -132,12 +142,15 @@ export function IngressSettingsSection(props: SectionProps) {
           : null
       }
       extraStatus={
-        stored && !stored.enabled ? (
-          <p className="text-sm text-muted-foreground">
-            Ingress is off. Turn it on to give apps addresses like app.example.com, with HTTPS certificates from Let's
-            Encrypt.
-          </p>
-        ) : null
+        <>
+          {stored && !stored.enabled ? (
+            <p className="text-sm text-muted-foreground">
+              Ingress is off. Turn it on to give apps addresses like app.example.com, with HTTPS certificates from Let's
+              Encrypt.
+            </p>
+          ) : null}
+          {retryLost ? <p className="text-sm text-status-warn">{ANSWER_LOST}</p> : null}
+        </>
       }
     >
       {(editable) =>

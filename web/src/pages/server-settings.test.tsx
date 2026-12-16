@@ -32,7 +32,10 @@ const ALPHA: FakeServer = {
 
 const state = vi.hoisted(() => ({ server: null as FakeServer | null, online: true }));
 // settings is what the page's one read of the settings answers.
-const settings = vi.hoisted(() => ({ answer: null as null | { settings: Record<string, unknown>; problems: unknown[] } }));
+const settings = vi.hoisted(() => ({
+  answer: null as null | { settings: Record<string, unknown>; problems: unknown[] },
+  error: null as string | null,
+}));
 const docker = vi.hoisted(() => ({ hasServer: true, updateAgent: vi.fn() }));
 const mode = vi.hoisted(() => ({ standalone: false }));
 const refresh = vi.hoisted(() => vi.fn());
@@ -63,7 +66,7 @@ vi.mock("@/pages/settings-domains", () => ({
   ),
 }));
 vi.mock("@/hooks/use-server-settings", () => ({
-  useServerSettings: () => ({ answer: settings.answer, error: null, reload: vi.fn(), accept: vi.fn() }),
+  useServerSettings: () => ({ answer: settings.answer, error: settings.error, reload: vi.fn(), accept: vi.fn() }),
 }));
 vi.mock("@/pages/settings-storages", () => ({ StoragesSettings: () => <p>storages page</p> }));
 vi.mock("@/pages/settings-docker", () => ({ DockerSettings: () => <p>docker page</p> }));
@@ -102,6 +105,7 @@ describe("server settings pages", () => {
     state.server = ALPHA;
     state.online = true;
     settings.answer = null;
+    settings.error = null;
     mode.standalone = false;
     refresh.mockReset();
     vi.unstubAllGlobals();
@@ -176,6 +180,15 @@ describe("server settings pages", () => {
       "The settings file can't be used.",
       "INGRESS_ENABLED is still set but no longer used.",
     ]);
+  });
+
+  it("says once on the Agent page that the settings couldn't be read", () => {
+    state.server = { ...ALPHA, features: { exec: true, settings: true, settings_server: true } };
+    settings.error = "not allowed";
+    renderPage(<ServerAgentPage />);
+    expect(screen.getAllByText(/Couldn't read the settings/)).toHaveLength(1);
+    expect(screen.getByText("Couldn't read the settings: not allowed")).toBeInTheDocument();
+    expect(screen.queryByText(/backups settings of/)).not.toBeInTheDocument();
   });
 
   it("says Offline once the agent is gone, and leaves out what it never reported", () => {

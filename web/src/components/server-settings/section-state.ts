@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useNotifications } from "@/context/use-notifications";
 import type { ServerSettingsState } from "@/hooks/use-server-settings";
@@ -65,16 +65,35 @@ export function useSectionForm<V, F>(section: SectionName, state: ServerSettings
 
 export type Confirmation = { title: string; description: string; confirmLabel: string };
 
+// useStillHere tells whether a call begun for serverId may still show its
+// outcome: the component is mounted and shows that server.
+export function useStillHere(serverId: string): (id: string) => boolean {
+  const alive = useRef(true);
+  const current = useRef(serverId);
+  useEffect(() => {
+    current.current = serverId;
+  }, [serverId]);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  return (id: string) => alive.current && current.current === id;
+}
+
 // useSectionSave saves one section with the base its form was loaded
 // with. A refusal keeps the changes, shows the agent's text as is and
 // reads the settings again; a lost answer drops the changes, says so and
-// reads the settings again.
+// reads the settings again. A save that ends once the page closed or shows
+// another server shows nothing.
 export function useSectionSave(section: SectionName, { serverId, state }: Pick<SectionProps, "serverId" | "state">) {
   const { waitFor } = useNotifications();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [lost, setLost] = useState(false);
   const [warning, setWarning] = useState("");
+  const stillHere = useStillHere(serverId);
 
   const run = async <V, F>(
     value: V,
@@ -85,15 +104,18 @@ export function useSectionSave(section: SectionName, { serverId, state }: Pick<S
     setError("");
     setLost(false);
     setWarning("");
+    const id = serverId;
     try {
       const change = { [section]: value } as SettingsChange;
-      const out = await updateSettings(waitFor, serverId, change, { [section]: form.loaded?.base ?? "" });
+      const out = await updateSettings(waitFor, id, change, { [section]: form.loaded?.base ?? "" });
+      if (!stillHere(id)) return;
       state.accept(out);
       const saved = out.settings[section] as V | undefined;
       form.take(saved ?? value, out.bases?.[section]);
       setWarning(out.warning ?? "");
       opts.onSaved?.(out);
     } catch (e) {
+      if (!stillHere(id)) return;
       if (answerLost(e)) {
         setLost(true);
         form.reset();

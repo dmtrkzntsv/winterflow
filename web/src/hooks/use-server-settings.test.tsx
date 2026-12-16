@@ -77,13 +77,47 @@ describe("useServerSettings", () => {
   });
 
   it("reads again when the event stream reconnects", async () => {
-    connected = false;
     const { result, rerender } = renderHook(() => useServerSettings("s1"), { wrapper });
     await waitFor(() => expect(result.current.answer).not.toBeNull());
+    connected = false;
+    rerender();
     version = 3;
     connected = true;
     rerender();
     await waitFor(() => expect(result.current.answer?.settings.backups?.retention_days).toBe(183));
+    expect(reads()).toBe(2);
+  });
+
+  it("reads once when the page opens before the stream is up", async () => {
+    connected = false;
+    const { result, rerender } = renderHook(() => useServerSettings("s1"), { wrapper });
+    await waitFor(() => expect(result.current.answer).not.toBeNull());
+    connected = true;
+    rerender();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(reads()).toBe(1);
+  });
+
+  it("ignores a save's answer for a server it no longer shows", async () => {
+    const { result, rerender } = renderHook(({ id }) => useServerSettings(id), { wrapper, initialProps: { id: "s1" } });
+    await waitFor(() => expect(result.current.answer).not.toBeNull());
+    const stale = result.current.accept;
+    version = 4;
+    rerender({ id: "s2" });
+    act(() => stale({ settings: { exec: {} as never, backups: { retention_days: 30 } }, bases: {} }));
+    await waitFor(() => expect(result.current.answer?.settings.backups?.retention_days).toBe(184));
+    expect(api.calls.at(-1)?.query).toBe("?server_id=s2");
+  });
+
+  it("reads nothing without a server", async () => {
+    const { result } = renderHook(() => useServerSettings(""), { wrapper });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(reads()).toBe(0);
+    expect(result.current.answer).toBeNull();
   });
 
   it("shows a save's answer and drops a read begun before it", async () => {

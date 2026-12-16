@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { useNotifications } from "@/context/use-notifications";
 import { getSettings, savedAnswer, type SavedSettings, type ServerSettingsAnswer } from "@/lib/server-settings";
@@ -14,9 +14,10 @@ export type ServerSettingsState = {
 };
 
 // useServerSettings reads the API's copy of a server's settings: on mount,
-// on a server_settings event for the server, when the event stream
-// reconnects and when the page becomes visible (it may have missed an
-// event meanwhile). The read begun last wins.
+// on a server_settings event for the server, when the event stream comes
+// back after a drop and when the page becomes visible (it may have missed
+// an event meanwhile). The read begun last wins. It follows serverId
+// without a React key, and reads nothing for "".
 export function useServerSettings(serverId: string): ServerSettingsState {
   const { subscribe, connected } = useNotifications();
   const [state, setState] = useState<{ serverId: string; answer: ServerSettingsAnswer | null; error: string | null }>({
@@ -27,8 +28,14 @@ export function useServerSettings(serverId: string): ServerSettingsState {
   // seq numbers the reads and the accepted saves: only the latest counts.
   const seq = useRef(0);
   const readRef = useRef<(() => Promise<void>) | null>(null);
+  // current is the server shown now: a save's answer for another is dropped.
+  const current = useRef(serverId);
+  useLayoutEffect(() => {
+    current.current = serverId;
+  }, [serverId]);
 
   useEffect(() => {
+    if (!serverId) return;
     let alive = true;
     const read = async () => {
       const my = ++seq.current;
@@ -60,16 +67,20 @@ export function useServerSettings(serverId: string): ServerSettingsState {
     };
   }, [serverId, subscribe]);
 
-  // A reconnected stream may have missed events.
+  // A stream that comes back may have missed events; its first connection
+  // follows the read on mount, which is enough.
   const wasConnected = useRef(connected);
+  const wasUp = useRef(connected);
   useEffect(() => {
-    if (connected && !wasConnected.current) void readRef.current?.();
+    if (connected && !wasConnected.current && wasUp.current) void readRef.current?.();
     wasConnected.current = connected;
+    if (connected) wasUp.current = true;
   }, [connected]);
 
   const reload = useCallback(() => readRef.current?.() ?? Promise.resolve(), []);
   const accept = useCallback(
     (saved: SavedSettings) => {
+      if (current.current !== serverId) return;
       ++seq.current;
       setState({ serverId, answer: savedAnswer(saved), error: null });
     },

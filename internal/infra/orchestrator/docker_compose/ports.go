@@ -112,9 +112,10 @@ func (r *Repository) ensurePortIndex() {
 // change, or what a rolled-back revision had) unless another app holds it
 // now or, new to the app, the probe finds it busy. The rest get the first
 // free port of the settings' app port range, read at each allocation.
-// Entries the compose file no longer has lose their port. One server-wide lock serializes allocations and keeps
-// the index of every app's ports in step; ports the app already holds are
-// never probed (its own containers hold them).
+// Entries the compose file no longer has lose their port. One server-wide
+// lock serializes allocations and keeps the index of every app's ports in
+// step; ports the app already holds are never probed (its own containers
+// hold them).
 func (r *Repository) syncPorts(appID, dir string, entries []xwinterflow.Expose, prev, pins map[string]model.PortAllocation) error {
 	r.portMu.Lock()
 	defer r.portMu.Unlock()

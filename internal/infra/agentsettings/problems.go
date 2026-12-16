@@ -22,9 +22,10 @@ type problemKey struct{ source, id string }
 // Board holds the agent's current problems, each owned by a source (the
 // settings file, ingress, certificates, monitoring). A problem is logged when
 // it appears or changes and once when it clears. At most MaxProblems are
-// held; one past that is only logged, and remembered by its key alone, so
-// problems.more ends the list until it clears or is held. Its lock is a leaf:
-// lines are logged and Changed signalled after it is released.
+// held; one past that is logged and kept aside, whole, so problems.more ends
+// the list until it clears or moves in. When a held problem clears, the first
+// kept aside (by severity, then id, then source) moves in at once. Its lock is
+// a leaf: lines are logged and Changed signalled after it is released.
 type Board struct {
 	log *logger.Logger
 
@@ -124,6 +125,7 @@ func (b *Board) clearLocked(k problemKey, lines *[]logLine) bool {
 	if p, ok := b.held[k]; ok {
 		delete(b.held, k)
 		*lines = append(*lines, logLine{source: k.source, p: p, cleared: true})
+		b.promoteLocked()
 		return true
 	}
 	if p, ok := b.over[k]; ok {
@@ -132,6 +134,34 @@ func (b *Board) clearLocked(k problemKey, lines *[]logLine) bool {
 		return len(b.over) == 0 // problems.more goes
 	}
 	return false
+}
+
+// promoteLocked moves the first problem kept aside into the room a cleared
+// one left. It was logged when it was set, so it is not logged again.
+func (b *Board) promoteLocked() {
+	if len(b.over) == 0 || len(b.held) >= MaxProblems {
+		return
+	}
+	var first problemKey
+	found := false
+	for k, p := range b.over {
+		if !found || problemBefore(k.source, p, first.source, b.over[first]) {
+			first, found = k, true
+		}
+	}
+	b.held[first] = b.over[first]
+	delete(b.over, first)
+}
+
+// problemBefore orders problems by severity, then id, then source.
+func problemBefore(sa string, a command.Problem, sc string, c command.Problem) bool {
+	if ra, rc := severityRank(a.Severity), severityRank(c.Severity); ra != rc {
+		return ra < rc
+	}
+	if a.ID != c.ID {
+		return a.ID < c.ID
+	}
+	return sa < sc
 }
 
 // Set adds a problem of source or changes the one with its id.
@@ -145,7 +175,8 @@ func (b *Board) Clear(source, id string) {
 }
 
 // Retain removes source's problems for which keep answers false. keep is
-// called without the board's lock.
+// called without the board's lock and decides by id alone, so a problem set
+// meanwhile under an id it dropped goes too.
 func (b *Board) Retain(source string, keep func(id string) bool) {
 	b.mu.Lock()
 	keys := b.keysLocked(source)
@@ -238,14 +269,7 @@ func (b *Board) List() []command.Problem {
 	more := len(b.over) > 0
 	b.mu.Unlock()
 	sort.Slice(all, func(i, j int) bool {
-		a, c := all[i], all[j]
-		if ra, rc := severityRank(a.p.Severity), severityRank(c.p.Severity); ra != rc {
-			return ra < rc
-		}
-		if a.p.ID != c.p.ID {
-			return a.p.ID < c.p.ID
-		}
-		return a.source < c.source
+		return problemBefore(all[i].source, all[i].p, all[j].source, all[j].p)
 	})
 	out := make([]command.Problem, 0, len(all)+1)
 	for _, e := range all {

@@ -105,9 +105,9 @@ func TestBoardCap(t *testing.T) {
 		t.Fatal("the problem past the cap was logged twice")
 	}
 
-	// Clear one: room again, and the next time the problem is sent it is held.
+	// Clear one: the problem kept aside moves in at once, without a second
+	// line; sent again, it is not logged either.
 	b.Clear("certs", "cert.0000")
-	b.Set("certs", prob("cert.extra", "no certificate"))
 	l = b.List()
 	if len(l) != MaxProblems || l[len(l)-1].ID != "cert.extra" {
 		t.Fatalf("after clearing one: %d, last %s", len(l), l[len(l)-1].ID)
@@ -115,6 +115,32 @@ func TestBoardCap(t *testing.T) {
 	if logLines(buf) != before+2 { // only the clear
 		t.Fatalf("lines = %d", logLines(buf)-before)
 	}
+	b.Set("certs", prob("cert.extra", "no certificate"))
+	if logLines(buf) != before+2 {
+		t.Fatalf("lines = %d", logLines(buf)-before)
+	}
+
+	// Of several kept aside, the first by severity, then id, moves in.
+	b.Set("certs", prob("cert.zz", "no certificate"))
+	b.Set("ingress", command.Problem{ID: "ingress.zz", Section: "ingress", Severity: command.SeverityWarning, Message: "w"})
+	b.Set("certs", prob("cert.yy", "no certificate"))
+	b.Clear("certs", "cert.0001")
+	l = b.List()
+	if len(l) != MaxProblems+1 || l[len(l)-1].ID != "problems.more" || !hasID(l, "cert.yy") || hasID(l, "cert.zz") || hasID(l, "ingress.zz") {
+		t.Fatalf("after the second clear: %d, last %s", len(l), l[len(l)-1].ID)
+	}
+	b.Clear("certs", "cert.0002")
+	b.Clear("certs", "cert.0003")
+	l = b.List()
+	if len(l) != MaxProblems || !hasID(l, "cert.zz") || !hasID(l, "ingress.zz") {
+		t.Fatalf("after all moved in: %d, last %s", len(l), l[len(l)-1].ID)
+	}
+	b.Clear("certs", "cert.zz")
+	b.Clear("certs", "cert.yy")
+	b.Clear("ingress", "ingress.zz")
+	b.Set("certs", prob("cert.0001", "no certificate"))
+	b.Set("certs", prob("cert.0002", "no certificate"))
+	b.Set("certs", prob("cert.0003", "no certificate"))
 
 	// A problem past the cap that clears takes problems.more with it.
 	b.Set("certs", prob("cert.over", "no certificate"))
@@ -163,4 +189,13 @@ func TestBoardChangedNeverBlocks(t *testing.T) {
 	if !drained(b) {
 		t.Fatal("no signal for a clear")
 	}
+}
+
+func hasID(l []command.Problem, id string) bool {
+	for _, p := range l {
+		if p.ID == id {
+			return true
+		}
+	}
+	return false
 }

@@ -121,9 +121,11 @@ func BootstrapStandalone(ctx context.Context, log *logger.Logger, cfg *config.Se
 	// feeds the status cache (doubling as the liveness pulse) and the SSE push.
 	go appagent.RunStatusReporter(ctx, statusSnapshot, sink, 30*time.Second, backups.Changed(), log)
 
-	// Resource metrics (server.metrics every 60 s, disk scan hourly) through
-	// the same events path; off with METRICS_ENABLED=false.
-	appagent.StartMetrics(ctx, cfg, statusSnapshot, orchestrator, sink, log)
+	// Resource metrics (server.metrics every 60 s, plus the disk scan)
+	// through the same events path, as the monitoring settings say; a save
+	// switches them while the agent runs.
+	monitor := appagent.NewMonitor(cfg.GetAgentDataDir(), statusSnapshot, orchestrator, sink, board, log)
+	monitor.Start(ctx, orchestrator.Settings().Load().Values.Monitoring)
 
 	// Auto-update for git-sourced apps.
 	go appagent.RunSourcePoller(ctx, orchestrator, appagent.AfterSourceUpdate(ctx, backups.Reload, ingressManager, log), log)

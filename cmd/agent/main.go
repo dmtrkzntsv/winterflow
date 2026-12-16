@@ -157,9 +157,10 @@ func main() {
 	go appagent.RunStatusReporter(ctx, statusSnapshot, sink, 30*time.Second, backups.Changed(), log)
 
 	// Resource metrics: a server.metrics event every 60 s (procfs/cgroupfs
-	// reads, no forks) plus the hourly disk scan; off with
-	// METRICS_ENABLED=false.
-	appagent.StartMetrics(ctx, cfg, statusSnapshot, orchestrator, sink, log)
+	// reads, no forks) plus the disk scan, as the monitoring settings say;
+	// a save switches them while the agent runs.
+	monitor := appagent.NewMonitor(cfg.GetAgentDataDir(), statusSnapshot, orchestrator, sink, board, log)
+	monitor.Start(ctx, orchestrator.Settings().Load().Values.Monitoring)
 
 	// Auto-update for git-sourced apps: polls upstreams on each app's own
 	// interval and redeploys on new commits.

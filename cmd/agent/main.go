@@ -82,7 +82,13 @@ func main() {
 	// App commands talk to the Docker daemon's unix socket; the runs a
 	// previous agent left live are swept (at most a minute) before any
 	// command can arrive. The feature exec says this agent knows the exec
-	// commands; without a usable endpoint they answer why.
+	// commands; without a usable endpoint they answer why. Each change of a
+	// run is queued as an exec.run event and sent through the sink below;
+	// the sweep's, queued before the stream is up, are mostly dropped, and
+	// the new epoch in the first status report makes the API read the
+	// history instead.
+	execEvents := appagent.NewExecEvents(log)
+	orchestrator.OnExecChange(execEvents.Publish)
 	orchestrator.EnableExec(ctx)
 
 	features := appagent.Features(ingressManager.Enabled())
@@ -100,7 +106,8 @@ func main() {
 	agent.SetFeatures(features)
 	agent.SetApps(apps)
 
-	// One sink for every agent-initiated event (status, reload outcomes).
+	// One sink for every agent-initiated event (status, reload outcomes,
+	// command runs).
 	sink := func(kind bus.EventKind, payload []byte) error {
 		return agent.SendEvent(string(kind), payload)
 	}
@@ -109,6 +116,7 @@ func main() {
 	// command handler.
 	reloads := appagent.NewReloadWorker(orchestrator, sink, log)
 	go reloads.Run(ctx)
+	go execEvents.Run(ctx, sink)
 
 	dispatcher := appagent.NewDispatcher(orchestrator, ingressManager, log).WithReloads(reloads)
 	// Backups run on their own goroutine, next to the source poller.
@@ -119,8 +127,11 @@ func main() {
 	statusSnapshot := appagent.NewStatusSnapshot(appagent.WithBackupHealth(orchestrator, backups))
 	go appagent.RunBackups(ctx, orchestrator, backups, log)
 	// The processes tab reads /proc on request; the snapshot names each
-	// container's app.
-	dispatcher.SetProcesses(appagent.NewProcessLister(sysmetrics.NewProcesses("/", runtime.NumCPU()), statusSnapshot))
+	// container's app. Command lines of containers running a command given
+	// a secret are hidden.
+	procs := sysmetrics.NewProcesses("/", runtime.NumCPU())
+	procs.HideContainers(orchestrator.ExecSecretContainers)
+	dispatcher.SetProcesses(appagent.NewProcessLister(procs, statusSnapshot))
 	agent.SetDispatcher(dispatcher)
 
 	// Supervise the connection: connect, register, stream, and reconnect with

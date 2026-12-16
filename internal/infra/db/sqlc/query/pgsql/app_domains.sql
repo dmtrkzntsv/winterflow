@@ -13,6 +13,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);
 -- name: DeleteAppDomainsByApp :exec
 DELETE FROM app_domains WHERE app_id = $1;
 
+-- name: DeleteAppDomainsByServerApp :exec
+DELETE FROM app_domains WHERE server_id = $1 AND app_id = $2;
+
 -- name: DeleteAppDomainsByServer :exec
 DELETE FROM app_domains WHERE server_id = $1;
 

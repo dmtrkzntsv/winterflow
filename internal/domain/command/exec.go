@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"winterflow/internal/domain/compose/xwinterflow"
 )
 
 // App commands: a process started inside one of an app's running
@@ -17,13 +19,18 @@ import (
 const (
 	FeatureExec     = "exec"
 	FeatureSettings = "settings"
+	// FeatureExecEnv: env and secrets for a run, exec.run events and
+	// exec.history.
+	FeatureExecEnv = "exec_env"
 )
 
-// Argv bounds, for a raw request and again for a declared command's argv
-// after its parameters are substituted.
+// Argv bounds, for a raw request and again after its variables, or a
+// declared command's parameters, are put in; a raw request's user and
+// workdir bound, each.
 const (
-	MaxArgvItems = 256
-	MaxArgvBytes = 16 << 10
+	MaxArgvItems        = xwinterflow.MaxArgvItems
+	MaxArgvBytes        = xwinterflow.MaxArgvBytes
+	MaxUserWorkdirBytes = xwinterflow.MaxUserWorkdirBytes
 )
 
 // RunStatus is a run's state.
@@ -37,6 +44,15 @@ const (
 	RunStopped  RunStatus = "stopped"   // stopped on request
 	RunLost     RunStatus = "lost"      // the agent or the container went away under it
 )
+
+// Known reports one of the statuses above.
+func (s RunStatus) Known() bool {
+	switch s {
+	case RunStarting, RunRunning, RunExited, RunTimedOut, RunStopped, RunLost:
+		return true
+	}
+	return false
+}
 
 // Run is a run's record. ContainerID and ExecID are the agent's own
 // bookkeeping, not meant for browsers.
@@ -63,13 +79,35 @@ type Run struct {
 	OutputLost     bool       `json:"output_lost"`     // the stream broke; later output is missing
 	StartedBy      string     `json:"started_by"`
 	Error          string     `json:"error,omitempty"`
+	// Variables are a raw run's env or a declared run's resolved env,
+	// secrets by name only.
+	Variables []RunVariable `json:"variables,omitempty"`
+	// StartedByUser names the signed-in person behind StartedBy.
+	StartedByUser string `json:"started_by_user,omitempty"`
+	// StartFailed marks a start the daemon refused: no process ran.
+	StartFailed bool `json:"start_failed,omitempty"`
+	// UsesSecret marks a run given any secret: Docker's errors are hidden
+	// and Monitoring hides its container's command lines. The agent's own,
+	// blanked by outward().
+	UsesSecret bool `json:"uses_secret,omitempty"`
 }
 
 // ExecRunUnsure begins the text of an app.exec failure that does not mean
 // nothing started: the run id is known to the agent but its record could
 // not be read. A client keeps the run_id and looks again, as for no answer
-// (every other app.exec failure is a start that launched no process).
+// (every app.exec failure but this and ExecRunGone is a start that launched
+// no process).
 const ExecRunUnsure = "the run's record could not be read; the command may have started"
+
+// ExecRunGone begins the text of an app.exec failure whose start call
+// failed and whose exec Docker then no longer knew: the process may have
+// run (its lost record is listed). The cause follows in parentheses. A
+// client keeps the run_id and looks again, as for ExecRunUnsure.
+const ExecRunGone = "Docker no longer knows this command; it may have started"
+
+// ExecNoRun is the whole text of an exec.get or exec.stop failure for a run
+// id the agent does not know.
+const ExecNoRun = "no such run"
 
 // runIDRE is a caller-made run id (a UUID in practice): safe as a file name.
 var runIDRE = regexp.MustCompile(`^[A-Za-z0-9-]{8,64}$`)
@@ -119,6 +157,9 @@ type ExecRequest struct {
 	Workdir        string            `json:"workdir,omitempty"`
 	TimeoutSeconds int               `json:"timeout_seconds,omitempty"` // 0: the configured limit
 	StartedBy      string            `json:"started_by"`
+	Env            []ExecEnv         `json:"env,omitempty"`     // raw runs only
+	Secrets        map[string]string `json:"secrets,omitempty"` // declared runs only: parameter -> ciphertext
+	StartedByUser  string            `json:"started_by_user,omitempty"`
 }
 
 func (r ExecRequest) Validate() error {
@@ -138,7 +179,10 @@ func (r ExecRequest) Validate() error {
 		if r.User != "" || r.Workdir != "" {
 			return errors.New("a declared command runs as the user and in the folder it declares: give no user or workdir with it")
 		}
-		return nil
+		if len(r.Env) > 0 {
+			return errEnvBesideCommand
+		}
+		return r.validateSecrets()
 	}
 	if r.Service == "" && len(r.Argv) == 0 {
 		return errors.New("give either command or service and argv")
@@ -146,10 +190,22 @@ func (r ExecRequest) Validate() error {
 	if len(r.Params) > 0 {
 		return errors.New("params apply only to a declared command")
 	}
+	if len(r.Secrets) > 0 {
+		return errors.New("secrets apply only to a declared command; give a raw command env")
+	}
 	if !ValidServiceName(r.Service) {
 		return fmt.Errorf("invalid service name %q", r.Service)
 	}
-	return ValidateArgv(r.Argv)
+	if err := ValidateArgv(r.Argv); err != nil {
+		return err
+	}
+	if err := xwinterflow.CheckUserWorkdir(r.User); err != nil {
+		return fmt.Errorf("user %w", err)
+	}
+	if err := xwinterflow.CheckUserWorkdir(r.Workdir); err != nil {
+		return fmt.Errorf("workdir %w", err)
+	}
+	return ValidateEnv(r.Env)
 }
 
 // ExecGetRequest reads a run's record and its output from Offset, at most

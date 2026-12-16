@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -43,6 +45,8 @@ type runCommandInput struct {
 	Workdir        string            `json:"workdir,omitempty" jsonschema:"the folder argv runs in (default: the container's); only with service and argv"`
 	TimeoutSeconds int               `json:"timeout_seconds,omitempty" jsonschema:"stop the run after this many seconds (default: the declared command's, else the server's limit)"`
 	RunID          string            `json:"run_id,omitempty" jsonschema:"the run_id of an earlier attempt whose outcome you do not know: the same id starts nothing new; omit to start a new run"`
+	Variables      map[string]string `json:"variables,omitempty" jsonschema:"only with service and argv: environment variables of the run, by name (A-Z, 0-9 and _); {NAME} in argv is replaced by the value. Plain values only: a secret goes through secrets_from"`
+	SecretsFrom    string            `json:"secrets_from,omitempty" jsonschema:"a submitted secret request with purpose run (request_secrets) for this app: with service and argv its values become secret environment variables of the run; with command, the declared command's secret parameters. Used by this one run; never put a secret in params, variables or argv"`
 }
 
 type runInput struct {
@@ -63,18 +67,21 @@ func (t *tools) exec(s *sdk.Server) {
 		"{param} placeholders, parameters), the server's run limits and how many runs are live on the app and the server.",
 		readOnly, t.listAppCommands)
 	add(s, "run_app_command", "Run a command inside one of an app's running containers: a declared command (command + "+
-		"params) or any command line (service + argv, optionally user and workdir). Starts the run, then follows it for "+
+		"params) or any command line (service + argv, optionally user, workdir and variables). Secret values come only "+
+		"from the user: request_secrets with purpose run and app_id, then secrets_from: <request_id> (one run per "+
+		"request). Starts the run, then follows it for "+
 		"the rest of 50 seconds and answers once there is output or the run has ended: {status, run_id, run, output, "+
 		"next_offset, dropped_bytes}; a run still going answers status running. "+outputNote+readNote+" When the "+
 		"start's outcome is unknown (status running with a request_id, or an error), call list_app_command_runs or "+
-		"get_app_command_run with the run_id before trying again, and pass that run_id when you do.",
+		"get_app_command_run with the run_id before trying again, and pass that run_id when you do (with the same "+
+		"secrets_from: a run already started is followed and its request is not used again).",
 		&sdk.ToolAnnotations{DestructiveHint: ptr(true)}, t.runAppCommand)
 	add(s, "get_app_command_run", "A run's record and its output from offset; waits up to 50 seconds for new output or "+
 		"the run's end. "+outputNote+readNote, readOnly, t.getAppCommandRun)
 	add(s, "stop_app_command_run", "Stop a live run (SIGTERM, then SIGKILL after 10 seconds) and answer its record.",
 		nil, t.stopAppCommandRun)
-	add(s, "list_app_command_runs", "An app's kept runs, newest first, without output (a long argv is cut: "+
-		"get_app_command_run has it whole), with the server's run limits and the live-run counts.",
+	add(s, "list_app_command_runs", "An app's kept runs, newest first, without output (a long argv and long variable "+
+		"values are cut), with the server's run limits and the live-run counts.",
 		readOnly, t.listAppCommandRuns)
 }
 
@@ -134,10 +141,11 @@ type runView struct {
 	Hint         string            `json:"hint"`
 }
 
-// viewRun is a follow's answer: the run, the output read and what to do
-// next.
+// viewRun is a follow's answer: the run (cut as a list shows it, so a run
+// with large variables stays within an answer's budget), the output read
+// and what to do next.
 func viewRun(f followed) runView {
-	v := runView{Status: f.resp.Run.Status, RunID: f.resp.Run.RunID, Run: f.resp.Run, Output: f.resp.Output,
+	v := runView{Status: f.resp.Run.Status, RunID: f.resp.Run.RunID, Run: command.CutRun(f.resp.Run), Output: f.resp.Output,
 		NextOffset: f.resp.NextOffset, DroppedBytes: f.dropped}
 	switch {
 	case runEnded(v.Status) && v.NextOffset >= v.Run.OutputBytes:
@@ -156,46 +164,115 @@ func (t *tools) runAppCommand(ctx context.Context, in runCommandInput) *sdk.Call
 	if fail != nil {
 		return fail
 	}
+	if len(in.Variables) > 0 && in.Command != "" {
+		return webmcp.ErrorText("variables apply only to service and argv: give a declared command's values in params, " +
+			"its secret parameters through secrets_from")
+	}
 	deadline := time.Now().Add(t.Wait)
 	runID := in.RunID
 	if runID == "" {
 		runID = util.GenerateID()
 	}
+	by, byUser := t.startedBy(ctx, userID)
 	req := command.ExecRequest{
 		AppID: in.AppID, RunID: runID, Command: in.Command, Params: in.Params, Service: in.Service, Argv: in.Argv,
-		User: in.User, Workdir: in.Workdir, TimeoutSeconds: in.TimeoutSeconds, StartedBy: t.startedBy(ctx, userID),
+		User: in.User, Workdir: in.Workdir, TimeoutSeconds: in.TimeoutSeconds, StartedBy: by, StartedByUser: byUser,
+		Env: plainEnv(in.Variables),
+	}
+	var use *secretUse
+	if in.SecretsFrom != "" {
+		if in.RunID != "" {
+			// A retry of a start whose outcome was unknown: a run already
+			// started is followed, and the request is not claimed.
+			if res, known := t.knownRun(ctx, in, deadline); known {
+				return res
+			}
+		}
+		use, fail = t.useSecrets(ctx, userID, in.ServerID, in.AppID, in.SecretsFrom, model.SecretForRun)
+		if fail != nil {
+			return fail
+		}
+		defer use.release()
+		if fail := putSecrets(&req, use.fill); fail != nil {
+			return fail
+		}
 	}
 	// sent is a plain variable: dispatchWithin calls send synchronously,
 	// before it returns. A refusal before the dispatch (a bad request, an
-	// agent without app commands) is a domain error; any other error may
-	// come after the command was published (a bus timeout), so the start
-	// may have reached the agent.
-	sent := false
-	rec, fail := t.dispatch(ctx, userID, in.ServerID, command.TypeAppExec, "start the command",
+	// agent without app commands) is a domain error, and so is any error of
+	// the claim's gate (gateFailed): neither sent anything. Any other error
+	// may come after the command was published (a bus timeout), so the
+	// start may have reached the agent. The secret request goes by its own
+	// gate (use.sent).
+	sent, gateFailed := false, false
+	rec, fail := t.dispatchWithin(ctx, userID, in.ServerID, command.TypeAppExec, "start the command",
+		max(time.Until(deadline), time.Second),
 		func(ctx context.Context, o appuc.Observer) (string, error) {
-			requestID, err := t.Apps.RunCommand(ctx, userID, in.ServerID, req, o)
-			sent = err == nil || !webmcp.IsDomainError(err)
+			var gate func(context.Context) error
+			if use != nil {
+				gate = func(ctx context.Context) error {
+					err := use.gate(ctx)
+					gateFailed = err != nil
+					return err
+				}
+			}
+			requestID, err := t.Apps.RunCommandGated(ctx, userID, in.ServerID, req, o, gate)
+			if use != nil {
+				use.commit()
+			}
+			sent = !gateFailed && (err == nil || !webmcp.IsDomainError(err))
 			return requestID, err
 		})
+	// spent: the request went with a send, so every answer but a started
+	// run says it is used.
+	spent, unmarked := "", use.logUsedErr()
+	if use != nil && use.sent {
+		spent = "the secret request " + in.SecretsFrom + " is used: to run with these values again, ask the user " +
+			"again with request_secrets and purpose run"
+		if unmarked {
+			spent = "the secret request " + in.SecretsFrom + " went with the start but could not be marked used " +
+				"(it takes no other run): to run with these values again, ask the user again with request_secrets " +
+				"and purpose run"
+		}
+	}
 	switch {
 	case fail == nil:
+	case gateFailed:
+		// Nothing was sent. The request was not marked dispatched (or its
+		// claim lapsed), and the deferred release returns it to submitted;
+		// or the write that marks it dispatched went through but answered
+		// an error, and it stays dispatched (release never returns one), so
+		// it reads used. Either way its state is the request's own to tell.
+		return withNote(fail, "the command was not sent; get_secret_request "+in.SecretsFrom+
+			" tells whether the secret request can be used again")
 	case !sent:
-		return fail
+		return noteIf(fail, spent)
 	case startRefused(rec):
 		// The agent refused the start: no process was started. Its id may
 		// keep a lost record, so a new try needs a new run_id.
-		return webmcp.ErrorText(rec.Error + " (the command did not start; to try again, call run_app_command " +
-			"without run_id)")
+		msg := rec.Error + " (the command did not start; to try again, call run_app_command without run_id)"
+		if strings.Contains(rec.Error, xwinterflow.SecretParamRefusal) {
+			msg += " (a secret parameter's value goes through request_secrets with purpose run and app_id, then " +
+				"secrets_from; never in params)"
+		}
+		return noteIf(webmcp.ErrorText(msg), spent)
 	default:
-		return withRunID(fail, runID)
+		return noteIf(withRunID(fail, runID), spent)
 	}
 	var started command.Run
 	if err := json.Unmarshal(rec.Result, &started); err != nil || started.RunID == "" {
-		return withRunID(result(rec), runID)
+		return noteIf(withRunID(result(rec), runID), spent)
+	}
+	if unmarked {
+		// The run started: say so, never hide it behind the request.
+		spent = "the secret request " + in.SecretsFrom + " went with this run but could not be marked used; it " +
+			"takes no other run"
+	} else {
+		spent = ""
 	}
 	f, err := t.follow(ctx, in.ServerID, command.ExecGetRequest{AppID: in.AppID, RunID: runID}, deadline)
 	if f.read {
-		return webmcp.JSONResult(viewRun(f))
+		return noteIf(webmcp.JSONResult(viewRun(f)), spent)
 	}
 	// The run started; its output was not read: answer the start's record.
 	f.resp.Run = started
@@ -211,19 +288,87 @@ func (t *tools) runAppCommand(ctx context.Context, in runCommandInput) *sdk.Call
 	default:
 		v.Hint = "the run started; the server's agent did not answer a read of its output in time. " + v.Hint
 	}
-	return webmcp.JSONResult(v)
+	return noteIf(webmcp.JSONResult(v), spent)
+}
+
+// knownRun follows in.RunID when the agent knows it: a retry with
+// secrets_from of a start whose outcome was unknown claims the request only
+// for a run that never started. known is false only for "no such run";
+// any other failure is answered with the run id, claiming nothing.
+func (t *tools) knownRun(ctx context.Context, in runCommandInput, deadline time.Time) (*sdk.CallToolResult, bool) {
+	f, err := t.follow(ctx, in.ServerID, command.ExecGetRequest{AppID: in.AppID, RunID: in.RunID}, deadline)
+	const unused = "the secret request was not used"
+	switch {
+	case f.read:
+		v := viewRun(f)
+		v.Hint = "a run with this run_id exists, so nothing new was started and " + unused + ". " + v.Hint
+		return webmcp.JSONResult(v), true
+	case err != nil && errors.Is(err, model.ErrRejected) && err.Error() == command.ExecNoRun:
+		return nil, false
+	case err != nil:
+		return withNote(withRunID(t.fail(err, "read the command run"), in.RunID), unused), true
+	}
+	return webmcp.ErrorText(fmt.Sprintf("the server's agent did not answer a read of run_id %s within %s; nothing was "+
+		"started and %s: call run_app_command again with the same run_id and secrets_from", in.RunID,
+		t.Wait.Round(time.Second), unused)), true
+}
+
+// plainEnv is a raw run's plain variables, sorted by name.
+func plainEnv(vars map[string]string) []command.ExecEnv {
+	var env []command.ExecEnv
+	for _, name := range slices.Sorted(maps.Keys(vars)) {
+		env = append(env, command.ExecEnv{Name: name, Value: vars[name]})
+	}
+	return env
+}
+
+// putSecrets puts a run request's ciphertexts in req: a raw run's as
+// secret variables (after the plain ones, sorted by name), a declared
+// command's as its secret parameters. A name also given plain is refused.
+func putSecrets(req *command.ExecRequest, fill map[string]string) *sdk.CallToolResult {
+	for _, name := range slices.Sorted(maps.Keys(fill)) {
+		if req.Command != "" {
+			if _, ok := req.Params[name]; ok {
+				return webmcp.ErrorText(name + ": secrets_from gives it, so leave it out of params")
+			}
+			if req.Secrets == nil {
+				req.Secrets = map[string]string{}
+			}
+			req.Secrets[name] = fill[name]
+			continue
+		}
+		if slices.ContainsFunc(req.Env, func(e command.ExecEnv) bool { return e.Name == name }) {
+			return webmcp.ErrorText(name + ": secrets_from gives it, so leave it out of variables")
+		}
+		req.Env = append(req.Env, command.ExecEnv{Name: name, Value: fill[name], Secret: true})
+	}
+	return nil
+}
+
+// noteIf is withNote when note is set.
+func noteIf(res *sdk.CallToolResult, note string) *sdk.CallToolResult {
+	if note == "" {
+		return res
+	}
+	return withNote(res, note)
 }
 
 // startRefused reports a start the agent answered with a failure: every
 // app.exec failure is a start that never launched a process (execrun
 // answers an error only before the exec is started, or once docker says it
-// never launched), but two. A hub's delivery failure is not one: the
-// command may have reached the agent. Nor is the agent's
-// command.ExecRunUnsure: it knows the run id but could not read its record.
+// never launched), but those below. A hub's delivery failure is not one:
+// the command may have reached the agent. Nor is a failure that begins with
+// one of startUnsure.
 func startRefused(rec cmdresult.Record) bool {
 	return rec.Status == cmdresult.Failed && rec.Error != bus.ErrDeliveryFailed &&
-		!strings.HasPrefix(rec.Error, command.ExecRunUnsure)
+		!slices.ContainsFunc(startUnsure, func(p string) bool { return strings.HasPrefix(rec.Error, p) })
 }
+
+// startUnsure begin the agent's app.exec failures that may have started
+// the command: command.ExecRunUnsure (it knows the run id but could not
+// read its record) and command.ExecRunGone (Docker no longer knows an exec
+// whose start call failed).
+var startUnsure = []string{command.ExecRunUnsure, command.ExecRunGone}
 
 // withRunID adds the run's id to a start's answer once app.exec was sent:
 // an error's text says it, a JSON answer (running, unknown) carries
@@ -360,7 +505,20 @@ func (t *tools) stopAppCommandRun(ctx context.Context, in runInput) *sdk.CallToo
 	if fail != nil {
 		return fail
 	}
-	return result(rec)
+	return result(cutResult(rec))
+}
+
+// cutResult is an app.exec or exec.stop record with its run cut as a list
+// shows it (a result that is no run, as is).
+func cutResult(rec cmdresult.Record) cmdresult.Record {
+	var run command.Run
+	if err := json.Unmarshal(rec.Result, &run); err != nil || run.RunID == "" {
+		return rec
+	}
+	if b, err := json.Marshal(command.CutRun(run)); err == nil {
+		rec.Result = b
+	}
+	return rec
 }
 
 func (t *tools) listAppCommandRuns(ctx context.Context, in appInput) *sdk.CallToolResult {
@@ -379,9 +537,23 @@ func (t *tools) listAppCommandRuns(ctx context.Context, in appInput) *sdk.CallTo
 }
 
 // startedBy names the caller in a run's record: "mcp:" and the OAuth
-// client's name, else the access token's name, else "session". A failed
-// lookup falls back; it never refuses the run.
-func (t *tools) startedBy(ctx context.Context, userID string) string {
+// client's name, else the access token's name, else "session"; and the
+// signed-in user's email ("" when unknown). A failed lookup falls back; it
+// never refuses the run.
+func (t *tools) startedBy(ctx context.Context, userID string) (by, user string) {
+	if t.Credentials != nil {
+		if creds, err := t.Credentials.GetCredentials(ctx, userID); err != nil {
+			t.Log.Warn("mcp: name the caller", "error", err)
+		} else {
+			user = creds.Email
+		}
+	}
+	return t.client(ctx, userID), user
+}
+
+// client names the caller's MCP client: "mcp:" and the OAuth client's
+// name, else the access token's name, else "session".
+func (t *tools) client(ctx context.Context, userID string) string {
 	p, _ := webutil.PrincipalFrom(ctx)
 	switch {
 	case p.Kind == model.TokenOAuth && p.GrantID != "" && t.ConnectedApps != nil:

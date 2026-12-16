@@ -1,6 +1,6 @@
-import { Activity, Inbox, LayoutGrid, LayoutTemplate, Settings, type LucideIcon } from "lucide-react";
+import { Activity, Inbox, LayoutGrid, LayoutTemplate, Settings, TerminalSquare, type LucideIcon } from "lucide-react";
 
-import { INBOX_PATH, SETTINGS_PATH, TEMPLATES_PATH, appsPath, monitoringPath } from "@/lib/routes";
+import { INBOX_PATH, RUNS_PATH, SETTINGS_PATH, TEMPLATES_PATH, appsPath, monitoringPath } from "@/lib/routes";
 import { serverPath } from "@/lib/server-paths";
 
 export type NavItem = {
@@ -17,7 +17,7 @@ export type NavItem = {
 export type SidebarNav = { apps: NavItem; pages: NavItem[]; settings: NavItem };
 
 // sidebarNav builds the sidebar for the active server: Apps and Monitoring
-// are the server's, Inbox, Templates and Settings the organization's
+// are the server's, Inbox, Runs, Templates and Settings the organization's
 // (Settings also lights on the server's own settings pages).
 export function sidebarNav(serverId: string | null): SidebarNav {
   const apps = serverId ? appsPath(serverId) : "/";
@@ -28,6 +28,7 @@ export function sidebarNav(serverId: string | null): SidebarNav {
   }
   pages.push(
     { title: "Inbox", url: INBOX_PATH, icon: Inbox, badge: "inbox", isActive: (p) => isNavActive(p, INBOX_PATH) },
+    { title: "Runs", url: RUNS_PATH, icon: TerminalSquare, isActive: (p) => isNavActive(p, RUNS_PATH) },
     { title: "Templates", url: TEMPLATES_PATH, icon: LayoutTemplate, isActive: (p) => isNavActive(p, TEMPLATES_PATH) },
   );
   const serverSettings = serverId ? serverPath(serverId, "/settings") : null;

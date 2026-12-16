@@ -37,6 +37,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/infra/agentsettings"
 	"winterflow/internal/infra/backup/storages"
@@ -181,8 +182,10 @@ type Repository struct {
 	exec      *execrun.Registry
 	execStore *execrun.Store
 	// execOff is why exec is nil after EnableExec (nil: not called).
-	execOff  error
-	settings *agentsettings.Store
+	execOff error
+	// execOnChange receives the registry's changes (OnExecChange).
+	execOnChange func(command.ExecRunEvent)
+	settings     *agentsettings.Store
 }
 
 // versionEntry is a cached commit count, valid while HEAD is unchanged.

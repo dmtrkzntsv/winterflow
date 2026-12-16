@@ -2,11 +2,13 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	enrollmentrepo "winterflow/internal/infra/db/repository/enrollment"
 	hubcertrepo "winterflow/internal/infra/db/repository/hubcert"
 	hubtokenrepo "winterflow/internal/infra/db/repository/hubtoken"
 
 	"winterflow/internal/domain/metrics"
+	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/domain/service/alerting"
 	notificationsvc "winterflow/internal/domain/service/notification"
@@ -24,6 +26,7 @@ import (
 	appdomainrepo "winterflow/internal/infra/db/repository/appdomain"
 	authserverrepo "winterflow/internal/infra/db/repository/authserver"
 	cmdresultrepo "winterflow/internal/infra/db/repository/cmdresult"
+	commandrunrepo "winterflow/internal/infra/db/repository/commandrun"
 	metricrepo "winterflow/internal/infra/db/repository/metric"
 	oauthloginrepo "winterflow/internal/infra/db/repository/oauthlogin"
 	rolloutrepo "winterflow/internal/infra/db/repository/rollout"
@@ -84,10 +87,14 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 	tokens := authn.New(r.accessToken, nil)
 	results := cmdresult.New(r.cmdResult, log, nil)
 	secrets := secretreq.New(secretreq.Deps{Repo: r.secretReq, Orgs: r.user, Servers: r.server, Apps: r.app})
+	// Command history: the events sink stores the runs agents publish and
+	// catches up from an agent's history when a report shows a gap.
+	runs := newRunsSync(ctx, r.commandRun, dispatcher, newStatusFanout(r.server, nm, log), serverExists(r.server), log)
 	startHourlyMaintenance(ctx, log,
 		hourlyJob{name: "access tokens: prune", run: tokens.Prune},
 		hourlyJob{name: "command results: sweep", run: results.Sweep},
 		hourlyJob{name: "secret requests: sweep", run: secrets.Sweep},
+		hourlyJob{name: "command history: forget idle servers", run: runs.prune},
 	)
 	authServer := newAuthServer(r.authServer, tokens, conn, o, cfg, log)
 	// Removing a user revokes their OAuth grants too.
@@ -111,7 +118,7 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 		newDomainSync(ctx, dispatcher, r.serverDomain, log),
 		newStorageSync(ctx, dispatcher, r.serverStorage, log),
 		newSettingsSync(ctx, dispatcher, r.serverSettings, log),
-	}, vars, ms, latest, al.evaluator)
+	}, vars, ms, latest, al.evaluator, runs)
 
 	// The rollout queue is built here (one value for the routes and the
 	// worker) but its worker is NOT started: its first pass may claim a
@@ -151,6 +158,7 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 		Instances:                instances,
 		Rollouts:                 queue,
 		CommandResults:           results,
+		CommandRunRepository:     r.commandRun,
 		SecretRequestRepository:  r.secretReq,
 		SecretRequests:           secrets,
 		CommandDispatcher:        dispatcher,
@@ -167,6 +175,18 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 		HubCertRepository:        r.hubCert,
 		Revoker:                  revoker,
 	}, r.server
+}
+
+// serverExists answers whether a server is still there (deleted ones are
+// model.ErrNotFound).
+func serverExists(l serverLookup) func(ctx context.Context, serverID string) (bool, error) {
+	return func(ctx context.Context, serverID string) (bool, error) {
+		_, err := l.ServerHub(ctx, serverID)
+		if errors.Is(err, model.ErrNotFound) {
+			return false, nil
+		}
+		return err == nil, err
+	}
 }
 
 // repos are the DB repositories, built for the connection's driver.
@@ -190,6 +210,7 @@ type repos struct {
 	hubToken       *hubtokenrepo.Repo
 	hubCert        *hubcertrepo.Repo
 	cmdResult      *cmdresultrepo.Repo
+	commandRun     *commandrunrepo.Repo
 	secretReq      *secretreqrepo.Repo
 }
 
@@ -253,6 +274,9 @@ func newRepos(conn *db.DB, log *logger.Logger) (repos, error) {
 		return r, err
 	}
 	if r.cmdResult, err = cmdresultrepo.New(conn.Tx, conn.Driver); err != nil {
+		return r, err
+	}
+	if r.commandRun, err = commandrunrepo.New(conn.Tx, conn.Driver, log); err != nil {
 		return r, err
 	}
 	r.secretReq, err = secretreqrepo.New(conn.Tx, conn.Driver)

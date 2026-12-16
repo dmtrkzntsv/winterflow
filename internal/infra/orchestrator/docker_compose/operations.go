@@ -396,7 +396,7 @@ func (r *Repository) StatusReport(ctx context.Context) (command.GetAppsStatusRes
 	if err != nil {
 		if os.IsNotExist(err) {
 			_, rev := r.staleSet()
-			return command.GetAppsStatusResponse{Apps: []command.AppStatus{}, VarsRevision: &rev}, nil
+			return command.GetAppsStatusResponse{Apps: []command.AppStatus{}, VarsRevision: &rev, RunsRev: r.runsRev()}, nil
 		}
 		return command.GetAppsStatusResponse{}, err
 	}
@@ -420,7 +420,7 @@ func (r *Repository) StatusReport(ctx context.Context) (command.GetAppsStatusRes
 		})
 	}
 	apps, rev := r.withStale(out)
-	return command.GetAppsStatusResponse{Apps: apps, VarsRevision: &rev}, nil
+	return command.GetAppsStatusResponse{Apps: apps, VarsRevision: &rev, RunsRev: r.runsRev()}, nil
 }
 
 // ListApps returns the apps present on disk (the agent's filesystem is the

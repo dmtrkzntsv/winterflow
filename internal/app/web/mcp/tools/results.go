@@ -58,5 +58,10 @@ func (t *tools) getCommandResult(ctx context.Context, in commandResultInput) *sd
 		// a result cut to fit.
 		return answerApp(rec)
 	}
+	if rec.Kind == string(command.TypeAppExec) || rec.Kind == string(command.TypeExecStop) {
+		// A run's record, cut as run_app_command and stop_app_command_run
+		// answer it.
+		rec = cutResult(rec)
+	}
 	return result(rec)
 }

@@ -93,7 +93,7 @@ func TestAppCRUDRoundTrip(t *testing.T) {
 		t.Fatalf("GetApps = %+v, %v", list, err)
 	}
 
-	if err := repo.DeleteApp(ctx, appA); err != nil {
+	if err := repo.DeleteApp(ctx, srv1, appA); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := repo.GetApp(ctx, appA); !errors.Is(err, model.ErrAppNotFound) {
@@ -238,7 +238,7 @@ func TestDeleteAppRemovesItsMetricSamples(t *testing.T) {
 	}
 	seedSample(t, d, srv1, "") // the server's own row
 
-	if err := repo.DeleteApp(ctx, appA); err != nil {
+	if err := repo.DeleteApp(ctx, srv1, appA); err != nil {
 		t.Fatal(err)
 	}
 	if got := samples(t, d, appA); got != "0" {
@@ -263,7 +263,7 @@ func TestDeleteAppWithEmptyIDKeepsServerSamples(t *testing.T) {
 	repo, d := newRepo(t)
 	ctx := dbtest.Ctx(t)
 	seedSample(t, d, srv1, "")
-	if err := repo.DeleteApp(ctx, ""); err != nil {
+	if err := repo.DeleteApp(ctx, srv1, ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := samples(t, d, ""); got != "1" {
@@ -301,7 +301,7 @@ func TestDeleteAppRemovesItsAlertData(t *testing.T) {
 			(SELECT COUNT(*) FROM alert_states WHERE app_id = ?) +
 			(SELECT COUNT(*) FROM alert_events WHERE app_id = ?) AS TEXT)`, appID, appID, appID)
 	}
-	if err := repo.DeleteApp(ctx, appA); err != nil {
+	if err := repo.DeleteApp(ctx, srv1, appA); err != nil {
 		t.Fatal(err)
 	}
 	if got := alertRows(appA); got != "0" {
@@ -315,5 +315,35 @@ func TestDeleteAppRemovesItsAlertData(t *testing.T) {
 	}
 	if got := alertRows(appB); got != "0" {
 		t.Fatalf("reconciled-away app keeps %s alert rows", got)
+	}
+}
+
+// A delete addressed to the wrong server removes nothing: not the app, its
+// samples, alert data, domain rows or runs.
+func TestDeleteAppOtherServer(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	dbtest.SeedServer(t, d, org2, srv2)
+	if err := repo.SaveApp(ctx, model.App{ID: appA, ServerID: srv1, Name: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	seedSample(t, d, srv1, appA)
+	seedAlertData(t, d, org1, dbtest.ID(40), srv1, appA)
+	dbtest.Exec(t, d, `INSERT INTO app_domains (domain, app_id, server_id, kind, updated_at) VALUES ('a.example.com', ?, ?, 'route', '2026-12-15 00:00:00')`, appA, srv1)
+	dbtest.Exec(t, d, `INSERT INTO command_runs (server_id, app_id, run_id, command, service, argv, argv_truncated, run_user, workdir, variables,
+		status, started_at, timeout_seconds, output_bytes, truncated, output_lost, error, started_by, started_by_user)
+		VALUES (?, ?, 'run-0001', '', 'web', '[]', FALSE, '', '', '[]', 'running', 1, 300, 0, FALSE, FALSE, '', 'ui:x', '')`, srv1, appA)
+
+	if err := repo.DeleteApp(ctx, srv2, appA); err != nil {
+		t.Fatal(err)
+	}
+	mustGet(t, ctx, repo, appA)
+	for table, want := range map[string]string{
+		"metric_samples": "1", "alert_overrides": "1", "alert_states": "1", "alert_events": "1",
+		"app_domains": "1", "command_runs": "1",
+	} {
+		if got := dbtest.QueryString(t, d, `SELECT CAST(COUNT(*) AS TEXT) FROM `+table+` WHERE app_id = ?`, appA); got != want {
+			t.Fatalf("%s: %s rows, want %s", table, got, want)
+		}
 	}
 }

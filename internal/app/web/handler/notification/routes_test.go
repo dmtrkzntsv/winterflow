@@ -36,6 +36,7 @@ func TestRoutes(t *testing.T) {
 		"vars.sync_failed": model.VarsSyncFailedPayload{},
 		"vars.reloaded":    command.VarsReloadedPayload{},
 		"rollout":          model.RolloutView{},
+		"command_run":      model.CommandRunPayload{},
 	}
 	if len(rt.EventPayloads) != len(want) {
 		t.Fatalf("EventPayloads = %+v, want %d entries", rt.EventPayloads, len(want))

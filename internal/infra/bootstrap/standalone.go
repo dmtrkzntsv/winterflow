@@ -54,7 +54,8 @@ func BootstrapStandalone(ctx context.Context, log *logger.Logger, cfg *config.Se
 	if err := ingressManager.Start(ctx); err != nil {
 		log.Warn("ingress manager start", "error", err)
 	}
-	// One sink for every embedded-agent event (status, reload outcomes):
+	// One sink for every embedded-agent event (status, reload outcomes,
+	// command runs):
 	// straight onto the in-process events queue. Until the embedded server
 	// is claimed there is no server id to report as, so events are skipped.
 	sink := func(kind bus.EventKind, payload []byte) error {
@@ -77,12 +78,19 @@ func BootstrapStandalone(ctx context.Context, log *logger.Logger, cfg *config.Se
 	// own.
 	statusSnapshot := appagent.NewStatusSnapshot(appagent.WithBackupHealth(orchestrator, backups))
 	// The processes tab reads /proc on request; the snapshot names each
-	// container's app.
-	agentDispatcher.SetProcesses(appagent.NewProcessLister(sysmetrics.NewProcesses("/", runtime.NumCPU()), statusSnapshot))
+	// container's app. Command lines of containers running a command given
+	// a secret are hidden.
+	procs := sysmetrics.NewProcesses("/", runtime.NumCPU())
+	procs.HideContainers(orchestrator.ExecSecretContainers)
+	agentDispatcher.SetProcesses(appagent.NewProcessLister(procs, statusSnapshot))
 	go appagent.RunBackups(ctx, orchestrator, backups, log)
 	// App commands talk to the Docker daemon's unix socket; the runs a
 	// previous start left live are swept (at most a minute, instant with
-	// none) before the bridge serves a command.
+	// none) before the bridge serves a command. Each change of a run goes
+	// out as an exec.run event through the same sink.
+	execEvents := appagent.NewExecEvents(log)
+	orchestrator.OnExecChange(execEvents.Publish)
+	go execEvents.Run(ctx, sink)
 	orchestrator.EnableExec(ctx)
 	bridge := appagent.NewInProcessBridge(b, cfg, agentDispatcher, log)
 	if err := bridge.Start(ctx); err != nil {

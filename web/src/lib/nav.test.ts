@@ -10,6 +10,7 @@ describe("sidebarNav", () => {
       ["Apps", "/server/s1"],
       ["Monitoring", "/server/s1/monitoring"],
       ["Inbox", "/inbox"],
+      ["Runs", "/runs"],
       ["Templates", "/templates"],
       ["Settings", "/settings"],
     ]);
@@ -20,6 +21,7 @@ describe("sidebarNav", () => {
     expect(urls(sidebarNav(null))).toEqual([
       ["Apps", "/"],
       ["Inbox", "/inbox"],
+      ["Runs", "/runs"],
       ["Templates", "/templates"],
       ["Settings", "/settings"],
     ]);

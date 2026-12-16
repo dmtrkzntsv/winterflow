@@ -183,10 +183,10 @@ SELECT server_id, organization_id, name FROM servers ORDER BY server_id ASC;
 SELECT app_id, server_id, name FROM apps ORDER BY app_id ASC;
 
 -- name: DeleteAlertOverridesByApp :exec
-DELETE FROM alert_overrides WHERE app_id = ?;
+DELETE FROM alert_overrides WHERE server_id = ? AND app_id = ?;
 
 -- name: DeleteAlertStatesByApp :exec
-DELETE FROM alert_states WHERE app_id = ?;
+DELETE FROM alert_states WHERE server_id = ? AND app_id = ?;
 
 -- name: DeleteAlertEventsByApp :exec
-DELETE FROM alert_events WHERE app_id = ?;
+DELETE FROM alert_events WHERE server_id = ? AND app_id = ?;

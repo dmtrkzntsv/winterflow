@@ -10,6 +10,7 @@ import (
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
+	"winterflow/pkg/crypto/cryptotest"
 	"winterflow/pkg/logger"
 )
 
@@ -327,5 +328,103 @@ func TestCheckSaveRefusesCommandsOnOldAgent(t *testing.T) {
 	// No features source skips the gate.
 	if _, err := newExecUseCase(&recordingDispatcher{}, nil, nil).CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload(commandsCompose), false); err != nil {
 		t.Fatalf("without a features source: %v", err)
+	}
+}
+
+const envCommandCompose = `services:
+  app:
+    image: nginx
+x-winterflow:
+  commands:
+    reset:
+      service: app
+      argv: [./cli, reset]
+      env:
+        NEW_PASSWORD: "{password}"
+      parameters:
+        password: { required: true, secret: true }
+`
+
+// A compose file whose commands take env or secrets needs exec_env too: an
+// agent with exec alone refuses those keys, less clearly.
+func TestCheckSaveExecEnv(t *testing.T) {
+	ctx := context.Background()
+	payload := func(compose string) command.AppPayload {
+		return command.AppPayload{Config: []byte(`{}`), Files: []command.ContentItem{{Name: "compose.yml", Content: []byte(compose)}}}
+	}
+	if _, err := newExecUseCase(&recordingDispatcher{}, bothFeatures, nil).
+		CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload(envCommandCompose), false); !errors.Is(err, ErrAgentTooOld) {
+		t.Fatalf("env command without exec_env: %v", err)
+	}
+	// Plain commands need only exec.
+	if _, err := newExecUseCase(&recordingDispatcher{}, bothFeatures, nil).
+		CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload(commandsCompose), false); err != nil {
+		t.Fatalf("plain command: %v", err)
+	}
+	withEnv := fakeFeatures{"srv-1": {command.FeatureExec: true, command.FeatureExecEnv: true}}
+	if _, err := newExecUseCase(&recordingDispatcher{}, withEnv, nil).
+		CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload(envCommandCompose), false); err != nil {
+		t.Fatalf("env command with exec_env: %v", err)
+	}
+	// exec_env alone is not enough.
+	envOnly := fakeFeatures{"srv-1": {command.FeatureExecEnv: true}}
+	if _, err := newExecUseCase(&recordingDispatcher{}, envOnly, nil).
+		CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload(envCommandCompose), false); !errors.Is(err, ErrAgentTooOld) {
+		t.Fatalf("env command without exec: %v", err)
+	}
+}
+
+// TestRunCommandGated: before runs once every check passed, right before
+// the dispatch; a refusal ahead of it never calls it, and its error sends
+// nothing.
+func TestRunCommandGated(t *testing.T) {
+	ctx := context.Background()
+	ct := cryptotest.Ciphertext(t, "s3cret")
+	withSecret := command.ExecRequest{AppID: "app-1", RunID: runID, Service: "web", Argv: []string{"env"},
+		Env: []command.ExecEnv{{Name: "PASS", Value: ct, Secret: true}}}
+	withEnv := fakeFeatures{"srv-1": {command.FeatureExec: true, command.FeatureExecEnv: true}}
+	calls := 0
+	before := func(context.Context) error { calls++; return nil }
+	for name, c := range map[string]struct {
+		f   fakeFeatures
+		req command.ExecRequest
+	}{
+		"bad request":      {withEnv, command.ExecRequest{AppID: "app-1", RunID: "x", Service: "web", Argv: []string{"env"}}},
+		"no exec_env":      {bothFeatures, withSecret},
+		"no exec at all":   {fakeFeatures{}, withSecret},
+		"env beside a cmd": {withEnv, command.ExecRequest{AppID: "app-1", RunID: runID, Command: "migrate", Env: withSecret.Env}},
+	} {
+		disp := &recordingDispatcher{}
+		if _, err := newExecUseCase(disp, c.f, nil).RunCommandGated(ctx, "u", "srv-1", c.req, nil, before); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+		if calls != 0 || len(disp.all) != 0 {
+			t.Fatalf("%s: before called %d times, %d dispatches", name, calls, len(disp.all))
+		}
+	}
+	disp := &recordingDispatcher{}
+	uc := newExecUseCase(disp, withEnv, nil)
+	gateErr := model.Rejected("in use")
+	if _, err := uc.RunCommandGated(ctx, "u", "srv-1", withSecret, nil, func(context.Context) error {
+		calls++
+		return gateErr
+	}); !errors.Is(err, gateErr) || calls != 1 || len(disp.all) != 0 {
+		t.Fatalf("a failing gate: %v, %d calls, %d dispatches", err, calls, len(disp.all))
+	}
+	if _, err := uc.RunCommandGated(ctx, "u", "srv-1", withSecret, nil, func(context.Context) error {
+		if len(disp.all) != 0 {
+			t.Error("the gate ran after the dispatch")
+		}
+		calls++
+		return nil
+	}); err != nil || calls != 2 || len(disp.all) != 1 {
+		t.Fatalf("a passing gate: %v, %d calls, %d dispatches", err, calls, len(disp.all))
+	}
+	if got := disp.last().Payload.(command.ExecRequest); len(got.Env) != 1 || got.Env[0].Value != ct {
+		t.Fatalf("dispatched %+v", got)
+	}
+	// RunCommand is the gate-less form.
+	if _, err := uc.RunCommand(ctx, "u", "srv-1", withSecret, nil); err != nil || len(disp.all) != 2 {
+		t.Fatalf("RunCommand: %v, %d dispatches", err, len(disp.all))
 	}
 }

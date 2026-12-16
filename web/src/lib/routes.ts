@@ -18,6 +18,7 @@ export type OrgSettingsSection =
   | "connected-apps";
 
 export const INBOX_PATH = "/inbox";
+export const RUNS_PATH = "/runs";
 export const TEMPLATES_PATH = "/templates";
 export const NEW_TEMPLATE_PATH = "/templates/new";
 export const SETTINGS_PATH = "/settings";

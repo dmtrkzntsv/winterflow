@@ -14,7 +14,9 @@ type AppRepository interface {
 	GetApp(ctx context.Context, appID string) (model.App, error)
 	// SaveApp upserts the catalog record (create and edit share one path).
 	SaveApp(ctx context.Context, app model.App) error
-	DeleteApp(ctx context.Context, appID string) error
+	// DeleteApp removes the app's row on serverID with its monitoring,
+	// alert and run history rows; nothing when the server has no such app.
+	DeleteApp(ctx context.Context, serverID, appID string) error
 	RenameApp(ctx context.Context, appID, name string) error
 	// SyncApps makes the DB mirror the agent's reported apps for a server:
 	// upsert those present, remove those absent.
@@ -34,7 +36,8 @@ type AppDomainRepository interface {
 	// app's rows, insert the new set, one transaction. nil ingress = no-op
 	// (old clients); empty ingress = rows removed.
 	ReplaceForApp(ctx context.Context, appID, serverID string, ing *model.Ingress) error
-	DeleteForApp(ctx context.Context, appID string) error
+	// DeleteForApp drops the app's rows on serverID.
+	DeleteForApp(ctx context.Context, serverID, appID string) error
 	// ReplaceForServer rebuilds the whole server's rows from a reconciled app
 	// list (apps carry .Ingress parsed from their config blobs).
 	ReplaceForServer(ctx context.Context, serverID string, apps []model.App) error

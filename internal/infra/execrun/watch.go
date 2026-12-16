@@ -2,10 +2,9 @@ package execrun
 
 import (
 	"context"
-	"strings"
+	"fmt"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"winterflow/internal/domain/command"
 	"winterflow/internal/infra/dockerapi"
@@ -88,7 +87,9 @@ func (g *Registry) watch(lv *live) {
 		accepted = make(chan struct{})
 		var once sync.Once
 		started := func() { once.Do(func() { close(accepted) }) }
-		go func() { streamDone <- g.eng.ExecStart(streamCtx, rec.ExecID, lv.sink, started) }()
+		// A run with secrets never sees Docker's own text (the start call's
+		// error or the stream's).
+		go func() { streamDone <- g.dockerErr(lv, g.eng.ExecStart(streamCtx, rec.ExecID, lv.sink, started)) }()
 		// The clock started with the run and covers all of it, a broken
 		// stream included (TimeoutSeconds is at most a day).
 		tt := time.NewTimer(time.Until(rec.StartedAt.Add(time.Duration(rec.TimeoutSeconds) * g.tm.timeoutUnit)))
@@ -231,11 +232,11 @@ func (g *Registry) watch(lv *live) {
 				if err == nil {
 					g.markRunning(lv)
 				} else {
-					switch g.launchState(rec.ExecID) {
+					switch l := g.launchState(rec.ExecID); l {
 					case launched:
 						g.markRunning(lv)
-					case notLaunched:
-						finish(final{status: command.RunLost, errText: err.Error(), startErr: err})
+					case notLaunched, launchGone:
+						finish(final{status: command.RunLost, errText: err.Error(), startErr: startAnswer(l, err), neverStarted: l == notLaunched})
 						return
 					default:
 						pendingStart = err
@@ -258,12 +259,12 @@ func (g *Registry) watch(lv *live) {
 
 		case <-pollC:
 			if pendingStart != nil {
-				switch g.launchState(rec.ExecID) {
+				switch l := g.launchState(rec.ExecID); l {
 				case launched:
 					pendingStart = nil
 					g.markRunning(lv)
-				case notLaunched:
-					finish(final{status: command.RunLost, errText: pendingStart.Error(), startErr: pendingStart})
+				case notLaunched, launchGone:
+					finish(final{status: command.RunLost, errText: pendingStart.Error(), startErr: startAnswer(l, pendingStart), neverStarted: l == notLaunched})
 					return
 				default:
 					pollC = time.After(g.tm.inspectEvery)
@@ -313,14 +314,27 @@ type launch int
 const (
 	launchUnknown launch = iota // the inspect failed
 	launched                    // running or ended
-	notLaunched                 // created and never started, or gone
+	notLaunched                 // created and never started, on both reads
+	launchGone                  // the daemon no longer knows it: it may have run
 )
+
+// startAnswer is what Start answers for a start call that failed with err
+// and whose launch reads l: a start Docker no longer knows may have run, so
+// its answer begins with command.ExecRunGone (err, already the fixed text
+// for a run with secrets, follows); a start that never launched answers err.
+func startAnswer(l launch, err error) error {
+	if l == launchGone {
+		return fmt.Errorf("%s (%w)", command.ExecRunGone, err)
+	}
+	return err
+}
 
 // launchState inspects an exec whose start answered an error: the error may
 // have come after the request reached the daemon, which may launch it a
-// moment later. Not launched takes two reads inspectEvery apart (as the
-// sweep's neverLaunched); Start answers starting if that outlasts its
-// bound.
+// moment later. Not launched takes two reads inspectEvery apart that both
+// read it created and never started (as the sweep's neverLaunched); an exec
+// the daemon does not know on either read is gone, and may have run. Start
+// answers starting if that outlasts its bound.
 func (g *Registry) launchState(execID string) launch {
 	read := func() launch {
 		ictx, cancel := context.WithTimeout(g.life, g.tm.callBound)
@@ -329,14 +343,17 @@ func (g *Registry) launchState(execID string) launch {
 		switch {
 		case err != nil:
 			return launchUnknown
-		case st.Found && (st.Running || st.ExitCode != nil):
+		case !st.Found:
+			return launchGone
+		case st.Running || st.ExitCode != nil:
 			return launched
 		default:
 			return notLaunched
 		}
 	}
-	if l := read(); l != notLaunched {
-		return l
+	first := read()
+	if first == launched || first == launchUnknown {
+		return first
 	}
 	t := time.NewTimer(g.tm.inspectEvery)
 	defer t.Stop()
@@ -345,25 +362,18 @@ func (g *Registry) launchState(execID string) launch {
 	case <-g.life.Done():
 		return launchUnknown
 	}
-	return read()
+	second := read()
+	if second == notLaunched && first == launchGone {
+		return launchGone
+	}
+	return second
 }
 
 // errorTextMax bounds a run's error text.
 const errorTextMax = 1 << 10
 
-// cutText makes s valid UTF-8 (an invalid byte reads U+FFFD) and cuts it to
-// at most n bytes, never inside a character.
-func cutText(s string, n int) string {
-	s = strings.ToValidUTF8(s, "\uFFFD")
-	if len(s) <= n {
-		return s
-	}
-	n = max(n, 0)
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
-}
+// cutText is command.CutText.
+func cutText(s string, n int) string { return command.CutText(s, n) }
 
 // markRunning records that the daemon accepted the start.
 func (g *Registry) markRunning(lv *live) {
@@ -371,6 +381,7 @@ func (g *Registry) markRunning(lv *live) {
 	changed := lv.rec.Status == command.RunStarting
 	if changed {
 		lv.rec.Status = command.RunRunning
+		g.publishLocked(lv.rec)
 	}
 	appID, runID := lv.rec.AppID, lv.rec.RunID
 	g.mu.Unlock()

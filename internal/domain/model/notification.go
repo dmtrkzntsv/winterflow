@@ -29,7 +29,18 @@ const (
 	// NotificationRollout is a rollout's progress or end, to the org,
 	// whenever its counts or state change (Payload is RolloutView).
 	NotificationRollout NotificationType = "rollout"
+	// NotificationCommandRun tells the organization that a server's
+	// command history changed: read it again (Payload is
+	// CommandRunPayload).
+	NotificationCommandRun NotificationType = "command_run"
 )
+
+// CommandRunPayload is the payload of a command_run notification: the app
+// whose run changed, or no app after a catch-up of the whole server.
+type CommandRunPayload struct {
+	ServerID string `json:"server_id"`
+	AppID    string `json:"app_id"`
+}
 
 // VarsSyncedPayload is the payload of a vars.synced notification:
 // Undecryptable names the secrets the agent could not decrypt (their

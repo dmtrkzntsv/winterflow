@@ -5,7 +5,20 @@ import { ErrorText } from "@/components/error-text";
 import { StatusPill } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { useNotifications } from "@/context/use-notifications";
-import { formatBytes, getRun, isLive, isRunGone, runStatusText, runTitle, runTone, type DeclaredCommand, type Run } from "@/lib/app-commands";
+import {
+  AgentFailure,
+  formatBytes,
+  getRun,
+  isLive,
+  isRunGone,
+  runStatusText,
+  runTitle,
+  runTone,
+  runWho,
+  stopErrorPrefix,
+  type DeclaredCommand,
+  type Run,
+} from "@/lib/app-commands";
 import { stripAnsi } from "@/lib/ansi";
 
 // POLL_MS is how often a live run is read again once its output is caught up.
@@ -30,10 +43,20 @@ type View = {
   error: string;
   // gone: the run can't be read any more (reading stopped).
   gone: string;
+  // pruned: the agent no longer keeps the run (reading stopped).
+  pruned: boolean;
   // incomplete: the run ended but the rest of its output couldn't be read.
   incomplete: boolean;
   now: number;
 };
+
+// SHOWN_VALUE caps a variable's value as shown (a read answers it whole,
+// up to 64 KiB).
+const SHOWN_VALUE = 120;
+
+function clip(value: string): string {
+  return value.length > SHOWN_VALUE ? `${value.slice(0, SHOWN_VALUE)}…` : value;
+}
 
 function textLength(segments: Segment[]): number {
   return segments.reduce((n, s) => n + (s.kind === "text" ? s.text.length : 0), 0);
@@ -76,12 +99,14 @@ function append(segments: Segment[], add: Segment): Segment[] {
 // run is live, at once while output is left to read, never while the page
 // is hidden, and stops once the run ended and its output is read. One read
 // is in flight at a time; answers that come after the panel closed are
-// dropped. The parent keys it by run id and owns stopping.
+// dropped. While the server is offline it reads nothing and shows the
+// record it was given. The parent keys it by run id and owns stopping.
 export function RunOutputPanel({
   serverId,
   appId,
   initial,
   commands,
+  online = true,
   stopping,
   stopError,
   canStop,
@@ -95,6 +120,8 @@ export function RunOutputPanel({
   // run list).
   initial: Run;
   commands?: DeclaredCommand[] | null;
+  // online: the server is connected, so its agent can be read.
+  online?: boolean;
   stopping: boolean;
   stopError: string;
   canStop: boolean;
@@ -113,6 +140,7 @@ export function RunOutputPanel({
     hidden: startAt > 0,
     error: "",
     gone: "",
+    pruned: false,
     incomplete: false,
     now: Date.now(),
   }));
@@ -128,6 +156,7 @@ export function RunOutputPanel({
   const follow = useRef(true);
 
   useEffect(() => {
+    if (!online) return;
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     // parked: a read is due but the page is hidden; it runs when shown.
@@ -198,7 +227,8 @@ export function RunOutputPanel({
         const message = e instanceof Error ? e.message : "Couldn't read the output";
         if (isRunGone(e)) {
           // Refused for good (the run was pruned, a bad request): stop.
-          setView((v) => ({ ...v, error: "", gone: message, now: Date.now() }));
+          const pruned = e instanceof AgentFailure;
+          setView((v) => ({ ...v, error: "", gone: pruned ? "" : message, pruned, now: Date.now() }));
           return;
         }
         setView((v) => ({ ...v, error: message, now: Date.now() }));
@@ -220,7 +250,7 @@ export function RunOutputPanel({
       if (timer) clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [waitFor, serverId, appId, runId]);
+  }, [waitFor, serverId, appId, runId, online]);
 
   useLayoutEffect(() => {
     const el = box.current;
@@ -231,6 +261,13 @@ export function RunOutputPanel({
   const live = isLive(run);
   const title = runTitle(run, commands);
   const empty = view.segments.length === 0;
+  const who = runWho(run);
+  // noOutput says why no output can be shown; the record still is.
+  const noOutput = view.pruned
+    ? "The output of this run is no longer kept"
+    : !online && empty
+      ? "The server is offline, so the output can't be read"
+      : "";
 
   return (
     <section aria-label="Run output" className="space-y-3 rounded-xl border bg-card p-4">
@@ -240,8 +277,25 @@ export function RunOutputPanel({
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
             <StatusPill status={{ tone: runTone(run), label: runStatusText(run, view.now), pulse: live }} />
             <span>{run.service}</span>
-            {run.started_by ? <span>{run.started_by}</span> : null}
+            {who ? <span>{who}</span> : null}
           </p>
+          {(run.variables ?? []).length > 0 ? (
+            <ul aria-label="Variables" className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
+              {(run.variables ?? []).map((v) => (
+                <li key={v.name} className="max-w-full rounded-md border bg-muted/50 px-1.5 py-0.5 font-mono text-xs break-all">
+                  {v.secret ? (
+                    <>
+                      {v.name} <span className="text-muted-foreground">(secret)</span>
+                    </>
+                  ) : (
+                    <>
+                      {v.name}={clip(v.value ?? "")}
+                    </>
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </div>
         <div className="flex items-center gap-1">
           {live && canStop ? (
@@ -254,40 +308,46 @@ export function RunOutputPanel({
           </Button>
         </div>
       </div>
-      {stopError ? <ErrorText text={stopError} prefix="Couldn't stop: " alert /> : null}
+      {/* A stop's note is stale once the run reads ended. */}
+      {live && stopError ? <ErrorText text={stopError} prefix={stopErrorPrefix(stopError)} alert /> : null}
       {run.error ? <ErrorText text={run.error} /> : null}
       {view.hidden ? <p className="text-xs text-muted-foreground">Earlier output is hidden. The page shows the last {formatBytes(SHOWN_CHARS)}.</p> : null}
       {run.truncated ? (
         <p className="text-xs text-muted-foreground">The server keeps only the newest output of a run: the oldest was dropped.</p>
       ) : null}
       {run.output_lost ? <p className="text-xs text-status-bad">The output stream broke: later output is missing.</p> : null}
-      <pre
-        ref={box}
-        data-testid="run-output"
-        // Scrolls by itself: reachable and scrollable by keyboard.
-        tabIndex={0}
-        role="region"
-        aria-label="Output text"
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          follow.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
-        }}
-        className="max-h-[60vh] min-h-24 overflow-auto rounded-lg border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring border-console-border bg-console p-3 font-mono text-xs leading-5 break-words whitespace-pre-wrap text-console-foreground [overflow-wrap:anywhere]"
-      >
-        {empty ? (
-          <span className="text-console-muted">{live ? "Waiting for output…" : "No output."}</span>
-        ) : (
-          view.segments.map((s, i) =>
-            s.kind === "text" ? (
-              <span key={i}>{s.text}</span>
-            ) : (
-              <span key={i} className="block text-console-muted">
-                … {s.bytes} bytes {s.kind}
-              </span>
-            ),
-          )
-        )}
-      </pre>
+      {noOutput && empty ? (
+        <p className="rounded-lg border border-dashed p-3 text-sm text-muted-foreground">{noOutput}</p>
+      ) : (
+        <pre
+          ref={box}
+          data-testid="run-output"
+          // Scrolls by itself: reachable and scrollable by keyboard.
+          tabIndex={0}
+          role="region"
+          aria-label="Output text"
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            follow.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
+          }}
+          className="max-h-[60vh] min-h-24 overflow-auto rounded-lg border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring border-console-border bg-console p-3 font-mono text-xs leading-5 break-words whitespace-pre-wrap text-console-foreground [overflow-wrap:anywhere]"
+        >
+          {empty ? (
+            <span className="text-console-muted">{live ? "Waiting for output…" : "No output."}</span>
+          ) : (
+            view.segments.map((s, i) =>
+              s.kind === "text" ? (
+                <span key={i}>{s.text}</span>
+              ) : (
+                <span key={i} className="block text-console-muted">
+                  … {s.bytes} bytes {s.kind}
+                </span>
+              ),
+            )
+          )}
+        </pre>
+      )}
+      {noOutput && !empty ? <p className="text-xs text-muted-foreground">{noOutput}</p> : null}
       {view.incomplete ? <p className="text-xs text-status-bad">The rest of the output couldn't be read.</p> : null}
       {view.gone ? <ErrorText text={view.gone} prefix="Can't read this run any more: " alert /> : null}
       {view.error ? (

@@ -60,11 +60,16 @@ func (q *Queries) DeleteAlertEventsBefore(ctx context.Context, createdAt types.D
 }
 
 const deleteAlertEventsByApp = `-- name: DeleteAlertEventsByApp :exec
-DELETE FROM alert_events WHERE app_id = $1
+DELETE FROM alert_events WHERE server_id = $1 AND app_id = $2
 `
 
-func (q *Queries) DeleteAlertEventsByApp(ctx context.Context, appID string) error {
-	_, err := q.db.ExecContext(ctx, deleteAlertEventsByApp, appID)
+type DeleteAlertEventsByAppParams struct {
+	ServerID string
+	AppID    string
+}
+
+func (q *Queries) DeleteAlertEventsByApp(ctx context.Context, arg DeleteAlertEventsByAppParams) error {
+	_, err := q.db.ExecContext(ctx, deleteAlertEventsByApp, arg.ServerID, arg.AppID)
 	return err
 }
 
@@ -108,11 +113,16 @@ func (q *Queries) DeleteAlertOverride(ctx context.Context, arg DeleteAlertOverri
 }
 
 const deleteAlertOverridesByApp = `-- name: DeleteAlertOverridesByApp :exec
-DELETE FROM alert_overrides WHERE app_id = $1
+DELETE FROM alert_overrides WHERE server_id = $1 AND app_id = $2
 `
 
-func (q *Queries) DeleteAlertOverridesByApp(ctx context.Context, appID string) error {
-	_, err := q.db.ExecContext(ctx, deleteAlertOverridesByApp, appID)
+type DeleteAlertOverridesByAppParams struct {
+	ServerID string
+	AppID    string
+}
+
+func (q *Queries) DeleteAlertOverridesByApp(ctx context.Context, arg DeleteAlertOverridesByAppParams) error {
+	_, err := q.db.ExecContext(ctx, deleteAlertOverridesByApp, arg.ServerID, arg.AppID)
 	return err
 }
 
@@ -149,11 +159,16 @@ func (q *Queries) DeleteAlertState(ctx context.Context, arg DeleteAlertStatePara
 }
 
 const deleteAlertStatesByApp = `-- name: DeleteAlertStatesByApp :exec
-DELETE FROM alert_states WHERE app_id = $1
+DELETE FROM alert_states WHERE server_id = $1 AND app_id = $2
 `
 
-func (q *Queries) DeleteAlertStatesByApp(ctx context.Context, appID string) error {
-	_, err := q.db.ExecContext(ctx, deleteAlertStatesByApp, appID)
+type DeleteAlertStatesByAppParams struct {
+	ServerID string
+	AppID    string
+}
+
+func (q *Queries) DeleteAlertStatesByApp(ctx context.Context, arg DeleteAlertStatesByAppParams) error {
+	_, err := q.db.ExecContext(ctx, deleteAlertStatesByApp, arg.ServerID, arg.AppID)
 	return err
 }
 

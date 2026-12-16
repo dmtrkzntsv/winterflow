@@ -25,12 +25,14 @@ type (
 	claimParams  = sqlitegen.GetDomainClaimParams
 	insertParams = sqlitegen.InsertAppDomainParams
 	namesParams  = sqlitegen.ListAppDomainNamesParams
+	scopeParams  = sqlitegen.DeleteAppDomainsByServerAppParams
 )
 
 type querier interface {
 	GetDomainClaim(ctx context.Context, db backend.DBTX, p claimParams) (claimRow, error)
 	InsertAppDomain(ctx context.Context, db backend.DBTX, p insertParams) error
 	DeleteAppDomainsByApp(ctx context.Context, db backend.DBTX, appID string) error
+	DeleteAppDomainsByServerApp(ctx context.Context, db backend.DBTX, p scopeParams) error
 	DeleteAppDomainsByServer(ctx context.Context, db backend.DBTX, serverID string) error
 	ListAppDomainsByServer(ctx context.Context, db backend.DBTX, serverID string) ([]domainRow, error)
 	ListAppDomainNames(ctx context.Context, db backend.DBTX, p namesParams) ([]string, error)
@@ -132,9 +134,10 @@ func (r *Repo) ReplaceForApp(ctx context.Context, appID, serverID string, ing *m
 	})
 }
 
-// DeleteForApp drops every row of the app.
-func (r *Repo) DeleteForApp(ctx context.Context, appID string) error {
-	return r.q.DeleteAppDomainsByApp(ctx, r.tx.Querier(ctx), appID)
+// DeleteForApp drops the app's rows on serverID (a delete addressed to one
+// server never touches another's).
+func (r *Repo) DeleteForApp(ctx context.Context, serverID, appID string) error {
+	return r.q.DeleteAppDomainsByServerApp(ctx, r.tx.Querier(ctx), scopeParams{ServerID: serverID, AppID: appID})
 }
 
 // ReplaceForServer rebuilds the whole server's index from the agent's

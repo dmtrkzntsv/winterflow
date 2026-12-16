@@ -183,7 +183,14 @@ func TestDeleteForAppAndReplaceForServer(t *testing.T) {
 	mustReplace(t, ctx, repo, app1, srv1, ingressOf(model.IngressDomain{Domain: "one.example.com", UpstreamPort: 81}))
 	mustReplace(t, ctx, repo, app2, srv1, ingressOf(model.IngressDomain{Domain: "two.example.com", UpstreamPort: 82}))
 
-	if err := repo.DeleteForApp(ctx, app1); err != nil {
+	// Addressed to another server, the delete removes nothing.
+	if err := repo.DeleteForApp(ctx, srv2, app1); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustListApp(t, ctx, repo, srv1, app1); len(got) != 1 {
+		t.Fatalf("other server's delete removed %v", got)
+	}
+	if err := repo.DeleteForApp(ctx, srv1, app1); err != nil {
 		t.Fatal(err)
 	}
 	list := mustListServer(t, ctx, repo, srv1)

@@ -5,6 +5,7 @@
 // of the API's copy.
 import { apiBase } from "@/config";
 import { AppStatusCode } from "@/context/apps-context-base";
+import { WaitTimeoutError } from "@/context/notifications-context-base";
 import { ApiError, apiFetch, createJsonClient, dispatchCommand, jsonPost, readApiError } from "@/lib/api";
 import type { ContainerStatusWire } from "@/lib/app-status";
 import { matchesPattern } from "@/lib/declared-variables";
@@ -17,7 +18,12 @@ export type CommandParam = {
   default?: string;
   pattern?: string;
   required: boolean;
+  // secret: a masked field, sent encrypted in secrets, never in params.
+  secret?: boolean;
 };
+
+// CommandEnv is one env entry of a declared command: {param} in value.
+export type CommandEnv = { name: string; value: string };
 
 // DeclaredCommand is one x-winterflow.commands entry (app.get's commands).
 export type DeclaredCommand = {
@@ -31,6 +37,7 @@ export type DeclaredCommand = {
   timeout_seconds?: number;
   confirm: boolean;
   params: CommandParam[] | null;
+  env?: CommandEnv[];
 };
 
 export type RunStatus = "starting" | "running" | "exited" | "timed_out" | "stopped" | "lost";
@@ -54,8 +61,21 @@ export type Run = {
   truncated: boolean;
   output_lost: boolean;
   started_by: string;
+  // started_by_user names the signed-in person (older records: absent).
+  started_by_user?: string;
   error?: string;
+  // variables: a raw run's env or a declared run's resolved env, secrets
+  // by name only.
+  variables?: RunVariable[];
 };
+
+// RunVariable is a variable as a run's record keeps it: a secret has no
+// value.
+export type RunVariable = { name: string; value?: string; secret: boolean };
+
+// HistoryRun is a run as the API's history keeps it (argv cut to 512
+// bytes, each variable value to 256).
+export type HistoryRun = Run & { server_id: string };
 
 // RunRead is a run's record and one output chunk from an offset. Offsets
 // count raw bytes: the next read starts at next_offset, never at a string
@@ -105,8 +125,8 @@ export const EXEC_LIMITS = {
 // one (service + argv); never both, and never user or workdir with a
 // declared command.
 export type RunRequest =
-  | { run_id: string; command: string; params?: Record<string, string> }
-  | { run_id: string; service: string; argv: string[] };
+  | { run_id: string; command: string; params?: Record<string, string>; secrets?: Record<string, string> }
+  | { run_id: string; service: string; argv: string[]; env?: { name: string; value: string; secret: boolean }[] };
 
 // Client waits, each a little past the API's own: a start up to 2 minutes,
 // a stop up to 4 (the agent answers within about 3.5, a wait for a kill
@@ -120,8 +140,29 @@ type WaitFor = Parameters<typeof dispatchCommand>[0];
 
 const appBody = (serverId: string, appId: string) => ({ server_id: serverId, app_id: appId });
 
+// A stop whose outcome is unknown (no answer in time, the request broke)
+// is looked for in the agent's run list: STOP_NO_ANSWER while the run reads
+// live there, STOP_UNCONFIRMED when the list could not be read. Neither is a
+// failure, so neither reads "Couldn't stop" (see stopErrorPrefix).
+export const STOP_NO_ANSWER = "No answer from the server: the stop may still be under way.";
+export const STOP_UNCONFIRMED = "The stop could not be confirmed: check the run again.";
+
+// stopErrorPrefix is what goes before a stop's error: nothing before the
+// notes above.
+export function stopErrorPrefix(text: string): string {
+  return text === STOP_NO_ANSWER || text === STOP_UNCONFIRMED ? "" : "Couldn't stop: ";
+}
+
 export function isLive(run: Pick<Run, "status">): boolean {
   return run.status === "starting" || run.status === "running";
+}
+
+// atLeastAsFar: record a of a run is at least as far as record b. An ended
+// record wins over a live one whatever their output; between two of the
+// same liveness the one with more output (or as much) is.
+export function atLeastAsFar(a: Pick<Run, "status" | "output_bytes">, b: Pick<Run, "status" | "output_bytes">): boolean {
+  if (isLive(a) !== isLive(b)) return !isLive(a);
+  return a.output_bytes >= b.output_bytes;
 }
 
 // runCommand starts a run. A refusal carries its HTTP status (an
@@ -151,19 +192,27 @@ export const DELIVERY_FAILED = "failed to deliver command to agent";
 // refusal.
 export const RUN_UNSURE = "the run's record could not be read; the command may have started";
 
+// RUN_GONE begins the agent's failure for a start whose call failed and
+// whose exec Docker then no longer knew (command.ExecRunGone): it may have
+// run, so not a refusal.
+export const RUN_GONE = "Docker no longer knows this command; it may have started";
+
+// START_UNSURE are the agent's failures that may have started the command.
+const START_UNSURE = [RUN_UNSURE, RUN_GONE];
+
 // startRefused tells a start that surely started nothing from one whose
 // outcome is unknown. Refused: the API's 4xx (it answers one only before
 // anything was sent: a bad request, an agent too old, signed out, not
 // allowed) or the agent's own failure, which it answers only for a start
-// that launched no process (but RUN_UNSURE). Anything else may have reached
-// the agent: a 5xx (the API's 503 is a dispatch that failed perhaps after
-// the publish), the hub's DELIVERY_FAILED, the agent's RUN_UNSURE, no
-// answer in time, a broken connection. Its
-// run id must be kept for the retry (the agent never starts one twice),
-// while a refused start's must not (its id may keep a lost record).
+// that launched no process (but START_UNSURE). Anything else may have
+// reached the agent: a 5xx (the API's 503 is a dispatch that failed perhaps
+// after the publish), the hub's DELIVERY_FAILED, the agent's RUN_UNSURE or
+// RUN_GONE, no answer in time, a broken connection. Its run id must be kept
+// for the retry (the agent never starts one twice), while a refused start's
+// must not (its id may keep a lost record).
 export function startRefused(e: unknown): boolean {
   if (e instanceof ApiError) return e.status < 500;
-  if (e instanceof AgentFailure) return e.message !== DELIVERY_FAILED && !e.message.startsWith(RUN_UNSURE);
+  if (e instanceof AgentFailure) return e.message !== DELIVERY_FAILED && !START_UNSURE.some((p) => e.message.startsWith(p));
   return false;
 }
 
@@ -194,9 +243,79 @@ export async function stopRun(waitFor: WaitFor, serverId: string, appId: string,
   })) as Run;
 }
 
+// stopUnknown: a stop that failed with e may have reached the agent all
+// the same (no answer in time, a broken connection, or a hub that could not
+// tell whether it delivered it), so the run has to be looked up.
+export function stopUnknown(e: unknown): boolean {
+  return e instanceof WaitTimeoutError || e instanceof TypeError || (e instanceof Error && e.message === DELIVERY_FAILED);
+}
+
 export async function getRuns(waitFor: WaitFor, serverId: string, appId: string): Promise<RunList> {
   const q = new URLSearchParams(appBody(serverId, appId));
   return (await dispatchCommand(waitFor, `${apiBase}/api/v1/app/exec/get-runs?${q}`, { method: "GET" })) as RunList;
+}
+
+// HISTORY_WAIT_MS bounds one history read: a hung read must not hold the
+// next.
+const HISTORY_WAIT_MS = 20_000;
+
+// getRunHistory reads one page of the API's stored runs (no agent asked):
+// live ones (live) or ended ones, newest first.
+export async function getRunHistory(
+  f: { serverId?: string; appId?: string; live: boolean; cursor?: string; limit?: number },
+  signal?: AbortSignal,
+): Promise<{ runs: HistoryRun[]; next_cursor: string }> {
+  const q = new URLSearchParams();
+  if (f.serverId) q.set("server_id", f.serverId);
+  if (f.appId) q.set("app_id", f.appId);
+  q.set("live", String(f.live));
+  if (f.cursor) q.set("cursor", f.cursor);
+  if (f.limit) q.set("limit", String(f.limit));
+  const ctl = new AbortController();
+  const stop = () => ctl.abort();
+  signal?.addEventListener("abort", stop);
+  const timer = setTimeout(stop, HISTORY_WAIT_MS);
+  try {
+    const out = await createJsonClient(apiBase).call<{ runs: HistoryRun[] | null; next_cursor: string }>(
+      `/api/v1/app/exec/get-history?${q}`,
+      { signal: ctl.signal },
+    );
+    return { runs: out.runs ?? [], next_cursor: out.next_cursor ?? "" };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
+  }
+}
+
+// NO_KEY_TEXT: the server's agent never reported its key.
+export const NO_KEY_TEXT = "This server has no encryption key yet, so secrets can't be sent";
+
+// getPublicKey reads the server's ECIES public key, to encrypt a run's
+// secrets for its agent.
+export async function getPublicKey(serverId: string): Promise<string> {
+  const path = `/api/v1/server/get-public-key?server_id=${encodeURIComponent(serverId)}`;
+  let key = "";
+  try {
+    key = (await createJsonClient(apiBase).call<{ public_key?: string }>(path)).public_key ?? "";
+  } catch (e) {
+    if (e instanceof ApiError && /public key unavailable/i.test(e.message)) throw new Error(NO_KEY_TEXT);
+    throw e;
+  }
+  if (!key) throw new Error(NO_KEY_TEXT);
+  return key;
+}
+
+// runWho names who started a run: the person, and the MCP client they used
+// ("ana@example.com via Claude Code"). Older records, without the person,
+// read as they are.
+export function runWho(run: Pick<Run, "started_by" | "started_by_user">): string {
+  const user = run.started_by_user;
+  if (!user) return run.started_by;
+  if (run.started_by.startsWith("mcp:")) {
+    const client = run.started_by.slice(4);
+    return `${user} via ${client === "session" || client === "" ? "MCP" : client}`;
+  }
+  return user;
 }
 
 export async function getSettings(serverId: string): Promise<CachedSettings> {
@@ -256,7 +375,7 @@ export function commandsHint({ hasExec, running }: { hasExec: boolean; running: 
 }
 
 // paramErrors are a declared command's values' problems by parameter, as
-// the agent checks them (xwinterflow ResolveArgv): an empty value is no
+// the agent checks them (xwinterflow Resolve): an empty value is no
 // value and takes the default; a required one needs either; a value must
 // match the pattern (checked as well as JavaScript can: see
 // matchesPattern); a value standing for a whole argument can't start
@@ -276,6 +395,20 @@ export function paramErrors(cmd: DeclaredCommand, values: Record<string, string>
 // a default (Run stays disabled until each has one).
 export function missingRequired(cmd: DeclaredCommand, values: Record<string, string>): boolean {
   return (cmd.params ?? []).some((p) => p.required && !(values[p.name] || p.default));
+}
+
+// PARAM_RE is a {param} in a declared command (xwinterflow placeholderRE).
+const PARAM_RE = /\{([a-z][a-z0-9_]{0,63})\}/g;
+
+// secretArgs are the secret parameters a declared command puts in its
+// command line, where the server's process list shows them.
+export function secretArgs(cmd: DeclaredCommand): string[] {
+  const secret = new Set((cmd.params ?? []).filter((p) => p.secret).map((p) => p.name));
+  const out: string[] = [];
+  for (const a of cmd.argv ?? []) {
+    for (const m of a.matchAll(PARAM_RE)) if (secret.has(m[1]) && !out.includes(m[1])) out.push(m[1]);
+  }
+  return out;
 }
 
 // runTitle names a run: its declared command, else its argv.

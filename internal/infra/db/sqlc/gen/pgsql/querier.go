@@ -47,23 +47,24 @@ type Querier interface {
 	CountUsers(ctx context.Context) (int64, error)
 	DeleteAccessToken(ctx context.Context, id string) error
 	DeleteAlertEventsBefore(ctx context.Context, createdAt types.DateTime) (int64, error)
-	DeleteAlertEventsByApp(ctx context.Context, appID string) error
+	DeleteAlertEventsByApp(ctx context.Context, arg DeleteAlertEventsByAppParams) error
 	DeleteAlertEventsUpTo(ctx context.Context, arg DeleteAlertEventsUpToParams) (int64, error)
 	DeleteAlertOverride(ctx context.Context, arg DeleteAlertOverrideParams) (int64, error)
-	DeleteAlertOverridesByApp(ctx context.Context, appID string) error
+	DeleteAlertOverridesByApp(ctx context.Context, arg DeleteAlertOverridesByAppParams) error
 	DeleteAlertRule(ctx context.Context, arg DeleteAlertRuleParams) (int64, error)
 	DeleteAlertState(ctx context.Context, arg DeleteAlertStateParams) error
-	DeleteAlertStatesByApp(ctx context.Context, appID string) error
+	DeleteAlertStatesByApp(ctx context.Context, arg DeleteAlertStatesByAppParams) error
 	DeleteAllRegistrations(ctx context.Context) error
-	DeleteApp(ctx context.Context, appID string) error
+	DeleteApp(ctx context.Context, arg DeleteAppParams) error
 	DeleteAppDomainsByApp(ctx context.Context, appID string) error
 	DeleteAppDomainsByServer(ctx context.Context, serverID string) error
+	DeleteAppDomainsByServerApp(ctx context.Context, arg DeleteAppDomainsByServerAppParams) error
 	DeleteDeadAccessTokens(ctx context.Context, arg DeleteDeadAccessTokensParams) (int64, error)
 	DeleteDeadOAuthGrants(ctx context.Context, arg DeleteDeadOAuthGrantsParams) (int64, error)
 	DeleteExpiredOAuthLoginStates(ctx context.Context, expiresAt types.DateTime) (int64, error)
 	DeleteIdentityByUserProvider(ctx context.Context, arg DeleteIdentityByUserProviderParams) (int64, error)
 	DeleteMetricSamplesBefore(ctx context.Context, arg DeleteMetricSamplesBeforeParams) (int64, error)
-	DeleteMetricSamplesByApp(ctx context.Context, appID string) error
+	DeleteMetricSamplesByApp(ctx context.Context, arg DeleteMetricSamplesByAppParams) error
 	DeleteNotificationChannel(ctx context.Context, arg DeleteNotificationChannelParams) (int64, error)
 	DeleteOAuthLoginState(ctx context.Context, stateHash string) (int64, error)
 	DeleteOAuthLoginStatesByLinkUser(ctx context.Context, linkUserID *string) (int64, error)
@@ -243,6 +244,13 @@ type Querier interface {
 	ListAlertEvents(ctx context.Context, arg ListAlertEventsParams) ([]AlertEvent, error)
 	ListAlertOverrides(ctx context.Context, organizationID string) ([]AlertOverride, error)
 	ListAlertRules(ctx context.Context, organizationID string) ([]AlertRule, error)
+	// The history pages: the runs on the servers of the user's organizations
+	// (the scope UserOwnsServer checks), newest first by started_at, server_id,
+	// app_id, run_id, after the cursor. One query per shape, so each reads its
+	// own index and stops at the limit.
+	// One app's ended runs, from idx_command_runs_app_started. The caller turns
+	// the cursor into a (started_at, run_id) bound for this app.
+	ListAppCommandRuns(ctx context.Context, arg ListAppCommandRunsParams) ([]CommandRun, error)
 	ListAppDomainNames(ctx context.Context, arg ListAppDomainNamesParams) ([]string, error)
 	ListAppDomainsByServer(ctx context.Context, serverID string) ([]AppDomain, error)
 	ListAppIDsByServer(ctx context.Context, serverID string) ([]string, error)
@@ -257,11 +265,18 @@ type Querier interface {
 	// Times are stored to the second, so a lease ending now counts as ended
 	// (<=): a parked rollout is due on the poll that follows its park.
 	ListClaimableRollouts(ctx context.Context, leaseUntil *types.DateTime) ([]string, error)
+	// Ended runs of every server, or of one (an empty server id is no filter),
+	// read newest first from idx_command_runs_ended.
+	ListEndedCommandRuns(ctx context.Context, arg ListEndedCommandRunsParams) ([]CommandRun, error)
 	ListFeaturesByUser(ctx context.Context, userID string) ([]ServerFeature, error)
 	ListFiringAlertStates(ctx context.Context) ([]ListFiringAlertStatesRow, error)
 	// The 'local' rows are the email+password accounts' own marker, not a
 	// linked provider: the identity lists and counts leave them out.
 	ListIdentitiesByUser(ctx context.Context, userID string) ([]UserConnectedAccount, error)
+	ListLiveCommandRunKeys(ctx context.Context, serverID string) ([]ListLiveCommandRunKeysRow, error)
+	// Live runs, from idx_command_runs_live (few rows, sorted here). An empty
+	// server or app id is no filter.
+	ListLiveCommandRuns(ctx context.Context, arg ListLiveCommandRunsParams) ([]CommandRun, error)
 	ListLiveTemplateInstances(ctx context.Context, orgID string) ([]TemplateInstance, error)
 	ListMetricSamples(ctx context.Context, arg ListMetricSamplesParams) ([]MetricSample, error)
 	ListMetricSamplesInRange(ctx context.Context, arg ListMetricSamplesInRangeParams) ([]MetricSample, error)
@@ -310,6 +325,11 @@ type Querier interface {
 	// own servers, oldest first: what a template_upgrade rollout of the org may
 	// still touch.
 	ListUpgradableInstances(ctx context.Context, arg ListUpgradableInstancesParams) ([]TemplateInstance, error)
+	// The history of app command runs (command_runs).
+	// LockAppOnServer reads the app's row on the server inside a run write's
+	// transaction: it is the existence check and serializes the writes (and
+	// the pruning) of one app.
+	LockAppOnServer(ctx context.Context, arg LockAppOnServerParams) (string, error)
 	// LockHubCertificates serializes Trust per hub id: a transaction-scoped
 	// advisory lock, so two concurrent Trusts of one hub id cannot both leave
 	// their certificate active (each would miss the other's uncommitted row).
@@ -338,12 +358,15 @@ type Querier interface {
 	// inserts that only reference the user (KEY SHARE) unblocked.
 	LockUserOAuthGrants(ctx context.Context, userID string) (string, error)
 	MarkAlertDefaultsSeeded(ctx context.Context, organizationID string) (int64, error)
+	MarkCommandRunLost(ctx context.Context, arg MarkCommandRunLostParams) (int64, error)
 	MarkEnrollmentFailed(ctx context.Context, enrollmentID string) error
 	MarkOAuthClientUsed(ctx context.Context, arg MarkOAuthClientUsedParams) error
 	MarkStaleCommandResults(ctx context.Context, arg MarkStaleCommandResultsParams) (int64, error)
 	// A save the agent confirmed; a deleted or unlinked row stays as it is.
 	MarkTemplateInstanceSaved(ctx context.Context, arg MarkTemplateInstanceSavedParams) error
 	PruneCommandResults(ctx context.Context, finishedAt *types.DateTime) (int64, error)
+	// Deletes the app's ended runs beyond the newest keep.
+	PruneCommandRuns(ctx context.Context, arg PruneCommandRunsParams) (int64, error)
 	PruneEnrollments(ctx context.Context, arg PruneEnrollmentsParams) error
 	PruneHubJoinTokens(ctx context.Context, arg PruneHubJoinTokensParams) error
 	// Keeps the newest ended rollouts of a scope.
@@ -436,6 +459,10 @@ type Querier interface {
 	UpsertAlertOverride(ctx context.Context, arg UpsertAlertOverrideParams) error
 	UpsertApp(ctx context.Context, arg UpsertAppParams) error
 	UpsertCapability(ctx context.Context, arg UpsertCapabilityParams) error
+	// A later start replaces the row; the same start is overwritten by an
+	// ended record, and by a live one only while the row is live; an earlier
+	// start changes nothing.
+	UpsertCommandRun(ctx context.Context, arg UpsertCommandRunParams) error
 	UpsertFeature(ctx context.Context, arg UpsertFeatureParams) error
 	UpsertServerDomain(ctx context.Context, arg UpsertServerDomainParams) error
 	// The server_settings mirror (each agent's settings file, as it answered).

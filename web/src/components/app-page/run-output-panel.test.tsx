@@ -248,14 +248,61 @@ describe("RunOutputPanel", () => {
     expect(offsets()).toHaveLength(n);
   });
 
-  it("stops reading a run the agent no longer has, or the API refuses, and says so", async () => {
+  it("output no longer kept: shows the record of a run the agent no longer has, and stops reading", async () => {
     waitFor_.mockResolvedValue({ status: 1, error: "exec.get: no such run" } as Notification);
-    const first = renderPanel();
+    renderPanel({ initial: { ...RUN, status: "exited", exit_code: 0, ended_at: "2026-12-14T10:00:04Z" } });
     await flush();
-    expect(screen.getByText(/Can't read this run any more: exec.get: no such run/)).toBeInTheDocument();
+    expect(screen.getByText("The output of this run is no longer kept")).toBeInTheDocument();
+    expect(screen.queryByText(/Can't read this run any more/)).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "php occ files:scan" })).toBeInTheDocument();
+    expect(screen.getByText("Exit 0 · 4 s")).toBeInTheDocument();
+    expect(screen.queryByText("No output.")).not.toBeInTheDocument();
     await flush(120_000);
     expect(offsets()).toEqual([0]);
-    first.unmount();
+  });
+
+  it("reads nothing from an offline server and says why, then reads once it is back", async () => {
+    waitFor_.mockResolvedValue(read({ output: "hi", next_offset: 2, run: { status: "exited", exit_code: 0, output_bytes: 2 } }));
+    const { rerender } = renderPanel({ online: false });
+    await flush(120_000);
+    expect(screen.getByText("The server is offline, so the output can't be read")).toBeInTheDocument();
+    expect(offsets()).toEqual([]);
+    rerender(
+      wrap(<RunOutputPanel serverId="srv-1" appId="a1" initial={RUN} online stopping={false} stopError="" canStop onStop={() => {}} onClose={() => {}} onRun={() => {}} />),
+    );
+    await flush();
+    expect(offsets()).toEqual([0]);
+    expect(screen.queryByText("The server is offline, so the output can't be read")).not.toBeInTheDocument();
+  });
+
+  it("shows who started the run and its variables, a secret by name only", () => {
+    waitFor_.mockReturnValue(new Promise(() => {}));
+    renderPanel({
+      initial: {
+        ...RUN,
+        started_by: "mcp:Claude Code",
+        started_by_user: "ana@example.com",
+        variables: [
+          { name: "USER", value: "ana", secret: false },
+          { name: "PASS", secret: true },
+        ],
+      },
+    });
+    expect(screen.getByText("ana@example.com via Claude Code")).toBeInTheDocument();
+    const vars = screen.getByRole("list", { name: "Variables" });
+    expect(vars).toHaveTextContent("USER=ana");
+    expect(vars).toHaveTextContent("PASS (secret)");
+  });
+
+  it("cuts a long variable value it shows", () => {
+    waitFor_.mockReturnValue(new Promise(() => {}));
+    renderPanel({ initial: { ...RUN, variables: [{ name: "BIG", value: "v".repeat(5000), secret: false }] } });
+    const shown = screen.getByRole("list", { name: "Variables" }).textContent ?? "";
+    expect(shown.length).toBeLessThan(200);
+    expect(shown.endsWith("…")).toBe(true);
+  });
+
+  it("stops reading a run the API refuses, and says so", async () => {
     for (const status of [401, 403, 404]) {
       api = fakeAPI({ "/api/v1/app/exec/get-run": Object.assign(new Error("refused " + status), { status }) });
       const panel = renderPanel();
@@ -326,5 +373,11 @@ describe("RunOutputPanel", () => {
     );
     expect(screen.getByRole("button", { name: "Stopping…" })).toBeDisabled();
     expect(screen.getByText(/kill failed: no such process/)).toBeInTheDocument();
+  });
+
+  it("shows no stop note beside a run that reads ended", () => {
+    waitFor_.mockReturnValue(new Promise(() => {}));
+    renderPanel({ initial: { ...RUN, status: "stopped", ended_at: "2026-12-14T10:01:00Z" }, stopError: "kill failed: no such process" });
+    expect(screen.queryByText(/kill failed: no such process/)).not.toBeInTheDocument();
   });
 });

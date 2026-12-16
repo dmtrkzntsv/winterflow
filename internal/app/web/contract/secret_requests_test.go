@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	hsecretreq "winterflow/internal/app/web/handler/secretreq"
+	"winterflow/internal/domain/model"
 	"winterflow/pkg/crypto/cryptotest"
 )
 
@@ -22,7 +23,7 @@ func TestSecretRequestRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	req, raw, err := e.deps.SecretRequests.Create(e.dbCtx(t), owner.userID, sid, nil, []string{"API_KEY", "DB_PASSWORD"},
-		map[string]string{"API_KEY": "from the dashboard"}, "for paperless")
+		map[string]string{"API_KEY": "from the dashboard"}, "for paperless", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,8 +31,19 @@ func TestSecretRequestRoutes(t *testing.T) {
 	var v hsecretreq.RequestView
 	owner.get(t, "/api/v1/secret-request/view", url.Values{"token": {raw}}).expect(t, http.StatusOK).data(t, &v)
 	if v.ServerID != sid || v.PublicKey != "BASE64POINT" || len(v.Names) != 2 || v.Notes["API_KEY"] != "from the dashboard" ||
-		v.Message != "for paperless" || v.AppID != "" || v.ExpiresAt.IsZero() {
+		v.Message != "for paperless" || v.AppID != "" || v.ExpiresAt.IsZero() || v.Purpose != "save" {
 		t.Fatalf("view = %+v", v)
+	}
+	// A run's request says so, and may ask for a parameter.
+	app := "app-1"
+	_, rawRun, err := e.deps.SecretRequests.Create(e.dbCtx(t), owner.userID, sid, &app, []string{"password"}, nil, "", model.SecretForRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vr hsecretreq.RequestView
+	owner.get(t, "/api/v1/secret-request/view", url.Values{"token": {rawRun}}).expect(t, http.StatusOK).data(t, &vr)
+	if vr.Purpose != "run" || vr.AppID != app || len(vr.Names) != 1 || vr.Names[0] != "password" {
+		t.Fatalf("view of a run's request = %+v", vr)
 	}
 
 	// Another org's member sees what an unknown token shows.

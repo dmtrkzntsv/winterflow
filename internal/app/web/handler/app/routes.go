@@ -174,6 +174,15 @@ func (h *Handler) Routes(api.Guards) []api.Route {
 			Query: AppQuery{}, Accepted: true, Result: command.ExecListResponse{}, Errors: server,
 		},
 		{
+			Method: http.MethodGet, Path: "/api/v1/app/exec/get-history", Handler: h.GetRunHistory, Auth: api.User,
+			Summary: "The command history of the caller's servers from the API's database, newest first", Tag: "apps",
+			Description: "Answers without asking an agent, so a server that is offline is listed too. `live=true` lists " +
+				"the runs still running, else the ended ones (newest 1,000 per app); a page that shows both asks twice. " +
+				"A `command_run` event on the notification stream says when to read again. A run's output stays on " +
+				"its agent (get-run).",
+			Query: RunHistoryQuery{}, Response: RunHistoryResponse{}, Errors: server,
+		},
+		{
 			Method: http.MethodGet, Path: "/api/v1/domain/get-domains", Handler: h.GetDomains, Auth: api.User,
 			Summary: "A server's domains from the API's index (no agent round-trip)", Tag: "domains",
 			Query: api.ServerQuery{}, Response: GetDomainsResponse{}, Errors: server,

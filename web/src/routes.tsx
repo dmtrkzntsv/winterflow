@@ -8,6 +8,7 @@ import { SettingsIndex, SettingsLayout } from "@/layouts/settings-layout";
 import {
   INBOX_PATH,
   NEW_TEMPLATE_PATH,
+  RUNS_PATH,
   SETTINGS_PATH,
   TEMPLATES_PATH,
   legacyAlertsTarget,
@@ -23,6 +24,7 @@ import MonitoringPage from "@/pages/monitoring";
 import NewAppPage from "@/pages/new-app";
 import OrgMembersPage from "@/pages/org-members";
 import OrgTemplatesPage from "@/pages/org-templates";
+import RunsPage from "@/pages/runs";
 import {
   ServerDockerPage,
   ServerDomainsPage,
@@ -80,6 +82,7 @@ export const appRoutes: RouteObject[] = [
     ],
   },
   { path: INBOX_PATH, element: <InboxPage /> },
+  { path: RUNS_PATH, element: <RunsPage /> },
   { path: TEMPLATES_PATH, element: <OrgTemplatesPage /> },
   { path: NEW_TEMPLATE_PATH, element: <TemplatePage /> },
   { path: `${TEMPLATES_PATH}/:templateId`, element: <TemplatePage /> },

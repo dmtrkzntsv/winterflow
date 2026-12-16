@@ -29,11 +29,16 @@ func (q *Queries) DeleteMetricSamplesBefore(ctx context.Context, arg DeleteMetri
 }
 
 const deleteMetricSamplesByApp = `-- name: DeleteMetricSamplesByApp :exec
-DELETE FROM metric_samples WHERE app_id = ?
+DELETE FROM metric_samples WHERE server_id = ? AND app_id = ?
 `
 
-func (q *Queries) DeleteMetricSamplesByApp(ctx context.Context, appID string) error {
-	_, err := q.db.ExecContext(ctx, deleteMetricSamplesByApp, appID)
+type DeleteMetricSamplesByAppParams struct {
+	ServerID string
+	AppID    string
+}
+
+func (q *Queries) DeleteMetricSamplesByApp(ctx context.Context, arg DeleteMetricSamplesByAppParams) error {
+	_, err := q.db.ExecContext(ctx, deleteMetricSamplesByApp, arg.ServerID, arg.AppID)
 	return err
 }
 

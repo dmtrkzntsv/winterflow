@@ -66,6 +66,9 @@ const (
 	// EventVarsReloaded reports one app's shared-variable reload outcome
 	// (payload: command.VarsReloadedPayload without server_id).
 	EventVarsReloaded EventKind = "vars.reloaded"
+	// EventExecRun reports one change of an app command run, with the run
+	// registry's revision (payload: command.ExecRunEvent).
+	EventExecRun EventKind = "exec.run"
 )
 
 // EventMessage is the events-queue payload: an unsolicited event from a server's

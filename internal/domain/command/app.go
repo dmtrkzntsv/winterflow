@@ -249,7 +249,8 @@ type GetAppsStatusResponse struct {
 	// VarsRevision is the agent's shared-variables snapshot revision. Nil
 	// from agents that predate shared variables: the API never drift-pushes
 	// vars.sync to those.
-	VarsRevision *int64 `json:"vars_revision,omitempty"`
+	VarsRevision *int64   `json:"vars_revision,omitempty"`
+	RunsRev      *RunsRev `json:"runs_rev,omitempty"`
 }
 
 // AppsStatusPayload is the payload of an apps_status SSE notification

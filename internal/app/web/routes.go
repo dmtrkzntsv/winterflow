@@ -147,12 +147,16 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 	var (
 		features    port.ServerFeatures
 		credentials happ.CredentialReader
+		history     port.CommandRunRepository
 	)
 	if d.ServerRepository != nil {
 		features = d.ServerRepository
 	}
 	if d.UserService != nil {
 		credentials = d.UserService
+	}
+	if d.CommandRunRepository != nil {
+		history = d.CommandRunRepository
 	}
 	appsAPI := happ.NewHandler(&happ.Deps{
 		Logger:                  d.Log,
@@ -166,6 +170,7 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		Instances:               d.TemplateRepository,
 		Features:                features,
 		Users:                   credentials,
+		CommandRuns:             history,
 	})
 	dockerAPI := hdocker.NewHandler(&hdocker.Deps{
 		Logger:            d.Log,

@@ -78,6 +78,10 @@ func (r *Repo) Create(ctx context.Context, req model.SecretRequest, tokenHash st
 	if req.AppID != "" {
 		appID = &req.AppID
 	}
+	purpose := req.Purpose
+	if purpose == "" {
+		purpose = model.SecretForSave
+	}
 	return r.q.InsertSecretRequest(ctx, r.tx.Querier(ctx), insertParams{
 		ID:        req.ID,
 		OrgID:     req.OrgID,
@@ -90,6 +94,7 @@ func (r *Repo) Create(ctx context.Context, req model.SecretRequest, tokenHash st
 		TokenHash: tokenHash,
 		CreatedAt: types.DateTime(req.CreatedAt),
 		ExpiresAt: types.DateTime(req.ExpiresAt),
+		Purpose:   string(purpose),
 	})
 }
 
@@ -179,6 +184,7 @@ func hydrate(got row, err error) (model.SecretRequest, error) {
 		ServerID:  got.ServerID,
 		CreatedBy: got.CreatedBy,
 		Message:   got.Message,
+		Purpose:   model.SecretPurpose(got.Purpose),
 		Status:    model.SecretRequestStatus(got.Status),
 		CreatedAt: got.CreatedAt.Time(),
 		ExpiresAt: got.ExpiresAt.Time(),

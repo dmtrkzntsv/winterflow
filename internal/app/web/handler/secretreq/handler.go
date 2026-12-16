@@ -53,6 +53,7 @@ type RequestView struct {
 	ServerName string            `json:"server_name"`
 	AppID      string            `json:"app_id" description:"Empty for a new app."`
 	AppName    string            `json:"app_name" description:"Empty for a new app, or an app the API does not list yet."`
+	Purpose    string            `json:"purpose" enum:"save,run" description:"What the values are for: save (an app's secret variables) or run (one run of a command in the app)."`
 	Names      []string          `json:"names" description:"The secret variables asked for, one field each."`
 	Notes      map[string]string `json:"notes" description:"The agent's note per name (plain text)."`
 	Message    string            `json:"message" description:"The agent's message (plain text)."`
@@ -112,7 +113,7 @@ func (h *Handler) View(w http.ResponseWriter, r *http.Request) {
 		h.d.Logger.Warn("secret request: no public key for the server", "server_id", v.ServerID, "error", err)
 	}
 	webutil.Success(w, "", RequestView{
-		ServerID: v.ServerID, ServerName: v.ServerName, AppID: v.AppID, AppName: v.AppName,
+		ServerID: v.ServerID, ServerName: v.ServerName, AppID: v.AppID, AppName: v.AppName, Purpose: string(v.Purpose),
 		Names: v.Names, Notes: v.Notes, Message: v.Message, ExpiresAt: v.ExpiresAt, PublicKey: key,
 	})
 }

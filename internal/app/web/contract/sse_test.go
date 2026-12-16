@@ -189,14 +189,15 @@ func (c *client) failWith(t *testing.T, k call, msg string) {
 }
 
 // TestServerSettingsEventReachesTheOrganization: once the copy of a
-// server's settings holds the rev its agent announced, the members of the
-// server's organization hear of it, and nobody else.
+// server's settings holds the rev its agent announced, every member of the
+// server's organization hears of it, and nobody else.
 func TestServerSettingsEventReachesTheOrganization(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	owner := e.claim(t)
 	sid := owner.serverID(t)
 	e.seedServerSettings(t, sid)
+	member := owner.member(t)
 	foreign := e.foreignServer(t)
 	e.seedServerSettings(t, foreign)
 	mallory := e.newClient()
@@ -239,6 +240,7 @@ func TestServerSettingsEventReachesTheOrganization(t *testing.T) {
 	answer(first)
 	announce(sid, first)
 	awaitEvent(t, owner, "server_settings of the owner's server", about(sid))
+	awaitEvent(t, member, "server_settings of the member's server", about(sid))
 	announce(foreign, first)
 	awaitEvent(t, mallory, "server_settings of her server", about(foreign))
 	if count(mallory, about(sid)) != 0 {

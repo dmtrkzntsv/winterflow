@@ -322,9 +322,10 @@ func TestLateAnswerRepaired(t *testing.T) {
 	h.settle()
 	h.want(1, 1)
 
+	ctx := dbtest.Ctx(t)
 	h.mu.Lock()
 	h.beforeReconcile = func() {
-		if err := h.raw.Put(dbtest.Ctx(t), ssSrv, settingsAnswer("r1")); err != nil {
+		if err := h.raw.Put(ctx, ssSrv, settingsAnswer("r1")); err != nil {
 			t.Error(err)
 		}
 	}
@@ -450,33 +451,39 @@ func TestDowngradeForgets(t *testing.T) {
 // Prune forgets servers silent for a day and servers that are gone, but
 // not one whose read runs.
 func TestWatchPrunes(t *testing.T) {
-	h := newSettingsHarness(t, newSettingsDB(t), time.Minute)
+	d := newSettingsDB(t)
+	silent, deleted, reading, fresh := dbtest.ID(12), dbtest.ID(13), dbtest.ID(14), dbtest.ID(15)
+	for _, id := range []string{silent, deleted, reading, fresh} {
+		dbtest.Exec(t, d, `INSERT INTO servers (server_id, organization_id, name, created_at) VALUES (?, ?, 'box', ?)`,
+			id, ssOrg, types.NewDateTime())
+	}
+	h := newSettingsHarness(t, d, time.Minute)
 	clock := &runsClock{t: time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)}
 	h.w.now = clock.now
-	gone := map[string]bool{"deleted": true}
+	gone := map[string]bool{deleted: true}
 	h.w.exists = func(_ context.Context, id string) (bool, error) { return !gone[id], nil }
 	ctx := dbtest.Ctx(t)
 	h.agent.set("r1", "")
-	for _, id := range []string{"silent", "deleted"} {
+	for _, id := range []string{silent, deleted} {
 		h.w.event(ctx, id, command.AgentSettingsEvent{Rev: "r1"})
 	}
 	h.w.wg.Wait()
 	h.agent.set("", "")
-	h.w.event(ctx, "reading", command.AgentSettingsEvent{Rev: "r1"})
+	h.w.event(ctx, reading, command.AgentSettingsEvent{Rev: "r1"})
 	waitFor(t, "the read", func() bool {
 		h.w.mu.Lock()
 		defer h.w.mu.Unlock()
-		return h.w.servers["reading"].reading
+		return h.w.servers[reading].reading
 	})
 	clock.add(23 * time.Hour)
-	h.w.event(ctx, "fresh", command.AgentSettingsEvent{Rev: "r1"})
+	h.w.event(ctx, fresh, command.AgentSettingsEvent{Rev: "r1"})
 	clock.add(2 * time.Hour)
 	if err := h.w.prune(ctx); err != nil {
 		t.Fatal(err)
 	}
 	h.w.mu.Lock()
 	defer h.w.mu.Unlock()
-	for id, want := range map[string]bool{"silent": false, "deleted": false, "reading": true, "fresh": true} {
+	for id, want := range map[string]bool{silent: false, deleted: false, reading: true, fresh: true} {
 		if _, ok := h.w.servers[id]; ok != want {
 			t.Errorf("%s kept: %v, want %v", id, ok, want)
 		}

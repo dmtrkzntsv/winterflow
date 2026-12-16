@@ -39,7 +39,9 @@ func HostCapabilities(diskPath string) map[string]string {
 // binary's embedded agent included. exec means the agent knows the exec
 // commands and the x-winterflow commands key, whatever its Docker endpoint:
 // on one it cannot use, the commands answer why. exec_env adds variables
-// and secrets for a run, exec.run events and exec.history.
+// and secrets for a run, exec.run events and exec.history. settings_server
+// means the agent knows the backups, monitoring, ports and ingress settings.
+// ingress is whether the proxy runs at registration.
 func Features(ingressEnabled bool) map[string]bool {
 	return map[string]bool{
 		"can_install":           true,
@@ -50,5 +52,7 @@ func Features(ingressEnabled bool) map[string]bool {
 		command.FeatureExec:     true,
 		command.FeatureSettings: true,
 		command.FeatureExecEnv:  true,
+
+		command.FeatureSettingsServer: true,
 	}
 }

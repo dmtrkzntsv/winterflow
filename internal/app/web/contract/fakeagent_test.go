@@ -417,11 +417,43 @@ func defaultScript(typ command.Type) script {
 		}
 	case command.TypeSettingsSave:
 		return func(raw json.RawMessage) reply {
+			in := decode[command.SettingsSaveRequest](raw)
 			s := command.Settings{Exec: command.DefaultExecSettings()}
-			if in := decode[command.SettingsSaveRequest](raw); in.Exec != nil {
+			if in.Exec != nil {
 				s.Exec = *in.Exec
 			}
-			return reply{Payload: command.SettingsResponse{Settings: s}}
+			if !in.ServerSections() {
+				// An exec save answers as an agent without the server sections.
+				return reply{Payload: command.SettingsResponse{Settings: s}}
+			}
+			// Otherwise the answer holds each section saved, its base and
+			// the running state, named by rev.
+			out := command.SettingsResponse{Bases: map[string]string{}, Problems: []command.Problem{},
+				Monitoring: &command.MonitoringStatus{}, Ingress: &command.IngressStatus{HTTPPort: 80, HTTPSPort: 443}}
+			if in.Backups != nil {
+				b := command.BackupSettings(*in.Backups)
+				s.Backups, out.Bases["backups"] = &b, "base-backups"
+			}
+			if in.Monitoring != nil {
+				m := command.MonitoringSettings(*in.Monitoring)
+				s.Monitoring, out.Bases["monitoring"] = &m, "base-monitoring"
+				out.Monitoring = &command.MonitoringStatus{Metrics: m.Enabled, DiskScan: m.Enabled && m.DiskIntervalMinutes > 0}
+			}
+			if in.Ports != nil {
+				p := command.PortSettings(*in.Ports)
+				s.Ports, out.Bases["ports"] = &p, "base-ports"
+			}
+			if in.Ingress != nil {
+				i := command.IngressSettings(*in.Ingress)
+				s.Ingress, out.Bases["ingress"] = &i, "base-ingress"
+				out.Ingress.Running = i.Enabled
+				if i.Enabled {
+					out.Problems = append(out.Problems, command.Problem{ID: "ingress.port", Section: "ingress",
+						Key: "enabled", Severity: command.SeverityWarning, Message: "Port 80 is slow to answer."})
+				}
+			}
+			out.Settings = s
+			return reply{Payload: out.WithRev()}
 		}
 	}
 	return func(json.RawMessage) reply { return reply{Err: "fake agent: unsupported command type " + string(typ)} }

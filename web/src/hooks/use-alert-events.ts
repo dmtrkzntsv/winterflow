@@ -1,8 +1,9 @@
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 
 import { NotificationsContext } from "@/context/notifications-context-base";
 import { alertsGet } from "@/hooks/use-alerts";
-import { ALERT_NOTIFICATION, type AlertEvent } from "@/lib/alerts";
+import { ALERT_NOTIFICATION, SETTINGS_NOTIFICATION, type AlertEvent } from "@/lib/alerts";
+import { oneAtATime, READ_DEADLINE_MS, withDeadline } from "@/lib/one-at-a-time";
 
 type Page = { events: AlertEvent[] | null; next_cursor: string };
 
@@ -30,9 +31,11 @@ function eventParams(kind: EventKindFilter, serverId: string | null, cursor: str
 // and server and paged by the API's cursor. A filter change starts over. A
 // response to an older request (filters changed meanwhile) is dropped
 // instead of overwriting the newer list. While mounted, every "alert"
-// notification reads the first page again and puts the events not shown
-// yet on top (also while the first page itself is still loading: the two are
-// joined by id). The loaded pages and the cursor stay, and there is no
+// notification and every server_settings event (a settings problem another
+// API process recorded) reads the first page again, one read at a time
+// with one more for a burst, and puts the events not shown yet on top
+// (also while the first page itself is still loading: the two are joined
+// by id). The loaded pages and the cursor stay, and there is no
 // polling. Until the first page of the current filters is in, the hook shows
 // no events, never the previous filters' list. A live read that lands before
 // any first page did (that one failed, or is still on its way) is the first
@@ -54,6 +57,10 @@ export function useAlertEvents(kind: EventKindFilter, serverId: string | null): 
   // is the loaded pages' (a live read leaves it alone; without one, the
   // live read's cursor is the only way on).
   const paged = useRef(false);
+  // shownKey names the filters the last first-page load was for. A live
+  // read made for other filters (one queued before they changed) reads
+  // nothing and changes nothing.
+  const shownKey = useRef(key);
 
   const load = useCallback(
     async (after: string) => {
@@ -63,6 +70,7 @@ export function useAlertEvents(kind: EventKindFilter, serverId: string | null): 
         // its cursor) go at once, so they never show under the new filter,
         // not even when this read fails.
         generation.current++;
+        shownKey.current = key;
         paged.current = false;
         setListKey(key);
         setEvents([]);
@@ -97,10 +105,13 @@ export function useAlertEvents(kind: EventKindFilter, serverId: string | null): 
   }, [load]);
 
   const mergeNewest = useCallback(async () => {
+    if (shownKey.current !== key) return;
     const gen = generation.current;
     try {
-      const page = await alertsGet<Page>("get-events", eventParams(kind, serverId, ""));
-      if (gen !== generation.current) return;
+      const page = await withDeadline(READ_DEADLINE_MS, (signal) =>
+        alertsGet<Page>("get-events", eventParams(kind, serverId, ""), signal),
+      );
+      if (gen !== generation.current || shownKey.current !== key) return;
       setEvents((prev) => {
         const known = new Set(prev.map((e) => e.id));
         const fresh = (page.events ?? []).filter((e) => !known.has(e.id));
@@ -114,15 +125,16 @@ export function useAlertEvents(kind: EventKindFilter, serverId: string | null): 
     } catch {
       // A live update is best effort: the list stays as it is.
     }
-  }, [kind, serverId]);
+  }, [kind, serverId, key]);
 
+  const liveRead = useMemo(() => oneAtATime(mergeNewest), [mergeNewest]);
   const subscribe = useContext(NotificationsContext)?.subscribe;
   useEffect(() => {
     if (!subscribe) return;
     return subscribe((n) => {
-      if (n.type === ALERT_NOTIFICATION) void mergeNewest();
+      if (n.type === ALERT_NOTIFICATION || n.type === SETTINGS_NOTIFICATION) void liveRead();
     });
-  }, [subscribe, mergeNewest]);
+  }, [subscribe, liveRead]);
 
   const loadMore = useCallback(() => {
     if (cursor) void load(cursor);

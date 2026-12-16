@@ -81,6 +81,16 @@ func (r *Repository) backupStorage(appID, name string) (store.Store, string, err
 	return st, layout.Folder(appID, name), err
 }
 
+// expiryDays is the retention that deletion dates are computed from: 0 (no
+// date) while it can't be read cleanly, since nothing is deleted then.
+func (r *Repository) expiryDays() int {
+	days, clean := r.settings.Retention()
+	if !clean {
+		return 0
+	}
+	return days
+}
+
 // ListRestorePoints lists a backup's complete restore points, newest first
 // (30 seconds; on request only).
 func (r *Repository) ListRestorePoints(ctx context.Context, appID, name string) ([]command.RestorePoint, error) {
@@ -93,9 +103,10 @@ func (r *Repository) ListRestorePoints(ctx context.Context, appID, name string) 
 		if err != nil {
 			return nil, err
 		}
+		days := r.expiryDays()
 		out := []command.RestorePoint{}
 		for _, p := range layout.Complete(points) {
-			out = append(out, p.Info(r.cfg.GetBackupRetentionDays()))
+			out = append(out, p.Info(days))
 		}
 		return out, nil
 	})

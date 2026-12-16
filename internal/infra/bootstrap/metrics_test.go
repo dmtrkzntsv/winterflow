@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
 
+	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/metrics"
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/dbtest"
@@ -212,5 +214,155 @@ func TestWireCoreStoresMetricsEvents(t *testing.T) {
 			t.Fatalf("sample not stored: %+v, %v", got, err)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// settingsEvent is an agent.settings event with the flags given.
+func settingsEvent(t *testing.T, metricsOn, diskScanOn bool) bus.EventMessage {
+	t.Helper()
+	body, err := json.Marshal(command.AgentSettingsEvent{Rev: "r1", Metrics: metricsOn, DiskScan: diskScanOn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bus.EventMessage{ServerID: "srv-1", Kind: bus.EventAgentSettings, Payload: body}
+}
+
+// A sample that comes after the agent said metrics are off is a heartbeat
+// only: not stored, not the latest, not evaluated.
+func TestMonitoringOffIgnoresLateSample(t *testing.T) {
+	sink, _ := newTestSink(&recorder{}, nil)
+	store, obs := &fakeMetricsStore{}, &fakeObserver{}
+	sink.metrics, sink.latest, sink.alerts = store, metrics.NewLatestStore(), obs
+	var log []string
+	hooks := &settingsHooks{log: &log}
+	sink.settings = hooks
+	ctx := context.Background()
+	cpu := 42.0
+	first := time.Now().Add(-2 * time.Minute).Unix()
+	sink.handle(ctx, metricsEvent(t, metrics.Sample{TS: first, Server: metrics.ServerSample{CPU: &cpu}}))
+
+	sink.handle(ctx, settingsEvent(t, false, false))
+	sink.handle(ctx, metricsEvent(t, metrics.Sample{TS: time.Now().Unix(), Server: metrics.ServerSample{CPU: &cpu}}))
+	if len(store.calls) != 1 {
+		t.Fatalf("inserts = %d", len(store.calls))
+	}
+	if l, _ := sink.latest.Get("srv-1"); l.At.Unix() != first {
+		t.Fatalf("latest moved to %v", l.At)
+	}
+	want := []string{"metrics:srv-1", "monitoring:srv-1:false:false", "heartbeat:srv-1", "heartbeat:srv-1"}
+	if !reflect.DeepEqual(obs.calls, want) {
+		t.Fatalf("calls = %v", obs.calls)
+	}
+	if len(hooks.events) != 1 {
+		t.Fatalf("the watch heard %d events", len(hooks.events))
+	}
+
+	// On again: stored and evaluated.
+	sink.handle(ctx, settingsEvent(t, true, true))
+	sink.handle(ctx, metricsEvent(t, metrics.Sample{TS: time.Now().Unix(), Server: metrics.ServerSample{CPU: &cpu}}))
+	if len(store.calls) != 2 || obs.calls[len(obs.calls)-1] != "metrics:srv-1" {
+		t.Fatalf("inserts = %d, calls = %v", len(store.calls), obs.calls)
+	}
+}
+
+// With only the disk scan off, the apps' disk and image values are left
+// out of what is stored and evaluated.
+func TestDiskScanOffStripsAppDisk(t *testing.T) {
+	sink, _ := newTestSink(&recorder{}, nil)
+	store, obs := &fakeMetricsStore{}, &fakeObserver{}
+	sink.metrics, sink.latest, sink.alerts = store, metrics.NewLatestStore(), obs
+	ctx := context.Background()
+	v := 5.0
+	sample := metrics.Sample{TS: time.Now().Unix(), Server: metrics.ServerSample{CPU: &v},
+		Apps: []metrics.AppSample{{AppID: "app-1", CPU: &v, Disk: &v, Image: &v}}}
+	sink.handle(ctx, settingsEvent(t, true, false))
+	sink.handle(ctx, metricsEvent(t, sample))
+	if len(store.calls) != 1 {
+		t.Fatalf("inserts = %d", len(store.calls))
+	}
+	app := store.calls[0].apps["app-1"]
+	if _, ok := app["disk"]; ok {
+		t.Fatalf("disk stored: %v", app)
+	}
+	if _, ok := app["image"]; ok {
+		t.Fatalf("image stored: %v", app)
+	}
+	if app["cpu"] != 5 || obs.vals["app-1"]["cpu"] != 5 {
+		t.Fatalf("cpu lost: %v", app)
+	}
+	if _, ok := obs.vals["app-1"]["disk"]; ok {
+		t.Fatal("disk evaluated")
+	}
+}
+
+// A registration without the settings server resets what the agent said:
+// an older agent's samples are stored again.
+func TestOlderAgentResetsMonitoring(t *testing.T) {
+	sink, _ := newTestSink(&recorder{}, nil)
+	store, obs := &fakeMetricsStore{}, &fakeObserver{}
+	sink.metrics, sink.latest, sink.alerts = store, metrics.NewLatestStore(), obs
+	ctx := context.Background()
+	sink.handle(ctx, settingsEvent(t, false, false))
+	sink.handle(ctx, bus.EventMessage{ServerID: "srv-1", Kind: bus.EventCapabilities,
+		Payload: []byte(`{"capabilities":{},"features":{"settings":true}}`)})
+	sink.handle(ctx, metricsEvent(t, metrics.Sample{TS: time.Now().Unix()}))
+	if len(store.calls) != 1 {
+		t.Fatalf("inserts = %d", len(store.calls))
+	}
+	if !reflect.DeepEqual(obs.calls[:3], []string{"monitoring:srv-1:false:false", "heartbeat:srv-1", "monitoring:srv-1:true:true"}) {
+		t.Fatalf("calls = %v", obs.calls)
+	}
+	// One with it keeps them.
+	sink.handle(ctx, settingsEvent(t, false, false))
+	sink.handle(ctx, bus.EventMessage{ServerID: "srv-1", Kind: bus.EventCapabilities,
+		Payload: []byte(`{"capabilities":{},"features":{"settings_server":true}}`)})
+	sink.handle(ctx, metricsEvent(t, metrics.Sample{TS: time.Now().Unix()}))
+	if len(store.calls) != 1 {
+		t.Fatalf("inserts = %d", len(store.calls))
+	}
+}
+
+// An event without the flags (none is sent so) reads as running, never as
+// off.
+func TestSettingsEventWithoutFlagsKeepsMonitoring(t *testing.T) {
+	sink, _ := newTestSink(&recorder{}, nil)
+	store, obs := &fakeMetricsStore{}, &fakeObserver{}
+	sink.metrics, sink.latest, sink.alerts = store, metrics.NewLatestStore(), obs
+	ctx := context.Background()
+	sink.handle(ctx, bus.EventMessage{ServerID: "srv-1", Kind: bus.EventAgentSettings, Payload: []byte(`{"rev":"r1"}`)})
+	sink.handle(ctx, metricsEvent(t, metrics.Sample{TS: time.Now().Unix()}))
+	if len(store.calls) != 1 || obs.calls[0] != "monitoring:srv-1:true:true" {
+		t.Fatalf("inserts = %d, calls = %v", len(store.calls), obs.calls)
+	}
+}
+
+// The flags of servers silent for a day are forgotten.
+func TestMonitoringFlagsPruned(t *testing.T) {
+	sink, cache := newTestSink(&recorder{}, nil)
+	ctx := context.Background()
+	sink.handle(ctx, settingsEvent(t, false, false))
+	if sink.monitor.len() != 1 {
+		t.Fatal("flags not kept")
+	}
+	sink.sweep(ctx, cache, time.Now().Add(monitorIdle-time.Minute))
+	if sink.monitor.len() != 1 {
+		t.Fatal("flags forgotten early")
+	}
+	sink.sweep(ctx, cache, time.Now().Add(monitorIdle+time.Minute))
+	if sink.monitor.len() != 0 {
+		t.Fatal("flags kept")
+	}
+}
+
+// With monitoring off and Docker down an embedded agent sends neither
+// samples nor app statuses: its settings event alone says the server is
+// up, so no server-down alert starts.
+func TestSettingsEventIsAHeartbeat(t *testing.T) {
+	sink, _ := newTestSink(&recorder{}, nil)
+	obs := &fakeObserver{}
+	sink.alerts = obs
+	sink.handle(context.Background(), settingsEvent(t, false, false))
+	if want := []string{"monitoring:srv-1:false:false", "heartbeat:srv-1"}; !reflect.DeepEqual(obs.calls, want) {
+		t.Fatalf("calls = %v", obs.calls)
 	}
 }

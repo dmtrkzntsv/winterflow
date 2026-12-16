@@ -35,16 +35,21 @@ type Props = {
   // when a redirect in it is bad (opened for good, so fixing the field
   // doesn't fold it away under the cursor).
   refused?: number;
+  // keepDomains: the editor saw ingress on. Its Domains stay when ingress
+  // is switched off meanwhile, with a line saying so.
+  keepDomains?: boolean;
 };
 
 // AppEditor is the Configuration tab's body: only what runs — files,
 // variables, domains and the Git source — with redirects and image
 // versions under "Advanced". The app's name, icon, colour and description
 // live in its Settings. Secrets are flagged here and encrypted by the save.
-export function AppEditor({ state, onChange, errors = {}, refused = 0 }: Props) {
+export function AppEditor({ state, onChange, errors = {}, refused = 0, keepDomains = false }: Props) {
   const { activeServer, loading: serversLoading } = useServers();
   const serverId = activeServer?.id ?? "";
-  const ingressOn = Boolean(activeServer?.features?.ingress);
+  const featureOn = Boolean(activeServer?.features?.ingress);
+  const ingressOn = keepDomains || featureOn;
+  const ingressGone = keepDomains && !serversLoading && !featureOn;
   const shared = useSharedNames(activeServer?.id);
   const { registrations, refresh } = useRegistrations(serverId, ingressOn);
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -123,8 +128,13 @@ export function AppEditor({ state, onChange, errors = {}, refused = 0 }: Props) 
           nothing until it resolves so a server with the proxy doesn't
           flash the "no proxy" line. Without the proxy there is no Domains
           section, only one quiet line. */}
-      {serversLoading ? null : ingressOn ? (
+      {serversLoading && !keepDomains ? null : ingressOn ? (
         <EditorSection title="Domains" description="Where people reach the app. Each domain sets how HTTPS works.">
+          {ingressGone ? (
+            <p className="text-sm text-muted-foreground">
+              Ingress is off on this server. These addresses are kept and work again once it is turned on.
+            </p>
+          ) : null}
           <div className="space-y-2">
             <h3 className="text-sm font-medium">Addresses</h3>
             <AddressRows {...rows} />

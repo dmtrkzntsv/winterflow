@@ -3,7 +3,7 @@ info:
   description: |-
     Generated from the route tables in internal/app/web by `make openapi`; do not edit.
 
-    JSON responses use the envelope {success, message, data}. Response schemas list every field the server always writes as required; request schemas require only what the handler rejects without. Unknown properties are allowed everywhere, so new response fields are not a breaking change.
+    JSON responses use the envelope {success, message, data}. Response schemas list every field the server always writes as required; request schemas require only what the handler rejects without. Unknown properties are allowed everywhere but in a few request objects that refuse them (additionalProperties: false), so new response fields are not a breaking change.
 
     ## Asynchronous operations and GET /api/v1/sse
 
@@ -566,7 +566,7 @@ paths:
       security:
       - bearer: []
       - cookie: []
-      summary: Firing alerts
+      summary: Firing alerts and open settings problems
       tags:
       - alerts
   /api/v1/alerts/get-channels:
@@ -699,7 +699,7 @@ paths:
       security:
       - bearer: []
       - cookie: []
-      summary: Alert history, newest first
+      summary: Alert and settings problem history, newest first
       tags:
       - alerts
   /api/v1/alerts/get-overrides:
@@ -1083,7 +1083,7 @@ paths:
     post:
       description: 'Without `delete_backups` the app''s backups are kept, marked as
         a deleted app''s: the agent''s daily sweep deletes them once older than its
-        BACKUP_RETENTION_DAYS. Deleting an app a template instance manages deletes
+        backup retention setting. Deleting an app a template instance manages deletes
         the instance: its key stays retired.'
       operationId: appDeleteApp
       requestBody:
@@ -5275,8 +5275,11 @@ paths:
       - server
   /api/v1/server/get-settings:
     get:
-      description: '`updated_at` is when the agent last reported its settings; null
-        (with the defaults) when it never did.'
+      description: 'The agent''s last answer as the API stored it: the sections (one
+        the agent never reported is absent), `problems`, `bases` (what a save of a
+        section sends back), and what `ingress` and `monitoring` run now (null when
+        never reported). `updated_at` is when the agent last reported its settings;
+        null (with the exec defaults) when it never did.'
       operationId: serverGetSettings
       parameters:
       - description: Target server id.
@@ -5498,10 +5501,15 @@ paths:
       - variables
   /api/v1/server/update-settings:
     post:
-      description: '`exec` replaces the app command limits as a whole. The result
-        is the agent''s whole settings file. A value out of range fails the save and
-        changes nothing (only the agent''s own read of a hand-edited file clamps values,
-        with a `warning`). A server whose agent does not serve settings is a 400.'
+      description: Each section given (`exec`, `backups`, `monitoring`, `ports`, `ingress`)
+        replaces that section as a whole, so every key of `backups`, `monitoring`,
+        `ports` and `ingress` is required and not null, and an unknown key or section
+        is a 400. `bases` sends back each section's base from get-settings; the agent
+        refuses a section changed since. The result is the agent's whole settings
+        with its problems. A value out of range is a 400 and changes nothing. A server
+        whose agent does not serve the sections given is a 400; an agent that answers
+        a save of the server sections without `rev` ignored them, and the result is
+        a failure.
       operationId: serverUpdateSettings
       requestBody:
         content:
@@ -5670,7 +5678,7 @@ paths:
       description: |-
         Server-sent events, each `data: <Notification JSON>`.
 
-        Subscribe BEFORE dispatching a 202 operation: results are best-effort, not buffered or replayed. A result produced while no stream is open, or while this stream is not being read, is dropped. An operation_result is delivered only to the open streams of the user who dispatched it; match it on ref == the 202's data.request_id. server_status, apps_status, alert, command_run and vars.* events go to every member of the server's organization, rollout events to every member of the rollout's organization; they interleave with results; ignore types you do not handle.
+        Subscribe BEFORE dispatching a 202 operation: results are best-effort, not buffered or replayed. A result produced while no stream is open, or while this stream is not being read, is dropped. An operation_result is delivered only to the open streams of the user who dispatched it; match it on ref == the 202's data.request_id. server_status, apps_status, alert, command_run, server_settings and vars.* events go to every member of the server's organization, rollout events to every member of the rollout's organization; they interleave with results; ignore types you do not handle.
       operationId: sse
       responses:
         "200":
@@ -7568,11 +7576,15 @@ components:
           type: string
         metric:
           type: string
+        problem_id:
+          type: string
         rule_id:
           type: string
         server_id:
           type: string
         server_name:
+          type: string
+        severity:
           type: string
         since:
           format: date-time
@@ -7582,6 +7594,8 @@ components:
         threshold:
           format: double
           type: number
+        title:
+          type: string
         value:
           format: double
           type: number
@@ -7596,6 +7610,9 @@ components:
       - threshold
       - server_name
       - app_name
+      - problem_id
+      - severity
+      - title
       type: object
     App:
       properties:
@@ -7941,6 +7958,21 @@ components:
       required:
       - name
       - state
+      type: object
+    BackupSettings:
+      properties:
+        retention_days:
+          type: integer
+      required:
+      - retention_days
+      type: object
+    BackupSettingsInput:
+      additionalProperties: false
+      properties:
+        retention_days:
+          type: integer
+      required:
+      - retention_days
       type: object
     Body:
       properties:
@@ -9232,6 +9264,8 @@ components:
           type: string
         server_name:
           type: string
+        severity:
+          type: string
         target_kind:
           type: string
         threshold:
@@ -9256,6 +9290,7 @@ components:
       - threshold
       - title
       - message
+      - severity
       - deliveries
       - created_at
       type: object
@@ -9621,6 +9656,22 @@ components:
       type: object
     GetSettingsResponse:
       properties:
+        bases:
+          additionalProperties:
+            type: string
+          type: object
+        ingress:
+          anyOf:
+          - type: "null"
+          - $ref: '#/components/schemas/IngressStatus'
+        monitoring:
+          anyOf:
+          - type: "null"
+          - $ref: '#/components/schemas/MonitoringStatus'
+        problems:
+          items:
+            $ref: '#/components/schemas/Problem'
+          type: array
         settings:
           $ref: '#/components/schemas/Settings'
         updated_at:
@@ -9630,6 +9681,10 @@ components:
           - string
       required:
       - settings
+      - problems
+      - bases
+      - ingress
+      - monitoring
       - updated_at
       type: object
     GetStoragesResponse:
@@ -9768,6 +9823,64 @@ components:
           type: boolean
         to:
           type: string
+      type: object
+    IngressSettings:
+      properties:
+        acme_email:
+          type: string
+        enabled:
+          type: boolean
+        rate_limit_burst:
+          type: integer
+        rate_limit_rps:
+          format: double
+          type: number
+        trusted_proxies:
+          items:
+            type: string
+          type: array
+      required:
+      - enabled
+      - acme_email
+      - rate_limit_rps
+      - rate_limit_burst
+      - trusted_proxies
+      type: object
+    IngressSettingsInput:
+      additionalProperties: false
+      properties:
+        acme_email:
+          type: string
+        enabled:
+          type: boolean
+        rate_limit_burst:
+          type: integer
+        rate_limit_rps:
+          format: double
+          type: number
+        trusted_proxies:
+          items:
+            type: string
+          type: array
+      required:
+      - enabled
+      - acme_email
+      - rate_limit_rps
+      - rate_limit_burst
+      - trusted_proxies
+      type: object
+    IngressStatus:
+      properties:
+        http_port:
+          type: integer
+        https_port:
+          type: integer
+        running:
+          type: boolean
+      required:
+      - running
+      - http_port
+      - https_port
       type: object
     InheritedVariable:
       properties:
@@ -10200,6 +10313,37 @@ components:
         user_id:
           type: string
       type: object
+    MonitoringSettings:
+      properties:
+        disk_interval_minutes:
+          type: integer
+        enabled:
+          type: boolean
+      required:
+      - enabled
+      - disk_interval_minutes
+      type: object
+    MonitoringSettingsInput:
+      additionalProperties: false
+      properties:
+        disk_interval_minutes:
+          type: integer
+        enabled:
+          type: boolean
+      required:
+      - enabled
+      - disk_interval_minutes
+      type: object
+    MonitoringStatus:
+      properties:
+        disk_scan:
+          type: boolean
+        metrics:
+          type: boolean
+      required:
+      - metrics
+      - disk_scan
+      type: object
     Mount:
       properties:
         source:
@@ -10238,6 +10382,8 @@ components:
           type: string
         server_id:
           type: string
+        severity:
+          type: string
         target_kind:
           type: string
         threshold:
@@ -10258,6 +10404,7 @@ components:
       - value
       - threshold
       - title
+      - severity
       type: object
     Notification:
       allOf:
@@ -10341,6 +10488,16 @@ components:
         - properties:
             payload:
               $ref: '#/components/schemas/CommandRunPayload'
+      - anyOf:
+        - not:
+            properties:
+              type:
+                const: server_settings
+            required:
+            - type
+        - properties:
+            payload:
+              $ref: '#/components/schemas/ServerSettingsPayload'
       properties:
         error:
           type: string
@@ -10356,6 +10513,7 @@ components:
             - vars.reloaded: #/components/schemas/VarsReloadedPayload
             - rollout: #/components/schemas/RolloutView
             - command_run: #/components/schemas/CommandRunPayload
+            - server_settings: #/components/schemas/ServerSettingsPayload
         ref:
           type: string
         status:
@@ -10517,6 +10675,45 @@ components:
       properties:
         poll_secret:
           type: string
+      type: object
+    PortSettings:
+      properties:
+        high:
+          type: integer
+        low:
+          type: integer
+      required:
+      - low
+      - high
+      type: object
+    PortSettingsInput:
+      additionalProperties: false
+      properties:
+        high:
+          type: integer
+        low:
+          type: integer
+      required:
+      - low
+      - high
+      type: object
+    Problem:
+      properties:
+        id:
+          type: string
+        key:
+          type: string
+        message:
+          type: string
+        section:
+          type: string
+        severity:
+          type: string
+      required:
+      - id
+      - section
+      - severity
+      - message
       type: object
     Process:
       properties:
@@ -11633,6 +11830,13 @@ components:
       - points
       - apps
       type: object
+    ServerSettingsPayload:
+      properties:
+        server_id:
+          type: string
+      required:
+      - server_id
+      type: object
     ServerStatus:
       properties:
         liveness:
@@ -11752,13 +11956,35 @@ components:
       type: object
     Settings:
       properties:
+        backups:
+          $ref: '#/components/schemas/BackupSettings'
         exec:
           $ref: '#/components/schemas/ExecSettings'
+        ingress:
+          $ref: '#/components/schemas/IngressSettings'
+        monitoring:
+          $ref: '#/components/schemas/MonitoringSettings'
+        ports:
+          $ref: '#/components/schemas/PortSettings'
       required:
       - exec
       type: object
     SettingsResponse:
       properties:
+        bases:
+          additionalProperties:
+            type: string
+          type: object
+        ingress:
+          $ref: '#/components/schemas/IngressStatus'
+        monitoring:
+          $ref: '#/components/schemas/MonitoringStatus'
+        problems:
+          items:
+            $ref: '#/components/schemas/Problem'
+          type: array
+        rev:
+          type: string
         settings:
           $ref: '#/components/schemas/Settings'
         warning:
@@ -12315,8 +12541,20 @@ components:
       type: object
     UpdateSettingsRequest:
       properties:
+        backups:
+          $ref: '#/components/schemas/BackupSettingsInput'
+        bases:
+          additionalProperties:
+            type: string
+          type: object
         exec:
           $ref: '#/components/schemas/ExecSettingsInput'
+        ingress:
+          $ref: '#/components/schemas/IngressSettingsInput'
+        monitoring:
+          $ref: '#/components/schemas/MonitoringSettingsInput'
+        ports:
+          $ref: '#/components/schemas/PortSettingsInput'
         server_id:
           type: string
       type: object

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -25,25 +26,26 @@ func (f fakeFeatures) ServerHasFeature(_ context.Context, serverID, name string)
 
 // fakeSettings is an in-memory port.ServerSettingsRepository.
 type fakeSettings struct {
-	rows map[string]command.Settings
+	rows map[string]command.SettingsResponse
 	at   time.Time
 }
 
-func (f *fakeSettings) Put(_ context.Context, serverID string, s command.Settings) error {
+func (f *fakeSettings) Put(_ context.Context, serverID string, s command.SettingsResponse) error {
 	if f.rows == nil {
-		f.rows = map[string]command.Settings{}
+		f.rows = map[string]command.SettingsResponse{}
 	}
 	f.rows[serverID] = s
 	return nil
 }
 
-func (f *fakeSettings) Get(_ context.Context, serverID string) (command.Settings, time.Time, bool, error) {
+func (f *fakeSettings) Get(_ context.Context, serverID string) (command.SettingsResponse, time.Time, bool, error) {
 	s, ok := f.rows[serverID]
 	return s, f.at, ok, nil
 }
 
 // answeringDispatcher records each dispatch and, when answer is set, runs
-// its OnResult with answer's result.
+// its OnResult with answer's result, after its Check as the dispatcher
+// runs it.
 type answeringDispatcher struct {
 	recordingDispatcher
 	answer func(port.DispatchInput) *port.CommandResult
@@ -53,7 +55,13 @@ func (d *answeringDispatcher) Dispatch(ctx context.Context, in port.DispatchInpu
 	id, err := d.recordingDispatcher.Dispatch(ctx, in)
 	if d.answer != nil && in.OnResult != nil {
 		if res := d.answer(in); res != nil {
-			in.OnResult(*res)
+			r := *res
+			if in.Check != nil && r.Success {
+				if err := in.Check(r.Payload); err != nil {
+					r = port.CommandResult{Error: err.Error()}
+				}
+			}
+			in.OnResult(r)
 		}
 	}
 	return id, err
@@ -262,20 +270,20 @@ func TestSettingsResultMirrors(t *testing.T) {
 	repo := &fakeSettings{at: time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)}
 	uc := newExecUseCase(disp, bothFeatures, repo)
 
-	// Never reported: the defaults and no time.
+	// Never reported: the exec defaults, no other section and no time.
 	got, at, err := uc.CachedSettings(ctx, "srv-1")
-	if err != nil || at != nil || got.Exec != command.DefaultExecSettings() {
+	if err != nil || at != nil || !reflect.DeepEqual(got, command.SettingsResponse{Settings: command.Settings{Exec: command.DefaultExecSettings()}}) {
 		t.Fatalf("before a report: %+v, %v, %v", got, at, err)
 	}
 	exec := saved.Exec
 	if _, err := uc.SaveSettings(ctx, "u", "srv-1", command.SettingsSaveRequest{Exec: &exec}); err != nil {
 		t.Fatal(err)
 	}
-	if repo.rows["srv-1"] != saved {
+	if !reflect.DeepEqual(repo.rows["srv-1"].Settings, saved) {
 		t.Fatalf("mirror = %+v, want %+v", repo.rows["srv-1"], saved)
 	}
 	got, at, err = uc.CachedSettings(ctx, "srv-1")
-	if err != nil || at == nil || !at.Equal(repo.at) || got != saved {
+	if err != nil || at == nil || !at.Equal(repo.at) || !reflect.DeepEqual(got.Settings, saved) {
 		t.Fatalf("after a report: %+v, %v, %v", got, at, err)
 	}
 
@@ -285,7 +293,7 @@ func TestSettingsResultMirrors(t *testing.T) {
 	if _, err := newExecUseCase(disp, nil, repo).SyncSettings(ctx, "", "srv-1"); err != nil {
 		t.Fatal(err)
 	}
-	if disp.last().Type != command.TypeSettingsGet || repo.rows["srv-1"].Exec.PerApp != 3 {
+	if disp.last().Type != command.TypeSettingsGet || repo.rows["srv-1"].Settings.Exec.PerApp != 3 {
 		t.Fatalf("sync: %+v, mirror %+v", disp.last(), repo.rows["srv-1"])
 	}
 
@@ -294,7 +302,7 @@ func TestSettingsResultMirrors(t *testing.T) {
 	if _, err := uc.SyncSettings(ctx, "", "srv-1"); err != nil {
 		t.Fatal(err)
 	}
-	if repo.rows["srv-1"].Exec.PerApp != 3 {
+	if repo.rows["srv-1"].Settings.Exec.PerApp != 3 {
 		t.Fatalf("a failed answer changed the mirror: %+v", repo.rows["srv-1"])
 	}
 }

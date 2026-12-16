@@ -26,11 +26,10 @@ export function useSettingsSections(): SettingsSection[] {
   }, []);
   const id = activeServer?.id ?? null;
   const name = activeServer?.name ?? "";
-  const hasIngress = Boolean(activeServer?.features?.ingress);
   const hasPassword = Boolean(profile?.email);
   const { hasProviders, oauthServer } = auth;
   return useMemo(
-    () => settingsSections({ server: id ? { id, name, hasIngress } : null, hasPassword, hasProviders, oauthServer }),
-    [id, name, hasIngress, hasPassword, hasProviders, oauthServer],
+    () => settingsSections({ server: id ? { id, name } : null, hasPassword, hasProviders, oauthServer }),
+    [id, name, hasPassword, hasProviders, oauthServer],
   );
 }

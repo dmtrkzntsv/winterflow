@@ -3,6 +3,8 @@ package caddy
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,22 +14,34 @@ import (
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/infra/ingress/domains/certtest"
-	"winterflow/pkg/config"
 	"winterflow/pkg/crypto/cryptotest"
-	"winterflow/pkg/logger"
 )
 
-func testManager(t *testing.T, ingressEnabled bool) (*Manager, string) {
+// testManager returns a manager not started yet and its data dir; start
+// runs it with ingress on or off.
+func testManager(t *testing.T) (*Manager, string) {
 	t.Helper()
-	dataDir := t.TempDir()
-	t.Setenv("AGENT_DATA_DIR", dataDir)
-	t.Setenv("INGRESS_ENABLED", map[bool]string{true: "true", false: "false"}[ingressEnabled])
-	t.Setenv("LOG_LEVEL", "error")
-	return NewManager(config.NewServerConfig("standalone"), logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})), dataDir
+	dataDir, _, _ := testEnv(t)
+	m, _ := newTestManager(t)
+	return m, dataDir
+}
+
+func start(m *Manager, enabled bool) {
+	s := ingressOff()
+	s.Enabled = enabled
+	m.Start(context.Background(), s)
+}
+
+// startedManager is testManager started with ingress on.
+func startedManager(t *testing.T) (*Manager, string) {
+	t.Helper()
+	m, dataDir := testManager(t)
+	start(m, true)
+	return m, dataDir
 }
 
 func TestStartSeedsDomainsFromExistingAppsOnce(t *testing.T) {
-	m, dataDir := testManager(t, false) // seeding does not need the proxy
+	m, dataDir := testManager(t) // seeding does not need the proxy
 	writeApp(t, dataDir, "app-1", `{"name":"Blog","ingress":{
 		"domains":[{"domain":"blog.example.com","upstream_port":1,"ssl":true},{"domain":"plain.example.com","upstream_port":2,"ssl":false}],
 		"redirects":[{"domain":"www.example.com","to":"https://blog.example.com","code":301,"ssl":true},
@@ -37,9 +51,7 @@ func TestStartSeedsDomainsFromExistingAppsOnce(t *testing.T) {
 	writeApp(t, dataDir, "app-3", `{"name":"Broken"`)
 	writeApp(t, dataDir, "app-4", `{"name":"No ingress"}`)
 
-	if err := m.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	start(m, false)
 	got, err := m.ListDomains(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -64,19 +76,17 @@ func TestStartSeedsDomainsFromExistingAppsOnce(t *testing.T) {
 
 	// Second start: the dir exists, a new app's host is not auto-registered.
 	writeApp(t, dataDir, "app-5", `{"name":"New","ingress":{"domains":[{"domain":"new.example.com","upstream_port":5,"ssl":true}]}}`)
-	m2 := NewManager(config.NewServerConfig("standalone"), m.log)
-	if err := m2.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	m2, _ := newTestManager(t)
+	start(m2, false)
 	if again, _ := m2.ListDomains(context.Background()); len(again) != 3 {
 		t.Fatalf("second start changed the registrations: %+v", again)
 	}
 }
 
 func TestDomainCommandsCertificateMode(t *testing.T) {
-	m, dataDir := testManager(t, true)
 	certDir := t.TempDir()
 	t.Setenv("HUB_CERT_DIR", certDir)
+	m, dataDir := startedManager(t)
 	pub := cryptotest.AgentKey(t, certDir)
 	writeApp(t, dataDir, "app-1", `{"name":"Shop","ingress":{"domains":[{"domain":"shop.twillingate.app","upstream_port":1}]}}`)
 	ctx := context.Background()
@@ -151,7 +161,8 @@ func TestDomainCommandsCertificateMode(t *testing.T) {
 }
 
 func TestDomainMutationsNeedIngress(t *testing.T) {
-	m, _ := testManager(t, false)
+	m, _ := testManager(t)
+	start(m, false)
 	ctx := context.Background()
 	if _, err := m.CreateDomain(ctx, command.CreateDomainRequest{Name: "x.app", TLS: model.DomainTLSOff}); !errors.Is(err, ErrIngressDisabled) {
 		t.Fatalf("create = %v", err)
@@ -168,7 +179,7 @@ func TestDomainMutationsNeedIngress(t *testing.T) {
 // exact name can be deleted once a wildcard covers its host too (the app
 // moves to the wildcard), while the sole cover of a host stays refused.
 func TestDeleteDomainRefusesOnlyOrphanedHosts(t *testing.T) {
-	m, dataDir := testManager(t, true)
+	m, dataDir := startedManager(t)
 	writeApp(t, dataDir, "app-1", `{"name":"Shop","ingress":{"domains":[{"domain":"shop.example.com","upstream_port":1}]}}`)
 	writeApp(t, dataDir, "app-2", `{"ingress":{"redirects":[{"domain":"old.example.com","to":"https://shop.example.com","code":301}]}}`)
 	writeApp(t, dataDir, "app-3", `{"name":"Other","ingress":{"domains":[{"domain":"other.example.org","upstream_port":3}]}}`)
@@ -205,16 +216,14 @@ func TestDeleteDomainRefusesOnlyOrphanedHosts(t *testing.T) {
 // must not seed an empty domains/ (that would run once and strand every
 // existing hostname); the next start seeds once it is readable.
 func TestSeedDomainsRetriesWhenAppsUnreadable(t *testing.T) {
-	m, dataDir := testManager(t, false)
+	m, dataDir := testManager(t)
 	appsData := filepath.Join(dataDir, "apps-data")
 	// A file where the directory should be: ReadDir fails with something
 	// other than not-exist, whatever user runs the test.
 	if err := os.WriteFile(appsData, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	start(m, false)
 	if _, err := os.Stat(filepath.Join(dataDir, "domains")); !os.IsNotExist(err) {
 		t.Fatalf("domains/ created from an unreadable apps-data: %v", err)
 	}
@@ -224,10 +233,8 @@ func TestSeedDomainsRetriesWhenAppsUnreadable(t *testing.T) {
 	}
 	writeApp(t, dataDir, "app-1", `{"name":"Blog","ingress":{"domains":[{"domain":"blog.example.com","upstream_port":1,"ssl":true}]}}`)
 	writeApp(t, dataDir, "app-2", `{"name":"Broken"`) // a warning, not a reason to skip
-	m2 := NewManager(config.NewServerConfig("standalone"), m.log)
-	if err := m2.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	m2, _ := newTestManager(t)
+	start(m2, false)
 	doms, err := m2.ListDomains(context.Background())
 	if err != nil || len(doms) != 1 || doms[0].Name != "blog.example.com" || doms[0].TLS != model.DomainTLSAuto {
 		t.Fatalf("seeded on retry = %+v, %v", doms, err)
@@ -238,7 +245,7 @@ func TestSeedDomainsRetriesWhenAppsUnreadable(t *testing.T) {
 // can't be read, the delete can't tell whether the name is in use, so it is
 // refused rather than stranding that app's hostnames.
 func TestDeleteDomainFailsClosed(t *testing.T) {
-	m, dataDir := testManager(t, true)
+	m, dataDir := startedManager(t)
 	ctx := context.Background()
 	registerDomain(t, dataDir, "*.example.com", model.DomainTLSOff)
 	writeApp(t, dataDir, "app-1", `{"name":"Broken"`)
@@ -254,7 +261,7 @@ func TestDeleteDomainFailsClosed(t *testing.T) {
 	if err := os.WriteFile(appsData, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.DeleteDomain(ctx, "*.example.com"); err == nil || !strings.Contains(err.Error(), "can't be checked") {
+	if err := m.DeleteDomain(ctx, "*.example.com"); !errors.Is(err, ErrDomainListUnreadable) {
 		t.Fatalf("delete with an unreadable apps-data = %v", err)
 	}
 	if doms, _ := m.ListDomains(ctx); len(doms) != 1 {
@@ -263,7 +270,7 @@ func TestDeleteDomainFailsClosed(t *testing.T) {
 }
 
 func TestCreateDomainHonoursCancellation(t *testing.T) {
-	m, _ := testManager(t, true)
+	m, _ := startedManager(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := m.CreateDomain(ctx, command.CreateDomainRequest{Name: "x.app", TLS: model.DomainTLSOff}); !errors.Is(err, context.Canceled) {
@@ -271,5 +278,83 @@ func TestCreateDomainHonoursCancellation(t *testing.T) {
 	}
 	if doms, _ := m.ListDomains(context.Background()); len(doms) != 0 {
 		t.Fatalf("a canceled create was stored: %+v", doms)
+	}
+}
+
+func TestDomainCommandsFollowSetting(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	m, _ := testManager(t)
+	t.Setenv("INGRESS_HTTP_PORT", fmt.Sprint(l.Addr().(*net.TCPAddr).Port))
+	ctx := context.Background()
+	start(m, false)
+	if _, err := m.CreateDomain(ctx, command.CreateDomainRequest{Name: "x.app", TLS: model.DomainTLSOff}); !errors.Is(err, ErrIngressDisabled) {
+		t.Fatalf("create while off = %v", err)
+	}
+	// On but not running (the port is taken): a domain can still be added.
+	m.Apply(ingressOn())
+	if m.Enabled() {
+		t.Fatal("running on a taken port")
+	}
+	if _, err := m.CreateDomain(ctx, command.CreateDomainRequest{Name: "x.app", TLS: model.DomainTLSOff}); err != nil {
+		t.Fatalf("create while on = %v", err)
+	}
+	m.Apply(ingressOff())
+	if err := m.DeleteDomain(ctx, "x.app"); !errors.Is(err, ErrIngressDisabled) {
+		t.Fatalf("delete while off = %v", err)
+	}
+	m.Apply(ingressOn())
+	if err := m.DeleteDomain(ctx, "x.app"); err != nil {
+		t.Fatalf("delete while on = %v", err)
+	}
+}
+
+// TestDeleteDomainBesideAnUnloadedDamagedOne: a damaged registration the
+// running configuration doesn't have blocks no delete of another domain,
+// and it can be deleted itself unless an app would lose its route; a
+// damaged registration that was loaded still blocks.
+func TestDeleteDomainBesideAnUnloadedDamagedOne(t *testing.T) {
+	m, dataDir := startedManager(t)
+	ctx := context.Background()
+	registerDomain(t, dataDir, "keep.test", model.DomainTLSOff)
+	registerDomain(t, dataDir, "bad.test", model.DomainTLSOff)
+	registerDomain(t, dataDir, "used.test", model.DomainTLSOff)
+	writeApp(t, dataDir, "app-1", `{"name":"Shop","ingress":{"domains":[{"domain":"used.test","upstream_port":1}]}}`)
+	for _, name := range []string{"bad.test", "used.test"} {
+		if err := os.WriteFile(filepath.Join(dataDir, "domains", name+".json"), []byte("{"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := m.DeleteDomain(ctx, "keep.test"); err != nil {
+		t.Fatalf("delete beside unloaded damaged ones = %v", err)
+	}
+	if err := m.DeleteDomain(ctx, "bad.test"); err != nil {
+		t.Fatalf("delete the unused damaged one = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "domains", "bad.test.json")); !os.IsNotExist(err) {
+		t.Fatalf("the damaged file stayed: %v", err)
+	}
+	if err := m.DeleteDomain(ctx, "used.test"); err == nil || !strings.Contains(err.Error(), "used by Shop") {
+		t.Fatalf("delete a damaged one an app uses = %v", err)
+	}
+
+	// Loaded, then damaged: it holds routing, so it blocks other changes.
+	registerDomain(t, dataDir, "loaded.test", model.DomainTLSOff)
+	registerDomain(t, dataDir, "other.test", model.DomainTLSOff)
+	if err := os.Remove(filepath.Join(dataDir, "domains", "used.test.json")); err != nil {
+		t.Fatal(err)
+	}
+	m.Reload(ctx)
+	if err := os.WriteFile(filepath.Join(dataDir, "domains", "loaded.test.json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.DeleteDomain(ctx, "other.test"); !errors.Is(err, ErrDomainListUnreadable) {
+		t.Fatalf("delete beside a loaded damaged one = %v", err)
+	}
+	if _, err := m.CreateDomain(ctx, command.CreateDomainRequest{Name: "new.test", TLS: model.DomainTLSOff}); !errors.Is(err, ErrDomainListUnreadable) {
+		t.Fatalf("create beside a loaded damaged one = %v", err)
 	}
 }

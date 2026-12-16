@@ -50,4 +50,16 @@ describe("FiringAlertsLine", () => {
     expect(container).toBeEmptyDOMElement();
     expect(api.calls).toHaveLength(1);
   });
+
+  it("counts a server's errors with its alerts, not its warnings", async () => {
+    const problem = { ...firing[0], rule_id: "", metric: "settings.ingress", problem_id: "ingress.running", severity: "error", title: "Ingress isn't running." } as ActiveAlert;
+    const warning = { ...problem, problem_id: "ingress.trusted_proxies", severity: "warning", title: "Every address is trusted." } as ActiveAlert;
+    fakeAPI({ "/api/v1/alerts/get-active": [firing[0], problem, warning] });
+    render(
+      <MemoryRouter>
+        <FiringAlertsLine serverId="s1" />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByRole("link", { name: /1 alert firing, 1 problem/ })).toHaveAttribute("href", "/inbox");
+  });
 });

@@ -19,6 +19,10 @@ func (sqliteQuerier) ListCapabilitiesByUser(ctx context.Context, db backend.DBTX
 	return sqlitegen.New(db).ListCapabilitiesByUser(ctx, userID)
 }
 
+func (sqliteQuerier) ListServerSettingsByUser(ctx context.Context, db backend.DBTX, userID string) ([]settingsRow, error) {
+	return sqlitegen.New(db).ListServerSettingsByUser(ctx, userID)
+}
+
 func (sqliteQuerier) ListFeaturesByUser(ctx context.Context, db backend.DBTX, userID string) ([]featureRow, error) {
 	return sqlitegen.New(db).ListFeaturesByUser(ctx, userID)
 }
@@ -125,4 +129,12 @@ func (sqliteQuerier) GetServerFeature(ctx context.Context, db backend.DBTX, p ge
 
 func (sqliteQuerier) DisableServerFeatures(ctx context.Context, db backend.DBTX, serverID string) error {
 	return sqlitegen.New(db).DisableServerFeatures(ctx, serverID)
+}
+
+func (sqliteQuerier) DeleteServerProblems(ctx context.Context, db backend.DBTX, serverID string) (int64, error) {
+	return sqlitegen.New(db).DeleteServerProblems(ctx, serverID)
+}
+
+func (sqliteQuerier) LockServerForProblems(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
+	return sqlitegen.New(db).LockServerForProblems(ctx, serverID)
 }

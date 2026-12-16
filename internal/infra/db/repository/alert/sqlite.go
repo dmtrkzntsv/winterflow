@@ -100,6 +100,14 @@ func (sqliteQuerier) DeleteAlertState(ctx context.Context, db backend.DBTX, p de
 	return sqlitegen.New(db).DeleteAlertState(ctx, p)
 }
 
+func (sqliteQuerier) ClearServerAlertStates(ctx context.Context, db backend.DBTX, serverID string) error {
+	return sqlitegen.New(db).ClearServerAlertStates(ctx, serverID)
+}
+
+func (sqliteQuerier) ClearServerAppDiskAlertStates(ctx context.Context, db backend.DBTX, serverID string) error {
+	return sqlitegen.New(db).ClearServerAppDiskAlertStates(ctx, serverID)
+}
+
 func (sqliteQuerier) ListFiringAlertStates(ctx context.Context, db backend.DBTX) ([]firingRow, error) {
 	return sqlitegen.New(db).ListFiringAlertStates(ctx)
 }
@@ -146,4 +154,36 @@ func (sqliteQuerier) ListAlertDirectoryServers(ctx context.Context, db backend.D
 
 func (sqliteQuerier) ListAlertDirectoryApps(ctx context.Context, db backend.DBTX) ([]dirAppRow, error) {
 	return sqlitegen.New(db).ListAlertDirectoryApps(ctx)
+}
+
+func (sqliteQuerier) LockServerForProblems(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
+	return sqlitegen.New(db).LockServerForProblems(ctx, serverID)
+}
+
+func (sqliteQuerier) LockServerProblems(ctx context.Context, db backend.DBTX, p lockProblemsParams) (lockProblemsRow, error) {
+	return sqlitegen.New(db).LockServerProblems(ctx, p)
+}
+
+func (sqliteQuerier) ListServerProblems(ctx context.Context, db backend.DBTX, serverID string) ([]problemRow, error) {
+	return sqlitegen.New(db).ListServerProblems(ctx, serverID)
+}
+
+func (sqliteQuerier) InsertServerProblem(ctx context.Context, db backend.DBTX, p insertProblemParams) (int64, error) {
+	return sqlitegen.New(db).InsertServerProblem(ctx, p)
+}
+
+func (sqliteQuerier) UpdateServerProblem(ctx context.Context, db backend.DBTX, p updateProblemParams) (int64, error) {
+	return sqlitegen.New(db).UpdateServerProblem(ctx, p)
+}
+
+func (sqliteQuerier) DeleteServerProblem(ctx context.Context, db backend.DBTX, p deleteProblemParams) (int64, error) {
+	return sqlitegen.New(db).DeleteServerProblem(ctx, p)
+}
+
+func (sqliteQuerier) ListOrgServerProblems(ctx context.Context, db backend.DBTX, orgID string) ([]orgProblemRow, error) {
+	return sqlitegen.New(db).ListOrgServerProblems(ctx, orgID)
+}
+
+func (sqliteQuerier) CountServerProblemErrors(ctx context.Context, db backend.DBTX) ([]problemCountRow, error) {
+	return sqlitegen.New(db).CountServerProblemErrors(ctx)
 }

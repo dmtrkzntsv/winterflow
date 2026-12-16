@@ -34,10 +34,10 @@ func TestBuildConfigResolvesExposeTargets(t *testing.T) {
 
 // The manager reads each app's allocations from the same config.json.
 func TestReadAppsCarriesHTTPPorts(t *testing.T) {
-	m, dataDir := testManager(t, false)
+	m, dataDir := testManager(t)
 	writeApp(t, dataDir, "notes", `{"name":"Notes","ingress":{"domains":[{"domain":"notes.example.com","expose":"app:8080","ssl":true}]},"ports":{"app:8080/http":{"host":20013,"pinned":false},"db:5432/tcp":{"host":20014,"pinned":false}}}`)
 	writeApp(t, dataDir, "broken", `{"ingress":{"domains":[]},"ports":{"x:1/http":{"host":0}}}`)
-	apps, warnings, err := m.readApps()
+	apps, warnings, _, err := m.readApps()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -26,6 +26,7 @@ import OrgMembersPage from "@/pages/org-members";
 import OrgTemplatesPage from "@/pages/org-templates";
 import RunsPage from "@/pages/runs";
 import {
+  ServerAgentPage,
   ServerDockerPage,
   ServerDomainsPage,
   ServerGeneralPage,
@@ -68,6 +69,7 @@ export const appRoutes: RouteObject[] = [
             ),
           },
           { path: "general", element: <ServerGeneralPage /> },
+          { path: "agent", element: <ServerAgentPage /> },
           { path: "domains", element: <ServerDomainsPage /> },
           { path: "storages", element: <ServerStoragesPage /> },
           { path: "docker", element: <ServerDockerPage /> },

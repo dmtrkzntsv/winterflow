@@ -102,7 +102,7 @@ func (h *Handler) Routes(api.Guards) []api.Route {
 			Method: http.MethodPost, Path: "/api/v1/app/delete-app", Handler: h.DeleteApp, Auth: api.User,
 			Summary: "Delete an app (optionally its volumes and its backups)", Tag: "apps",
 			Description: "Without `delete_backups` the app's backups are kept, marked as a deleted app's: the agent's daily sweep " +
-				"deletes them once older than its BACKUP_RETENTION_DAYS. Deleting an app a template instance manages deletes the " +
+				"deletes them once older than its backup retention setting. Deleting an app a template instance manages deletes the " +
 				"instance: its key stays retired.",
 			Request: DeleteAppRequest{}, Accepted: true, Result: command.DeleteAppResponse{}, Errors: server,
 		},

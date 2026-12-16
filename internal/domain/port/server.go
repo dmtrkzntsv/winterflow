@@ -36,8 +36,9 @@ type ServerRepository interface {
 
 	// SaveCapabilities upserts a server's capabilities and features;
 	// features is the agent's whole report (a feature absent from it is
-	// disabled).
-	SaveCapabilities(ctx context.Context, serverID string, capabilities map[string]string, features map[string]bool) error
+	// disabled). Without settings_server the server's settings problems
+	// are removed; removedProblems is whether there were any.
+	SaveCapabilities(ctx context.Context, serverID string, capabilities map[string]string, features map[string]bool) (removedProblems bool, err error)
 
 	// GetServerUserIDs returns the user ids of every member of the org that
 	// owns the server (recipients of unsolicited status notifications).

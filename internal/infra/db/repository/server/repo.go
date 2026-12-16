@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"time"
 
+	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/dto"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/infra/db/backend"
+	"winterflow/internal/infra/db/repository/serversettings"
 	sqlitegen "winterflow/internal/infra/db/sqlc/gen/sqlite"
 	"winterflow/internal/infra/db/types"
 	"winterflow/pkg/logger"
@@ -23,6 +25,7 @@ type (
 	serverRow          = sqlitegen.Server
 	capabilityRow      = sqlitegen.ListCapabilitiesByUserRow
 	featureRow         = sqlitegen.ServerFeature
+	settingsRow        = sqlitegen.ListServerSettingsByUserRow
 	registrationRow    = sqlitegen.ServerRegistration
 	ownsParams         = sqlitegen.UserOwnsServerParams
 	inOrgParams        = sqlitegen.ServerInOrganizationParams
@@ -42,6 +45,7 @@ type querier interface {
 	ListServersByUser(ctx context.Context, db backend.DBTX, userID string) ([]serverRow, error)
 	ListCapabilitiesByUser(ctx context.Context, db backend.DBTX, userID string) ([]capabilityRow, error)
 	ListFeaturesByUser(ctx context.Context, db backend.DBTX, userID string) ([]featureRow, error)
+	ListServerSettingsByUser(ctx context.Context, db backend.DBTX, userID string) ([]settingsRow, error)
 	ListServerUserIDs(ctx context.Context, db backend.DBTX, serverID string) ([]string, error)
 	ListOrgUserIDs(ctx context.Context, db backend.DBTX, orgID string) ([]string, error)
 	UserOwnsServer(ctx context.Context, db backend.DBTX, p ownsParams) (bool, error)
@@ -55,6 +59,8 @@ type querier interface {
 	GetCapability(ctx context.Context, db backend.DBTX, p getCapParams) (string, error)
 	GetServerFeature(ctx context.Context, db backend.DBTX, p getFeatureParams) (bool, error)
 	DisableServerFeatures(ctx context.Context, db backend.DBTX, serverID string) error
+	DeleteServerProblems(ctx context.Context, db backend.DBTX, serverID string) (int64, error)
+	LockServerForProblems(ctx context.Context, db backend.DBTX, serverID string) (string, error)
 	InsertRegistration(ctx context.Context, db backend.DBTX, p registrationParams) error
 	DeleteRegistration(ctx context.Context, db backend.DBTX, serverID string) error
 	DeleteAllRegistrations(ctx context.Context, db backend.DBTX) error
@@ -75,6 +81,9 @@ type Repo struct {
 	tx  *backend.TxManager
 	q   querier
 	log *logger.Logger
+	// afterDisable, in tests, runs inside SaveCapabilities right after
+	// its features were disabled.
+	afterDisable func()
 }
 
 var _ port.ServerRepository = (*Repo)(nil)
@@ -91,7 +100,9 @@ func New(tx *backend.TxManager, driver string, log *logger.Logger) (*Repo, error
 }
 
 // GetServers returns the servers owned by any organization the user belongs
-// to, oldest first, with their capabilities (by name) and features.
+// to, oldest first, with their capabilities (by name) and features. For an
+// agent that knows the server settings, the ingress feature is whether its
+// ingress runs, from the stored settings, once they hold that state.
 func (r *Repo) GetServers(ctx context.Context, userID string) ([]model.Server, error) {
 	db := r.tx.Querier(ctx)
 	rows, err := r.q.ListServersByUser(ctx, db, userID)
@@ -117,6 +128,9 @@ func (r *Repo) GetServers(ctx context.Context, userID string) ([]model.Server, e
 		}
 		featsBy[f.ServerID][f.Name] = f.IsEnabled
 	}
+	if err := r.ingressFromSettings(ctx, db, userID, featsBy); err != nil {
+		return nil, err
+	}
 	out := make([]model.Server, 0, len(rows))
 	for _, row := range rows {
 		s := hydrate(row)
@@ -127,6 +141,36 @@ func (r *Repo) GetServers(ctx context.Context, userID string) ([]model.Server, e
 	}
 	return out, nil
 }
+
+// ingressFromSettings sets featsBy's ingress to the stored running state
+// for each server whose agent reports settings_server. The settings are
+// read only when one does.
+func (r *Repo) ingressFromSettings(ctx context.Context, db backend.DBTX, userID string, featsBy map[string]map[string]bool) error {
+	wanted := false
+	for _, f := range featsBy {
+		wanted = wanted || f[command.FeatureSettingsServer]
+	}
+	if !wanted {
+		return nil
+	}
+	rows, err := r.q.ListServerSettingsByUser(ctx, db, userID)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		f := featsBy[row.ServerID]
+		if !f[command.FeatureSettingsServer] {
+			continue
+		}
+		if running, ok := serversettings.IngressRunning(row.Settings); ok {
+			f[featureIngress] = running
+		}
+	}
+	return nil
+}
+
+// featureIngress is the feature the domain pages and the app editor need.
+const featureIngress = "ingress"
 
 func hydrate(row serverRow) model.Server {
 	s := model.Server{
@@ -216,13 +260,28 @@ func (r *Repo) TouchLastSeen(ctx context.Context, serverID string) error {
 
 // SaveCapabilities upserts a server's capabilities and features in one
 // transaction. features is the agent's whole report: a feature it no
-// longer reports is disabled (nil disables every one).
-func (r *Repo) SaveCapabilities(ctx context.Context, serverID string, capabilities map[string]string, features map[string]bool) error {
+// longer reports is disabled (nil disables every one). Without
+// settings_server the server's settings problems are removed, without an
+// event, after the feature rows changed: a reconcile locks the feature row
+// first, so it either ends before and is cleaned up, or sees it off.
+// removedProblems is whether any were removed. The server row is held
+// first, as a server delete takes it first too, so the two never deadlock;
+// a server that is gone is model.ErrNotFound and nothing is written.
+func (r *Repo) SaveCapabilities(ctx context.Context, serverID string, capabilities map[string]string, features map[string]bool) (removedProblems bool, err error) {
 	now := types.NewDateTime()
-	return r.tx.WithTx(ctx, func(ctx context.Context) error {
+	err = r.tx.WithTx(ctx, func(ctx context.Context) error {
+		removedProblems = false
 		db := r.tx.Querier(ctx)
+		if _, err := r.q.LockServerForProblems(ctx, db, serverID); errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("server %s: %w", serverID, model.ErrNotFound)
+		} else if err != nil {
+			return err
+		}
 		if err := r.q.DisableServerFeatures(ctx, db, serverID); err != nil {
 			return err
+		}
+		if r.afterDisable != nil {
+			r.afterDisable()
 		}
 		for name, value := range capabilities {
 			if err := r.q.UpsertCapability(ctx, db, capabilityParams{ServerID: serverID, Name: name, Value: value, UpdatedAt: now}); err != nil {
@@ -234,8 +293,19 @@ func (r *Repo) SaveCapabilities(ctx context.Context, serverID string, capabiliti
 				return err
 			}
 		}
+		if !features[command.FeatureSettingsServer] {
+			n, err := r.q.DeleteServerProblems(ctx, db, serverID)
+			if err != nil {
+				return err
+			}
+			removedProblems = n > 0
+		}
 		return nil
 	})
+	if err != nil {
+		return false, err
+	}
+	return removedProblems, nil
 }
 
 // GetCapability returns one capability value; ok is false when the server

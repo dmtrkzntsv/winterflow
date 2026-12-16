@@ -3,6 +3,7 @@ import {
   Braces,
   Building2,
   Container,
+  Cpu,
   Globe,
   HardDrive,
   KeyRound,
@@ -21,7 +22,7 @@ export type SettingsItem = { label: string; to: string; icon: LucideIcon; keywor
 export type SettingsSection = { title: string; items: SettingsItem[] };
 
 // settingsSections is the Settings sub-menu (spec §6): the active server's
-// sections (Domains only with ingress), the organization's, and the
+// sections, the organization's, and the
 // account's (Password, or Set a password for an account made through a
 // sign-in provider, which has none yet; Sign-in methods only when a
 // sign-in provider is configured, Connected apps only when MCP clients can
@@ -32,19 +33,25 @@ export function settingsSections({
   hasProviders = false,
   oauthServer = false,
 }: {
-  server: { id: string; name: string; hasIngress: boolean } | null;
+  server: { id: string; name: string } | null;
   hasPassword: boolean;
   hasProviders?: boolean;
   oauthServer?: boolean;
 }): SettingsSection[] {
   const sections: SettingsSection[] = [];
   if (server) {
-    const items: SettingsItem[] = [{ label: "Overview", to: serverSettingsPath(server.id, "general"), icon: Server, keywords: ["general", "agent", "version", "update"] }];
-    if (server.hasIngress) items.push({ label: "Domains", to: serverSettingsPath(server.id, "domains"), icon: Globe, keywords: ["hostname", "tls", "https", "certificate", "ingress"] });
-    items.push(
+    const items: SettingsItem[] = [
+      { label: "Overview", to: serverSettingsPath(server.id, "general"), icon: Server, keywords: ["general", "version", "update"] },
+      {
+        label: "Agent",
+        to: serverSettingsPath(server.id, "agent"),
+        icon: Cpu,
+        keywords: ["commands", "backups", "retention", "monitoring", "metrics", "ports", "settings"],
+      },
+      { label: "Domains", to: serverSettingsPath(server.id, "domains"), icon: Globe, keywords: ["hostname", "tls", "https", "certificate", "ingress", "proxy"] },
       { label: "Storage", to: serverSettingsPath(server.id, "storages"), icon: HardDrive, keywords: ["storages", "s3", "bucket", "backup", "folder"] },
       { label: "Docker", to: serverSettingsPath(server.id, "docker"), icon: Container, keywords: ["volumes", "networks", "registries", "images"] },
-    );
+    ];
     sections.push({ title: `Server · ${server.name}`, items });
   }
   sections.push({

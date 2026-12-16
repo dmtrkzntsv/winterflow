@@ -57,7 +57,7 @@ func lastF(args []string) string {
 
 func TestDeployWritesTheOverrideFileLast(t *testing.T) {
 	r, pub := newSecretRepo(t)
-	t.Setenv("EXPOSE_PORT_RANGE", "31000-31009")
+	setSetting(t, r, "ports", `{"low":31000,"high":31009}`)
 	r.probePort = func(string, int, string) error { return nil }
 	p := exposePayload("app-1", varsCompose, "")
 	p.Variables = []command.ContentItem{
@@ -111,7 +111,7 @@ func TestDeployWritesTheOverrideFileLast(t *testing.T) {
 // a secret's value is checked after decryption and never shown.
 func TestDeployChecksDeclaredValues(t *testing.T) {
 	r, pub := newSecretRepo(t)
-	t.Setenv("EXPOSE_PORT_RANGE", "31000-31009")
+	setSetting(t, r, "ports", `{"low":31000,"high":31009}`)
 	r.probePort = func(string, int, string) error { return nil }
 	calls := recordCompose(r)
 	cases := []struct {
@@ -169,7 +169,7 @@ func TestDeployWithoutBlockRemovesTheOverrideFile(t *testing.T) {
 // A git-sourced app's x-winterflow (in source/) is applied the same way.
 func TestDeployGitSourcedAppAppliesItsBlock(t *testing.T) {
 	r := newTestRepo(t)
-	t.Setenv("EXPOSE_PORT_RANGE", "31000-31009")
+	setSetting(t, r, "ports", `{"low":31000,"high":31009}`)
 	r.probePort = func(string, int, string) error { return nil }
 	up, commit := newUpstream(t)
 	commit("deploy/compose.yml", "services:\n  web: { image: nginx }\nx-winterflow:\n  expose: [{ container: web, port: 80 }, { container: web, port: 53, protocol: udp }]\n")

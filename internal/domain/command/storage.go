@@ -108,7 +108,7 @@ func (r ListOrphansRequest) Validate() error { return model.ValidateStorageName(
 // Orphan is one app's backup folder in a storage, the app not being on this
 // server. AppName and DeletedAt come from the folder's .deleted marker (an
 // app deleted here); PurgeAt is when the daily sweep deletes the last copy
-// (the newest copy plus BACKUP_RETENTION_DAYS), 0 without a marker (another
+// (the newest copy plus backups.retention_days), 0 without a marker (another
 // server's folder is never deleted automatically) or without a ceiling.
 // Times are unix seconds; Bytes counts every object in the folder.
 type Orphan struct {

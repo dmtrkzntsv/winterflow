@@ -6,7 +6,7 @@ import { serverPath } from "@/lib/server-paths";
 
 export type NewAppSource = "template" | "compose" | "git";
 export type AppTab = "overview" | "logs" | "configuration" | "commands" | "backups" | "metrics" | "settings";
-export type ServerSettingsSection = "general" | "domains" | "storages" | "docker";
+export type ServerSettingsSection = "general" | "agent" | "domains" | "storages" | "docker";
 export type OrgSettingsSection =
   | "organization"
   | "members"

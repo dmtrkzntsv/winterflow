@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"reflect"
@@ -52,6 +53,9 @@ func (o *fakeObserver) ObserveAppStatus(_ context.Context, id string, problemati
 	o.add("status:" + id)
 }
 func (o *fakeObserver) Sweep(context.Context) { o.add("sweep") }
+func (o *fakeObserver) ObserveMonitoring(_ context.Context, id string, metricsOn, diskScanOn bool) {
+	o.add(fmt.Sprintf("monitoring:%s:%v:%v", id, metricsOn, diskScanOn))
+}
 
 func TestSinkDrivesTheAlertEvaluator(t *testing.T) {
 	rec := &recorder{}
@@ -76,7 +80,9 @@ func TestSinkDrivesTheAlertEvaluator(t *testing.T) {
 	sink.handle(ctx, bus.EventMessage{ServerID: "srv-1", Kind: bus.EventServerMetrics, Payload: sample})
 	sink.sweep(ctx, cache, time.Now())
 
-	want := []string{"heartbeat:srv-1", "heartbeat:srv-1", "status:srv-1", "status:srv-1", "metrics:srv-1", "sweep"}
+	// A registration without the settings server says monitoring runs.
+	want := []string{"heartbeat:srv-1", "monitoring:srv-1:true:true", "heartbeat:srv-1", "status:srv-1", "status:srv-1",
+		"metrics:srv-1", "sweep"}
 	if !reflect.DeepEqual(obs.calls, want) {
 		t.Fatalf("calls = %v", obs.calls)
 	}

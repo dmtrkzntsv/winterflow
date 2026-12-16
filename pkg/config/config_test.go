@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -139,37 +140,6 @@ func TestAgentDataDirs(t *testing.T) {
 	}
 	if got := c.GetAppsDir(); got != "/opt/winterflow/apps" {
 		t.Fatalf("GetAppsDir() = %q, want /opt/winterflow/apps", got)
-	}
-}
-
-func TestGetBackupRetentionDays(t *testing.T) {
-	c := NewServerConfig("standalone")
-	for v, want := range map[string]int{"": 180, "30": 30, "0": 0, "-1": 180, "a year": 180, "36500": 36500, "36501": 36500, "213504": 36500, "99999999": 36500} {
-		t.Setenv("BACKUP_RETENTION_DAYS", v)
-		if got := c.GetBackupRetentionDays(); got != want {
-			t.Errorf("BACKUP_RETENTION_DAYS=%q: %d, want %d", v, got, want)
-		}
-	}
-	unsetenv(t, "BACKUP_RETENTION_DAYS")
-	if got := c.GetBackupRetentionDays(); got != 180 {
-		t.Fatalf("unset: %d", got)
-	}
-}
-
-func TestGetExposePortRange(t *testing.T) {
-	c := NewServerConfig("standalone")
-	for v, want := range map[string][2]int{
-		"": {20000, 29999}, "30000-30099": {30000, 30099}, " 1 - 65535 ": {1, 65535}, "5000-5000": {5000, 5000},
-		"30000": {20000, 29999}, "a-b": {20000, 29999}, "0-10": {20000, 29999}, "10-70000": {20000, 29999}, "300-200": {20000, 29999},
-	} {
-		t.Setenv("EXPOSE_PORT_RANGE", v)
-		if lo, hi := c.GetExposePortRange(); lo != want[0] || hi != want[1] {
-			t.Errorf("EXPOSE_PORT_RANGE=%q: %d-%d, want %d-%d", v, lo, hi, want[0], want[1])
-		}
-	}
-	unsetenv(t, "EXPOSE_PORT_RANGE")
-	if lo, hi := c.GetExposePortRange(); lo != 20000 || hi != 29999 {
-		t.Fatalf("unset: %d-%d", lo, hi)
 	}
 }
 
@@ -399,18 +369,27 @@ func TestIsRegistrationEnabled(t *testing.T) {
 	}
 }
 
-func TestIsIngressEnabled(t *testing.T) {
+func TestIngressPortIssues(t *testing.T) {
 	c := NewServerConfig("standalone")
-	// Opt-in: only an explicit true/1 turns the embedded proxy on.
-	cases := map[string]bool{"": false, "true": true, "1": true, "TRUE": true, "false": false, "0": false, "yes": false}
-	for val, want := range cases {
-		if val == "" {
-			unsetenv(t, "INGRESS_ENABLED")
-		} else {
-			t.Setenv("INGRESS_ENABLED", val)
+	for _, tt := range []struct {
+		http, https string // "" means unset
+		want        string
+	}{
+		{"", "", ""},
+		{"8080", "8443", ""},
+		{"junk", "", "INGRESS_HTTP_PORT"},
+		{"0", "70000", "INGRESS_HTTP_PORT,INGRESS_HTTPS_PORT"},
+		{"80", "-1", "INGRESS_HTTPS_PORT"},
+	} {
+		for env, val := range map[string]string{"INGRESS_HTTP_PORT": tt.http, "INGRESS_HTTPS_PORT": tt.https} {
+			if val == "" {
+				unsetenv(t, env)
+			} else {
+				t.Setenv(env, val)
+			}
 		}
-		if got := c.IsIngressEnabled(); got != want {
-			t.Errorf("INGRESS_ENABLED=%q: got %v, want %v", val, got, want)
+		if got := strings.Join(c.IngressPortIssues(), ","); got != tt.want {
+			t.Errorf("%q/%q: issues %q, want %q", tt.http, tt.https, got, tt.want)
 		}
 	}
 }
@@ -430,6 +409,10 @@ func TestGetIngressPorts(t *testing.T) {
 		{"https unset defaults to 443", "INGRESS_HTTPS_PORT", c.GetIngressHTTPSPort, "", 443},
 		{"https override", "INGRESS_HTTPS_PORT", c.GetIngressHTTPSPort, "8443", 8443},
 		{"https malformed falls back to 443", "INGRESS_HTTPS_PORT", c.GetIngressHTTPSPort, "junk", 443},
+		{"http above 65535 falls back to 80", "INGRESS_HTTP_PORT", c.GetIngressHTTPPort, "70000", 80},
+		{"https zero falls back to 443", "INGRESS_HTTPS_PORT", c.GetIngressHTTPSPort, "0", 443},
+		{"http highest port", "INGRESS_HTTP_PORT", c.GetIngressHTTPPort, "65535", 65535},
+		{"https padded", "INGRESS_HTTPS_PORT", c.GetIngressHTTPSPort, " 8443 ", 8443},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -442,31 +425,6 @@ func TestGetIngressPorts(t *testing.T) {
 				t.Errorf("%s=%q: got %d, want %d", tt.env, tt.val, got, tt.want)
 			}
 		})
-	}
-}
-
-func TestGetIngressACMEEmail(t *testing.T) {
-	c := NewServerConfig("standalone")
-	unsetenv(t, "INGRESS_ACME_EMAIL")
-	if got := c.GetIngressACMEEmail(); got != "" {
-		t.Fatalf("unset GetIngressACMEEmail() = %q, want empty", got)
-	}
-	t.Setenv("INGRESS_ACME_EMAIL", "ops@example.com")
-	if got := c.GetIngressACMEEmail(); got != "ops@example.com" {
-		t.Fatalf("GetIngressACMEEmail() = %q, want ops@example.com", got)
-	}
-}
-
-func TestGetIngressTrustedProxies(t *testing.T) {
-	c := NewServerConfig("standalone")
-	unsetenv(t, "INGRESS_TRUSTED_PROXIES")
-	if got := c.GetIngressTrustedProxies(); len(got) != 0 {
-		t.Fatalf("unset = %v, want none", got)
-	}
-	t.Setenv("INGRESS_TRUSTED_PROXIES", " 172.16.0.0/12, ,10.0.0.1,")
-	got := c.GetIngressTrustedProxies()
-	if len(got) != 2 || got[0] != "172.16.0.0/12" || got[1] != "10.0.0.1" {
-		t.Fatalf("GetIngressTrustedProxies() = %q", got)
 	}
 }
 
@@ -485,21 +443,18 @@ func TestIsMetricsEnabled(t *testing.T) {
 	}
 }
 
-func TestGetMetricsDiskInterval(t *testing.T) {
-	c := NewServerConfig("standalone")
-	cases := map[string]time.Duration{
-		"": time.Hour, "0": 0, "0s": 0, "2h": 2 * time.Hour, "30m": 30 * time.Minute,
-		"1m": 5 * time.Minute, "junk": time.Hour, "-1h": time.Hour,
+// A standalone API stores metrics whatever METRICS_ENABLED says (the
+// agent's monitoring setting is the switch there); the distributed API
+// follows the variable.
+func TestStoresMetrics(t *testing.T) {
+	standalone, api := NewServerConfig("standalone"), NewServerConfig("distributed")
+	unsetenv(t, "METRICS_ENABLED")
+	if !standalone.StoresMetrics() || !api.StoresMetrics() {
+		t.Fatal("unset: both store")
 	}
-	for val, want := range cases {
-		if val == "" {
-			unsetenv(t, "METRICS_DISK_INTERVAL")
-		} else {
-			t.Setenv("METRICS_DISK_INTERVAL", val)
-		}
-		if got := c.GetMetricsDiskInterval(); got != want {
-			t.Errorf("METRICS_DISK_INTERVAL=%q: got %v, want %v", val, got, want)
-		}
+	t.Setenv("METRICS_ENABLED", "false")
+	if !standalone.StoresMetrics() || api.StoresMetrics() {
+		t.Fatal("METRICS_ENABLED=false: standalone stores, distributed does not")
 	}
 }
 

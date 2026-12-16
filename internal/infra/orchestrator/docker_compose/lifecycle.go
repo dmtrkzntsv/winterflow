@@ -167,7 +167,7 @@ type DeleteResult struct {
 // destroy orphan volumes an admin deliberately kept (those go through the
 // volume registry). The app's backups, in every storage its backups use,
 // are deleted with deleteBackups, else marked as a deleted app's (the daily
-// sweep removes them past BACKUP_RETENTION_DAYS); failures there are
+// sweep removes them past backups.retention_days); failures there are
 // warnings too.
 //
 // A restore of the app that is running is waited for (it is being cancelled:
@@ -346,7 +346,7 @@ func (r *Repository) GetApp(ctx context.Context, appID string) (command.GetAppRe
 		}
 		resp.Expose = exposedPorts(cfg.spec.Expose, ports)
 	}
-	resp.RetentionDays = r.cfg.GetBackupRetentionDays()
+	resp.RetentionDays, _ = r.settings.Retention()
 	return resp, nil
 }
 

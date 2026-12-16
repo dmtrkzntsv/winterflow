@@ -90,7 +90,7 @@ func TestUpdateSettings(t *testing.T) {
 	if w := post(valid); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "update the server's agent") {
 		t.Fatalf("old agent: %d %s", w.Code, w.Body)
 	}
-	if err := h.servers.SaveCapabilities(context.Background(), serverID, nil, map[string]bool{command.FeatureSettings: true}); err != nil {
+	if _, err := h.servers.SaveCapabilities(context.Background(), serverID, nil, map[string]bool{command.FeatureSettings: true}); err != nil {
 		t.Fatal(err)
 	}
 	if w := post(`{"server_id":"` + serverID + `","exec":{"timeout_seconds":300,"output_bytes":1048576,"per_app":0,"per_server":50}}`); w.Code != http.StatusBadRequest {

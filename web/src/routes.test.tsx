@@ -4,6 +4,7 @@ import { Outlet, RouterProvider, createMemoryRouter, useLocation, useParams } fr
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppLayout } from "@/layouts/app-layout";
+import { problemPath } from "@/lib/server-settings";
 import { appRoutes } from "@/routes";
 
 type FakeServer = { id: string; name: string; features?: Record<string, boolean> };
@@ -59,6 +60,7 @@ vi.mock("@/pages/template-page", () => ({
 }));
 vi.mock("@/pages/server-settings", () => ({
   ServerGeneralPage: () => <p>server general</p>,
+  ServerAgentPage: () => <p>server agent</p>,
   ServerDomainsPage: () => <p>server domains</p>,
   ServerStoragesPage: () => <p>server storages</p>,
   ServerDockerPage: () => <p>server docker</p>,
@@ -122,6 +124,7 @@ describe("route table", () => {
     ["/server/s1/app/a1", "app page"],
     ["/server/s1/monitoring", "monitoring page"],
     ["/server/s1/settings/general", "server general"],
+    ["/server/s1/settings/agent", "server agent"],
     ["/server/s1/settings/domains", "server domains"],
     ["/server/s1/settings/storages", "server storages"],
     ["/server/s1/settings/docker", "server docker"],
@@ -143,6 +146,18 @@ describe("route table", () => {
     renderAt(url);
     expect(await screen.findByText(page)).toBeInTheDocument();
     expect(at()).toHaveTextContent(url);
+  });
+
+  it("the Agent page opens at its address", async () => {
+    // A settings problem's entry opens the page that fixes it.
+    renderAt(problemPath("s1", "backups"));
+    expect(await screen.findByText("server agent")).toBeInTheDocument();
+    expect(at()).toHaveTextContent("/server/s1/settings/agent");
+  });
+
+  it("opens Domains for an ingress problem", async () => {
+    renderAt(problemPath("s1", "ingress"));
+    expect(await screen.findByText("server domains")).toBeInTheDocument();
   });
 
   it("keeps the alert e-mails' deep links as they are", async () => {

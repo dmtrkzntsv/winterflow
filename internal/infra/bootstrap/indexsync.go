@@ -2,9 +2,11 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
+	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/port"
 	appuc "winterflow/internal/domain/usecase/app"
 	"winterflow/internal/infra/transport/bus"
@@ -97,10 +99,22 @@ func newStorageSync(ctx context.Context, d port.CommandDispatcher, repo port.Ser
 	return newIndexSync(ctx, "storages", d, appuc.Deps{ServerStorageRepository: repo}, (*appuc.UseCase).ListServerStorages, log)
 }
 
-// newSettingsSync fills server_settings through SyncSettings (settings.get);
-// an agent without the command answers an error, which settles the sync.
-func newSettingsSync(ctx context.Context, d port.CommandDispatcher, repo port.ServerSettingsRepository, log *logger.Logger) *indexSync {
-	return newIndexSync(ctx, "settings", d, appuc.Deps{ServerSettings: repo}, (*appuc.UseCase).SyncSettings, log)
+// errSyncSkipped settles a sync that is not needed.
+var errSyncSkipped = errors.New("sync not needed")
+
+// newSettingsSync fills server_settings through SyncSettings (settings.get)
+// for agents without settings_server; an agent without the command answers
+// an error, which settles the sync. The settings watch reads the others
+// (has looks the feature up; a failed look-up syncs).
+func newSettingsSync(ctx context.Context, d port.CommandDispatcher, repo port.ServerSettingsRepository,
+	has func(ctx context.Context, serverID, feature string) (bool, error), log *logger.Logger) *indexSync {
+	return newIndexSync(ctx, "settings", d, appuc.Deps{ServerSettings: repo},
+		func(uc *appuc.UseCase, ctx context.Context, userID, serverID string) (string, error) {
+			if ok, err := has(ctx, serverID, command.FeatureSettingsServer); err == nil && ok {
+				return "", errSyncSkipped
+			}
+			return uc.SyncSettings(ctx, userID, serverID)
+		}, log)
 }
 
 // indexSyncs drives every index sync from the same server events.
@@ -169,7 +183,16 @@ func (s *indexSync) currentLocked(serverID string, a syncAttempt) bool {
 func (s *indexSync) dispatch(serverID string, a syncAttempt) {
 	ctx, cancel := context.WithTimeout(s.ctx, indexSyncPublishTimeout)
 	defer cancel()
-	if err := s.list(context.WithValue(ctx, syncAttemptKey{}, a), serverID); err != nil {
+	err := s.list(context.WithValue(ctx, syncAttemptKey{}, a), serverID)
+	if errors.Is(err, errSyncSkipped) {
+		s.mu.Lock()
+		if s.currentLocked(serverID, a) {
+			delete(s.pending, serverID)
+		}
+		s.mu.Unlock()
+		return
+	}
+	if err != nil {
 		s.log.Warn("sync "+s.what+": dispatch", "error", err, "server_id", serverID)
 		s.mu.Lock()
 		if s.currentLocked(serverID, a) {

@@ -123,7 +123,7 @@ func TestRunWithVariables(t *testing.T) {
 			t.Fatalf("body = %s", r.Body)
 		}
 	})
-	if err := e.deps.ServerRepository.SaveCapabilities(e.dbCtx(t), sid, nil, map[string]bool{
+	if _, err := e.deps.ServerRepository.SaveCapabilities(e.dbCtx(t), sid, nil, map[string]bool{
 		command.FeatureExec: true, command.FeatureSettings: true, command.FeatureExecEnv: true,
 	}); err != nil {
 		t.Fatal(err)

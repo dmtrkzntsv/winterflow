@@ -11,6 +11,7 @@ import (
 	"winterflow/internal/app/web/handler/alerts"
 	"winterflow/internal/app/web/handler/monitoring"
 	"winterflow/internal/domain/alert"
+	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/metrics"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/infra/transport/bus"
@@ -229,5 +230,114 @@ func TestAlertFiresFromMetrics(t *testing.T) {
 	owner.get(t, "/api/v1/metrics/overview", nil).expect(t, http.StatusOK).data(t, &ov)
 	if len(ov.Servers) != 1 || ov.Servers[0].AlertsFiring != 1 {
 		t.Fatalf("overview = %+v", ov)
+	}
+}
+
+// TestSettingsProblemsInInbox: an agent's settings errors and warnings are
+// Inbox entries of its organization: open ones in get-active, their start
+// and end in get-events, each as an alert event on the stream. Info stays
+// out, and another organization sees none of it.
+func TestSettingsProblemsInInbox(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	owner := e.claim(t)
+	sid := owner.serverID(t)
+	e.seedServerSettings(t, sid)
+	foreign := e.foreignServer(t)
+	mallory := e.newClient()
+	mallory.login(t, "mallory@other.test", "password")
+	mallory.subscribe(t)
+
+	announce := func(a command.SettingsResponse) {
+		t.Helper()
+		e.agent.on(command.TypeSettingsGet, func(json.RawMessage) reply { return reply{Payload: a} })
+		payload, err := json.Marshal(command.AgentSettingsEvent{Rev: a.Rev, Metrics: true, DiskScan: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.publishEvent(t, bus.EventMessage{ServerID: sid, Kind: bus.EventAgentSettings, Payload: payload})
+	}
+	notice := func(kind alert.EventKind) func(event) bool {
+		return func(ev event) bool {
+			var n alert.Notice
+			return ev.Type == model.NotificationAlert && json.Unmarshal(ev.Payload, &n) == nil &&
+				n.Kind == kind && n.ServerID == sid && n.Metric == "settings.ingress"
+		}
+	}
+	down := command.Problem{ID: "ingress.running", Section: "ingress", Key: "enabled", Severity: command.SeverityError,
+		Message: "Ingress isn't running: port 80 or 443 is already taken by another program."}
+	unused := command.Problem{ID: "env.unused", Section: "file", Severity: command.SeverityInfo, Message: "Some env lines are no longer used."}
+	settings := command.Settings{Exec: command.DefaultExecSettings()}
+
+	announce(command.SettingsResponse{Settings: settings, Problems: []command.Problem{down, unused}}.WithRev())
+	fired := awaitEvent(t, owner, "the problem's alert event", notice(alert.EventFired))
+	var n alert.Notice
+	if err := json.Unmarshal(fired.Payload, &n); err != nil || n.Title != down.Message || n.Severity != "error" || n.RuleID != "" {
+		t.Fatalf("notice = %+v, %v", n, err)
+	}
+
+	var active []alerts.ActiveAlert
+	owner.get(t, "/api/v1/alerts/get-active", url.Values{"server_id": {sid}}).expect(t, http.StatusOK).data(t, &active)
+	if len(active) != 1 {
+		t.Fatalf("active = %+v", active)
+	}
+	if a := active[0]; a.ProblemID != down.ID || a.Title != down.Message || a.Severity != "error" || a.RuleID != "" ||
+		a.Metric != "settings.ingress" || a.ServerName == "" || a.Since.IsZero() {
+		t.Fatalf("active = %+v", a)
+	}
+	var page alerts.EventsResponse
+	owner.get(t, "/api/v1/alerts/get-events", url.Values{"server_id": {sid}, "kind": {"fired"}}).
+		expect(t, http.StatusOK).data(t, &page)
+	if len(page.Events) != 1 || page.Events[0].RuleID != "" || page.Events[0].Title != down.Message || page.Events[0].Severity != "error" {
+		t.Fatalf("fired = %+v", page)
+	}
+	owner.get(t, "/api/v1/alerts/get-events", url.Values{"server_id": {sid}, "kind": {"resolved"}}).
+		expect(t, http.StatusOK).data(t, &page)
+	if len(page.Events) != 0 {
+		t.Fatalf("resolved before the end = %+v", page)
+	}
+	var ov monitoring.OverviewResponse
+	owner.get(t, "/api/v1/metrics/overview", nil).expect(t, http.StatusOK).data(t, &ov)
+	if len(ov.Servers) != 1 || ov.Servers[0].AlertsFiring != 1 {
+		t.Fatalf("overview = %+v", ov)
+	}
+
+	// Another organization: nothing unfiltered, and its own server's
+	// filter is all it may ask for.
+	mallory.get(t, "/api/v1/alerts/get-active", nil).expect(t, http.StatusOK).data(t, &active)
+	if len(active) != 0 {
+		t.Fatalf("mallory's active = %+v", active)
+	}
+	mallory.get(t, "/api/v1/alerts/get-events", nil).expect(t, http.StatusOK).data(t, &page)
+	if len(page.Events) != 0 {
+		t.Fatalf("mallory's history = %+v", page)
+	}
+	mallory.get(t, "/api/v1/alerts/get-active", url.Values{"server_id": {foreign}}).expect(t, http.StatusOK).data(t, &active)
+	if len(active) != 0 {
+		t.Fatalf("mallory's server = %+v", active)
+	}
+	mallory.get(t, "/api/v1/metrics/overview", nil).expect(t, http.StatusOK).data(t, &ov)
+	if len(ov.Servers) != 1 || ov.Servers[0].AlertsFiring != 0 {
+		t.Fatalf("mallory's overview = %+v", ov)
+	}
+
+	// The problem clears: a resolved entry follows.
+	announce(command.SettingsResponse{Settings: settings, Problems: []command.Problem{unused}}.WithRev())
+	awaitEvent(t, owner, "the problem's resolved event", notice(alert.EventResolved))
+	owner.get(t, "/api/v1/alerts/get-active", nil).expect(t, http.StatusOK).data(t, &active)
+	if len(active) != 0 {
+		t.Fatalf("active after the end = %+v", active)
+	}
+	owner.get(t, "/api/v1/alerts/get-events", url.Values{"server_id": {sid}, "kind": {"resolved"}}).
+		expect(t, http.StatusOK).data(t, &page)
+	if len(page.Events) != 1 || page.Events[0].Title != down.Message {
+		t.Fatalf("resolved = %+v", page)
+	}
+	mallory.stream.mu.Lock()
+	defer mallory.stream.mu.Unlock()
+	for _, ev := range mallory.stream.events {
+		if ev.Type == model.NotificationAlert {
+			t.Fatalf("mallory heard %s", ev.Raw)
+		}
 	}
 }

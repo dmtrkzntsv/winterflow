@@ -86,7 +86,7 @@ type IngressManager interface {
 	// it. Returned strings are warnings for the triggering command's
 	// response; a load failure keeps the previous config serving.
 	Reload(ctx context.Context) []string
-	// Enabled reports whether the proxy bound its ports at startup.
+	// Enabled reports whether the proxy runs now.
 	Enabled() bool
 	// ListDomains reports the domain registrations with the apps using
 	// each; it works with ingress disabled.

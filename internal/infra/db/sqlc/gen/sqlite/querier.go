@@ -24,6 +24,13 @@ type Querier interface {
 	ClaimSecretRequest(ctx context.Context, arg ClaimSecretRequestParams) (int64, error)
 	// A live key (the partial unique index) inserts nothing (0 rows).
 	ClaimTemplateInstance(ctx context.Context, arg ClaimTemplateInstanceParams) (int64, error)
+	// ClearServerAlertStates drops a server's firing states of every metric
+	// but down, without an event (its monitoring was switched off). The rules
+	// of the server's organization lead, so it reads by index.
+	ClearServerAlertStates(ctx context.Context, serverID string) error
+	// ClearServerAppDiskAlertStates drops the firing disk states of a
+	// server's apps, without an event (its disk scan was switched off).
+	ClearServerAppDiskAlertStates(ctx context.Context, serverID string) error
 	// Done, unless the scope was extended since the worker read it (0 rows: it
 	// looks again).
 	CompleteRollout(ctx context.Context, arg CompleteRolloutParams) (int64, error)
@@ -41,6 +48,7 @@ type Querier interface {
 	CountPendingEnrollments(ctx context.Context) (int64, error)
 	CountPendingEnrollmentsByIP(ctx context.Context, clientIp string) (int64, error)
 	CountRolloutStep(ctx context.Context, arg CountRolloutStepParams) (int64, error)
+	CountServerProblemErrors(ctx context.Context) ([]CountServerProblemErrorsRow, error)
 	// How many servers each hub carries (the hub picker's assigned counts).
 	CountServersByHub(ctx context.Context) ([]CountServersByHubRow, error)
 	CountUnusedOAuthClients(ctx context.Context) (int64, error)
@@ -76,6 +84,10 @@ type Querier interface {
 	// agent_enrollments.server_id carries no foreign key either; the row holds
 	// the issued certificate.
 	DeleteServerEnrollments(ctx context.Context, serverID *string) error
+	DeleteServerProblem(ctx context.Context, arg DeleteServerProblemParams) (int64, error)
+	// After a capabilities report without the server settings: the agent no
+	// longer reports problems.
+	DeleteServerProblems(ctx context.Context, serverID string) (int64, error)
 	// Cascades to the server's certificates, capabilities, features, apps,
 	// storages, shared variables, metrics, alerts and template instances.
 	DeleteServerRow(ctx context.Context, serverID string) error
@@ -218,6 +230,7 @@ type Querier interface {
 	InsertSecretRequest(ctx context.Context, arg InsertSecretRequestParams) error
 	InsertServer(ctx context.Context, arg InsertServerParams) error
 	InsertServerDomain(ctx context.Context, arg InsertServerDomainParams) error
+	InsertServerProblem(ctx context.Context, arg InsertServerProblemParams) (int64, error)
 	InsertServerStorage(ctx context.Context, arg InsertServerStorageParams) error
 	InsertServerWithHub(ctx context.Context, arg InsertServerWithHubParams) error
 	// Gap fill: never overwrites a copy (a concurrent rotation's new value wins).
@@ -286,6 +299,9 @@ type Querier interface {
 	// with their target names (app_name is '' for server targets).
 	ListOrgFiringAlertStates(ctx context.Context, organizationID string) ([]ListOrgFiringAlertStatesRow, error)
 	ListOrgPublicKeys(ctx context.Context, organizationID string) ([]ListOrgPublicKeysRow, error)
+	// ListOrgServerProblems is an org's open problems with their server's
+	// name, newest first.
+	ListOrgServerProblems(ctx context.Context, organizationID string) ([]ListOrgServerProblemsRow, error)
 	ListOrgServers(ctx context.Context, organizationID string) ([]ListOrgServersRow, error)
 	// Org- and server-level shared variables and their per-server ciphertexts.
 	ListOrgSharedVariables(ctx context.Context, orgID string) ([]SharedVariable, error)
@@ -302,6 +318,9 @@ type Querier interface {
 	ListServerAppMetricSamples(ctx context.Context, arg ListServerAppMetricSamplesParams) ([]MetricSample, error)
 	// The server_domains index (mirrors each agent's domain registrations).
 	ListServerDomains(ctx context.Context, serverID string) ([]ServerDomain, error)
+	ListServerProblems(ctx context.Context, serverID string) ([]ServerProblem, error)
+	// The stored settings of the servers of the user's organizations.
+	ListServerSettingsByUser(ctx context.Context, userID string) ([]ListServerSettingsByUserRow, error)
 	ListServerSharedVariables(ctx context.Context, serverID *string) ([]SharedVariable, error)
 	// The server_storages index (mirrors each agent's storages; never a secret).
 	ListServerStorages(ctx context.Context, serverID string) ([]ServerStorage, error)
@@ -339,6 +358,17 @@ type Querier interface {
 	// RemoveMember's transaction. SQLite has no row locks (its writers are
 	// serialized), so this is a plain SELECT; Postgres adds FOR UPDATE.
 	LockOrganizationMember(ctx context.Context, arg LockOrganizationMemberParams) (string, error)
+	// LockServerForProblems is the first statement of a reconcile and of a
+	// capabilities save: whether the server still exists (Postgres also holds
+	// its row). No row: the server is gone.
+	LockServerForProblems(ctx context.Context, serverID string) (string, error)
+	// LockServerProblems answers what a reconcile of a server's problems
+	// checks: the stored settings, the server's name and organization and
+	// whether the agent has the feature. After LockServerForProblems it locks
+	// the feature row, then the settings row, so a capabilities report that
+	// turns the feature off waits for the reconcile or is waited for. No row:
+	// no feature row or no settings.
+	LockServerProblems(ctx context.Context, arg LockServerProblemsParams) (LockServerProblemsRow, error)
 	// LockUserCreation serializes account creation on Postgres; SQLite has
 	// one connection and serializes transactions already, so this is a no-op.
 	LockUserCreation(ctx context.Context) error
@@ -448,6 +478,7 @@ type Querier interface {
 	UpdateNotificationChannel(ctx context.Context, arg UpdateNotificationChannelParams) (int64, error)
 	UpdateOrganization(ctx context.Context, arg UpdateOrganizationParams) (int64, error)
 	UpdatePassword(ctx context.Context, arg UpdatePasswordParams) (int64, error)
+	UpdateServerProblem(ctx context.Context, arg UpdateServerProblemParams) (int64, error)
 	UpdateSharedVariable(ctx context.Context, arg UpdateSharedVariableParams) error
 	UpsertAlertOverride(ctx context.Context, arg UpsertAlertOverrideParams) error
 	UpsertApp(ctx context.Context, arg UpsertAppParams) error

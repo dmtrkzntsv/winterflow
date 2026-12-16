@@ -17,7 +17,8 @@
 // A Go type used on both sides gets two components: "<Name>" for the
 // response shape and "<Name>Input" for the request shape. A type used on
 // one side only keeps its bare name. No schema sets additionalProperties,
-// so adding a response field stays a compatible change.
+// so adding a response field stays a compatible change, except the schema
+// of a request type that refuses unknown keys itself (ClosedSchema).
 package openapi
 
 import (
@@ -112,7 +113,8 @@ const InputSuffix = "Input"
 const Description = "Generated from the route tables in internal/app/web by `make openapi`; do not edit.\n\n" +
 	"JSON responses use the envelope {success, message, data}. Response schemas list every field the " +
 	"server always writes as required; request schemas require only what the handler rejects without. " +
-	"Unknown properties are allowed everywhere, so new response fields are not a breaking change.\n\n" +
+	"Unknown properties are allowed everywhere but in a few request objects that refuse them (additionalProperties: false), " +
+	"so new response fields are not a breaking change.\n\n" +
 	"## Asynchronous operations and GET /api/v1/sse\n\n" +
 	"A 202 response means the command was dispatched to the server's agent; its data.request_id names " +
 	"the outcome, which arrives only over the event stream:\n\n" +
@@ -140,6 +142,18 @@ func isResponse(rc *jsonschema.ReflectContext) bool {
 	}
 	oc, ok := oapi.OperationCtx(rc)
 	return ok && oc.IsProcessingResponse() && oc.ProcessingIn() == oapi.InBody
+}
+
+// isRequest reports whether rc reflects a request (body, query or form).
+// The reflector also probes a response type outside any operation (does it
+// have a JSON body); that probe is not a request, so it must not claim the
+// type's Input name.
+func isRequest(rc *jsonschema.ReflectContext) bool {
+	if isResponse(rc) {
+		return false
+	}
+	oc, ok := oapi.OperationCtx(rc)
+	return ok && !oc.IsProcessingResponse()
 }
 
 // builder holds one generation run.
@@ -174,7 +188,7 @@ func Build(routes []api.Route) (*openapi31.Spec, error) {
 			// Installed per reflection so the name can depend on which
 			// side rc reflects.
 			jsonschema.InterceptDefName(func(t reflect.Type, _ string) string {
-				return b.defName(t, isResponse(rc))
+				return b.defName(t, !isRequest(rc))
 			})(rc)
 		},
 		jsonschema.InterceptProp(interceptProp),
@@ -199,7 +213,25 @@ func Build(routes []api.Route) (*openapi31.Spec, error) {
 	if b.err != nil {
 		return nil, b.err
 	}
+	b.closeSchemas()
 	return s, nil
+}
+
+// ClosedSchema marks a request type whose decoder refuses unknown keys:
+// its component gets additionalProperties: false.
+type ClosedSchema interface{ ClosedSchema() }
+
+var closedSchema = reflect.TypeOf((*ClosedSchema)(nil)).Elem()
+
+// closeSchemas sets additionalProperties: false on each component whose Go
+// type is a ClosedSchema.
+func (b *builder) closeSchemas() {
+	comps := b.r.SpecEns().ComponentsEns().Schemas
+	for name, t := range b.names {
+		if c, ok := comps[name]; ok && (t.Implements(closedSchema) || reflect.PointerTo(t).Implements(closedSchema)) {
+			c["additionalProperties"] = false
+		}
+	}
 }
 
 // defName names components after the bare Go type ("SaveAppRequest", not
@@ -283,6 +315,10 @@ func interceptProp(p jsonschema.InterceptPropParams) error {
 	}
 	if !slices.Contains(p.ParentSchema.Required, p.Name) {
 		p.ParentSchema.Required = append(p.ParentSchema.Required, p.Name)
+	}
+	// A field tagged nullable:"false" is never encoded as null.
+	if p.Field.Tag.Get("nullable") == "false" {
+		return nil
 	}
 	switch p.Field.Type.Kind() {
 	case reflect.Pointer, reflect.Slice, reflect.Map:

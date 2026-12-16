@@ -24,7 +24,7 @@ import (
 // commands reports it.
 func (e *env) withExec(t *testing.T, u user) {
 	t.Helper()
-	if err := e.deps.ServerRepository.SaveCapabilities(dbtest.Ctx(t), u.serverID, nil,
+	if _, err := e.deps.ServerRepository.SaveCapabilities(dbtest.Ctx(t), u.serverID, nil,
 		map[string]bool{command.FeatureExec: true}); err != nil {
 		t.Fatal(err)
 	}

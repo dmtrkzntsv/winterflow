@@ -107,7 +107,8 @@ func (e notRunnable) Is(target error) bool { return target == ErrNotRunnable }
 // RunBackup runs one sqlite or files backup: the helper container dumps the
 // data from the app's own mounts, the agent compresses it (zstd) and streams
 // it to the backup's storage with its sha256, writes the manifest last,
-// then prunes by the backup's retention under BACKUP_RETENTION_DAYS. When the
+// then prunes by the backup's retention under the settings' retention_days
+// (only while that reads cleanly from settings.json). When the
 // data hasn't changed since the newest copy, nothing is uploaded — unless
 // that copy is about to reach the ceiling (or the run is a pre-restore
 // copy). ctx bounds the whole run.
@@ -139,7 +140,8 @@ func (r *Repository) RunBackup(ctx context.Context, job BackupJob) (BackupResult
 	if err != nil {
 		return BackupResult{}, err
 	}
-	ceiling := r.cfg.GetBackupRetentionDays()
+	// One read for the whole run: a change applies to the next one.
+	ceiling, retentionClean := r.settings.Retention()
 	now := r.now().UTC()
 	res := BackupResult{Warnings: plan.Warnings}
 	since := ""
@@ -200,7 +202,11 @@ func (r *Repository) RunBackup(ctx context.Context, job BackupJob) (BackupResult
 		}
 		p := layout.Point{ID: id, Time: now.Truncate(time.Second), Kind: job.Kind, DataKey: dataKey,
 			ManifestKey: layout.ManifestKey(job.AppID, b.Name, id), Size: dump.size}
-		info := p.Info(ceiling)
+		expiry := ceiling
+		if !retentionClean {
+			expiry = 0 // nothing is deleted then, so there is no date
+		}
+		info := p.Info(expiry)
 		res.Point, res.Fingerprint, res.Size = &info, m.Fingerprint, dump.size
 		points = append([]layout.Point{p}, points...)
 	}
@@ -214,6 +220,12 @@ func (r *Repository) RunBackup(ctx context.Context, job BackupJob) (BackupResult
 			// retention below, and the sweep ignores a marker older than a point.
 			r.log.Warn("backup: the stale deleted marker could not be removed", "app_id", job.AppID, "error", err)
 		}
+	}
+	if !retentionClean {
+		// No rule deletes a copy while the retention can't be read cleanly
+		// from settings.json: the value in use may be a fallback. The
+		// settings report it.
+		return res, nil
 	}
 	policy := layout.Policy{Keep: b.Keep.Retention(), CeilingDays: ceiling}
 	doomed := slices.DeleteFunc(layout.Prune(points, policy, now), func(p layout.Point) bool { return job.Protect != "" && p.ID == job.Protect })

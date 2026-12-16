@@ -195,15 +195,15 @@ func contains(kinds []command.PointKind, k command.PointKind) bool {
 }
 
 // Policy is a retention: the backup's tiers and the server's ceiling
-// (BACKUP_RETENTION_DAYS, 0 = none).
+// (backups.retention_days, 0 = none).
 type Policy struct {
 	Keep        recipe.Retention
 	CeilingDays int
 }
 
 // maxCeilingDays bounds a ceiling so the duration math below can never
-// overflow time.Duration (config caps BACKUP_RETENTION_DAYS at the same 100
-// years; this guards callers that skip it).
+// overflow time.Duration (the settings cap backups.retention_days at the same
+// 100 years; this guards callers that skip it).
 const maxCeilingDays = 36500
 
 // ceilingDays clamps days to [0, maxCeilingDays].

@@ -55,6 +55,15 @@ type (
 	listEventsParams = sqlitegen.ListAlertEventsParams
 	cutoffParams     = sqlitegen.GetAlertEventTrimCutoffParams
 	deleteUpToParams = sqlitegen.DeleteAlertEventsUpToParams
+
+	problemRow          = sqlitegen.ServerProblem
+	orgProblemRow       = sqlitegen.ListOrgServerProblemsRow
+	problemCountRow     = sqlitegen.CountServerProblemErrorsRow
+	lockProblemsParams  = sqlitegen.LockServerProblemsParams
+	lockProblemsRow     = sqlitegen.LockServerProblemsRow
+	insertProblemParams = sqlitegen.InsertServerProblemParams
+	updateProblemParams = sqlitegen.UpdateServerProblemParams
+	deleteProblemParams = sqlitegen.DeleteServerProblemParams
 )
 
 type querier interface {
@@ -84,6 +93,8 @@ type querier interface {
 	FireAlertState(ctx context.Context, db backend.DBTX, p fireParams) (int64, error)
 	ResolveAlertState(ctx context.Context, db backend.DBTX, p resolveParams) (int64, error)
 	DeleteAlertState(ctx context.Context, db backend.DBTX, p deleteStateParam) error
+	ClearServerAlertStates(ctx context.Context, db backend.DBTX, serverID string) error
+	ClearServerAppDiskAlertStates(ctx context.Context, db backend.DBTX, serverID string) error
 	ListFiringAlertStates(ctx context.Context, db backend.DBTX) ([]firingRow, error)
 	ListOrgFiringAlertStates(ctx context.Context, db backend.DBTX, orgID string) ([]orgFiringRow, error)
 	CountFiringAlertsByServer(ctx context.Context, db backend.DBTX) ([]countRow, error)
@@ -98,6 +109,15 @@ type querier interface {
 
 	ListAlertDirectoryServers(ctx context.Context, db backend.DBTX) ([]dirServerRow, error)
 	ListAlertDirectoryApps(ctx context.Context, db backend.DBTX) ([]dirAppRow, error)
+
+	LockServerForProblems(ctx context.Context, db backend.DBTX, serverID string) (string, error)
+	LockServerProblems(ctx context.Context, db backend.DBTX, p lockProblemsParams) (lockProblemsRow, error)
+	ListServerProblems(ctx context.Context, db backend.DBTX, serverID string) ([]problemRow, error)
+	InsertServerProblem(ctx context.Context, db backend.DBTX, p insertProblemParams) (int64, error)
+	UpdateServerProblem(ctx context.Context, db backend.DBTX, p updateProblemParams) (int64, error)
+	DeleteServerProblem(ctx context.Context, db backend.DBTX, p deleteProblemParams) (int64, error)
+	ListOrgServerProblems(ctx context.Context, db backend.DBTX, orgID string) ([]orgProblemRow, error)
+	CountServerProblemErrors(ctx context.Context, db backend.DBTX) ([]problemCountRow, error)
 }
 
 // Repo is the alerts repository.
@@ -107,6 +127,9 @@ type Repo struct {
 	log *logger.Logger
 	// newID mints channel, rule and event ids (util.GenerateID).
 	newID func() string
+	// afterLock, when set, runs in ReconcileProblems once its rows are
+	// locked (tests).
+	afterLock func()
 }
 
 var _ port.AlertRepository = (*Repo)(nil)

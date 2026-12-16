@@ -134,7 +134,8 @@ type GetAppResponse struct {
 	// compose files' volumes and each service's mounts); nil when a compose
 	// file can't be read.
 	BackupTargets *recipe.Targets `json:"backup_targets,omitempty"`
-	// RetentionDays is the server's BACKUP_RETENTION_DAYS (0: no ceiling).
+	// RetentionDays is the server's backups.retention_days setting (0: no
+	// ceiling).
 	RetentionDays int `json:"retention_days,omitempty"`
 	// DeclaredVariables are the variables the compose files declare under
 	// x-winterflow (the editor's form), Expose their expose entries with
@@ -306,7 +307,7 @@ type DeleteAppRequest struct {
 	DeleteVolumes bool `json:"delete_volumes,omitempty"`
 	// DeleteBackups also deletes the app's backups (every copy, in every
 	// storage its backups use). False keeps them, marked as a deleted app's,
-	// for BACKUP_RETENTION_DAYS.
+	// for the server's backups.retention_days.
 	DeleteBackups bool `json:"delete_backups,omitempty"`
 }
 

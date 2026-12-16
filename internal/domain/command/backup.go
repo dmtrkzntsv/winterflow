@@ -44,8 +44,8 @@ const (
 
 // RestorePoint is one stored copy of a backup. ID names it in
 // delete-point (and restore); Time is unix seconds; Size is the stored
-// (compressed) size in bytes; Expires is when BACKUP_RETENTION_DAYS deletes
-// it (unix seconds, 0 = never).
+// (compressed) size in bytes; Expires is when the server's
+// backups.retention_days deletes it (unix seconds, 0 = never).
 type RestorePoint struct {
 	ID      string    `json:"id"`
 	Time    int64     `json:"time"`

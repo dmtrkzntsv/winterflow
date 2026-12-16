@@ -129,13 +129,13 @@ func TestSweepDeleted(t *testing.T) {
 	}
 
 	// No ceiling: no sweep.
-	t.Setenv("BACKUP_RETENTION_DAYS", "0")
+	setSetting(t, b.Repository, "backups", `{"retention_days":0}`)
 	putPoint(t, b.disk, "gone-1", "db", now.Add(-900*day), command.PointScheduled)
 	if problems := b.SweepDeleted(context.Background()); problems != nil || len(b.stored(t)) != len(want)+2 {
 		t.Fatalf("swept with no ceiling: %v %v", problems, b.stored(t))
 	}
 	// A storage that can't be opened is reported.
-	t.Setenv("BACKUP_RETENTION_DAYS", "30")
+	setSetting(t, b.Repository, "backups", `{"retention_days":30}`)
 	if err := os.RemoveAll(b.disk); err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestOrphans(t *testing.T) {
 // app.get reports where a new backup can point and the server's ceiling.
 func TestGetAppReportsBackupTargets(t *testing.T) {
 	b := newBackupRepo(t)
-	t.Setenv("BACKUP_RETENTION_DAYS", "90")
+	setSetting(t, b.Repository, "backups", `{"retention_days":90}`)
 	resp, err := b.GetApp(context.Background(), "app-1")
 	if err != nil {
 		t.Fatal(err)
@@ -530,5 +530,37 @@ func TestDeleteAppSettlesCopiesInAStorageItNoLongerUses(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(empty, "app-1")); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("a storage without the app got a folder: %v", err)
 		}
+	}
+}
+
+// While retention_days can't be read cleanly nothing is deleted, so no
+// copy and no deleted app's folder names a deletion date.
+func TestNoDeletionDatesWhileCleanupIsPaused(t *testing.T) {
+	b := newBackupRepo(t)
+	putPoint(t, b.disk, "gone", "db", b.clock.Add(-2*24*time.Hour), command.PointScheduled)
+	putObject(t, b.disk, "gone/.deleted", `{"deleted_at":"`+b.clock.Format(time.RFC3339)+`"}`, b.clock)
+	dates := func() (point, listed, purge int64) {
+		t.Helper()
+		b.clock = b.clock.Add(time.Minute)
+		res, err := b.run(t, "database", command.PointManual)
+		if err != nil || res.Point == nil {
+			t.Fatalf("run: %+v, %v", res, err)
+		}
+		points, err := b.ListRestorePoints(context.Background(), "app-1", "database")
+		if err != nil || len(points) == 0 {
+			t.Fatalf("points: %+v, %v", points, err)
+		}
+		orphans, err := b.ListOrphans(context.Background(), "disk")
+		if err != nil || len(orphans) != 1 || orphans[0].DeletedAt == 0 {
+			t.Fatalf("orphans: %+v, %v", orphans, err)
+		}
+		return res.Point.Expires, points[0].Expires, orphans[0].PurgeAt
+	}
+	if point, listed, purge := dates(); point == 0 || listed == 0 || purge == 0 {
+		t.Fatalf("clean: %d, %d, %d", point, listed, purge)
+	}
+	setSetting(t, b.Repository, "backups", `{"retention_days":-1}`)
+	if point, listed, purge := dates(); point != 0 || listed != 0 || purge != 0 {
+		t.Fatalf("paused: %d, %d, %d", point, listed, purge)
 	}
 }

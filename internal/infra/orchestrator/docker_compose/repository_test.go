@@ -120,6 +120,9 @@ func TestListAppsEmptyRootAndErrorPropagation(t *testing.T) {
 	}
 
 	// A file where the dir should be → real error.
+	if err := os.Remove(r.cfg.GetAppsDataDir()); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(r.cfg.GetAppsDataDir(), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}

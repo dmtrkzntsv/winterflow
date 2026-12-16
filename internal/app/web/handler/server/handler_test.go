@@ -70,7 +70,7 @@ func newEnv(t *testing.T) (h *Handler, userID, serverID string, cache *status.Ca
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := serverRepo.SaveCapabilities(ctx, srv.ID, map[string]string{"server_ip": "203.0.113.7"}, nil); err != nil {
+	if _, err := serverRepo.SaveCapabilities(ctx, srv.ID, map[string]string{"server_ip": "203.0.113.7"}, nil); err != nil {
 		t.Fatal(err)
 	}
 

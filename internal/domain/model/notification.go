@@ -33,7 +33,16 @@ const (
 	// command history changed: read it again (Payload is
 	// CommandRunPayload).
 	NotificationCommandRun NotificationType = "command_run"
+	// NotificationServerSettings tells the organization that the API's
+	// copy of a server's agent settings changed: read it again (Payload is
+	// ServerSettingsPayload).
+	NotificationServerSettings NotificationType = "server_settings"
 )
+
+// ServerSettingsPayload is the payload of a server_settings notification.
+type ServerSettingsPayload struct {
+	ServerID string `json:"server_id"`
+}
 
 // CommandRunPayload is the payload of a command_run notification: the app
 // whose run changed, or no app after a catch-up of the whole server.

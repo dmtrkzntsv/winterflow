@@ -10,17 +10,18 @@ import (
 	"winterflow/internal/domain/port"
 )
 
-// CachedSettings reads the server's settings from the API's mirror (no
-// agent round-trip): the defaults and a nil time when the agent never
-// reported them.
-func (uc *UseCase) CachedSettings(ctx context.Context, serverID string) (command.Settings, *time.Time, error) {
-	defaults := command.Settings{Exec: command.DefaultExecSettings()}
+// CachedSettings reads the agent's last answer from the API's mirror (no
+// agent round-trip): the exec defaults, no other section and a nil time
+// when the agent never reported. A section the agent never reported stays
+// absent.
+func (uc *UseCase) CachedSettings(ctx context.Context, serverID string) (command.SettingsResponse, *time.Time, error) {
+	defaults := command.SettingsResponse{Settings: command.Settings{Exec: command.DefaultExecSettings()}}
 	if uc.serverSettings == nil {
 		return defaults, nil, nil
 	}
 	s, at, ok, err := uc.serverSettings.Get(ctx, serverID)
 	if err != nil {
-		return command.Settings{}, nil, err
+		return command.SettingsResponse{}, nil, err
 	}
 	if !ok {
 		return defaults, nil, nil
@@ -30,21 +31,40 @@ func (uc *UseCase) CachedSettings(ctx context.Context, serverID string) (command
 
 // SaveSettings dispatches settings.save: the agent replaces the sections
 // given and answers the whole file (command.SettingsResponse), which the
-// mirror records.
+// mirror records. exec needs the settings feature, the server sections
+// settings_server; an answer to a save of those without rev comes from an
+// agent that ignored them, so it fails and is not recorded.
 func (uc *UseCase) SaveSettings(ctx context.Context, userID, serverID string, req command.SettingsSaveRequest) (string, error) {
-	if req.Exec == nil {
-		return "", model.Rejected("exec is required")
-	}
-	if err := req.Exec.Validate(); err != nil {
+	if err := req.Validate(); err != nil {
 		return "", model.Rejected(err.Error())
 	}
-	if err := uc.requireFeature(ctx, serverID, command.FeatureSettings); err != nil {
-		return "", err
+	if req.Exec != nil {
+		if err := uc.requireFeature(ctx, serverID, command.FeatureSettings); err != nil {
+			return "", err
+		}
 	}
-	return uc.dispatcher.Dispatch(ctx, port.DispatchInput{
+	in := port.DispatchInput{
 		AgentID: serverID, UserID: userID, Type: command.TypeSettingsSave, Payload: req,
 		OnResult: uc.mirrorSettings(serverID),
-	})
+	}
+	if req.ServerSections() {
+		if err := uc.requireFeature(ctx, serverID, command.FeatureSettingsServer); err != nil {
+			return "", err
+		}
+		in.Check = requireRev
+	}
+	return uc.dispatcher.Dispatch(ctx, in)
+}
+
+// requireRev fails a settings answer without rev.
+func requireRev(payload []byte) error {
+	var got struct {
+		Rev string `json:"rev"`
+	}
+	if err := json.Unmarshal(payload, &got); err != nil || got.Rev == "" {
+		return ErrAgentTooOld
+	}
+	return nil
 }
 
 // SyncSettings dispatches settings.get and records the answer in the
@@ -58,8 +78,13 @@ func (uc *UseCase) SyncSettings(ctx context.Context, userID, serverID string) (s
 	})
 }
 
-// mirrorSettings records a successful settings answer's settings. The
-// payload itself goes on unchanged (its warning reaches the browser).
+// mirrorTimeout bounds the mirror's write; it runs on the goroutine that
+// delivers every command's result.
+const mirrorTimeout = 10 * time.Second
+
+// mirrorSettings records a successful settings answer as a whole, also an
+// older agent's (exec alone, no rev). The payload itself goes on unchanged
+// (its warning reaches the browser).
 func (uc *UseCase) mirrorSettings(serverID string) func(port.CommandResult) {
 	return func(res port.CommandResult) {
 		if !res.Success || len(res.Payload) == 0 || uc.serverSettings == nil {
@@ -70,7 +95,9 @@ func (uc *UseCase) mirrorSettings(serverID string) func(port.CommandResult) {
 			uc.log.Error("settings: decode result", "error", err, "server_id", serverID)
 			return
 		}
-		if err := uc.serverSettings.Put(context.Background(), serverID, got.Settings); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), mirrorTimeout)
+		defer cancel()
+		if err := uc.serverSettings.Put(ctx, serverID, got); err != nil {
 			uc.log.Error("settings: update the mirror", "error", err, "server_id", serverID)
 		}
 	}

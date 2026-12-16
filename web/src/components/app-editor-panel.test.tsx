@@ -467,6 +467,42 @@ describe("AppEditorPanel", () => {
     expect(screen.queryByText(/This app changed since you opened it/)).not.toBeInTheDocument();
   });
 
+  it("editor keeps hostnames when ingress goes off", async () => {
+    const user = userEvent.setup();
+    servers = { activeServer: { id: "s1", features: { ingress: true } }, loading: false };
+    const saveApp = vi.fn<AppsContextValue["saveApp"]>(async () => []);
+    const ingress = { domains: [{ domain: "shop.example.com", upstream_port: 8080, ssl: true }], redirects: [] };
+    const value = { apps: [], getApp: vi.fn(async () => withStored(ingress)), saveApp, getPublicKey: vi.fn(async () => "K"), refresh: vi.fn() };
+    // A new element each time, so a rerender reads the servers again.
+    const ui = () => (
+      <MemoryRouter>
+        <AppsContext.Provider value={value as unknown as AppsContextValue}>
+          <AppEditorPanel appId="a1" />
+        </AppsContext.Provider>
+      </MemoryRouter>
+    );
+    const view = render(ui());
+    const host = await screen.findByLabelText("Hostname");
+    await user.type(host, "x");
+    // Ingress is switched off on the server while the editor is open (the
+    // server list is read again meanwhile).
+    servers = { activeServer: null, loading: true };
+    view.rerender(ui());
+    servers = { activeServer: { id: "s1", features: {} }, loading: false };
+    view.rerender(ui());
+    expect(screen.getByLabelText("Hostname")).toHaveValue("shop.example.comx");
+    expect(screen.getByText(/Ingress is off on this server/)).toBeInTheDocument();
+    // The hostnames are still checked, then sent.
+    await user.clear(screen.getByLabelText("Hostname"));
+    await user.click(screen.getByRole("button", { name: "Save & redeploy" }));
+    expect(saveApp).not.toHaveBeenCalled();
+    await user.type(screen.getByLabelText("Hostname"), "shop.example.org");
+    await user.click(screen.getByRole("button", { name: "Save & redeploy" }));
+    await waitFor(() => expect(saveApp).toHaveBeenCalled());
+    const sent = saveApp.mock.calls[0][0] as unknown as { config: { ingress: unknown } };
+    expect(sent.config.ingress).toMatchObject({ domains: [expect.objectContaining({ domain: "shop.example.org", upstream_port: 8080 })] });
+  });
+
   it("sends the stored ingress, name, icon, colour and description unchanged", async () => {
     const user = userEvent.setup();
     servers = { activeServer: { id: "s1", features: { ingress: true } }, loading: false };

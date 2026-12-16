@@ -1,12 +1,19 @@
 import { useState, type ReactNode } from "react";
-import { Navigate, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { ExternalLink } from "lucide-react";
 import { toast } from "sonner";
 
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Disclosure } from "@/components/disclosure";
+import { ErrorText } from "@/components/error-text";
 import { PageHeader } from "@/components/page-header";
+import { BackupsSettings } from "@/components/server-settings/backups-settings";
 import { CommandsSettings } from "@/components/server-settings/commands-settings";
+import { IngressSettingsSection } from "@/components/server-settings/ingress-settings";
+import { MonitoringSettingsSection } from "@/components/server-settings/monitoring-settings";
+import { PortsSettings } from "@/components/server-settings/ports-settings";
+import { ProblemList } from "@/components/server-settings/problem-list";
+import type { SectionProps } from "@/components/server-settings/section-state";
 import { Section } from "@/components/section";
 import { StatusPill } from "@/components/status";
 import { Button } from "@/components/ui/button";
@@ -14,10 +21,11 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { apiBase, isStandalone } from "@/config";
 import { useDocker, type Docker } from "@/context/use-docker";
+import type { Server } from "@/context/servers-context-base";
 import { useServers } from "@/context/use-servers";
+import { useServerSettings } from "@/hooks/use-server-settings";
 import { createJsonClient, jsonPost } from "@/lib/api";
 import { buildReenrollCommand } from "@/lib/install-command";
-import { serverSettingsPath } from "@/lib/routes";
 import { serverFacts, versionLabel } from "@/lib/server-facts";
 import { serverStatus } from "@/lib/status";
 import { DockerSettings } from "@/pages/settings-docker";
@@ -168,8 +176,7 @@ function RemoveServer({ id, name }: { id: string; name: string }) {
 
 // ServerGeneralPage is the server's General page: its name, whether its
 // agent is connected, what the agent reported about the machine (read-only:
-// the API has no rename), the limits of app commands (an agent that runs
-// them) and the agent update.
+// the API has no rename) and the agent update.
 export function ServerGeneralPage() {
   const docker = useDocker();
   const { activeServer, statusByServer } = useServers();
@@ -196,31 +203,77 @@ export function ServerGeneralPage() {
           ))}
         </dl>
       </Section>
-      {activeServer.features?.exec ? (
-        <CommandsSettings
-          key={`commands-${activeServer.id}`}
-          serverId={activeServer.id}
-          online={isStandalone || statusByServer[activeServer.id] === "online"}
-          canSave={!!activeServer.features?.settings}
-        />
-      ) : null}
       <AgentUpdate key={activeServer.id} docker={docker} running={caps.version ?? ""} />
       {isStandalone ? null : <RemoveServer key={`remove-${activeServer.id}`} id={activeServer.id} name={activeServer.name} />}
     </div>
   );
 }
 
-// ServerDomainsPage configures the embedded ingress. A server without it
-// (switched to from another server's Domains page, or an old link) opens
-// its General page instead.
+// useSectionProps reads a server's settings once for its page's sections.
+function useSectionProps(server: Server, online: boolean): SectionProps {
+  const state = useServerSettings(server.id);
+  return { serverId: server.id, state, online, supported: !!server.features?.settings_server };
+}
+
+// AgentSettings is the Agent page of one server: the problems with the
+// settings file and env lines on top, then Commands (an agent that runs
+// them), Backups, Monitoring and App ports, each saved on its own. A read
+// that failed before any answer is said once, for the whole page.
+function AgentSettings({ server, online }: { server: Server; online: boolean }) {
+  const props = useSectionProps(server, online);
+  const answer = props.state.answer;
+  const header = <PageHeader title="Agent" subtitle="Settings the server's agent keeps. Each section is saved on its own." />;
+  if (!answer && props.state.error) {
+    return (
+      <div className="space-y-8">
+        {header}
+        <div className="space-y-3">
+          <ErrorText text={props.state.error} prefix="Couldn't read the settings: " />
+          <Button variant="outline" size="sm" onClick={() => void props.state.reload()}>
+            Try again
+          </Button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-8">
+      {header}
+      {answer ? <ProblemList problems={answer.problems} section="file" /> : null}
+      {server.features?.exec ? (
+        <CommandsSettings serverId={server.id} state={props.state} online={online} canSave={!!server.features?.settings} />
+      ) : null}
+      <BackupsSettings {...props} />
+      <MonitoringSettingsSection {...props} />
+      <PortsSettings {...props} />
+    </div>
+  );
+}
+
+export function ServerAgentPage() {
+  const docker = useDocker();
+  const { activeServer, statusByServer } = useServers();
+  if (!docker.hasServer || !activeServer) return <NoServer />;
+  const online = isStandalone || statusByServer[activeServer.id] === "online";
+  return <AgentSettings key={activeServer.id} server={activeServer} online={online} />;
+}
+
+// DomainsPage is the Domains page of one server: the ingress settings on
+// top, the domains below while ingress is on (an agent that doesn't report
+// the setting: while it runs).
+function DomainsPage({ server, online, docker }: { server: Server; online: boolean; docker: Docker }) {
+  const props = useSectionProps(server, online);
+  const stored = props.state.answer?.settings.ingress;
+  const listed = stored ? stored.enabled : !!server.features?.ingress;
+  return <DomainsSettings docker={docker} listed={listed} top={<IngressSettingsSection {...props} />} />;
+}
+
 export function ServerDomainsPage() {
   const docker = useDocker();
-  const { activeServer } = useServers();
+  const { activeServer, statusByServer } = useServers();
   if (!docker.hasServer || !activeServer) return <NoServer />;
-  if (!activeServer.features?.ingress) {
-    return <Navigate replace to={serverSettingsPath(activeServer.id)} />;
-  }
-  return <DomainsSettings key={activeServer.id} docker={docker} />;
+  const online = isStandalone || statusByServer[activeServer.id] === "online";
+  return <DomainsPage key={activeServer.id} server={activeServer} online={online} docker={docker} />;
 }
 
 export function ServerStoragesPage() {

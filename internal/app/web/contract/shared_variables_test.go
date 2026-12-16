@@ -22,7 +22,7 @@ func strp(s string) *string { return &s }
 // setKey records a server's ECIES public key as its agent's registration would.
 func setKey(t *testing.T, e *env, serverID, key string) {
 	t.Helper()
-	if err := e.deps.ServerRepository.SaveCapabilities(e.dbCtx(t), serverID, map[string]string{"public_key": key}, nil); err != nil {
+	if _, err := e.deps.ServerRepository.SaveCapabilities(e.dbCtx(t), serverID, map[string]string{"public_key": key}, nil); err != nil {
 		t.Fatal(err)
 	}
 }

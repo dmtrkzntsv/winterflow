@@ -2,7 +2,9 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -389,4 +391,33 @@ func dirListing(t *testing.T, dir string) string {
 	})
 	sort.Strings(out)
 	return strings.Join(out, "\n")
+}
+
+// A save never recreates a lost apps folder (a disk that is no longer
+// mounted): one app in a fresh folder would make the next ingress reload drop
+// every other site.
+func TestSaveRefusedWhenAppsFolderMissing(t *testing.T) {
+	d := newTestDispatcher(t)
+	apps := filepath.Join(os.Getenv("AGENT_DATA_DIR"), "apps-data")
+	if _, err := os.Stat(apps); err != nil {
+		t.Fatalf("the apps folder is not made at start: %v", err)
+	}
+	if err := os.Remove(apps); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"draft": `{"draft":true,"app":{"app_id":"a1","config":"e30=","files":[{"name":"compose.yml","content":"bm90IHZhbGlkIHlhbWw="}],"variables":[]}}`,
+		"git-sourced": `{"draft":true,"app":{"app_id":"a2","config":"` +
+			base64.StdEncoding.EncodeToString([]byte(`{"name":"g","files":[],"variables":[],"source":{"repo_url":"file:///nonexistent","branch":"main"}}`)) +
+			`","files":[],"variables":[]}}`,
+	} {
+		resp := d.Dispatch(context.Background(), envelope(string(command.TypeAppSave), []byte(body)))
+		if resp.Base.ResponseCode == proto.ResponseCode_RESPONSE_CODE_SUCCESS ||
+			!strings.Contains(resp.Base.Detail, "The apps folder is missing; check that its disk is mounted.") {
+			t.Fatalf("%s: %+v", name, resp.Base)
+		}
+		if _, err := os.Stat(apps); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s: the apps folder was recreated: %v", name, err)
+		}
+	}
 }

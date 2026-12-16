@@ -55,6 +55,32 @@ describe("useActiveAlerts", () => {
     again.unmount();
   });
 
+  it("starts no queued read after its last reader left", async () => {
+    const answers: (() => void)[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            answers.push(() => resolve(new Response(JSON.stringify({ success: true, data: [down] }))));
+          }),
+      ),
+    );
+    const sse = fakeNotifications();
+    const view = render(
+      <sse.Provider>
+        <Reader name="a" server="s9" />
+      </sse.Provider>,
+    );
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    act(() => sse.emit({ type: "alert", ref: "", payload: {} })); // waits for the first read
+    await flushPending();
+    view.unmount();
+    answers[0]();
+    await flushPending();
+    expect(answers).toHaveLength(1);
+  });
+
   it("keeps no store for a query nobody reads any more", async () => {
     fakeAPI({ "/api/v1/alerts/get-active": [down] });
     const view = render(

@@ -101,6 +101,25 @@ WHERE rule_id = ? AND server_id = ? AND app_id = ? AND state = 'firing';
 -- name: DeleteAlertState :exec
 DELETE FROM alert_states WHERE rule_id = ? AND server_id = ? AND app_id = ?;
 
+-- ClearServerAlertStates drops a server's firing states of every metric
+-- but down, without an event (its monitoring was switched off). The rules
+-- of the server's organization lead, so it reads by index.
+-- name: ClearServerAlertStates :exec
+DELETE FROM alert_states
+WHERE alert_states.server_id = sqlc.arg(server_id) AND alert_states.state = 'firing' AND alert_states.rule_id IN (
+    SELECT r.rule_id FROM alert_rules AS r
+    JOIN servers AS sv ON sv.organization_id = r.organization_id
+    WHERE sv.server_id = sqlc.arg(server_id) AND r.metric <> 'down');
+
+-- ClearServerAppDiskAlertStates drops the firing disk states of a
+-- server's apps, without an event (its disk scan was switched off).
+-- name: ClearServerAppDiskAlertStates :exec
+DELETE FROM alert_states
+WHERE alert_states.server_id = sqlc.arg(server_id) AND alert_states.state = 'firing' AND alert_states.rule_id IN (
+    SELECT r.rule_id FROM alert_rules AS r
+    JOIN servers AS sv ON sv.organization_id = r.organization_id
+    WHERE sv.server_id = sqlc.arg(server_id) AND r.target_kind = 'app' AND r.metric = 'disk');
+
 -- name: ListFiringAlertStates :many
 SELECT s.rule_id, s.server_id, s.app_id, s.since, s.value, s.threshold, r.target_kind, r.metric
 FROM alert_states AS s
@@ -130,8 +149,8 @@ GROUP BY s.server_id;
 -- name: InsertAlertEvent :exec
 INSERT INTO alert_events (
     event_id, organization_id, rule_id, server_id, app_id, server_name, app_name,
-    target_kind, metric, kind, value, threshold, title, message, deliveries, created_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?);
+    target_kind, metric, kind, value, threshold, title, message, severity, deliveries, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?);
 
 -- name: SetAlertEventDeliveries :exec
 UPDATE alert_events SET deliveries = ? WHERE event_id = ?;
@@ -190,3 +209,54 @@ DELETE FROM alert_states WHERE server_id = ? AND app_id = ?;
 
 -- name: DeleteAlertEventsByApp :exec
 DELETE FROM alert_events WHERE server_id = ? AND app_id = ?;
+
+-- LockServerForProblems is the first statement of a reconcile and of a
+-- capabilities save: whether the server still exists (Postgres also holds
+-- its row). No row: the server is gone.
+-- name: LockServerForProblems :one
+SELECT server_id FROM servers WHERE server_id = ?;
+
+-- LockServerProblems answers what a reconcile of a server's problems
+-- checks: the stored settings, the server's name and organization and
+-- whether the agent has the feature. After LockServerForProblems it locks
+-- the feature row, then the settings row, so a capabilities report that
+-- turns the feature off waits for the reconcile or is waited for. No row:
+-- no feature row or no settings.
+-- name: LockServerProblems :one
+SELECT ss.settings, sv.name AS server_name, sv.organization_id, f.is_enabled
+FROM server_features AS f
+JOIN server_settings AS ss ON ss.server_id = f.server_id
+JOIN servers AS sv ON sv.server_id = f.server_id
+WHERE f.server_id = sqlc.arg(server_id) AND f.name = sqlc.arg(feature);
+
+-- name: ListServerProblems :many
+SELECT * FROM server_problems WHERE server_id = ? ORDER BY problem_id ASC;
+
+-- name: InsertServerProblem :execrows
+INSERT INTO server_problems (server_id, problem_id, section, severity, message, since)
+VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT (server_id, problem_id) DO NOTHING;
+
+-- name: UpdateServerProblem :execrows
+UPDATE server_problems
+SET section = ?, severity = ?, message = ?
+WHERE server_id = ? AND problem_id = ?;
+
+-- name: DeleteServerProblem :execrows
+DELETE FROM server_problems
+WHERE server_id = ? AND problem_id = ?;
+
+-- ListOrgServerProblems is an org's open problems with their server's
+-- name, newest first.
+-- name: ListOrgServerProblems :many
+SELECT p.server_id, p.problem_id, p.section, p.severity, p.message, p.since, sv.name AS server_name
+FROM server_problems AS p
+JOIN servers AS sv ON sv.server_id = p.server_id
+WHERE sv.organization_id = ?
+ORDER BY p.since DESC, p.server_id ASC, p.problem_id ASC;
+
+-- name: CountServerProblemErrors :many
+SELECT server_id, COUNT(*) AS errors
+FROM server_problems
+WHERE severity = 'error'
+GROUP BY server_id;

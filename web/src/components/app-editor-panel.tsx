@@ -59,7 +59,13 @@ export function AppEditorPanel({
 }) {
   const { apps, saveApp, getApp, getPublicKey, refresh } = useApps();
   const { activeServer, loading: serversLoading } = useServers();
-  const domainsShown = !serversLoading && Boolean(activeServer?.features?.ingress);
+  // An editor that opened with ingress on keeps its Domains, checked and
+  // sent, when ingress is switched off meanwhile: the hostnames stay the
+  // app's and work again once it is on.
+  const ingressNow = !serversLoading && Boolean(activeServer?.features?.ingress);
+  const [ingressSeen, setIngressSeen] = useState(false);
+  if (ingressNow && !ingressSeen) setIngressSeen(true);
+  const domainsShown = ingressNow || ingressSeen;
   const toServer = useServerPath();
   const [state, setState] = useState<AppEditorState>(emptyEditorState);
   const [loading, setLoading] = useState(true);
@@ -244,7 +250,7 @@ export function AppEditorPanel({
           </Button>
         </div>
       ) : null}
-      <AppEditor state={state} onChange={setState} errors={errors} refused={refused} />
+      <AppEditor state={state} onChange={setState} errors={errors} refused={refused} keepDomains={ingressSeen} />
     </div>
   );
 }

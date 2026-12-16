@@ -1,12 +1,12 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { apiBase } from "@/config";
 import { fakeAPI } from "@/test/fake-api";
-import { ServerDockerPage, ServerDomainsPage, ServerGeneralPage, ServerStoragesPage } from "@/pages/server-settings";
+import { ServerAgentPage, ServerDockerPage, ServerDomainsPage, ServerGeneralPage, ServerStoragesPage } from "@/pages/server-settings";
 
 type FakeServer = {
   id: string;
@@ -31,6 +31,11 @@ const ALPHA: FakeServer = {
 };
 
 const state = vi.hoisted(() => ({ server: null as FakeServer | null, online: true }));
+// settings is what the page's one read of the settings answers.
+const settings = vi.hoisted(() => ({
+  answer: null as null | { settings: Record<string, unknown>; problems: unknown[] },
+  error: null as string | null,
+}));
 const docker = vi.hoisted(() => ({ hasServer: true, updateAgent: vi.fn() }));
 const mode = vi.hoisted(() => ({ standalone: false }));
 const refresh = vi.hoisted(() => vi.fn());
@@ -52,14 +57,35 @@ vi.mock("@/config", async (orig) => ({
 }));
 vi.mock("@/context/use-docker", () => ({ useDocker: () => docker }));
 vi.mock("sonner", () => ({ toast: { success: toastSuccess, error: toastError } }));
-vi.mock("@/pages/settings-domains", () => ({ DomainsSettings: () => <p>domains page</p> }));
+vi.mock("@/pages/settings-domains", () => ({
+  DomainsSettings: (p: { top: ReactNode; listed: boolean }) => (
+    <div>
+      {p.top}
+      <p>{p.listed ? "domains page with the list" : "domains page without the list"}</p>
+    </div>
+  ),
+}));
+vi.mock("@/hooks/use-server-settings", () => ({
+  useServerSettings: () => ({ answer: settings.answer, error: settings.error, reload: vi.fn(), accept: vi.fn() }),
+}));
 vi.mock("@/pages/settings-storages", () => ({ StoragesSettings: () => <p>storages page</p> }));
 vi.mock("@/pages/settings-docker", () => ({ DockerSettings: () => <p>docker page</p> }));
-// The Commands section has its own tests; here it shows what it was given.
+// The sections have their own tests; here each shows what it was given.
 vi.mock("@/components/server-settings/commands-settings", () => ({
   CommandsSettings: (p: { serverId: string; online: boolean; canSave: boolean }) => (
     <p>{`commands settings of ${p.serverId}: ${p.online ? "online" : "offline"}, ${p.canSave ? "can save" : "read-only"}`}</p>
   ),
+}));
+const section = vi.hoisted(() => (name: string) => (p: { serverId: string; online: boolean; supported: boolean }) =>
+  `${name} settings of ${p.serverId}: ${p.online ? "online" : "offline"}, ${p.supported ? "supported" : "older agent"}`,
+);
+vi.mock("@/components/server-settings/backups-settings", () => ({ BackupsSettings: (p: never) => <p>{section("backups")(p)}</p> }));
+vi.mock("@/components/server-settings/monitoring-settings", () => ({
+  MonitoringSettingsSection: (p: never) => <p>{section("monitoring")(p)}</p>,
+}));
+vi.mock("@/components/server-settings/ports-settings", () => ({ PortsSettings: (p: never) => <p>{section("ports")(p)}</p> }));
+vi.mock("@/components/server-settings/ingress-settings", () => ({
+  IngressSettingsSection: (p: never) => <p>{section("ingress")(p)}</p>,
 }));
 
 function renderPage(page: ReactElement) {
@@ -78,6 +104,8 @@ describe("server settings pages", () => {
   beforeEach(() => {
     state.server = ALPHA;
     state.online = true;
+    settings.answer = null;
+    settings.error = null;
     mode.standalone = false;
     refresh.mockReset();
     vi.unstubAllGlobals();
@@ -108,18 +136,59 @@ describe("server settings pages", () => {
     expect(screen.queryByLabelText("Version")).not.toBeInTheDocument();
   });
 
-  it("shows the Commands limits on a server whose agent runs commands, read-only while it is offline", () => {
-    const { unmount } = renderPage(<ServerGeneralPage />);
-    expect(screen.queryByText(/commands settings of/)).not.toBeInTheDocument();
-    unmount();
+  it("shows the Commands limits on the Agent page of a server whose agent runs commands, read-only while it is offline", () => {
     state.server = { ...ALPHA, features: { exec: true, settings: true } };
-    const second = renderPage(<ServerGeneralPage />);
+    const general = renderPage(<ServerGeneralPage />);
+    expect(screen.queryByText(/commands settings of/)).not.toBeInTheDocument();
+    general.unmount();
+    const first = renderPage(<ServerAgentPage />);
+    expect(screen.getByRole("heading", { level: 1, name: "Agent" })).toBeInTheDocument();
     expect(screen.getByText("commands settings of s1: online, can save")).toBeInTheDocument();
-    second.unmount();
+    first.unmount();
     state.online = false;
     state.server = { ...ALPHA, features: { exec: true } };
-    renderPage(<ServerGeneralPage />);
+    renderPage(<ServerAgentPage />);
     expect(screen.getByText("commands settings of s1: offline, read-only")).toBeInTheDocument();
+  });
+
+  it("holds Backups, Monitoring and App ports on the Agent page", () => {
+    state.server = { ...ALPHA, features: { settings_server: true } };
+    const view = renderPage(<ServerAgentPage />);
+    expect(screen.queryByText(/commands settings of/)).not.toBeInTheDocument();
+    for (const name of ["backups", "monitoring", "ports"]) {
+      expect(screen.getByText(`${name} settings of s1: online, supported`)).toBeInTheDocument();
+    }
+    view.unmount();
+    state.online = false;
+    state.server = { ...ALPHA, features: {} };
+    renderPage(<ServerAgentPage />);
+    expect(screen.getByText("backups settings of s1: offline, older agent")).toBeInTheDocument();
+  });
+
+  it("lists the file and env problems on top of the Agent page", () => {
+    settings.answer = {
+      settings: {},
+      problems: [
+        { id: "env.unused", section: "file", severity: "info", message: "INGRESS_ENABLED is still set but no longer used." },
+        { id: "file.read", section: "file", severity: "error", message: "The settings file can't be used." },
+        { id: "backups.cleanup", section: "backups", severity: "error", message: "Cleanup is paused." },
+      ],
+    };
+    renderPage(<ServerAgentPage />);
+    const list = screen.getByRole("list", { name: "Problems" });
+    expect(within(list).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "The settings file can't be used.",
+      "INGRESS_ENABLED is still set but no longer used.",
+    ]);
+  });
+
+  it("says once on the Agent page that the settings couldn't be read", () => {
+    state.server = { ...ALPHA, features: { exec: true, settings: true, settings_server: true } };
+    settings.error = "not allowed";
+    renderPage(<ServerAgentPage />);
+    expect(screen.getAllByText(/Couldn't read the settings/)).toHaveLength(1);
+    expect(screen.getByText("Couldn't read the settings: not allowed")).toBeInTheDocument();
+    expect(screen.queryByText(/backups settings of/)).not.toBeInTheDocument();
   });
 
   it("says Offline once the agent is gone, and leaves out what it never reported", () => {
@@ -181,15 +250,39 @@ describe("server settings pages", () => {
     expect(screen.getByLabelText("Version")).toHaveValue("");
   });
 
-  it("shows Domains on a server with ingress", () => {
+  it("shows the ingress settings above the domains while ingress is on", () => {
+    state.server = { ...ALPHA, features: { ingress: true, settings_server: true } };
+    settings.answer = { settings: { ingress: { enabled: true } }, problems: [] };
     renderPage(<ServerDomainsPage />);
-    expect(screen.getByText("domains page")).toBeInTheDocument();
+    expect(screen.getByText("ingress settings of s1: online, supported")).toBeInTheDocument();
+    expect(screen.getByText("domains page with the list")).toBeInTheDocument();
   });
 
-  it("opens General instead of Domains on a server without ingress", async () => {
+  it("keeps the domains listed while ingress is on but not running", () => {
+    // The API derives the ingress feature from running.
+    state.server = { ...ALPHA, features: { settings_server: true } };
+    settings.answer = { settings: { ingress: { enabled: true } }, problems: [] };
+    renderPage(<ServerDomainsPage />);
+    expect(screen.getByText("domains page with the list")).toBeInTheDocument();
+  });
+
+  it("shows Domains without the list while ingress is off", () => {
+    state.server = { ...ALPHA, features: { ingress: true, settings_server: true } };
+    settings.answer = { settings: { ingress: { enabled: false } }, problems: [] };
+    renderPage(<ServerDomainsPage />);
+    expect(screen.getByText("ingress settings of s1: online, supported")).toBeInTheDocument();
+    expect(screen.getByText("domains page without the list")).toBeInTheDocument();
+  });
+
+  it("lists an older agent's domains by its ingress feature", () => {
+    settings.answer = { settings: {}, problems: [] };
+    const view = renderPage(<ServerDomainsPage />);
+    expect(screen.getByText("ingress settings of s1: online, older agent")).toBeInTheDocument();
+    expect(screen.getByText("domains page with the list")).toBeInTheDocument();
+    view.unmount();
     state.server = { ...ALPHA, features: {} };
     renderPage(<ServerDomainsPage />);
-    expect(await screen.findByText("general page")).toBeInTheDocument();
+    expect(screen.getByText("domains page without the list")).toBeInTheDocument();
   });
 
   it("shows Storages", () => {

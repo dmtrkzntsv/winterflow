@@ -5,7 +5,8 @@ Raspberry Pi-class boards, anything Linux that runs Docker. Deploy Docker
 Compose apps from a web UI: every app is a git repository under the hood, every
 change is a revision you can roll back, secrets are end-to-end encrypted, and
 an optional embedded reverse proxy (Caddy) can serve your apps with
-automatic HTTPS (off by default — enable with `INGRESS_ENABLED=true`).
+automatic HTTPS (off by default — turn it on in **Settings → Server →
+Domains**).
 
 ## Install
 
@@ -70,7 +71,9 @@ The service runs `winterflow serve`; more subcommands will land under the
 same CLI.
 
 Configuration lives in `/etc/winterflow/winterflow.env`;
-[`.env.example`](.env.example) documents every option.
+[`.env.example`](.env.example) documents every option. Backups, monitoring,
+app ports and the ingress are changed in the web UI instead (**Settings →
+Server → Agent** and **→ Domains**) and apply without a restart.
 
 ## Updating
 
@@ -79,6 +82,8 @@ service, keeping your config and data. Pin a specific release with
 `--version v0.1.0` (versions are semver, `vMAJOR.MINOR.PATCH`).
 
 Upgrading from a release that used JWT sign-in? See [docs/upgrading-auth.md](docs/upgrading-auth.md).
+Upgrading from a release that read backup, monitoring, app port or ingress
+options from the env file? See [docs/upgrading-settings.md](docs/upgrading-settings.md).
 To connect Claude or Codex over MCP, see [docs/mcp-setup.md](docs/mcp-setup.md).
 
 ## Uninstall

@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
-import { CircleAlert, CircleCheck } from "lucide-react";
+import { CircleAlert, CircleCheck, TriangleAlert } from "lucide-react";
 
 import { Row } from "@/components/section";
 import { StatusDot } from "@/components/status";
-import { alertTargetPath, sinceText, type ActiveAlert, type AlertEvent } from "@/lib/alerts";
+import { entryPath, isProblem, isWarning, sinceText, type ActiveAlert, type AlertEvent } from "@/lib/alerts";
 import { activeTitle, deliveryNote, eventTitle, placeText } from "@/lib/alert-text";
 import { formatClock } from "@/lib/kpi";
 
@@ -18,6 +18,14 @@ function Lead({ unread, children }: { unread: boolean; children: ReactNode }) {
       <span className="flex size-5 shrink-0 items-center justify-center">{children}</span>
     </div>
   );
+}
+
+// StartMark is the mark of something that started: a red alert mark for
+// an alert or a settings error, an amber one for a settings warning. label
+// names an alert's ("Fired", "Firing"); a problem's names its severity.
+function StartMark({ entry, label }: { entry: { metric: string; severity?: string }; label: string }) {
+  if (isWarning(entry)) return <TriangleAlert role="img" className="size-4 text-status-warn" aria-label="Warning" />;
+  return <CircleAlert role="img" className="size-4 text-status-bad" aria-label={isProblem(entry) ? "Error" : label} />;
 }
 
 // Where shows an alert's place beyond its title (an app alert's server)
@@ -46,11 +54,11 @@ export function EventRow({ event, unread }: { event: AlertEvent; unread: boolean
   return (
     <Row
       testId="event-row"
-      to={alertTargetPath(event.server_id, event.app_id)}
+      to={entryPath(event)}
       leading={
         <Lead unread={unread}>
           {event.kind === "fired" ? (
-            <CircleAlert role="img" className="size-4 text-status-bad" aria-label="Fired" />
+            <StartMark entry={event} label="Fired" />
           ) : (
             <CircleCheck role="img" className="size-4 text-status-ok" aria-label="Resolved" />
           )}
@@ -92,15 +100,16 @@ export function EventRow({ event, unread }: { event: AlertEvent; unread: boolean
 }
 
 // FiringRow is an alert firing now: red alert mark, plain title, the app's
-// server and how long it has been firing.
+// server and how long it has been firing. A settings problem: its mark by
+// severity, its message, its server and section, and how long.
 export function FiringRow({ alert, now }: { alert: ActiveAlert; now: number }) {
   return (
     <Row
       testId="firing-row"
-      to={alertTargetPath(alert.server_id, alert.app_id)}
+      to={entryPath(alert)}
       leading={
         <Lead unread={false}>
-          <CircleAlert role="img" className="size-4 text-status-bad" aria-label="Firing" />
+          <StartMark entry={alert} label="Firing" />
         </Lead>
       }
       title={<span className="font-semibold">{activeTitle(alert)}</span>}

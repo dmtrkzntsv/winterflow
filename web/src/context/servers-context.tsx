@@ -31,6 +31,8 @@ import {
   type ServerLiveness,
 } from "./servers-context-base";
 import { apiFetch } from "@/lib/api";
+import { SETTINGS_NOTIFICATION } from "@/lib/alerts";
+import { oneAtATime, READ_DEADLINE_MS, withDeadline } from "@/lib/one-at-a-time";
 
 type ServerResponse = {
   id: string;
@@ -86,6 +88,14 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const isMountedRef = useRef(false);
+  // Reads are numbered as they start; applied is the newest one whose
+  // outcome is on screen. A read that ends after a newer one was applied
+  // (a quiet read from before a server was added or removed, answering
+  // late) changes nothing. fullReads counts the full reads under way: the
+  // loading state lasts while any is.
+  const readSeq = useRef(0);
+  const applied = useRef(0);
+  const fullReads = useRef(0);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -94,8 +104,15 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const fetchServers = useCallback(async () => {
+  // fetchServers reads the servers. A quiet read (news about one of them)
+  // shows no loading state and keeps the list it has when it fails, so an
+  // open page is never emptied by a background read. Only a read newer than
+  // the one on screen is applied.
+  const fetchServers = useCallback(async (opts: { quiet?: boolean } = {}) => {
+    const quiet = opts.quiet ?? false;
     if (!isAuthenticated) {
+      // Reads under way are outdated: none brings the old user's list back.
+      applied.current = ++readSeq.current;
       if (isMountedRef.current) {
         setServers([]);
         setStatusByServer({});
@@ -105,30 +122,39 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    if (isMountedRef.current) {
-      setLoading(true);
-      setError(null);
+    const seq = ++readSeq.current;
+    const newest = () => isMountedRef.current && seq > applied.current;
+    if (!quiet) {
+      fullReads.current++;
+      if (isMountedRef.current) {
+        setLoading(true);
+        setError(null);
+      }
     }
 
     try {
-      const response = await apiFetch(serversEndpoint, {
-        credentials: "include",
-      });
-      if (!response.ok) {
-        throw new Error(`Failed to load servers: ${response.status}`);
-      }
-
-      const result = (await response.json()) as GetServersResponse;
-      if (!isMountedRef.current) {
+      const read = async (signal?: AbortSignal) => {
+        const response = await apiFetch(serversEndpoint, { credentials: "include", signal });
+        if (!response.ok) {
+          throw new Error(`Failed to load servers: ${response.status}`);
+        }
+        return (await response.json()) as GetServersResponse;
+      };
+      // A quiet read runs one at a time: one that never answers must end.
+      const result = await (quiet ? withDeadline(READ_DEADLINE_MS, read) : read());
+      if (!newest()) {
         return;
       }
+      applied.current = seq;
       const list = (result.data?.servers ?? []).map(toServer);
       setServers(list);
+      setError(null);
     } catch (fetchError) {
       console.error("Failed to load servers", fetchError);
-      if (!isMountedRef.current) {
+      if (quiet || !newest()) {
         return;
       }
+      applied.current = seq;
       setServers([]);
       setError(
         fetchError instanceof Error
@@ -136,9 +162,12 @@ export function ServersProvider({ children }: { children: ReactNode }) {
           : "Failed to load servers",
       );
     } finally {
-      if (isMountedRef.current) {
-        setLoading(false);
-        setLoaded(true);
+      if (!quiet) {
+        fullReads.current--;
+        if (isMountedRef.current && fullReads.current === 0) {
+          setLoading(false);
+          setLoaded(true);
+        }
       }
     }
   }, [isAuthenticated]);
@@ -146,6 +175,24 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void fetchServers();
   }, [fetchServers]);
+
+  // A server's settings changed (ingress turned on or off changes its
+  // features): read the list again, quietly, one read at a time.
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    // A read still queued when the user logs out never starts.
+    let live = true;
+    const read = oneAtATime(async () => {
+      if (live) await fetchServers({ quiet: true });
+    });
+    const unsubscribe = subscribe((n) => {
+      if (n.type === SETTINGS_NOTIFICATION) void read();
+    });
+    return () => {
+      live = false;
+      unsubscribe();
+    };
+  }, [isAuthenticated, subscribe, fetchServers]);
 
   // Seed liveness on login and re-seed when the SSE stream (re)connects — a
   // dropped stream can miss a server_status transition. Steady-state updates
@@ -204,11 +251,11 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   const activeServerId = activeServer?.id ?? null;
 
   // selectServer moves the tab to another server. Server settings keep the
-  // section when the new server has it (Domains only with ingress), else
-  // open its Overview; Monitoring stays Monitoring, and the organization's
-  // pages (Inbox, Runs, Templates, the organization's and the account's Settings)
-  // stay where they are with only the active server changing. Every other page (Apps, an
-  // app, New app) belongs to one server: the new server's Apps.
+  // section (every server has each one); Monitoring stays Monitoring, and
+  // the organization's pages (Inbox, Runs, Templates, the organization's
+  // and the account's Settings) stay where they are with only the active
+  // server changing. Every other page (Apps, an app, New app) belongs to
+  // one server: the new server's Apps.
   // Its identity is stable: the current place (and navigate, whose identity
   // follows the location in a non-data router) is read through a ref, so
   // sidebar and shortcut consumers don't re-render on every navigation.
@@ -222,7 +269,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   }, [pathname, urlServerId, activeServerId, navigate, servers]);
   const selectServer = useCallback(
     (id: string) => {
-      const { pathname: at, urlServerId: inServer, activeServerId: active, navigate, servers: known } = placeRef.current;
+      const { pathname: at, urlServerId: inServer, activeServerId: active, navigate } = placeRef.current;
       if (id === active) return;
       const orgWide = [INBOX_PATH, RUNS_PATH, TEMPLATES_PATH, SETTINGS_PATH];
       if (!inServer && orgWide.some((p) => isNavActive(at, p))) {
@@ -232,8 +279,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       const sub = inServer ? at.slice(serverPath(inServer).length) : "";
       if (isNavActive(sub, "/settings")) {
         const section = /^\/settings\/([^/]+)/.exec(sub)?.[1];
-        const hasIngress = Boolean(known.find((s) => s.id === id)?.features?.ingress);
-        const keep: ServerSettingsSection[] = hasIngress ? ["domains", "storages", "docker"] : ["storages", "docker"];
+        const keep: ServerSettingsSection[] = ["agent", "domains", "storages", "docker"];
         navigate(serverSettingsPath(id, keep.find((k) => k === section)));
       } else if (isNavActive(sub, "/monitoring")) {
         navigate(monitoringPath(id));
@@ -243,6 +289,8 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     },
     [],
   );
+
+  const refresh = useCallback(() => fetchServers(), [fetchServers]);
 
   const value = useMemo(() => {
     return {
@@ -254,7 +302,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       loading,
       loaded,
       error,
-      refresh: fetchServers,
+      refresh,
     };
   }, [
     loaded,
@@ -265,7 +313,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     statusByServer,
     loading,
     error,
-    fetchServers,
+    refresh,
   ]);
 
   return (

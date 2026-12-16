@@ -17,6 +17,7 @@ import (
 
 func newUpdaterTestRepo(t *testing.T) *Repository {
 	t.Helper()
+	t.Setenv("AGENT_DATA_DIR", t.TempDir())
 	return NewRepository(
 		config.NewServerConfig("standalone"),
 		logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"}),
@@ -82,6 +83,7 @@ func TestUpdaterAssetNames(t *testing.T) {
 			}))
 			defer srv.Close()
 			t.Setenv("GITHUB_RELEASES_URL", srv.URL)
+			t.Setenv("AGENT_DATA_DIR", t.TempDir())
 
 			r := NewRepository(
 				config.NewServerConfig(tt.mode),

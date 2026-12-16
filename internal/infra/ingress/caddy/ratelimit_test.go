@@ -17,8 +17,6 @@ import (
 	"winterflow/internal/domain/model"
 	"winterflow/internal/infra/ingress/domains"
 	"winterflow/internal/infra/ingress/domains/certtest"
-	"winterflow/pkg/config"
-	"winterflow/pkg/logger"
 )
 
 // nextCounter counts how many requests pass through the middleware.
@@ -277,7 +275,7 @@ func TestTrustedRanges(t *testing.T) {
 	}
 }
 
-// TestBuildConfigTrustsProxiesNatively: INGRESS_TRUSTED_PROXIES becomes
+// TestBuildConfigTrustsProxiesNatively: trusted_proxies becomes
 // Caddy's own trusted_proxies on both servers (strict, CF-Connecting-IP
 // before X-Forwarded-For); an invalid entry is dropped with a warning, never
 // trusted.
@@ -286,7 +284,7 @@ func TestBuildConfigTrustsProxiesNatively(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], `INGRESS_TRUSTED_PROXIES: ignoring "bogus"`) {
+	if len(warnings) != 1 || !strings.Contains(warnings[0], `trusted proxies: ignoring "bogus"`) {
 		t.Fatalf("warnings = %v", warnings)
 	}
 	v := decodeView(t, raw)
@@ -311,24 +309,17 @@ func TestBuildConfigTrustsProxiesNatively(t *testing.T) {
 // get their own buckets; from an untrusted peer the header is ignored, so a
 // forged one can't borrow a fresh bucket.
 func TestRateLimitBehindTrustedProxyLive(t *testing.T) {
-	dataDir := t.TempDir()
-	httpPort := freePort(t)
-	t.Setenv("AGENT_DATA_DIR", dataDir)
-	t.Setenv("INGRESS_ENABLED", "true")
-	t.Setenv("INGRESS_HTTP_PORT", fmt.Sprint(httpPort))
-	t.Setenv("INGRESS_HTTPS_PORT", fmt.Sprint(freePort(t)))
-	t.Setenv("LOG_LEVEL", "error")
-	t.Setenv("INGRESS_RATE_LIMIT_RPS", "0.01") // one token per 100s: no refill mid-test
-	t.Setenv("INGRESS_RATE_LIMIT_BURST", "1")
-	t.Setenv("INGRESS_TRUSTED_PROXIES", "127.0.0.0/8")
+	dataDir, httpPort, _ := testEnv(t)
 	registerDomain(t, dataDir, "*.tunnel.test", model.DomainTLSOff)
 
-	m := NewManager(config.NewServerConfig("standalone"), logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"}))
-	t.Cleanup(m.Stop)
+	m, _ := newTestManager(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if err := m.Start(ctx); err != nil || !m.Enabled() {
-		t.Fatalf("start: %v, enabled %v", err, m.Enabled())
+	s := ingressOn()
+	s.RateLimitRPS, s.RateLimitBurst = 0.01, 1 // one token per 100s: no refill mid-test
+	s.TrustedProxies = []string{"127.0.0.0/8"}
+	if m.Start(ctx, s); !m.Enabled() {
+		t.Fatal("not running")
 	}
 	status := func(cf string) int {
 		t.Helper()
@@ -358,10 +349,8 @@ func TestRateLimitBehindTrustedProxyLive(t *testing.T) {
 
 	// Untrusted peer (127.0.0.1 no longer listed): the header is ignored and
 	// every request shares the peer's bucket.
-	t.Setenv("INGRESS_TRUSTED_PROXIES", "10.0.0.0/8")
-	if warnings := m.Reload(ctx); len(warnings) != 0 {
-		t.Fatalf("reload: %v", warnings)
-	}
+	s.TrustedProxies = []string{"10.0.0.0/8"}
+	m.Apply(s)
 	if a, b := status("198.51.100.3"), status("198.51.100.4"); a != http.StatusNotFound || b != http.StatusTooManyRequests {
 		t.Fatalf("forged headers from an untrusted peer: %d, %d (want 404, 429)", a, b)
 	}

@@ -221,7 +221,7 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		Metrics:     d.MetricRepository,
 		Latest:      d.LatestMetrics,
 		StatusCache: d.StatusCache,
-		Disabled:    !d.Cfg.IsMetricsEnabled(),
+		Disabled:    d.Cfg != nil && !d.Cfg.StoresMetrics(),
 		Alerts:      d.AlertRepository,
 	})
 	// Typed nils must not become non-nil interfaces: without ENCRYPTION_KEY

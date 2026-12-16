@@ -44,7 +44,10 @@ function SettingsMenu({ sections, large = false }: { sections: SettingsSection[]
 
 // SettingsLayout is the one Settings area (spec §6): the sub-menu in a left
 // column beside the page on a desktop; on a phone /settings is the menu as
-// a list and every sub-page shows alone with a way back to it.
+// a list and every sub-page shows alone with a way back to it. The page
+// keeps one place in the tree whatever the width, so crossing the phone
+// breakpoint (a tablet turned) never remounts it: typed values and an open
+// dialog stay.
 export function SettingsLayout() {
   const sections = useSettingsSections();
   const isMobile = useIsMobile();
@@ -55,38 +58,35 @@ export function SettingsLayout() {
   // A user on a temporary password may only set a new one: every other
   // Settings page bounces back to Password, so the menu and the way back to
   // it are left out.
-  if (profile?.must_change_password) return <Outlet />;
+  const plain = !!profile?.must_change_password;
+  const beside = !plain && !isMobile; // the menu in a column beside the page
+  const menuOnly = !plain && isMobile && atIndex; // the phone's /settings
+  const backLink = !plain && isMobile && !atIndex;
 
-  if (isMobile) {
-    if (atIndex) {
-      return (
+  return (
+    <div className={cn(beside && "flex gap-8")}>
+      {beside ? (
+        <aside className="w-52 shrink-0">
+          <SettingsMenu sections={sections} />
+        </aside>
+      ) : null}
+      {menuOnly ? (
         <div className="space-y-6">
           <PageHeader title="Settings" />
           <SettingsMenu sections={sections} large />
         </div>
-      );
-    }
-    return (
-      <div className="space-y-4">
-        <Link
-          to={SETTINGS_PATH}
-          className="inline-flex min-h-10 items-center gap-1 text-sm text-muted-foreground transition-colors duration-150 hover:text-foreground"
-        >
-          <ChevronLeft className="size-4" aria-hidden />
-          Settings
-        </Link>
-        <Outlet />
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex gap-8">
-      <aside className="w-52 shrink-0">
-        <SettingsMenu sections={sections} />
-      </aside>
-      <div className="min-w-0 flex-1">
-        <Outlet />
+      ) : null}
+      <div className={cn(beside && "min-w-0 flex-1", backLink && "space-y-4")}>
+        {backLink ? (
+          <Link
+            to={SETTINGS_PATH}
+            className="inline-flex min-h-10 items-center gap-1 text-sm text-muted-foreground transition-colors duration-150 hover:text-foreground"
+          >
+            <ChevronLeft className="size-4" aria-hidden />
+            Settings
+          </Link>
+        ) : null}
+        {menuOnly ? null : <Outlet />}
       </div>
     </div>
   );

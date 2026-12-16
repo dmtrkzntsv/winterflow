@@ -22,6 +22,43 @@ func (q *Queries) GetServerSettings(ctx context.Context, serverID string) (Serve
 	return i, err
 }
 
+const listServerSettingsByUser = `-- name: ListServerSettingsByUser :many
+SELECT ss.server_id, ss.settings
+FROM server_settings AS ss
+JOIN servers AS s ON s.server_id = ss.server_id
+WHERE s.organization_id IN (SELECT organization_id FROM organization_users WHERE user_id = $1)
+ORDER BY ss.server_id ASC
+`
+
+type ListServerSettingsByUserRow struct {
+	ServerID string
+	Settings string
+}
+
+// The stored settings of the servers of the user's organizations.
+func (q *Queries) ListServerSettingsByUser(ctx context.Context, userID string) ([]ListServerSettingsByUserRow, error) {
+	rows, err := q.db.QueryContext(ctx, listServerSettingsByUser, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListServerSettingsByUserRow{}
+	for rows.Next() {
+		var i ListServerSettingsByUserRow
+		if err := rows.Scan(&i.ServerID, &i.Settings); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const upsertServerSettings = `-- name: UpsertServerSettings :exec
 
 INSERT INTO server_settings (server_id, settings, updated_at)

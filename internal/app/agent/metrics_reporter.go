@@ -2,18 +2,12 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
-	"path/filepath"
-	"runtime"
 	"sync"
 	"time"
 
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/metrics"
 	"winterflow/internal/infra/sysmetrics"
-	"winterflow/internal/infra/transport/bus"
-	"winterflow/pkg/config"
-	"winterflow/pkg/logger"
 )
 
 // MetricsInterval is the fixed sampling period of the metrics reporter.
@@ -86,11 +80,24 @@ func NewMetricsReporter(host HostCollector, containers ContainerCollector, statu
 	return &MetricsReporter{host: host, containers: containers, status: status}
 }
 
+// useCollectors replaces the collectors, so the next sample primes their
+// counters again. Only the goroutine that takes the samples calls it.
+func (m *MetricsReporter) useCollectors(host HostCollector, containers ContainerCollector) {
+	m.host, m.containers = host, containers
+}
+
 // SetDiskScan replaces the disk usage attached to every following sample.
 func (m *MetricsReporter) SetDiskScan(s metrics.DiskScan) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.scan = &s
+}
+
+// ClearDiskScan drops the disk usage: the following samples carry none.
+func (m *MetricsReporter) ClearDiskScan() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.scan = nil
 }
 
 func (m *MetricsReporter) diskScan() *metrics.DiskScan {
@@ -191,76 +198,4 @@ func buildSample(now time.Time, host metrics.ServerSample, apps []command.AppSta
 		out.Apps = append(out.Apps, s)
 	}
 	return out
-}
-
-// RunMetricsReporter sends a server.metrics event immediately (it primes
-// the counters: no rates yet) and then every interval until ctx is done.
-// A send failure (stream down, server not claimed yet) skips the tick.
-func RunMetricsReporter(ctx context.Context, m *MetricsReporter, sink EventSink, interval time.Duration, log *logger.Logger) {
-	report := func(now time.Time) {
-		payload, err := json.Marshal(m.Sample(now))
-		if err != nil {
-			log.Error("metrics report: marshal failed", "error", err)
-			return
-		}
-		if err := sink(bus.EventServerMetrics, payload); err != nil {
-			log.Debug("metrics report: send failed", "error", err)
-		}
-	}
-	report(time.Now())
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case now := <-ticker.C:
-			report(now)
-		}
-	}
-}
-
-// RunDiskScanner measures disk usage now and then every interval, handing
-// each result to m. A failed scan keeps the previous result.
-func RunDiskScanner(ctx context.Context, scanner DiskScanner, m *MetricsReporter, interval time.Duration, log *logger.Logger) {
-	scan := func() {
-		s, err := scanner.ScanDisk(ctx)
-		if err != nil {
-			log.Warn("disk scan failed", "error", err)
-			return
-		}
-		m.SetDiskScan(s)
-	}
-	scan()
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			scan()
-		}
-	}
-}
-
-// StartMetrics starts the metrics reporter (and, unless
-// METRICS_DISK_INTERVAL=0, the disk scanner) when METRICS_ENABLED. status
-// must be the snapshot the status reporter polls. It reports whether
-// anything started. Both topologies call it; they differ only in sink.
-func StartMetrics(ctx context.Context, cfg *config.ServerConfig, status *StatusSnapshot, scanner DiskScanner, sink EventSink, log *logger.Logger) bool {
-	if !cfg.IsMetricsEnabled() {
-		log.Info("metrics disabled (METRICS_ENABLED=false)")
-		return false
-	}
-	dataDir, err := filepath.Abs(cfg.GetAgentDataDir())
-	if err != nil {
-		dataDir = cfg.GetAgentDataDir()
-	}
-	m := NewMetricsReporter(sysmetrics.NewHost("/", "/", dataDir), sysmetrics.NewContainers("/", runtime.NumCPU()), status)
-	go RunMetricsReporter(ctx, m, sink, MetricsInterval, log)
-	if d := cfg.GetMetricsDiskInterval(); d > 0 {
-		go RunDiskScanner(ctx, scanner, m, d, log)
-	}
-	return true
 }

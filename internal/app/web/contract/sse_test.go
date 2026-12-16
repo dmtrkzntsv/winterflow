@@ -10,7 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"winterflow/internal/app/web/handler/server"
+	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
+	"winterflow/internal/infra/transport/bus"
 )
 
 // resultTimeout bounds awaitResult, awaitEvent and eventually. It only
@@ -182,5 +185,78 @@ func (c *client) failWith(t *testing.T, k call, msg string) {
 	ev := awaitResult(t, c, c.accepted(t, k))
 	if ev.Status != model.NotificationStatusError || ev.Error != msg || len(ev.Payload) != 0 {
 		t.Fatalf("%s %s: want error %q, got status %d error %q payload %s", k.Method, k.Path, msg, ev.Status, ev.Error, ev.Payload)
+	}
+}
+
+// TestServerSettingsEventReachesTheOrganization: once the copy of a
+// server's settings holds the rev its agent announced, every member of the
+// server's organization hears of it, and nobody else.
+func TestServerSettingsEventReachesTheOrganization(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	owner := e.claim(t)
+	sid := owner.serverID(t)
+	e.seedServerSettings(t, sid)
+	member := owner.member(t)
+	foreign := e.foreignServer(t)
+	e.seedServerSettings(t, foreign)
+	mallory := e.newClient()
+	mallory.login(t, "mallory@other.test", "password")
+	mallory.subscribe(t)
+
+	// The agent answers with answer and announces its rev.
+	answer := func(a command.SettingsResponse) {
+		e.agent.on(command.TypeSettingsGet, func(json.RawMessage) reply { return reply{Payload: a} })
+	}
+	announce := func(serverID string, a command.SettingsResponse) {
+		t.Helper()
+		payload, err := json.Marshal(command.AgentSettingsEvent{Rev: a.Rev, Metrics: true, DiskScan: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.publishEvent(t, bus.EventMessage{ServerID: serverID, Kind: bus.EventAgentSettings, Payload: payload})
+	}
+	about := func(serverID string) func(event) bool {
+		return func(ev event) bool {
+			var p model.ServerSettingsPayload
+			return ev.Type == model.NotificationServerSettings && json.Unmarshal(ev.Payload, &p) == nil && p.ServerID == serverID
+		}
+	}
+	count := func(c *client, match func(event) bool) int {
+		c.stream.mu.Lock()
+		defer c.stream.mu.Unlock()
+		n := 0
+		for _, ev := range c.stream.events {
+			if match(ev) {
+				n++
+			}
+		}
+		return n
+	}
+
+	// Each stream reads in order: once a stream carried a later event, an
+	// earlier one sent to it is there too.
+	first := command.SettingsResponse{Settings: command.Settings{Exec: command.DefaultExecSettings()}}.WithRev()
+	answer(first)
+	announce(sid, first)
+	awaitEvent(t, owner, "server_settings of the owner's server", about(sid))
+	awaitEvent(t, member, "server_settings of the member's server", about(sid))
+	announce(foreign, first)
+	awaitEvent(t, mallory, "server_settings of her server", about(foreign))
+	if count(mallory, about(sid)) != 0 {
+		t.Error("another organization heard of the owner's server")
+	}
+	second := command.SettingsResponse{Settings: command.Settings{Exec: command.ExecSettings{
+		TimeoutSeconds: 60, OutputBytes: 1 << 20, PerApp: 5, PerServer: 50}}}.WithRev()
+	answer(second)
+	announce(sid, second)
+	eventually(t, func() bool { return count(owner, about(sid)) == 2 })
+	if count(owner, about(foreign)) != 0 {
+		t.Error("the owner heard of another organization's server")
+	}
+	var got server.GetSettingsResponse
+	owner.get(t, "/api/v1/server/get-settings", sq(sid)).expect(t, http.StatusOK).data(t, &got)
+	if got.UpdatedAt == nil {
+		t.Fatal("the copy was not stored")
 	}
 }

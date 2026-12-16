@@ -19,7 +19,7 @@ func TestSecretRequestRoutes(t *testing.T) {
 	e := newEnv(t)
 	owner := e.claim(t)
 	sid := owner.serverID(t)
-	if err := e.deps.ServerRepository.SaveCapabilities(e.dbCtx(t), sid, map[string]string{"public_key": "BASE64POINT"}, nil); err != nil {
+	if _, err := e.deps.ServerRepository.SaveCapabilities(e.dbCtx(t), sid, map[string]string{"public_key": "BASE64POINT"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	req, raw, err := e.deps.SecretRequests.Create(e.dbCtx(t), owner.userID, sid, nil, []string{"API_KEY", "DB_PASSWORD"},

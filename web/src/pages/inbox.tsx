@@ -16,6 +16,7 @@ import { useActiveAlerts } from "@/hooks/use-alerts";
 import { useInboxUnread } from "@/hooks/use-inbox-unread";
 import { useNow } from "@/hooks/use-now";
 import { groupByDay } from "@/lib/alert-text";
+import { activeKey } from "@/lib/alerts";
 import { settingsPath } from "@/lib/routes";
 
 const ALL_SERVERS = "all";
@@ -73,7 +74,7 @@ export default function InboxPage() {
     <div className="space-y-6">
       <PageHeader
         title="Inbox"
-        subtitle="Alerts from every server."
+        subtitle="Alerts and settings problems from every server."
         actions={
           <>
             {count > 0 ? (
@@ -134,7 +135,7 @@ export default function InboxPage() {
         <Section title="Firing now">
           <RowList label="Firing now">
             {firing.map((a) => (
-              <FiringRow key={`${a.rule_id}-${a.server_id}-${a.app_id}`} alert={a} now={now} />
+              <FiringRow key={activeKey(a)} alert={a} now={now} />
             ))}
           </RowList>
         </Section>

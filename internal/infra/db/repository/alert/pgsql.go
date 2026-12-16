@@ -134,6 +134,14 @@ func (pgsqlQuerier) DeleteAlertState(ctx context.Context, db backend.DBTX, p del
 	return pgsqlgen.New(db).DeleteAlertState(ctx, pgsqlgen.DeleteAlertStateParams(p))
 }
 
+func (pgsqlQuerier) ClearServerAlertStates(ctx context.Context, db backend.DBTX, serverID string) error {
+	return pgsqlgen.New(db).ClearServerAlertStates(ctx, serverID)
+}
+
+func (pgsqlQuerier) ClearServerAppDiskAlertStates(ctx context.Context, db backend.DBTX, serverID string) error {
+	return pgsqlgen.New(db).ClearServerAppDiskAlertStates(ctx, serverID)
+}
+
 func (pgsqlQuerier) ListFiringAlertStates(ctx context.Context, db backend.DBTX) ([]firingRow, error) {
 	rows, err := pgsqlgen.New(db).ListFiringAlertStates(ctx)
 	if err != nil {
@@ -227,6 +235,63 @@ func (pgsqlQuerier) ListAlertDirectoryApps(ctx context.Context, db backend.DBTX)
 	out := make([]dirAppRow, len(rows))
 	for i, row := range rows {
 		out[i] = dirAppRow(row)
+	}
+	return out, nil
+}
+
+func (pgsqlQuerier) LockServerForProblems(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
+	return pgsqlgen.New(db).LockServerForProblems(ctx, serverID)
+}
+
+func (pgsqlQuerier) LockServerProblems(ctx context.Context, db backend.DBTX, p lockProblemsParams) (lockProblemsRow, error) {
+	row, err := pgsqlgen.New(db).LockServerProblems(ctx, pgsqlgen.LockServerProblemsParams(p))
+	return lockProblemsRow(row), err
+}
+
+func (pgsqlQuerier) ListServerProblems(ctx context.Context, db backend.DBTX, serverID string) ([]problemRow, error) {
+	rows, err := pgsqlgen.New(db).ListServerProblems(ctx, serverID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]problemRow, len(rows))
+	for i, row := range rows {
+		out[i] = problemRow(row)
+	}
+	return out, nil
+}
+
+func (pgsqlQuerier) InsertServerProblem(ctx context.Context, db backend.DBTX, p insertProblemParams) (int64, error) {
+	return pgsqlgen.New(db).InsertServerProblem(ctx, pgsqlgen.InsertServerProblemParams(p))
+}
+
+func (pgsqlQuerier) UpdateServerProblem(ctx context.Context, db backend.DBTX, p updateProblemParams) (int64, error) {
+	return pgsqlgen.New(db).UpdateServerProblem(ctx, pgsqlgen.UpdateServerProblemParams(p))
+}
+
+func (pgsqlQuerier) DeleteServerProblem(ctx context.Context, db backend.DBTX, p deleteProblemParams) (int64, error) {
+	return pgsqlgen.New(db).DeleteServerProblem(ctx, pgsqlgen.DeleteServerProblemParams(p))
+}
+
+func (pgsqlQuerier) ListOrgServerProblems(ctx context.Context, db backend.DBTX, orgID string) ([]orgProblemRow, error) {
+	rows, err := pgsqlgen.New(db).ListOrgServerProblems(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]orgProblemRow, len(rows))
+	for i, row := range rows {
+		out[i] = orgProblemRow(row)
+	}
+	return out, nil
+}
+
+func (pgsqlQuerier) CountServerProblemErrors(ctx context.Context, db backend.DBTX) ([]problemCountRow, error) {
+	rows, err := pgsqlgen.New(db).CountServerProblemErrors(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]problemCountRow, len(rows))
+	for i, row := range rows {
+		out[i] = problemCountRow(row)
 	}
 	return out, nil
 }

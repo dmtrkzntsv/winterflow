@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -11,9 +10,6 @@ import (
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/metrics"
 	"winterflow/internal/infra/sysmetrics"
-	"winterflow/internal/infra/transport/bus"
-	"winterflow/pkg/config"
-	"winterflow/pkg/logger"
 )
 
 func fp(x float64) *float64 { return &x }
@@ -202,117 +198,5 @@ func TestMetricsReporterSampleReadsOnlyRunningContainers(t *testing.T) {
 	}
 	if host.calls != 1 {
 		t.Fatalf("host calls = %d", host.calls)
-	}
-}
-
-func TestRunMetricsReporterSendsServerMetrics(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
-	m := NewMetricsReporter(&fakeHost{}, &fakeContainers{}, NewStatusSnapshot(&fakeStatus{}))
-	got := make(chan sinkCall, 16)
-	done := make(chan struct{})
-	go func() {
-		RunMetricsReporter(ctx, m, collectSink(got), 20*time.Millisecond, log)
-		close(done)
-	}()
-	for i := 0; i < 2; i++ { // immediate + one tick
-		select {
-		case call := <-got:
-			if call.kind != bus.EventServerMetrics {
-				t.Fatalf("kind = %q", call.kind)
-			}
-			var s metrics.Sample
-			if err := json.Unmarshal(call.payload, &s); err != nil || s.Server.MemTotal != 2 || s.Apps == nil {
-				t.Fatalf("payload = %s (%v)", call.payload, err)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("no report")
-		}
-	}
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("reporter did not stop")
-	}
-}
-
-type fakeScanner struct {
-	mu    sync.Mutex
-	calls int
-	// failAfter makes every scan after the first one fail.
-	failAfter bool
-}
-
-func (f *fakeScanner) ScanDisk(context.Context) (metrics.DiskScan, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.calls++
-	if f.failAfter && f.calls > 1 {
-		return metrics.DiskScan{}, errors.New("df timed out")
-	}
-	return metrics.DiskScan{Docker: metrics.DockerDF{Volumes: float64(f.calls)}}, nil
-}
-
-func (f *fakeScanner) count() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.calls
-}
-
-func TestRunDiskScannerKeepsLastGoodScan(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
-	m := NewMetricsReporter(&fakeHost{}, &fakeContainers{}, NewStatusSnapshot(&fakeStatus{}))
-	sc := &fakeScanner{failAfter: true}
-	go RunDiskScanner(ctx, sc, m, 10*time.Millisecond, log)
-	// Wait until at least two failing scans have run after the good one.
-	deadline := time.Now().Add(2 * time.Second)
-	for sc.count() < 3 {
-		if time.Now().After(deadline) {
-			t.Fatalf("scanner ran %d times", sc.count())
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if s := m.Sample(time.Unix(1, 0)); s.Server.DockerDF == nil || s.Server.DockerDF.Volumes != 1 {
-		t.Fatalf("failed scans must keep the last good one: %+v", s.Server.DockerDF)
-	}
-}
-
-func TestStartMetricsHonoursConfig(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
-	cfg := config.NewServerConfig("standalone")
-	t.Setenv("AGENT_DATA_DIR", t.TempDir())
-	snap := NewStatusSnapshot(&fakeStatus{})
-	got := make(chan sinkCall, 4)
-
-	t.Setenv("METRICS_ENABLED", "false")
-	if StartMetrics(ctx, cfg, snap, &fakeScanner{}, collectSink(got), log) {
-		t.Fatal("started while disabled")
-	}
-
-	t.Setenv("METRICS_ENABLED", "true")
-	t.Setenv("METRICS_DISK_INTERVAL", "0")
-	sc := &fakeScanner{}
-	if !StartMetrics(ctx, cfg, snap, sc, collectSink(got), log) {
-		t.Fatal("not started")
-	}
-	select {
-	case call := <-got:
-		if call.kind != bus.EventServerMetrics {
-			t.Fatalf("kind = %q", call.kind)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("no first sample")
-	}
-	time.Sleep(50 * time.Millisecond)
-	sc.mu.Lock()
-	defer sc.mu.Unlock()
-	if sc.calls != 0 {
-		t.Fatal("disk scan ran with METRICS_DISK_INTERVAL=0")
 	}
 }

@@ -53,6 +53,28 @@ vi.mock("@/components/alerts/firing-banner", () => ({
 vi.mock("@/components/monitoring/processes-tab", () => ({
   ProcessesTab: (p: { serverId: string }) => <div data-testid="processes-tab">{p.serverId}</div>,
 }));
+// monitoring is what the agent last said runs (null: not reported); enabled
+// the stored switch, which may be a hand edit not applied yet.
+const settings = vi.hoisted(() => ({ monitoring: null as null | { metrics: boolean; disk_scan: boolean }, enabled: true }));
+const settingsServer = vi.hoisted(() => vi.fn());
+vi.mock("@/hooks/use-server-settings", () => ({
+  useServerSettings: (id: string) => {
+    settingsServer(id);
+    return {
+      answer: {
+        settings: { exec: {}, monitoring: { enabled: settings.enabled, disk_interval_minutes: 60 } },
+        problems: [],
+        bases: {},
+        ingress: null,
+        monitoring: settings.monitoring,
+        updated_at: null,
+      },
+      error: null,
+      reload: vi.fn(),
+      accept: vi.fn(),
+    };
+  },
+}));
 vi.mock("@/hooks/use-metrics", () => ({
   useServerMetrics: (...args: unknown[]) => {
     useServerMetrics(...args);
@@ -99,6 +121,8 @@ describe("MonitoringPage", { timeout: 20_000 }, () => {
     appsLoading = false;
     latestDF = undefined;
     latestServer = undefined;
+    settings.monitoring = { metrics: true, disk_scan: true };
+    settings.enabled = true;
     data = {
       interval_seconds: 60,
       points: [
@@ -398,5 +422,38 @@ describe("MonitoringPage", { timeout: 20_000 }, () => {
     expect(within(header).queryByRole("button", { name: /^Range:/ })).toBeNull();
     expect(screen.queryByTestId("data-as-of")).toBeNull();
     expect(screen.queryByTestId("kpi-grid")).toBeNull();
+  });
+
+  it("charts say monitoring is off", () => {
+    settings.monitoring = { metrics: false, disk_scan: false };
+    settings.enabled = false;
+    latestServer = { cpu: 50 };
+    renderPage();
+    expect(settingsServer).toHaveBeenLastCalledWith("s1");
+    const note = screen.getByText("Monitoring is off for this server.");
+    expect(within(note.parentElement!).getByRole("link", { name: "Agent settings" })).toHaveAttribute("href", "/server/s1/settings/agent");
+    // The history stays, below the note; the live line, which would be stale, goes.
+    expect(note.compareDocumentPosition(screen.getByTestId("chart-CPU")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByTestId("host-charts")).toBeInTheDocument();
+    expect(screen.queryByTestId("now-strip")).not.toBeInTheDocument();
+  });
+
+  it("charts say monitoring is off only when it isn't running", () => {
+    // A hand edit that turned it off isn't applied yet: it still runs.
+    settings.enabled = false;
+    settings.monitoring = { metrics: true, disk_scan: true };
+    const view = renderPage();
+    expect(screen.queryByText("Monitoring is off for this server.")).not.toBeInTheDocument();
+    view.unmount();
+    // One that turned it on isn't applied either: it is still off.
+    settings.enabled = true;
+    settings.monitoring = { metrics: false, disk_scan: true };
+    const again = renderPage();
+    expect(screen.getByText("Monitoring is off for this server.")).toBeInTheDocument();
+    again.unmount();
+    // An agent that never said: nothing.
+    settings.monitoring = null;
+    renderPage();
+    expect(screen.queryByText("Monitoring is off for this server.")).not.toBeInTheDocument();
   });
 });

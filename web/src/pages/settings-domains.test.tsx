@@ -52,7 +52,7 @@ function fakeDocker(over: Partial<Docker> = {}): Docker {
   } as unknown as Docker;
 }
 
-function renderPage(docker: Docker) {
+function renderPage(docker: Docker, listed = true) {
   const apps = {
     apps: [
       { id: "a1", name: "Shop" },
@@ -62,7 +62,7 @@ function renderPage(docker: Docker) {
   return render(
     <MemoryRouter>
       <AppsContext.Provider value={apps}>
-        <DomainsSettings docker={docker} />
+        <DomainsSettings docker={docker} listed={listed} top={<p>ingress section</p>} />
       </AppsContext.Provider>
     </MemoryRouter>,
   );
@@ -363,6 +363,25 @@ describe("DomainsSettings", () => {
     // The domain was stored, so it is listed; the dialog now open is not the one that saved.
     expect(await screen.findByText("late.example.com")).toBeInTheDocument();
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("reads no list while ingress is off, and lists it once turned on", async () => {
+    const docker = fakeDocker();
+    const view = renderPage(docker, false);
+    expect(screen.getByText("ingress section")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Add domain/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Domains" })).not.toBeInTheDocument();
+    expect(docker.listDomains).not.toHaveBeenCalled();
+    view.rerender(
+      <MemoryRouter>
+        <AppsContext.Provider value={{ apps: [] } as unknown as AppsContextValue}>
+          <DomainsSettings docker={docker} listed top={<p>ingress section</p>} />
+        </AppsContext.Provider>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByRole("list", { name: "Domains" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Add domain/ })).toBeInTheDocument();
+    expect(docker.listDomains).toHaveBeenCalledTimes(1);
   });
 
   it("says so when the list can't be loaded, or is empty", async () => {

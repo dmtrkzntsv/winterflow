@@ -12,6 +12,7 @@ import (
 	"winterflow/internal/app/agent/backup"
 	"winterflow/internal/app/agent/enroll"
 	backupcli "winterflow/internal/app/backup/cli"
+	"winterflow/internal/infra/agentsettings"
 	ingresscaddy "winterflow/internal/infra/ingress/caddy"
 	dockercompose "winterflow/internal/infra/orchestrator/docker_compose"
 	"winterflow/internal/infra/sysmetrics"
@@ -74,10 +75,16 @@ func main() {
 	// the Docker Compose orchestrator. The ingress manager owns the embedded
 	// reverse proxy; a start failure disables ingress but never the agent.
 	orchestrator := dockercompose.NewRepository(cfg, log)
-	ingressManager := ingresscaddy.NewManager(cfg, log)
-	if err := ingressManager.Start(ctx); err != nil {
-		log.Warn("ingress manager start", "error", err)
-	}
+	// Settings first: a first start copies the old env options into
+	// settings.json before anything reads or saves one.
+	orchestrator.Settings().Init(os.LookupEnv)
+	// One board holds the agent's settings problems; everything that
+	// reports one gets this board.
+	board := agentsettings.NewBoard(log)
+	// The proxy follows the ingress settings for the agent's lifetime;
+	// what it can't do is reported on the board, never fatal.
+	ingressManager := ingresscaddy.NewManager(cfg, board, log)
+	ingressManager.Start(ctx, orchestrator.Settings().Load().Values.Ingress)
 
 	// App commands talk to the Docker daemon's unix socket; the runs a
 	// previous agent left live are swept (at most a minute) before any
@@ -91,7 +98,7 @@ func main() {
 	orchestrator.OnExecChange(execEvents.Publish)
 	orchestrator.EnableExec(ctx)
 
-	features := appagent.Features(ingressManager.Enabled())
+	features := appagent.Features(ingressManager.Status().Running)
 
 	apps := []*proto.App{
 		{
@@ -132,6 +139,20 @@ func main() {
 	procs := sysmetrics.NewProcesses("/", runtime.NumCPU())
 	procs.HideContainers(orchestrator.ExecSecretContainers)
 	dispatcher.SetProcesses(appagent.NewProcessLister(procs, statusSnapshot))
+
+	// Resource metrics: a server.metrics event every 60 s (procfs/cgroupfs
+	// reads, no forks) plus the disk scan, as the monitoring settings say;
+	// a save switches them while the agent runs.
+	monitor := appagent.NewMonitor(cfg.GetAgentDataDir(), statusSnapshot, orchestrator, sink, board, log)
+	monitor.Start(ctx, orchestrator.Settings().Load().Values.Monitoring)
+
+	// Settings saves apply at once. Only now, with the proxy and the
+	// monitor started, may one be served: their Start sets what they run,
+	// which an earlier save would lose. The service sends agent.settings
+	// on every change and once a minute.
+	settings := appagent.NewSettingsService(orchestrator.Settings(), ingressManager, monitor, board, log)
+	dispatcher.SetSettings(settings)
+	go settings.Run(ctx, sink)
 	agent.SetDispatcher(dispatcher)
 
 	// Supervise the connection: connect, register, stream, and reconnect with
@@ -148,11 +169,6 @@ func main() {
 	// Periodic apps-status push: feeds the API's status cache and the SSE
 	// live-status pipeline. Ticks while the stream is down are skipped.
 	go appagent.RunStatusReporter(ctx, statusSnapshot, sink, 30*time.Second, backups.Changed(), log)
-
-	// Resource metrics: a server.metrics event every 60 s (procfs/cgroupfs
-	// reads, no forks) plus the hourly disk scan; off with
-	// METRICS_ENABLED=false.
-	appagent.StartMetrics(ctx, cfg, statusSnapshot, orchestrator, sink, log)
 
 	// Auto-update for git-sourced apps: polls upstreams on each app's own
 	// interval and redeploys on new commits.

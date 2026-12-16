@@ -4,7 +4,8 @@ import { apiBaseUrl } from "@/config";
 import { NotificationsContext } from "@/context/notifications-context-base";
 import { METRICS_FETCH_TIMEOUT_MS, METRICS_REFRESH_MS } from "@/hooks/use-metrics";
 import { apiFetch, readApiError } from "@/lib/api";
-import { ALERT_NOTIFICATION, type ActiveAlert } from "@/lib/alerts";
+import { ALERT_NOTIFICATION, SETTINGS_NOTIFICATION, type ActiveAlert } from "@/lib/alerts";
+import { oneAtATime } from "@/lib/one-at-a-time";
 
 const base = apiBaseUrl.endsWith("/") ? apiBaseUrl.slice(0, -1) : apiBaseUrl;
 
@@ -68,6 +69,7 @@ function createStore(qs: string, params: Record<string, string>): ActiveStore {
   };
 
   const load = async () => {
+    if (listeners.size === 0) return; // queued, and the last reader left
     inflight?.abort();
     const ctl = new AbortController();
     inflight = ctl;
@@ -85,12 +87,16 @@ function createStore(qs: string, params: Record<string, string>): ActiveStore {
     }
   };
 
+  // read runs one load at a time: a burst of notices (several alerts, then
+  // the server_settings after them) makes one more, not one each.
+  const read = oneAtATime(load);
+
   const tick = () => {
-    if (document.visibilityState === "visible") void load();
+    if (document.visibilityState === "visible") void read();
   };
 
   const start = () => {
-    void load();
+    void read();
     timer = window.setInterval(tick, METRICS_REFRESH_MS);
     document.addEventListener("visibilitychange", tick);
   };
@@ -123,7 +129,7 @@ function createStore(qs: string, params: Record<string, string>): ActiveStore {
     refresh: () => {
       queued ??= Promise.resolve().then(() => {
         queued = null;
-        return listeners.size > 0 ? load() : undefined;
+        return listeners.size > 0 ? read() : undefined;
       });
       return queued;
     },
@@ -140,10 +146,11 @@ function storeFor(qs: string, params: Record<string, string>): ActiveStore {
   return store;
 }
 
-// useActiveAlerts polls the firing alerts (all of the org's, or one
-// server's or app's) every minute while visible, and refreshes at once on
-// an SSE "alert" transition. Readers of the same query share one poller.
-// Outside a NotificationsProvider it only polls.
+// useActiveAlerts polls the firing alerts and open settings problems (all
+// of the org's, or one server's or app's) every minute while visible, and
+// refreshes at once on an SSE "alert" transition or a server_settings
+// event. Readers of the same query share one poller. Outside a
+// NotificationsProvider it only polls.
 export function useActiveAlerts(serverId?: string | null, appId?: string | null) {
   const params: Record<string, string> = {};
   if (serverId) params.server_id = serverId;
@@ -156,7 +163,7 @@ export function useActiveAlerts(serverId?: string | null, appId?: string | null)
   useEffect(() => {
     if (!subscribe) return;
     return subscribe((n) => {
-      if (n.type === ALERT_NOTIFICATION) void refresh();
+      if (n.type === ALERT_NOTIFICATION || n.type === SETTINGS_NOTIFICATION) void refresh();
     });
   }, [subscribe, refresh]);
   return { ...state, data: state.data ?? [], refresh };

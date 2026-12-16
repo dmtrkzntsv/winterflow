@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"winterflow/internal/domain/alert"
+	"winterflow/internal/domain/command"
 )
 
 // AlertRepository persists alerting (migration 0013): an org's
@@ -45,9 +46,17 @@ type AlertRepository interface {
 	Resolve(ctx context.Context, k alert.Key, value float64, ev alert.Event) (won bool, err error)
 	ClearState(ctx context.Context, k alert.Key) error
 	FiringStates(ctx context.Context) ([]alert.StateRow, error)
+	// ListActive is an org's firing alerts and open settings problems,
+	// newest first.
 	ListActive(ctx context.Context, orgID string) ([]alert.Active, error)
-	// CountFiring is the number of firing alerts per server id.
+	// CountFiring is the number of firing alerts and settings problems of
+	// severity error per server id.
 	CountFiring(ctx context.Context) (map[string]int, error)
+	// ReconcileProblems makes a server's open settings problems the
+	// errors and warnings of probs, writing an event for each that opens
+	// or closes, while the stored settings have rev and the agent has
+	// settings_server (else applied is false and nothing changes).
+	ReconcileProblems(ctx context.Context, serverID, rev string, probs []command.Problem, now time.Time) (events []alert.Event, applied bool, err error)
 
 	ListEvents(ctx context.Context, q alert.EventQuery) ([]alert.Event, error)
 	SetDeliveries(ctx context.Context, eventID string, ds []alert.Delivery) error

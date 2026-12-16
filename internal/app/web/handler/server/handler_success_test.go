@@ -41,7 +41,7 @@ func publicKeyOf(t *testing.T, h *Handler, userID, serverID string) string {
 
 func TestGetPublicKeyFromCapability(t *testing.T) {
 	h, userID, serverID, _ := newEnv(t)
-	if err := h.servers.SaveCapabilities(dbtest.Ctx(t), serverID, map[string]string{"public_key": "BASE64POINT"}, nil); err != nil {
+	if _, err := h.servers.SaveCapabilities(dbtest.Ctx(t), serverID, map[string]string{"public_key": "BASE64POINT"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := publicKeyOf(t, h, userID, serverID); got != "BASE64POINT" {

@@ -1,34 +1,37 @@
-import type { ReactNode } from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CommandsSettings } from "@/components/server-settings/commands-settings";
-import { NotificationsContext, type Notification, type NotificationsContextValue } from "@/context/notifications-context-base";
-import { fakeAPI } from "@/test/fake-api";
+import type { Notification } from "@/context/notifications-context-base";
+import { renderSection, settingsAnswer } from "@/test/server-settings";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
-const waitFor_ = vi.fn<(ref: string) => Promise<Notification>>();
-const notifications = { connected: true, subscribe: () => () => {}, waitFor: waitFor_ } as unknown as NotificationsContextValue;
-const wrap = (ui: ReactNode) => <NotificationsContext.Provider value={notifications}>{ui}</NotificationsContext.Provider>;
-
 const STORED = { timeout_seconds: 90, output_bytes: 1 << 20, per_app: 5, per_server: 50 };
 
-let api: ReturnType<typeof fakeAPI>;
+let view: ReturnType<typeof renderSection>;
+let waitFor_: ReturnType<typeof renderSection>["waitFor"];
 
 function renderSettings(props: { online?: boolean; canSave?: boolean; updatedAt?: string | null } = {}) {
-  api = fakeAPI({
-    "/api/v1/server/get-settings": { settings: { exec: STORED }, updated_at: props.updatedAt === undefined ? "2026-12-14T09:00:00Z" : props.updatedAt },
-    "/api/v1/server/update-settings": { request_id: "save" },
+  // An agent from before the server sections: exec alone, no bases.
+  const answer = settingsAnswer({
+    settings: { exec: STORED },
+    bases: {},
+    ingress: null,
+    monitoring: null,
+    updated_at: props.updatedAt === undefined ? "2026-12-14T09:00:00Z" : props.updatedAt,
   });
-  return render(wrap(<CommandsSettings serverId="s1" online={props.online ?? true} canSave={props.canSave ?? true} />));
+  view = renderSection(
+    (p) => <CommandsSettings serverId={p.serverId} state={p.state} online={p.online} canSave={props.canSave ?? true} />,
+    { answer, online: props.online ?? true },
+  );
+  waitFor_ = view.waitFor;
+  return view;
 }
 
 describe("CommandsSettings", () => {
-  beforeEach(() => {
-    waitFor_.mockReset();
-  });
+  afterEach(() => vi.unstubAllGlobals());
 
   it("shows the server's limits in minutes and MiB, with when the agent reported them", async () => {
     renderSettings();
@@ -40,7 +43,7 @@ describe("CommandsSettings", () => {
     expect(screen.getByLabelText("Output kept per run (MiB)")).toHaveAttribute("max", "64");
     expect(screen.getByText(/about 20 times this on disk/)).toBeInTheDocument();
     expect(screen.getByText(/^As of /)).toBeInTheDocument();
-    expect(api.calls[0].query).toBe("?server_id=s1");
+    expect(view.api.calls[0].query).toBe("?server_id=s1");
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   });
 
@@ -79,22 +82,46 @@ describe("CommandsSettings", () => {
   it("saves the four values, keeping an untouched one exactly as stored", async () => {
     const user = userEvent.setup();
     const saved = { ...STORED, per_app: 8 };
-    waitFor_.mockResolvedValue({ status: 0, payload: { settings: { exec: saved }, warning: "settings.json was unreadable" } } as Notification);
     renderSettings();
+    waitFor_.mockResolvedValue({ status: 0, payload: { settings: { exec: saved }, warning: "settings.json was unreadable" } } as Notification);
     const perApp = await screen.findByLabelText("Runs at a time per app");
     await user.clear(perApp);
     await user.type(perApp, "8");
     await user.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(api.posted("/api/v1/server/update-settings")).toHaveLength(1));
-    expect(api.posted("/api/v1/server/update-settings")[0]).toEqual({ server_id: "s1", exec: { ...STORED, per_app: 8 } });
+    await waitFor(() => expect(view.saved()).toHaveLength(1));
+    expect(view.saved()[0]).toEqual({ server_id: "s1", exec: { ...STORED, per_app: 8 } });
     expect(await screen.findByText("settings.json was unreadable")).toBeInTheDocument();
     expect(screen.getByLabelText("Runs at a time per app")).toHaveValue(8);
   });
 
+  it("offers Save unchanged while a save clears one of its problems", async () => {
+    const user = userEvent.setup();
+    const answer = settingsAnswer({
+      settings: { exec: STORED },
+      problems: [{ id: "value.exec.per_app", section: "exec", key: "per_app", severity: "warning", message: "exec.per_app is not an integer; using 5" }],
+    });
+    view = renderSection(
+      (p) => <CommandsSettings serverId={p.serverId} state={p.state} online={p.online} canSave />,
+      { answer },
+    );
+    const save = await screen.findByRole("button", { name: "Save" });
+    await waitFor(() => expect(save).toBeEnabled());
+    await user.click(save);
+    await waitFor(() => expect(view.saved()).toHaveLength(1));
+    expect(view.saved()[0]).toEqual({ server_id: "s1", exec: STORED });
+    view.unmount();
+
+    // Another section's problem leaves it off.
+    renderSection((p) => <CommandsSettings serverId={p.serverId} state={p.state} online={p.online} canSave />, {
+      answer: settingsAnswer({ settings: { exec: STORED }, problems: [{ id: "section.backups", section: "backups", severity: "warning", message: "x" }] }),
+    });
+    expect(await screen.findByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
   it("shows the agent's refusal", async () => {
     const user = userEvent.setup();
-    waitFor_.mockResolvedValue({ status: 1, error: "per_app must be 1..50" } as Notification);
     renderSettings();
+    waitFor_.mockResolvedValue({ status: 1, error: "per_app must be 1..50" } as Notification);
     const perApp = await screen.findByLabelText("Runs at a time per app");
     await user.clear(perApp);
     await user.type(perApp, "7");

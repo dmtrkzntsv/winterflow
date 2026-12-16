@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"time"
 
 	"winterflow/internal/domain/alert"
@@ -34,7 +35,7 @@ type capabilitiesEvent struct {
 // eventStore is the slice of the server repository the event sink needs.
 type eventStore interface {
 	TouchLastSeen(ctx context.Context, serverID string) error
-	SaveCapabilities(ctx context.Context, serverID string, capabilities map[string]string, features map[string]bool) error
+	SaveCapabilities(ctx context.Context, serverID string, capabilities map[string]string, features map[string]bool) (removedProblems bool, err error)
 }
 
 // metricsStore is the slice of the metric repository the event sink needs.
@@ -58,14 +59,31 @@ func newStatusFanout(repo port.ServerRepository, nm port.NotificationManager, lo
 }
 
 func (f *statusFanout) send(ctx context.Context, serverID string, n model.Notification) {
+	if err := f.sendErr(ctx, serverID, n); err != nil {
+		f.log.Debug("status fan-out: resolve users failed", "server_id", serverID, "error", err)
+	}
+}
+
+// sendErr is send that returns the error of the members' look-up.
+func (f *statusFanout) sendErr(ctx context.Context, serverID string, n model.Notification) error {
 	users, err := f.userIDs(ctx, serverID)
 	if err != nil {
-		f.log.Debug("status fan-out: resolve users failed", "server_id", serverID, "error", err)
-		return
+		return err
 	}
 	for _, uid := range users {
 		f.publish(uid, n)
 	}
+	return nil
+}
+
+// serverSettings tells the server's organization that its settings copy
+// changed.
+func (f *statusFanout) serverSettings(ctx context.Context, serverID string) error {
+	return f.sendErr(ctx, serverID, model.Notification{
+		Type:      model.NotificationServerSettings,
+		Payload:   model.ServerSettingsPayload{ServerID: serverID},
+		Timestamp: time.Now(),
+	})
 }
 
 func (f *statusFanout) serverStatus(ctx context.Context, serverID string, liveness status.Liveness) {
@@ -79,6 +97,22 @@ func (f *statusFanout) serverStatus(ctx context.Context, serverID string, livene
 // alert pushes an alert transition to the server's org.
 func (f *statusFanout) alert(ctx context.Context, serverID string, n alert.Notice) {
 	f.send(ctx, serverID, model.Notification{Type: model.NotificationAlert, Payload: n, Timestamp: time.Now()})
+}
+
+// alerts pushes several alert transitions of one server to its org,
+// looking the members up once.
+func (f *statusFanout) alerts(ctx context.Context, serverID string, notices []alert.Notice) error {
+	users, err := f.userIDs(ctx, serverID)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	for _, n := range notices {
+		for _, uid := range users {
+			f.publish(uid, model.Notification{Type: model.NotificationAlert, Payload: n, Timestamp: now})
+		}
+	}
+	return nil
 }
 
 func (f *statusFanout) appsStatus(ctx context.Context, serverID string, apps []command.AppStatus) {
@@ -100,8 +134,9 @@ type eventSink struct {
 	store eventStore
 	fan   *statusFanout
 	log   *logger.Logger
-	// metrics stores server.metrics samples; nil when METRICS_ENABLED=false
-	// (the events are then dropped). latest keeps each server's newest host
+	// metrics stores server.metrics samples; nil when the API stores no
+	// metrics (a distributed API with METRICS_ENABLED=false: the events are
+	// then dropped). latest keeps each server's newest host
 	// sample for the dashboard.
 	metrics metricsStore
 	latest  *metrics.LatestStore
@@ -119,6 +154,73 @@ type eventSink struct {
 	// runs, when set, stores the command runs agents publish and reads an
 	// agent's history when a report shows one was missed.
 	runs runsEvents
+	// settings, when set, keeps the API's copy of each agent's settings
+	// current from the agent.settings events and the registrations.
+	settings settingsEvents
+	// monitor is what each agent last said of its monitoring.
+	monitor monitorFlags
+}
+
+// monitorIdle is how long a server's monitoring flags are kept without an
+// agent.settings event.
+const monitorIdle = 24 * time.Hour
+
+// monitorFlags keeps what each server's agent.settings event last said is
+// off; a server without an entry runs both. Safe for concurrent use (the
+// events goroutine and the sweep).
+type monitorFlags struct {
+	mu sync.Mutex
+	m  map[string]monitorFlag
+}
+
+type monitorFlag struct {
+	metricsOff, diskOff bool
+	at                  time.Time
+}
+
+// set records serverID's flags at now.
+func (f *monitorFlags) set(serverID string, metricsOn, diskScanOn bool, now time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if metricsOn && diskScanOn {
+		delete(f.m, serverID)
+		return
+	}
+	if f.m == nil {
+		f.m = map[string]monitorFlag{}
+	}
+	f.m[serverID] = monitorFlag{metricsOff: !metricsOn, diskOff: !diskScanOn, at: now}
+}
+
+// get answers what is off on serverID.
+func (f *monitorFlags) get(serverID string) (metricsOff, diskOff bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fl := f.m[serverID]
+	return fl.metricsOff, fl.diskOff
+}
+
+// prune forgets the servers without an event since before cutoff.
+func (f *monitorFlags) prune(cutoff time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for id, fl := range f.m {
+		if fl.at.Before(cutoff) {
+			delete(f.m, id)
+		}
+	}
+}
+
+func (f *monitorFlags) len() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.m)
+}
+
+// settingsEvents are the settings hooks of the event sink (settingsWatch).
+type settingsEvents interface {
+	event(ctx context.Context, serverID string, ev command.AgentSettingsEvent)
+	connected(ctx context.Context, serverID string, features map[string]bool, removedProblems bool)
 }
 
 // runsEvents are the command history hooks of the event sink (runsSync).
@@ -133,6 +235,7 @@ type alertObserver interface {
 	ObserveHeartbeat(ctx context.Context, serverID string)
 	ObserveMetrics(ctx context.Context, serverID string, at time.Time, server metrics.Values, apps map[string]metrics.Values)
 	ObserveAppStatus(ctx context.Context, serverID string, problematic map[string]bool)
+	ObserveMonitoring(ctx context.Context, serverID string, metricsOn, diskScanOn bool)
 	Sweep(ctx context.Context)
 }
 
@@ -201,8 +304,17 @@ func (s *eventSink) handle(ctx context.Context, ev bus.EventMessage) {
 			s.vars.capabilities(ctx, ev.ServerID, c.Capabilities)
 		}
 		transition = s.cache.MarkOnline(ev.ServerID, now)
-		if err := s.store.SaveCapabilities(ctx, ev.ServerID, c.Capabilities, c.Features); err != nil {
+		if !c.Features[command.FeatureSettingsServer] {
+			// An older agent sends no agent.settings: what a newer one
+			// said no longer holds.
+			s.observeMonitoring(ctx, ev.ServerID, true, true, now)
+		}
+		if removed, err := s.store.SaveCapabilities(ctx, ev.ServerID, c.Capabilities, c.Features); err != nil {
 			s.log.Debug("save capabilities failed", "server_id", ev.ServerID, "error", err)
+		} else if s.settings != nil {
+			// After the save: a read's answer is checked against the
+			// stored features.
+			s.settings.connected(ctx, ev.ServerID, c.Features, removed)
 		}
 		if transition {
 			s.fan.serverStatus(ctx, ev.ServerID, status.LivenessOnline)
@@ -253,6 +365,10 @@ func (s *eventSink) handle(ctx context.Context, ev bus.EventMessage) {
 			s.runs.event(ctx, ev.ServerID, run)
 		}
 		return
+	case bus.EventAgentSettings:
+		// Not a status signal: the liveness cache is left alone.
+		s.agentSettings(ctx, ev, now)
+		return
 	case bus.EventVarsReloaded:
 		// A reload outcome is not a liveness or status signal.
 		if s.vars != nil {
@@ -273,13 +389,55 @@ func (s *eventSink) handle(ctx context.Context, ev bus.EventMessage) {
 	}
 }
 
+// agentSettings takes an agent.settings event: the rev the agent's
+// settings have now and what monitoring runs. The monitoring flags are
+// taken first, so the samples after the event see them.
+func (s *eventSink) agentSettings(ctx context.Context, ev bus.EventMessage, now time.Time) {
+	var body command.AgentSettingsEvent
+	if err := json.Unmarshal(ev.Payload, &body); err != nil {
+		s.log.Warn("failed to decode agent.settings event", "server_id", ev.ServerID, "error", err)
+		return
+	}
+	// A flag the event lacks reads as running, never as off.
+	var flags struct {
+		Metrics  *bool `json:"metrics"`
+		DiskScan *bool `json:"disk_scan"`
+	}
+	_ = json.Unmarshal(ev.Payload, &flags)
+	s.observeMonitoring(ctx, ev.ServerID, flags.Metrics == nil || *flags.Metrics,
+		flags.DiskScan == nil || *flags.DiskScan, now)
+	// The event proves the server is up. With monitoring off and Docker
+	// down it is the only one an embedded agent sends, and a server-down
+	// alert must not start then.
+	if s.alerts != nil {
+		s.alerts.ObserveHeartbeat(ctx, ev.ServerID)
+	}
+	if s.settings != nil {
+		s.settings.event(ctx, ev.ServerID, body)
+	}
+}
+
+// observeMonitoring records what monitoring runs on serverID and tells the
+// alert evaluator, which drops what depends on what is off.
+func (s *eventSink) observeMonitoring(ctx context.Context, serverID string, metricsOn, diskScanOn bool, now time.Time) {
+	s.monitor.set(serverID, metricsOn, diskScanOn, now)
+	if s.alerts != nil {
+		s.alerts.ObserveMonitoring(ctx, serverID, metricsOn, diskScanOn)
+	}
+}
+
 // storeMetrics writes one server.metrics sample (tier 1) and remembers the
 // host part as the server's latest. A write failure is logged; the next
 // minute's sample is independent. Metrics never touch liveness or SSE.
+// While the server's agent says its metrics are off, a sample (sent
+// before) is not stored, kept or evaluated, so nothing brings it back;
+// with only its disk scan off, the apps' disk and image values are left
+// out.
 func (s *eventSink) storeMetrics(ctx context.Context, ev bus.EventMessage, now time.Time) {
-	if s.metrics == nil {
-		// Metrics are off: nothing to store or evaluate, but the event
-		// still proves the server is up.
+	metricsOff, diskOff := s.monitor.get(ev.ServerID)
+	if s.metrics == nil || metricsOff {
+		// Nothing to store or evaluate, but the event still proves the
+		// server is up.
 		if s.alerts != nil {
 			s.alerts.ObserveHeartbeat(ctx, ev.ServerID)
 		}
@@ -293,6 +451,9 @@ func (s *eventSink) storeMetrics(ctx context.Context, ev bus.EventMessage, now t
 	at := metrics.SampleTime(sample, now)
 	apps := make(map[string]metrics.Values, len(sample.Apps))
 	for _, a := range sample.Apps {
+		if diskOff {
+			a.Disk, a.Image = nil, nil
+		}
 		if a.AppID != "" {
 			apps[a.AppID] = a.Values()
 		}
@@ -329,6 +490,7 @@ func (s *eventSink) sweep(ctx context.Context, cache *status.Cache, now time.Tim
 	for _, serverID := range cache.ExpireStale(now) {
 		s.fan.serverStatus(ctx, serverID, status.LivenessUnknown)
 	}
+	s.monitor.prune(now.Add(-monitorIdle))
 	if s.alerts != nil {
 		s.alerts.Sweep(ctx)
 	}
@@ -338,17 +500,18 @@ func (s *eventSink) sweep(ctx context.Context, cache *status.Cache, now time.Tim
 // liveness, capabilities, status), updating the in-memory status cache and the
 // DB, and pushing transitions over SSE. It also runs the expiry sweeper. It is
 // the API's consumer of events:<region>.
-func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, serverRepo port.ServerRepository, nm port.NotificationManager, cfg *config.ServerConfig, log *logger.Logger, indexSync serverSync, vars varsDriver, ms metricsStore, latest *metrics.LatestStore, alerts alertObserver, runs runsEvents) {
+func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, serverRepo port.ServerRepository, nm port.NotificationManager, cfg *config.ServerConfig, log *logger.Logger, indexSync serverSync, vars varsDriver, ms metricsStore, latest *metrics.LatestStore, alerts alertObserver, runs runsEvents, settings settingsEvents) {
 	sink := &eventSink{
-		cache:   cache,
-		store:   serverRepo,
-		fan:     newStatusFanout(serverRepo, nm, log),
-		log:     log,
-		sync:    indexSync,
-		metrics: ms,
-		latest:  latest,
-		alerts:  alerts,
-		runs:    runs,
+		cache:    cache,
+		store:    serverRepo,
+		fan:      newStatusFanout(serverRepo, nm, log),
+		log:      log,
+		sync:     indexSync,
+		metrics:  ms,
+		latest:   latest,
+		alerts:   alerts,
+		runs:     runs,
+		settings: settings,
 	}
 	if !cfg.IsStandalone() {
 		sink.known = newKnownServers(serverRepo).known

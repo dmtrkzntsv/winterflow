@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -9,10 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/dto"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/infra/db"
+	"winterflow/internal/infra/db/backend"
 	"winterflow/internal/infra/db/dbtest"
+	"winterflow/internal/infra/db/repository/serversettings"
+	"winterflow/internal/infra/db/types"
 )
 
 var (
@@ -109,15 +114,15 @@ func TestGetServersIncludesCapabilitiesAndFeatures(t *testing.T) {
 	dbtest.SeedServer(t, d, org1, srv1)
 	dbtest.SeedServer(t, d, org2, srv2)
 	dbtest.SeedMember(t, d, alice, org1)
-	if err := repo.SaveCapabilities(ctx, srv1,
+	if _, err := repo.SaveCapabilities(ctx, srv1,
 		map[string]string{"server_ip": "203.0.113.7", "system_cpu_cores": "8"}, map[string]bool{"ingress": true}); err != nil {
 		t.Fatal(err)
 	}
 	// Upsert: a second report replaces values.
-	if err := repo.SaveCapabilities(ctx, srv1, map[string]string{"system_cpu_cores": "4"}, map[string]bool{"ingress": false}); err != nil {
+	if _, err := repo.SaveCapabilities(ctx, srv1, map[string]string{"system_cpu_cores": "4"}, map[string]bool{"ingress": false}); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.SaveCapabilities(ctx, srv2, map[string]string{"server_ip": "198.51.100.1"}, nil); err != nil {
+	if _, err := repo.SaveCapabilities(ctx, srv2, map[string]string{"server_ip": "198.51.100.1"}, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -145,6 +150,119 @@ func TestGetServersIncludesCapabilitiesAndFeatures(t *testing.T) {
 	}
 }
 
+// For an agent that knows the server settings, the ingress feature is
+// whether its ingress runs, from the stored settings; without the feature
+// or a stored state it is what the agent registered with.
+func TestIngressFeatureFollowsSettings(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	dbtest.SeedServer(t, d, org1, srv1)
+	dbtest.SeedServer(t, d, org2, srv2)
+	dbtest.SeedMember(t, d, alice, org1)
+	settings, err := serversettings.New(d.Tx, d.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(serverID string, running bool) {
+		t.Helper()
+		if err := settings.Put(ctx, serverID, command.SettingsResponse{
+			Settings: command.Settings{Exec: command.DefaultExecSettings()},
+			Ingress:  &command.IngressStatus{Running: running, HTTPPort: 80, HTTPSPort: 443},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ingress := func() (bool, bool) {
+		t.Helper()
+		servers := mustServers(t, repo, alice)
+		if len(servers) != 2 {
+			t.Fatalf("servers = %+v", servers)
+		}
+		for _, s := range servers {
+			if s.ID == srv1 {
+				v, ok := s.Features["ingress"]
+				return v, ok
+			}
+		}
+		t.Fatalf("servers = %+v", servers)
+		return false, false
+	}
+	// Another server of the org has settings_server, so the settings are
+	// read; another org's server is not listed.
+	srv3 := dbtest.ID(13)
+	dbtest.Exec(t, d, `INSERT INTO servers (server_id, organization_id, name, created_at) VALUES (?, ?, 'box', ?)`,
+		srv3, org1, types.NewDateTime())
+	for _, s := range []string{srv2, srv3} {
+		if _, err := repo.SaveCapabilities(ctx, s, nil, map[string]bool{command.FeatureSettingsServer: true}); err != nil {
+			t.Fatal(err)
+		}
+		put(s, true)
+	}
+
+	// No settings_server: the registration's value, whatever the row says.
+	if _, err := repo.SaveCapabilities(ctx, srv1, nil, map[string]bool{"ingress": true}); err != nil {
+		t.Fatal(err)
+	}
+	put(srv1, false)
+	if v, ok := ingress(); !ok || !v {
+		t.Fatalf("without settings_server: ingress %v, %v", v, ok)
+	}
+
+	// settings_server but no row: the registration's value.
+	dbtest.Exec(t, d, `DELETE FROM server_settings WHERE server_id = ?`, srv1)
+	if _, err := repo.SaveCapabilities(ctx, srv1, nil, map[string]bool{"ingress": false, command.FeatureSettingsServer: true}); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := ingress(); !ok || v {
+		t.Fatalf("without a row: ingress %v, %v", v, ok)
+	}
+
+	// With a row: what runs, as it changes.
+	put(srv1, true)
+	if v, ok := ingress(); !ok || !v {
+		t.Fatalf("running: ingress %v, %v", v, ok)
+	}
+	put(srv1, false)
+	if v, ok := ingress(); !ok || v {
+		t.Fatalf("stopped: ingress %v, %v", v, ok)
+	}
+}
+
+// The settings list holds the rows of the user's organizations only.
+func TestSettingsListStaysInTheOrganization(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	dbtest.SeedServer(t, d, org1, srv1)
+	dbtest.SeedServer(t, d, org2, srv2)
+	dbtest.SeedMember(t, d, alice, org1)
+	dbtest.SeedMember(t, d, eve, org2)
+	settings, err := serversettings.New(d.Tx, d.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{srv1, srv2} {
+		if err := settings.Put(ctx, s, command.SettingsResponse{Settings: command.Settings{Exec: command.DefaultExecSettings()}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for user, want := range map[string]string{alice: srv1, eve: srv2} {
+		rows, err := repo.q.ListServerSettingsByUser(ctx, d.Tx.Querier(ctx), user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].ServerID != want {
+			t.Fatalf("user %s reads %+v, want only %s", user, rows, want)
+		}
+	}
+	rows, err := repo.q.ListServerSettingsByUser(ctx, d.Tx.Querier(ctx), dbtest.ID(29))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("a user of no organization reads %+v", rows)
+	}
+}
+
 // A capabilities report is the agent's whole feature list: a feature it no
 // longer reports reads disabled, one it still reports stays enabled.
 func TestSaveCapabilitiesClearsMissingFeatures(t *testing.T) {
@@ -162,19 +280,19 @@ func TestSaveCapabilitiesClearsMissingFeatures(t *testing.T) {
 	if has("exec") {
 		t.Fatal("a feature never reported reads enabled")
 	}
-	if err := repo.SaveCapabilities(ctx, srv1, nil, map[string]bool{"exec": true, "settings": true}); err != nil {
+	if _, err := repo.SaveCapabilities(ctx, srv1, nil, map[string]bool{"exec": true, "settings": true}); err != nil {
 		t.Fatal(err)
 	}
 	if !has("exec") || !has("settings") {
 		t.Fatal("reported features read disabled")
 	}
-	if err := repo.SaveCapabilities(ctx, srv1, nil, map[string]bool{"settings": true}); err != nil {
+	if _, err := repo.SaveCapabilities(ctx, srv1, nil, map[string]bool{"settings": true}); err != nil {
 		t.Fatal(err)
 	}
 	if has("exec") || !has("settings") {
 		t.Fatalf("after a report without exec: exec %v, settings %v", has("exec"), has("settings"))
 	}
-	if err := repo.SaveCapabilities(ctx, srv1, nil, nil); err != nil {
+	if _, err := repo.SaveCapabilities(ctx, srv1, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if has("settings") {
@@ -256,7 +374,7 @@ func TestTouchLastSeenAndGetCapability(t *testing.T) {
 	if _, ok, err := repo.GetCapability(ctx, srv1, "public_key"); ok || err != nil {
 		t.Fatalf("missing capability = %v, %v", ok, err)
 	}
-	if err := repo.SaveCapabilities(ctx, srv1, map[string]string{"public_key": "BASE64"}, nil); err != nil {
+	if _, err := repo.SaveCapabilities(ctx, srv1, map[string]string{"public_key": "BASE64"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if v, ok, err := repo.GetCapability(ctx, srv1, "public_key"); v != "BASE64" || !ok || err != nil {
@@ -460,7 +578,7 @@ func TestDeleteServerCascades(t *testing.T) {
 	dbtest.SeedApp(t, d, app1, srv1, "one")
 	dbtest.SeedApp(t, d, app2, srv2, "two")
 	for _, s := range []string{srv1, srv2} {
-		if err := repo.SaveCapabilities(ctx, s, map[string]string{"k": "v"}, map[string]bool{"f": true}); err != nil {
+		if _, err := repo.SaveCapabilities(ctx, s, map[string]string{"k": "v"}, map[string]bool{"f": true}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -486,6 +604,66 @@ func TestDeleteServerCascades(t *testing.T) {
 	// Unknown id is a no-op.
 	if err := repo.DeleteServer(ctx, dbtest.ID(99)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A server deleted while a capabilities report holds its feature rows
+// waits for the report; neither deadlocks against the other. Postgres only.
+func TestSaveCapabilitiesDuringServerDelete(t *testing.T) {
+	repo, d := newRepo(t)
+	if d.Driver != backend.Postgres {
+		t.Skip("needs concurrent transactions (Postgres)")
+	}
+	dbtest.SeedServer(t, d, org1, srv1)
+	if _, err := repo.SaveCapabilities(dbtest.Ctx(t), srv1, map[string]string{"k": "v"}, map[string]bool{"f": true}); err != nil {
+		t.Fatal(err)
+	}
+	locked, release := make(chan struct{}), make(chan struct{})
+	repo.afterDisable = func() {
+		close(locked)
+		<-release
+	}
+	saved := make(chan error, 1)
+	go func() {
+		_, err := repo.SaveCapabilities(context.Background(), srv1, map[string]string{"k": "w"}, map[string]bool{"f": true})
+		saved <- err
+	}()
+	<-locked
+	repo.afterDisable = nil
+	deleted := make(chan error, 1)
+	go func() { deleted <- repo.DeleteServer(context.Background(), srv1) }()
+	select {
+	case err := <-deleted:
+		close(release)
+		t.Fatalf("the delete did not wait for the report (err %v)", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(release)
+	if err := <-saved; err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if err := <-deleted; err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	for _, table := range []string{"servers", "server_capabilities", "server_features"} {
+		if got := countRows(t, d, table, srv1); got != "0" {
+			t.Errorf("%s still has %s rows of the deleted server", table, got)
+		}
+	}
+}
+
+// A report for a server that is gone writes nothing and fails, as it did
+// when the foreign keys refused it.
+func TestSaveCapabilitiesUnknownServer(t *testing.T) {
+	repo, d := newRepo(t)
+	_, err := repo.SaveCapabilities(dbtest.Ctx(t), srv1, map[string]string{"k": "v"}, map[string]bool{"f": true})
+	if !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("err = %v", err)
+	}
+	for _, table := range []string{"server_capabilities", "server_features"} {
+		if got := countRows(t, d, table, srv1); got != "0" {
+			t.Errorf("%s has %s rows", table, got)
+		}
 	}
 }
 

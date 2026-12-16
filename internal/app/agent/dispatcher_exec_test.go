@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"winterflow/internal/domain/command"
+	"winterflow/internal/infra/agentsettings"
 	"winterflow/internal/infra/transport/grpc/proto"
 )
 
@@ -26,6 +27,19 @@ func TestDispatchExecAndSettingsRegistered(t *testing.T) {
 // settings work regardless.
 func TestDispatchExecUnavailableAndSettings(t *testing.T) {
 	d := newTestDispatcher(t)
+	// Without a settings service both settings commands answer why.
+	for _, typ := range []command.Type{command.TypeSettingsGet, command.TypeSettingsSave} {
+		resp := d.Dispatch(context.Background(), envelope(string(typ), []byte(`{"exec":{"timeout_seconds":60,"output_bytes":65536,"per_app":2,"per_server":10}}`)))
+		if resp.Base.ResponseCode == proto.ResponseCode_RESPONSE_CODE_SUCCESS || !strings.Contains(resp.Base.Detail, "not available") {
+			t.Fatalf("%s without a service: %+v", typ, resp.Base)
+		}
+	}
+	store := d.orch.Settings()
+	store.Init(func(string) (string, bool) { return "", false })
+	board := agentsettings.NewBoard(d.log)
+	vals := store.Load().Values
+	d.SetSettings(NewSettingsService(store, &fakeIngressControl{board: board, applied: vals.Ingress},
+		&fakeMonitorControl{want: vals.Monitoring}, board, d.log))
 	resp := d.Dispatch(context.Background(), envelope(string(command.TypeExecList), []byte(`{"app_id":"app-1"}`)))
 	if resp.Base.ResponseCode == proto.ResponseCode_RESPONSE_CODE_SUCCESS || !strings.Contains(resp.Base.Detail, "unix socket") {
 		t.Fatalf("exec.list without a registry: %+v", resp.Base)
@@ -44,7 +58,7 @@ func TestDispatchExecUnavailableAndSettings(t *testing.T) {
 	if err := json.Unmarshal(resp.Payload, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Settings.Exec.TimeoutSeconds != 60 || got.Settings.Exec.PerApp != 2 || got.Warning != "" {
+	if got.Settings.Exec.TimeoutSeconds != 60 || got.Settings.Exec.PerApp != 2 || got.Warning != "" || got.Rev == "" {
 		t.Fatalf("settings.get = %+v", got)
 	}
 }

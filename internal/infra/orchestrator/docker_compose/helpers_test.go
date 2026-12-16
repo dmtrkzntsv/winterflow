@@ -1,18 +1,53 @@
 package dockercompose
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"winterflow/internal/infra/agentsettings"
 	"winterflow/pkg/config"
 	"winterflow/pkg/logger"
 )
 
-// newTestRepo builds a Repository rooted at a throwaway data dir.
+// newTestRepo builds a Repository rooted at a throwaway data dir, its
+// settings.json written at the defaults as the agent's first start does.
 func newTestRepo(t *testing.T) *Repository {
 	t.Helper()
 	t.Setenv("AGENT_DATA_DIR", t.TempDir())
-	return NewRepository(
+	r := NewRepository(
 		config.NewServerConfig("standalone"),
 		logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"}),
 	)
+	r.Settings().Init(noEnv)
+	return r
+}
+
+// noEnv is an environment without any variable.
+func noEnv(string) (string, bool) { return "", false }
+
+// settingsPath is the agent's settings.json.
+func settingsPath(r *Repository) string {
+	return filepath.Join(r.cfg.GetAgentDataDir(), agentsettings.FileName)
+}
+
+// setSetting writes one section of settings.json as raw JSON, keeping the
+// others.
+func setSetting(t *testing.T, r *Repository, section, raw string) {
+	t.Helper()
+	top := map[string]json.RawMessage{}
+	if data, err := os.ReadFile(settingsPath(r)); err == nil {
+		if err := json.Unmarshal(data, &top); err != nil {
+			t.Fatal(err)
+		}
+	}
+	top[section] = json.RawMessage(raw)
+	data, err := json.Marshal(top)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settingsPath(r), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }

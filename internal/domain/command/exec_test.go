@@ -185,7 +185,7 @@ func TestOffBridgeExec(t *testing.T) {
 			t.Errorf("%s answers at once: it is not detached", typ)
 		}
 	}
-	for _, typ := range []Type{TypeExecGet, TypeExecList, TypeSettingsGet, TypeSettingsSave} {
+	for _, typ := range []Type{TypeExecGet, TypeExecList, TypeSettingsGet} {
 		if typ.OffBridge() {
 			t.Errorf("%s should run on the bridge", typ)
 		}
@@ -204,7 +204,7 @@ func TestOutlivesStream(t *testing.T) {
 		TypeProcessList:   false,
 		TypeAppSave:       false,
 		TypeAppsStatus:    false,
-		TypeSettingsSave:  false,
+		TypeSettingsSave:  true,
 		HubMove:           false,
 	} {
 		if got := typ.OutlivesStream(); got != want {

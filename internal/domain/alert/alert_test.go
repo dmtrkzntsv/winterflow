@@ -263,3 +263,35 @@ func TestLink(t *testing.T) {
 		t.Errorf("no WEB_URL = %q", got)
 	}
 }
+
+// An event's notice carries every field the browser reads.
+func TestEventNotice(t *testing.T) {
+	ev := Event{
+		ID: "e1", OrgID: "o1", RuleID: "r1", ServerID: "s1", AppID: "a1", ServerName: "box", AppName: "app",
+		TargetKind: TargetApp, Metric: MetricCPU, Kind: EventFired, Value: 91, Threshold: 80,
+		Title: "CPU high", Message: "body", Severity: "error", CreatedAt: time.Unix(1, 0),
+	}
+	want := Notice{Kind: EventFired, RuleID: "r1", TargetKind: TargetApp, Metric: MetricCPU, ServerID: "s1",
+		AppID: "a1", Value: 91, Threshold: 80, Title: "CPU high", Severity: "error"}
+	if got := ev.Notice(); got != want {
+		t.Fatalf("notice = %+v, want %+v", got, want)
+	}
+}
+
+func TestBufferDrop(t *testing.T) {
+	var b Buffer
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 3; i++ {
+		b.Add(Point{At: at.Add(time.Duration(i) * time.Minute), Values: map[Metric]float64{MetricCPU: 50, MetricDisk: 3}})
+	}
+	b.Drop(MetricDisk)
+	if b.Len() != 3 {
+		t.Fatalf("len = %d", b.Len())
+	}
+	if _, ok := b.Average(MetricDisk, 3*time.Minute); ok {
+		t.Fatal("disk kept")
+	}
+	if avg, ok := b.Average(MetricCPU, 3*time.Minute); !ok || avg != 50 {
+		t.Fatalf("cpu = %v, %v", avg, ok)
+	}
+}

@@ -31,6 +31,11 @@ type DispatchInput struct {
 	// to the DB. It must be quick and non-blocking; it does not affect routing.
 	OnResult func(CommandResult)
 
+	// Check, if set, judges a successful result: its error turns it into a
+	// failure (without its payload) before OnResult, the recorded result
+	// and SSE see it.
+	Check func(payload []byte) error
+
 	// Wait is how long the result is awaited (0: the dispatcher's default):
 	// longer for a command whose result comes when long work ends
 	// (backup.run).

@@ -69,6 +69,10 @@ const (
 	// EventExecRun reports one change of an app command run, with the run
 	// registry's revision (payload: command.ExecRunEvent).
 	EventExecRun EventKind = "exec.run"
+	// EventAgentSettings carries the settings' rev and what monitoring
+	// runs, on every change and once a minute (payload:
+	// command.AgentSettingsEvent).
+	EventAgentSettings EventKind = "agent.settings"
 )
 
 // EventMessage is the events-queue payload: an unsolicited event from a server's

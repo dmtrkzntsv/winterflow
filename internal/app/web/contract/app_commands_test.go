@@ -15,7 +15,7 @@ import (
 // settings, as its capabilities report would (a later report replaces it).
 func (e *env) seedFeatures(t *testing.T, serverID string) {
 	t.Helper()
-	if err := e.deps.ServerRepository.SaveCapabilities(e.dbCtx(t), serverID, nil,
+	if _, err := e.deps.ServerRepository.SaveCapabilities(e.dbCtx(t), serverID, nil,
 		map[string]bool{command.FeatureExec: true, command.FeatureSettings: true}); err != nil {
 		t.Fatal(err)
 	}

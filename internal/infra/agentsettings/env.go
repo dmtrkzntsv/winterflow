@@ -220,7 +220,7 @@ func envProblem(name string) command.Problem {
 		Section:  where[0],
 		Key:      where[1],
 		Severity: command.SeverityWarning,
-		Message: "`" + name + "` in the server's environment can't be used as written and isn't used any more. " +
+		Message: name + " in the server's environment can't be used as written and isn't used any more. " +
 			"Check the setting here, then remove that line.",
 	}
 }
@@ -235,7 +235,7 @@ func unusedProblem(env EnvCopy) (command.Problem, bool) {
 	var names []string
 	for _, n := range env.Set {
 		if !warned[n] {
-			names = append(names, "`"+n+"`")
+			names = append(names, n)
 		}
 	}
 	if len(names) == 0 {

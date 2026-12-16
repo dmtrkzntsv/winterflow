@@ -368,6 +368,17 @@ func (s *Store) envSections() map[string]any {
 	}
 }
 
+// envTop is env's four server sections as settings.json would hold them.
+func (s *Store) envTop() map[string]json.RawMessage {
+	top := map[string]json.RawMessage{}
+	for name, v := range s.envSections() {
+		if raw, err := json.Marshal(v); err == nil {
+			top[name] = raw
+		}
+	}
+	return top
+}
+
 // hasServerSection reports whether top holds any of the four server
 // sections (null counts as absent).
 func hasServerSection(top map[string]json.RawMessage) bool {
@@ -386,7 +397,7 @@ func (s *Store) keepLastGood(f fileRead) (p command.Problem, failed bool) {
 	if f.state != fileParsed {
 		return command.Problem{}, false
 	}
-	if _, clean := readServer(f.top, nil); !clean {
+	if _, clean := readServer(f.top, nil, fromLastGood); !clean {
 		return command.Problem{}, false
 	}
 	if old, err := os.ReadFile(s.lastGood); err == nil && bytes.Equal(old, f.data) {
@@ -396,7 +407,7 @@ func (s *Store) keepLastGood(f fileRead) (p command.Problem, failed bool) {
 		return command.Problem{
 			ID: "file.last_good", Section: sectionFile, Severity: command.SeverityWarning,
 			Message: "The last good copy of the settings, " + s.lastGood + ", can't be written, " +
-				"so a later mistake in settings.json would fall back to the defaults.",
+				"so a later mistake in settings.json would fall back to older settings or the defaults.",
 		}, true
 	}
 	return command.Problem{}, false
@@ -405,12 +416,25 @@ func (s *Store) keepLastGood(f fileRead) (p command.Problem, failed bool) {
 // snapshot builds the values, bases and problems from one read.
 func (s *Store) snapshot(f fileRead) Snapshot {
 	snap := Snapshot{Values: defaultValues()}
+	pending := !s.isSettled()
+	// The last good copy stands in for what settings.json lacks. When it
+	// exists but can't be used, the copy from env was made once already and
+	// env's values stand in for it in memory instead.
+	fallback, src := s.readLastGood(), fromLastGood
+	lost := !pending && s.inited && s.lastGoodExists() && !hasServerSection(fallback)
+	if lost {
+		fallback, src = s.envTop(), fromEnv
+	}
 	var probs []command.Problem
 	if f.state == fileBroken {
+		applies := "The last good settings apply where there are any"
+		if lost {
+			applies = "The environment's values apply where it sets them"
+		}
 		probs = append(probs, command.Problem{
 			ID: "file.read", Section: sectionFile, Severity: command.SeverityError,
-			Message: "The settings file can't be used (" + f.err.Error() + "). The last good settings apply where there are any, " +
-				"and saving is refused until the file is fixed.",
+			Message: "The settings file can't be used (" + f.err.Error() + "). " + applies +
+				", and saving is refused until the file is fixed.",
 		})
 	} else {
 		snap.Bases = map[string]string{}
@@ -422,7 +446,7 @@ func (s *Store) snapshot(f fileRead) Snapshot {
 		probs = append(probs, execProbs...)
 	}
 
-	pending := !s.isSettled()
+	srvClean := false
 	if pending {
 		env := s.env.Values
 		snap.Values.Backups, snap.Values.Monitoring = env.Backups, env.Monitoring
@@ -444,13 +468,27 @@ func (s *Store) snapshot(f fileRead) Snapshot {
 		if f.state != fileBroken {
 			top = f.top
 		}
-		srv, _ := readServer(top, s.readLastGood())
+		srv, clean := readServer(top, fallback, src)
+		srvClean = clean
 		snap.Values.Backups, snap.Values.Monitoring = srv.values.Backups, srv.values.Monitoring
 		snap.Values.Ports, snap.Values.Ingress = srv.values.Ports, srv.values.Ingress
 		snap.RetentionClean = srv.retentionClean
 		if f.state != fileBroken {
 			probs = append(probs, srv.problems...)
 		}
+	}
+	// env stands in for part of the settings, so its lines must stay.
+	envInUse := lost && !srvClean
+	if envInUse {
+		fix := "Keep those lines, then check and save each section here."
+		if f.state == fileBroken {
+			fix = "Keep those lines, then fix settings.json or remove it (the environment's values still apply without it), " +
+				"and check and save each section here."
+		}
+		probs = append(probs, command.Problem{
+			ID: "file.lost", Section: sectionFile, Severity: command.SeverityError,
+			Message: "Neither settings.json nor its last good copy can be used, so the environment's values are used where they are set. " + fix,
+		})
 	}
 	if !snap.RetentionClean {
 		probs = append(probs, command.Problem{
@@ -461,7 +499,7 @@ func (s *Store) snapshot(f fileRead) Snapshot {
 	}
 	if s.inited && !pending {
 		probs = append(probs, s.env.Changed...)
-		if p, ok := unusedProblem(s.env); ok {
+		if p, ok := unusedProblem(s.env); ok && !envInUse {
 			probs = append(probs, p)
 		}
 	}
@@ -476,24 +514,35 @@ type serverRead struct {
 	retentionClean bool
 }
 
+// fallbackSource names where a value settings.json lacks comes from.
+type fallbackSource int
+
+const (
+	fromLastGood fallbackSource = iota // settings.last-good.json
+	fromEnv                            // env, standing in for an unusable last good copy
+)
+
 // readServer reads the four server sections from top (nil when the file
-// does not parse), each key falling back to the last good copy's (nil when
-// there is none), then its default. clean is true when every key of the
-// four sections came from top.
-func readServer(top, lastGood map[string]json.RawMessage) (serverRead, bool) {
+// does not parse), each key falling back to lastGood's (nil when there is
+// none; env's sections when src is fromEnv), then its default. clean is
+// true when every key of the four sections came from top.
+func readServer(top, lastGood map[string]json.RawMessage, src fallbackSource) (serverRead, bool) {
 	var out serverRead
 	clean := top != nil
 	r := func(name string) sectionReader {
 		cur := newSectionReader(top, name)
 		if top != nil && !cur.ok {
 			clean = false
-			src := "defaults are"
-			if newSectionReader(lastGood, name).ok {
-				src = "last good values are"
+			used := "the defaults are used"
+			switch {
+			case src == fromEnv:
+				used = "the environment's values are used, or the defaults where it sets none"
+			case newSectionReader(lastGood, name).ok:
+				used = "the last good values are used"
 			}
 			out.problems = append(out.problems, command.Problem{
 				ID: "section." + name, Section: name, Severity: command.SeverityWarning,
-				Message: "The " + name + " section is missing from " + FileName + " or isn't an object, so the " + src + " used.",
+				Message: "The " + name + " section is missing from " + FileName + " or isn't an object, so " + used + ".",
 			})
 		}
 		return cur
@@ -507,14 +556,17 @@ func readServer(top, lastGood map[string]json.RawMessage) (serverRead, bool) {
 		lgOK = lgOK && check(v)
 		if cur.ok {
 			clean = false
-			src := "default is"
-			if lgOK {
-				src = "last good value is"
+			used := "the default is used"
+			switch {
+			case src == fromEnv:
+				used = "the environment's value is used, or the default where it sets none"
+			case lgOK:
+				used = "the last good value is used"
 			}
 			out.problems = append(out.problems, command.Problem{
 				ID: "value." + name + "." + key, Section: name, Key: key, Severity: command.SeverityWarning,
-				Message: "`" + key + "` in the " + name + " section of " + FileName +
-					" is missing or can't be used, so the " + src + " used.",
+				Message: key + " in the " + name + " section of " + FileName +
+					" is missing or can't be used, so " + used + ".",
 			})
 		}
 		if lgOK {

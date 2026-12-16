@@ -462,12 +462,134 @@ func TestBrokenFileAndCorruptLastGood(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap := initStore(t, dir, copyEnv).Load()
-	sameServer(t, snap.Values, defaultValues())
-	if !hasProblem(snap, "file.read") || hasProblem(snap, "file.copy") || snap.RetentionClean {
+	// Both files unusable: env stands in for the copy, in memory only.
+	sameServer(t, snap.Values, copied())
+	if !hasProblem(snap, "file.read") || !hasProblem(snap, "file.lost") || hasProblem(snap, "file.copy") ||
+		hasProblem(snap, "env.unused") || snap.RetentionClean {
+		t.Fatalf("problems = %+v", snap.Problems)
+	}
+	if !strings.Contains(problem(snap, "file.lost").Message, "remove it") ||
+		strings.Contains(problem(snap, "file.read").Message, "last good") {
 		t.Fatalf("problems = %+v", snap.Problems)
 	}
 	if string(readBytes(t, filepath.Join(dir, FileName))) != `{oops` {
 		t.Fatal("broken file rewritten")
+	}
+}
+
+// settings.json without the server sections (or broken) and a last good
+// copy that exists but can't be used: the copy from env was made once, so
+// env is never written again, but its values stand in for the copy.
+func TestUnusableLastGoodUsesEnv(t *testing.T) {
+	env := map[string]string{
+		EnvIngressEnabled:      "true",
+		EnvBackupRetentionDays: "30",
+		EnvExposePortRange:     "31000-31999",
+	}
+	want := defaultValues()
+	want.Ingress.Enabled = true
+	want.Backups.RetentionDays = 30
+	want.Ports = command.PortSettings{Low: 31000, High: 31999}
+	for _, file := range []string{"", `{}`, `{"exec":{"per_app":2}}`, `{oops`} {
+		for _, copyText := range []string{`{also broken`, `{"exec":{}}`} {
+			t.Run(file+" "+copyText, func(t *testing.T) {
+				dir := t.TempDir()
+				path := filepath.Join(dir, FileName)
+				if file != "" {
+					writeSettings(t, dir, file)
+				}
+				lastGood := filepath.Join(dir, LastGoodFileName)
+				if err := os.WriteFile(lastGood, []byte(copyText), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				fileNow := func() string {
+					data, err := os.ReadFile(path)
+					if errors.Is(err, os.ErrNotExist) {
+						return ""
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					return string(data)
+				}
+				check := func(snap Snapshot, want Values) {
+					t.Helper()
+					sameServer(t, snap.Values, want)
+					if snap.RetentionClean != false || !hasProblem(snap, "file.lost") || hasProblem(snap, "env.unused") ||
+						hasProblem(snap, "file.created") || hasProblem(snap, "file.copy") {
+						t.Fatalf("snapshot = %+v", snap)
+					}
+					p := problem(snap, "file.lost")
+					if p.Severity != command.SeverityError || p.Section != sectionFile {
+						t.Fatalf("file.lost = %+v", p)
+					}
+					for _, q := range snap.Problems {
+						if strings.HasPrefix(q.ID, "section.") && !strings.Contains(q.Message, "environment's values") {
+							t.Fatalf("%+v does not name the environment", q)
+						}
+					}
+				}
+				s := initStore(t, dir, env)
+				check(s.Load(), want)
+				if fileNow() != file {
+					t.Fatalf("file written from env: %s", fileNow())
+				}
+				check(initStore(t, dir, env).Load(), want)
+				if fileNow() != file {
+					t.Fatalf("file written from env on a restart: %s", fileNow())
+				}
+				if file == `{oops` {
+					return // saves are refused while the file is broken
+				}
+
+				// Ingress saved alone: the other sections stay on env, also
+				// after a restart.
+				in := command.IngressSettingsInput(command.DefaultIngressSettings())
+				in.RateLimitBurst = 7
+				snap, err := s.Save(command.SettingsSaveRequest{Ingress: &in,
+					Bases: map[string]string{sectionIngress: sectionBase(nil)}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				saved := want
+				saved.Ingress = command.IngressSettings(in)
+				check(snap, saved)
+				var top map[string]json.RawMessage
+				if err := json.Unmarshal([]byte(fileNow()), &top); err != nil {
+					t.Fatal(err)
+				}
+				for _, name := range []string{sectionBackups, sectionMonitoring, sectionPorts} {
+					if _, ok := top[name]; ok {
+						t.Fatalf("env section %s written: %s", name, top[name])
+					}
+				}
+				s = initStore(t, dir, env)
+				check(s.Load(), saved)
+				if string(readBytes(t, lastGood)) != copyText {
+					t.Fatal("last good copy rewritten from an unclean file")
+				}
+
+				// All four saved: the copy is rewritten and the state ends.
+				snap = s.Load()
+				b := command.BackupSettingsInput(want.Backups)
+				m := command.MonitoringSettingsInput(want.Monitoring)
+				pt := command.PortSettingsInput(want.Ports)
+				snap, err = s.Save(command.SettingsSaveRequest{Backups: &b, Monitoring: &m, Ports: &pt, Bases: snap.Bases})
+				if err != nil {
+					t.Fatal(err)
+				}
+				sameServer(t, snap.Values, saved)
+				if hasProblem(snap, "file.lost") || !snap.RetentionClean {
+					t.Fatalf("after saving all: %+v", snap)
+				}
+				if !bytes.Equal(readBytes(t, lastGood), readBytes(t, path)) {
+					t.Fatal("last good copy not rewritten")
+				}
+				if snap := initStore(t, dir, env).Load(); hasProblem(snap, "file.lost") || !hasProblem(snap, "env.unused") {
+					t.Fatalf("after restart: %+v", snap.Problems)
+				}
+			})
+		}
 	}
 }
 
@@ -482,14 +604,17 @@ func TestLeftoverReportsAfterRestart(t *testing.T) {
 	}
 	unused := problem(snap, "env.unused")
 	if unused.Severity != command.SeverityInfo ||
-		!strings.Contains(unused.Message, "`"+EnvIngressEnabled+"`") ||
-		!strings.Contains(unused.Message, "`"+EnvBackupRetentionDays+"`") ||
+		!strings.Contains(unused.Message, EnvIngressEnabled) ||
+		!strings.Contains(unused.Message, EnvBackupRetentionDays) ||
 		strings.Contains(unused.Message, EnvIngressRateLimitRPS) {
 		t.Fatalf("unused = %+v", unused)
 	}
 	for _, p := range snap.Problems {
 		if strings.Contains(p.Message, "fast") || strings.Contains(p.Message, "30") {
 			t.Fatalf("problem %+v holds a value", p)
+		}
+		if strings.Contains(p.Message, "`") { // the UI shows messages as typed
+			t.Fatalf("problem %+v holds a backtick", p)
 		}
 	}
 
@@ -600,6 +725,9 @@ func TestSectionRemovedLater(t *testing.T) {
 		}
 		if !strings.Contains(problem(snap, "section.ingress").Message, "last good") {
 			t.Fatalf("section problem = %+v", problem(snap, "section.ingress"))
+		}
+		if p := problem(snap, "value.ports.low"); strings.Contains(p.Message, "`") || !strings.Contains(p.Message, "low in the ports section") {
+			t.Fatalf("value problem = %+v", p)
 		}
 	}
 }

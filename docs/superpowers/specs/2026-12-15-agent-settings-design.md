@@ -180,7 +180,8 @@ for a folder that is missing although the running configuration has routes (a
 lost mount reads as "no apps" today), and for a domain file that exists but
 can't be read (skipped silently today). One app's bad routing is still only
 left out, as today. Adding or removing a domain is refused in the same cases,
-because it would recreate the missing list with one entry in it.
+because it would recreate the missing list with one entry in it. Saving an app
+is refused while the apps folder is missing, for the same reason.
 
 **Locks and lifetimes.**
 - Saves are applied one at a time. The settings file's lock is never held
@@ -194,8 +195,8 @@ because it would recreate the missing list with one entry in it.
 - An app or domain command that needs a reload while the proxy is busy waits at
   most 30 seconds. After that it answers with a warning, and the reload runs
   once the proxy is free, so a slow start can't hold up the standalone bridge.
-- The proxy and the reporter run for the agent's lifetime, with one shutdown
-  watcher however often they are switched.
+- One goroutine owns the proxy and two own monitoring, each for the agent's
+  lifetime however often they are switched.
 
 Stopping ingress closes its ports. Ordinary requests in progress finish;
 WebSockets are closed, as they already are on every reload.
@@ -220,8 +221,8 @@ means it works but differs from what was asked; `info` means nothing is wrong. M
 by itself (no times, no counters), so an unchanged problem stays the same
 problem. Text from Caddy or a certificate authority is cut to 300 bytes and
 stripped of control characters. A problem is logged when it appears or changes,
-and once when it clears. At most 50 are sent in full. The rest are counted in a
-last one, and their ids are sent too, so a hidden problem never reads as solved.
+and once when it clears. The agent keeps and sends at most 500, and a page
+shows the first 50 of a section.
 
 | What is wrong | Severity |
 |---|---|

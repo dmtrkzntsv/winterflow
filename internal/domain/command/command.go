@@ -117,20 +117,23 @@ func (t Type) Detached() bool {
 // OffBridge reports whether the in-process bridge runs a command on a
 // goroutine of its own: the detached ones, plus process.list, whose /proc
 // reads can block on a hung process, app.exec (resolves the container and
-// starts the process, bounded at 30 s), exec.stop (a helper container) and
-// exec.history (reads every app's records). The gRPC agent runs every
+// starts the process, bounded at 30 s), exec.stop (a helper container),
+// exec.history (reads every app's records) and settings.save (applies the
+// settings, which can reload the ingress). The gRPC agent runs every
 // request on its own goroutine already.
 func (t Type) OffBridge() bool {
-	return t.Detached() || t == TypeProcessList || t == TypeAppExec || t == TypeExecStop || t == TypeExecHistory
+	return t.Detached() || t == TypeProcessList || t == TypeAppExec || t == TypeExecStop || t == TypeExecHistory ||
+		t == TypeSettingsSave
 }
 
 // OutlivesStream reports whether the gRPC agent runs a command on its own
 // lifetime rather than the stream it arrived on, replying on whichever
 // stream is current when it is done: the detached ones, plus app.exec and
 // exec.stop, which the registry bounds itself and which a hub drain or a
-// stream recycle must not cut midway (a stop takes up to minutes).
+// stream recycle must not cut midway (a stop takes up to minutes), and
+// settings.save, whose write and apply must not stop halfway.
 func (t Type) OutlivesStream() bool {
-	return t.Detached() || t == TypeAppExec || t == TypeExecStop
+	return t.Detached() || t == TypeAppExec || t == TypeExecStop || t == TypeSettingsSave
 }
 
 // ContentTypeJSON is the envelope content type used for every command payload.

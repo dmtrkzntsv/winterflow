@@ -7942,6 +7942,13 @@ components:
       - name
       - state
       type: object
+    BackupSettings:
+      properties:
+        retention_days:
+          type: integer
+      required:
+      - retention_days
+      type: object
     Body:
       properties:
         color:
@@ -9769,6 +9776,43 @@ components:
         to:
           type: string
       type: object
+    IngressSettings:
+      properties:
+        acme_email:
+          type: string
+        enabled:
+          type: boolean
+        rate_limit_burst:
+          type: integer
+        rate_limit_rps:
+          format: double
+          type: number
+        trusted_proxies:
+          items:
+            type: string
+          type:
+          - array
+          - "null"
+      required:
+      - enabled
+      - acme_email
+      - rate_limit_rps
+      - rate_limit_burst
+      - trusted_proxies
+      type: object
+    IngressStatus:
+      properties:
+        http_port:
+          type: integer
+        https_port:
+          type: integer
+        running:
+          type: boolean
+      required:
+      - running
+      - http_port
+      - https_port
+      type: object
     InheritedVariable:
       properties:
         description:
@@ -10200,6 +10244,26 @@ components:
         user_id:
           type: string
       type: object
+    MonitoringSettings:
+      properties:
+        disk_interval_minutes:
+          type: integer
+        enabled:
+          type: boolean
+      required:
+      - enabled
+      - disk_interval_minutes
+      type: object
+    MonitoringStatus:
+      properties:
+        disk_scan:
+          type: boolean
+        metrics:
+          type: boolean
+      required:
+      - metrics
+      - disk_scan
+      type: object
     Mount:
       properties:
         source:
@@ -10517,6 +10581,34 @@ components:
       properties:
         poll_secret:
           type: string
+      type: object
+    PortSettings:
+      properties:
+        high:
+          type: integer
+        low:
+          type: integer
+      required:
+      - low
+      - high
+      type: object
+    Problem:
+      properties:
+        id:
+          type: string
+        key:
+          type: string
+        message:
+          type: string
+        section:
+          type: string
+        severity:
+          type: string
+      required:
+      - id
+      - section
+      - severity
+      - message
       type: object
     Process:
       properties:
@@ -11752,13 +11844,35 @@ components:
       type: object
     Settings:
       properties:
+        backups:
+          $ref: '#/components/schemas/BackupSettings'
         exec:
           $ref: '#/components/schemas/ExecSettings'
+        ingress:
+          $ref: '#/components/schemas/IngressSettings'
+        monitoring:
+          $ref: '#/components/schemas/MonitoringSettings'
+        ports:
+          $ref: '#/components/schemas/PortSettings'
       required:
       - exec
       type: object
     SettingsResponse:
       properties:
+        bases:
+          additionalProperties:
+            type: string
+          type: object
+        ingress:
+          $ref: '#/components/schemas/IngressStatus'
+        monitoring:
+          $ref: '#/components/schemas/MonitoringStatus'
+        problems:
+          items:
+            $ref: '#/components/schemas/Problem'
+          type: array
+        rev:
+          type: string
         settings:
           $ref: '#/components/schemas/Settings'
         warning:

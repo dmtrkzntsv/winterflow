@@ -64,7 +64,6 @@ type Querier interface {
 	DeleteAlertStatesByApp(ctx context.Context, arg DeleteAlertStatesByAppParams) error
 	DeleteAllRegistrations(ctx context.Context) error
 	DeleteApp(ctx context.Context, arg DeleteAppParams) error
-	DeleteAppDomainsByApp(ctx context.Context, appID string) error
 	DeleteAppDomainsByServer(ctx context.Context, serverID string) error
 	DeleteAppDomainsByServerApp(ctx context.Context, arg DeleteAppDomainsByServerAppParams) error
 	DeleteDeadAccessTokens(ctx context.Context, arg DeleteDeadAccessTokensParams) (int64, error)
@@ -256,7 +255,8 @@ type Querier interface {
 	ListAlertDirectoryApps(ctx context.Context) ([]ListAlertDirectoryAppsRow, error)
 	ListAlertDirectoryServers(ctx context.Context) ([]ListAlertDirectoryServersRow, error)
 	// ListAlertEvents pages an org's history newest first; an empty filter
-	// matches everything, and the page starts strictly before
+	// matches everything, the events of an app its agent no longer reports
+	// (apps.missing_since) are left out, and the page starts strictly before
 	// (before_at, before_id).
 	ListAlertEvents(ctx context.Context, arg ListAlertEventsParams) ([]AlertEvent, error)
 	ListAlertOverrides(ctx context.Context, organizationID string) ([]AlertOverride, error)
@@ -302,6 +302,8 @@ type Querier interface {
 	// server or app id is no filter.
 	ListLiveCommandRuns(ctx context.Context, arg ListLiveCommandRunsParams) ([]CommandRun, error)
 	ListLiveTemplateInstances(ctx context.Context, orgID string) ([]TemplateInstance, error)
+	// The two series leave out an app its agent no longer reports
+	// (apps.missing_since); its samples are kept.
 	ListMetricSamples(ctx context.Context, arg ListMetricSamplesParams) ([]MetricSample, error)
 	ListMetricSamplesInRange(ctx context.Context, arg ListMetricSamplesInRangeParams) ([]MetricSample, error)
 	ListNotificationChannels(ctx context.Context, organizationID string) ([]NotificationChannel, error)

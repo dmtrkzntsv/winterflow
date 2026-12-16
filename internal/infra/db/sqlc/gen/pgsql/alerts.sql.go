@@ -615,13 +615,16 @@ func (q *Queries) ListAlertDirectoryServers(ctx context.Context) ([]ListAlertDir
 const listAlertEvents = `-- name: ListAlertEvents :many
 SELECT event_id, organization_id, rule_id, server_id, app_id, server_name, app_name, target_kind, metric, kind, value, threshold, title, message, deliveries, created_at, severity FROM alert_events
 WHERE organization_id = $1
-  AND ($2::text = '' OR server_id::text = $2::text)
-  AND ($3::text = '' OR app_id = $3::text)
+  AND ($2::text = '' OR alert_events.server_id::text = $2::text)
+  AND ($3::text = '' OR alert_events.app_id = $3::text)
   AND ($4::text = '' OR rule_id::text = $4::text)
   AND ($5::text = '' OR kind = $5::text)
-  AND (created_at < $6
-       OR (created_at = $6 AND event_id < $7::text))
-ORDER BY created_at DESC, event_id DESC
+  AND (alert_events.created_at < $6
+       OR (alert_events.created_at = $6 AND event_id < $7::text))
+  AND NOT EXISTS (
+    SELECT 1 FROM apps AS a
+    WHERE a.server_id = alert_events.server_id AND a.app_id::text = alert_events.app_id AND a.missing_since IS NOT NULL)
+ORDER BY alert_events.created_at DESC, event_id DESC
 LIMIT $8::bigint
 `
 
@@ -637,7 +640,8 @@ type ListAlertEventsParams struct {
 }
 
 // ListAlertEvents pages an org's history newest first; an empty filter
-// matches everything, and the page starts strictly before
+// matches everything, the events of an app its agent no longer reports
+// (apps.missing_since) are left out, and the page starts strictly before
 // (before_at, before_id).
 func (q *Queries) ListAlertEvents(ctx context.Context, arg ListAlertEventsParams) ([]AlertEvent, error) {
 	rows, err := q.db.QueryContext(ctx, listAlertEvents,

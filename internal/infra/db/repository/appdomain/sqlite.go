@@ -19,10 +19,6 @@ func (sqliteQuerier) InsertAppDomain(ctx context.Context, db backend.DBTX, p ins
 	return sqlitegen.New(db).InsertAppDomain(ctx, p)
 }
 
-func (sqliteQuerier) DeleteAppDomainsByApp(ctx context.Context, db backend.DBTX, appID string) error {
-	return sqlitegen.New(db).DeleteAppDomainsByApp(ctx, appID)
-}
-
 func (sqliteQuerier) DeleteAppDomainsByServer(ctx context.Context, db backend.DBTX, serverID string) error {
 	return sqlitegen.New(db).DeleteAppDomainsByServer(ctx, serverID)
 }

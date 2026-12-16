@@ -31,7 +31,6 @@ type (
 type querier interface {
 	GetDomainClaim(ctx context.Context, db backend.DBTX, p claimParams) (claimRow, error)
 	InsertAppDomain(ctx context.Context, db backend.DBTX, p insertParams) error
-	DeleteAppDomainsByApp(ctx context.Context, db backend.DBTX, appID string) error
 	DeleteAppDomainsByServerApp(ctx context.Context, db backend.DBTX, p scopeParams) error
 	DeleteAppDomainsByServer(ctx context.Context, db backend.DBTX, serverID string) error
 	ListAppDomainsByServer(ctx context.Context, db backend.DBTX, serverID string) ([]domainRow, error)
@@ -118,8 +117,8 @@ func (r *Repo) FindClaims(ctx context.Context, serverID string, domains []string
 	return claims, nil
 }
 
-// ReplaceForApp deletes the app's rows (on every server) and inserts the new
-// set, in one transaction. nil ingress = no-op (old clients).
+// ReplaceForApp deletes the app's rows on serverID and inserts the new set,
+// in one transaction; another server's rows stay. nil ingress = no-op (old clients).
 func (r *Repo) ReplaceForApp(ctx context.Context, appID, serverID string, ing *model.Ingress) error {
 	if ing == nil {
 		// Old client / config without the key: leave the index alone.
@@ -127,7 +126,7 @@ func (r *Repo) ReplaceForApp(ctx context.Context, appID, serverID string, ing *m
 	}
 	rows := rowsFor(appID, serverID, ing)
 	return r.tx.WithTx(ctx, func(ctx context.Context) error {
-		if err := r.q.DeleteAppDomainsByApp(ctx, r.tx.Querier(ctx), appID); err != nil {
+		if err := r.q.DeleteAppDomainsByServerApp(ctx, r.tx.Querier(ctx), scopeParams{ServerID: serverID, AppID: appID}); err != nil {
 			return err
 		}
 		return r.insert(ctx, rows)

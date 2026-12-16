@@ -37,7 +37,7 @@ type AppDomainRepository interface {
 	// Claims carry the app name for the error message.
 	FindClaims(ctx context.Context, serverID string, domains []string, excludeAppID string) ([]model.DomainClaim, error)
 	// ReplaceForApp makes the index mirror the app's ingress: delete the
-	// app's rows, insert the new set, one transaction. nil ingress = no-op
+	// app's rows on serverID, insert the new set, one transaction. nil ingress = no-op
 	// (old clients); empty ingress = rows removed.
 	ReplaceForApp(ctx context.Context, appID, serverID string, ing *model.Ingress) error
 	// DeleteForApp drops the app's rows on serverID.

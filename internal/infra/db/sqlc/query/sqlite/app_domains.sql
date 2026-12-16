@@ -10,9 +10,6 @@ WHERE d.server_id = ? AND d.domain = ?;
 INSERT INTO app_domains (domain, app_id, server_id, kind, ssl, upstream_port, target, code, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
 
--- name: DeleteAppDomainsByApp :exec
-DELETE FROM app_domains WHERE app_id = ?;
-
 -- name: DeleteAppDomainsByServerApp :exec
 DELETE FROM app_domains WHERE server_id = ? AND app_id = ?;
 

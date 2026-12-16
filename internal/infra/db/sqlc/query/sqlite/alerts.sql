@@ -156,18 +156,22 @@ INSERT INTO alert_events (
 UPDATE alert_events SET deliveries = ? WHERE event_id = ?;
 
 -- ListAlertEvents pages an org's history newest first; an empty filter
--- matches everything, and the page starts strictly before
+-- matches everything, the events of an app its agent no longer reports
+-- (apps.missing_since) are left out, and the page starts strictly before
 -- (before_at, before_id).
 -- name: ListAlertEvents :many
 SELECT * FROM alert_events
 WHERE organization_id = sqlc.arg(organization_id)
-  AND (CAST(sqlc.arg(server_id) AS TEXT) = '' OR server_id = CAST(sqlc.arg(server_id) AS TEXT))
-  AND (CAST(sqlc.arg(app_id) AS TEXT) = '' OR app_id = CAST(sqlc.arg(app_id) AS TEXT))
+  AND (CAST(sqlc.arg(server_id) AS TEXT) = '' OR alert_events.server_id = CAST(sqlc.arg(server_id) AS TEXT))
+  AND (CAST(sqlc.arg(app_id) AS TEXT) = '' OR alert_events.app_id = CAST(sqlc.arg(app_id) AS TEXT))
   AND (CAST(sqlc.arg(rule_id) AS TEXT) = '' OR rule_id = CAST(sqlc.arg(rule_id) AS TEXT))
   AND (CAST(sqlc.arg(kind) AS TEXT) = '' OR kind = CAST(sqlc.arg(kind) AS TEXT))
-  AND (created_at < sqlc.arg(before_at)
-       OR (created_at = sqlc.arg(before_at) AND event_id < CAST(sqlc.arg(before_id) AS TEXT)))
-ORDER BY created_at DESC, event_id DESC
+  AND (alert_events.created_at < sqlc.arg(before_at)
+       OR (alert_events.created_at = sqlc.arg(before_at) AND event_id < CAST(sqlc.arg(before_id) AS TEXT)))
+  AND NOT EXISTS (
+    SELECT 1 FROM apps AS a
+    WHERE a.server_id = alert_events.server_id AND a.app_id = alert_events.app_id AND a.missing_since IS NOT NULL)
+ORDER BY alert_events.created_at DESC, event_id DESC
 LIMIT sqlc.arg(row_limit);
 
 -- name: DeleteAlertEventsBefore :execrows

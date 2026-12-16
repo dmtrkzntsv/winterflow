@@ -20,10 +20,6 @@ func (pgsqlQuerier) InsertAppDomain(ctx context.Context, db backend.DBTX, p inse
 	return pgsqlgen.New(db).InsertAppDomain(ctx, pgsqlgen.InsertAppDomainParams(p))
 }
 
-func (pgsqlQuerier) DeleteAppDomainsByApp(ctx context.Context, db backend.DBTX, appID string) error {
-	return pgsqlgen.New(db).DeleteAppDomainsByApp(ctx, appID)
-}
-
 func (pgsqlQuerier) DeleteAppDomainsByServer(ctx context.Context, db backend.DBTX, serverID string) error {
 	return pgsqlgen.New(db).DeleteAppDomainsByServer(ctx, serverID)
 }

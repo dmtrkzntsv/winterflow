@@ -5,15 +5,24 @@ INSERT INTO metric_samples (server_id, app_id, tier, bucket_start, samples, data
 VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT (server_id, app_id, tier, bucket_start) DO NOTHING;
 
+-- The two series leave out an app its agent no longer reports
+-- (apps.missing_since); its samples are kept.
+
 -- name: ListMetricSamples :many
 SELECT * FROM metric_samples
-WHERE server_id = ? AND app_id = ? AND tier = ? AND bucket_start >= ?
+WHERE metric_samples.server_id = sqlc.arg(server_id) AND metric_samples.app_id = sqlc.arg(app_id) AND tier = sqlc.arg(tier)
+  AND bucket_start >= sqlc.arg(bucket_start)
+  AND metric_samples.app_id NOT IN (
+    SELECT a.app_id FROM apps AS a WHERE a.server_id = sqlc.arg(server_id) AND a.missing_since IS NOT NULL)
 ORDER BY bucket_start ASC;
 
 -- name: ListServerAppMetricSamples :many
 SELECT * FROM metric_samples
-WHERE server_id = ? AND app_id <> '' AND tier = ? AND bucket_start >= ?
-ORDER BY app_id ASC, bucket_start ASC;
+WHERE metric_samples.server_id = sqlc.arg(server_id) AND metric_samples.app_id <> '' AND tier = sqlc.arg(tier)
+  AND bucket_start >= sqlc.arg(bucket_start)
+  AND metric_samples.app_id NOT IN (
+    SELECT a.app_id FROM apps AS a WHERE a.server_id = sqlc.arg(server_id) AND a.missing_since IS NOT NULL)
+ORDER BY metric_samples.app_id ASC, bucket_start ASC;
 
 -- name: ListMetricSamplesInRange :many
 SELECT * FROM metric_samples

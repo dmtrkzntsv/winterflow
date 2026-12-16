@@ -487,8 +487,7 @@ func TestMonitoringOnAgainStartsFresh(t *testing.T) {
 	}
 	h.monitoring(false, false)
 	h.monitoring(true, true)
-	h.sample(10, nil) // no resolve of what was cleared
-	h.clock.t = h.clock.t.Add(5 * time.Minute)
+	// The window starts empty: three of five minutes are no decision.
 	for i := 0; i < 3; i++ {
 		h.sample(95, nil)
 	}

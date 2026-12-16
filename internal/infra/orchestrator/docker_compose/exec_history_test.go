@@ -2,6 +2,7 @@ package dockercompose
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 
@@ -74,7 +75,30 @@ func TestStatusReportRunsRev(t *testing.T) {
 	}
 }
 
-// Without a registry exec.history answers an empty first page, and refuses
+// With app commands off the status report and exec.history carry the same
+// revision, of an epoch new at every start, and no run: the API then ends
+// the runs it still has as live.
+func TestExecOffRevision(t *testing.T) {
+	seen := map[string]bool{}
+	for range 2 {
+		r := newTestRepo(t)
+		if r.runsRev() != nil {
+			t.Fatal("a revision before EnableExec")
+		}
+		r.enableExec(context.Background(), func() (string, error) { return "", errors.New("docker is down") })
+		rev := r.runsRev()
+		if rev == nil || rev.Epoch == "" || seen[rev.Epoch] {
+			t.Fatalf("revision %+v, seen %v", rev, seen)
+		}
+		seen[rev.Epoch] = true
+		h, err := r.ExecHistory(context.Background(), command.ExecHistoryRequest{})
+		if err != nil || h.Rev != *rev || h.Runs == nil || len(h.Runs) != 0 || h.Live == nil || len(h.Live) != 0 || h.NextCursor != "" {
+			t.Fatalf("history %+v %v", h, err)
+		}
+	}
+}
+
+// Before EnableExec exec.history answers an empty first page, and refuses
 // a cursor.
 func TestExecHistoryOff(t *testing.T) {
 	r := newTestRepo(t)

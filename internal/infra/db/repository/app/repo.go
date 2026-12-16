@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -26,13 +27,25 @@ type (
 	renameParams = sqlitegen.RenameAppParams
 	scopeParams  = sqlitegen.DeleteAppParams
 	lockParams   = sqlitegen.LockAppOnServerParams
+
+	presenceRow   = sqlitegen.ListAppPresenceRow
+	missingParams = sqlitegen.MarkAppMissingParams
+	holderParams  = sqlitegen.GetMissingAppServerParams
 )
+
+// missingKept is how long an app its agent no longer reports is kept, hidden,
+// with its runs, metrics and alert history. An agent can fail to see an app
+// for a while (its data disk is not mounted, its files do not read).
+const missingKept = 30 * 24 * time.Hour
 
 type querier interface {
 	ListAppsByServer(ctx context.Context, db backend.DBTX, serverID string) ([]appRow, error)
-	ListAppIDsByServer(ctx context.Context, db backend.DBTX, serverID string) ([]string, error)
+	ListAppPresence(ctx context.Context, db backend.DBTX, serverID string) ([]presenceRow, error)
+	MarkAppMissing(ctx context.Context, db backend.DBTX, p missingParams) error
+	GetMissingAppServer(ctx context.Context, db backend.DBTX, p holderParams) (string, error)
 	GetApp(ctx context.Context, db backend.DBTX, appID string) (appRow, error)
-	UpsertApp(ctx context.Context, db backend.DBTX, p upsertParams) error
+	GetAppServer(ctx context.Context, db backend.DBTX, appID string) (string, error)
+	UpsertApp(ctx context.Context, db backend.DBTX, p upsertParams) (int64, error)
 	LockAppOnServer(ctx context.Context, db backend.DBTX, p lockParams) (string, error)
 	DeleteApp(ctx context.Context, db backend.DBTX, p scopeParams) error
 	RenameApp(ctx context.Context, db backend.DBTX, p renameParams) error
@@ -49,6 +62,7 @@ type Repo struct {
 	log *logger.Logger
 	// uuidIDs: ids are compared as uuid (Postgres).
 	uuidIDs bool
+	now     func() time.Time
 }
 
 var _ port.AppRepository = (*Repo)(nil)
@@ -57,9 +71,9 @@ var _ port.AppRepository = (*Repo)(nil)
 func New(tx *backend.TxManager, driver string, log *logger.Logger) (*Repo, error) {
 	switch driver {
 	case backend.SQLite:
-		return &Repo{tx: tx, q: sqliteQuerier{}, log: log}, nil
+		return &Repo{tx: tx, q: sqliteQuerier{}, log: log, now: time.Now}, nil
 	case backend.Postgres:
-		return &Repo{tx: tx, q: pgsqlQuerier{}, log: log, uuidIDs: true}, nil
+		return &Repo{tx: tx, q: pgsqlQuerier{}, log: log, uuidIDs: true, now: time.Now}, nil
 	}
 	return nil, fmt.Errorf("app repository: unknown database driver %q", driver)
 }
@@ -90,10 +104,45 @@ func (r *Repo) GetApp(ctx context.Context, appID string) (model.App, error) {
 	return hydrate(row), nil
 }
 
-// SaveApp upserts the catalog record. An existing row keeps its server_id
-// and created_at; name, version, icon, color and template_id are replaced.
+// AppServer returns the server that has the app, one its agent no longer
+// reports included; model.ErrAppNotFound when there is none.
+func (r *Repo) AppServer(ctx context.Context, appID string) (string, error) {
+	serverID, err := r.q.GetAppServer(ctx, r.tx.Querier(ctx), appID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", model.ErrAppNotFound
+	}
+	return serverID, err
+}
+
+// SaveApp upserts the catalog record. An existing row keeps its created_at;
+// name, version, icon, color and template_id are replaced, and an app that
+// was missing is back. Nothing happens when the app is another server's.
 func (r *Repo) SaveApp(ctx context.Context, a model.App) error {
-	return r.q.UpsertApp(ctx, r.tx.Querier(ctx), upsertFor(a))
+	return r.tx.WithTx(ctx, func(ctx context.Context) error { return r.upsertApp(ctx, a) })
+}
+
+// upsertApp is SaveApp in the caller's transaction. A row another server of
+// the same organization keeps only as missing is dropped with its history:
+// the app has moved here. Any other row of another server stays as it is.
+func (r *Repo) upsertApp(ctx context.Context, a model.App) error {
+	q := r.tx.Querier(ctx)
+	n, err := r.q.UpsertApp(ctx, q, upsertFor(a))
+	if err != nil || n > 0 {
+		return err
+	}
+	holder, err := r.q.GetMissingAppServer(ctx, q, holderParams{AppID: a.ID, ServerID: a.ServerID})
+	if errors.Is(err, sql.ErrNoRows) {
+		r.log.Warn("apps: an app of another server was not changed", "app_id", a.ID, "server_id", a.ServerID)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := r.deleteApp(ctx, holder, a.ID); err != nil {
+		return err
+	}
+	_, err = r.q.UpsertApp(ctx, q, upsertFor(a))
+	return err
 }
 
 // DeleteApp removes the app's row on serverID with its monitoring samples,
@@ -145,14 +194,20 @@ func (r *Repo) validID(id string) bool {
 	return err == nil && len(id) == 36
 }
 
-// RenameApp sets the app's name (no error when it does not exist).
-func (r *Repo) RenameApp(ctx context.Context, appID, name string) error {
-	return r.q.RenameApp(ctx, r.tx.Querier(ctx), renameParams{Name: name, AppID: appID})
+// RenameApp sets the name of serverID's app (no error when it has none).
+func (r *Repo) RenameApp(ctx context.Context, serverID, appID, name string) error {
+	if !r.validID(serverID) || !r.validID(appID) {
+		return nil
+	}
+	return r.q.RenameApp(ctx, r.tx.Querier(ctx), renameParams{Name: name, ServerID: serverID, AppID: appID})
 }
 
 // SyncApps makes the DB mirror the agent's reported apps for a server:
-// upsert the reported ones and delete the server's rows the agent no longer
-// has, in one transaction.
+// upsert the reported ones and mark the server's others missing, in one
+// transaction. A missing app is hidden from every reader with its history
+// kept; it is deleted once it has been missing for missingKept. Its alert
+// states go at once (again at each sync, since an evaluator may have fired
+// one meanwhile): nothing would resolve them.
 func (r *Repo) SyncApps(ctx context.Context, serverID string, apps []model.App) error {
 	return r.tx.WithTx(ctx, func(ctx context.Context) error {
 		keep := make(map[string]model.App, len(apps))
@@ -160,7 +215,7 @@ func (r *Repo) SyncApps(ctx context.Context, serverID string, apps []model.App) 
 			a.ServerID = serverID
 			keep[a.ID] = a
 		}
-		stored, err := r.q.ListAppIDsByServer(ctx, r.tx.Querier(ctx), serverID)
+		stored, err := r.q.ListAppPresence(ctx, r.tx.Querier(ctx), serverID)
 		if err != nil {
 			return err
 		}
@@ -170,25 +225,45 @@ func (r *Repo) SyncApps(ctx context.Context, serverID string, apps []model.App) 
 		for id := range keep {
 			ids = append(ids, id)
 		}
-		for _, id := range stored {
-			if _, ok := keep[id]; !ok {
-				ids = append(ids, id)
+		missing := make(map[string]*types.DateTime, len(stored))
+		for _, row := range stored {
+			if _, ok := keep[row.AppID]; !ok {
+				ids = append(ids, row.AppID)
+				missing[row.AppID] = row.MissingSince
 			}
 		}
+		now := r.now()
 		sort.Strings(ids)
 		for _, id := range ids {
 			if a, ok := keep[id]; ok {
-				if err := r.q.UpsertApp(ctx, r.tx.Querier(ctx), upsertFor(a)); err != nil {
+				if err := r.upsertApp(ctx, a); err != nil {
 					return err
 				}
 				continue
 			}
-			if err := r.deleteApp(ctx, serverID, id); err != nil {
+			if since := missing[id]; since != nil && now.Sub(since.Time()) > missingKept {
+				if err := r.deleteApp(ctx, serverID, id); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := r.markMissing(ctx, serverID, id, now); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
+}
+
+// markMissing hides an app (one already missing keeps its time) and drops
+// its alert states; ctx must carry the caller's transaction.
+func (r *Repo) markMissing(ctx context.Context, serverID, appID string, now time.Time) error {
+	q := r.tx.Querier(ctx)
+	at := types.DateTime(now.UTC())
+	if err := r.q.MarkAppMissing(ctx, q, missingParams{MissingSince: &at, ServerID: serverID, AppID: appID}); err != nil {
+		return err
+	}
+	return r.q.DeleteAlertStatesByApp(ctx, q, scopeParams{ServerID: serverID, AppID: appID})
 }
 
 // upsertFor maps an app to its row: a zero CreatedAt becomes now, an empty

@@ -23,8 +23,24 @@ func (pgsqlQuerier) ListAppsByServer(ctx context.Context, db backend.DBTX, serve
 	return out, nil
 }
 
-func (pgsqlQuerier) ListAppIDsByServer(ctx context.Context, db backend.DBTX, serverID string) ([]string, error) {
-	return pgsqlgen.New(db).ListAppIDsByServer(ctx, serverID)
+func (pgsqlQuerier) ListAppPresence(ctx context.Context, db backend.DBTX, serverID string) ([]presenceRow, error) {
+	rows, err := pgsqlgen.New(db).ListAppPresence(ctx, serverID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]presenceRow, len(rows))
+	for i, row := range rows {
+		out[i] = presenceRow(row)
+	}
+	return out, nil
+}
+
+func (pgsqlQuerier) MarkAppMissing(ctx context.Context, db backend.DBTX, p missingParams) error {
+	return pgsqlgen.New(db).MarkAppMissing(ctx, pgsqlgen.MarkAppMissingParams(p))
+}
+
+func (pgsqlQuerier) GetMissingAppServer(ctx context.Context, db backend.DBTX, p holderParams) (string, error) {
+	return pgsqlgen.New(db).GetMissingAppServer(ctx, pgsqlgen.GetMissingAppServerParams(p))
 }
 
 func (pgsqlQuerier) GetApp(ctx context.Context, db backend.DBTX, appID string) (appRow, error) {
@@ -32,7 +48,11 @@ func (pgsqlQuerier) GetApp(ctx context.Context, db backend.DBTX, appID string) (
 	return appRow(row), err
 }
 
-func (pgsqlQuerier) UpsertApp(ctx context.Context, db backend.DBTX, p upsertParams) error {
+func (pgsqlQuerier) GetAppServer(ctx context.Context, db backend.DBTX, appID string) (string, error) {
+	return pgsqlgen.New(db).GetAppServer(ctx, appID)
+}
+
+func (pgsqlQuerier) UpsertApp(ctx context.Context, db backend.DBTX, p upsertParams) (int64, error) {
 	return pgsqlgen.New(db).UpsertApp(ctx, pgsqlgen.UpsertAppParams(p))
 }
 

@@ -308,3 +308,16 @@ func TestStoredRedirectRow(t *testing.T) {
 		t.Fatalf("stored redirect row = %q", got)
 	}
 }
+
+// A save addressed to one server leaves the hostnames the app id has on
+// another alone.
+func TestReplaceForAppOtherServer(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	dbtest.SeedServer(t, d, org2, srv2)
+	mustReplace(t, ctx, repo, app1, srv1, ingressOf(model.IngressDomain{Domain: "a.example.com", UpstreamPort: 80}))
+	mustReplace(t, ctx, repo, app1, srv2, ingressOf(model.IngressDomain{Domain: "b.example.com", UpstreamPort: 80}))
+	if got := mustListServer(t, ctx, repo, srv1); len(got[app1]) != 1 || got[app1][0].Domain != "a.example.com" {
+		t.Fatalf("the other server's hostnames = %+v", got)
+	}
+}

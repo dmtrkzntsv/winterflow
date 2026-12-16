@@ -11,15 +11,6 @@ import (
 	"winterflow/internal/infra/db/types"
 )
 
-const deleteAppDomainsByApp = `-- name: DeleteAppDomainsByApp :exec
-DELETE FROM app_domains WHERE app_id = ?
-`
-
-func (q *Queries) DeleteAppDomainsByApp(ctx context.Context, appID string) error {
-	_, err := q.db.ExecContext(ctx, deleteAppDomainsByApp, appID)
-	return err
-}
-
 const deleteAppDomainsByServer = `-- name: DeleteAppDomainsByServer :exec
 DELETE FROM app_domains WHERE server_id = ?
 `

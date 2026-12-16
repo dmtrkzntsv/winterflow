@@ -26,9 +26,10 @@ func (q *Queries) DeleteApp(ctx context.Context, arg DeleteAppParams) error {
 }
 
 const getApp = `-- name: GetApp :one
-SELECT app_id, server_id, template_id, name, version, icon, color, created_at FROM apps WHERE app_id = $1
+SELECT app_id, server_id, template_id, name, version, icon, color, created_at, missing_since FROM apps WHERE app_id = $1 AND missing_since IS NULL
 `
 
+// GetApp reads an app its agent reports (a missing one is not found).
 func (q *Queries) GetApp(ctx context.Context, appID string) (App, error) {
 	row := q.db.QueryRowContext(ctx, getApp, appID)
 	var i App
@@ -41,14 +42,50 @@ func (q *Queries) GetApp(ctx context.Context, appID string) (App, error) {
 		&i.Icon,
 		&i.Color,
 		&i.CreatedAt,
+		&i.MissingSince,
 	)
 	return i, err
+}
+
+const getAppServer = `-- name: GetAppServer :one
+SELECT server_id FROM apps WHERE app_id = $1
+`
+
+// GetAppServer is the server that has the app, a missing one too.
+func (q *Queries) GetAppServer(ctx context.Context, appID string) (string, error) {
+	row := q.db.QueryRowContext(ctx, getAppServer, appID)
+	var server_id string
+	err := row.Scan(&server_id)
+	return server_id, err
+}
+
+const getMissingAppServer = `-- name: GetMissingAppServer :one
+SELECT a.server_id FROM apps AS a
+JOIN servers AS s ON s.server_id = a.server_id
+WHERE a.app_id = $1 AND a.server_id <> $2 AND a.missing_since IS NOT NULL
+  AND s.organization_id = (SELECT o.organization_id FROM servers AS o WHERE o.server_id = $2)
+FOR UPDATE OF a
+`
+
+type GetMissingAppServerParams struct {
+	AppID    string
+	ServerID string
+}
+
+// GetMissingAppServer is the other server of the same organization that
+// still keeps the app as missing: the app has moved.
+func (q *Queries) GetMissingAppServer(ctx context.Context, arg GetMissingAppServerParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getMissingAppServer, arg.AppID, arg.ServerID)
+	var server_id string
+	err := row.Scan(&server_id)
+	return server_id, err
 }
 
 const listAppIDsByServer = `-- name: ListAppIDsByServer :many
 SELECT app_id FROM apps WHERE server_id = $1
 `
 
+// ListAppIDsByServer includes the missing apps: their samples are kept.
 func (q *Queries) ListAppIDsByServer(ctx context.Context, serverID string) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, listAppIDsByServer, serverID)
 	if err != nil {
@@ -72,10 +109,46 @@ func (q *Queries) ListAppIDsByServer(ctx context.Context, serverID string) ([]st
 	return items, nil
 }
 
+const listAppPresence = `-- name: ListAppPresence :many
+SELECT app_id, missing_since FROM apps WHERE server_id = $1
+ORDER BY app_id ASC
+FOR UPDATE
+`
+
+type ListAppPresenceRow struct {
+	AppID        string
+	MissingSince *types.DateTime
+}
+
+// ListAppPresence is every stored app of a server, the missing ones too.
+// A sync reads it first, locking the rows in app id order.
+func (q *Queries) ListAppPresence(ctx context.Context, serverID string) ([]ListAppPresenceRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAppPresence, serverID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAppPresenceRow{}
+	for rows.Next() {
+		var i ListAppPresenceRow
+		if err := rows.Scan(&i.AppID, &i.MissingSince); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAppsByServer = `-- name: ListAppsByServer :many
 
-SELECT app_id, server_id, template_id, name, version, icon, color, created_at FROM apps
-WHERE server_id = $1
+SELECT app_id, server_id, template_id, name, version, icon, color, created_at, missing_since FROM apps
+WHERE server_id = $1 AND missing_since IS NULL
 ORDER BY created_at ASC, app_id ASC
 `
 
@@ -98,6 +171,7 @@ func (q *Queries) ListAppsByServer(ctx context.Context, serverID string) ([]App,
 			&i.Icon,
 			&i.Color,
 			&i.CreatedAt,
+			&i.MissingSince,
 		); err != nil {
 			return nil, err
 		}
@@ -112,21 +186,38 @@ func (q *Queries) ListAppsByServer(ctx context.Context, serverID string) ([]App,
 	return items, nil
 }
 
-const renameApp = `-- name: RenameApp :exec
-UPDATE apps SET name = $1 WHERE app_id = $2
+const markAppMissing = `-- name: MarkAppMissing :exec
+UPDATE apps SET missing_since = $1
+WHERE server_id = $2 AND app_id = $3 AND missing_since IS NULL
 `
 
-type RenameAppParams struct {
-	Name  string
-	AppID string
+type MarkAppMissingParams struct {
+	MissingSince *types.DateTime
+	ServerID     string
+	AppID        string
 }
 
-func (q *Queries) RenameApp(ctx context.Context, arg RenameAppParams) error {
-	_, err := q.db.ExecContext(ctx, renameApp, arg.Name, arg.AppID)
+func (q *Queries) MarkAppMissing(ctx context.Context, arg MarkAppMissingParams) error {
+	_, err := q.db.ExecContext(ctx, markAppMissing, arg.MissingSince, arg.ServerID, arg.AppID)
 	return err
 }
 
-const upsertApp = `-- name: UpsertApp :exec
+const renameApp = `-- name: RenameApp :exec
+UPDATE apps SET name = $1 WHERE server_id = $2 AND app_id = $3
+`
+
+type RenameAppParams struct {
+	Name     string
+	ServerID string
+	AppID    string
+}
+
+func (q *Queries) RenameApp(ctx context.Context, arg RenameAppParams) error {
+	_, err := q.db.ExecContext(ctx, renameApp, arg.Name, arg.ServerID, arg.AppID)
+	return err
+}
+
+const upsertApp = `-- name: UpsertApp :execrows
 INSERT INTO apps (app_id, server_id, template_id, name, version, icon, color, created_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 ON CONFLICT (app_id) DO UPDATE
@@ -134,7 +225,9 @@ SET name = EXCLUDED.name,
     version = EXCLUDED.version,
     icon = EXCLUDED.icon,
     color = EXCLUDED.color,
-    template_id = EXCLUDED.template_id
+    template_id = EXCLUDED.template_id,
+    missing_since = NULL
+WHERE apps.server_id = EXCLUDED.server_id
 `
 
 type UpsertAppParams struct {
@@ -148,8 +241,10 @@ type UpsertAppParams struct {
 	CreatedAt  types.DateTime
 }
 
-func (q *Queries) UpsertApp(ctx context.Context, arg UpsertAppParams) error {
-	_, err := q.db.ExecContext(ctx, upsertApp,
+// UpsertApp changes a stored app only on its own server (else 0 rows), and
+// one that was missing is back.
+func (q *Queries) UpsertApp(ctx context.Context, arg UpsertAppParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, upsertApp,
 		arg.AppID,
 		arg.ServerID,
 		arg.TemplateID,
@@ -159,5 +254,8 @@ func (q *Queries) UpsertApp(ctx context.Context, arg UpsertAppParams) error {
 		arg.Color,
 		arg.CreatedAt,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }

@@ -79,6 +79,20 @@ func TestInsertSampleWritesServerAndKnownApps(t *testing.T) {
 	if len(apps) != 1 || len(apps[appA]) != 1 || apps[appA][0].Data["cpu"] != 3 {
 		t.Fatalf("apps series = %+v", apps)
 	}
+
+	// An app its agent no longer reports has no series, the server still
+	// does, and the samples come back with the app.
+	dbtest.Exec(t, d, `UPDATE apps SET missing_since = '2026-12-16 00:00:00' WHERE app_id = ?`, appA)
+	apps, err = repo.AppsSeries(ctx, srv1, metrics.Tier1, t0)
+	one, oneErr := repo.Series(ctx, srv1, appA, metrics.Tier1, t0)
+	server, serverErr := repo.Series(ctx, srv1, "", metrics.Tier1, t0)
+	if err != nil || oneErr != nil || serverErr != nil || len(apps) != 0 || len(one) != 0 || len(server) != 1 {
+		t.Fatalf("with a missing app: %+v %+v %+v (%v %v %v)", apps, one, server, err, oneErr, serverErr)
+	}
+	dbtest.Exec(t, d, `UPDATE apps SET missing_since = NULL WHERE app_id = ?`, appA)
+	if one, err = repo.Series(ctx, srv1, appA, metrics.Tier1, t0); err != nil || len(one) != 1 {
+		t.Fatalf("after the app came back: %+v %v", one, err)
+	}
 }
 
 func TestSeriesFiltersByTargetTierAndTime(t *testing.T) {

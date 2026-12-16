@@ -27,10 +27,11 @@ func (c *captureDispatcher) Dispatch(_ context.Context, in port.DispatchInput) (
 type noopAppRepo struct{}
 
 func (noopAppRepo) GetApps(_ context.Context, _ string) ([]model.App, error) { return nil, nil }
+func (noopAppRepo) AppServer(context.Context, string) (string, error)        { return "", nil }
 func (noopAppRepo) GetApp(_ context.Context, _ string) (model.App, error)    { return model.App{}, nil }
 func (noopAppRepo) SaveApp(_ context.Context, _ model.App) error             { return nil }
 func (noopAppRepo) DeleteApp(_ context.Context, _, _ string) error           { return nil }
-func (noopAppRepo) RenameApp(_ context.Context, _, _ string) error           { return nil }
+func (noopAppRepo) RenameApp(_ context.Context, _, _, _ string) error        { return nil }
 func (noopAppRepo) SyncApps(_ context.Context, _ string, _ []model.App) error {
 	return nil
 }

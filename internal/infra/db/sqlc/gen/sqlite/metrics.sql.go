@@ -72,8 +72,12 @@ func (q *Queries) InsertMetricSample(ctx context.Context, arg InsertMetricSample
 }
 
 const listMetricSamples = `-- name: ListMetricSamples :many
+
 SELECT server_id, app_id, tier, bucket_start, samples, data FROM metric_samples
-WHERE server_id = ? AND app_id = ? AND tier = ? AND bucket_start >= ?
+WHERE metric_samples.server_id = ?1 AND metric_samples.app_id = ?2 AND tier = ?3
+  AND bucket_start >= ?4
+  AND metric_samples.app_id NOT IN (
+    SELECT a.app_id FROM apps AS a WHERE a.server_id = ?1 AND a.missing_since IS NOT NULL)
 ORDER BY bucket_start ASC
 `
 
@@ -84,6 +88,8 @@ type ListMetricSamplesParams struct {
 	BucketStart types.DateTime
 }
 
+// The two series leave out an app its agent no longer reports
+// (apps.missing_since); its samples are kept.
 func (q *Queries) ListMetricSamples(ctx context.Context, arg ListMetricSamplesParams) ([]MetricSample, error) {
 	rows, err := q.db.QueryContext(ctx, listMetricSamples,
 		arg.ServerID,
@@ -163,8 +169,11 @@ func (q *Queries) ListMetricSamplesInRange(ctx context.Context, arg ListMetricSa
 
 const listServerAppMetricSamples = `-- name: ListServerAppMetricSamples :many
 SELECT server_id, app_id, tier, bucket_start, samples, data FROM metric_samples
-WHERE server_id = ? AND app_id <> '' AND tier = ? AND bucket_start >= ?
-ORDER BY app_id ASC, bucket_start ASC
+WHERE metric_samples.server_id = ?1 AND metric_samples.app_id <> '' AND tier = ?2
+  AND bucket_start >= ?3
+  AND metric_samples.app_id NOT IN (
+    SELECT a.app_id FROM apps AS a WHERE a.server_id = ?1 AND a.missing_since IS NOT NULL)
+ORDER BY metric_samples.app_id ASC, bucket_start ASC
 `
 
 type ListServerAppMetricSamplesParams struct {

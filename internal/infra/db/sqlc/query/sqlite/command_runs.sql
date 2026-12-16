@@ -65,7 +65,9 @@ WHERE command_runs.server_id = sqlc.arg(server_id) AND command_runs.app_id = sql
 -- The history pages: the runs on the servers of the user's organizations
 -- (the scope UserOwnsServer checks), newest first by started_at, server_id,
 -- app_id, run_id, after the cursor. One query per shape, so each reads its
--- own index and stops at the limit.
+-- own index and stops at the limit. The runs of an app its agent no longer
+-- reports (apps.missing_since) are left out; ListAppCommandRuns is asked
+-- only for an app GetApp found.
 
 -- name: ListAppCommandRuns :many
 -- One app's ended runs, from idx_command_runs_app_started. The caller turns
@@ -97,6 +99,7 @@ WHERE r.ended_at IS NOT NULL
     JOIN organization_users AS ou ON ou.organization_id = s.organization_id
     WHERE ou.user_id = sqlc.arg(user_id))
   AND (CAST(sqlc.arg(server_id) AS TEXT) = '' OR r.server_id = CAST(sqlc.arg(server_id) AS TEXT))
+  AND NOT EXISTS (SELECT 1 FROM apps AS a WHERE a.app_id = r.app_id AND a.missing_since IS NOT NULL)
   AND (r.started_at, r.server_id, r.app_id, r.run_id)
       < (CAST(sqlc.arg(c_started_at) AS BIGINT), CAST(sqlc.arg(c_server_id) AS TEXT),
          CAST(sqlc.arg(c_app_id) AS TEXT), CAST(sqlc.arg(c_run_id) AS TEXT))
@@ -117,6 +120,7 @@ WHERE r.ended_at IS NULL
     WHERE ou.user_id = sqlc.arg(user_id))
   AND (CAST(sqlc.arg(server_id) AS TEXT) = '' OR r.server_id = CAST(sqlc.arg(server_id) AS TEXT))
   AND (CAST(sqlc.arg(app_id) AS TEXT) = '' OR r.app_id = CAST(sqlc.arg(app_id) AS TEXT))
+  AND NOT EXISTS (SELECT 1 FROM apps AS a WHERE a.app_id = r.app_id AND a.missing_since IS NOT NULL)
   AND (r.started_at, r.server_id, r.app_id, r.run_id)
       < (CAST(sqlc.arg(c_started_at) AS BIGINT), CAST(sqlc.arg(c_server_id) AS TEXT),
          CAST(sqlc.arg(c_app_id) AS TEXT), CAST(sqlc.arg(c_run_id) AS TEXT))

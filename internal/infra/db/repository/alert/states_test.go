@@ -181,11 +181,17 @@ func TestPruneEventsByAgeAndCap(t *testing.T) {
 }
 
 func TestDirectory(t *testing.T) {
-	r, _ := newRepo(t)
+	r, d := newRepo(t)
 	dir, err := r.Directory(dbtest.Ctx(t))
 	if err != nil || len(dir.Servers) != 2 || dir.Servers[srv1].OrgID != org1 ||
 		dir.Apps[appA].ServerID != srv1 || dir.Apps[appA].Name != "nextcloud" {
 		t.Fatalf("directory = %+v, %v", dir, err)
+	}
+	// An app its agent no longer reports is no target.
+	dbtest.Exec(t, d, `UPDATE apps SET missing_since = '2026-12-16 00:00:00' WHERE app_id = ?`, appA)
+	dir, err = r.Directory(dbtest.Ctx(t))
+	if _, ok := dir.Apps[appA]; err != nil || ok {
+		t.Fatalf("a missing app is in the directory: %+v, %v", dir, err)
 	}
 }
 
@@ -316,5 +322,38 @@ func TestClearServerStates(t *testing.T) {
 	}
 	if n := count(t, d, "server_problems", "server_id = ?", srv1); n != "1" {
 		t.Fatalf("problems = %s", n)
+	}
+}
+
+// The history leaves out an app its agent no longer reports, until it is
+// back; a server's own events stay.
+func TestListEventsHidesMissingApp(t *testing.T) {
+	r, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	rule := cpuRule(t, r, org1)
+	for _, app := range []string{"", appA} {
+		k := alert.Key{RuleID: rule.ID, Target: alert.Target{ServerID: srv1, AppID: app}}
+		if _, err := r.Fire(ctx, k, 93, 90, event(r, org1, rule.ID, srv1, app, alert.EventFired, t0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listed := func() int {
+		t.Helper()
+		evs, err := r.ListEvents(ctx, alert.EventQuery{OrgID: org1, Limit: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(evs)
+	}
+	if n := listed(); n != 2 {
+		t.Fatalf("%d events", n)
+	}
+	dbtest.Exec(t, d, `UPDATE apps SET missing_since = '2026-12-16 00:00:00' WHERE app_id = ?`, appA)
+	if n := listed(); n != 1 {
+		t.Fatalf("%d events with a missing app", n)
+	}
+	dbtest.Exec(t, d, `UPDATE apps SET missing_since = NULL WHERE app_id = ?`, appA)
+	if n := listed(); n != 2 {
+		t.Fatalf("%d events once it is back", n)
 	}
 }

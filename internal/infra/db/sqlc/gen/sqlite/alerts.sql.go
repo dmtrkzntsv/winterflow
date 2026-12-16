@@ -547,7 +547,7 @@ func (q *Queries) InsertServerProblem(ctx context.Context, arg InsertServerProbl
 }
 
 const listAlertDirectoryApps = `-- name: ListAlertDirectoryApps :many
-SELECT app_id, server_id, name FROM apps ORDER BY app_id ASC
+SELECT app_id, server_id, name FROM apps WHERE missing_since IS NULL ORDER BY app_id ASC
 `
 
 type ListAlertDirectoryAppsRow struct {
@@ -615,13 +615,16 @@ func (q *Queries) ListAlertDirectoryServers(ctx context.Context) ([]ListAlertDir
 const listAlertEvents = `-- name: ListAlertEvents :many
 SELECT event_id, organization_id, rule_id, server_id, app_id, server_name, app_name, target_kind, metric, kind, value, threshold, title, message, deliveries, created_at, severity FROM alert_events
 WHERE organization_id = ?1
-  AND (CAST(?2 AS TEXT) = '' OR server_id = CAST(?2 AS TEXT))
-  AND (CAST(?3 AS TEXT) = '' OR app_id = CAST(?3 AS TEXT))
+  AND (CAST(?2 AS TEXT) = '' OR alert_events.server_id = CAST(?2 AS TEXT))
+  AND (CAST(?3 AS TEXT) = '' OR alert_events.app_id = CAST(?3 AS TEXT))
   AND (CAST(?4 AS TEXT) = '' OR rule_id = CAST(?4 AS TEXT))
   AND (CAST(?5 AS TEXT) = '' OR kind = CAST(?5 AS TEXT))
-  AND (created_at < ?6
-       OR (created_at = ?6 AND event_id < CAST(?7 AS TEXT)))
-ORDER BY created_at DESC, event_id DESC
+  AND (alert_events.created_at < ?6
+       OR (alert_events.created_at = ?6 AND event_id < CAST(?7 AS TEXT)))
+  AND NOT EXISTS (
+    SELECT 1 FROM apps AS a
+    WHERE a.server_id = alert_events.server_id AND a.app_id = alert_events.app_id AND a.missing_since IS NOT NULL)
+ORDER BY alert_events.created_at DESC, event_id DESC
 LIMIT ?8
 `
 
@@ -637,7 +640,8 @@ type ListAlertEventsParams struct {
 }
 
 // ListAlertEvents pages an org's history newest first; an empty filter
-// matches everything, and the page starts strictly before
+// matches everything, the events of an app its agent no longer reports
+// (apps.missing_since) are left out, and the page starts strictly before
 // (before_at, before_id).
 func (q *Queries) ListAlertEvents(ctx context.Context, arg ListAlertEventsParams) ([]AlertEvent, error) {
 	rows, err := q.db.QueryContext(ctx, listAlertEvents,

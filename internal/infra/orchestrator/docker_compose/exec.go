@@ -18,6 +18,7 @@ import (
 	"winterflow/internal/infra/dockerapi"
 	"winterflow/internal/infra/execrun"
 	"winterflow/pkg/crypto"
+	"winterflow/pkg/util"
 )
 
 // ErrRunsLive is why the agent does not update itself: its exit would leave
@@ -50,6 +51,7 @@ func (r *Repository) EnableExec(life context.Context) {
 func (r *Repository) enableExec(life context.Context, resolve func() (string, error)) {
 	socket, err := resolve()
 	if err != nil {
+		r.execOffEpoch = util.GenerateID()
 		if errors.Is(err, dockerapi.ErrNotUnixSocket) {
 			r.log.Info("app commands are off: the Docker endpoint is not a unix socket", "error", err)
 			r.execOff = ErrExecUnavailable
@@ -314,22 +316,31 @@ func (r *Repository) ExecList(_ context.Context, in command.ExecListRequest) (co
 
 // ExecHistory answers a page of every app's kept runs (the first with the
 // registry's revision and live runs). With app commands off it answers an
-// empty first page with the zero revision, and refuses a cursor.
+// empty first page with runsRev's revision, and refuses a cursor: no run is
+// watched, so the API ends the ones it still has as live.
 func (r *Repository) ExecHistory(_ context.Context, in command.ExecHistoryRequest) (command.ExecHistoryResponse, error) {
 	if r.exec == nil {
 		if in.Cursor != "" {
 			return command.ExecHistoryResponse{}, r.execUnavailable()
 		}
-		return command.ExecHistoryResponse{Runs: []command.Run{}, Live: []command.RunKey{}}, nil
+		resp := command.ExecHistoryResponse{Runs: []command.Run{}, Live: []command.RunKey{}}
+		if rev := r.runsRev(); rev != nil {
+			resp.Rev = *rev
+		}
+		return resp, nil
 	}
 	return r.exec.History(in.Cursor)
 }
 
-// runsRev is the run registry's revision for a status report; nil with app
-// commands off.
+// runsRev is the run registry's revision for a status report. With app
+// commands off it is an epoch of this start's own, so the API asks for the
+// history once; nil before EnableExec.
 func (r *Repository) runsRev() *command.RunsRev {
 	if r.exec == nil {
-		return nil
+		if r.execOffEpoch == "" {
+			return nil
+		}
+		return &command.RunsRev{Epoch: r.execOffEpoch}
 	}
 	rev := r.exec.Rev()
 	return &rev

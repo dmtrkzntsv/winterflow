@@ -80,7 +80,7 @@ func TestAppCRUDRoundTrip(t *testing.T) {
 		t.Fatalf("upsert = %+v", got)
 	}
 
-	if err := repo.RenameApp(ctx, appA, "renamed"); err != nil {
+	if err := repo.RenameApp(ctx, srv1, appA, "renamed"); err != nil {
 		t.Fatal(err)
 	}
 	got = mustGet(t, ctx, repo, appA)
@@ -101,17 +101,16 @@ func TestAppCRUDRoundTrip(t *testing.T) {
 	}
 }
 
-// The upsert keeps the stored server_id and created_at: only name,
-// version, icon, color and template_id change.
-func TestSaveAppKeepsServerAndCreatedAt(t *testing.T) {
-	repo, d := newRepo(t)
+// The upsert keeps the stored created_at: only name, version, icon, color
+// and template_id change.
+func TestSaveAppKeepsCreatedAt(t *testing.T) {
+	repo, _ := newRepo(t)
 	ctx := dbtest.Ctx(t)
-	dbtest.SeedServer(t, d, org2, srv2)
 	first := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	if err := repo.SaveApp(ctx, model.App{ID: appA, ServerID: srv1, Name: "a", CreatedAt: first}); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.SaveApp(ctx, model.App{ID: appA, ServerID: srv2, Name: "b", Version: "2", Icon: "x", Color: "#ffffff", CreatedAt: first.Add(time.Hour)}); err != nil {
+	if err := repo.SaveApp(ctx, model.App{ID: appA, ServerID: srv1, Name: "b", Version: "2", Icon: "x", Color: "#ffffff", CreatedAt: first.Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
 	got := mustGet(t, ctx, repo, appA)
@@ -157,7 +156,7 @@ func TestSyncAppsMirrorsAgentState(t *testing.T) {
 	}
 }
 
-func TestSyncAppsEmptyReportDeletesAll(t *testing.T) {
+func TestSyncAppsEmptyReportHidesAll(t *testing.T) {
 	repo, _ := newRepo(t)
 	ctx := dbtest.Ctx(t)
 	if err := repo.SaveApp(ctx, model.App{ID: appA, ServerID: srv1, Name: "a"}); err != nil {
@@ -248,12 +247,20 @@ func TestDeleteAppRemovesItsMetricSamples(t *testing.T) {
 		t.Fatal("other targets' samples touched")
 	}
 
-	// A reconcile that no longer lists appB drops its samples too.
+	// A reconcile that no longer lists appB keeps its samples until it has
+	// been missing for missingKept.
+	if err := repo.SyncApps(ctx, srv1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := samples(t, d, appB); got != "1" {
+		t.Fatalf("missing app has %s samples, want 1", got)
+	}
+	repo.now = func() time.Time { return time.Now().Add(missingKept + time.Minute) }
 	if err := repo.SyncApps(ctx, srv1, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := samples(t, d, appB); got != "0" {
-		t.Fatalf("reconciled-away app keeps %s samples", got)
+		t.Fatalf("expired app keeps %s samples", got)
 	}
 }
 
@@ -313,8 +320,18 @@ func TestDeleteAppRemovesItsAlertData(t *testing.T) {
 	if err := repo.SyncApps(ctx, srv1, nil); err != nil {
 		t.Fatal(err)
 	}
+	// Its state goes at once (nothing would resolve it), its override and
+	// history only with the app.
+	states := dbtest.QueryString(t, d, `SELECT CAST(COUNT(*) AS TEXT) FROM alert_states WHERE app_id = ?`, appB)
+	if got := alertRows(appB); got != "2" || states != "0" {
+		t.Fatalf("missing app has %s alert rows, %s states", got, states)
+	}
+	repo.now = func() time.Time { return time.Now().Add(missingKept + time.Minute) }
+	if err := repo.SyncApps(ctx, srv1, nil); err != nil {
+		t.Fatal(err)
+	}
 	if got := alertRows(appB); got != "0" {
-		t.Fatalf("reconciled-away app keeps %s alert rows", got)
+		t.Fatalf("expired app keeps %s alert rows", got)
 	}
 }
 
@@ -345,5 +362,140 @@ func TestDeleteAppOtherServer(t *testing.T) {
 		if got := dbtest.QueryString(t, d, `SELECT CAST(COUNT(*) AS TEXT) FROM `+table+` WHERE app_id = ?`, appA); got != want {
 			t.Fatalf("%s: %s rows, want %s", table, got, want)
 		}
+	}
+}
+
+// A save, a sync or a rename addressed to one server never changes
+// another's app.
+func TestWritesOtherServer(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	dbtest.SeedServer(t, d, org2, srv2)
+	if err := repo.SaveApp(ctx, model.App{ID: appA, ServerID: srv1, Name: "a", Version: "1"}); err != nil {
+		t.Fatal(err)
+	}
+	for name, write := range map[string]func() error{
+		"save": func() error { return repo.SaveApp(ctx, model.App{ID: appA, ServerID: srv2, Name: "b"}) },
+		"sync": func() error {
+			return repo.SyncApps(ctx, srv2, []model.App{{ID: appA, Name: "b"}, {ID: appB, Name: "own"}})
+		},
+		"rename":        func() error { return repo.RenameApp(ctx, srv2, appA, "b") },
+		"rename no app": func() error { return repo.RenameApp(ctx, srv1, "not-an-id", "b") },
+	} {
+		if err := write(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := mustGet(t, ctx, repo, appA); got.ServerID != srv1 || got.Name != "a" || got.Version != "1" {
+			t.Fatalf("%s changed another server's app: %+v", name, got)
+		}
+	}
+	if own := mustList(t, ctx, repo, srv2); len(own) != 1 || own[0].ID != appB {
+		t.Fatalf("the sync's own app: %+v", own)
+	}
+}
+
+func missingSince(t *testing.T, d *db.DB, appID string) string {
+	t.Helper()
+	return dbtest.QueryString(t, d, `SELECT COALESCE(CAST(missing_since AS TEXT), '') FROM apps WHERE app_id = ?`, appID)
+}
+
+// An app the agent stops reporting is hidden, keeps the time it went
+// missing over later syncs and renames, and is back as it was with the next
+// report or save; after missingKept it is deleted.
+func TestSyncAppsMissingApp(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	t0 := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	at := func(after time.Duration) { repo.now = func() time.Time { return t0.Add(after) } }
+	sync := func(apps ...model.App) {
+		t.Helper()
+		if err := repo.SyncApps(ctx, srv1, apps); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hidden := func() {
+		t.Helper()
+		if _, err := repo.GetApp(ctx, appA); !errors.Is(err, model.ErrAppNotFound) {
+			t.Fatalf("GetApp of a missing app: %v", err)
+		}
+		if list := mustList(t, ctx, repo, srv1); len(list) != 0 {
+			t.Fatalf("a missing app is listed: %+v", list)
+		}
+		// Its server is still known: its backups are no orphans.
+		if srv, err := repo.AppServer(ctx, appA); err != nil || srv != srv1 {
+			t.Fatalf("AppServer of a missing app = %q, %v", srv, err)
+		}
+	}
+	a := model.App{ID: appA, ServerID: srv1, Name: "a", CreatedAt: t0.Add(-time.Hour)}
+	for name, back := range map[string]func(){
+		"report": func() { sync(a) },
+		"save": func() {
+			if err := repo.SaveApp(ctx, a); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		at(0)
+		sync(a)
+		sync()
+		hidden()
+		first := missingSince(t, d, appA)
+		if first == "" {
+			t.Fatal("no missing_since")
+		}
+		at(missingKept)
+		sync()
+		if err := repo.RenameApp(ctx, srv1, appA, "a"); err != nil {
+			t.Fatal(err)
+		}
+		hidden()
+		if got := missingSince(t, d, appA); got != first {
+			t.Fatalf("missing_since moved from %s to %s", first, got)
+		}
+		back()
+		if got := mustGet(t, ctx, repo, appA); !got.CreatedAt.Equal(a.CreatedAt) || missingSince(t, d, appA) != "" {
+			t.Fatalf("%s: back as %+v", name, got)
+		}
+	}
+	at(0)
+	sync()
+	at(missingKept + time.Second)
+	sync()
+	if n := dbtest.QueryString(t, d, `SELECT CAST(COUNT(*) AS TEXT) FROM apps`); n != "0" {
+		t.Fatalf("an expired app is kept (%s rows)", n)
+	}
+	if _, err := repo.AppServer(ctx, appA); !errors.Is(err, model.ErrAppNotFound) {
+		t.Fatalf("AppServer of an expired app: %v", err)
+	}
+}
+
+// An app moved to another server of the organization shows up there at
+// once, without the history it had; one missing on another organization's
+// server stays that server's.
+func TestMissingAppMoves(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	srv3 := dbtest.ID(13)
+	dbtest.SeedServer(t, d, org2, srv2)
+	dbtest.Exec(t, d, `INSERT INTO servers (server_id, organization_id, name, created_at) VALUES (?, ?, 'box', ?)`,
+		srv3, org1, "2026-12-16 00:00:00")
+	if err := repo.SaveApp(ctx, model.App{ID: appA, ServerID: srv1, Name: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	seedSample(t, d, srv1, appA)
+	if err := repo.SyncApps(ctx, srv1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SyncApps(ctx, srv2, []model.App{{ID: appA, Name: "theirs"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(mustList(t, ctx, repo, srv2)) != 0 || samples(t, d, appA) != "1" {
+		t.Fatal("another organization took a missing app")
+	}
+	if err := repo.SyncApps(ctx, srv3, []model.App{{ID: appA, Name: "moved"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustGet(t, ctx, repo, appA); got.ServerID != srv3 || got.Name != "moved" || samples(t, d, appA) != "0" {
+		t.Fatalf("moved app = %+v, %s samples", got, samples(t, d, appA))
 	}
 }

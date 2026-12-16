@@ -109,7 +109,7 @@ func (uc *UseCase) ListDomains(ctx context.Context, serverID string) (map[string
 
 // RefreshApps dispatches apps.list to the server's agent (its filesystem is the
 // source of truth) and returns the request id. On the agent's result the DB
-// cache is reconciled (SyncApps: upsert reported, delete missing) and the
+// cache is reconciled (SyncApps: upsert reported, hide missing) and the
 // reconciled list is delivered to the user over SSE.
 func (uc *UseCase) RefreshApps(ctx context.Context, userID, serverID string) (string, error) {
 	return uc.RefreshAppsObserved(ctx, userID, serverID, nil)
@@ -221,7 +221,7 @@ func (uc *UseCase) RenameAppObserved(ctx context.Context, userID, serverID, appI
 			if !res.Success {
 				return
 			}
-			if err := uc.repo.RenameApp(context.Background(), appID, name); err != nil {
+			if err := uc.repo.RenameApp(context.Background(), serverID, appID, name); err != nil {
 				uc.log.Error("RenameApp: update row", "error", err, "app_id", appID)
 			}
 		},

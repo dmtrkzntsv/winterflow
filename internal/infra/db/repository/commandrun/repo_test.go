@@ -284,12 +284,45 @@ func TestRunsDeletedWithApp(t *testing.T) {
 		}
 	})
 	t.Run("SyncApps", func(t *testing.T) {
-		_, d, apps := seed(t)
-		if err := apps.SyncApps(dbtest.Ctx(t), srv1, []model.App{{ID: appB, Name: "b"}}); err != nil {
+		// An app its agent no longer reports is hidden with its runs, and
+		// both come back with it. Runs are still stored and ended meanwhile.
+		r, _, apps := seed(t)
+		sync := func(reported ...model.App) {
+			t.Helper()
+			if err := apps.SyncApps(dbtest.Ctx(t), srv1, reported); err != nil {
+				t.Fatal(err)
+			}
+		}
+		shown := func() (n int) {
+			t.Helper()
+			for _, f := range []port.CommandRunFilter{{}, {Live: true}, {AppID: appA}, {AppID: appA, Live: true}} {
+				f.UserID, f.Limit = user1, 100
+				for _, run := range all(t, r, f) {
+					if run.AppID == appA {
+						n++
+					}
+				}
+			}
+			return n
+		}
+		a, b := model.App{ID: appA, Name: "a"}, model.App{ID: appB, Name: "b"}
+		before := shown()
+		sync(b)
+		if n := shown(); before == 0 || n != 0 {
+			t.Fatalf("a missing app's runs: %d shown, %d before", n, before)
+		}
+		if _, ok := one(t, r, appB, "run-r00b"); !ok {
+			t.Fatal("another app's run is hidden")
+		}
+		if keys, err := r.LiveRuns(dbtest.Ctx(t), srv1); err != nil || len(keys) != 1 {
+			t.Fatalf("live runs of a missing app: %v %v", keys, err)
+		}
+		if err := r.MarkLost(dbtest.Ctx(t), srv1, []command.RunKey{{AppID: appA, RunID: "run-r00a", StartedAt: t0}}, t0.Add(time.Minute)); err != nil {
 			t.Fatal(err)
 		}
-		if count(t, d, "app_id = ?", appA) != "0" || count(t, d, "app_id = ?", appB) != "1" {
-			t.Fatal("runs not removed with their app only")
+		sync(a, b)
+		if got, ok := one(t, r, appA, "run-r00a"); !ok || got.Status != command.RunLost {
+			t.Fatalf("the run did not come back: %+v %v", got, ok)
 		}
 	})
 	t.Run("server", func(t *testing.T) {

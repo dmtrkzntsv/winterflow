@@ -12,14 +12,21 @@ import (
 type AppRepository interface {
 	GetApps(ctx context.Context, serverID string) ([]model.App, error)
 	GetApp(ctx context.Context, appID string) (model.App, error)
-	// SaveApp upserts the catalog record (create and edit share one path).
+	// AppServer returns the server that has the app, a hidden one (see
+	// SyncApps) included: for a check that must hold while it may come back.
+	AppServer(ctx context.Context, appID string) (string, error)
+	// SaveApp upserts the catalog record (create and edit share one path);
+	// nothing when the app is another server's.
 	SaveApp(ctx context.Context, app model.App) error
 	// DeleteApp removes the app's row on serverID with its monitoring,
 	// alert and run history rows; nothing when the server has no such app.
 	DeleteApp(ctx context.Context, serverID, appID string) error
-	RenameApp(ctx context.Context, appID, name string) error
+	// RenameApp renames serverID's app; nothing when it has no such app.
+	RenameApp(ctx context.Context, serverID, appID, name string) error
 	// SyncApps makes the DB mirror the agent's reported apps for a server:
-	// upsert those present, remove those absent.
+	// upsert those present and hide those absent with their history, which
+	// are removed once absent for 30 days. A hidden app is in no reader's
+	// answer, and comes back when it is reported or saved again.
 	SyncApps(ctx context.Context, serverID string, apps []model.App) error
 }
 
@@ -33,7 +40,7 @@ type AppDomainRepository interface {
 	// Claims carry the app name for the error message.
 	FindClaims(ctx context.Context, serverID string, domains []string, excludeAppID string) ([]model.DomainClaim, error)
 	// ReplaceForApp makes the index mirror the app's ingress: delete the
-	// app's rows, insert the new set, one transaction. nil ingress = no-op
+	// app's rows on serverID, insert the new set, one transaction. nil ingress = no-op
 	// (old clients); empty ingress = rows removed.
 	ReplaceForApp(ctx context.Context, appID, serverID string, ing *model.Ingress) error
 	// DeleteForApp drops the app's rows on serverID.

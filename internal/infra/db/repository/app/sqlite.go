@@ -15,15 +15,27 @@ func (sqliteQuerier) ListAppsByServer(ctx context.Context, db backend.DBTX, serv
 	return sqlitegen.New(db).ListAppsByServer(ctx, serverID)
 }
 
-func (sqliteQuerier) ListAppIDsByServer(ctx context.Context, db backend.DBTX, serverID string) ([]string, error) {
-	return sqlitegen.New(db).ListAppIDsByServer(ctx, serverID)
+func (sqliteQuerier) ListAppPresence(ctx context.Context, db backend.DBTX, serverID string) ([]presenceRow, error) {
+	return sqlitegen.New(db).ListAppPresence(ctx, serverID)
+}
+
+func (sqliteQuerier) MarkAppMissing(ctx context.Context, db backend.DBTX, p missingParams) error {
+	return sqlitegen.New(db).MarkAppMissing(ctx, p)
+}
+
+func (sqliteQuerier) GetMissingAppServer(ctx context.Context, db backend.DBTX, p holderParams) (string, error) {
+	return sqlitegen.New(db).GetMissingAppServer(ctx, p)
 }
 
 func (sqliteQuerier) GetApp(ctx context.Context, db backend.DBTX, appID string) (appRow, error) {
 	return sqlitegen.New(db).GetApp(ctx, appID)
 }
 
-func (sqliteQuerier) UpsertApp(ctx context.Context, db backend.DBTX, p upsertParams) error {
+func (sqliteQuerier) GetAppServer(ctx context.Context, db backend.DBTX, appID string) (string, error) {
+	return sqlitegen.New(db).GetAppServer(ctx, appID)
+}
+
+func (sqliteQuerier) UpsertApp(ctx context.Context, db backend.DBTX, p upsertParams) (int64, error) {
 	return sqlitegen.New(db).UpsertApp(ctx, p)
 }
 

@@ -184,6 +184,9 @@ type Repository struct {
 	execStore *execrun.Store
 	// execOff is why exec is nil after EnableExec (nil: not called).
 	execOff error
+	// execOffEpoch is the run registry epoch reported while exec is off,
+	// new at every start like a registry's.
+	execOffEpoch string
 	// execOnChange receives the registry's changes (OnExecChange).
 	execOnChange func(command.ExecRunEvent)
 	settings     *agentsettings.Store

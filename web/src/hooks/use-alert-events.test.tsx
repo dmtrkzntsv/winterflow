@@ -365,7 +365,7 @@ describe("useAlertEvents", () => {
     expect(result.current.loading).toBe(false);
   });
 
-  it("keeps the older loaded events and the cursor when more than a reload's cap is loaded", async () => {
+  it("reads every loaded page again when more than a reload's cap is loaded", async () => {
     const at = (i: number) => new Date(Date.UTC(2026, 9, 11, 12, 0, 0) - i * 60_000).toISOString();
     const all = Array.from({ length: 260 }, (_, i) => event(`e${String(i).padStart(3, "0")}`, { created_at: at(i) }));
     let list = all;
@@ -386,13 +386,19 @@ describe("useAlertEvents", () => {
       await waitFor(() => expect(result.current.events).toHaveLength(Math.min(260, 50 * (i + 1))));
     }
     expect(result.current.events).toHaveLength(250);
-    // e000 is archived elsewhere.
-    list = all.slice(1);
+    // e000 and a loaded event past the first 200 (e220) are archived
+    // elsewhere.
+    list = all.filter((e) => e.id !== "e000" && e.id !== "e220");
     act(() => sse.emit({ type: "inbox", ref: "", payload: {} }));
     await waitFor(() => expect(result.current.events[0].id).toBe("e001"));
-    expect(api.calls.at(-1)?.query).toBe("?limit=200");
-    // The 49 older loaded events stay, and Load more still goes on.
-    expect(result.current.events).toHaveLength(249);
-    expect(result.current.hasMore).toBe(true);
+    expect(api.calls.slice(-2).map((c) => c.query)).toEqual(["?limit=200", "?cursor=200&limit=50"]);
+    const ids = result.current.events.map((e) => e.id);
+    expect(ids).toHaveLength(250);
+    expect(ids).not.toContain("e220");
+    expect(new Set(ids).size).toBe(250);
+    // Load more goes on from the reloaded tail, without duplicates.
+    act(() => result.current.loadMore());
+    await waitFor(() => expect(result.current.events).toHaveLength(258));
+    expect(new Set(result.current.events.map((e) => e.id)).size).toBe(258);
   });
 });

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"winterflow/internal/domain/alert"
@@ -84,13 +85,15 @@ func (r *Repo) ListEvents(ctx context.Context, q alert.EventQuery) ([]alert.Even
 // SetArchived archives (archived) or restores the org's events with these
 // ids at at, in one transaction, and reports how many changed: an id of
 // another org's event, an unknown one or one already in that state counts
-// for nothing.
+// for nothing. The ids are updated sorted and once each, so two batches
+// lock their rows in the same order.
 func (r *Repo) SetArchived(ctx context.Context, orgID string, ids []string, archived bool, at time.Time) (int, error) {
 	var when *types.DateTime
 	if archived {
 		ts := stamp(at)
 		when = &ts
 	}
+	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
 	total := 0
 	err := r.tx.WithTx(ctx, func(ctx context.Context) error {
 		total = 0

@@ -75,7 +75,9 @@ export default function InboxPage() {
   const [show, setShow] = useState<EventKindFilter>("all");
   // pending holds the ids of the archives and restores in flight.
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
-  const [confirmAll, setConfirmAll] = useState(false);
+  // confirmAll is the newest item listed when Archive all was clicked: the
+  // cutoff, so one that arrives while the confirmation is open stays.
+  const [confirmAll, setConfirmAll] = useState<AlertEvent | null>(null);
   const [picked, setPicked] = useState(ALL_SERVERS);
   // The server filter exists with two servers or more; a picked server that
   // went away (or the filter disappearing) reads as all servers.
@@ -131,7 +133,7 @@ export default function InboxPage() {
   // listed, so one that arrived since is not archived unseen. A failure
   // keeps the confirmation open for another try.
   const archiveAll = async () => {
-    const newest = events[0];
+    const newest = confirmAll;
     if (!newest) return;
     try {
       await alertsPost("archive-events", {
@@ -141,7 +143,7 @@ export default function InboxPage() {
         ...(serverId ? { server_id: serverId } : {}),
         ...(show !== "all" ? { kind: show } : {}),
       });
-      remove(events.map((e) => e.id));
+      remove(events.filter((e) => e.created_at <= newest.created_at).map((e) => e.id));
     } catch (e) {
       toast.error("Could not archive the items", { description: e instanceof Error ? e.message : undefined });
       throw e;
@@ -218,7 +220,7 @@ export default function InboxPage() {
               </Select>
             ) : null}
             {!archived && events.length > 0 ? (
-              <Button variant="outline" size="sm" className="max-sm:h-10 sm:ml-auto" onClick={() => setConfirmAll(true)}>
+              <Button variant="outline" size="sm" className="max-sm:h-10 sm:ml-auto" onClick={() => setConfirmAll(events[0] ?? null)}>
                 <Archive className="size-4" aria-hidden />
                 Archive all
               </Button>
@@ -281,8 +283,10 @@ export default function InboxPage() {
       </UnderlineTabs>
 
       <ConfirmDialog
-        open={confirmAll}
-        onOpenChange={setConfirmAll}
+        open={confirmAll !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirmAll(null);
+        }}
         title="Archive every item?"
         description={`${ARCHIVE_ALL[show]}${serverId ? " from this server" : ""} moves to Archived, for everyone in your organization. You can restore an item from there; firing alerts keep firing.`}
         confirmLabel="Archive all"

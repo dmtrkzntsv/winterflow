@@ -7,9 +7,8 @@ import { oneAtATime, READ_DEADLINE_MS, withDeadline } from "@/lib/one-at-a-time"
 
 type Page = { events: AlertEvent[] | null; next_cursor: string };
 
-// A reload reads as many events as the list holds: at least a page, at
-// most the API's page cap; past the cap it refreshes that many and keeps the
-// older loaded events and their cursor.
+// A reload reads as many events as the list holds (at least a page), in
+// pages of at most the API's cap.
 const PAGE = 50;
 const MAX_PAGE = 200;
 
@@ -30,14 +29,6 @@ export type AlertEventsState = {
   // emptying it first.
   reload: () => void;
 };
-
-// before says whether a comes after b in the history (newest first, by
-// created_at, then id): it is older.
-function before(a: AlertEvent, b: AlertEvent): boolean {
-  const at = Date.parse(a.created_at);
-  const bt = Date.parse(b.created_at);
-  return at < bt || (at === bt && a.id < b.id);
-}
 
 function eventParams(
   kind: EventKindFilter,
@@ -167,34 +158,35 @@ export function useAlertEvents(kind: EventKindFilter, serverId: string | null, a
     }
   }, [kind, serverId, archived, key]);
 
-  // replaceLoaded reads as many events as the list holds (up to MAX_PAGE)
-  // and makes them the list, with their cursor; with more loaded, the older
-  // ones and the cursor stay. It lands only for the current filters and
-  // while no page was asked for since; a page asked for before it (Load
-  // more in flight) is dropped instead, and Load more waits for it
-  // (loading). Before the first page landed it is a live read: it never
+  // replaceLoaded reads as many events as the list holds again, page by
+  // page from the newest, and makes them the list, with the last page's
+  // cursor. It lands only for the current filters and while no page was
+  // asked for since; a page asked for before it (Load more in flight) is
+  // dropped instead, and Load more waits while a reload is asked for
+  // (reloading). Before the first page landed it is a live read: it never
   // drops a first page it could not replace.
   const replaceLoaded = useCallback(async () => {
     if (shownKey.current !== key) return;
     if (!paged.current) return mergeNewest();
     const gen = generation.current;
     const request = ++latest.current;
-    const had = shown.current;
-    const limit = Math.min(MAX_PAGE, Math.max(PAGE, had));
-    setLoading(true);
+    const want = Math.max(PAGE, shown.current);
+    const current = () => gen === generation.current && request === latest.current && shownKey.current === key;
     try {
-      const page = await withDeadline(READ_DEADLINE_MS, (signal) =>
-        alertsGet<Page>("get-events", { ...eventParams(kind, serverId, archived, ""), limit: String(limit) }, signal),
-      );
-      if (gen !== generation.current || request !== latest.current || shownKey.current !== key) return;
-      const got = page.events ?? [];
-      const last = got.at(-1);
-      if (had > MAX_PAGE && page.next_cursor !== "" && last) {
-        setEvents((prev) => [...got, ...prev.filter((e) => before(e, last))]);
-      } else {
-        setEvents(got);
-        setCursor(page.next_cursor);
-      }
+      const got: AlertEvent[] = [];
+      let next = "";
+      do {
+        const limit = Math.min(MAX_PAGE, want - got.length);
+        const after = next;
+        const page = await withDeadline(READ_DEADLINE_MS, (signal) =>
+          alertsGet<Page>("get-events", { ...eventParams(kind, serverId, archived, after), limit: String(limit) }, signal),
+        );
+        if (!current()) return;
+        got.push(...(page.events ?? []));
+        next = page.next_cursor;
+      } while (next !== "" && got.length < want);
+      setEvents(got);
+      setCursor(next);
       setError(null);
     } catch {
       // Best effort: the list stays as it is until the next notice.
@@ -219,9 +211,18 @@ export function useAlertEvents(kind: EventKindFilter, serverId: string | null, a
     [mergeNewest, replaceLoaded],
   );
   const liveRead = refresh;
+  // reloads counts the reloads asked for and not yet run: Load more waits
+  // for them (its page would be dropped by the reload).
+  const reloads = useRef(0);
+  const [reloading, setReloading] = useState(false);
   const reread = useCallback(() => {
     wantReload.current = true;
-    return refresh();
+    reloads.current++;
+    setReloading(true);
+    return refresh().finally(() => {
+      reloads.current--;
+      if (reloads.current === 0) setReloading(false);
+    });
   }, [refresh]);
   const notifications = useContext(NotificationsContext);
   const subscribe = notifications?.subscribe;
@@ -263,9 +264,9 @@ export function useAlertEvents(kind: EventKindFilter, serverId: string | null, a
   const reload = useCallback(() => void reread(), [reread]);
 
   const loadMore = useCallback(() => {
-    if (cursor) void load(cursor);
+    if (cursor && reloads.current === 0) void load(cursor);
   }, [cursor, load]);
 
   if (listKey !== key) return { events: [], hasMore: false, loading: true, error: null, loadMore, remove, reload };
-  return { events, hasMore: cursor !== "", loading, error, loadMore, remove, reload };
+  return { events, hasMore: cursor !== "", loading: loading || reloading, error, loadMore, remove, reload };
 }

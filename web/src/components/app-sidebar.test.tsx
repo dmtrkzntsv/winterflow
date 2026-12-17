@@ -41,7 +41,7 @@ vi.mock("@/context/use-apps", () => ({
   }),
 }));
 vi.mock("@/hooks/use-inbox-unread", () => ({
-  useInboxUnread: () => ({ count: unread }),
+  useInboxUnread: () => ({ count: unread, refresh: () => {} }),
 }));
 // New app's chooser counts the templates on its first open.
 vi.mock("@/hooks/use-template-count", () => ({ useTemplateCount: () => 1 }));

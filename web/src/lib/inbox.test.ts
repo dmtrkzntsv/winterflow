@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { inboxBadge, upToCutoff } from "@/lib/inbox";
+import { inboxBadge, newestOf, upToCutoff } from "@/lib/inbox";
 
 describe("inboxBadge", () => {
   it("caps at 99+", () => {
@@ -19,5 +19,15 @@ describe("upToCutoff", () => {
     // Same second, arrived later: not archived.
     expect(upToCutoff({ created_at: "2026-10-13T11:00:00Z", id: "e6" }, cutoff)).toBe(false);
     expect(upToCutoff({ created_at: "2026-10-13T11:00:01Z", id: "e1" }, cutoff)).toBe(false);
+  });
+});
+
+describe("newestOf", () => {
+  it("takes the newest by time, then id, wherever it is listed", () => {
+    const a = { created_at: "2026-10-13T10:00:00Z", id: "a" };
+    const b = { created_at: "2026-10-13T11:00:00Z", id: "b" };
+    const c = { created_at: "2026-10-13T11:00:00Z", id: "c" };
+    expect(newestOf([a, c, b])).toBe(c);
+    expect(newestOf([])).toBeNull();
   });
 });

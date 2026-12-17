@@ -16,12 +16,13 @@ import { UnderlineTabs } from "@/components/underline-tabs";
 import { useServers } from "@/context/use-servers";
 import { useAlertChannels } from "@/hooks/use-alert-channels";
 import { useAlertEvents, type EventKindFilter } from "@/hooks/use-alert-events";
+import { useInboxUnread } from "@/hooks/use-inbox-unread";
 import { alertsPost, useActiveAlerts } from "@/hooks/use-alerts";
 import { useNow } from "@/hooks/use-now";
 import { useTabParam } from "@/hooks/use-tab-param";
 import { groupByDay } from "@/lib/alert-text";
 import { activeKey, type AlertEvent } from "@/lib/alerts";
-import { upToCutoff } from "@/lib/inbox";
+import { newestOf, upToCutoff } from "@/lib/inbox";
 import { settingsPath } from "@/lib/routes";
 
 const ALL_SERVERS = "all";
@@ -88,10 +89,16 @@ export default function InboxPage() {
   const firing = archived || show === "resolved" ? [] : active;
   // reloadNow reads whatever list is shown when a move is answered, which
   // may be another tab's than the one it was made on.
+  // A move also reads the sidebar's count again: the inbox notice reaches
+  // only the browsers of the API process that handled the move.
+  const { refresh: refreshCount } = useInboxUnread();
   const reloadNow = useRef(reload);
   useEffect(() => {
-    reloadNow.current = reload;
-  }, [reload]);
+    reloadNow.current = () => {
+      reload();
+      refreshCount();
+    };
+  }, [reload, refreshCount]);
   const groups = groupByDay(events, now);
   const quiet = !loading && !error && events.length === 0 && firing.length === 0;
   const channels = useAlertChannels();
@@ -214,7 +221,7 @@ export default function InboxPage() {
               </Select>
             ) : null}
             {!archived && events.length > 0 ? (
-              <Button variant="outline" size="sm" className="max-sm:h-10 sm:ml-auto" onClick={() => setConfirmAll(events[0] ?? null)}>
+              <Button variant="outline" size="sm" className="max-sm:h-10 sm:ml-auto" onClick={() => setConfirmAll(newestOf(events))}>
                 <Archive className="size-4" aria-hidden />
                 Archive all
               </Button>

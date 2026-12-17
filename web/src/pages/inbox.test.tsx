@@ -19,6 +19,8 @@ let servers = [
   { id: "s2", name: "lab" },
 ];
 vi.mock("@/context/use-servers", () => ({ useServers: () => ({ servers }) }));
+const refreshCount = vi.fn();
+vi.mock("@/hooks/use-inbox-unread", () => ({ useInboxUnread: () => ({ count: 0, refresh: refreshCount }) }));
 
 const event = (id: string, over: Partial<AlertEvent> = {}): AlertEvent => ({
   id,
@@ -270,7 +272,7 @@ describe("InboxPage", () => {
     expect(screen.queryByRole("button", { name: "Archive all" })).not.toBeInTheDocument();
   });
 
-  it("archives an item with one click and reads the list again", async () => {
+  it("archives an item with one click and reads the list and the badge again", async () => {
     const { api } = renderPage();
     const today = await screen.findByRole("region", { name: "Today" });
     const user = userEvent.setup();
@@ -278,6 +280,7 @@ describe("InboxPage", () => {
     expect(api.posted("/api/v1/alerts/archive-events")).toEqual([{ ids: ["e1"] }]);
     // The list is read again (the fake still has it: the server's word wins).
     await vi.waitFor(() => expect(lastEventsQuery(api)).toBe("?limit=50"));
+    expect(refreshCount).toHaveBeenCalled();
     expect(toastError).not.toHaveBeenCalled();
   });
 

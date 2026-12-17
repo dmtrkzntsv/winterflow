@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 
 import { NotificationsContext } from "@/context/notifications-context-base";
 import type { InboxUnread } from "@/context/inbox-unread-context-base";
@@ -70,5 +70,6 @@ export function useInboxUnreadState(): InboxUnread {
     wasConnected.current = connected;
   }, [connected]);
 
-  return { count: loaded && loaded.userId === userId ? loaded.count : 0 };
+  const refresh = useCallback(() => readRef.current?.(), []);
+  return { count: loaded && loaded.userId === userId ? loaded.count : 0, refresh };
 }

@@ -100,13 +100,14 @@ export default function InboxPage() {
     </p>
   );
 
-  // move archives (or, on Archived, restores) one item: it leaves the list
-  // at once, then the list is read again (which also undoes a failure).
+  // move archives (or, on Archived, restores) one item: its button waits
+  // for the answer, then the item leaves the list and the list is read
+  // again. A failure leaves it where it is.
   const move = async (ev: AlertEvent) => {
     setPending((p) => new Set(p).add(ev.id));
-    remove([ev.id]);
     try {
       await alertsPost(archived ? "restore-events" : "archive-events", { ids: [ev.id] });
+      remove([ev.id]);
     } catch (e) {
       toast.error(archived ? "Could not restore the item" : "Could not archive the item", {
         description: e instanceof Error ? e.message : undefined,
@@ -121,7 +122,8 @@ export default function InboxPage() {
     }
   };
   // archiveAll archives what the filters show, up to the newest item
-  // listed, so one that arrived since is not archived unseen.
+  // listed, so one that arrived since is not archived unseen. A failure
+  // keeps the confirmation open for another try.
   const archiveAll = async () => {
     const newest = events[0];
     if (!newest) return;
@@ -129,12 +131,14 @@ export default function InboxPage() {
       await alertsPost("archive-events", {
         all: true,
         up_to: newest.created_at,
+        up_to_id: newest.id,
         ...(serverId ? { server_id: serverId } : {}),
         ...(show !== "all" ? { kind: show } : {}),
       });
       remove(events.map((e) => e.id));
     } catch (e) {
       toast.error("Could not archive the items", { description: e instanceof Error ? e.message : undefined });
+      throw e;
     } finally {
       reload();
     }

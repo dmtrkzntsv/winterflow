@@ -60,7 +60,11 @@ function eventParams(
 // archived lists the archived events instead of the active ones. An
 // "inbox" notification (someone archived or restored events) reloads the
 // loaded part of the list in place, so events archived elsewhere leave it
-// and restored ones come back in order.
+// and restored ones come back in order; so do the page becoming visible
+// and the event stream coming back (a notice reaches only the browsers of
+// the API process that handled the change). Live reads and reloads run one
+// at a time on one queue, so a reload never drops an event a live read
+// added, and a reload drops the answer of a Load more in flight.
 export function useAlertEvents(kind: EventKindFilter, serverId: string | null, archived = false): AlertEventsState {
   const key = `${kind}|${serverId ?? ""}|${archived ? "archived" : "active"}`;
   const [events, setEvents] = useState<AlertEvent[]>([]);
@@ -156,11 +160,12 @@ export function useAlertEvents(kind: EventKindFilter, serverId: string | null, a
 
   // replaceLoaded reads as many events as the list holds and makes them
   // the list, with their cursor. It lands only for the current filters and
-  // while no page was asked for since.
+  // while no page was asked for since; a page asked for before it (Load
+  // more in flight) is dropped instead.
   const replaceLoaded = useCallback(async () => {
     if (shownKey.current !== key) return;
     const gen = generation.current;
-    const request = latest.current;
+    const request = ++latest.current;
     const limit = Math.min(MAX_PAGE, Math.max(PAGE, shown.current));
     try {
       const page = await withDeadline(READ_DEADLINE_MS, (signal) =>
@@ -173,19 +178,57 @@ export function useAlertEvents(kind: EventKindFilter, serverId: string | null, a
       setError(null);
     } catch {
       // Best effort: the list stays as it is until the next notice.
+    } finally {
+      if (request === latest.current) setLoading(false);
     }
   }, [kind, serverId, archived, key]);
 
-  const liveRead = useMemo(() => oneAtATime(mergeNewest), [mergeNewest]);
-  const reread = useMemo(() => oneAtATime(replaceLoaded), [replaceLoaded]);
-  const subscribe = useContext(NotificationsContext)?.subscribe;
+  // One queue for live reads and reloads: a reload asked for while a read
+  // runs is the next one (and covers a live read asked for meanwhile).
+  const wantReload = useRef(false);
+  const refresh = useMemo(
+    () =>
+      oneAtATime(async () => {
+        if (wantReload.current) {
+          wantReload.current = false;
+          await replaceLoaded();
+        } else {
+          await mergeNewest();
+        }
+      }),
+    [mergeNewest, replaceLoaded],
+  );
+  const liveRead = refresh;
+  const reread = useCallback(() => {
+    wantReload.current = true;
+    return refresh();
+  }, [refresh]);
+  const notifications = useContext(NotificationsContext);
+  const subscribe = notifications?.subscribe;
+  const connected = notifications?.connected ?? false;
   useEffect(() => {
     if (!subscribe) return;
     return subscribe((n) => {
-      if (n.type === ALERT_NOTIFICATION || n.type === SETTINGS_NOTIFICATION) void liveRead();
       if (n.type === INBOX_NOTIFICATION) void reread();
+      else if (n.type === ALERT_NOTIFICATION || n.type === SETTINGS_NOTIFICATION) void liveRead();
     });
   }, [subscribe, liveRead, reread]);
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void reread();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [reread]);
+  // A stream that comes back may have missed notices; its first
+  // connection follows the first page.
+  const wasConnected = useRef(connected);
+  const wasUp = useRef(connected);
+  useEffect(() => {
+    if (connected && !wasConnected.current && wasUp.current) void reread();
+    wasConnected.current = connected;
+    if (connected) wasUp.current = true;
+  }, [connected, reread]);
 
   const remove = useCallback((ids: string[]) => {
     const gone = new Set(ids);

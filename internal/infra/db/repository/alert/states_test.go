@@ -405,16 +405,32 @@ func TestArchiveEvents(t *testing.T) {
 	}
 
 	// All: up to a time, of one server, never another org's.
-	if n, err := r.ArchiveAll(ctx, org1, srv1, alert.EventResolved, t0.Add(time.Hour), at); err != nil || n != 0 {
+	if n, err := r.ArchiveAll(ctx, org1, srv1, alert.EventResolved, t0.Add(time.Hour), "~", at); err != nil || n != 0 {
 		t.Fatalf("archive all resolved = %d, %v", n, err)
 	}
-	if n, err := r.ArchiveAll(ctx, org1, srv1, alert.EventFired, t0.Add(time.Minute), at); err != nil || n != 2 {
+	if n, err := r.ArchiveAll(ctx, org1, srv1, alert.EventFired, t0.Add(time.Minute), ids[1], at); err != nil || n != 2 {
 		t.Fatalf("archive all srv1 up to t0+1m = %d, %v", n, err)
 	}
-	if n, _ := r.ArchiveAll(ctx, org1, "", "", t0.Add(time.Hour), at); n != 2 {
+	if n, _ := r.ArchiveAll(ctx, org1, "", "", t0.Add(time.Hour), "~", at); n != 2 {
 		t.Fatalf("archive the rest = %d", n)
 	}
 	if active(org1, false) != 0 || active(org1, true) != 4 || active(org2, false) != 1 {
 		t.Fatal("archive all moved the wrong events")
+	}
+
+	// Two events in one second: a cutoff at the first leaves the later one.
+	first := event(r, org1, rule.ID, srv1, "", alert.EventFired, t0.Add(2*time.Hour))
+	second := event(r, org1, rule.ID, srv1, "", alert.EventFired, t0.Add(2*time.Hour))
+	for _, ev := range []alert.Event{first, second} {
+		if err := r.insertEvent(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, _ := r.ArchiveAll(ctx, org1, "", "", first.CreatedAt, first.ID, at); n != 1 {
+		t.Fatalf("archive up to the first of one second = %d", n)
+	}
+	left, _ := r.ListEvents(ctx, alert.EventQuery{OrgID: org1, Limit: 50})
+	if len(left) != 1 || left[0].ID != second.ID {
+		t.Fatalf("left active = %+v", left)
 	}
 }

@@ -7947,6 +7947,9 @@ components:
           type:
           - "null"
           - string
+        up_to_id:
+          description: 'With all: the newest event''s id.'
+          type: string
       type: object
     ArchiveResponse:
       properties:

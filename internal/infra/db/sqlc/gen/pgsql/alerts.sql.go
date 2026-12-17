@@ -14,26 +14,34 @@ import (
 const archiveAlertEvents = `-- name: ArchiveAlertEvents :execrows
 UPDATE alert_events SET archived_at = $1
 WHERE organization_id = $2 AND archived_at IS NULL
-  AND created_at <= $3
-  AND ($4::text = '' OR server_id::text = $4::text)
-  AND ($5::text = '' OR kind = $5::text)
+  AND (alert_events.created_at < $3
+       OR (alert_events.created_at = $3 AND event_id <= $4::text))
+  AND ($5::text = '' OR alert_events.server_id::text = $5::text)
+  AND ($6::text = '' OR kind = $6::text)
+  AND NOT EXISTS (
+    SELECT 1 FROM apps AS a
+    WHERE a.server_id = alert_events.server_id AND a.app_id::text = alert_events.app_id AND a.missing_since IS NOT NULL)
 `
 
 type ArchiveAlertEventsParams struct {
 	ArchivedAt     *types.DateTime
 	OrganizationID string
 	UpTo           types.DateTime
+	UpToID         string
 	ServerID       string
 	Kind           string
 }
 
-// ArchiveAlertEvents archives an org's active events created up to up_to,
-// of one server when server_id is set and of one kind when kind is.
+// ArchiveAlertEvents archives an org's active events up to (up_to,
+// up_to_id) in the history's order, of one server when server_id is set and
+// of one kind when kind is; like the history, it leaves out the events of an
+// app its agent no longer reports.
 func (q *Queries) ArchiveAlertEvents(ctx context.Context, arg ArchiveAlertEventsParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, archiveAlertEvents,
 		arg.ArchivedAt,
 		arg.OrganizationID,
 		arg.UpTo,
+		arg.UpToID,
 		arg.ServerID,
 		arg.Kind,
 	)

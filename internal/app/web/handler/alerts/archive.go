@@ -24,13 +24,15 @@ type Publisher interface {
 }
 
 // ArchiveEventsRequest is the body of POST /api/v1/alerts/archive-events:
-// exactly one of ids, or all with up_to (the created_at of the newest
-// event the user saw, so one that arrived since is not archived unseen),
-// optionally narrowed to a server and a kind.
+// exactly one of ids, or all with up_to and up_to_id (the created_at and id
+// of the newest event the user saw, so one that arrived since, even within
+// the same second, is not archived unseen), optionally narrowed to a server
+// and a kind.
 type ArchiveEventsRequest struct {
 	IDs      []string   `json:"ids" description:"Events to archive (at most 200)."`
 	All      bool       `json:"all" description:"Archive every active event created up to up_to."`
 	UpTo     *time.Time `json:"up_to" description:"With all: the newest event's created_at."`
+	UpToID   string     `json:"up_to_id" description:"With all: the newest event's id."`
 	ServerID string     `json:"server_id" description:"With all: only this server's events."`
 	Kind     string     `json:"kind" enum:",fired,resolved" description:"With all: only fired or only resolved events."`
 }
@@ -66,8 +68,8 @@ func (h *Handler) ArchiveEvents(w http.ResponseWriter, r *http.Request) {
 		webutil.Error(w, "send ids or all, not both", nil)
 		return
 	case req.All:
-		if req.UpTo == nil {
-			webutil.Error(w, "all needs up_to", nil)
+		if req.UpTo == nil || req.UpToID == "" || len(req.UpToID) > 36 {
+			webutil.Error(w, "all needs up_to and up_to_id", nil)
 			return
 		}
 		if req.ServerID != "" {
@@ -84,10 +86,10 @@ func (h *Handler) ArchiveEvents(w http.ResponseWriter, r *http.Request) {
 			webutil.Error(w, "kind must be fired or resolved", nil)
 			return
 		}
-		n, err = h.store.ArchiveAll(r.Context(), orgID, req.ServerID, kind, *req.UpTo, h.now())
+		n, err = h.store.ArchiveAll(r.Context(), orgID, req.ServerID, kind, *req.UpTo, req.UpToID, h.now())
 	default:
-		if req.ServerID != "" || req.UpTo != nil || req.Kind != "" {
-			webutil.Error(w, "server_id, kind and up_to go with all", nil)
+		if req.ServerID != "" || req.UpTo != nil || req.UpToID != "" || req.Kind != "" {
+			webutil.Error(w, "server_id, kind, up_to and up_to_id go with all", nil)
 			return
 		}
 		if !validIDs(w, req.IDs) {

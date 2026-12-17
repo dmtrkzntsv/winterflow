@@ -315,6 +315,8 @@ describe("InboxPage", () => {
       .click(within(within(today).getAllByTestId("event-row")[0]).getByRole("button", { name: "Archive" }));
     await vi.waitFor(() => expect(toastError).toHaveBeenCalled());
     expect(toastError.mock.calls[0][0]).toBe("Could not archive the item");
+    // The item stays listed.
+    expect(within(today).getAllByTestId("event-row")).toHaveLength(2);
   });
 
   it("archives everything the filters show, up to the newest item, after a confirmation", async () => {
@@ -331,7 +333,7 @@ describe("InboxPage", () => {
     await user.click(within(dialog).getByRole("button", { name: "Archive all" }));
     await vi.waitFor(() =>
       expect(api.posted("/api/v1/alerts/archive-events")).toEqual([
-        { all: true, up_to: history[0].created_at, server_id: "s2", kind: "fired" },
+        { all: true, up_to: history[0].created_at, up_to_id: "e1", server_id: "s2", kind: "fired" },
       ]),
     );
   });

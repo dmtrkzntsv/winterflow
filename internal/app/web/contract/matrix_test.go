@@ -227,7 +227,7 @@ var probes = map[string]probe{
 	"GET /api/v1/alerts/get-active": {valid: func(s string) call { return get("/api/v1/alerts/get-active", sq(s)) },
 		malformed: call{Method: http.MethodGet, Path: "/api/v1/alerts/get-active", Query: url.Values{"app_id": {anApp}}, Invalid: true}},
 	"POST /api/v1/alerts/archive-events": {valid: func(s string) call {
-		return post("/api/v1/alerts/archive-events", map[string]any{"all": true, "up_to": "2026-01-01T00:00:00Z", "server_id": s})
+		return post("/api/v1/alerts/archive-events", map[string]any{"all": true, "up_to": "2026-01-01T00:00:00Z", "up_to_id": "x", "server_id": s})
 	}, malformed: post("/api/v1/alerts/archive-events", map[string]any{"ids": []string{"x"}, "all": true})},
 	"POST /api/v1/alerts/restore-events":     {malformed: post("/api/v1/alerts/restore-events", map[string]any{"ids": []string{}})},
 	"POST /api/v1/org/create-user":           {malformed: post("/api/v1/org/create-user", map[string]any{"name": "n", "email": "not-an-email"})},

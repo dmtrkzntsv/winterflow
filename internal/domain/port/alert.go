@@ -62,10 +62,10 @@ type AlertRepository interface {
 	// SetArchived archives or restores an org's events by id and reports
 	// how many changed (another org's ids change nothing).
 	SetArchived(ctx context.Context, orgID string, ids []string, archived bool, at time.Time) (int, error)
-	// ArchiveAll archives an org's active events created up to upTo, of
-	// one server when serverID is set and of one kind when kind is, and
-	// reports how many.
-	ArchiveAll(ctx context.Context, orgID, serverID string, kind alert.EventKind, upTo, at time.Time) (int, error)
+	// ArchiveAll archives an org's active events up to (upTo, upToID) in
+	// the history's order, of one server when serverID is set and of one
+	// kind when kind is, and reports how many.
+	ArchiveAll(ctx context.Context, orgID, serverID string, kind alert.EventKind, upTo time.Time, upToID string, at time.Time) (int, error)
 	SetDeliveries(ctx context.Context, eventID string, ds []alert.Delivery) error
 	// PruneEvents applies the 90-day / 2,000-per-org history bounds.
 	PruneEvents(ctx context.Context, now time.Time) (int64, error)

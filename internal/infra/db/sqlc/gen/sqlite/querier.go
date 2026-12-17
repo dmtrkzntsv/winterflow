@@ -11,8 +11,10 @@ import (
 )
 
 type Querier interface {
-	// ArchiveAlertEvents archives an org's active events created up to up_to,
-	// of one server when server_id is set and of one kind when kind is.
+	// ArchiveAlertEvents archives an org's active events up to (up_to,
+	// up_to_id) in the history's order, of one server when server_id is set and
+	// of one kind when kind is; like the history, it leaves out the events of an
+	// app its agent no longer reports.
 	ArchiveAlertEvents(ctx context.Context, arg ArchiveAlertEventsParams) (int64, error)
 	// A catalog template's next revision from the base the sync read, its
 	// name and metadata, withdrawn_at cleared: 0 rows when another replica

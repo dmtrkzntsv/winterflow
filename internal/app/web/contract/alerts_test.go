@@ -259,12 +259,12 @@ func TestAlertFiresFromMetrics(t *testing.T) {
 	if changed.Changed != 1 {
 		t.Fatalf("restore = %+v", changed)
 	}
-	owner.post(t, "/api/v1/alerts/archive-events", map[string]any{"all": true, "up_to": time.Now().Add(-time.Hour)}).
+	owner.post(t, "/api/v1/alerts/archive-events", map[string]any{"all": true, "up_to": time.Now().Add(-time.Hour), "up_to_id": firedID}).
 		expect(t, http.StatusOK).data(t, &changed)
 	if changed.Changed != 0 {
 		t.Fatalf("archive all before the event = %+v", changed)
 	}
-	owner.post(t, "/api/v1/alerts/archive-events", map[string]any{"all": true, "up_to": time.Now().Add(time.Minute), "server_id": sid}).
+	owner.post(t, "/api/v1/alerts/archive-events", map[string]any{"all": true, "up_to": page.Events[0].CreatedAt, "up_to_id": firedID, "server_id": sid}).
 		expect(t, http.StatusOK).data(t, &changed)
 	if changed.Changed != 1 {
 		t.Fatalf("archive all = %+v", changed)

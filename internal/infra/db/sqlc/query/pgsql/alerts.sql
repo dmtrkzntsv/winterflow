@@ -183,14 +183,20 @@ UPDATE alert_events SET archived_at = sqlc.narg(archived_at)::timestamp
 WHERE organization_id = sqlc.arg(organization_id) AND event_id = sqlc.arg(event_id)::text
   AND ((archived_at IS NULL) = (sqlc.narg(archived_at)::timestamp IS NOT NULL));
 
--- ArchiveAlertEvents archives an org's active events created up to up_to,
--- of one server when server_id is set and of one kind when kind is.
+-- ArchiveAlertEvents archives an org's active events up to (up_to,
+-- up_to_id) in the history's order, of one server when server_id is set and
+-- of one kind when kind is; like the history, it leaves out the events of an
+-- app its agent no longer reports.
 -- name: ArchiveAlertEvents :execrows
 UPDATE alert_events SET archived_at = sqlc.arg(archived_at)
 WHERE organization_id = sqlc.arg(organization_id) AND archived_at IS NULL
-  AND created_at <= sqlc.arg(up_to)
-  AND (sqlc.arg(server_id)::text = '' OR server_id::text = sqlc.arg(server_id)::text)
-  AND (sqlc.arg(kind)::text = '' OR kind = sqlc.arg(kind)::text);
+  AND (alert_events.created_at < sqlc.arg(up_to)
+       OR (alert_events.created_at = sqlc.arg(up_to) AND event_id <= sqlc.arg(up_to_id)::text))
+  AND (sqlc.arg(server_id)::text = '' OR alert_events.server_id::text = sqlc.arg(server_id)::text)
+  AND (sqlc.arg(kind)::text = '' OR kind = sqlc.arg(kind)::text)
+  AND NOT EXISTS (
+    SELECT 1 FROM apps AS a
+    WHERE a.server_id = alert_events.server_id AND a.app_id::text = alert_events.app_id AND a.missing_since IS NOT NULL);
 
 -- name: DeleteAlertEventsBefore :execrows
 DELETE FROM alert_events WHERE created_at < $1;

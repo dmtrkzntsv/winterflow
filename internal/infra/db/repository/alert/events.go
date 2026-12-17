@@ -108,13 +108,13 @@ func (r *Repo) SetArchived(ctx context.Context, orgID string, ids []string, arch
 	return total, err
 }
 
-// ArchiveAll archives the org's active events created up to upTo (of one
-// server when serverID is set, of one kind when kind is) at at, and
-// reports how many.
-func (r *Repo) ArchiveAll(ctx context.Context, orgID, serverID string, kind alert.EventKind, upTo, at time.Time) (int, error) {
+// ArchiveAll archives the org's active events up to (upTo, upToID) in the
+// history's order (of one server when serverID is set, of one kind when kind
+// is, never a missing app's) at at, and reports how many.
+func (r *Repo) ArchiveAll(ctx context.Context, orgID, serverID string, kind alert.EventKind, upTo time.Time, upToID string, at time.Time) (int, error) {
 	ts := stamp(at)
 	n, err := r.q.ArchiveAlertEvents(ctx, r.tx.Querier(ctx), archiveAllParams{
-		ArchivedAt: &ts, OrganizationID: orgID, UpTo: stamp(upTo), ServerID: serverID, Kind: string(kind),
+		ArchivedAt: &ts, OrganizationID: orgID, UpTo: stamp(upTo), UpToID: upToID, ServerID: serverID, Kind: string(kind),
 	})
 	return int(n), err
 }

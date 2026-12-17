@@ -330,4 +330,14 @@ describe("useAlertEvents", () => {
     await waitFor(() => expect(ids()).toEqual(["a1"]));
     expect(api.calls.at(-1)?.query).toBe("?archived=true");
   });
+  it("reads the loaded list again when the page becomes visible", async () => {
+    let active = [event("e1"), event("e2")];
+    const api = fakeAPI({ "/api/v1/alerts/get-events": () => ({ events: active, next_cursor: "" }) });
+    const { result } = renderHook(() => useAlertEvents("all", null));
+    await waitFor(() => expect(result.current.events.map((e) => e.id)).toEqual(["e1", "e2"]));
+    active = [event("e2")];
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    await waitFor(() => expect(result.current.events.map((e) => e.id)).toEqual(["e2"]));
+    expect(api.calls.at(-1)?.query).toBe("?limit=50");
+  });
 });

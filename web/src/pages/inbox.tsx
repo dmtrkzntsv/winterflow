@@ -277,6 +277,7 @@ export default function InboxPage() {
         description={`${ARCHIVE_ALL[show]}${serverId ? " from this server" : ""} moves to Archived, for everyone in your organization. You can restore an item from there; firing alerts keep firing.`}
         confirmLabel="Archive all"
         pendingLabel="Archiving…"
+        destructive={false}
         onConfirm={archiveAll}
       />
     </div>

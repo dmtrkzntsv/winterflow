@@ -14,19 +14,6 @@ vi.mock("sonner", () => ({ toast: { error: (...args: unknown[]) => toastError(..
 // Local times: "today" is Oct 13 at noon in whatever zone the runner uses.
 const NOW = new Date(2026, 9, 13, 12, 0);
 const at = (day: number, hour: number, minute = 0) => new Date(2026, 9, day, hour, minute).toISOString();
-// The user last looked at 11:00 today.
-const SEEN = new Date(2026, 9, 13, 11, 0).getTime();
-
-const markAllRead = vi.fn();
-let unread = 2;
-vi.mock("@/hooks/use-inbox-unread", () => ({
-  useInboxUnread: () => ({
-    count: unread,
-    seenAt: SEEN,
-    isUnread: (createdAt: string) => Date.parse(createdAt) > SEEN,
-    markAllRead,
-  }),
-}));
 let servers = [
   { id: "s1", name: "homelab" },
   { id: "s2", name: "lab" },
@@ -132,16 +119,14 @@ describe("InboxPage", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
-    markAllRead.mockClear();
     toastError.mockClear();
-    unread = 2;
     servers = [
       { id: "s1", name: "homelab" },
       { id: "s2", name: "lab" },
     ];
   });
 
-  it("is org-wide with a way to the notification settings and Mark all as read", async () => {
+  it("is org-wide with a way to the notification settings", async () => {
     renderPage();
     expect(screen.getByRole("heading", { level: 1, name: "Inbox" })).toBeInTheDocument();
     expect(await screen.findByRole("link", { name: /Notification settings/ })).toHaveAttribute(
@@ -149,8 +134,6 @@ describe("InboxPage", () => {
       "/settings/notifications",
     );
     expect(screen.queryByText(/Alerts only show here/)).not.toBeInTheDocument();
-    await userEvent.setup().click(screen.getByRole("button", { name: "Mark all as read" }));
-    expect(markAllRead).toHaveBeenCalled();
   });
 
   it("without a channel, prompts to add one instead of the header link", async () => {
@@ -172,12 +155,6 @@ describe("InboxPage", () => {
     expect(screen.queryByRole("link", { name: /Notification settings/ })).not.toBeInTheDocument();
   });
 
-  it("offers Mark all as read only when something is unread", () => {
-    unread = 0;
-    renderPage();
-    expect(screen.queryByRole("button", { name: "Mark all as read" })).not.toBeInTheDocument();
-  });
-
   it("pins what is firing now above the history", async () => {
     renderPage();
     const firing = await screen.findByRole("region", { name: "Firing now" });
@@ -190,7 +167,7 @@ describe("InboxPage", () => {
     expect(firing.compareDocumentPosition(today) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("groups the history by day in plain words, with delivery notes and unread dots", async () => {
+  it("groups the history by day in plain words, with delivery notes", async () => {
     renderPage();
     const today = await screen.findByRole("region", { name: "Today" });
     const rows = within(today).getAllByTestId("event-row");
@@ -201,15 +178,12 @@ describe("InboxPage", () => {
     expect(rows[0]).toHaveTextContent("Website is downhomelab · ");
     expect(rows[0]).toHaveTextContent("Sent to Ops");
     expect(within(rows[0]).getByRole("img", { name: "Fired" })).toBeInTheDocument();
-    expect(within(rows[0]).getByRole("img", { name: "Unread" })).toBeInTheDocument();
 
     expect(within(rows[1]).getByRole("link", { name: "homelab CPU back to 41%" })).toHaveAttribute("href", "/server/s1/monitoring");
     expect(within(rows[1]).getByRole("img", { name: "Resolved" })).toBeInTheDocument();
     expect(rows[1]).not.toHaveTextContent("homelab ·");
     // Sent nowhere: the row says nothing about it.
     expect(rows[1]).not.toHaveTextContent("Only in the Inbox");
-    // Newer than the last visit, but a resolution is no news: no dot.
-    expect(within(rows[1]).queryByRole("img", { name: "Unread" })).not.toBeInTheDocument();
 
     const yesterday = screen.getByRole("region", { name: "Yesterday" });
     const failed = within(yesterday).getByText("Sent to Ops · Couldn't send to Mail");
@@ -349,8 +323,6 @@ describe("InboxPage", () => {
     expect(screen.queryByRole("region", { name: "Firing now" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Archive all" })).not.toBeInTheDocument();
     const row = within(today).getByTestId("event-row");
-    // Archived items are never unread.
-    expect(within(row).queryByRole("img", { name: "Unread" })).not.toBeInTheDocument();
     await userEvent.setup().click(within(row).getByRole("button", { name: "Restore" }));
     expect(api.posted("/api/v1/alerts/restore-events")).toEqual([{ ids: ["a1"] }]);
   });
@@ -405,10 +377,8 @@ describe("InboxPage", () => {
     expect(within(resolved).getByRole("link", { name: `Resolved: ${ingressDown.title}` })).toBeInTheDocument();
     expect(within(resolved).getByRole("img", { name: "Resolved" })).toHaveClass("text-status-ok");
     expect(resolved).toHaveTextContent("homelab · Ingress · ");
-    expect(within(resolved).queryByRole("img", { name: "Unread" })).not.toBeInTheDocument();
-    // The start of a warning: its own amber mark, unread like an alert.
+    // The start of a warning: its own amber mark.
     expect(within(started).getByRole("link", { name: ingressDown.title })).toBeInTheDocument();
     expect(within(started).getByRole("img", { name: "Warning" })).toHaveClass("text-status-warn");
-    expect(within(started).getByRole("img", { name: "Unread" })).toBeInTheDocument();
   });
 });

@@ -82,6 +82,23 @@ func (q *Queries) ClearServerAppDiskAlertStates(ctx context.Context, serverID st
 	return err
 }
 
+const countActiveAlertEvents = `-- name: CountActiveAlertEvents :one
+SELECT COUNT(*) FROM alert_events
+WHERE organization_id = ?1 AND archived_at IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM apps AS a
+    WHERE a.server_id = alert_events.server_id AND a.app_id = alert_events.app_id AND a.missing_since IS NOT NULL)
+`
+
+// CountActiveAlertEvents counts an org's active (not archived) events the
+// history lists, every server's: the Inbox's badge.
+func (q *Queries) CountActiveAlertEvents(ctx context.Context, organizationID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countActiveAlertEvents, organizationID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countFiringAlertsByServer = `-- name: CountFiringAlertsByServer :many
 SELECT s.server_id, COUNT(*) AS firing
 FROM alert_states AS s

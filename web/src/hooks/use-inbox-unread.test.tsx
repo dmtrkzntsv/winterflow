@@ -1,6 +1,5 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   NotificationsContext,
@@ -11,19 +10,10 @@ import {
 import { InboxUnreadProvider } from "@/context/inbox-unread-context";
 import { ProfileContext, type ProfileContextValue } from "@/context/profile-context-base";
 import { useInboxUnread } from "@/hooks/use-inbox-unread";
-import { inboxSeenKey, readInboxSeen } from "@/lib/inbox";
 import { fakeAPI } from "@/test/fake-api";
-import { flushPending } from "@/test/flush";
 
 function Probe() {
-  const { count, isUnread, markAllRead } = useInboxUnread();
-  return (
-    <div>
-      <span data-testid="count">{count}</span>
-      <span data-testid="new">{String(isUnread("2026-10-13T11:00:00Z"))}</span>
-      <button onClick={markAllRead}>read</button>
-    </div>
-  );
+  return <span data-testid="count">{useInboxUnread().count}</span>;
 }
 
 function Second() {
@@ -77,144 +67,71 @@ function setVisibility(state: "visible" | "hidden") {
   document.dispatchEvent(new Event("visibilitychange"));
 }
 
-const event = (id: string, at: string, kind = "fired") => ({ id, created_at: at, kind });
+const page = (active: number) => ({ events: [], next_cursor: "", active });
 const count = () => screen.getByTestId("count");
 
 describe("useInboxUnread", () => {
-  beforeEach(() => localStorage.clear());
   afterEach(() => vi.unstubAllGlobals());
 
-  it("counts the events newer than the user's last visit", async () => {
-    localStorage.setItem(inboxSeenKey("u1"), String(Date.parse("2026-10-13T10:00:00Z")));
-    fakeAPI({
-      "/api/v1/alerts/get-events": {
-        events: [event("e1", "2026-10-13T11:00:00Z"), event("e2", "2026-10-13T09:00:00Z")],
-        next_cursor: "",
-      },
-    });
+  it("counts the active Inbox items the API reports", async () => {
+    const api = fakeAPI({ "/api/v1/alerts/get-events": page(3) });
     renderProbe();
-    await waitFor(() => expect(count()).toHaveTextContent("1"));
-    expect(screen.getByTestId("new")).toHaveTextContent("true");
-  });
-
-  it("counts a firing, not its resolution", async () => {
-    localStorage.setItem(inboxSeenKey("u1"), String(Date.parse("2026-10-13T10:00:00Z")));
-    fakeAPI({
-      "/api/v1/alerts/get-events": {
-        events: [
-          event("e2", "2026-10-13T11:30:00Z", "resolved"),
-          event("e1", "2026-10-13T11:00:00Z"),
-        ],
-        next_cursor: "",
-      },
-    });
-    renderProbe();
-    await waitFor(() => expect(count()).toHaveTextContent("1"));
+    await waitFor(() => expect(count()).toHaveTextContent("3"));
+    // One event is enough: only the count is wanted.
+    expect(new URLSearchParams(api.calls[0].query).get("limit")).toBe("1");
   });
 
   it("serves every consumer from one read, also when an alert fires", async () => {
-    localStorage.setItem(inboxSeenKey("u1"), "0");
-    let events = [event("e1", "2026-10-13T11:00:00Z")];
-    const api = fakeAPI({ "/api/v1/alerts/get-events": () => ({ events, next_cursor: "" }) });
+    let active = 1;
+    const api = fakeAPI({ "/api/v1/alerts/get-events": () => page(active) });
     const { emit } = renderProbe();
     await waitFor(() => expect(count()).toHaveTextContent("1"));
     expect(screen.getByTestId("count2")).toHaveTextContent("1");
     expect(api.calls).toHaveLength(1);
-    events = [event("e2", "2026-10-13T11:05:00Z"), ...events];
+    active = 2;
     emit({ type: "alert", ref: "" });
     await waitFor(() => expect(screen.getByTestId("count2")).toHaveTextContent("2"));
     expect(api.calls).toHaveLength(2);
   });
 
-  it("starts from now on a first visit instead of counting old history", async () => {
-    const api = fakeAPI({
-      "/api/v1/alerts/get-events": { events: [event("e1", "2020-01-01T00:00:00Z")], next_cursor: "" },
-    });
-    renderProbe();
-    await waitFor(() => expect(readInboxSeen("u1")).not.toBeNull());
-    // Let the events arrive before asserting that they aren't counted.
-    await waitFor(() => expect(api.calls).toHaveLength(1));
-    await flushPending();
-    expect(count()).toHaveTextContent("0");
-  });
-
-  it("marks everything read, even an event stamped ahead of this browser's clock", async () => {
-    localStorage.setItem(inboxSeenKey("u1"), "0");
-    fakeAPI({ "/api/v1/alerts/get-events": { events: [event("e1", "2999-01-01T00:00:00Z")], next_cursor: "" } });
-    renderProbe();
-    await waitFor(() => expect(count()).toHaveTextContent("1"));
-    await userEvent.setup().click(screen.getByRole("button", { name: "read" }));
-    expect(count()).toHaveTextContent("0");
-  });
-
-  it("follows a mark made in another tab", async () => {
-    localStorage.setItem(inboxSeenKey("u1"), "0");
-    fakeAPI({ "/api/v1/alerts/get-events": { events: [event("e1", "2026-10-13T11:00:00Z")], next_cursor: "" } });
-    renderProbe();
-    await waitFor(() => expect(count()).toHaveTextContent("1"));
-    act(() => {
-      localStorage.setItem(inboxSeenKey("u1"), String(Date.parse("2027-01-01T00:00:00Z")));
-      window.dispatchEvent(new StorageEvent("storage", { key: inboxSeenKey("u1") }));
-    });
-    expect(count()).toHaveTextContent("0");
-  });
-
-  it("counts as unread", async () => {
-    localStorage.setItem(inboxSeenKey("u1"), String(Date.parse("2026-10-13T10:00:00Z")));
-    let events: Record<string, unknown>[] = [];
-    fakeAPI({ "/api/v1/alerts/get-events": () => ({ events, next_cursor: "" }) });
+  it("reads again on a settings problem or an archive", async () => {
+    let active = 0;
+    fakeAPI({ "/api/v1/alerts/get-events": () => page(active) });
     const { emit } = renderProbe();
     await waitFor(() => expect(count()).toHaveTextContent("0"));
     // Another API process recorded the problems: only server_settings comes here.
-    const problem = { rule_id: "", metric: "settings.ingress", server_id: "s1", app_id: "" };
-    events = [
-      { ...problem, ...event("p2", "2026-10-13T11:05:00Z"), severity: "warning" },
-      { ...problem, ...event("p1", "2026-10-13T11:00:00Z"), severity: "error" },
-    ];
+    active = 2;
     emit({ type: "server_settings", ref: "", payload: { server_id: "s1" } });
     await waitFor(() => expect(count()).toHaveTextContent("2"));
+    active = 0;
+    emit({ type: "inbox", ref: "", payload: { archived: 2, restored: 0 } });
+    await waitFor(() => expect(count()).toHaveTextContent("0"));
   });
 
   it("reads again when the stream comes back or the page is visible", async () => {
-    localStorage.setItem(inboxSeenKey("u1"), "0");
-    let events: ReturnType<typeof event>[] = [];
-    const api = fakeAPI({ "/api/v1/alerts/get-events": () => ({ events, next_cursor: "" }) });
+    let active = 0;
+    const api = fakeAPI({ "/api/v1/alerts/get-events": () => page(active) });
     const { setConnected } = renderProbe();
     await waitFor(() => expect(api.calls).toHaveLength(1));
-    events = [event("e1", "2026-10-13T11:00:00Z")];
+    active = 1;
     setConnected(false);
     setConnected(true);
     await waitFor(() => expect(count()).toHaveTextContent("1"));
     expect(api.calls).toHaveLength(2);
-    events = [event("e2", "2026-10-13T11:05:00Z"), ...events];
+    active = 2;
     setVisibility("hidden");
     setVisibility("visible");
     await waitFor(() => expect(count()).toHaveTextContent("2"));
     expect(api.calls).toHaveLength(3);
   });
 
-  it("re-reads the events when an alert fires", async () => {
-    localStorage.setItem(inboxSeenKey("u1"), "0");
-    let events: ReturnType<typeof event>[] = [];
-    fakeAPI({ "/api/v1/alerts/get-events": () => ({ events, next_cursor: "" }) });
-    const { emit } = renderProbe();
-    await waitFor(() => expect(count()).toHaveTextContent("0"));
-    events = [event("e1", "2026-10-13T11:00:00Z")];
-    emit({ type: "alert", ref: "" });
-    await waitFor(() => expect(count()).toHaveTextContent("1"));
-  });
-
-  it("drops the previous user's events while the next user's load", async () => {
-    localStorage.setItem(inboxSeenKey("u1"), "0");
-    localStorage.setItem(inboxSeenKey("u2"), "0");
+  it("drops the previous user's count while the next user's loads", async () => {
     let release: () => void = () => {};
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
     let slow = false;
-    const fetchMock = fakeAPI({
-      "/api/v1/alerts/get-events": () => ({ events: [event("e1", "2026-10-13T11:00:00Z")], next_cursor: "" }),
-    }).fetchMock;
+    const fetchMock = fakeAPI({ "/api/v1/alerts/get-events": () => page(1) }).fetchMock;
     const fast = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation(async (url, init) => {
       if (slow) await gate;
@@ -229,20 +146,19 @@ describe("useInboxUnread", () => {
     await waitFor(() => expect(count()).toHaveTextContent("1"));
   });
 
-  it("reads as nothing unread outside the provider", () => {
+  it("counts nothing outside the provider", () => {
     render(<Second />);
     expect(screen.getByTestId("count2")).toHaveTextContent("0");
   });
 
   it("counts nothing and reads nothing without a signed-in user", () => {
-    const api = fakeAPI({ "/api/v1/alerts/get-events": { events: [], next_cursor: "" } });
+    const api = fakeAPI({ "/api/v1/alerts/get-events": page(0) });
     renderProbe(null);
     expect(count()).toHaveTextContent("0");
     expect(api.calls).toHaveLength(0);
   });
 
-  it("keeps quiet when the events can't be read", async () => {
-    localStorage.setItem(inboxSeenKey("u1"), "0");
+  it("keeps quiet when the count can't be read", async () => {
     const api = fakeAPI({ "/api/v1/alerts/get-events": new Error("down") });
     renderProbe();
     await waitFor(() => expect(api.calls).toHaveLength(1));

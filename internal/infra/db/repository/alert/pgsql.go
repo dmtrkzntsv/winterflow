@@ -303,3 +303,7 @@ func (pgsqlQuerier) SetAlertEventArchived(ctx context.Context, db backend.DBTX, 
 func (pgsqlQuerier) ArchiveAlertEvents(ctx context.Context, db backend.DBTX, p archiveAllParams) (int64, error) {
 	return pgsqlgen.New(db).ArchiveAlertEvents(ctx, pgsqlgen.ArchiveAlertEventsParams(p))
 }
+
+func (pgsqlQuerier) CountActiveAlertEvents(ctx context.Context, db backend.DBTX, orgID string) (int64, error) {
+	return pgsqlgen.New(db).CountActiveAlertEvents(ctx, orgID)
+}

@@ -7,17 +7,9 @@ import { entryPath, isProblem, isWarning, sinceText, type ActiveAlert, type Aler
 import { activeTitle, deliveryNote, eventTitle, placeText } from "@/lib/alert-text";
 import { formatClock } from "@/lib/kpi";
 
-// The slot at the far left holds the unread dot, so titles line up whether
-// or not a row is unread.
-function Lead({ unread, children }: { unread: boolean; children: ReactNode }) {
-  return (
-    <div className="flex items-center gap-2">
-      <span className="flex w-2 shrink-0 items-center">
-        {unread ? <span role="img" aria-label="Unread" className="size-2 rounded-full bg-primary" /> : null}
-      </span>
-      <span className="flex size-5 shrink-0 items-center justify-center">{children}</span>
-    </div>
-  );
+// Lead is a row's mark, in a fixed slot so titles line up.
+function Lead({ children }: { children: ReactNode }) {
+  return <span className="flex size-5 shrink-0 items-center justify-center">{children}</span>;
 }
 
 // StartMark is the mark of something that started: a red alert mark for
@@ -43,21 +35,20 @@ function Where({ place, children }: { place: string; children: ReactNode }) {
   );
 }
 
-// EventRow is one history event: the unread dot at the far left (a firing
-// newer than the last visit, with a bold title), a red alert mark (fired)
+// EventRow is one history event: a red alert mark (fired)
 // or a green check (resolved) in one slot, the plain title (naming the app
 // or server), the app's server and the time, and where it was sent on the
 // right (nothing when it went nowhere: the page says that once). The title
 // link covers the row and opens the target. action (the Inbox's Archive or
 // Restore button) sits at the end of the row, above the link.
-export function EventRow({ event, unread, action }: { event: AlertEvent; unread: boolean; action?: ReactNode }) {
+export function EventRow({ event, action }: { event: AlertEvent; action?: ReactNode }) {
   const note = deliveryNote(event.deliveries);
   return (
     <Row
       testId="event-row"
       to={entryPath(event)}
       leading={
-        <Lead unread={unread}>
+        <Lead>
           {event.kind === "fired" ? (
             <StartMark entry={event} label="Fired" />
           ) : (
@@ -65,7 +56,7 @@ export function EventRow({ event, unread, action }: { event: AlertEvent; unread:
           )}
         </Lead>
       }
-      title={<span className={unread ? "font-semibold" : undefined}>{eventTitle(event)}</span>}
+      title={eventTitle(event)}
       description={
         <>
           <Where place={placeText(event)}>
@@ -110,7 +101,7 @@ export function FiringRow({ alert, now }: { alert: ActiveAlert; now: number }) {
       testId="firing-row"
       to={entryPath(alert)}
       leading={
-        <Lead unread={false}>
+        <Lead>
           <StartMark entry={alert} label="Firing" />
         </Lead>
       }

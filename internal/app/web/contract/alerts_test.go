@@ -229,7 +229,7 @@ func TestAlertFiresFromMetrics(t *testing.T) {
 	// Archiving moves the event out of the active history into the
 	// archived one and back; all archives up to up_to only.
 	owner.get(t, "/api/v1/alerts/get-events", nil).expect(t, http.StatusOK).data(t, &page)
-	if len(page.Events) != 1 {
+	if len(page.Events) != 1 || page.Active != 1 {
 		t.Fatalf("history = %+v", page)
 	}
 	firedID := page.Events[0].ID
@@ -243,7 +243,7 @@ func TestAlertFiresFromMetrics(t *testing.T) {
 		t.Fatalf("archive = %+v", changed)
 	}
 	owner.get(t, "/api/v1/alerts/get-events", nil).expect(t, http.StatusOK).data(t, &page)
-	if len(page.Events) != 0 {
+	if len(page.Events) != 0 || page.Active != 0 {
 		t.Fatalf("active after archive = %+v", page)
 	}
 	owner.get(t, "/api/v1/alerts/get-events", url.Values{"archived": {"true"}}).expect(t, http.StatusOK).data(t, &page)

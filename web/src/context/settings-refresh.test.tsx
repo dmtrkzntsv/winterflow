@@ -15,7 +15,6 @@ import { useServers } from "@/context/use-servers";
 import { useAlertEvents } from "@/hooks/use-alert-events";
 import { useActiveAlerts } from "@/hooks/use-alerts";
 import { useInboxUnread } from "@/hooks/use-inbox-unread";
-import { inboxSeenKey } from "@/lib/inbox";
 
 vi.mock("@/context/use-auth", () => ({ useAuth: () => ({ isAuthenticated: true }) }));
 
@@ -38,7 +37,7 @@ function answer(path: string): unknown {
     return { success: true, data: { servers: [{ id: "s1", organization_id: "o", name: "homelab", created_at: "", last_seen_at: null, features: { ingress: api.ingress } }] } };
   }
   if (path.endsWith("/get-servers-status")) return { data: { servers: [] } };
-  if (path.endsWith("/get-events")) return { data: { events: api.events, next_cursor: "" } };
+  if (path.endsWith("/get-events")) return { data: { events: api.events, next_cursor: "", active: api.events.length } };
   if (path.endsWith("/get-active")) return { data: api.active };
   return { data: null };
 }
@@ -91,7 +90,6 @@ const count = (suffix: string) => calls.filter((c) => c.endsWith(suffix)).length
 describe("a server_settings event", () => {
   beforeEach(() => {
     localStorage.clear();
-    localStorage.setItem(inboxSeenKey("u1"), "0");
     api = { ingress: false, events: [], active: [] };
     calls = [];
     hold = null;

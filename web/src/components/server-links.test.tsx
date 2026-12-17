@@ -39,7 +39,7 @@ vi.mock("@/context/use-apps", () => ({
   }),
 }));
 vi.mock("@/hooks/use-inbox-unread", () => ({
-  useInboxUnread: () => ({ count: 0, seenAt: 0, isUnread: () => false, markAllRead: () => {} }),
+  useInboxUnread: () => ({ count: 0 }),
 }));
 // NavUser needs the account contexts; it has its own test.
 vi.mock("@/components/nav-user", () => ({ NavUser: () => null }));

@@ -195,3 +195,7 @@ func (sqliteQuerier) SetAlertEventArchived(ctx context.Context, db backend.DBTX,
 func (sqliteQuerier) ArchiveAlertEvents(ctx context.Context, db backend.DBTX, p archiveAllParams) (int64, error) {
 	return sqlitegen.New(db).ArchiveAlertEvents(ctx, p)
 }
+
+func (sqliteQuerier) CountActiveAlertEvents(ctx context.Context, db backend.DBTX, orgID string) (int64, error) {
+	return sqlitegen.New(db).CountActiveAlertEvents(ctx, orgID)
+}

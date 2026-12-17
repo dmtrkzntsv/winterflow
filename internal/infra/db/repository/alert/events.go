@@ -122,6 +122,13 @@ func (r *Repo) ArchiveAll(ctx context.Context, orgID, serverID string, kind aler
 	return int(n), err
 }
 
+// CountActive counts the org's active events the history lists (every
+// server's, never a missing app's).
+func (r *Repo) CountActive(ctx context.Context, orgID string) (int, error) {
+	n, err := r.q.CountActiveAlertEvents(ctx, r.tx.Querier(ctx), orgID)
+	return int(n), err
+}
+
 // SetDeliveries records an event's per-channel outcomes.
 func (r *Repo) SetDeliveries(ctx context.Context, eventID string, ds []alert.Delivery) error {
 	if ds == nil {

@@ -393,6 +393,9 @@ func TestArchiveEvents(t *testing.T) {
 	if n, _ := r.SetArchived(ctx, org1, []string{ids[0]}, true, at); n != 0 {
 		t.Fatalf("archive again = %d", n)
 	}
+	if n, err := r.CountActive(ctx, org1); err != nil || n != 3 {
+		t.Fatalf("active = %d, %v", n, err)
+	}
 	if active(org1, false) != 3 || active(org1, true) != 1 || active(org2, false) != 1 {
 		t.Fatal("archive by id moved the wrong events")
 	}

@@ -198,6 +198,15 @@ WHERE organization_id = sqlc.arg(organization_id) AND archived_at IS NULL
     SELECT 1 FROM apps AS a
     WHERE a.server_id = alert_events.server_id AND a.app_id = alert_events.app_id AND a.missing_since IS NOT NULL);
 
+-- CountActiveAlertEvents counts an org's active (not archived) events the
+-- history lists, every server's: the Inbox's badge.
+-- name: CountActiveAlertEvents :one
+SELECT COUNT(*) FROM alert_events
+WHERE organization_id = sqlc.arg(organization_id) AND archived_at IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM apps AS a
+    WHERE a.server_id = alert_events.server_id AND a.app_id = alert_events.app_id AND a.missing_since IS NOT NULL);
+
 -- name: DeleteAlertEventsBefore :execrows
 DELETE FROM alert_events WHERE created_at < ?;
 

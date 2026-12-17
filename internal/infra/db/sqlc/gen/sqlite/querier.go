@@ -46,6 +46,9 @@ type Querier interface {
 	// Single use: the DELETE is the read, so two callbacks presenting one state
 	// cannot both get the row.
 	ConsumeOAuthLoginState(ctx context.Context, stateHash string) (OauthLoginState, error)
+	// CountActiveAlertEvents counts an org's active (not archived) events the
+	// history lists, every server's: the Inbox's badge.
+	CountActiveAlertEvents(ctx context.Context, organizationID string) (int64, error)
 	CountActiveHubCertificatesByHub(ctx context.Context, hubID string) (int64, error)
 	CountFiringAlertsByServer(ctx context.Context) ([]CountFiringAlertsByServerRow, error)
 	CountHubCertificatesByHub(ctx context.Context, hubID string) (int64, error)

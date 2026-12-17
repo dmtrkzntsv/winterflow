@@ -9450,6 +9450,8 @@ components:
       type: object
     EventsResponse:
       properties:
+        active:
+          type: integer
         events:
           items:
             $ref: '#/components/schemas/Event'
@@ -9461,6 +9463,7 @@ components:
       required:
       - events
       - next_cursor
+      - active
       type: object
     ExecEnv:
       properties:

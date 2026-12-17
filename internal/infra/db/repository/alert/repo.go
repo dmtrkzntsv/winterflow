@@ -106,6 +106,7 @@ type querier interface {
 	ListAlertEvents(ctx context.Context, db backend.DBTX, p listEventsParams) ([]eventRow, error)
 	SetAlertEventArchived(ctx context.Context, db backend.DBTX, p setArchivedParam) (int64, error)
 	ArchiveAlertEvents(ctx context.Context, db backend.DBTX, p archiveAllParams) (int64, error)
+	CountActiveAlertEvents(ctx context.Context, db backend.DBTX, orgID string) (int64, error)
 	DeleteAlertEventsBefore(ctx context.Context, db backend.DBTX, before types.DateTime) (int64, error)
 	ListOversizedAlertOrganizations(ctx context.Context, db backend.DBTX) ([]string, error)
 	GetAlertEventTrimCutoff(ctx context.Context, db backend.DBTX, p cutoffParams) (cutoffRow, error)

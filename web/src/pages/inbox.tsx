@@ -17,7 +17,6 @@ import { useServers } from "@/context/use-servers";
 import { useAlertChannels } from "@/hooks/use-alert-channels";
 import { useAlertEvents, type EventKindFilter } from "@/hooks/use-alert-events";
 import { alertsPost, useActiveAlerts } from "@/hooks/use-alerts";
-import { useInboxUnread } from "@/hooks/use-inbox-unread";
 import { useNow } from "@/hooks/use-now";
 import { useTabParam } from "@/hooks/use-tab-param";
 import { groupByDay } from "@/lib/alert-text";
@@ -55,21 +54,20 @@ const FILTER_ITEM =
   "h-10 min-w-0 rounded-md px-3 sm:h-[30px] text-xs font-medium text-muted-foreground hover:bg-transparent hover:text-foreground data-[state=on]:bg-background dark:data-[state=on]:bg-foreground/15 data-[state=on]:text-foreground data-[state=on]:shadow-sm";
 
 // InboxPage is /inbox, org-wide (spec §5): what is firing now pinned on top,
-// then the alert history grouped by day, newest first, with unread dots
-// (a firing newer than the user's last "Mark all as read", kept in this
-// browser; the unread state is the shell's, shared with the sidebar badge).
+// then the alert history grouped by day, newest first. Like twillingate's
+// inbox it has no read state: the sidebar badge counts the items on Active.
 // Filters: All / Firing / Resolved, and a server filter when there are
 // several servers. Two tabs, Active and Archived (?show=archived): an item
 // archives (or restores) with one click, for the whole organization, and
 // Active has Archive all (what the filters show, up to the newest item
 // listed) behind a confirmation. Archiving an event never ends its alert:
 // what is firing now stays pinned on Active (Archived has no such section).
-// Archived items never count as unread. The way to the notification settings is one link: in
-// the header once a channel exists; without one, a prompt to add a channel
-// (in the empty state when there is nothing to list, else under the header).
+// Archived items leave the badge's count. The way to the notification
+// settings is one link: in the header once a channel exists; without one, a
+// prompt to add a channel (in the empty state when there is nothing to
+// list, else under the header).
 export default function InboxPage() {
   const { servers } = useServers();
-  const { count, isUnread, markAllRead } = useInboxUnread();
   const [tab, setTab] = useTabParam<Tab>(TABS, "active", { param: "show" });
   const archived = tab === "archived";
   const [show, setShow] = useState<EventKindFilter>("all");
@@ -159,11 +157,6 @@ export default function InboxPage() {
         subtitle="Alerts and settings problems from every server. Archive an item once it is handled."
         actions={
           <>
-            {count > 0 ? (
-              <Button variant="outline" size="sm" className="max-sm:h-10" onClick={markAllRead}>
-                Mark all as read
-              </Button>
-            ) : null}
             {settingsLink ? (
               <Button asChild variant="ghost" size="sm" className="max-sm:h-10">
                 <Link to={settingsPath("notifications")}>
@@ -254,7 +247,6 @@ export default function InboxPage() {
                   <EventRow
                     key={ev.id}
                     event={ev}
-                    unread={!archived && ev.kind === "fired" && isUnread(ev.created_at)}
                     action={
                       <Button
                         variant="ghost"

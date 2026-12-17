@@ -273,6 +273,24 @@ func TestAlertFiresFromMetrics(t *testing.T) {
 		expect(t, http.StatusBadRequest)
 	owner.do(t, call{Method: http.MethodPost, Path: "/api/v1/alerts/archive-events", Body: map[string]any{"all": true}}).
 		expect(t, http.StatusBadRequest)
+	tooMany := make([]string, 201)
+	for i := range tooMany {
+		tooMany[i] = "x"
+	}
+	for name, c := range map[string]call{
+		"bad kind":         {Method: http.MethodPost, Path: "/api/v1/alerts/archive-events", Body: map[string]any{"all": true, "up_to": time.Now(), "up_to_id": firedID, "kind": "bogus"}},
+		"server with ids":  {Method: http.MethodPost, Path: "/api/v1/alerts/archive-events", Body: map[string]any{"ids": []string{firedID}, "server_id": sid}},
+		"no ids":           {Method: http.MethodPost, Path: "/api/v1/alerts/archive-events", Body: map[string]any{}},
+		"too many ids":     {Method: http.MethodPost, Path: "/api/v1/alerts/archive-events", Body: map[string]any{"ids": tooMany}},
+		"long id":          {Method: http.MethodPost, Path: "/api/v1/alerts/restore-events", Body: map[string]any{"ids": []string{strings.Repeat("x", 37)}}},
+		"archive not JSON": {Method: http.MethodPost, Path: "/api/v1/alerts/archive-events", Body: "{"},
+		"restore not JSON": {Method: http.MethodPost, Path: "/api/v1/alerts/restore-events", Body: "{"},
+	} {
+		c.Invalid = true
+		if got := owner.do(t, c); got.Status != http.StatusBadRequest {
+			t.Errorf("%s: status %d", name, got.Status)
+		}
+	}
 	// Another organization's member changes nothing.
 	mallory, _ := e.foreignClient(t)
 	owner.post(t, "/api/v1/alerts/restore-events", map[string]any{"ids": []string{firedID}}).expect(t, http.StatusOK)

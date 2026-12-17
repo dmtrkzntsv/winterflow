@@ -1,6 +1,8 @@
+import type { ReactNode } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { NotificationsContext, type NotificationsContextValue } from "@/context/notifications-context-base";
 import { useAlertEvents, type EventKindFilter } from "@/hooks/use-alert-events";
 import type { AlertEvent } from "@/lib/alerts";
 import { fakeAPI } from "@/test/fake-api";
@@ -400,5 +402,33 @@ describe("useAlertEvents", () => {
     act(() => result.current.loadMore());
     await waitFor(() => expect(result.current.events).toHaveLength(258));
     expect(new Set(result.current.events.map((e) => e.id)).size).toBe(258);
+  });
+
+  it("reads again whenever the stream connects, the first time too", async () => {
+    let page = [event("e1")];
+    const api = fakeAPI({ "/api/v1/alerts/get-events": () => ({ events: page, next_cursor: "" }) });
+    let connected = false;
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <NotificationsContext.Provider
+        value={{ connected, subscribe: () => () => {}, waitFor: () => new Promise(() => {}) } as unknown as NotificationsContextValue}
+      >
+        {children}
+      </NotificationsContext.Provider>
+    );
+    const { result, rerender } = renderHook(() => useAlertEvents("all", null), { wrapper });
+    const ids = () => result.current.events.map((e) => e.id);
+    await waitFor(() => expect(ids()).toEqual(["e1"]));
+    // Archived by another member before the stream first opened.
+    page = [];
+    connected = true;
+    rerender();
+    await waitFor(() => expect(ids()).toEqual([]));
+    page = [event("e2")];
+    connected = false;
+    rerender();
+    connected = true;
+    rerender();
+    await waitFor(() => expect(ids()).toEqual(["e2"]));
+    expect(api.calls).toHaveLength(3);
   });
 });

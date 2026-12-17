@@ -28,14 +28,14 @@ function profileOf(userId: string | null) {
   } as ProfileContextValue;
 }
 
-function renderProbe(userId: string | null = "u1") {
+function renderProbe(userId: string | null = "u1", up = true) {
   const handlers = new Set<NotificationHandler>();
   const subscribe = (h: NotificationHandler) => {
     handlers.add(h);
     return () => handlers.delete(h);
   };
   const waitFor = vi.fn();
-  let connected = true;
+  let connected = up;
   let user = userId;
   const tree = (id: string | null) => (
     <NotificationsContext.Provider value={{ connected, subscribe, waitFor } as unknown as NotificationsContextValue}>
@@ -123,6 +123,18 @@ describe("useInboxUnread", () => {
     setVisibility("visible");
     await waitFor(() => expect(count()).toHaveTextContent("2"));
     expect(api.calls).toHaveLength(3);
+  });
+
+  it("reads again when the first connection opens after the first read", async () => {
+    let active = 0;
+    const api = fakeAPI({ "/api/v1/alerts/get-events": () => page(active) });
+    const { setConnected } = renderProbe("u1", false);
+    await waitFor(() => expect(api.calls).toHaveLength(1));
+    // An archive between the read and the stream's first connection.
+    active = 4;
+    setConnected(true);
+    await waitFor(() => expect(count()).toHaveTextContent("4"));
+    expect(api.calls).toHaveLength(2);
   });
 
   it("drops the previous user's count while the next user's loads", async () => {

@@ -21,6 +21,7 @@ import { useNow } from "@/hooks/use-now";
 import { useTabParam } from "@/hooks/use-tab-param";
 import { groupByDay } from "@/lib/alert-text";
 import { activeKey, type AlertEvent } from "@/lib/alerts";
+import { upToCutoff } from "@/lib/inbox";
 import { settingsPath } from "@/lib/routes";
 
 const ALL_SERVERS = "all";
@@ -141,7 +142,7 @@ export default function InboxPage() {
         ...(serverId ? { server_id: serverId } : {}),
         ...(show !== "all" ? { kind: show } : {}),
       });
-      remove(events.filter((e) => e.created_at <= newest.created_at).map((e) => e.id));
+      remove(events.filter((e) => upToCutoff(e, newest)).map((e) => e.id));
     } catch (e) {
       toast.error("Could not archive the items", { description: e instanceof Error ? e.message : undefined });
       throw e;

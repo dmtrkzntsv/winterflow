@@ -62,14 +62,12 @@ export function useInboxUnreadState(): InboxUnread {
     };
   }, [userId, subscribe]);
 
-  // A stream that comes back may have missed events; its first connection
-  // follows the read on mount.
+  // A stream that connects may have missed events: one that comes back
+  // after a drop, and a first one that opened after the read on mount.
   const wasConnected = useRef(connected);
-  const wasUp = useRef(connected);
   useEffect(() => {
-    if (connected && !wasConnected.current && wasUp.current) readRef.current?.();
+    if (connected && !wasConnected.current) readRef.current?.();
     wasConnected.current = connected;
-    if (connected) wasUp.current = true;
   }, [connected]);
 
   return { count: loaded && loaded.userId === userId ? loaded.count : 0 };

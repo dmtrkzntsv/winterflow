@@ -241,14 +241,13 @@ export function useAlertEvents(kind: EventKindFilter, serverId: string | null, a
     document.addEventListener("visibilitychange", onVisible);
     return () => document.removeEventListener("visibilitychange", onVisible);
   }, [reread]);
-  // A stream that comes back may have missed notices; its first
-  // connection follows the first page.
+  // A stream that connects may have missed notices: one that comes back
+  // after a drop, and a first one that opened after the first page was
+  // read (SSE keeps nothing for a browser that is not connected).
   const wasConnected = useRef(connected);
-  const wasUp = useRef(connected);
   useEffect(() => {
-    if (connected && !wasConnected.current && wasUp.current) void reread();
+    if (connected && !wasConnected.current) void reread();
     wasConnected.current = connected;
-    if (connected) wasUp.current = true;
   }, [connected, reread]);
 
   // remove changes the list only while it still shows the filters it was

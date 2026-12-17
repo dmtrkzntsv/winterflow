@@ -1,51 +1,35 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 
 import { NotificationsContext } from "@/context/notifications-context-base";
 import type { InboxUnread } from "@/context/inbox-unread-context-base";
 import { ProfileContext } from "@/context/profile-context-base";
 import { alertsGet } from "@/hooks/use-alerts";
-import { ALERT_NOTIFICATION, SETTINGS_NOTIFICATION, type AlertEvent } from "@/lib/alerts";
-import { countUnread, readInboxSeen, subscribeInboxSeen, writeInboxSeen } from "@/lib/inbox";
+import { ALERT_NOTIFICATION, INBOX_NOTIFICATION, SETTINGS_NOTIFICATION } from "@/lib/alerts";
 import { oneAtATime, READ_DEADLINE_MS, withDeadline } from "@/lib/one-at-a-time";
 
-// How many of the newest events the unread count looks at (the badge says
-// 99+ above 99 anyway).
-export const UNREAD_SCAN = 100;
+type EventsPage = { active?: number };
 
-type EventsPage = { events: AlertEvent[] | null; next_cursor: string };
-
-// useInboxUnreadState is the signed-in user's unread Inbox count. It reads
-// the newest events when mounted, on every alert notification and
-// server_settings event (only the API process that recorded a settings
-// problem sends "alert"), when the event stream comes back after a drop and
-// when the page becomes visible (it may have missed an event), one read at
-// a time (no polling: idle cost stays zero). A first visit starts counting
-// from now, so an install's old history isn't "unread". Outside the providers (or
-// signed out) it counts nothing. Only InboxUnreadProvider calls it, once
-// for the whole shell; everything else reads it with useInboxUnread.
+// useInboxUnreadState is the signed-in user's Inbox count: how many items
+// the organization's Inbox holds that nobody archived (the API's `active`,
+// every server's), as twillingate counts its inbox. It reads it when
+// mounted, on every alert, server_settings and inbox notification (only the
+// API process that recorded a settings problem sends "alert"; an inbox
+// notice is an archive or a restore), when the event stream comes back
+// after a drop and when the page becomes visible (it may have missed an
+// event), one read at a time (no polling: idle cost stays zero). Outside the
+// providers (or signed out) it counts nothing. Only InboxUnreadProvider
+// calls it, once for the whole shell; everything else reads it with
+// useInboxUnread.
 export function useInboxUnreadState(): InboxUnread {
   const userId = useContext(ProfileContext)?.profile?.user_id ?? null;
-  const seenAt = useSyncExternalStore(
-    subscribeInboxSeen,
-    () => (userId ? readInboxSeen(userId) : null),
-    () => null,
-  );
-  // The loaded events remember whose they are: another user's are not shown
-  // (nor counted) while this one's load.
-  const [loaded, setLoaded] = useState<{ userId: string; events: AlertEvent[] } | null>(null);
-  const events = useMemo(
-    () => (loaded && loaded.userId === userId ? loaded.events : []),
-    [loaded, userId],
-  );
+  // The count remembers whose it is: another user's is not shown while
+  // this one's loads.
+  const [loaded, setLoaded] = useState<{ userId: string; count: number } | null>(null);
   const notifications = useContext(NotificationsContext);
   const subscribe = notifications?.subscribe;
   const connected = notifications?.connected ?? false;
-  // readRef asks for a read of the current user's events.
+  // readRef asks for a read of the current user's count.
   const readRef = useRef<(() => void) | null>(null);
-
-  useEffect(() => {
-    if (userId && readInboxSeen(userId) === null) writeInboxSeen(userId, Date.now());
-  }, [userId]);
 
   useEffect(() => {
     if (!userId) return;
@@ -53,9 +37,9 @@ export function useInboxUnreadState(): InboxUnread {
     const read = oneAtATime(async () => {
       try {
         const page = await withDeadline(READ_DEADLINE_MS, (signal) =>
-          alertsGet<EventsPage>("get-events", { limit: String(UNREAD_SCAN) }, signal),
+          alertsGet<EventsPage>("get-events", { limit: "1" }, signal),
         );
-        if (active) setLoaded({ userId, events: page.events ?? [] });
+        if (active) setLoaded({ userId, count: page.active ?? 0 });
       } catch {
         // The badge is best effort: keep the last count.
       }
@@ -64,7 +48,7 @@ export function useInboxUnreadState(): InboxUnread {
     readRef.current = ask;
     ask();
     const unsubscribe = subscribe?.((n) => {
-      if (n.type === ALERT_NOTIFICATION || n.type === SETTINGS_NOTIFICATION) ask();
+      if (n.type === ALERT_NOTIFICATION || n.type === SETTINGS_NOTIFICATION || n.type === INBOX_NOTIFICATION) ask();
     });
     const onVisible = () => {
       if (document.visibilityState === "visible") ask();
@@ -78,25 +62,14 @@ export function useInboxUnreadState(): InboxUnread {
     };
   }, [userId, subscribe]);
 
-  // A stream that comes back may have missed events; its first connection
-  // follows the read on mount.
+  // A stream that connects may have missed events: one that comes back
+  // after a drop, and a first one that opened after the read on mount.
   const wasConnected = useRef(connected);
-  const wasUp = useRef(connected);
   useEffect(() => {
-    if (connected && !wasConnected.current && wasUp.current) readRef.current?.();
+    if (connected && !wasConnected.current) readRef.current?.();
     wasConnected.current = connected;
-    if (connected) wasUp.current = true;
   }, [connected]);
 
-  const isUnread = useCallback(
-    (createdAt: string) => seenAt !== null && Date.parse(createdAt) > seenAt,
-    [seenAt],
-  );
-  const markAllRead = useCallback(() => {
-    if (!userId) return;
-    const newest = events.map((e) => Date.parse(e.created_at)).filter(Number.isFinite);
-    writeInboxSeen(userId, Math.max(Date.now(), ...newest));
-  }, [userId, events]);
-
-  return { count: countUnread(events, seenAt), seenAt, isUnread, markAllRead };
+  const refresh = useCallback(() => readRef.current?.(), []);
+  return { count: loaded && loaded.userId === userId ? loaded.count : 0, refresh };
 }

@@ -8,27 +8,19 @@ import type { ActiveAlert, AlertEvent } from "@/lib/alerts";
 import InboxPage from "@/pages/inbox";
 import { fakeAPI } from "@/test/fake-api";
 
+const toastError = vi.fn();
+vi.mock("sonner", () => ({ toast: { error: (...args: unknown[]) => toastError(...args), success: vi.fn() } }));
+
 // Local times: "today" is Oct 13 at noon in whatever zone the runner uses.
 const NOW = new Date(2026, 9, 13, 12, 0);
 const at = (day: number, hour: number, minute = 0) => new Date(2026, 9, day, hour, minute).toISOString();
-// The user last looked at 11:00 today.
-const SEEN = new Date(2026, 9, 13, 11, 0).getTime();
-
-const markAllRead = vi.fn();
-let unread = 2;
-vi.mock("@/hooks/use-inbox-unread", () => ({
-  useInboxUnread: () => ({
-    count: unread,
-    seenAt: SEEN,
-    isUnread: (createdAt: string) => Date.parse(createdAt) > SEEN,
-    markAllRead,
-  }),
-}));
 let servers = [
   { id: "s1", name: "homelab" },
   { id: "s2", name: "lab" },
 ];
 vi.mock("@/context/use-servers", () => ({ useServers: () => ({ servers }) }));
+const refreshCount = vi.fn();
+vi.mock("@/hooks/use-inbox-unread", () => ({ useInboxUnread: () => ({ count: 0, refresh: refreshCount }) }));
 
 const event = (id: string, over: Partial<AlertEvent> = {}): AlertEvent => ({
   id,
@@ -86,16 +78,33 @@ function renderPage(
     active = [firingCPU],
     next = "",
     channels = [{ id: "c1", name: "Ops" }],
-  }: { events?: AlertEvent[]; active?: ActiveAlert[]; next?: string; channels?: unknown[] } = {},
+    archivedEvents = [],
+    url = "/inbox",
+    archive = { changed: 1 },
+  }: {
+    events?: AlertEvent[];
+    active?: ActiveAlert[];
+    next?: string;
+    channels?: unknown[];
+    archivedEvents?: AlertEvent[];
+    url?: string;
+    archive?: unknown;
+  } = {},
 ) {
   const api = fakeAPI({
     "/api/v1/alerts/get-events": (_b: unknown, q: URLSearchParams) =>
-      q.get("cursor") ? { events: [event("e9", { created_at: at(9, 9) })], next_cursor: "" } : { events, next_cursor: next },
+      q.get("cursor")
+        ? { events: [event("e9", { created_at: at(9, 9) })], next_cursor: "" }
+        : q.get("archived") === "true"
+          ? { events: archivedEvents, next_cursor: "" }
+          : { events, next_cursor: next },
     "/api/v1/alerts/get-active": active,
     "/api/v1/alerts/get-channels": channels,
+    "/api/v1/alerts/archive-events": archive,
+    "/api/v1/alerts/restore-events": { changed: 1 },
   });
   const view = render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[url]}>
       <InboxPage />
     </MemoryRouter>,
   );
@@ -112,15 +121,14 @@ describe("InboxPage", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
-    markAllRead.mockClear();
-    unread = 2;
+    toastError.mockClear();
     servers = [
       { id: "s1", name: "homelab" },
       { id: "s2", name: "lab" },
     ];
   });
 
-  it("is org-wide with a way to the notification settings and Mark all as read", async () => {
+  it("is org-wide with a way to the notification settings", async () => {
     renderPage();
     expect(screen.getByRole("heading", { level: 1, name: "Inbox" })).toBeInTheDocument();
     expect(await screen.findByRole("link", { name: /Notification settings/ })).toHaveAttribute(
@@ -128,8 +136,6 @@ describe("InboxPage", () => {
       "/settings/notifications",
     );
     expect(screen.queryByText(/Alerts only show here/)).not.toBeInTheDocument();
-    await userEvent.setup().click(screen.getByRole("button", { name: "Mark all as read" }));
-    expect(markAllRead).toHaveBeenCalled();
   });
 
   it("without a channel, prompts to add one instead of the header link", async () => {
@@ -146,15 +152,9 @@ describe("InboxPage", () => {
 
   it("puts the channel prompt in the empty state when there is nothing to list", async () => {
     renderPage({ events: [], active: [], channels: [] });
-    await screen.findByText("No alerts yet. You'll see them here when something needs attention.");
+    await screen.findByText("Nothing in your inbox. You'll see alerts here when something needs attention.");
     expect(await screen.findAllByRole("link", { name: "Add a notification channel →" })).toHaveLength(1);
     expect(screen.queryByRole("link", { name: /Notification settings/ })).not.toBeInTheDocument();
-  });
-
-  it("offers Mark all as read only when something is unread", () => {
-    unread = 0;
-    renderPage();
-    expect(screen.queryByRole("button", { name: "Mark all as read" })).not.toBeInTheDocument();
   });
 
   it("pins what is firing now above the history", async () => {
@@ -169,7 +169,7 @@ describe("InboxPage", () => {
     expect(firing.compareDocumentPosition(today) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("groups the history by day in plain words, with delivery notes and unread dots", async () => {
+  it("groups the history by day in plain words, with delivery notes", async () => {
     renderPage();
     const today = await screen.findByRole("region", { name: "Today" });
     const rows = within(today).getAllByTestId("event-row");
@@ -180,15 +180,12 @@ describe("InboxPage", () => {
     expect(rows[0]).toHaveTextContent("Website is downhomelab · ");
     expect(rows[0]).toHaveTextContent("Sent to Ops");
     expect(within(rows[0]).getByRole("img", { name: "Fired" })).toBeInTheDocument();
-    expect(within(rows[0]).getByRole("img", { name: "Unread" })).toBeInTheDocument();
 
     expect(within(rows[1]).getByRole("link", { name: "homelab CPU back to 41%" })).toHaveAttribute("href", "/server/s1/monitoring");
     expect(within(rows[1]).getByRole("img", { name: "Resolved" })).toBeInTheDocument();
     expect(rows[1]).not.toHaveTextContent("homelab ·");
     // Sent nowhere: the row says nothing about it.
     expect(rows[1]).not.toHaveTextContent("Only in the Inbox");
-    // Newer than the last visit, but a resolution is no news: no dot.
-    expect(within(rows[1]).queryByRole("img", { name: "Unread" })).not.toBeInTheDocument();
 
     const yesterday = screen.getByRole("region", { name: "Yesterday" });
     const failed = within(yesterday).getByText("Sent to Ops · Couldn't send to Mail");
@@ -265,13 +262,77 @@ describe("InboxPage", () => {
   it("says what each filter has nothing of", async () => {
     renderPage({ events: [], active: [] });
     expect(
-      await screen.findByText("No alerts yet. You'll see them here when something needs attention."),
+      await screen.findByText("Nothing in your inbox. You'll see alerts here when something needs attention."),
     ).toBeInTheDocument();
     const user = userEvent.setup();
     await user.click(screen.getByRole("radio", { name: "Firing" }));
     expect(await screen.findByText("Nothing is firing right now.")).toBeInTheDocument();
     await user.click(screen.getByRole("radio", { name: "Resolved" }));
-    expect(await screen.findByText("No resolved alerts yet.")).toBeInTheDocument();
+    expect(await screen.findByText("No resolved alerts in your inbox.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Archive all" })).not.toBeInTheDocument();
+  });
+
+  it("archives an item with one click and reads the list and the badge again", async () => {
+    const { api } = renderPage();
+    const today = await screen.findByRole("region", { name: "Today" });
+    const user = userEvent.setup();
+    await user.click(within(within(today).getAllByTestId("event-row")[0]).getByRole("button", { name: "Archive" }));
+    expect(api.posted("/api/v1/alerts/archive-events")).toEqual([{ ids: ["e1"] }]);
+    // The list is read again (the fake still has it: the server's word wins).
+    await vi.waitFor(() => expect(lastEventsQuery(api)).toBe("?limit=50"));
+    expect(refreshCount).toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("says when an archive failed", async () => {
+    renderPage({ archive: () => new Error("boom") });
+    const today = await screen.findByRole("region", { name: "Today" });
+    await userEvent
+      .setup()
+      .click(within(within(today).getAllByTestId("event-row")[0]).getByRole("button", { name: "Archive" }));
+    await vi.waitFor(() => expect(toastError).toHaveBeenCalled());
+    expect(toastError.mock.calls[0][0]).toBe("Could not archive the item");
+    // The item stays listed.
+    expect(within(today).getAllByTestId("event-row")).toHaveLength(2);
+  });
+
+  it("archives everything the filters show, up to the newest item, after a confirmation", async () => {
+    const { api } = renderPage();
+    await screen.findByRole("region", { name: "Today" });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("radio", { name: "Firing" }));
+    await user.click(screen.getByRole("combobox", { name: "Server" }));
+    await user.click(await screen.findByRole("option", { name: "lab" }));
+    await screen.findByRole("region", { name: "Today" });
+    await user.click(screen.getByRole("button", { name: "Archive all" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("Every firing in your inbox from this server moves to Archived");
+    await user.click(within(dialog).getByRole("button", { name: "Archive all" }));
+    await vi.waitFor(() =>
+      expect(api.posted("/api/v1/alerts/archive-events")).toEqual([
+        { all: true, up_to: history[0].created_at, up_to_id: "e1", server_id: "s2", kind: "fired" },
+      ]),
+    );
+  });
+
+  it("lists the archived items on their own tab, each with Restore, without what is firing", async () => {
+    const { api } = renderPage({
+      url: "/inbox?show=archived",
+      archivedEvents: [event("a1", { created_at: at(13, 10), archived_at: at(13, 11) })],
+    });
+    const today = await screen.findByRole("region", { name: "Today" });
+    expect(screen.getByRole("tab", { name: "Archived" })).toHaveAttribute("aria-selected", "true");
+    expect(lastEventsQuery(api)).toBe("?archived=true");
+    expect(screen.queryByRole("region", { name: "Firing now" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Archive all" })).not.toBeInTheDocument();
+    const row = within(today).getByTestId("event-row");
+    await userEvent.setup().click(within(row).getByRole("button", { name: "Restore" }));
+    expect(api.posted("/api/v1/alerts/restore-events")).toEqual([{ ids: ["a1"] }]);
+  });
+
+  it("says when nothing is archived", async () => {
+    renderPage({ url: "/inbox?show=archived", events: [], active: [] });
+    expect(await screen.findByText("Nothing archived. Archive an item once it is handled.")).toBeInTheDocument();
   });
 
   it("lists two problems of one server", async () => {
@@ -319,10 +380,8 @@ describe("InboxPage", () => {
     expect(within(resolved).getByRole("link", { name: `Resolved: ${ingressDown.title}` })).toBeInTheDocument();
     expect(within(resolved).getByRole("img", { name: "Resolved" })).toHaveClass("text-status-ok");
     expect(resolved).toHaveTextContent("homelab · Ingress · ");
-    expect(within(resolved).queryByRole("img", { name: "Unread" })).not.toBeInTheDocument();
-    // The start of a warning: its own amber mark, unread like an alert.
+    // The start of a warning: its own amber mark.
     expect(within(started).getByRole("link", { name: ingressDown.title })).toBeInTheDocument();
     expect(within(started).getByRole("img", { name: "Warning" })).toHaveClass("text-status-warn");
-    expect(within(started).getByRole("img", { name: "Unread" })).toBeInTheDocument();
   });
 });

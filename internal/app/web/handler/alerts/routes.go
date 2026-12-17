@@ -88,5 +88,15 @@ func (h *Handler) Routes(g api.Guards) []api.Route {
 			Summary: "Firing alerts and open settings problems", Tag: "alerts",
 			Query: ActiveQuery{}, Response: []ActiveAlert{}, Errors: target,
 		},
+		{
+			Method: http.MethodPost, Path: "/api/v1/alerts/archive-events", Handler: h.ArchiveEvents, Auth: api.User,
+			Summary: "Archive Inbox events, by id or all of them", Tag: "alerts",
+			Request: ArchiveEventsRequest{}, Response: ArchiveResponse{}, Errors: target,
+		},
+		{
+			Method: http.MethodPost, Path: "/api/v1/alerts/restore-events", Handler: h.RestoreEvents, Auth: api.User,
+			Summary: "Bring archived Inbox events back", Tag: "alerts",
+			Request: RestoreEventsRequest{}, Response: ArchiveResponse{}, Errors: target,
+		},
 	}
 }

@@ -357,6 +357,56 @@ paths:
       - docker
       x-operation-result:
         $ref: '#/components/schemas/UpdateAgentResponse'
+  /api/v1/alerts/archive-events:
+    post:
+      operationId: alertsArchiveEvents
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArchiveEventsRequest'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ArchiveResponse'
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+      security:
+      - bearer: []
+      - cookie: []
+      summary: Archive Inbox events, by id or all of them
+      tags:
+      - alerts
   /api/v1/alerts/delete-channel:
     post:
       operationId: alertsDeleteChannel
@@ -646,6 +696,15 @@ paths:
           - fired
           - resolved
           type: string
+      - description: true lists the archived events instead of the active ones.
+        in: query
+        name: archived
+        schema:
+          description: true lists the archived events instead of the active ones.
+          enum:
+          - "true"
+          - "false"
+          type: string
       - description: next_cursor of the previous page.
         in: query
         name: cursor
@@ -806,6 +865,56 @@ paths:
       - bearer: []
       - cookie: []
       summary: List the org's alert rules
+      tags:
+      - alerts
+  /api/v1/alerts/restore-events:
+    post:
+      operationId: alertsRestoreEvents
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestoreEventsRequest'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ArchiveResponse'
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+      security:
+      - bearer: []
+      - cookie: []
+      summary: Bring archived Inbox events back
       tags:
       - alerts
   /api/v1/alerts/save-channel:
@@ -5678,7 +5787,7 @@ paths:
       description: |-
         Server-sent events, each `data: <Notification JSON>`.
 
-        Subscribe BEFORE dispatching a 202 operation: results are best-effort, not buffered or replayed. A result produced while no stream is open, or while this stream is not being read, is dropped. An operation_result is delivered only to the open streams of the user who dispatched it; match it on ref == the 202's data.request_id. server_status, apps_status, alert, command_run, server_settings and vars.* events go to every member of the server's organization, rollout events to every member of the rollout's organization; they interleave with results; ignore types you do not handle.
+        Subscribe BEFORE dispatching a 202 operation: results are best-effort, not buffered or replayed. A result produced while no stream is open, or while this stream is not being read, is dropped. An operation_result is delivered only to the open streams of the user who dispatched it; match it on ref == the 202's data.request_id. server_status, apps_status, alert, command_run, server_settings, inbox and vars.* events go to every member of the server's organization, rollout events to every member of the rollout's organization; they interleave with results; ignore types you do not handle.
       operationId: sse
       responses:
         "200":
@@ -7810,6 +7919,45 @@ components:
       - server_id
       - apps
       type: object
+    ArchiveEventsRequest:
+      properties:
+        all:
+          description: Archive every active event created up to up_to.
+          type: boolean
+        ids:
+          description: Events to archive (at most 200).
+          items:
+            type: string
+          type:
+          - array
+          - "null"
+        kind:
+          description: 'With all: only fired or only resolved events.'
+          enum:
+          - ""
+          - fired
+          - resolved
+          type: string
+        server_id:
+          description: 'With all: only this server''s events.'
+          type: string
+        up_to:
+          description: 'With all: the newest event''s created_at.'
+          format: date-time
+          type:
+          - "null"
+          - string
+        up_to_id:
+          description: 'With all: the newest event''s id.'
+          type: string
+      type: object
+    ArchiveResponse:
+      properties:
+        changed:
+          type: integer
+      required:
+      - changed
+      type: object
     AuthServerMetadata:
       properties:
         authorization_endpoint:
@@ -9241,6 +9389,11 @@ components:
           type: string
         app_name:
           type: string
+        archived_at:
+          format: date-time
+          type:
+          - "null"
+          - string
         created_at:
           format: date-time
           type: string
@@ -9293,9 +9446,12 @@ components:
       - severity
       - deliveries
       - created_at
+      - archived_at
       type: object
     EventsResponse:
       properties:
+        active:
+          type: integer
         events:
           items:
             $ref: '#/components/schemas/Event'
@@ -9307,6 +9463,7 @@ components:
       required:
       - events
       - next_cursor
+      - active
       type: object
     ExecEnv:
       properties:
@@ -9735,6 +9892,16 @@ components:
       required:
       - image
       - tags
+      type: object
+    InboxPayload:
+      properties:
+        archived:
+          type: integer
+        restored:
+          type: integer
+      required:
+      - archived
+      - restored
       type: object
     Ingress:
       properties:
@@ -10498,6 +10665,16 @@ components:
         - properties:
             payload:
               $ref: '#/components/schemas/ServerSettingsPayload'
+      - anyOf:
+        - not:
+            properties:
+              type:
+                const: inbox
+            required:
+            - type
+        - properties:
+            payload:
+              $ref: '#/components/schemas/InboxPayload'
       properties:
         error:
           type: string
@@ -10514,6 +10691,7 @@ components:
             - rollout: #/components/schemas/RolloutView
             - command_run: #/components/schemas/CommandRunPayload
             - server_settings: #/components/schemas/ServerSettingsPayload
+            - inbox: #/components/schemas/InboxPayload
         ref:
           type: string
         status:
@@ -11064,6 +11242,16 @@ components:
       - app_id
       - backup
       - restored_point
+      type: object
+    RestoreEventsRequest:
+      properties:
+        ids:
+          description: Archived events to bring back (at most 200).
+          items:
+            type: string
+          type:
+          - array
+          - "null"
       type: object
     RestorePoint:
       properties:

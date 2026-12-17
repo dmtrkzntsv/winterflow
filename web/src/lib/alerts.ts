@@ -114,6 +114,8 @@ export type AlertEvent = {
   severity?: string;
   deliveries: Delivery[] | null;
   created_at: string;
+  // archived_at: when a member archived it in the Inbox; null while active.
+  archived_at?: string | null;
 };
 
 export type ActiveAlert = {
@@ -149,6 +151,9 @@ export type AlertNotice = {
 };
 
 export const ALERT_NOTIFICATION = "alert";
+// INBOX_NOTIFICATION: a member archived or restored Inbox events; read the
+// history again.
+export const INBOX_NOTIFICATION = "inbox";
 
 // SETTINGS_NOTIFICATION says a server's settings (and so its problems)
 // changed. Only the API process that recorded a problem sends "alert", so

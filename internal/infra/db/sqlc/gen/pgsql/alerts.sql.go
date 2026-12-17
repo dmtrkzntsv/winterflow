@@ -11,6 +11,46 @@ import (
 	"winterflow/internal/infra/db/types"
 )
 
+const archiveAlertEvents = `-- name: ArchiveAlertEvents :execrows
+UPDATE alert_events SET archived_at = $1
+WHERE organization_id = $2 AND archived_at IS NULL
+  AND (alert_events.created_at < $3
+       OR (alert_events.created_at = $3 AND event_id <= $4::text))
+  AND ($5::text = '' OR alert_events.server_id::text = $5::text)
+  AND ($6::text = '' OR kind = $6::text)
+  AND NOT EXISTS (
+    SELECT 1 FROM apps AS a
+    WHERE a.server_id = alert_events.server_id AND a.app_id::text = alert_events.app_id AND a.missing_since IS NOT NULL)
+`
+
+type ArchiveAlertEventsParams struct {
+	ArchivedAt     *types.DateTime
+	OrganizationID string
+	UpTo           types.DateTime
+	UpToID         string
+	ServerID       string
+	Kind           string
+}
+
+// ArchiveAlertEvents archives an org's active events up to (up_to,
+// up_to_id) in the history's order, of one server when server_id is set and
+// of one kind when kind is; like the history, it leaves out the events of an
+// app its agent no longer reports.
+func (q *Queries) ArchiveAlertEvents(ctx context.Context, arg ArchiveAlertEventsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, archiveAlertEvents,
+		arg.ArchivedAt,
+		arg.OrganizationID,
+		arg.UpTo,
+		arg.UpToID,
+		arg.ServerID,
+		arg.Kind,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const clearServerAlertStates = `-- name: ClearServerAlertStates :exec
 DELETE FROM alert_states
 WHERE alert_states.server_id = $1 AND alert_states.state = 'firing' AND alert_states.rule_id IN (
@@ -40,6 +80,23 @@ WHERE alert_states.server_id = $1 AND alert_states.state = 'firing' AND alert_st
 func (q *Queries) ClearServerAppDiskAlertStates(ctx context.Context, serverID string) error {
 	_, err := q.db.ExecContext(ctx, clearServerAppDiskAlertStates, serverID)
 	return err
+}
+
+const countActiveAlertEvents = `-- name: CountActiveAlertEvents :one
+SELECT COUNT(*) FROM alert_events
+WHERE organization_id = $1 AND archived_at IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM apps AS a
+    WHERE a.server_id = alert_events.server_id AND a.app_id::text = alert_events.app_id AND a.missing_since IS NOT NULL)
+`
+
+// CountActiveAlertEvents counts an org's active (not archived) events the
+// history lists, every server's: the Inbox's badge.
+func (q *Queries) CountActiveAlertEvents(ctx context.Context, organizationID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countActiveAlertEvents, organizationID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const countFiringAlertsByServer = `-- name: CountFiringAlertsByServer :many
@@ -613,19 +670,20 @@ func (q *Queries) ListAlertDirectoryServers(ctx context.Context) ([]ListAlertDir
 }
 
 const listAlertEvents = `-- name: ListAlertEvents :many
-SELECT event_id, organization_id, rule_id, server_id, app_id, server_name, app_name, target_kind, metric, kind, value, threshold, title, message, deliveries, created_at, severity FROM alert_events
+SELECT event_id, organization_id, rule_id, server_id, app_id, server_name, app_name, target_kind, metric, kind, value, threshold, title, message, deliveries, created_at, severity, archived_at FROM alert_events
 WHERE organization_id = $1
   AND ($2::text = '' OR alert_events.server_id::text = $2::text)
   AND ($3::text = '' OR alert_events.app_id = $3::text)
   AND ($4::text = '' OR rule_id::text = $4::text)
   AND ($5::text = '' OR kind = $5::text)
-  AND (alert_events.created_at < $6
-       OR (alert_events.created_at = $6 AND event_id < $7::text))
+  AND ((alert_events.archived_at IS NOT NULL) = $6::boolean)
+  AND (alert_events.created_at < $7
+       OR (alert_events.created_at = $7 AND event_id < $8::text))
   AND NOT EXISTS (
     SELECT 1 FROM apps AS a
     WHERE a.server_id = alert_events.server_id AND a.app_id::text = alert_events.app_id AND a.missing_since IS NOT NULL)
 ORDER BY alert_events.created_at DESC, event_id DESC
-LIMIT $8::bigint
+LIMIT $9::bigint
 `
 
 type ListAlertEventsParams struct {
@@ -634,6 +692,7 @@ type ListAlertEventsParams struct {
 	AppID          string
 	RuleID         string
 	Kind           string
+	Archived       bool
 	BeforeAt       types.DateTime
 	BeforeID       string
 	RowLimit       int64
@@ -642,7 +701,8 @@ type ListAlertEventsParams struct {
 // ListAlertEvents pages an org's history newest first; an empty filter
 // matches everything, the events of an app its agent no longer reports
 // (apps.missing_since) are left out, and the page starts strictly before
-// (before_at, before_id).
+// (before_at, before_id). archived picks the archived events or the
+// active ones.
 func (q *Queries) ListAlertEvents(ctx context.Context, arg ListAlertEventsParams) ([]AlertEvent, error) {
 	rows, err := q.db.QueryContext(ctx, listAlertEvents,
 		arg.OrganizationID,
@@ -650,6 +710,7 @@ func (q *Queries) ListAlertEvents(ctx context.Context, arg ListAlertEventsParams
 		arg.AppID,
 		arg.RuleID,
 		arg.Kind,
+		arg.Archived,
 		arg.BeforeAt,
 		arg.BeforeID,
 		arg.RowLimit,
@@ -679,6 +740,7 @@ func (q *Queries) ListAlertEvents(ctx context.Context, arg ListAlertEventsParams
 			&i.Deliveries,
 			&i.CreatedAt,
 			&i.Severity,
+			&i.ArchivedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1230,6 +1292,28 @@ func (q *Queries) ResolveAlertState(ctx context.Context, arg ResolveAlertStatePa
 		arg.ServerID,
 		arg.AppID,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setAlertEventArchived = `-- name: SetAlertEventArchived :execrows
+UPDATE alert_events SET archived_at = $1::timestamp
+WHERE organization_id = $2 AND event_id = $3::text
+  AND ((archived_at IS NULL) = ($1::timestamp IS NOT NULL))
+`
+
+type SetAlertEventArchivedParams struct {
+	ArchivedAt     *types.DateTime
+	OrganizationID string
+	EventID        string
+}
+
+// SetAlertEventArchived archives (a time) or restores (NULL) one event of
+// an org; an event of another org, or already in that state, is left alone.
+func (q *Queries) SetAlertEventArchived(ctx context.Context, arg SetAlertEventArchivedParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setAlertEventArchived, arg.ArchivedAt, arg.OrganizationID, arg.EventID)
 	if err != nil {
 		return 0, err
 	}

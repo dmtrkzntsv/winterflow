@@ -123,7 +123,7 @@ export function AppLayout() {
     ? undefined
     : () => setIsServerDialogOpen(true)
 
-  // One unread-Inbox state for the shell: the sidebar badge and the Inbox
+  // One Inbox count for the shell: the sidebar badge and the Inbox
   // page read the same instance (one read per alert, not one per consumer).
   // The New app chooser lives here too, above the sidebar's phone sheet.
   return (

@@ -161,6 +161,7 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 		SignIns:                  newSignIns(r.signIn, r.user, o, cfg, log),
 		AuthServer:               authServer,
 		ServerRepository:         r.server,
+		OrgMembers:               r.server,
 		AppRepository:            r.app,
 		AppDomainRepository:      r.appDomain,
 		ServerDomainRepository:   r.serverDomain,

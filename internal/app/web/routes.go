@@ -235,13 +235,15 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		tester = d.AlertNotifier
 	}
 	alertsAPI := halerts.NewHandler(&halerts.Deps{
-		Logger:  d.Log,
-		Users:   d.UserService,
-		Servers: d.ServerRepository,
-		Apps:    d.AppRepository,
-		Alerts:  d.AlertRepository,
-		Box:     box,
-		Tester:  tester,
+		Logger:   d.Log,
+		Users:    d.UserService,
+		Servers:  d.ServerRepository,
+		Apps:     d.AppRepository,
+		Alerts:   d.AlertRepository,
+		Box:      box,
+		Tester:   tester,
+		Members:  d.OrgMembers,
+		Notifier: d.NotificationManager,
 	})
 	usersAPI := huser.NewHandler(&huser.Deps{
 		Logger: d.Log, Tokens: d.Authn, Users: d.UserService,

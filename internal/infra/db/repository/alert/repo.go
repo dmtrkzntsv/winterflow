@@ -53,6 +53,8 @@ type (
 	insertEventParam = sqlitegen.InsertAlertEventParams
 	deliveriesParams = sqlitegen.SetAlertEventDeliveriesParams
 	listEventsParams = sqlitegen.ListAlertEventsParams
+	setArchivedParam = sqlitegen.SetAlertEventArchivedParams
+	archiveAllParams = sqlitegen.ArchiveAlertEventsParams
 	cutoffParams     = sqlitegen.GetAlertEventTrimCutoffParams
 	deleteUpToParams = sqlitegen.DeleteAlertEventsUpToParams
 
@@ -102,6 +104,9 @@ type querier interface {
 	InsertAlertEvent(ctx context.Context, db backend.DBTX, p insertEventParam) error
 	SetAlertEventDeliveries(ctx context.Context, db backend.DBTX, p deliveriesParams) error
 	ListAlertEvents(ctx context.Context, db backend.DBTX, p listEventsParams) ([]eventRow, error)
+	SetAlertEventArchived(ctx context.Context, db backend.DBTX, p setArchivedParam) (int64, error)
+	ArchiveAlertEvents(ctx context.Context, db backend.DBTX, p archiveAllParams) (int64, error)
+	CountActiveAlertEvents(ctx context.Context, db backend.DBTX, orgID string) (int64, error)
 	DeleteAlertEventsBefore(ctx context.Context, db backend.DBTX, before types.DateTime) (int64, error)
 	ListOversizedAlertOrganizations(ctx context.Context, db backend.DBTX) ([]string, error)
 	GetAlertEventTrimCutoff(ctx context.Context, db backend.DBTX, p cutoffParams) (cutoffRow, error)

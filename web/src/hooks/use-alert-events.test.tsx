@@ -1,6 +1,8 @@
+import type { ReactNode } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { NotificationsContext, type NotificationsContextValue } from "@/context/notifications-context-base";
 import { useAlertEvents, type EventKindFilter } from "@/hooks/use-alert-events";
 import type { AlertEvent } from "@/lib/alerts";
 import { fakeAPI } from "@/test/fake-api";
@@ -303,5 +305,154 @@ describe("useAlertEvents", () => {
     const first = renders.find((r) => r.kind === "fired");
     expect(first).toEqual({ kind: "fired", ids: [], loading: true, hasMore: false });
     await waitFor(() => expect(result.current.events.map((e) => e.id)).toEqual(["e1"]));
+  });
+  it("lists the archived events, and reloads the loaded list in place when the Inbox changes", async () => {
+    let active = [event("e1"), event("e2")];
+    const api = fakeAPI({
+      "/api/v1/alerts/get-events": (_body: unknown, q: URLSearchParams) =>
+        q.get("archived") === "true" ? { events: [event("a1")], next_cursor: "" } : { events: active, next_cursor: "" },
+    });
+    const sse = fakeNotifications();
+    const { result, rerender } = renderHook(({ archived }: { archived: boolean }) => useAlertEvents("all", null, archived), {
+      wrapper: sse.Provider,
+      initialProps: { archived: false },
+    });
+    const ids = () => result.current.events.map((e) => e.id);
+    await waitFor(() => expect(ids()).toEqual(["e1", "e2"]));
+
+    // Removed at once, then someone else's archive drops e2 too.
+    act(() => result.current.remove(["e1"]));
+    expect(ids()).toEqual(["e2"]);
+    active = [event("e1")];
+    act(() => sse.emit({ type: "inbox", ref: "", payload: {} }));
+    await waitFor(() => expect(ids()).toEqual(["e1"]));
+    expect(api.calls.at(-1)?.query).toBe("?limit=50");
+
+    rerender({ archived: true });
+    await waitFor(() => expect(ids()).toEqual(["a1"]));
+    expect(api.calls.at(-1)?.query).toBe("?archived=true");
+  });
+  it("reads the loaded list again when the page becomes visible", async () => {
+    let active = [event("e1"), event("e2")];
+    const api = fakeAPI({ "/api/v1/alerts/get-events": () => ({ events: active, next_cursor: "" }) });
+    const { result } = renderHook(() => useAlertEvents("all", null));
+    await waitFor(() => expect(result.current.events.map((e) => e.id)).toEqual(["e1", "e2"]));
+    active = [event("e2")];
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    await waitFor(() => expect(result.current.events.map((e) => e.id)).toEqual(["e2"]));
+    expect(api.calls.at(-1)?.query).toBe("?limit=50");
+  });
+  it("never drops a first page for a reload that fails", async () => {
+    let calls = 0;
+    let releaseFirst: () => void = () => {};
+    const firstLanded = new Promise<void>((r) => (releaseFirst = r));
+    const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        calls++;
+        if (calls === 1) {
+          await firstLanded;
+          return reply({ success: true, message: "ok", data: { events: [event("e1")], next_cursor: "" } });
+        }
+        return reply({ success: false, message: "boom" }, 400);
+      }),
+    );
+    const { result } = renderHook(() => useAlertEvents("all", null));
+    // The page becomes visible while the first page is still on its way.
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    await waitFor(() => expect(calls).toBe(2));
+    releaseFirst();
+    await waitFor(() => expect(result.current.events.map((e) => e.id)).toEqual(["e1"]));
+    expect(result.current.loading).toBe(false);
+  });
+
+  it("reads every loaded page again when more than a reload's cap is loaded", async () => {
+    const at = (i: number) => new Date(Date.UTC(2026, 9, 11, 12, 0, 0) - i * 60_000).toISOString();
+    const all = Array.from({ length: 260 }, (_, i) => event(`e${String(i).padStart(3, "0")}`, { created_at: at(i) }));
+    let list = all;
+    const api = fakeAPI({
+      "/api/v1/alerts/get-events": (_b: unknown, q: URLSearchParams) => {
+        const cursor = q.get("cursor");
+        const from = cursor ? Number(cursor) : 0;
+        const n = Number(q.get("limit") ?? "50");
+        const page = list.slice(from, from + n);
+        return { events: page, next_cursor: from + n < list.length ? String(from + n) : "" };
+      },
+    });
+    const sse = fakeNotifications();
+    const { result } = renderHook(() => useAlertEvents("all", null), { wrapper: sse.Provider });
+    await waitFor(() => expect(result.current.events).toHaveLength(50));
+    for (let i = 1; i <= 4; i++) {
+      act(() => result.current.loadMore());
+      await waitFor(() => expect(result.current.events).toHaveLength(Math.min(260, 50 * (i + 1))));
+    }
+    expect(result.current.events).toHaveLength(250);
+    // e000 and a loaded event past the first 200 (e220) are archived
+    // elsewhere.
+    list = all.filter((e) => e.id !== "e000" && e.id !== "e220");
+    act(() => sse.emit({ type: "inbox", ref: "", payload: {} }));
+    await waitFor(() => expect(result.current.events[0].id).toBe("e001"));
+    expect(api.calls.slice(-2).map((c) => c.query)).toEqual(["?limit=200", "?cursor=200&limit=50"]);
+    const ids = result.current.events.map((e) => e.id);
+    expect(ids).toHaveLength(250);
+    expect(ids).not.toContain("e220");
+    expect(new Set(ids).size).toBe(250);
+    // Load more goes on from the reloaded tail, without duplicates.
+    act(() => result.current.loadMore());
+    await waitFor(() => expect(result.current.events).toHaveLength(258));
+    expect(new Set(result.current.events.map((e) => e.id)).size).toBe(258);
+  });
+
+  it("does not carry a reload in flight over to the next filter", async () => {
+    const pending = pendingFetch();
+    const sse = fakeNotifications();
+    const { result, rerender } = renderHook(({ kind, server }: Props) => useAlertEvents(kind, server), {
+      initialProps: { kind: "all", server: null } as Props,
+      wrapper: sse.Provider,
+    });
+    await waitFor(() => expect(pending).toHaveLength(1));
+    pending[0].resolve({ events: [event("e1")], next_cursor: "" });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    act(() => sse.emit({ type: "inbox", ref: "", payload: {} })); // a reload for "all"
+    await waitFor(() => expect(pending).toHaveLength(2));
+    rerender({ kind: "resolved", server: null });
+    await waitFor(() => expect(pending).toHaveLength(3));
+    pending[2].resolve({ events: [], next_cursor: "c1" });
+    // The new filter's list is loaded although the old reload still runs,
+    // and Load more is not held up by it.
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    act(() => result.current.loadMore());
+    await waitFor(() => expect(pending).toHaveLength(4));
+    expect(pending[3].query).toContain("cursor=c1");
+    pending[1].resolve({ events: [event("x")], next_cursor: "" });
+  });
+
+  it("reads again whenever the stream connects, the first time too", async () => {
+    let page = [event("e1")];
+    const api = fakeAPI({ "/api/v1/alerts/get-events": () => ({ events: page, next_cursor: "" }) });
+    let connected = false;
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <NotificationsContext.Provider
+        value={{ connected, subscribe: () => () => {}, waitFor: () => new Promise(() => {}) } as unknown as NotificationsContextValue}
+      >
+        {children}
+      </NotificationsContext.Provider>
+    );
+    const { result, rerender } = renderHook(() => useAlertEvents("all", null), { wrapper });
+    const ids = () => result.current.events.map((e) => e.id);
+    await waitFor(() => expect(ids()).toEqual(["e1"]));
+    // Archived by another member before the stream first opened.
+    page = [];
+    connected = true;
+    rerender();
+    await waitFor(() => expect(ids()).toEqual([]));
+    page = [event("e2")];
+    connected = false;
+    rerender();
+    connected = true;
+    rerender();
+    await waitFor(() => expect(ids()).toEqual(["e2"]));
+    expect(api.calls).toHaveLength(3);
   });
 });

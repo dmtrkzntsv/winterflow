@@ -187,3 +187,15 @@ func (sqliteQuerier) ListOrgServerProblems(ctx context.Context, db backend.DBTX,
 func (sqliteQuerier) CountServerProblemErrors(ctx context.Context, db backend.DBTX) ([]problemCountRow, error) {
 	return sqlitegen.New(db).CountServerProblemErrors(ctx)
 }
+
+func (sqliteQuerier) SetAlertEventArchived(ctx context.Context, db backend.DBTX, p setArchivedParam) (int64, error) {
+	return sqlitegen.New(db).SetAlertEventArchived(ctx, p)
+}
+
+func (sqliteQuerier) ArchiveAlertEvents(ctx context.Context, db backend.DBTX, p archiveAllParams) (int64, error) {
+	return sqlitegen.New(db).ArchiveAlertEvents(ctx, p)
+}
+
+func (sqliteQuerier) CountActiveAlertEvents(ctx context.Context, db backend.DBTX, orgID string) (int64, error) {
+	return sqlitegen.New(db).CountActiveAlertEvents(ctx, orgID)
+}

@@ -22,7 +22,7 @@ import {
 import { useSidebar } from "@/components/ui/use-sidebar";
 import { useServers } from "@/context/use-servers";
 import { useInboxUnread } from "@/hooks/use-inbox-unread";
-import { unreadBadge } from "@/lib/inbox";
+import { inboxBadge } from "@/lib/inbox";
 import { shortcutLabel } from "@/lib/keyboard";
 import { navItemClass, sidebarNav, type NavItem } from "@/lib/nav";
 import { cn } from "@/lib/utils";
@@ -44,7 +44,7 @@ function CollapseButton() {
 
 // AppSidebar is the shell's navigation (spec §2, round 3): the server
 // switcher with the collapse toggle beside it, and search, on top; Apps
-// with the live app list; Monitoring, Inbox (unread badge), Templates and
+// with the live app list; Monitoring, Inbox (active-items badge), Templates and
 // Settings together at the bottom, above the account footer. Collapsible to
 // icons on a desktop, a sheet below 1024px.
 export function AppSidebar({ onAddServer }: { onAddServer?: () => void }) {
@@ -74,7 +74,7 @@ export function AppSidebar({ onAddServer }: { onAddServer?: () => void }) {
             ) : null}
             <span>
               {item.title}
-              {unread > 0 ? <span className="sr-only">, {unread} unread</span> : null}
+              {unread > 0 ? <span className="sr-only">, {unread} active</span> : null}
             </span>
           </SidebarLink>
         </SidebarMenuButton>
@@ -83,7 +83,7 @@ export function AppSidebar({ onAddServer }: { onAddServer?: () => void }) {
             aria-hidden
             className="rounded-full bg-sidebar-primary text-sidebar-primary-foreground peer-hover/menu-button:text-sidebar-primary-foreground peer-data-[active=true]/menu-button:text-sidebar-primary-foreground max-lg:top-2.5"
           >
-            {unreadBadge(unread)}
+            {inboxBadge(unread)}
           </SidebarMenuBadge>
         ) : null}
         {extra}

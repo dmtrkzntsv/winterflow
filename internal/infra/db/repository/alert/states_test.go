@@ -357,3 +357,83 @@ func TestListEventsHidesMissingApp(t *testing.T) {
 		t.Fatalf("%d events once it is back", n)
 	}
 }
+
+func TestArchiveEvents(t *testing.T) {
+	r, _ := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	rule := cpuRule(t, r, org1)
+	// Three events of srv1, one of srv2, one of another org.
+	var ids []string
+	for i, srv := range []string{srv1, srv1, srv1, srv2} {
+		ev := event(r, org1, rule.ID, srv, "", alert.EventFired, t0.Add(time.Duration(i)*time.Minute))
+		if err := r.insertEvent(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, ev.ID)
+	}
+	foreign := event(r, org2, cpuRule(t, r, org2).ID, srv1, "", alert.EventFired, t0)
+	if err := r.insertEvent(ctx, foreign); err != nil {
+		t.Fatal(err)
+	}
+	at := t0.Add(time.Hour)
+	active := func(org string, archived bool) int {
+		t.Helper()
+		got, err := r.ListEvents(ctx, alert.EventQuery{OrgID: org, Archived: archived, Limit: 50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(got)
+	}
+
+	// By id: another org's event and an unknown id change nothing, a
+	// second archive of the same event counts nothing.
+	if n, err := r.SetArchived(ctx, org1, []string{ids[0], foreign.ID, "nope"}, true, at); err != nil || n != 1 {
+		t.Fatalf("archive = %d, %v", n, err)
+	}
+	if n, _ := r.SetArchived(ctx, org1, []string{ids[0]}, true, at); n != 0 {
+		t.Fatalf("archive again = %d", n)
+	}
+	if n, err := r.CountActive(ctx, org1); err != nil || n != 3 {
+		t.Fatalf("active = %d, %v", n, err)
+	}
+	if active(org1, false) != 3 || active(org1, true) != 1 || active(org2, false) != 1 {
+		t.Fatal("archive by id moved the wrong events")
+	}
+	got, _ := r.ListEvents(ctx, alert.EventQuery{OrgID: org1, Archived: true, Limit: 1})
+	if got[0].ArchivedAt == nil || !got[0].ArchivedAt.Equal(at) {
+		t.Fatalf("archived_at = %v", got[0].ArchivedAt)
+	}
+	if n, _ := r.SetArchived(ctx, org1, []string{ids[0]}, false, at); n != 1 || active(org1, false) != 4 {
+		t.Fatalf("restore = %d", n)
+	}
+
+	// All: up to a time, of one server, never another org's.
+	if n, err := r.ArchiveAll(ctx, org1, srv1, alert.EventResolved, t0.Add(time.Hour), "~", at); err != nil || n != 0 {
+		t.Fatalf("archive all resolved = %d, %v", n, err)
+	}
+	if n, err := r.ArchiveAll(ctx, org1, srv1, alert.EventFired, t0.Add(time.Minute), ids[1], at); err != nil || n != 2 {
+		t.Fatalf("archive all srv1 up to t0+1m = %d, %v", n, err)
+	}
+	if n, _ := r.ArchiveAll(ctx, org1, "", "", t0.Add(time.Hour), "~", at); n != 2 {
+		t.Fatalf("archive the rest = %d", n)
+	}
+	if active(org1, false) != 0 || active(org1, true) != 4 || active(org2, false) != 1 {
+		t.Fatal("archive all moved the wrong events")
+	}
+
+	// Two events in one second: a cutoff at the first leaves the later one.
+	first := event(r, org1, rule.ID, srv1, "", alert.EventFired, t0.Add(2*time.Hour))
+	second := event(r, org1, rule.ID, srv1, "", alert.EventFired, t0.Add(2*time.Hour))
+	for _, ev := range []alert.Event{first, second} {
+		if err := r.insertEvent(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, _ := r.ArchiveAll(ctx, org1, "", "", first.CreatedAt, first.ID, at); n != 1 {
+		t.Fatalf("archive up to the first of one second = %d", n)
+	}
+	left, _ := r.ListEvents(ctx, alert.EventQuery{OrgID: org1, Limit: 50})
+	if len(left) != 1 || left[0].ID != second.ID {
+		t.Fatalf("left active = %+v", left)
+	}
+}

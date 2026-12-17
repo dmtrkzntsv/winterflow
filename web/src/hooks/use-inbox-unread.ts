@@ -2,11 +2,11 @@ import { useContext } from "react";
 
 import { InboxUnreadContext, type InboxUnread } from "@/context/inbox-unread-context-base";
 
-// Outside an InboxUnreadProvider nothing is unread.
-const NONE: InboxUnread = { count: 0, seenAt: null, isUnread: () => false, markAllRead: () => {} };
+// Outside an InboxUnreadProvider the Inbox counts nothing.
+const NONE: InboxUnread = { count: 0, refresh: () => {} };
 
-// useInboxUnread is the shell's unread Inbox state (the sidebar badge, the
-// Inbox page's dots and Mark all as read).
+// useInboxUnread is the shell's Inbox count (the sidebar badge): the items
+// in the Inbox that nobody archived.
 export function useInboxUnread(): InboxUnread {
   return useContext(InboxUnreadContext) ?? NONE;
 }

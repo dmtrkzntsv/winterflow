@@ -51,6 +51,10 @@ type Deps struct {
 	Alerts  port.AlertRepository
 	Box     Sealer
 	Tester  Tester
+	// Members and Notifier tell the organization's browsers about Inbox
+	// changes; either nil sends nothing.
+	Members  OrgMembers
+	Notifier Publisher
 }
 
 // Handler serves /api/v1/alerts/*.
@@ -62,14 +66,17 @@ type Handler struct {
 	store  port.AlertRepository
 	box    Sealer
 	tester Tester
-	now    func() time.Time
+	// members and notifier: see Deps.
+	members  OrgMembers
+	notifier Publisher
+	now      func() time.Time
 }
 
 // NewHandler builds the handler.
 func NewHandler(d *Deps) *Handler {
 	return &Handler{
 		log: d.Logger, users: d.Users, access: d.Servers, apps: d.Apps,
-		store: d.Alerts, box: d.Box, tester: d.Tester, now: time.Now,
+		store: d.Alerts, box: d.Box, tester: d.Tester, members: d.Members, notifier: d.Notifier, now: time.Now,
 	}
 }
 

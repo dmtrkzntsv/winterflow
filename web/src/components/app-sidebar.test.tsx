@@ -41,7 +41,7 @@ vi.mock("@/context/use-apps", () => ({
   }),
 }));
 vi.mock("@/hooks/use-inbox-unread", () => ({
-  useInboxUnread: () => ({ count: unread, seenAt: 0, isUnread: () => false, markAllRead: () => {} }),
+  useInboxUnread: () => ({ count: unread, refresh: () => {} }),
 }));
 // New app's chooser counts the templates on its first open.
 vi.mock("@/hooks/use-template-count", () => ({ useTemplateCount: () => 1 }));
@@ -171,15 +171,15 @@ describe("AppSidebar", () => {
     expect(lit()).toEqual(expected);
   });
 
-  it("counts unread Inbox items, up to 99+, and says so inside the link", () => {
+  it("counts active Inbox items, up to 99+, and says so inside the link", () => {
     unread = 3;
     const { unmount } = renderAt("/server/s1");
-    expect(screen.getByRole("link", { name: "Inbox, 3 unread" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Inbox, 3 active" })).toBeInTheDocument();
     expect(screen.getByText("3")).toBeInTheDocument();
     unmount();
     unread = 150;
     renderAt("/server/s1");
-    expect(screen.getByRole("link", { name: "Inbox, 150 unread" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Inbox, 150 active" })).toBeInTheDocument();
     expect(screen.getByText("99+")).toBeInTheDocument();
   });
 
@@ -191,10 +191,10 @@ describe("AppSidebar", () => {
     expect(screen.getByRole("link", { name: /Inbox/ })).toContainElement(dot);
   });
 
-  it("shows no badge when nothing is unread", () => {
+  it("shows no badge when the Inbox is empty", () => {
     renderAt("/server/s1");
     expect(screen.getByRole("link", { name: "Inbox" })).toBeInTheDocument();
-    expect(screen.queryByText(/unread/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/active/)).not.toBeInTheDocument();
     expect(screen.queryByTestId("inbox-dot")).not.toBeInTheDocument();
   });
 

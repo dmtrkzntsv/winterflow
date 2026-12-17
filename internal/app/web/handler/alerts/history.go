@@ -22,17 +22,21 @@ type EventsQuery struct {
 	AppID    string `query:"app_id" description:"Only this app's events; needs server_id."`
 	RuleID   string `query:"rule_id" description:"Only this rule's events."`
 	Kind     string `query:"kind" enum:"fired,resolved" description:"Only fired or only resolved events."`
+	Archived string `query:"archived" enum:"true,false" description:"true lists the archived events instead of the active ones."`
 	Cursor   string `query:"cursor" description:"next_cursor of the previous page."`
 	Limit    int    `query:"limit" minimum:"1" maximum:"200" description:"Page size (default 50)."`
 }
 
-// EventsResponse is one history page, newest first: alert transitions and
+// EventsResponse is one history page, newest first, of the active
+// events or the archived ones, with active, the number of the
+// organization's active events on every server (the Inbox's badge): alert transitions and
 // the starts and ends of settings problems (rule_id "", metric
 // "settings.<section>", severity set). next_cursor is empty on the last
 // page.
 type EventsResponse struct {
 	Events     []alert.Event `json:"events"`
 	NextCursor string        `json:"next_cursor"`
+	Active     int           `json:"active"`
 }
 
 // ActiveQuery narrows the firing alerts and open problems to a server or
@@ -81,6 +85,14 @@ func (h *Handler) GetEvents(w http.ResponseWriter, r *http.Request) {
 		webutil.Error(w, "kind must be fired or resolved", nil)
 		return
 	}
+	switch q.Get("archived") {
+	case "", "false":
+	case "true":
+		query.Archived = true
+	default:
+		webutil.Error(w, "archived must be true or false", nil)
+		return
+	}
 	if s := q.Get("limit"); s != "" {
 		n, err := strconv.Atoi(s)
 		if err != nil || n < 1 || n > maxEventsPage {
@@ -102,7 +114,12 @@ func (h *Handler) GetEvents(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, "load history", err)
 		return
 	}
-	resp := EventsResponse{Events: events}
+	active, err := h.store.CountActive(r.Context(), orgID)
+	if err != nil {
+		h.fail(w, "count the inbox", err)
+		return
+	}
+	resp := EventsResponse{Events: events, Active: active}
 	if n := len(events); n == query.Limit {
 		resp.NextCursor = formatCursor(events[n-1])
 	}

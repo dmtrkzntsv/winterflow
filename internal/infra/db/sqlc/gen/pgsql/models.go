@@ -59,6 +59,7 @@ type AlertEvent struct {
 	Deliveries     string
 	CreatedAt      types.DateTime
 	Severity       string
+	ArchivedAt     *types.DateTime
 }
 
 type AlertOverride struct {

@@ -230,9 +230,13 @@ func TestSQLiteTimestampsAreDateTimeText(t *testing.T) {
 	rule := must(alerts.CreateRule(ctx, alert.Rule{OrgID: orgID, TargetKind: alert.TargetServer, Metric: alert.MetricCPU,
 		Threshold: 90, DurationMinutes: 10, Enabled: true}))
 	key := alert.Key{RuleID: rule.ID, Target: alert.Target{ServerID: srv.ID}}
-	if _, err := alerts.Fire(ctx, key, 93, 90, alert.Event{ID: util.GenerateID(), OrgID: orgID, RuleID: rule.ID,
+	firedID := util.GenerateID()
+	if _, err := alerts.Fire(ctx, key, 93, 90, alert.Event{ID: firedID, OrgID: orgID, RuleID: rule.ID,
 		ServerID: srv.ID, TargetKind: alert.TargetServer, Metric: alert.MetricCPU, Kind: alert.EventFired, CreatedAt: at}); err != nil {
 		t.Fatal(err)
+	}
+	if n, err := alerts.SetArchived(ctx, orgID, []string{firedID}, true, at); err != nil || n != 1 {
+		t.Fatalf("archive event = %d, %v", n, err)
 	}
 	if _, applied, err := alerts.ReconcileProblems(ctx, srv.ID, "r1", []command.Problem{{ID: "ingress.running", Section: "ingress",
 		Severity: command.SeverityError, Message: "Ingress isn't running."}}, at); err != nil || !applied {

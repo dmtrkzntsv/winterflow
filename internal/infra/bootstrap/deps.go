@@ -1,6 +1,8 @@
 package bootstrap
 
 import (
+	"context"
+
 	"winterflow/internal/domain/metrics"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/domain/service/alerting"
@@ -41,8 +43,13 @@ type Deps struct {
 	SignIns *oauthlogin.Service
 	// AuthServer is the OAuth authorization server MCP clients sign in
 	// to; disabled (Enabled false) unless WEB_URL is a usable origin.
-	AuthServer          *authserver.UseCase
-	ServerRepository    port.ServerRepository
+	AuthServer       *authserver.UseCase
+	ServerRepository port.ServerRepository
+	// OrgMembers lists an organization's members, for notices to the
+	// whole organization.
+	OrgMembers interface {
+		GetOrgUserIDs(ctx context.Context, orgID string) ([]string, error)
+	}
 	AppRepository       port.AppRepository
 	AppDomainRepository port.AppDomainRepository
 	// ServerDomainRepository indexes each server's domain registrations.

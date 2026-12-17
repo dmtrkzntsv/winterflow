@@ -8,6 +8,9 @@ import type { ActiveAlert, AlertEvent } from "@/lib/alerts";
 import InboxPage from "@/pages/inbox";
 import { fakeAPI } from "@/test/fake-api";
 
+const toastError = vi.fn();
+vi.mock("sonner", () => ({ toast: { error: (...args: unknown[]) => toastError(...args), success: vi.fn() } }));
+
 // Local times: "today" is Oct 13 at noon in whatever zone the runner uses.
 const NOW = new Date(2026, 9, 13, 12, 0);
 const at = (day: number, hour: number, minute = 0) => new Date(2026, 9, day, hour, minute).toISOString();
@@ -86,16 +89,33 @@ function renderPage(
     active = [firingCPU],
     next = "",
     channels = [{ id: "c1", name: "Ops" }],
-  }: { events?: AlertEvent[]; active?: ActiveAlert[]; next?: string; channels?: unknown[] } = {},
+    archivedEvents = [],
+    url = "/inbox",
+    archive = { changed: 1 },
+  }: {
+    events?: AlertEvent[];
+    active?: ActiveAlert[];
+    next?: string;
+    channels?: unknown[];
+    archivedEvents?: AlertEvent[];
+    url?: string;
+    archive?: unknown;
+  } = {},
 ) {
   const api = fakeAPI({
     "/api/v1/alerts/get-events": (_b: unknown, q: URLSearchParams) =>
-      q.get("cursor") ? { events: [event("e9", { created_at: at(9, 9) })], next_cursor: "" } : { events, next_cursor: next },
+      q.get("cursor")
+        ? { events: [event("e9", { created_at: at(9, 9) })], next_cursor: "" }
+        : q.get("archived") === "true"
+          ? { events: archivedEvents, next_cursor: "" }
+          : { events, next_cursor: next },
     "/api/v1/alerts/get-active": active,
     "/api/v1/alerts/get-channels": channels,
+    "/api/v1/alerts/archive-events": archive,
+    "/api/v1/alerts/restore-events": { changed: 1 },
   });
   const view = render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[url]}>
       <InboxPage />
     </MemoryRouter>,
   );
@@ -113,6 +133,7 @@ describe("InboxPage", () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     markAllRead.mockClear();
+    toastError.mockClear();
     unread = 2;
     servers = [
       { id: "s1", name: "homelab" },
@@ -146,7 +167,7 @@ describe("InboxPage", () => {
 
   it("puts the channel prompt in the empty state when there is nothing to list", async () => {
     renderPage({ events: [], active: [], channels: [] });
-    await screen.findByText("No alerts yet. You'll see them here when something needs attention.");
+    await screen.findByText("Nothing in your inbox. You'll see alerts here when something needs attention.");
     expect(await screen.findAllByRole("link", { name: "Add a notification channel →" })).toHaveLength(1);
     expect(screen.queryByRole("link", { name: /Notification settings/ })).not.toBeInTheDocument();
   });
@@ -265,13 +286,76 @@ describe("InboxPage", () => {
   it("says what each filter has nothing of", async () => {
     renderPage({ events: [], active: [] });
     expect(
-      await screen.findByText("No alerts yet. You'll see them here when something needs attention."),
+      await screen.findByText("Nothing in your inbox. You'll see alerts here when something needs attention."),
     ).toBeInTheDocument();
     const user = userEvent.setup();
     await user.click(screen.getByRole("radio", { name: "Firing" }));
     expect(await screen.findByText("Nothing is firing right now.")).toBeInTheDocument();
     await user.click(screen.getByRole("radio", { name: "Resolved" }));
-    expect(await screen.findByText("No resolved alerts yet.")).toBeInTheDocument();
+    expect(await screen.findByText("No resolved alerts in your inbox.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Archive all" })).not.toBeInTheDocument();
+  });
+
+  it("archives an item with one click and reads the list again", async () => {
+    const { api } = renderPage();
+    const today = await screen.findByRole("region", { name: "Today" });
+    const user = userEvent.setup();
+    await user.click(within(within(today).getAllByTestId("event-row")[0]).getByRole("button", { name: "Archive" }));
+    expect(api.posted("/api/v1/alerts/archive-events")).toEqual([{ ids: ["e1"] }]);
+    // The list is read again (the fake still has it: the server's word wins).
+    await vi.waitFor(() => expect(lastEventsQuery(api)).toBe("?limit=50"));
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("says when an archive failed", async () => {
+    renderPage({ archive: () => new Error("boom") });
+    const today = await screen.findByRole("region", { name: "Today" });
+    await userEvent
+      .setup()
+      .click(within(within(today).getAllByTestId("event-row")[0]).getByRole("button", { name: "Archive" }));
+    await vi.waitFor(() => expect(toastError).toHaveBeenCalled());
+    expect(toastError.mock.calls[0][0]).toBe("Could not archive the item");
+  });
+
+  it("archives everything the filters show, up to the newest item, after a confirmation", async () => {
+    const { api } = renderPage();
+    await screen.findByRole("region", { name: "Today" });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("radio", { name: "Firing" }));
+    await user.click(screen.getByRole("combobox", { name: "Server" }));
+    await user.click(await screen.findByRole("option", { name: "lab" }));
+    await screen.findByRole("region", { name: "Today" });
+    await user.click(screen.getByRole("button", { name: "Archive all" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("Every firing in your inbox from this server moves to Archived");
+    await user.click(within(dialog).getByRole("button", { name: "Archive all" }));
+    await vi.waitFor(() =>
+      expect(api.posted("/api/v1/alerts/archive-events")).toEqual([
+        { all: true, up_to: history[0].created_at, server_id: "s2", kind: "fired" },
+      ]),
+    );
+  });
+
+  it("lists the archived items on their own tab, each with Restore, without what is firing", async () => {
+    const { api } = renderPage({
+      url: "/inbox?show=archived",
+      archivedEvents: [event("a1", { created_at: at(13, 10), archived_at: at(13, 11) })],
+    });
+    const today = await screen.findByRole("region", { name: "Today" });
+    expect(screen.getByRole("tab", { name: "Archived" })).toHaveAttribute("aria-selected", "true");
+    expect(lastEventsQuery(api)).toBe("?archived=true");
+    expect(screen.queryByRole("region", { name: "Firing now" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Archive all" })).not.toBeInTheDocument();
+    const row = within(today).getByTestId("event-row");
+    // Archived items are never unread.
+    expect(within(row).queryByRole("img", { name: "Unread" })).not.toBeInTheDocument();
+    await userEvent.setup().click(within(row).getByRole("button", { name: "Restore" }));
+    expect(api.posted("/api/v1/alerts/restore-events")).toEqual([{ ids: ["a1"] }]);
+  });
+
+  it("says when nothing is archived", async () => {
+    renderPage({ url: "/inbox?show=archived", events: [], active: [] });
+    expect(await screen.findByText("Nothing archived. Archive an item once it is handled.")).toBeInTheDocument();
   });
 
   it("lists two problems of one server", async () => {

@@ -158,7 +158,8 @@ UPDATE alert_events SET deliveries = $1 WHERE event_id = $2;
 -- ListAlertEvents pages an org's history newest first; an empty filter
 -- matches everything, the events of an app its agent no longer reports
 -- (apps.missing_since) are left out, and the page starts strictly before
--- (before_at, before_id).
+-- (before_at, before_id). archived picks the archived events or the
+-- active ones.
 -- name: ListAlertEvents :many
 SELECT * FROM alert_events
 WHERE organization_id = sqlc.arg(organization_id)
@@ -166,6 +167,7 @@ WHERE organization_id = sqlc.arg(organization_id)
   AND (sqlc.arg(app_id)::text = '' OR alert_events.app_id = sqlc.arg(app_id)::text)
   AND (sqlc.arg(rule_id)::text = '' OR rule_id::text = sqlc.arg(rule_id)::text)
   AND (sqlc.arg(kind)::text = '' OR kind = sqlc.arg(kind)::text)
+  AND ((alert_events.archived_at IS NOT NULL) = sqlc.arg(archived)::boolean)
   AND (alert_events.created_at < sqlc.arg(before_at)
        OR (alert_events.created_at = sqlc.arg(before_at) AND event_id < sqlc.arg(before_id)::text))
   AND NOT EXISTS (
@@ -173,6 +175,22 @@ WHERE organization_id = sqlc.arg(organization_id)
     WHERE a.server_id = alert_events.server_id AND a.app_id::text = alert_events.app_id AND a.missing_since IS NOT NULL)
 ORDER BY alert_events.created_at DESC, event_id DESC
 LIMIT sqlc.arg(row_limit)::bigint;
+
+-- SetAlertEventArchived archives (a time) or restores (NULL) one event of
+-- an org; an event of another org, or already in that state, is left alone.
+-- name: SetAlertEventArchived :execrows
+UPDATE alert_events SET archived_at = sqlc.narg(archived_at)::timestamp
+WHERE organization_id = sqlc.arg(organization_id) AND event_id = sqlc.arg(event_id)::text
+  AND ((archived_at IS NULL) = (sqlc.narg(archived_at)::timestamp IS NOT NULL));
+
+-- ArchiveAlertEvents archives an org's active events created up to up_to,
+-- of one server when server_id is set and of one kind when kind is.
+-- name: ArchiveAlertEvents :execrows
+UPDATE alert_events SET archived_at = sqlc.arg(archived_at)
+WHERE organization_id = sqlc.arg(organization_id) AND archived_at IS NULL
+  AND created_at <= sqlc.arg(up_to)
+  AND (sqlc.arg(server_id)::text = '' OR server_id::text = sqlc.arg(server_id)::text)
+  AND (sqlc.arg(kind)::text = '' OR kind = sqlc.arg(kind)::text);
 
 -- name: DeleteAlertEventsBefore :execrows
 DELETE FROM alert_events WHERE created_at < $1;

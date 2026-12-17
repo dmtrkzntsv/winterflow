@@ -22,11 +22,13 @@ type EventsQuery struct {
 	AppID    string `query:"app_id" description:"Only this app's events; needs server_id."`
 	RuleID   string `query:"rule_id" description:"Only this rule's events."`
 	Kind     string `query:"kind" enum:"fired,resolved" description:"Only fired or only resolved events."`
+	Archived string `query:"archived" enum:"true,false" description:"true lists the archived events instead of the active ones."`
 	Cursor   string `query:"cursor" description:"next_cursor of the previous page."`
 	Limit    int    `query:"limit" minimum:"1" maximum:"200" description:"Page size (default 50)."`
 }
 
-// EventsResponse is one history page, newest first: alert transitions and
+// EventsResponse is one history page, newest first, of the active
+// events or the archived ones: alert transitions and
 // the starts and ends of settings problems (rule_id "", metric
 // "settings.<section>", severity set). next_cursor is empty on the last
 // page.
@@ -79,6 +81,14 @@ func (h *Handler) GetEvents(w http.ResponseWriter, r *http.Request) {
 		query.Kind = kind
 	default:
 		webutil.Error(w, "kind must be fired or resolved", nil)
+		return
+	}
+	switch q.Get("archived") {
+	case "", "false":
+	case "true":
+		query.Archived = true
+	default:
+		webutil.Error(w, "archived must be true or false", nil)
 		return
 	}
 	if s := q.Get("limit"); s != "" {

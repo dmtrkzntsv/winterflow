@@ -226,6 +226,62 @@ func TestAlertFiresFromMetrics(t *testing.T) {
 	owner.do(t, call{Method: http.MethodGet, Path: "/api/v1/alerts/get-events", Query: url.Values{"cursor": {"nope"}}, Invalid: true}).
 		expect(t, http.StatusBadRequest)
 
+	// Archiving moves the event out of the active history into the
+	// archived one and back; all archives up to up_to only.
+	owner.get(t, "/api/v1/alerts/get-events", nil).expect(t, http.StatusOK).data(t, &page)
+	if len(page.Events) != 1 {
+		t.Fatalf("history = %+v", page)
+	}
+	firedID := page.Events[0].ID
+	if page.Events[0].ArchivedAt != nil {
+		t.Fatalf("new event archived: %+v", page.Events[0])
+	}
+	var changed alerts.ArchiveResponse
+	owner.post(t, "/api/v1/alerts/archive-events", map[string]any{"ids": []string{firedID, "unknown"}}).
+		expect(t, http.StatusOK).data(t, &changed)
+	if changed.Changed != 1 {
+		t.Fatalf("archive = %+v", changed)
+	}
+	owner.get(t, "/api/v1/alerts/get-events", nil).expect(t, http.StatusOK).data(t, &page)
+	if len(page.Events) != 0 {
+		t.Fatalf("active after archive = %+v", page)
+	}
+	owner.get(t, "/api/v1/alerts/get-events", url.Values{"archived": {"true"}}).expect(t, http.StatusOK).data(t, &page)
+	if len(page.Events) != 1 || page.Events[0].ID != firedID || page.Events[0].ArchivedAt == nil {
+		t.Fatalf("archived = %+v", page)
+	}
+	owner.get(t, "/api/v1/alerts/get-active", nil).expect(t, http.StatusOK).data(t, &active)
+	if len(active) != 1 {
+		t.Fatalf("archiving the event ended the alert: %+v", active)
+	}
+	owner.post(t, "/api/v1/alerts/restore-events", map[string]any{"ids": []string{firedID}}).
+		expect(t, http.StatusOK).data(t, &changed)
+	if changed.Changed != 1 {
+		t.Fatalf("restore = %+v", changed)
+	}
+	owner.post(t, "/api/v1/alerts/archive-events", map[string]any{"all": true, "up_to": time.Now().Add(-time.Hour)}).
+		expect(t, http.StatusOK).data(t, &changed)
+	if changed.Changed != 0 {
+		t.Fatalf("archive all before the event = %+v", changed)
+	}
+	owner.post(t, "/api/v1/alerts/archive-events", map[string]any{"all": true, "up_to": time.Now().Add(time.Minute), "server_id": sid}).
+		expect(t, http.StatusOK).data(t, &changed)
+	if changed.Changed != 1 {
+		t.Fatalf("archive all = %+v", changed)
+	}
+	owner.do(t, call{Method: http.MethodGet, Path: "/api/v1/alerts/get-events", Query: url.Values{"archived": {"maybe"}}, Invalid: true}).
+		expect(t, http.StatusBadRequest)
+	owner.do(t, call{Method: http.MethodPost, Path: "/api/v1/alerts/archive-events", Body: map[string]any{"all": true}}).
+		expect(t, http.StatusBadRequest)
+	// Another organization's member changes nothing.
+	mallory, _ := e.foreignClient(t)
+	owner.post(t, "/api/v1/alerts/restore-events", map[string]any{"ids": []string{firedID}}).expect(t, http.StatusOK)
+	mallory.post(t, "/api/v1/alerts/archive-events", map[string]any{"ids": []string{firedID}}).
+		expect(t, http.StatusOK).data(t, &changed)
+	if changed.Changed != 0 {
+		t.Fatalf("foreign archive = %+v", changed)
+	}
+
 	var ov monitoring.OverviewResponse
 	owner.get(t, "/api/v1/metrics/overview", nil).expect(t, http.StatusOK).data(t, &ov)
 	if len(ov.Servers) != 1 || ov.Servers[0].AlertsFiring != 1 {

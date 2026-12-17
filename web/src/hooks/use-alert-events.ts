@@ -2,10 +2,15 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "r
 
 import { NotificationsContext } from "@/context/notifications-context-base";
 import { alertsGet } from "@/hooks/use-alerts";
-import { ALERT_NOTIFICATION, SETTINGS_NOTIFICATION, type AlertEvent } from "@/lib/alerts";
+import { ALERT_NOTIFICATION, INBOX_NOTIFICATION, SETTINGS_NOTIFICATION, type AlertEvent } from "@/lib/alerts";
 import { oneAtATime, READ_DEADLINE_MS, withDeadline } from "@/lib/one-at-a-time";
 
 type Page = { events: AlertEvent[] | null; next_cursor: string };
+
+// A reload reads as many events as the list holds: at least a page, at
+// most the API's page cap.
+const PAGE = 50;
+const MAX_PAGE = 200;
 
 // EventKindFilter is the Inbox's All / Firing / Resolved filter ("fired" is
 // the API's kind of a firing transition).
@@ -17,10 +22,22 @@ export type AlertEventsState = {
   loading: boolean;
   error: string | null;
   loadMore: () => void;
+  // remove drops events from the list at once (an archive or a restore in
+  // flight); the reload that follows settles it.
+  remove: (ids: string[]) => void;
+  // reload reads the loaded part of the list again in place, without
+  // emptying it first.
+  reload: () => void;
 };
 
-function eventParams(kind: EventKindFilter, serverId: string | null, cursor: string): Record<string, string> {
+function eventParams(
+  kind: EventKindFilter,
+  serverId: string | null,
+  archived: boolean,
+  cursor: string,
+): Record<string, string> {
   const params: Record<string, string> = {};
+  if (archived) params.archived = "true";
   if (kind !== "all") params.kind = kind;
   if (serverId) params.server_id = serverId;
   if (cursor) params.cursor = cursor;
@@ -40,8 +57,12 @@ function eventParams(kind: EventKindFilter, serverId: string | null, cursor: str
 // no events, never the previous filters' list. A live read that lands before
 // any first page did (that one failed, or is still on its way) is the first
 // page: its cursor is kept, so the rest of the history can still be loaded.
-export function useAlertEvents(kind: EventKindFilter, serverId: string | null): AlertEventsState {
-  const key = `${kind}|${serverId ?? ""}`;
+// archived lists the archived events instead of the active ones. An
+// "inbox" notification (someone archived or restored events) reloads the
+// loaded part of the list in place, so events archived elsewhere leave it
+// and restored ones come back in order.
+export function useAlertEvents(kind: EventKindFilter, serverId: string | null, archived = false): AlertEventsState {
+  const key = `${kind}|${serverId ?? ""}|${archived ? "archived" : "active"}`;
   const [events, setEvents] = useState<AlertEvent[]>([]);
   const [cursor, setCursor] = useState("");
   const [loading, setLoading] = useState(true);
@@ -78,7 +99,7 @@ export function useAlertEvents(kind: EventKindFilter, serverId: string | null): 
       }
       setLoading(true);
       try {
-        const page = await alertsGet<Page>("get-events", eventParams(kind, serverId, after));
+        const page = await alertsGet<Page>("get-events", eventParams(kind, serverId, archived, after));
         if (request !== latest.current) return;
         const got = page.events ?? [];
         setEvents((prev) => {
@@ -97,19 +118,25 @@ export function useAlertEvents(kind: EventKindFilter, serverId: string | null): 
         if (request === latest.current) setLoading(false);
       }
     },
-    [kind, serverId, key],
+    [kind, serverId, archived, key],
   );
 
   useEffect(() => {
     void load("");
   }, [load]);
 
+  // shown is how many events the list holds, for a reload's page size.
+  const shown = useRef(0);
+  useEffect(() => {
+    shown.current = events.length;
+  }, [events]);
+
   const mergeNewest = useCallback(async () => {
     if (shownKey.current !== key) return;
     const gen = generation.current;
     try {
       const page = await withDeadline(READ_DEADLINE_MS, (signal) =>
-        alertsGet<Page>("get-events", eventParams(kind, serverId, ""), signal),
+        alertsGet<Page>("get-events", eventParams(kind, serverId, archived, ""), signal),
       );
       if (gen !== generation.current || shownKey.current !== key) return;
       setEvents((prev) => {
@@ -125,21 +152,51 @@ export function useAlertEvents(kind: EventKindFilter, serverId: string | null): 
     } catch {
       // A live update is best effort: the list stays as it is.
     }
-  }, [kind, serverId, key]);
+  }, [kind, serverId, archived, key]);
+
+  // replaceLoaded reads as many events as the list holds and makes them
+  // the list, with their cursor. It lands only for the current filters and
+  // while no page was asked for since.
+  const replaceLoaded = useCallback(async () => {
+    if (shownKey.current !== key) return;
+    const gen = generation.current;
+    const request = latest.current;
+    const limit = Math.min(MAX_PAGE, Math.max(PAGE, shown.current));
+    try {
+      const page = await withDeadline(READ_DEADLINE_MS, (signal) =>
+        alertsGet<Page>("get-events", { ...eventParams(kind, serverId, archived, ""), limit: String(limit) }, signal),
+      );
+      if (gen !== generation.current || request !== latest.current || shownKey.current !== key) return;
+      setEvents(page.events ?? []);
+      setCursor(page.next_cursor);
+      paged.current = true;
+      setError(null);
+    } catch {
+      // Best effort: the list stays as it is until the next notice.
+    }
+  }, [kind, serverId, archived, key]);
 
   const liveRead = useMemo(() => oneAtATime(mergeNewest), [mergeNewest]);
+  const reread = useMemo(() => oneAtATime(replaceLoaded), [replaceLoaded]);
   const subscribe = useContext(NotificationsContext)?.subscribe;
   useEffect(() => {
     if (!subscribe) return;
     return subscribe((n) => {
       if (n.type === ALERT_NOTIFICATION || n.type === SETTINGS_NOTIFICATION) void liveRead();
+      if (n.type === INBOX_NOTIFICATION) void reread();
     });
-  }, [subscribe, liveRead]);
+  }, [subscribe, liveRead, reread]);
+
+  const remove = useCallback((ids: string[]) => {
+    const gone = new Set(ids);
+    setEvents((prev) => prev.filter((e) => !gone.has(e.id)));
+  }, []);
+  const reload = useCallback(() => void reread(), [reread]);
 
   const loadMore = useCallback(() => {
     if (cursor) void load(cursor);
   }, [cursor, load]);
 
-  if (listKey !== key) return { events: [], hasMore: false, loading: true, error: null, loadMore };
-  return { events, hasMore: cursor !== "", loading, error, loadMore };
+  if (listKey !== key) return { events: [], hasMore: false, loading: true, error: null, loadMore, remove, reload };
+  return { events, hasMore: cursor !== "", loading, error, loadMore, remove, reload };
 }

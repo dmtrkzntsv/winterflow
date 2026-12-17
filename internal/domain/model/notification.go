@@ -37,7 +37,18 @@ const (
 	// copy of a server's agent settings changed: read it again (Payload is
 	// ServerSettingsPayload).
 	NotificationServerSettings NotificationType = "server_settings"
+	// NotificationInbox tells the organization that a member archived or
+	// restored Inbox events: read the history again (Payload is
+	// InboxPayload).
+	NotificationInbox NotificationType = "inbox"
 )
+
+// InboxPayload is the payload of an inbox notification: how many events
+// were archived or restored.
+type InboxPayload struct {
+	Archived int `json:"archived"`
+	Restored int `json:"restored"`
+}
 
 // ServerSettingsPayload is the payload of a server_settings notification.
 type ServerSettingsPayload struct {

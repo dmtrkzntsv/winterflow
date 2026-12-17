@@ -4,7 +4,7 @@ import { NotificationsContext } from "@/context/notifications-context-base";
 import type { InboxUnread } from "@/context/inbox-unread-context-base";
 import { ProfileContext } from "@/context/profile-context-base";
 import { alertsGet } from "@/hooks/use-alerts";
-import { ALERT_NOTIFICATION, SETTINGS_NOTIFICATION, type AlertEvent } from "@/lib/alerts";
+import { ALERT_NOTIFICATION, INBOX_NOTIFICATION, SETTINGS_NOTIFICATION, type AlertEvent } from "@/lib/alerts";
 import { countUnread, readInboxSeen, subscribeInboxSeen, writeInboxSeen } from "@/lib/inbox";
 import { oneAtATime, READ_DEADLINE_MS, withDeadline } from "@/lib/one-at-a-time";
 
@@ -17,7 +17,9 @@ type EventsPage = { events: AlertEvent[] | null; next_cursor: string };
 // useInboxUnreadState is the signed-in user's unread Inbox count. It reads
 // the newest events when mounted, on every alert notification and
 // server_settings event (only the API process that recorded a settings
-// problem sends "alert"), when the event stream comes back after a drop and
+// problem sends "alert"), on every "inbox" event (someone archived or
+// restored events; the read lists active events only, so archived ones
+// never count), when the event stream comes back after a drop and
 // when the page becomes visible (it may have missed an event), one read at
 // a time (no polling: idle cost stays zero). A first visit starts counting
 // from now, so an install's old history isn't "unread". Outside the providers (or
@@ -64,7 +66,7 @@ export function useInboxUnreadState(): InboxUnread {
     readRef.current = ask;
     ask();
     const unsubscribe = subscribe?.((n) => {
-      if (n.type === ALERT_NOTIFICATION || n.type === SETTINGS_NOTIFICATION) ask();
+      if (n.type === ALERT_NOTIFICATION || n.type === SETTINGS_NOTIFICATION || n.type === INBOX_NOTIFICATION) ask();
     });
     const onVisible = () => {
       if (document.visibilityState === "visible") ask();

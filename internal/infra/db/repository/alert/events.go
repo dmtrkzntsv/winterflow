@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"winterflow/internal/domain/alert"
+	"winterflow/internal/infra/db/types"
 )
 
 const (
@@ -50,7 +51,7 @@ func (r *Repo) ListEvents(ctx context.Context, q alert.EventQuery) ([]alert.Even
 	limit := min(max(q.Limit, 1), MaxEventsPage)
 	rows, err := r.q.ListAlertEvents(ctx, r.tx.Querier(ctx), listEventsParams{
 		OrganizationID: q.OrgID, ServerID: q.ServerID, AppID: q.AppID, RuleID: q.RuleID, Kind: string(q.Kind),
-		BeforeAt: stamp(before), BeforeID: q.BeforeID, RowLimit: int64(limit),
+		Archived: q.Archived, BeforeAt: stamp(before), BeforeID: q.BeforeID, RowLimit: int64(limit),
 	})
 	if err != nil {
 		return nil, err
@@ -67,6 +68,10 @@ func (r *Repo) ListEvents(ctx context.Context, q alert.EventQuery) ([]alert.Even
 		if ev.RuleID == noRule {
 			ev.RuleID = ""
 		}
+		if row.ArchivedAt != nil {
+			at := utc(*row.ArchivedAt)
+			ev.ArchivedAt = &at
+		}
 		if err := json.Unmarshal([]byte(row.Deliveries), &ev.Deliveries); err != nil {
 			r.log.Warn("alerts: undecodable deliveries", "event_id", row.EventID, "error", err)
 			ev.Deliveries = []alert.Delivery{}
@@ -74,6 +79,44 @@ func (r *Repo) ListEvents(ctx context.Context, q alert.EventQuery) ([]alert.Even
 		out = append(out, ev)
 	}
 	return out, nil
+}
+
+// SetArchived archives (archived) or restores the org's events with these
+// ids at at, in one transaction, and reports how many changed: an id of
+// another org's event, an unknown one or one already in that state counts
+// for nothing.
+func (r *Repo) SetArchived(ctx context.Context, orgID string, ids []string, archived bool, at time.Time) (int, error) {
+	var when *types.DateTime
+	if archived {
+		ts := stamp(at)
+		when = &ts
+	}
+	total := 0
+	err := r.tx.WithTx(ctx, func(ctx context.Context) error {
+		total = 0
+		for _, id := range ids {
+			n, err := r.q.SetAlertEventArchived(ctx, r.tx.Querier(ctx), setArchivedParam{
+				ArchivedAt: when, OrganizationID: orgID, EventID: id,
+			})
+			if err != nil {
+				return err
+			}
+			total += int(n)
+		}
+		return nil
+	})
+	return total, err
+}
+
+// ArchiveAll archives the org's active events created up to upTo (of one
+// server when serverID is set, of one kind when kind is) at at, and
+// reports how many.
+func (r *Repo) ArchiveAll(ctx context.Context, orgID, serverID string, kind alert.EventKind, upTo, at time.Time) (int, error) {
+	ts := stamp(at)
+	n, err := r.q.ArchiveAlertEvents(ctx, r.tx.Querier(ctx), archiveAllParams{
+		ArchivedAt: &ts, OrganizationID: orgID, UpTo: stamp(upTo), ServerID: serverID, Kind: string(kind),
+	})
+	return int(n), err
 }
 
 // SetDeliveries records an event's per-channel outcomes.

@@ -55,6 +55,9 @@ type Event struct {
 	Severity   string     `json:"severity"`
 	Deliveries []Delivery `json:"deliveries"`
 	CreatedAt  time.Time  `json:"created_at"`
+	// ArchivedAt is when a member archived the event in the Inbox; nil
+	// while it is active.
+	ArchivedAt *time.Time `json:"archived_at"`
 }
 
 // Channel is an org's notification channel. The Shoutrrr URL is stored
@@ -159,6 +162,8 @@ type EventQuery struct {
 	AppID    string
 	RuleID   string
 	Kind     EventKind
+	// Archived lists the archived events instead of the active ones.
+	Archived bool
 	BeforeAt time.Time
 	BeforeID string
 	Limit    int

@@ -11,6 +11,9 @@ import (
 )
 
 type Querier interface {
+	// ArchiveAlertEvents archives an org's active events created up to up_to,
+	// of one server when server_id is set and of one kind when kind is.
+	ArchiveAlertEvents(ctx context.Context, arg ArchiveAlertEventsParams) (int64, error)
 	// A catalog template's next revision from the base the sync read, its
 	// name and metadata, withdrawn_at cleared: 0 rows when another replica
 	// moved latest_revision, or a newer feed wrote the template.
@@ -259,7 +262,8 @@ type Querier interface {
 	// ListAlertEvents pages an org's history newest first; an empty filter
 	// matches everything, the events of an app its agent no longer reports
 	// (apps.missing_since) are left out, and the page starts strictly before
-	// (before_at, before_id).
+	// (before_at, before_id). archived picks the archived events or the
+	// active ones.
 	ListAlertEvents(ctx context.Context, arg ListAlertEventsParams) ([]AlertEvent, error)
 	ListAlertOverrides(ctx context.Context, organizationID string) ([]AlertOverride, error)
 	ListAlertRules(ctx context.Context, organizationID string) ([]AlertRule, error)
@@ -469,6 +473,9 @@ type Querier interface {
 	// Whether the server belongs to the organization (instance routes act for
 	// the caller's primary organization only).
 	ServerInOrganization(ctx context.Context, arg ServerInOrganizationParams) (bool, error)
+	// SetAlertEventArchived archives (a time) or restores (NULL) one event of
+	// an org; an event of another org, or already in that state, is left alone.
+	SetAlertEventArchived(ctx context.Context, arg SetAlertEventArchivedParams) (int64, error)
 	SetAlertEventDeliveries(ctx context.Context, arg SetAlertEventDeliveriesParams) error
 	// Moves a server to another hub only while it is still on from_hub (empty for
 	// none): a replica that moved it first wins, the caller reads that hub.

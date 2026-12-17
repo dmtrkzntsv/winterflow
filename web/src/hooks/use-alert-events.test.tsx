@@ -304,4 +304,30 @@ describe("useAlertEvents", () => {
     expect(first).toEqual({ kind: "fired", ids: [], loading: true, hasMore: false });
     await waitFor(() => expect(result.current.events.map((e) => e.id)).toEqual(["e1"]));
   });
+  it("lists the archived events, and reloads the loaded list in place when the Inbox changes", async () => {
+    let active = [event("e1"), event("e2")];
+    const api = fakeAPI({
+      "/api/v1/alerts/get-events": (_body: unknown, q: URLSearchParams) =>
+        q.get("archived") === "true" ? { events: [event("a1")], next_cursor: "" } : { events: active, next_cursor: "" },
+    });
+    const sse = fakeNotifications();
+    const { result, rerender } = renderHook(({ archived }: { archived: boolean }) => useAlertEvents("all", null, archived), {
+      wrapper: sse.Provider,
+      initialProps: { archived: false },
+    });
+    const ids = () => result.current.events.map((e) => e.id);
+    await waitFor(() => expect(ids()).toEqual(["e1", "e2"]));
+
+    // Removed at once, then someone else's archive drops e2 too.
+    act(() => result.current.remove(["e1"]));
+    expect(ids()).toEqual(["e2"]);
+    active = [event("e1")];
+    act(() => sse.emit({ type: "inbox", ref: "", payload: {} }));
+    await waitFor(() => expect(ids()).toEqual(["e1"]));
+    expect(api.calls.at(-1)?.query).toBe("?limit=50");
+
+    rerender({ archived: true });
+    await waitFor(() => expect(ids()).toEqual(["a1"]));
+    expect(api.calls.at(-1)?.query).toBe("?archived=true");
+  });
 });

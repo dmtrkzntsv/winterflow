@@ -48,8 +48,9 @@ function Where({ place, children }: { place: string; children: ReactNode }) {
 // or a green check (resolved) in one slot, the plain title (naming the app
 // or server), the app's server and the time, and where it was sent on the
 // right (nothing when it went nowhere: the page says that once). The title
-// link covers the row and opens the target.
-export function EventRow({ event, unread }: { event: AlertEvent; unread: boolean }) {
+// link covers the row and opens the target. action (the Inbox's Archive or
+// Restore button) sits at the end of the row, above the link.
+export function EventRow({ event, unread, action }: { event: AlertEvent; unread: boolean; action?: ReactNode }) {
   const note = deliveryNote(event.deliveries);
   return (
     <Row
@@ -95,6 +96,7 @@ export function EventRow({ event, unread }: { event: AlertEvent; unread: boolean
           </span>
         ) : undefined
       }
+      actions={action}
     />
   );
 }

@@ -340,4 +340,59 @@ describe("useAlertEvents", () => {
     await waitFor(() => expect(result.current.events.map((e) => e.id)).toEqual(["e2"]));
     expect(api.calls.at(-1)?.query).toBe("?limit=50");
   });
+  it("never drops a first page for a reload that fails", async () => {
+    let calls = 0;
+    let releaseFirst: () => void = () => {};
+    const firstLanded = new Promise<void>((r) => (releaseFirst = r));
+    const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        calls++;
+        if (calls === 1) {
+          await firstLanded;
+          return reply({ success: true, message: "ok", data: { events: [event("e1")], next_cursor: "" } });
+        }
+        return reply({ success: false, message: "boom" }, 400);
+      }),
+    );
+    const { result } = renderHook(() => useAlertEvents("all", null));
+    // The page becomes visible while the first page is still on its way.
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    await waitFor(() => expect(calls).toBe(2));
+    releaseFirst();
+    await waitFor(() => expect(result.current.events.map((e) => e.id)).toEqual(["e1"]));
+    expect(result.current.loading).toBe(false);
+  });
+
+  it("keeps the older loaded events and the cursor when more than a reload's cap is loaded", async () => {
+    const at = (i: number) => new Date(Date.UTC(2026, 9, 11, 12, 0, 0) - i * 60_000).toISOString();
+    const all = Array.from({ length: 260 }, (_, i) => event(`e${String(i).padStart(3, "0")}`, { created_at: at(i) }));
+    let list = all;
+    const api = fakeAPI({
+      "/api/v1/alerts/get-events": (_b: unknown, q: URLSearchParams) => {
+        const cursor = q.get("cursor");
+        const from = cursor ? Number(cursor) : 0;
+        const n = Number(q.get("limit") ?? "50");
+        const page = list.slice(from, from + n);
+        return { events: page, next_cursor: from + n < list.length ? String(from + n) : "" };
+      },
+    });
+    const sse = fakeNotifications();
+    const { result } = renderHook(() => useAlertEvents("all", null), { wrapper: sse.Provider });
+    await waitFor(() => expect(result.current.events).toHaveLength(50));
+    for (let i = 1; i <= 4; i++) {
+      act(() => result.current.loadMore());
+      await waitFor(() => expect(result.current.events).toHaveLength(Math.min(260, 50 * (i + 1))));
+    }
+    expect(result.current.events).toHaveLength(250);
+    // e000 is archived elsewhere.
+    list = all.slice(1);
+    act(() => sse.emit({ type: "inbox", ref: "", payload: {} }));
+    await waitFor(() => expect(result.current.events[0].id).toBe("e001"));
+    expect(api.calls.at(-1)?.query).toBe("?limit=200");
+    // The 49 older loaded events stay, and Load more still goes on.
+    expect(result.current.events).toHaveLength(249);
+    expect(result.current.hasMore).toBe(true);
+  });
 });

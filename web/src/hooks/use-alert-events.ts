@@ -8,7 +8,8 @@ import { oneAtATime, READ_DEADLINE_MS, withDeadline } from "@/lib/one-at-a-time"
 type Page = { events: AlertEvent[] | null; next_cursor: string };
 
 // A reload reads as many events as the list holds: at least a page, at
-// most the API's page cap.
+// most the API's page cap; past the cap it refreshes that many and keeps the
+// older loaded events and their cursor.
 const PAGE = 50;
 const MAX_PAGE = 200;
 
@@ -29,6 +30,14 @@ export type AlertEventsState = {
   // emptying it first.
   reload: () => void;
 };
+
+// before says whether a comes after b in the history (newest first, by
+// created_at, then id): it is older.
+function before(a: AlertEvent, b: AlertEvent): boolean {
+  const at = Date.parse(a.created_at);
+  const bt = Date.parse(b.created_at);
+  return at < bt || (at === bt && a.id < b.id);
+}
 
 function eventParams(
   kind: EventKindFilter,
@@ -158,30 +167,41 @@ export function useAlertEvents(kind: EventKindFilter, serverId: string | null, a
     }
   }, [kind, serverId, archived, key]);
 
-  // replaceLoaded reads as many events as the list holds and makes them
-  // the list, with their cursor. It lands only for the current filters and
+  // replaceLoaded reads as many events as the list holds (up to MAX_PAGE)
+  // and makes them the list, with their cursor; with more loaded, the older
+  // ones and the cursor stay. It lands only for the current filters and
   // while no page was asked for since; a page asked for before it (Load
-  // more in flight) is dropped instead.
+  // more in flight) is dropped instead, and Load more waits for it
+  // (loading). Before the first page landed it is a live read: it never
+  // drops a first page it could not replace.
   const replaceLoaded = useCallback(async () => {
     if (shownKey.current !== key) return;
+    if (!paged.current) return mergeNewest();
     const gen = generation.current;
     const request = ++latest.current;
-    const limit = Math.min(MAX_PAGE, Math.max(PAGE, shown.current));
+    const had = shown.current;
+    const limit = Math.min(MAX_PAGE, Math.max(PAGE, had));
+    setLoading(true);
     try {
       const page = await withDeadline(READ_DEADLINE_MS, (signal) =>
         alertsGet<Page>("get-events", { ...eventParams(kind, serverId, archived, ""), limit: String(limit) }, signal),
       );
       if (gen !== generation.current || request !== latest.current || shownKey.current !== key) return;
-      setEvents(page.events ?? []);
-      setCursor(page.next_cursor);
-      paged.current = true;
+      const got = page.events ?? [];
+      const last = got.at(-1);
+      if (had > MAX_PAGE && page.next_cursor !== "" && last) {
+        setEvents((prev) => [...got, ...prev.filter((e) => before(e, last))]);
+      } else {
+        setEvents(got);
+        setCursor(page.next_cursor);
+      }
       setError(null);
     } catch {
       // Best effort: the list stays as it is until the next notice.
     } finally {
       if (request === latest.current) setLoading(false);
     }
-  }, [kind, serverId, archived, key]);
+  }, [kind, serverId, archived, key, mergeNewest]);
 
   // One queue for live reads and reloads: a reload asked for while a read
   // runs is the next one (and covers a live read asked for meanwhile).
@@ -230,10 +250,16 @@ export function useAlertEvents(kind: EventKindFilter, serverId: string | null, a
     if (connected) wasUp.current = true;
   }, [connected, reread]);
 
-  const remove = useCallback((ids: string[]) => {
-    const gone = new Set(ids);
-    setEvents((prev) => prev.filter((e) => !gone.has(e.id)));
-  }, []);
+  // remove changes the list only while it still shows the filters it was
+  // made for (a move answered after a tab switch leaves the new tab alone).
+  const remove = useCallback(
+    (ids: string[]) => {
+      if (shownKey.current !== key) return;
+      const gone = new Set(ids);
+      setEvents((prev) => prev.filter((e) => !gone.has(e.id)));
+    },
+    [key],
+  );
   const reload = useCallback(() => void reread(), [reread]);
 
   const loadMore = useCallback(() => {

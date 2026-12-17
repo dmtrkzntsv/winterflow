@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Archive, ArchiveRestore, ArrowRight, Inbox as InboxIcon } from "lucide-react";
 import { toast } from "sonner";
@@ -85,6 +85,12 @@ export default function InboxPage() {
   const { data: active } = useActiveAlerts(serverId);
   const now = useNow();
   const firing = archived || show === "resolved" ? [] : active;
+  // reloadNow reads whatever list is shown when a move is answered, which
+  // may be another tab's than the one it was made on.
+  const reloadNow = useRef(reload);
+  useEffect(() => {
+    reloadNow.current = reload;
+  }, [reload]);
   const groups = groupByDay(events, now);
   const quiet = !loading && !error && events.length === 0 && firing.length === 0;
   const channels = useAlertChannels();
@@ -118,7 +124,7 @@ export default function InboxPage() {
         next.delete(ev.id);
         return next;
       });
-      reload();
+      reloadNow.current();
     }
   };
   // archiveAll archives what the filters show, up to the newest item
@@ -140,7 +146,7 @@ export default function InboxPage() {
       toast.error("Could not archive the items", { description: e instanceof Error ? e.message : undefined });
       throw e;
     } finally {
-      reload();
+      reloadNow.current();
     }
   };
 

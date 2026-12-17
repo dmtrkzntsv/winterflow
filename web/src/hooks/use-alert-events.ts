@@ -195,35 +195,41 @@ export function useAlertEvents(kind: EventKindFilter, serverId: string | null, a
     }
   }, [kind, serverId, archived, key, mergeNewest]);
 
-  // One queue for live reads and reloads: a reload asked for while a read
-  // runs is the next one (and covers a live read asked for meanwhile).
-  const wantReload = useRef(false);
+  // One queue for live reads and reloads per filter: a reload asked for
+  // while a read runs is the next one (and covers a live read asked for
+  // meanwhile). wantReload names the filters a reload was asked for, so a
+  // previous filter's queue never takes the next one's.
+  const wantReload = useRef("");
   const refresh = useMemo(
     () =>
       oneAtATime(async () => {
-        if (wantReload.current) {
-          wantReload.current = false;
+        if (wantReload.current === key) {
+          wantReload.current = "";
           await replaceLoaded();
         } else {
           await mergeNewest();
         }
       }),
-    [mergeNewest, replaceLoaded],
+    [key, mergeNewest, replaceLoaded],
   );
   const liveRead = refresh;
-  // reloads counts the reloads asked for and not yet run: Load more waits
-  // for them (its page would be dropped by the reload).
-  const reloads = useRef(0);
-  const [reloading, setReloading] = useState(false);
+  // reloads counts the reloads asked for and not yet run, for the filters
+  // it names: Load more waits for them (its page would be dropped by the
+  // reload). A previous filter's reload still running neither holds up
+  // Load more nor reads as loading on the next filter's list.
+  const reloads = useRef({ key, n: 0 });
+  const [reloadingKey, setReloadingKey] = useState<string | null>(null);
   const reread = useCallback(() => {
-    wantReload.current = true;
-    reloads.current++;
-    setReloading(true);
+    if (reloads.current.key !== key) reloads.current = { key, n: 0 };
+    const mine = reloads.current;
+    wantReload.current = key;
+    mine.n++;
+    setReloadingKey(key);
     return refresh().finally(() => {
-      reloads.current--;
-      if (reloads.current === 0) setReloading(false);
+      mine.n--;
+      if (mine.n === 0) setReloadingKey((k) => (k === key ? null : k));
     });
-  }, [refresh]);
+  }, [key, refresh]);
   const notifications = useContext(NotificationsContext);
   const subscribe = notifications?.subscribe;
   const connected = notifications?.connected ?? false;
@@ -263,9 +269,9 @@ export function useAlertEvents(kind: EventKindFilter, serverId: string | null, a
   const reload = useCallback(() => void reread(), [reread]);
 
   const loadMore = useCallback(() => {
-    if (cursor && reloads.current === 0) void load(cursor);
-  }, [cursor, load]);
+    if (cursor && (reloads.current.key !== key || reloads.current.n === 0)) void load(cursor);
+  }, [cursor, key, load]);
 
   if (listKey !== key) return { events: [], hasMore: false, loading: true, error: null, loadMore, remove, reload };
-  return { events, hasMore: cursor !== "", loading: loading || reloading, error, loadMore, remove, reload };
+  return { events, hasMore: cursor !== "", loading: loading || reloadingKey === key, error, loadMore, remove, reload };
 }

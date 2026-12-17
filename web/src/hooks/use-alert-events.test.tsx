@@ -404,6 +404,30 @@ describe("useAlertEvents", () => {
     expect(new Set(result.current.events.map((e) => e.id)).size).toBe(258);
   });
 
+  it("does not carry a reload in flight over to the next filter", async () => {
+    const pending = pendingFetch();
+    const sse = fakeNotifications();
+    const { result, rerender } = renderHook(({ kind, server }: Props) => useAlertEvents(kind, server), {
+      initialProps: { kind: "all", server: null } as Props,
+      wrapper: sse.Provider,
+    });
+    await waitFor(() => expect(pending).toHaveLength(1));
+    pending[0].resolve({ events: [event("e1")], next_cursor: "" });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    act(() => sse.emit({ type: "inbox", ref: "", payload: {} })); // a reload for "all"
+    await waitFor(() => expect(pending).toHaveLength(2));
+    rerender({ kind: "resolved", server: null });
+    await waitFor(() => expect(pending).toHaveLength(3));
+    pending[2].resolve({ events: [], next_cursor: "c1" });
+    // The new filter's list is loaded although the old reload still runs,
+    // and Load more is not held up by it.
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    act(() => result.current.loadMore());
+    await waitFor(() => expect(pending).toHaveLength(4));
+    expect(pending[3].query).toContain("cursor=c1");
+    pending[1].resolve({ events: [event("x")], next_cursor: "" });
+  });
+
   it("reads again whenever the stream connects, the first time too", async () => {
     let page = [event("e1")];
     const api = fakeAPI({ "/api/v1/alerts/get-events": () => ({ events: page, next_cursor: "" }) });

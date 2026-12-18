@@ -1,0 +1,51 @@
+# Installs Go and restores one kind of build cache. setup-go's own cache has
+# one key for every job and never changes once saved, so the quickest job
+# (sqlc, 25 s) filled it and the race and coverage builds were never cached.
+# A kind is written by one job only, under the save-key output.
+name: Set up Go
+description: Install Go and restore a kind of build cache
+
+inputs:
+  cache:
+    description: "Cache kind: test (race + coverage builds) or vet; empty restores none"
+    default: ""
+
+outputs:
+  save-key:
+    description: The key to save this kind under; empty when this run must not save
+    value: ${{ steps.key.outputs.save }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v5
+      id: go
+      with:
+        go-version-file: go.mod
+        cache: false
+
+    - uses: actions/cache/restore@v4
+      id: restore
+      if: inputs.cache != ''
+      with:
+        path: |
+          ~/.cache/go-build
+          ~/go/pkg/mod
+        key: go-${{ inputs.cache }}-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+        restore-keys: |
+          go-${{ inputs.cache }}-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-
+          go-${{ inputs.cache }}-${{ runner.os }}-${{ steps.go.outputs.go-version }}-
+
+    # Every push to main saves a fresh cache, which pull requests restore
+    # (GitHub drops the least recently used ones past 10 GB). A pull request
+    # saves only when there was nothing to restore, e.g. after a Go update.
+    - id: key
+      if: inputs.cache != ''
+      shell: bash
+      env:
+        PRIMARY: ${{ steps.restore.outputs.cache-primary-key }}
+        MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
+      run: |
+        if [ "$MATCHED" != "$PRIMARY" ] && { [ "$GITHUB_REF" = refs/heads/main ] || [ -z "$MATCHED" ]; }; then
+          echo "save=$PRIMARY" >> "$GITHUB_OUTPUT"
+        fi

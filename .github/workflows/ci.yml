@@ -20,14 +20,15 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  go:
+  go-lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
+      - uses: ./.github/actions/setup-go
+        id: go
         with:
-          go-version-file: go.mod
+          cache: vet
 
       - name: gofmt
         run: |
@@ -41,20 +42,60 @@ jobs:
       - name: go vet
         run: go vet ./...
 
-      # Includes the API contract suite on SQLite. -coverpkg=./... so that
-      # test-only package counts toward the handlers, usecases and
-      # repositories it drives; WF_CONTRACT_GUARD=require turns a stray
-      # -run/-skip/-short, which would skip its route-coverage guard, into a
-      # failure.
+      - uses: actions/cache/save@v4
+        if: steps.go.outputs.save-key != ''
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go.outputs.save-key }}
+
+  # Every Go package on SQLite, the API contract suite included, split over
+  # three runners (scripts/go-test-shard.sh).
+  go:
+    name: go (${{ matrix.shard }}/3)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-go
+        id: go
+        with:
+          cache: test
+
+      # -coverpkg=./... so that test-only package counts toward the handlers,
+      # usecases and repositories it drives; WF_CONTRACT_GUARD=require turns a
+      # stray -run/-skip/-short, which would skip its route-coverage guard,
+      # into a failure. -vet=off: go-lint runs the whole go vet. -count=1: the
+      # restored cache saves compiling, never running a test.
       - name: go test
+        shell: bash
         env:
           WF_CONTRACT_GUARD: require
-        run: go test -race -covermode=atomic -coverpkg=./... -coverprofile=coverage.out ./...
+          SHARD: ${{ matrix.shard }}
+        run: |
+          packages="$(go list ./... | bash scripts/go-test-shard.sh "$SHARD" 3)"
+          # shellcheck disable=SC2086 # one package per word
+          go test -race -count=1 -vet=off -covermode=atomic -coverpkg=./... \
+            -coverprofile="go-$SHARD.out" $packages
+
+      # One writer for the cache every shard, contract and redis restore.
+      - uses: actions/cache/save@v4
+        if: matrix.shard == 1 && steps.go.outputs.save-key != ''
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go.outputs.save-key }}
 
       - uses: actions/upload-artifact@v4
         with:
-          name: go-coverage
-          path: coverage.out
+          name: go-coverage-${{ matrix.shard }}
+          path: go-${{ matrix.shard }}.out
           if-no-files-found: error
 
   web:
@@ -79,16 +120,42 @@ jobs:
       - name: Lint
         run: pnpm --dir web run lint
 
-      - name: Test
-        run: pnpm --dir web run test:coverage
-
       - name: Build
         run: pnpm --dir web run build
 
+  web-test:
+    name: web-test (${{ matrix.shard }}/3)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install
+        run: pnpm --dir web install --frozen-lockfile
+
+      - name: Test
+        run: pnpm --dir web run test:coverage --shard=${{ matrix.shard }}/3
+
+      - name: Name the coverage after the shard
+        run: mv web/coverage/lcov.info web-${{ matrix.shard }}.lcov
+
       - uses: actions/upload-artifact@v4
         with:
-          name: web-coverage
-          path: web/coverage/lcov.info
+          name: web-coverage-${{ matrix.shard }}
+          path: web-${{ matrix.shard }}.lcov
           if-no-files-found: error
 
   installer:
@@ -114,6 +181,9 @@ jobs:
       - name: release build and upload contract
         run: bash scripts/release_test.sh
 
+      - name: go test shards hold every package
+        run: bash scripts/go_test_shard_test.sh
+
   # Generated sqlc code (internal/infra/db/sqlc/gen) must match the queries
   # and migrations it is built from.
   sqlc:
@@ -121,9 +191,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
+      - uses: ./.github/actions/setup-go
+
+      # Only sqlc itself is built here; its pinned version is in the Makefile.
+      - uses: actions/cache@v4
         with:
-          go-version-file: go.mod
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-sqlc-${{ runner.os }}-${{ hashFiles('go.mod', 'Makefile') }}
 
       - name: make sqlc-check
         run: make sqlc-check
@@ -132,35 +208,23 @@ jobs:
   # runner, repositories) on Postgres (the go job already runs them on
   # SQLite). The contract suite must match testdata/parity.golden.json like
   # the SQLite run, and this job's coverage profile is merged into the
-  # gates: Postgres-only branches run nowhere else.
+  # gates: Postgres-only branches run nowhere else. Same script as
+  # `make test-pg`, which starts the container.
   contract:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -h 127.0.0.1"
-          --health-interval 2s
-          --health-timeout 5s
-          --health-retries 30
     env:
-      WF_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
       WF_CONTRACT_GUARD: require
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
+      - uses: ./.github/actions/setup-go
         with:
-          go-version-file: go.mod
+          cache: test
 
       - name: Contract suite and DB packages (Postgres)
         run: >-
-          go test -race -count=1 -covermode=atomic -coverpkg=./...
-          -coverprofile=contract-postgres.out ./internal/app/web/contract/ ./internal/infra/db/...
+          bash scripts/test-pg.sh -race -vet=off -covermode=atomic -coverpkg=./...
+          -coverprofile=contract-postgres.out
 
       - uses: actions/upload-artifact@v4
         with:
@@ -179,19 +243,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
+      - uses: ./.github/actions/setup-go
         with:
-          go-version-file: go.mod
+          cache: test
 
       - name: Redis packages (redis:8, ACL integration)
         run: >-
-          bash scripts/test-redis.sh -race -covermode=atomic -coverpkg=./...
+          bash scripts/test-redis.sh -race -vet=off -covermode=atomic -coverpkg=./...
           -coverprofile=redis.out
 
       - name: Redis packages (redis:7.0, ACL integration)
         env:
           REDIS_IMAGE: redis:7.0
-        run: bash scripts/test-redis.sh -race
+        # The same build flags as above, so nothing is compiled twice.
+        run: >-
+          bash scripts/test-redis.sh -race -vet=off -covermode=atomic -coverpkg=./...
+          -coverprofile=/dev/null
 
       - uses: actions/upload-artifact@v4
         with:
@@ -200,7 +267,7 @@ jobs:
           if-no-files-found: error
 
   coverage:
-    needs: [go, web, contract, redis]
+    needs: [go, web-test, contract, redis]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -209,32 +276,20 @@ jobs:
           # base commit in the clone.
           fetch-depth: 0
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
+      - uses: ./.github/actions/setup-go
 
       - uses: actions/download-artifact@v4
         with:
-          name: go-coverage
+          pattern: "*-coverage*"
+          merge-multiple: true
 
-      - uses: actions/download-artifact@v4
-        with:
-          name: web-coverage
-          path: web/coverage
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: contract-postgres-coverage
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: redis-coverage
-
-      # Duplicate blocks are fine: diffcov keeps the highest count per block.
-      - name: Merge Postgres contract and Redis coverage
+      # Concatenating is enough: diffcov keeps the highest count of a block or
+      # line that several files report.
+      - name: Merge coverage
         run: |
-          tail -n +2 contract-postgres.out >> coverage.out
-          tail -n +2 redis.out >> coverage.out
+          mkdir -p web/coverage
+          cat go-1.out go-2.out go-3.out contract-postgres.out redis.out > coverage.out
+          cat web-1.lcov web-2.lcov web-3.lcov > web/coverage/lcov.info
 
       - name: Diff coverage (changed lines >= 80%)
         if: github.event_name == 'pull_request'

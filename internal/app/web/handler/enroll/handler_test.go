@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -28,7 +27,7 @@ func newHandler(t *testing.T) *Handler {
 func newHandlerWithPins(t *testing.T, pins enrolltest.Pins) (*Handler, *enrollment.UseCase) {
 	t.Helper()
 	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
-	conn, err := db.Open(log, "sqlite://"+filepath.Join(t.TempDir(), "test.sqlite"))
+	conn, err := db.Open(log, dbtest.SQLiteURL(t))
 	if err != nil {
 		t.Fatal(err)
 	}

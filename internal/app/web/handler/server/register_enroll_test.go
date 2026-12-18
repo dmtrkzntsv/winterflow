@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -36,7 +35,7 @@ type enrollEnv struct {
 func newEnrollEnv(t *testing.T) *enrollEnv {
 	t.Helper()
 	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
-	conn, err := db.Open(log, "sqlite://"+filepath.Join(t.TempDir(), "test.sqlite"))
+	conn, err := db.Open(log, dbtest.SQLiteURL(t))
 	if err != nil {
 		t.Fatal(err)
 	}

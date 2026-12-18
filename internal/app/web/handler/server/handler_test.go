@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +28,7 @@ func newEnv(t *testing.T) (h *Handler, userID, serverID string, cache *status.Ca
 	t.Helper()
 	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
 	// SQLite on purpose: the ids below ("srv-1") are not UUIDs.
-	conn, err := db.Open(log, "sqlite://"+filepath.Join(t.TempDir(), "test.sqlite"))
+	conn, err := db.Open(log, dbtest.SQLiteURL(t))
 	if err != nil {
 		t.Fatal(err)
 	}

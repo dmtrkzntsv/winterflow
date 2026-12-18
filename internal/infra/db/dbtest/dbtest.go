@@ -1,24 +1,18 @@
 // Package dbtest opens migrated throwaway databases for tests: a SQLite temp
-// file by default, or a fresh schema on the Postgres server named by
-// WF_TEST_DATABASE_URL (the contract suite's convention). Test-only: import
+// file by default, or a database of its own on the Postgres server named by
+// WF_TEST_DATABASE_URL. Test-only: import
 // it from _test.go files.
 package dbtest
 
 import (
 	"context"
-	"crypto/rand"
-	"database/sql"
-	"encoding/hex"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
-
-	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" driver for the admin connection
 
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/backend"
@@ -47,47 +41,35 @@ func Driver(t testing.TB) string {
 	return backend.Postgres
 }
 
-// URL returns a DATABASE_URL for an empty database owned by t: a SQLite temp
-// file, or a new schema t_<hex> on WF_TEST_DATABASE_URL selected with
-// search_path and dropped on cleanup. The Postgres URL asks for a non-UTC
-// session zone on purpose: db.Open must pin UTC itself.
+// URL returns a DATABASE_URL for a migrated database owned by t: a clone of a
+// template this package migrates once (see template.go), so a test pays for
+// a copy instead of the whole migration history. Open it with db.Open as
+// production does. Tests of the migrations themselves start from EmptyURL.
 func URL(t testing.TB) string {
+	t.Helper()
+	if Driver(t) == backend.SQLite {
+		return SQLiteURL(t)
+	}
+	return createDatabase(t, os.Getenv(Env), postgresTemplate())
+}
+
+// SQLiteURL is URL on SQLite whatever WF_TEST_DATABASE_URL says, for tests
+// whose ids are not UUIDs or that never run on Postgres.
+func SQLiteURL(t testing.TB) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "wf.sqlite")
+	check(t, "copy the template", os.WriteFile(path, sqliteTemplate(), 0o600))
+	return "sqlite://" + path
+}
+
+// EmptyURL returns a DATABASE_URL for an empty, unmigrated database owned by
+// t, on the engine this run exercises.
+func EmptyURL(t testing.TB) string {
 	t.Helper()
 	if Driver(t) == backend.SQLite {
 		return "sqlite://" + filepath.Join(t.TempDir(), "wf.sqlite")
 	}
-	base := os.Getenv(Env)
-	var b [6]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		t.Fatal(err)
-	}
-	schema := "t_" + hex.EncodeToString(b[:])
-	admin, err := sql.Open("pgx", base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
-		_ = admin.Close()
-		t.Fatalf("create schema on %s: %v", Env, err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		_, _ = admin.ExecContext(ctx, "DROP SCHEMA "+schema+" CASCADE")
-		_ = admin.Close()
-	})
-	u, err := url.Parse(base)
-	if err != nil {
-		t.Fatalf("parse %s: %v", Env, err)
-	}
-	u.Scheme = "postgres" // db.Open accepts only postgres://
-	q := u.Query()
-	q.Set("search_path", schema)
-	q.Set("timezone", "America/New_York")
-	u.RawQuery = q.Encode()
-	return u.String()
+	return createDatabase(t, os.Getenv(Env), "")
 }
 
 // Open returns a migrated database through the production db.Open, closed

@@ -97,7 +97,8 @@ lint:
 	$(GO) vet ./...
 	pnpm --dir web run lint
 
-# Go tests exactly as CI runs them; coverage.out feeds `make cover` and
+# Go tests with the flags CI uses (it splits the packages over three runners,
+# scripts/go-test-shard.sh); coverage.out feeds `make cover` and
 # `make diffcov`. -coverpkg=./... lets the API contract suite
 # (internal/app/web/contract, test-only) count toward the code it drives.
 test:

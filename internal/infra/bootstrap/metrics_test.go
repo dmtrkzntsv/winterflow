@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"reflect"
 	"sync"
 	"testing"
@@ -181,7 +180,7 @@ func TestRunMetricsMaintenanceStopsOnCancel(t *testing.T) {
 // End to end through WireCore: a server.metrics event on the bus becomes a
 // tier-1 row the chart query returns.
 func TestWireCoreStoresMetricsEvents(t *testing.T) {
-	t.Setenv("DATABASE_URL", "sqlite://"+filepath.Join(t.TempDir(), "wf.sqlite"))
+	t.Setenv("DATABASE_URL", dbtest.SQLiteURL(t))
 	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
 	cfg := config.NewServerConfig("standalone")
 	ctx, cancel := context.WithCancel(context.Background())

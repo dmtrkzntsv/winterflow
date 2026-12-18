@@ -50,21 +50,15 @@ func URL(t testing.TB) string {
 	if Driver(t) == backend.SQLite {
 		return SQLiteURL(t)
 	}
-	return cloneDatabase(t, os.Getenv(Env))
+	return createDatabase(t, os.Getenv(Env), postgresTemplate())
 }
 
 // SQLiteURL is URL on SQLite whatever WF_TEST_DATABASE_URL says, for tests
 // whose ids are not UUIDs or that never run on Postgres.
 func SQLiteURL(t testing.TB) string {
 	t.Helper()
-	image, err := sqliteTemplate()
-	if err != nil {
-		t.Fatalf("migrate the SQLite template: %v", err)
-	}
 	path := filepath.Join(t.TempDir(), "wf.sqlite")
-	if err := os.WriteFile(path, image, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	check(t, "copy the template", os.WriteFile(path, sqliteTemplate(), 0o600))
 	return "sqlite://" + path
 }
 

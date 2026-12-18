@@ -78,7 +78,7 @@ jobs:
           WF_CONTRACT_GUARD: require
           SHARD: ${{ matrix.shard }}
         run: |
-          packages="$(go list ./... | bash scripts/go-test-shard.sh "$SHARD" 3)"
+          packages="$(go list -race ./... | bash scripts/go-test-shard.sh "$SHARD" 3)"
           # shellcheck disable=SC2086 # one package per word
           go test -race -count=1 -vet=off -covermode=atomic -coverpkg=./... \
             -coverprofile="go-$SHARD.out" $packages

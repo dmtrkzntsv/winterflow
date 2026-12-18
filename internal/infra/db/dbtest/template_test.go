@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/backend"
 )
@@ -68,6 +70,23 @@ func TestClonesAreIsolated(t *testing.T) {
 	for name, d := range map[string]*db.DB{"earlier clone": b, "later clone": Open(t)} {
 		if n := lines(t, d, `SELECT name FROM organizations`); len(n) != 0 {
 			t.Errorf("%s has the organizations %v", name, n)
+		}
+	}
+}
+
+// A database named in the query must not win over the test's own.
+func TestDatabaseURLNamesOnlyTheGivenDatabase(t *testing.T) {
+	for _, param := range []string{"dbname", "database"} {
+		u, err := databaseURL("postgresql://u:p@localhost:5432/postgres?sslmode=disable&"+param+"=shared", "t_1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := pgx.ParseConfig(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Database != "t_1" {
+			t.Errorf("%s in the query: connects to %q, want t_1", param, cfg.Database)
 		}
 	}
 }

@@ -153,6 +153,10 @@ func databaseURL(base, name string) (string, error) {
 	u.Scheme = "postgres" // db.Open accepts only postgres://
 	u.Path = "/" + name
 	q := u.Query()
+	// pgx lets either of these override the path, which would send every test to
+	// one shared database.
+	q.Del("dbname")
+	q.Del("database")
 	q.Set("timezone", "America/New_York")
 	u.RawQuery = q.Encode()
 	return u.String(), nil

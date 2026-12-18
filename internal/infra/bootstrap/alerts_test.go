@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -18,6 +17,7 @@ import (
 	"winterflow/internal/domain/metrics"
 	"winterflow/internal/domain/service/alerting"
 	"winterflow/internal/infra/db"
+	"winterflow/internal/infra/db/dbtest"
 	"winterflow/internal/infra/transport/bus"
 	membus "winterflow/internal/infra/transport/mem/bus"
 	"winterflow/pkg/config"
@@ -136,7 +136,7 @@ func TestAlertMaintenanceTickSeedsAndPrunes(t *testing.T) {
 // End to end through WireCore: the default rules are seeded at startup and
 // the alert deps are wired; without ENCRYPTION_KEY there is no channel box.
 func TestWireCoreWiresAlerts(t *testing.T) {
-	t.Setenv("DATABASE_URL", "sqlite://"+filepath.Join(t.TempDir(), "wf.sqlite"))
+	t.Setenv("DATABASE_URL", dbtest.SQLiteURL(t))
 	noEncryptionKey(t)
 	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
 	cfg := config.NewServerConfig("standalone")
@@ -173,7 +173,7 @@ func (b *syncBuffer) String() string {
 
 func wireCoreForTest(t *testing.T, log *logger.Logger) *Deps {
 	t.Helper()
-	t.Setenv("DATABASE_URL", "sqlite://"+filepath.Join(t.TempDir(), "wf.sqlite"))
+	t.Setenv("DATABASE_URL", dbtest.SQLiteURL(t))
 	cfg := config.NewServerConfig("standalone")
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

@@ -9,7 +9,7 @@ import (
 )
 
 func TestOpenMigratesAndShutsDown(t *testing.T) {
-	d, err := db.Open(dbtest.Log, dbtest.URL(t))
+	d, err := db.Open(dbtest.Log, dbtest.EmptyURL(t))
 	if err != nil {
 		t.Fatal(err)
 	}

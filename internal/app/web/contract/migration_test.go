@@ -20,7 +20,7 @@ func openRaw(t *testing.T) (context.Context, *sql.DB, string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	dsn := freshDB(t)
+	dsn := dbtest.EmptyURL(t)
 	var (
 		raw    *sql.DB
 		err    error

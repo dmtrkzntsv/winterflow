@@ -3,7 +3,6 @@ package bootstrap
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -27,7 +26,7 @@ func (s staticHubs) List(context.Context) ([]model.Hub, error)                { 
 // With a hub registry WireCore routes commands to each server's hub queue
 // and builds the picker; without one (standalone) neither.
 func TestWireCoreHubRouting(t *testing.T) {
-	t.Setenv("DATABASE_URL", "sqlite://"+filepath.Join(t.TempDir(), "wf.sqlite"))
+	t.Setenv("DATABASE_URL", dbtest.SQLiteURL(t))
 	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
 	cfg := config.NewServerConfig("standalone")
 	ctx, cancel := context.WithCancel(context.Background())

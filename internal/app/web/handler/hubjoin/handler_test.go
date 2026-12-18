@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -31,7 +30,7 @@ func (noHubs) List(context.Context) ([]model.Hub, error) { return nil, nil }
 func newHandler(t *testing.T) (*Handler, *hubjoin.UseCase) {
 	t.Helper()
 	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
-	conn, err := db.Open(log, "sqlite://"+filepath.Join(t.TempDir(), "test.sqlite"))
+	conn, err := db.Open(log, dbtest.SQLiteURL(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +133,7 @@ func TestRouteIsPublicAndTightlyLimited(t *testing.T) {
 // A Redis user that cannot be created is a 500 (the token is spent).
 func TestEnrollRedisUserFailure(t *testing.T) {
 	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
-	conn, err := db.Open(log, "sqlite://"+filepath.Join(t.TempDir(), "test.sqlite"))
+	conn, err := db.Open(log, dbtest.SQLiteURL(t))
 	if err != nil {
 		t.Fatal(err)
 	}

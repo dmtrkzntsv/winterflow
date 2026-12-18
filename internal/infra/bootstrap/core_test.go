@@ -2,7 +2,6 @@ package bootstrap
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -10,6 +9,7 @@ import (
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/infra/db"
+	"winterflow/internal/infra/db/dbtest"
 	membus "winterflow/internal/infra/transport/mem/bus"
 	"winterflow/pkg/config"
 	"winterflow/pkg/logger"
@@ -19,7 +19,7 @@ import (
 // produces a working Deps whose response subscriber actually drains the
 // response queue into the notification manager.
 func TestWireCoreWiresResponsePipeline(t *testing.T) {
-	t.Setenv("DATABASE_URL", "sqlite://"+filepath.Join(t.TempDir(), "wf.sqlite"))
+	t.Setenv("DATABASE_URL", dbtest.SQLiteURL(t))
 	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
 	cfg := config.NewServerConfig("standalone")
 	ctx, cancel := context.WithCancel(context.Background())

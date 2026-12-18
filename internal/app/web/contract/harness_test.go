@@ -54,7 +54,7 @@ var testLog = logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Ser
 func newEnv(t *testing.T, opts ...bootstrap.CoreOption) *env {
 	t.Helper()
 	cfg := config.NewServerConfig("standalone")
-	conn, err := db.Open(testLog, freshDB(t))
+	conn, err := db.Open(testLog, dbtest.URL(t))
 	if err != nil {
 		t.Fatal(err)
 	}

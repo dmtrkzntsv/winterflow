@@ -248,13 +248,28 @@ func TestSharedVariableRoutes(t *testing.T) {
 	})
 
 	t.Run("an agent behind is pushed once per revision", func(t *testing.T) {
-		eventually(t, func() bool { return len(syncsTo(e, sidA)) > 0 }) // the reconnect sync above
-		time.Sleep(100 * time.Millisecond)
+		// Wait for the push that follows the key change above: the purge
+		// bumped the revision, and the push is dispatched only after it, so
+		// counting before it lands would count it as the drift push.
+		info, err := e.deps.SharedVariableRepository.ServerVarsInfo(e.dbCtx(t), sidA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, func() bool {
+			for _, s := range syncsTo(e, sidA) {
+				if s.Revision == info.Revision {
+					return true
+				}
+			}
+			return false
+		})
 		n := len(syncsTo(e, sidA))
 		rev := int64(0)
 		status, _ := json.Marshal(command.GetAppsStatusResponse{Apps: []command.AppStatus{}, VarsRevision: &rev})
 		e.publishEvent(t, bus.EventMessage{ServerID: sidA, Kind: bus.EventAppsStatus, Payload: status})
-		eventually(t, func() bool { return len(syncsTo(e, sidA)) == n+1 })
+		// >=, then the exact count below: an extra push fails with the count
+		// instead of a timeout.
+		eventually(t, func() bool { return len(syncsTo(e, sidA)) >= n+1 })
 		e.publishEvent(t, bus.EventMessage{ServerID: sidA, Kind: bus.EventAppsStatus, Payload: status})
 		time.Sleep(200 * time.Millisecond)
 		if got := len(syncsTo(e, sidA)); got != n+1 {

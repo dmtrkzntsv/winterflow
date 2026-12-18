@@ -43,7 +43,10 @@ func newVarsSync(ctx context.Context, d port.CommandDispatcher, deps sharedvars.
 // capabilities runs before the event's capabilities are stored, so the
 // stored key is still the previous one. After a purge the server's sync
 // starts over: an attempt already in flight carries the old snapshot, and
-// its result no longer settles anything.
+// its result no longer settles anything. It does not push: the subscriber
+// calls online for every capabilities event right after, which pushes the
+// purged snapshot. Pushing here too sent it twice whenever the agent
+// answered the first push before that online.
 func (s *varsSync) capabilities(ctx context.Context, serverID string, caps map[string]string) {
 	if !s.uc.KeyObserved(ctx, serverID, caps) {
 		return
@@ -51,7 +54,6 @@ func (s *varsSync) capabilities(ctx context.Context, serverID string, caps map[s
 	s.indexSync.mu.Lock()
 	delete(s.pending, serverID)
 	s.indexSync.mu.Unlock()
-	s.online(serverID)
 }
 
 // revision handles the vars_revision of an apps.status report.

@@ -238,24 +238,50 @@ func TestUnrelatedResultKeepsConnectSyncPending(t *testing.T) {
 	}
 }
 
+// keyEvent is what the sink does with a capabilities event: the key hook,
+// then online.
+func (e *varsEnv) keyEvent(ctx context.Context, key string) {
+	e.s.capabilities(ctx, varsSrv, map[string]string{"public_key": key})
+	e.s.online(varsSrv)
+}
+
 // TestKeyChangePushesThePurgedSnapshot: a changed key purges and bumps,
-// then pushes even while a connect sync is in flight; an unchanged key
-// does nothing.
+// then the event's online pushes once, even while a connect sync is in
+// flight; an unchanged key adds nothing to a sync in flight.
 func TestKeyChangePushesThePurgedSnapshot(t *testing.T) {
 	e := newTestVarsSync(t)
 	ctx := dbtest.Ctx(t)
 	e.s.online(varsSrv) // in flight, unanswered
-	e.s.capabilities(ctx, varsSrv, map[string]string{"public_key": "K1"})
+	e.keyEvent(ctx, "K1")
 	if n := len(e.disp.syncs()); n != 1 {
 		t.Fatalf("an unchanged key pushed (%d)", n)
 	}
-	e.s.capabilities(ctx, varsSrv, map[string]string{"public_key": "K2"})
+	e.keyEvent(ctx, "K2")
 	got := e.disp.syncs()
 	if len(got) != 2 || revOf(got[1]) != 1 {
 		t.Fatalf("pushes = %d, want a second one at the bumped revision 1", len(got))
 	}
-	e.s.online(varsSrv) // the sink's online after the capabilities: in flight
+	e.s.online(varsSrv) // another online while that push is in flight
 	if n := len(e.disp.syncs()); n != 2 {
 		t.Fatalf("stacked a push on the key-change push (%d)", n)
+	}
+}
+
+// TestKeyChangePushesOnceWhenAnsweredAtOnce: the purge does not push by
+// itself, so an agent that answers at once still gets one push per key
+// change, not one from the purge and another from the event's online.
+func TestKeyChangePushesOnceWhenAnsweredAtOnce(t *testing.T) {
+	e := newTestVarsSync(t)
+	ctx := dbtest.Ctx(t)
+	e.keyEvent(ctx, "K1") // the first key: nothing purged, the connect push
+	answerSync(e.disp.syncs()[0], 0)
+	e.s.capabilities(ctx, varsSrv, map[string]string{"public_key": "K2"})
+	if n := len(e.disp.syncs()); n != 1 {
+		t.Fatalf("the purge pushed by itself (%d pushes)", n)
+	}
+	e.s.online(varsSrv)
+	got := e.disp.syncs()
+	if len(got) != 2 || revOf(got[1]) != 1 {
+		t.Fatalf("pushes = %d, want one more at the bumped revision 1", len(got))
 	}
 }

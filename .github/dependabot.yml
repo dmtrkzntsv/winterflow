@@ -1,0 +1,94 @@
+version: 2
+
+updates:
+  # Go modules of the backend and all four binaries.
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    # One PR for all minor and patch bumps; majors come one by one.
+    groups:
+      go-minor-patch:
+        update-types:
+          - minor
+          - patch
+    commit-message:
+      prefix: chore
+      include: scope
+
+  # npm packages of the web UI (pnpm-lock.yaml).
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly
+    # One PR for all minor and patch bumps; majors come one by one, except the
+    # families below, whose packages only work on the same major.
+    groups:
+      npm-minor-patch:
+        update-types:
+          - minor
+          - patch
+      react-major:
+        patterns:
+          - react
+          - react-dom
+          - "@types/react"
+          - "@types/react-dom"
+        update-types:
+          - major
+      vitest-major:
+        patterns:
+          - vitest
+          - "@vitest/*"
+        update-types:
+          - major
+      eslint-major:
+        patterns:
+          - eslint
+          - "@eslint/js"
+        update-types:
+          - major
+      tailwind-major:
+        patterns:
+          - tailwindcss
+          - "@tailwindcss/*"
+        update-types:
+          - major
+    commit-message:
+      prefix: chore
+      include: scope
+
+  # Base images in winterflow-api.Dockerfile.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+      include: scope
+
+  # Redis and Postgres images in docker-compose.yml (local development).
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+      include: scope
+
+  # Actions used by .github/workflows/ and by the local setup-go action, which
+  # "/" alone does not reach.
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/setup-go
+    schedule:
+      interval: weekly
+    # One PR for all action bumps instead of one each.
+    groups:
+      actions:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: ci
+      include: scope

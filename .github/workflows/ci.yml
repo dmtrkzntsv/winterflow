@@ -23,7 +23,7 @@ jobs:
   go-lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-go
         id: go
@@ -42,7 +42,7 @@ jobs:
       - name: go vet
         run: go vet ./...
 
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v6
         if: steps.go.outputs.save-key != ''
         with:
           path: |
@@ -60,7 +60,7 @@ jobs:
       matrix:
         shard: [1, 2, 3]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-go
         id: go
@@ -84,7 +84,7 @@ jobs:
             -coverprofile="go-$SHARD.out" $packages
 
       # One writer for the cache every shard, contract and redis restore.
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v6
         if: matrix.shard == 1 && steps.go.outputs.save-key != ''
         with:
           path: |
@@ -92,7 +92,7 @@ jobs:
             ~/go/pkg/mod
           key: ${{ steps.go.outputs.save-key }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: go-coverage-${{ matrix.shard }}
           path: go-${{ matrix.shard }}.out
@@ -101,14 +101,14 @@ jobs:
   web:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The pnpm version comes from "packageManager" in web/package.json.
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: web/package.json
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -131,13 +131,13 @@ jobs:
       matrix:
         shard: [1, 2, 3]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: web/package.json
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -152,7 +152,7 @@ jobs:
       - name: Name the coverage after the shard
         run: mv web/coverage/lcov.info web-${{ matrix.shard }}.lcov
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: web-coverage-${{ matrix.shard }}
           path: web-${{ matrix.shard }}.lcov
@@ -161,7 +161,7 @@ jobs:
   installer:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: install.sh dry-run suite
         run: bash scripts/install_test.sh
@@ -189,12 +189,12 @@ jobs:
   sqlc:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-go
 
       # Only sqlc itself is built here; its pinned version is in the Makefile.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cache/go-build
@@ -215,7 +215,7 @@ jobs:
     env:
       WF_CONTRACT_GUARD: require
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-go
         with:
@@ -226,7 +226,7 @@ jobs:
           bash scripts/test-pg.sh -race -vet=off -covermode=atomic -coverpkg=./...
           -coverprofile=contract-postgres.out
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: contract-postgres-coverage
           path: contract-postgres.out
@@ -241,7 +241,7 @@ jobs:
   redis:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-go
         with:
@@ -260,7 +260,7 @@ jobs:
           bash scripts/test-redis.sh -race -vet=off -covermode=atomic -coverpkg=./...
           -coverprofile=/dev/null
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: redis-coverage
           path: redis.out
@@ -270,7 +270,7 @@ jobs:
     needs: [go, web-test, contract, redis]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # The diff gate runs `git diff <base>...HEAD`, which needs the
           # base commit in the clone.
@@ -278,7 +278,7 @@ jobs:
 
       - uses: ./.github/actions/setup-go
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: "*-coverage*"
           merge-multiple: true

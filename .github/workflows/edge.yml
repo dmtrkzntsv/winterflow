@@ -44,24 +44,24 @@ jobs:
       # binaries report `git describe` without the leading v, the last release
       # plus the commits since (261126.1-3-g20c3b2f), which tells one edge
       # build from another and from the release.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 0
 
       # The pnpm version comes from "packageManager" in web/package.json;
       # pinned the same way as ci.yml and release.yml.
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: web/package.json
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
@@ -89,7 +89,7 @@ jobs:
           done
           dist/ship/winterflow-linux-amd64 version | tee -a "$GITHUB_STEP_SUMMARY" | grep -qxF "${EDGE_VERSION#v}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ship
           path: dist/ship/
@@ -108,7 +108,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # For the Makefile only; nothing here is built or run from the tree.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: main
 
@@ -125,7 +125,7 @@ jobs:
             echo "::notice::main has moved past $BUILT, which this run built; leaving edge to the newer run."
           fi
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: steps.head.outputs.current == 'true'
         with:
           name: ship

@@ -21,7 +21,7 @@ services:
 #      - winterflow-bus-redis:/data
 
   winterflow-db:
-    image: postgres:17
+    image: postgres:18
     environment:
       POSTGRES_USER: wfuser
       POSTGRES_PASSWORD: wfpassword

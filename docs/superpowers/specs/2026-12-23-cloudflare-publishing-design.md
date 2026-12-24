@@ -158,7 +158,8 @@ an account.
 
 It is sent at start, once a minute, and at once after anything that reloads
 the ingress today (save, delete, rollback, rename, source update) or changes
-the container. The app list is cached until such a change, so the minute tick
+the container. (Changed during the build: also right after an app's files are
+committed, before the deploy, which can take long.) The app list is cached until such a change, so the minute tick
 costs no disk work.
 
 ### Running: the `tunnel.set` command
@@ -462,8 +463,9 @@ All need a signed-in user and act on the caller's organization; those with a
 
 An SSE notification `cloudflare` (`{server_id}`) tells the organization to
 read again. Pages also re-read when they become visible or their stream
-reconnects, and every 5 s while a shown hostname is `pending`, since a
-notification reaches only the replica that did the work.
+reconnects, and every 5 s while something shown is changing (every 30 s
+otherwise; changed during the build), since a notification reaches only the
+replica that did the work.
 
 ## 4. Web
 
@@ -495,9 +497,10 @@ the template form share the row). Each address starts with how it is reached:
 - With no connection the Cloudflare choice links to the settings page.
 - With ingress off and no connection there are no address rows. On a server
   with the feature `tunnel` the line that says so ("People reach the app on the
-  port its compose file publishes.") goes on with "You can also publish it
-  through Cloudflare", a link to the settings page; the template form has "To
-  give the app a hostname, publish it through Cloudflare". It is the one place
+  port its compose file publishes.") goes on with "To publish the app on your
+  own domain, connect Cloudflare in Settings.", a link to the settings page;
+  the template form has that sentence alone (wording changed during the build).
+  It is the one place
   the pages change for an organization without a connection. An account that
   can't be read is said there, with "Try again".
 - What the text says of an address taken away holds for a draft too: the agent

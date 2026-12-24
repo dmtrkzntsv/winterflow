@@ -39,23 +39,34 @@ it: Winterflow can't remove their DNS records without access.
 ### 2. Connect the account
 
 In Winterflow: **Settings → Organization → Cloudflare**, paste the token and
-connect. If a permission is missing, the message names it. A missing Edit
-permission may only show when you publish the first address.
+press **Connect**. If the token sees several accounts, pick one. If a
+permission is missing, the message names it. A missing Edit permission may only
+show when you publish the first address. If Cloudflare later refuses the token,
+the page says so: live addresses stay live, and **Replace token** lets you go
+on.
 
 Winterflow stores the token encrypted and never sends it to a server. It needs
 `ENCRYPTION_KEY` to be set; the installers set it.
 
 ### 3. Publish an app
 
-Open the app: **Configuration → Domains**, add an address, choose
-**Cloudflare Tunnel**, type a name, pick the domain and the service and port it
-leads to, and save. Leave the name empty to use the domain itself.
+Open the app: **Configuration → Domains**, press **Add address**, set
+**Reached through** to **Cloudflare Tunnel**, type a name, pick the domain and
+where it leads (**Send to**, or a **Host port**), and save. Leave the name
+empty to use the domain itself. The forms for a new app and a template have the
+same fields.
 
+Publishing starts when the app is created, or when you save, also as a draft.
 The address is set up while the app is still being deployed. If it is Live
 before the app has started, visitors see an error page from Cloudflare until
 then.
 
-The row shows how far it got:
+If you switch an address that goes through the ingress to Cloudflare Tunnel,
+its present DNS record is in the way: the address needs your OK after the save,
+and does not lead to the app until you give it.
+
+The address shows how far it got, in the app and on the Cloudflare settings
+page:
 
 | State            | Meaning |
 | ---------------- | ------- |
@@ -63,16 +74,16 @@ The row shows how far it got:
 | Connecting       | The server is connecting to Cloudflare. |
 | Live             | Visitors can reach the app. |
 | Needs your OK    | The name already has a DNS record. |
-| Not published    | The app has the address, but it is not published. Press **Publish**. |
+| Not published    | The app has the address, but it is not published. Press **Publish** in the app. |
 | Removing         | The address is being removed from Cloudflare. |
 | Cloudflare not connected | The address is published again once you connect an account. |
 | Server is offline | Winterflow goes on when the server is back. |
-| An error         | The text says what to do. **Retry** tries again at once. |
+| Error            | The text says what is wrong. **Retry** tries again at once. |
 
 Winterflow never changes a DNS record it did not make without asking. With
-**Needs your OK** you see the records in the way, and **Replace record** puts the
-tunnel's record in their place. The old records are not restored when you
-unpublish.
+**Needs your OK** you see the records in the way, and **Replace record** (or
+**Replace records**) puts the tunnel's record in their place. The old records
+are not restored when you unpublish.
 
 To unpublish, remove the address from the app, or delete the app. To move an
 address to another app, remove it from the first one, wait until it is gone,
@@ -95,6 +106,24 @@ Cloudflare**.
 - Cloudflare Access, WAF and cache settings, and several Cloudflare accounts.
 
 Tunnels you made by hand keep working; Winterflow does not touch them.
+
+### Known limits
+
+- With everything on one machine (standalone), app saves run one after
+  another. A save that waits more than 15 minutes behind another app's deploy
+  can end as **Not published**: press **Publish**.
+- Also standalone: a server's first address is set up only after the deploy
+  that brings it, and may show "The server's agent did not answer in time."
+  until then.
+- Pointing a live address at another port, or renaming the service it leads to,
+  takes it offline until that deploy ends.
+- If you limit the token to fewer domains, the DNS records Winterflow made on a
+  domain it can no longer see stay at Cloudflare. Remove them by hand.
+- After **Disconnect anyway**, connecting again does not take over what was
+  left: an address whose old record is still there needs your OK.
+- Winterflow checks the records again right before it replaces them. A record
+  edited at Cloudflare in the moment between that check and the replacement is
+  replaced.
 
 ### What to know about security
 
@@ -139,12 +168,14 @@ until it is upgraded, and nothing else happens.
 Winterflow made, then forgets the token. Your apps keep their addresses and are
 published again when you connect again. If Winterflow can't remove them (the
 token no longer works, or disconnecting keeps failing), **Disconnect anyway**
-forgets it all and lists what you have to remove at Cloudflare by hand.
+forgets it all and lists what you have to remove at Cloudflare by hand. Copy
+the list before you leave the page: it is not kept.
 
 Uninstalling Winterflow does not clean up Cloudflare. Do it in this order:
 
 - **One machine (standalone):** disconnect Cloudflare, wait until the page
-  shows no connection, then run `install.sh --uninstall` or `--purge`.
+  shows **Connect your account** again, then run
+  `install.sh --uninstall` or `--purge`.
 - **A server with the agent:** remove the server in Winterflow, wait until the
   settings page no longer lists its addresses, then run
   `install-agent.sh --uninstall` or `--purge`.
@@ -174,8 +205,8 @@ The built-in way has been tested against a stand-in for Cloudflare, not against
 Cloudflare itself. Run this once with a real account and a test domain, and
 report what differs.
 
-Items 4, 5 and 8 call Cloudflare's API. Set this up once, in bash, on your own
-computer. Type the token at the prompt: written into a command, it would stay
+Items 4, 5, 8, 14 and 15 call Cloudflare's API. Set this up once, in bash, on
+your own computer. Type the token at the prompt: written into a command, it would stay
 in your shell history. The helper also keeps it out of the process list.
 
 ```sh
@@ -233,9 +264,30 @@ Run `unset CF_TOKEN` when you are done.
 10. **Deleted tunnel.** Delete the tunnel in Cloudflare by hand. After the next
     change to an address, or within a day, Winterflow makes a new one.
 11. **Deleted record.** Delete a record by hand. It is back within a day.
-12. **Revoked token.** Revoke the token, then publish. The page asks you to
-    connect again, and nothing is removed.
+12. **Revoked token.** Revoke the token, then publish. The page says that
+    Cloudflare no longer accepts the token and offers **Replace token**; live
+    addresses stay live and nothing is removed.
 13. **Disconnect.** No tunnel and no record of Winterflow's remains.
+14. **A tunnel that never had a configuration.** Winterflow expects status 404,
+    probably with error code 1055, or an empty configuration. Note the status
+    and code, then delete the tunnel.
+
+    ```sh
+    cf -X POST "$API/accounts/$ACCOUNT_ID/cfd_tunnel" \
+      -H 'Content-Type: application/json' \
+      --data '{"name":"checklist-test","config_src":"cloudflare"}'
+    TUNNEL_ID=the-id-from-the-answer
+    cf -i "$API/accounts/$ACCOUNT_ID/cfd_tunnel/$TUNNEL_ID/configurations"
+    cf -X DELETE "$API/accounts/$ACCOUNT_ID/cfd_tunnel/$TUNNEL_ID"
+    ```
+15. **Code 9109.** With a token limited to one domain, ask for the records of
+    another domain of the account. Note whether code 9109 comes back for that,
+    or only for a token that is no good: Winterflow reads 9109 as a refused
+    token and then checks that by listing the domains.
+
+    ```sh
+    cf -i "$API/zones/id-of-the-other-domain/dns_records"
+    ```
 
 ## By hand
 

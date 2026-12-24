@@ -215,8 +215,7 @@ type Read<T> = { answer: T | null; error: string; reload: () => Promise<void> };
 // cloudflare event of serverId (null: of any server), when the event stream
 // is back after a drop, when the page becomes visible, and on a timer while
 // it is visible; a hidden page waits until it is shown. A failed read keeps
-// the last answer. key names what read
-// reads; "" reads nothing.
+// the last answer. key names what read reads; "" reads nothing.
 function useCloudflareRead<T extends { state: ConnectionState; publications: Publication[] }>(
   key: string,
   serverId: string | null,

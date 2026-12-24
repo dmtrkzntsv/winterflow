@@ -99,8 +99,9 @@ type CloudflareRepository interface {
 	// report that is not newer changes nothing. changed says that the worker
 	// or the pages have something new to read.
 	ApplyReport(ctx context.Context, orgID, serverID string, st command.TunnelState, now time.Time) (changed bool, err error)
-	// SetReplace stores the records the user agreed to replace; false when
-	// the org has no such claim or it is being removed.
+	// SetReplace stores the records the user agreed to replace and clears the
+	// claim's error; false when the org has no such claim or it is being
+	// removed.
 	SetReplace(ctx context.Context, orgID, hostname string, recs []model.DNSRecord) (bool, error)
 	// ClearReplace drops the consent only while it is still consumed.
 	ClearReplace(ctx context.Context, l Lease, hostname string, consumed []model.DNSRecord) (bool, error)

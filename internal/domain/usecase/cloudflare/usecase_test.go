@@ -510,5 +510,31 @@ func TestDisconnectWithRefusedToken(t *testing.T) {
 	e.made(srv1, "t1")
 	e.deps.Box = nil
 	_, err = New(e.deps).Disconnect(e.ctx(), org1, false)
-	refusedWith(t, err, "disconnect anyway")
+	refusedWith(t, err, "disconnect anyway", "ENCRYPTION_KEY")
+	if strings.Contains(err.Error(), "no longer accepts") {
+		t.Errorf("Cloudflare is blamed: %v", err)
+	}
+	if left, err := New(e.deps).Disconnect(e.ctx(), org1, true); err != nil || len(left) != 1 {
+		t.Errorf("forced = %q, %v", left, err)
+	}
+}
+
+// Whoever forces a disconnect saw a broken connection. One that works was
+// repaired meanwhile, and forgetting it would leave live sites to nobody.
+func TestForcedDisconnectOfAWorkingConnection(t *testing.T) {
+	r := published(t)
+	before := r.conn()
+	left, err := r.uc.Disconnect(r.ctx(), org1, true)
+	if !errors.Is(err, errChanged) || left != nil {
+		t.Fatalf("forced = %q, %v", left, err)
+	}
+	if got := r.conn(); !reflect.DeepEqual(got, before) {
+		t.Errorf("connection = %+v", got)
+	}
+	r.settle()
+	r.wantLive(srv1, blog, 20001)
+	r.connState(model.CloudflareConnDisconnecting)
+	if left, err := r.uc.Disconnect(r.ctx(), org1, true); err != nil || len(left) != 2 {
+		t.Errorf("while disconnecting = %q, %v", left, err)
+	}
 }

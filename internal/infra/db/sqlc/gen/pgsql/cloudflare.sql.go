@@ -954,7 +954,7 @@ func (q *Queries) SetCloudflareHostnameResult(ctx context.Context, arg SetCloudf
 }
 
 const setCloudflareReplace = `-- name: SetCloudflareReplace :execrows
-UPDATE cloudflare_hostnames SET replace = $1, updated_at = $2
+UPDATE cloudflare_hostnames SET replace = $1, error = '', updated_at = $2
 WHERE org_id = $3 AND hostname = $4 AND server_id = $5 AND removing = FALSE
 `
 

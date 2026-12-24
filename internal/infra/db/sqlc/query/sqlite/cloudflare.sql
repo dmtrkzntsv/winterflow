@@ -194,7 +194,7 @@ UPDATE cloudflare_hostnames SET removing = TRUE, updated_at = sqlc.arg(updated_a
 WHERE server_id = sqlc.arg(server_id) AND removing = FALSE;
 
 -- name: SetCloudflareReplace :execrows
-UPDATE cloudflare_hostnames SET replace = sqlc.arg(records), updated_at = sqlc.arg(updated_at)
+UPDATE cloudflare_hostnames SET replace = sqlc.arg(records), error = '', updated_at = sqlc.arg(updated_at)
 WHERE org_id = sqlc.arg(org_id) AND hostname = sqlc.arg(hostname) AND server_id = sqlc.arg(server_id) AND removing = FALSE;
 
 -- name: ClearCloudflareReplace :execrows

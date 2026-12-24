@@ -181,6 +181,14 @@ func (e *env) conn() model.CloudflareConnection {
 	return c
 }
 
+// connState puts org1's connection in state.
+func (e *env) connState(state model.CloudflareConnState) {
+	e.t.Helper()
+	if ok, err := e.repo.SetConnectionState(e.ctx(), org1, e.conn().TokenEncrypted, state, "x"); err != nil || !ok {
+		e.t.Fatal(ok, err)
+	}
+}
+
 func (e *env) claims(orgID string) map[string]model.CloudflareHostname {
 	e.t.Helper()
 	list, err := e.repo.ListHostnames(e.ctx(), orgID)

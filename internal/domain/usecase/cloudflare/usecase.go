@@ -191,8 +191,14 @@ var (
 	errTokenLost    = model.Rejected("The stored Cloudflare API token can't be read (was ENCRYPTION_KEY changed?). Connect the account again with a token.")
 	errNotConnected = model.Rejected("No Cloudflare account is connected. Connect one in Settings, Cloudflare.")
 	errChanged      = model.Rejected("The Cloudflare connection was changed meanwhile. Reload the page and try again.")
-	errCannotClean  = model.Rejected("Cloudflare no longer accepts the stored API token, so what Winterflow made there can't be removed. " +
+
+	// Why a plain disconnect is refused. The settings page offers a forced one
+	// by the words "disconnect anyway" (cannotCleanUp in
+	// web/src/lib/cloudflare.ts): keep them in both.
+	errCannotClean = model.Rejected("Cloudflare no longer accepts the stored API token, so what Winterflow made there can't be removed. " +
 		"Connect again with a new token first, or disconnect anyway and remove it by hand.")
+	errCannotRead = model.Rejected("The stored Cloudflare API token can't be read, since ENCRYPTION_KEY is missing or was changed, so what Winterflow made at Cloudflare can't be removed. " +
+		"Set the old key again or connect again with a new token first, or disconnect anyway and remove it by hand.")
 )
 
 // The permissions a token needs, as Cloudflare's token page names them.
@@ -490,13 +496,18 @@ func (u *UseCase) RefreshZones(ctx context.Context, orgID string) error {
 
 // Disconnect has everything Winterflow made at Cloudflare removed, then the
 // connection. With force it only forgets it all, for a token that no longer
-// works; left names what may still exist there. The claims stay either way.
+// works; left names what may still exist there. One that works is refused: it
+// was repaired since the user saw it. The claims stay either way.
 func (u *UseCase) Disconnect(ctx context.Context, orgID string, force bool) (left []string, err error) {
 	c, err := u.connection(ctx, orgID)
 	if err != nil || c == nil {
 		return nil, err
 	}
+	_, unreadable := u.openToken(*c)
 	if force {
+		if c.State == model.CloudflareConnActive && unreadable == nil {
+			return nil, errChanged
+		}
 		left, err = u.d.Repo.ForceDisconnect(ctx, orgID)
 		if err != nil {
 			return nil, err
@@ -505,11 +516,13 @@ func (u *UseCase) Disconnect(ctx context.Context, orgID string, force bool) (lef
 		u.notify(ctx, orgID, "")
 		return left, nil
 	}
-	_, unreadable := u.openToken(*c)
 	if unreadable != nil || c.State == model.CloudflareConnUnauthorized {
 		made, err := u.madeAnything(ctx, orgID)
 		if err != nil {
 			return nil, err
+		}
+		if made && unreadable != nil {
+			return nil, errCannotRead
 		}
 		if made {
 			return nil, errCannotClean

@@ -885,6 +885,30 @@ func TestConcurrentWriters(t *testing.T) {
 	}
 }
 
+// The user's answer settles what held the claim up.
+func TestSetReplaceClearsTheError(t *testing.T) {
+	r, _ := open(t)
+	ctx := dbtest.Ctx(t)
+	claim(t, r, srv1, appA, blog, t0)
+	claim(t, r, srv1, appA, shop, t0)
+	l := acquire(t, r, srv1, "w", t0)
+	recs := []model.DNSRecord{{ID: "r1", Type: "A", Name: blog, Content: "203.0.113.7"}}
+	for _, name := range []string{blog, shop} {
+		h := claimOf(srv1, appA, name)
+		h.State, h.Conflict, h.Error = model.HostnameConflict, recs, "it failed"
+		must(t, r.SetHostname(ctx, l, h))
+	}
+	if ok, err := r.SetReplace(ctx, org1, blog, recs); err != nil || !ok {
+		t.Fatalf("SetReplace = %v, %v", ok, err)
+	}
+	if h := host(t, r, srv1, blog); h.Error != "" || h.State != model.HostnameConflict || len(h.Replace) != 1 || len(h.Conflict) != 1 {
+		t.Errorf("claim = %+v", h)
+	}
+	if h := host(t, r, srv1, shop); h.Error != "it failed" {
+		t.Errorf("another claim = %+v", h)
+	}
+}
+
 func TestClearReplaceKeepsNewerConsent(t *testing.T) {
 	r, _ := open(t)
 	ctx := dbtest.Ctx(t)

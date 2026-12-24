@@ -223,6 +223,7 @@ func TestLeaseIsKept(t *testing.T) {
 	eventually(t, "waiting for the agent", func() bool { return r.tunnelRow(srv1).ConfigHash != "" })
 	first := *r.tunnelRow(srv1).LeaseUntil
 	eventually(t, "renewed", func() bool { return r.tunnelRow(srv1).LeaseUntil.After(first) })
+	r.connState(model.CloudflareConnDisconnecting)
 	if _, err := r.uc.Disconnect(r.ctx(), org1, true); err != nil { // takes the lease away
 		t.Fatal(err)
 	}

@@ -33,6 +33,7 @@ func TestCheckTunnel(t *testing.T) {
 	refusedWith(t, e.uc.CheckTunnel(e.ctx(), srv1, appB, []string{blog}), `"Blog"`)
 
 	// Without a connection an app keeps what it has, and gets nothing new.
+	e.connState(model.CloudflareConnUnauthorized)
 	if _, err := e.uc.Disconnect(e.ctx(), org1, true); err != nil {
 		t.Fatal(err)
 	}

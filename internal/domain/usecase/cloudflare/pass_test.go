@@ -903,6 +903,7 @@ func TestDisconnectDuringPass(t *testing.T) {
 func TestForcedDisconnectKeepsClaims(t *testing.T) {
 	r := published(t)
 	r.cf.Revoke()
+	r.connState(model.CloudflareConnUnauthorized)
 	left, err := r.uc.Disconnect(r.ctx(), org1, true)
 	if err != nil || len(left) != 2 {
 		t.Fatalf("left %q, %v", left, err)

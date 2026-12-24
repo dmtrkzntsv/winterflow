@@ -15,6 +15,7 @@ import (
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/infra/db/backend"
+	"winterflow/internal/infra/db/repository/cloudflare"
 	"winterflow/internal/infra/db/repository/serversettings"
 	sqlitegen "winterflow/internal/infra/db/sqlc/gen/sqlite"
 	"winterflow/internal/infra/db/types"
@@ -81,6 +82,8 @@ type Repo struct {
 	tx  *backend.TxManager
 	q   querier
 	log *logger.Logger
+	// claims marks a deleted server's tunnel hostnames.
+	claims *cloudflare.Repo
 	// afterDisable, in tests, runs inside SaveCapabilities right after
 	// its features were disabled.
 	afterDisable func()
@@ -90,11 +93,15 @@ var _ port.ServerRepository = (*Repo)(nil)
 
 // New builds the repository for driver (backend.SQLite or backend.Postgres).
 func New(tx *backend.TxManager, driver string, log *logger.Logger) (*Repo, error) {
+	claims, err := cloudflare.New(tx, driver, log)
+	if err != nil {
+		return nil, fmt.Errorf("server repository: %w", err)
+	}
 	switch driver {
 	case backend.SQLite:
-		return &Repo{tx: tx, q: sqliteQuerier{}, log: log}, nil
+		return &Repo{tx: tx, q: sqliteQuerier{}, log: log, claims: claims}, nil
 	case backend.Postgres:
-		return &Repo{tx: tx, q: pgsqlQuerier{}, log: log}, nil
+		return &Repo{tx: tx, q: pgsqlQuerier{}, log: log, claims: claims}, nil
 	}
 	return nil, fmt.Errorf("server repository: unknown database driver %q", driver)
 }
@@ -447,7 +454,10 @@ func (r *Repo) CountServersByHub(ctx context.Context) (map[string]int, error) {
 
 // DeleteServer removes the server and everything that hangs off it in one
 // transaction: foreign keys cascade most tables, the two without one
-// (app_domains, agent_enrollments) are deleted explicitly. Unknown id: no-op.
+// (app_domains, agent_enrollments) are deleted explicitly. Its Cloudflare
+// tunnel and hostnames stay, marked, for the worker to remove there; that
+// comes after the row, whose delete locks the server and its apps, as an app's
+// delete locks its app before the tunnel. Unknown id: no-op.
 func (r *Repo) DeleteServer(ctx context.Context, serverID string) error {
 	return r.tx.WithTx(ctx, func(ctx context.Context) error {
 		db := r.tx.Querier(ctx)
@@ -457,7 +467,10 @@ func (r *Repo) DeleteServer(ctx context.Context, serverID string) error {
 		if err := r.q.DeleteServerEnrollments(ctx, db, serverID); err != nil {
 			return err
 		}
-		return r.q.DeleteServerRow(ctx, db, serverID)
+		if err := r.q.DeleteServerRow(ctx, db, serverID); err != nil {
+			return err
+		}
+		return r.claims.RemoveForServer(ctx, serverID)
 	})
 }
 

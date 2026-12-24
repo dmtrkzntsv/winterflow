@@ -499,3 +499,79 @@ func TestMissingAppMoves(t *testing.T) {
 		t.Fatalf("moved app = %+v, %s samples", got, samples(t, d, appA))
 	}
 }
+
+// seedClaim inserts a tunnel hostname claim of appID and its server's row.
+func seedClaim(t *testing.T, d *db.DB, orgID, serverID, appID, hostname string) {
+	t.Helper()
+	dbtest.Exec(t, d, `INSERT INTO cloudflare_tunnels (server_id, org_id, want_rev, attempts, next_at) VALUES (?, ?, 3, 2, '2026-12-23 00:00:00')
+		ON CONFLICT (server_id) DO NOTHING`, serverID, orgID)
+	dbtest.Exec(t, d, `INSERT INTO cloudflare_hostnames (org_id, hostname, server_id, app_id, claimed_at, port, updated_at)
+		VALUES (?, ?, ?, ?, '2026-12-23 00:00:00', 20001, '2026-12-23 00:00:00')`, orgID, hostname, serverID, appID)
+}
+
+// removingClaims lists the claims being removed and each server's want_rev.
+func removingClaims(t *testing.T, d *db.DB) string {
+	t.Helper()
+	return dbtest.QueryString(t, d, `SELECT CAST(count(*) AS TEXT) FROM cloudflare_hostnames WHERE removing = TRUE`) + " " +
+		dbtest.QueryString(t, d, `SELECT CAST(sum(want_rev) AS TEXT) FROM cloudflare_tunnels`)
+}
+
+func TestDeleteAppMarksClaims(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	dbtest.SeedServer(t, d, org2, srv2)
+	dbtest.SeedApp(t, d, appA, srv1, "a")
+	seedClaim(t, d, org1, srv1, appA, "a.example.com")
+	seedClaim(t, d, org1, srv1, appB, "b.example.com")
+	seedClaim(t, d, org2, srv2, appA, "a.example.com")
+	// Another server's delete, and an app without claims, touch nothing.
+	for _, del := range [][2]string{{srv2, appC}, {srv1, appC}, {srv1, "x\x00"}} {
+		if err := repo.DeleteApp(ctx, del[0], del[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := removingClaims(t, d); got != "0 6" {
+		t.Fatalf("claims = %s", got)
+	}
+	if err := repo.DeleteApp(ctx, srv1, appA); err != nil {
+		t.Fatal(err)
+	}
+	if got := removingClaims(t, d); got != "1 7" {
+		t.Fatalf("claims = %s", got)
+	}
+	if got := dbtest.QueryString(t, d, `SELECT hostname || ' ' || server_id FROM cloudflare_hostnames WHERE removing = TRUE`); got != "a.example.com "+srv1 {
+		t.Fatalf("marked %s", got)
+	}
+	if got := dbtest.QueryString(t, d, `SELECT CAST(attempts AS TEXT) FROM cloudflare_tunnels WHERE server_id = ? AND next_at IS NULL`, srv1); got != "0" {
+		t.Fatalf("attempts = %s", got)
+	}
+	// An app the API never indexed is deleted all the same.
+	if err := repo.DeleteApp(ctx, srv1, appB); err != nil {
+		t.Fatal(err)
+	}
+	if got := removingClaims(t, d); got != "2 8" {
+		t.Fatalf("claims = %s", got)
+	}
+}
+
+// An app dropped after 30 days of silence, or moved, was not deleted by
+// anybody: what it publishes stays.
+func TestSyncAppsExpiryKeepsClaims(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	dbtest.SeedApp(t, d, appA, srv1, "a")
+	seedClaim(t, d, org1, srv1, appA, "a.example.com")
+	if err := repo.SyncApps(ctx, srv1, nil); err != nil {
+		t.Fatal(err)
+	}
+	repo.now = func() time.Time { return time.Now().Add(31 * 24 * time.Hour) }
+	if err := repo.SyncApps(ctx, srv1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := dbtest.QueryString(t, d, `SELECT CAST(count(*) AS TEXT) FROM apps`); n != "0" {
+		t.Fatalf("apps = %s", n)
+	}
+	if got := removingClaims(t, d); got != "0 3" {
+		t.Fatalf("claims = %s", got)
+	}
+}

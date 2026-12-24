@@ -27,10 +27,6 @@ func (sqliteQuerier) ListAppDomainsByServer(ctx context.Context, db backend.DBTX
 	return sqlitegen.New(db).ListAppDomainsByServer(ctx, serverID)
 }
 
-func (sqliteQuerier) ListAppDomainNames(ctx context.Context, db backend.DBTX, p namesParams) ([]string, error) {
-	return sqlitegen.New(db).ListAppDomainNames(ctx, p)
-}
-
 func (sqliteQuerier) DeleteAppDomainsByServerApp(ctx context.Context, db backend.DBTX, p scopeParams) error {
 	return sqlitegen.New(db).DeleteAppDomainsByServerApp(ctx, p)
 }

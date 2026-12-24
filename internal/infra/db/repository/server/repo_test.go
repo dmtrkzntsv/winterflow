@@ -7,6 +7,7 @@ import (
 	"errors"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +17,8 @@ import (
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/backend"
 	"winterflow/internal/infra/db/dbtest"
+	apprepo "winterflow/internal/infra/db/repository/app"
+	"winterflow/internal/infra/db/repository/cloudflare"
 	"winterflow/internal/infra/db/repository/serversettings"
 	"winterflow/internal/infra/db/types"
 )
@@ -683,5 +686,92 @@ func TestActiveServerCertificate(t *testing.T) {
 	got, err := repo.ActiveServerCertificate(ctx, pendingSrv)
 	if err != nil || got != base64.StdEncoding.EncodeToString([]byte("PEM")) {
 		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+func TestDeleteServerMarksClaims(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	dbtest.SeedServer(t, d, org1, srv1)
+	dbtest.SeedServer(t, d, org2, srv2)
+	for _, s := range [][2]string{{org1, srv1}, {org2, srv2}} {
+		dbtest.Exec(t, d, `INSERT INTO cloudflare_tunnels (server_id, org_id, tunnel_id) VALUES (?, ?, 't')`, s[1], s[0])
+		dbtest.Exec(t, d, `INSERT INTO cloudflare_hostnames (org_id, hostname, server_id, app_id, claimed_at, updated_at)
+			VALUES (?, 'a.example.com', ?, 'x', '2026-12-23 00:00:00', '2026-12-23 00:00:00')`, s[0], s[1])
+	}
+	if err := repo.DeleteServer(ctx, srv1); err != nil {
+		t.Fatal(err)
+	}
+	// The rows outlive the server: the worker still has to clean up.
+	for serverID, want := range map[string]string{srv1: "1 1 t", srv2: "0 0 t"} {
+		got := dbtest.QueryString(t, d, `SELECT CAST((SELECT count(*) FROM cloudflare_hostnames AS h WHERE h.server_id = t.server_id AND h.removing = TRUE) AS TEXT)
+			|| ' ' || CAST(t.want_rev AS TEXT) || ' ' || t.tunnel_id FROM cloudflare_tunnels AS t WHERE t.server_id = ?`, serverID)
+		if got != want {
+			t.Errorf("%s = %q, want %q", serverID, got, want)
+		}
+	}
+	// A tunnel without claims is the worker's too.
+	dbtest.Exec(t, d, `DELETE FROM cloudflare_hostnames`)
+	if err := repo.DeleteServer(ctx, srv2); err != nil {
+		t.Fatal(err)
+	}
+	if got := dbtest.QueryString(t, d, `SELECT CAST(want_rev AS TEXT) FROM cloudflare_tunnels WHERE server_id = ?`, srv2); got != "1" {
+		t.Fatalf("want_rev = %s", got)
+	}
+}
+
+// A server deleted while its app is deleted, its agent reports and a save
+// claims a hostname: nothing deadlocks (Postgres), and no claim is left that
+// nobody would remove.
+func TestDeleteServerDuringClaims(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	dbtest.SeedOrg(t, d, org1)
+	apps, err := apprepo.New(d.Tx, d.Driver, dbtest.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := cloudflare.New(d.Tx, d.Driver, dbtest.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 20 {
+		srv, app := dbtest.ID(1000+i), dbtest.ID(2000+i)
+		dbtest.Exec(t, d, `INSERT INTO servers (server_id, organization_id, name, created_at) VALUES (?, ?, 'box', '2026-12-23 00:00:00')`, srv, org1)
+		dbtest.SeedApp(t, d, app, srv, "a")
+		host := func(prefix string) string { return prefix + strings.TrimLeft(srv[24:], "0") + ".example.com" }
+		claim := func(name string) error {
+			_, err := claims.Claim(ctx, model.CloudflareHostname{OrgID: org1, Hostname: name, ServerID: srv, AppID: app}, time.Now())
+			if errors.Is(err, model.ErrNotFound) {
+				return nil // the server is gone
+			}
+			return err
+		}
+		if err := claim(host("a")); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		for _, fn := range []func() error{
+			func() error { return repo.DeleteServer(ctx, srv) },
+			func() error { return apps.DeleteApp(ctx, srv, app) },
+			func() error { return claim(host("b")) },
+			func() error {
+				_, err := claims.ApplyReport(ctx, org1, srv, command.TunnelState{Epoch: 1, Seq: 1,
+					Apps: []command.TunnelApp{{AppID: app, Routes: []command.TunnelRoute{{Hostname: host("a"), Port: 20001}}}}}, time.Now())
+				return err
+			},
+		} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if err := fn(); err != nil {
+					t.Error(err)
+				}
+			}()
+		}
+		wg.Wait()
+		if n := dbtest.QueryString(t, d, `SELECT CAST(count(*) AS TEXT) FROM cloudflare_hostnames WHERE server_id = ? AND removing = FALSE`, srv); n != "0" {
+			t.Fatalf("round %d: %s claims of a deleted server are not being removed", i, n)
+		}
 	}
 }

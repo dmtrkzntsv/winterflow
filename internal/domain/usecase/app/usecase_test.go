@@ -120,13 +120,6 @@ func (f *fakeDomainRepo) ListForServer(_ context.Context, _ string) (map[string]
 	f.forApp++
 	return f.held, f.heldErr
 }
-func (f *fakeDomainRepo) ListForApp(_ context.Context, _, appID string) ([]string, error) {
-	var hosts []string
-	for _, d := range f.held[appID] {
-		hosts = append(hosts, d.Domain)
-	}
-	return hosts, f.heldErr
-}
 
 const ingressConfig = `{"name":"demo","ingress":{"domains":[{"domain":"blog.example.com","upstream_port":8088,"ssl":true}],"redirects":[]}}`
 

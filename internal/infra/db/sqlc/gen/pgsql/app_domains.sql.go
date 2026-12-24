@@ -68,8 +68,8 @@ func (q *Queries) GetDomainClaim(ctx context.Context, arg GetDomainClaimParams) 
 }
 
 const insertAppDomain = `-- name: InsertAppDomain :exec
-INSERT INTO app_domains (domain, app_id, server_id, kind, ssl, upstream_port, target, code, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+INSERT INTO app_domains (domain, app_id, server_id, kind, ssl, upstream_port, target, code, via, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 `
 
 type InsertAppDomainParams struct {
@@ -81,6 +81,7 @@ type InsertAppDomainParams struct {
 	UpstreamPort int64
 	Target       string
 	Code         int64
+	Via          string
 	UpdatedAt    types.DateTime
 }
 
@@ -94,47 +95,14 @@ func (q *Queries) InsertAppDomain(ctx context.Context, arg InsertAppDomainParams
 		arg.UpstreamPort,
 		arg.Target,
 		arg.Code,
+		arg.Via,
 		arg.UpdatedAt,
 	)
 	return err
 }
 
-const listAppDomainNames = `-- name: ListAppDomainNames :many
-SELECT domain FROM app_domains
-WHERE server_id = $1 AND app_id = $2
-ORDER BY domain ASC
-`
-
-type ListAppDomainNamesParams struct {
-	ServerID string
-	AppID    string
-}
-
-func (q *Queries) ListAppDomainNames(ctx context.Context, arg ListAppDomainNamesParams) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, listAppDomainNames, arg.ServerID, arg.AppID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []string{}
-	for rows.Next() {
-		var domain string
-		if err := rows.Scan(&domain); err != nil {
-			return nil, err
-		}
-		items = append(items, domain)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listAppDomainsByServer = `-- name: ListAppDomainsByServer :many
-SELECT domain, app_id, server_id, kind, ssl, upstream_port, target, code, updated_at FROM app_domains WHERE server_id = $1 ORDER BY domain ASC
+SELECT domain, app_id, server_id, kind, ssl, upstream_port, target, code, updated_at, via FROM app_domains WHERE server_id = $1 ORDER BY domain ASC
 `
 
 func (q *Queries) ListAppDomainsByServer(ctx context.Context, serverID string) ([]AppDomain, error) {
@@ -156,6 +124,7 @@ func (q *Queries) ListAppDomainsByServer(ctx context.Context, serverID string) (
 			&i.Target,
 			&i.Code,
 			&i.UpdatedAt,
+			&i.Via,
 		); err != nil {
 			return nil, err
 		}

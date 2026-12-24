@@ -16,6 +16,7 @@ import (
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/infra/db/backend"
+	"winterflow/internal/infra/db/repository/cloudflare"
 	sqlitegen "winterflow/internal/infra/db/sqlc/gen/sqlite"
 	"winterflow/internal/infra/db/types"
 	"winterflow/pkg/logger"
@@ -60,6 +61,8 @@ type Repo struct {
 	tx  *backend.TxManager
 	q   querier
 	log *logger.Logger
+	// claims marks a deleted app's tunnel hostnames.
+	claims *cloudflare.Repo
 	// uuidIDs: ids are compared as uuid (Postgres).
 	uuidIDs bool
 	now     func() time.Time
@@ -69,11 +72,15 @@ var _ port.AppRepository = (*Repo)(nil)
 
 // New builds the repository for driver (backend.SQLite or backend.Postgres).
 func New(tx *backend.TxManager, driver string, log *logger.Logger) (*Repo, error) {
+	claims, err := cloudflare.New(tx, driver, log)
+	if err != nil {
+		return nil, fmt.Errorf("app repository: %w", err)
+	}
 	switch driver {
 	case backend.SQLite:
-		return &Repo{tx: tx, q: sqliteQuerier{}, log: log, now: time.Now}, nil
+		return &Repo{tx: tx, q: sqliteQuerier{}, log: log, claims: claims, now: time.Now}, nil
 	case backend.Postgres:
-		return &Repo{tx: tx, q: pgsqlQuerier{}, log: log, uuidIDs: true, now: time.Now}, nil
+		return &Repo{tx: tx, q: pgsqlQuerier{}, log: log, claims: claims, uuidIDs: true, now: time.Now}, nil
 	}
 	return nil, fmt.Errorf("app repository: unknown database driver %q", driver)
 }
@@ -148,10 +155,16 @@ func (r *Repo) upsertApp(ctx context.Context, a model.App) error {
 // DeleteApp removes the app's row on serverID with its monitoring samples,
 // alert overrides, states and history in one transaction; its runs go with
 // the row (ON DELETE CASCADE). Nothing happens when serverID has no such app,
-// so a delete addressed to one server never touches another's app.
+// so a delete addressed to one server never touches another's app. Its tunnel
+// hostnames on serverID are marked as being removed, also when the API never
+// had the app's row; an app that only went missing or moved keeps them
+// (deleteApp).
 func (r *Repo) DeleteApp(ctx context.Context, serverID, appID string) error {
 	return r.tx.WithTx(ctx, func(ctx context.Context) error {
-		return r.deleteApp(ctx, serverID, appID)
+		if err := r.deleteApp(ctx, serverID, appID); err != nil {
+			return err
+		}
+		return r.claims.RemoveForApp(ctx, serverID, appID)
 	})
 }
 

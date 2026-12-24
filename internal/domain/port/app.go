@@ -48,10 +48,9 @@ type AppDomainRepository interface {
 	// ReplaceForServer rebuilds the whole server's rows from a reconciled app
 	// list (apps carry .Ingress parsed from their config blobs).
 	ReplaceForServer(ctx context.Context, serverID string, apps []model.App) error
-	// ListForServer returns display rows grouped by app id.
+	// ListForServer returns display rows grouped by app id, each with how the
+	// hostname is reached (Via).
 	ListForServer(ctx context.Context, serverID string) (map[string][]model.AppDomainInfo, error)
-	// ListForApp returns the hostnames appID holds on serverID.
-	ListForApp(ctx context.Context, serverID, appID string) ([]string, error)
 }
 
 // ServerDomainRepository is the DB-backed index of each server's domain

@@ -52,12 +52,14 @@ Winterflow stores the token encrypted and never sends it to your app servers. It
 
 Open the app: **Configuration → Domains**, press **Add address**, set
 **Reached through** to **Cloudflare Tunnel**, type a name, pick the domain and
-where it leads (**Send to**, or a **Host port**), and save. Leave the name
-empty to use the domain itself. The forms for a new app and a template have the
-same fields.
+where it leads (one of the app's web ports, or a **Host port**), and save. Leave
+the name empty to use the domain itself. The form for a new app has the same
+fields. The form for a template has one row under **Addresses** for each web
+port the app exposes: fill in the rows you want.
 
 Publishing starts when the app is created, or when you save, also as a draft.
-The address is set up while the app is still being deployed. If it is Live
+The address is set up while the app is still being deployed (but see
+[Known limits](#known-limits) for the first one on a standalone server). If it is Live
 before the app has started, visitors see an error page from Cloudflare until
 then.
 

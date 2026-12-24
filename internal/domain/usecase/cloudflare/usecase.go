@@ -369,7 +369,9 @@ func zonesOf(zones []cf.Zone, accountID string) []model.CloudflareZone {
 }
 
 // checkStrands refuses to replace the org's connection with another account,
-// or with a token that does not see every zone Winterflow has records in.
+// or with a token that does not see every domain Winterflow has records in. A
+// domain that was removed and added again has another id: the pass moves the
+// records.
 func (u *UseCase) checkStrands(ctx context.Context, orgID string, account Account, zones []model.CloudflareZone) error {
 	old, err := u.d.Repo.GetConnection(ctx, orgID)
 	if errors.Is(err, model.ErrNotFound) {
@@ -391,9 +393,18 @@ func (u *UseCase) checkStrands(ctx context.Context, orgID string, account Accoun
 		if !madeRecord(h) || h.ZoneID == "" || hasZone(zones, h.ZoneID) {
 			continue
 		}
-		name := h.Hostname
+		name, seen := "the domain of "+h.Hostname, false
 		if i := slices.IndexFunc(old.Zones, func(z model.CloudflareZone) bool { return z.ID == h.ZoneID }); i >= 0 {
 			name = old.Zones[i].Name
+			seen = slices.ContainsFunc(zones, func(z model.CloudflareZone) bool { return strings.EqualFold(z.Name, name) })
+		} else {
+			// Its name is not known any more.
+			seen = slices.ContainsFunc(zones, func(z model.CloudflareZone) bool {
+				return strings.HasSuffix("."+strings.ToLower(h.Hostname), "."+strings.ToLower(z.Name))
+			})
+		}
+		if seen {
+			continue
 		}
 		if !slices.Contains(lost, name) {
 			lost = append(lost, name)

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -160,6 +162,37 @@ func TestConnectRefusesTokenThatStrands(t *testing.T) {
 	}
 	if got := e.conn(); !reflect.DeepEqual(got, before) {
 		t.Fatalf("connection = %+v", got)
+	}
+}
+
+// A domain that was removed and added again has another id, and no pass moves
+// its records while the token is refused: the new token has to be taken.
+func TestConnectAfterDomainWasAddedAgain(t *testing.T) {
+	for _, known := range []bool{true, false} { // the old id among the stored domains
+		t.Run(strconv.FormatBool(known), func(t *testing.T) {
+			r := published(t)
+			r.cf.RemoveZone("example.com")
+			zone := r.cf.AddZone("example.com")
+			token := r.cf.ReissueToken()
+			c := r.conn()
+			if !known {
+				zones := slices.DeleteFunc(slices.Clone(c.Zones), func(z model.CloudflareZone) bool { return z.Name == "example.com" })
+				if ok, err := r.repo.SetZones(r.ctx(), org1, c.TokenEncrypted, zones, r.clock()); err != nil || !ok {
+					t.Fatal(ok, err)
+				}
+			}
+			if _, err := r.repo.SetConnectionState(r.ctx(), org1, c.TokenEncrypted, model.CloudflareConnUnauthorized, "refused"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.uc.Connect(r.ctx(), org1, token, ""); err != nil {
+				t.Fatal(err)
+			}
+			r.settle()
+			r.wantLive(srv1, blog, 20001)
+			if h := r.claims(org1)[blog]; h.ZoneID != zone {
+				t.Errorf("claim %+v", h)
+			}
+		})
 	}
 }
 

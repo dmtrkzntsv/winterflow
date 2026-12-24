@@ -70,7 +70,8 @@ type injection struct {
 	n, status int
 }
 
-// Server is the fake. Token and AccountID are fixed once it is made.
+// Server is the fake. AccountID is fixed once it is made; Token changes only
+// through ReissueToken.
 type Server struct {
 	// Token is the API token every request must carry.
 	Token string
@@ -252,6 +253,15 @@ func (s *Server) Revoke() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.revoked = true
+}
+
+// ReissueToken replaces the token with a new, accepted one (after Revoke, to
+// connect again) and answers it.
+func (s *Server) ReissueToken() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Token, s.revoked = "cftest-token-"+s.newID(), false
+	return s.Token
 }
 
 // Permit grants (the default) or takes away one of the Perm permissions.

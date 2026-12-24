@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -392,5 +393,41 @@ func TestNewRefusesPlainHTTP(t *testing.T) {
 		if _, err := cloudflare.New(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
+	}
+}
+
+// A 404 that is not Cloudflare's own (a proxy, a wrong base URL) says
+// nothing about the resource: a delete must not read it as done.
+func TestForeignNotFoundIsNotGone(t *testing.T) {
+	ctx := context.Background()
+	for _, body := range []string{"<html>not found</html>", `{"message":"no route"}`, ""} {
+		c := stub(t, func(w http.ResponseWriter, r *http.Request) { answer(w, 404, body) })
+		for name, err := range map[string]error{
+			"record": c.DeleteRecord(ctx, secretToken, "zone", "rec"),
+			"tunnel": c.DeleteTunnel(ctx, secretToken, "acc", "tun"),
+		} {
+			if err == nil || errors.Is(err, cloudflare.ErrNotFound) {
+				t.Errorf("%s %q: err = %v", name, body, err)
+			}
+		}
+	}
+}
+
+func TestDeleteCascadesAndRecordsHaveAutomaticTTL(t *testing.T) {
+	ctx := context.Background()
+	var seen []string
+	c := stub(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		seen = append(seen, r.Method+" "+r.URL.RequestURI()+" "+string(body))
+		answer(w, 200, `{"success":true,"result":{"id":"r1"}}`)
+	})
+	if err := c.DeleteTunnel(ctx, secretToken, "acc", "tun"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.CreateRecord(ctx, secretToken, "zone", model.DNSRecord{Type: "CNAME", Name: "a.example.com", Content: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 2 || seen[0] != "DELETE /client/v4/accounts/acc/cfd_tunnel/tun?cascade=true " || !strings.Contains(seen[1], `"ttl":1`) {
+		t.Fatalf("seen = %q", seen)
 	}
 }

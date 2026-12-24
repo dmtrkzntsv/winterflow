@@ -314,3 +314,19 @@ func TestServe(t *testing.T) {
 		t.Fatal("served on every interface")
 	}
 }
+
+func TestReissueToken(t *testing.T) {
+	s := cftest.New(t)
+	old := s.Token
+	s.Revoke()
+	fresh := s.ReissueToken()
+	if fresh == old || fresh != s.Token {
+		t.Fatalf("token = %q, was %q", fresh, old)
+	}
+	if r := must(t, s, "GET", "/zones", ""); r.status != 200 {
+		t.Errorf("new token = %d", r.status)
+	}
+	if r, _ := call(t, s.URL(), old, "GET", "/zones", ""); r.status != 401 {
+		t.Errorf("old token = %d", r.status)
+	}
+}

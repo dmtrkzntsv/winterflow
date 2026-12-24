@@ -472,7 +472,11 @@ func refusal(resp *http.Response, env envelope, token string, unknown func(error
 	case http.StatusForbidden:
 		return with(ErrForbidden)
 	case http.StatusNotFound:
-		return with(ErrNotFound)
+		// Only Cloudflare's own 404 says the thing is gone: a delete counts
+		// it as done, so another server's must not.
+		if len(env.Errors) > 0 {
+			return with(ErrNotFound)
+		}
 	case http.StatusTooManyRequests:
 		return RateLimited{RetryAfter: retryAfter(resp.Header.Get("Retry-After"))}
 	}

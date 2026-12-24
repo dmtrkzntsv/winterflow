@@ -90,7 +90,8 @@ type TunnelDocker interface {
 }
 
 // TunnelDeps wires a TunnelService. Dir is its folder ({data}/tunnel);
-// Decrypt opens a ciphertext for this server's key. Now and HTTP may be nil.
+// Decrypt opens a ciphertext for this server's key (crypto.ErrPrivateKey when
+// the key can't be read). Now and HTTP may be nil.
 type TunnelDeps struct {
 	Dir     string
 	Docker  TunnelDocker
@@ -268,7 +269,7 @@ func (s *TunnelService) load() (f tunnelFile) {
 		return f
 	}
 	if f.TunnelID != "" || f.Token != "" {
-		if _, err := s.openToken(f.Token); err != nil || !dockercompose.ValidTunnelID(f.TunnelID) {
+		if _, err := s.openToken(f.Token); errors.Is(err, errTunnelToken) || !dockercompose.ValidTunnelID(f.TunnelID) {
 			s.d.Log.Error("the stored tunnel can't be used on this server any more; waiting for its token", "tunnel_id", f.TunnelID)
 			f.dropTunnel()
 		}
@@ -351,8 +352,12 @@ func (s *TunnelService) forgetLocked(appID string) {
 
 // --- tunnel.set ---------------------------------------------------------------
 
-// errTunnelToken is all that is said about a token that can't be used.
-var errTunnelToken = errors.New("the tunnel token could not be decrypted on this server")
+// errTunnelToken is all that is said about a token that can't be used. With
+// errTunnelKey nothing is known about it: it is kept, and tried again.
+var (
+	errTunnelToken = errors.New("the tunnel token could not be decrypted on this server")
+	errTunnelKey   = errors.New("the server's key can't be read, so its tunnel token can't be decrypted now")
+)
 
 // tunnelTokenRe is the shape of a tunnel token (base64).
 var tunnelTokenRe = regexp.MustCompile(`^[A-Za-z0-9+/=_-]+$`)
@@ -513,6 +518,9 @@ func (s *TunnelService) runTunnel(ctx context.Context, id, ciphertext string, ac
 // openToken decrypts and checks a token; its error never quotes one.
 func (s *TunnelService) openToken(ciphertext string) (string, error) {
 	token, err := s.d.Decrypt(ciphertext)
+	if errors.Is(err, crypto.ErrPrivateKey) {
+		return "", errTunnelKey
+	}
 	if err != nil || len(token) > maxTunnelToken || !tunnelTokenRe.MatchString(token) {
 		return "", errTunnelToken
 	}

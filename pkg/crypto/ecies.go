@@ -25,6 +25,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"os"
@@ -37,16 +38,21 @@ const (
 	gcmTagLen    = 16
 )
 
+// ErrPrivateKey: the private key could not be read, which says nothing about
+// the payload.
+var ErrPrivateKey = errors.New("read private key")
+
 // DecryptWithPrivateKey decrypts a base64 ECIES payload using the EC (P-256)
-// private key at keyPath. Returns the plaintext.
+// private key at keyPath. Returns the plaintext; ErrPrivateKey without a
+// usable key.
 func DecryptWithPrivateKey(keyPath, encryptedBase64 string) (string, error) {
 	keyData, err := os.ReadFile(keyPath)
 	if err != nil {
-		return "", fmt.Errorf("read private key: %w", err)
+		return "", fmt.Errorf("%w: %w", ErrPrivateKey, err)
 	}
 	priv, err := parseECPrivateKey(keyData)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %w", ErrPrivateKey, err)
 	}
 	return decrypt(priv, encryptedBase64)
 }

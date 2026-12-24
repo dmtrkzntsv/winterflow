@@ -26,6 +26,7 @@ import (
 	"winterflow/internal/infra/agentsettings"
 	dockercompose "winterflow/internal/infra/orchestrator/docker_compose"
 	"winterflow/internal/infra/transport/bus"
+	"winterflow/pkg/crypto"
 	"winterflow/pkg/logger"
 )
 
@@ -214,6 +215,7 @@ type tunnelFixture struct {
 	raw     bytes.Buffer
 	sinkErr error
 	keyLost bool // no token can be decrypted
+	keyAway bool // the key file can't be read
 }
 
 func newTunnelFixture(t *testing.T) *tunnelFixture {
@@ -231,6 +233,9 @@ func (f *tunnelFixture) restart() {
 	f.svc = NewTunnelService(TunnelDeps{
 		Dir: f.dir, Docker: f.docker, Board: f.board, Log: log,
 		Decrypt: func(s string) (string, error) {
+			if f.keyAway {
+				return "", fmt.Errorf("%w: open agent.key: input/output error", crypto.ErrPrivateKey)
+			}
 			if tok, ok := strings.CutPrefix(s, "enc:"); ok && !f.keyLost {
 				return tok, nil
 			}
@@ -872,6 +877,49 @@ func TestUndecryptableStoredToken(t *testing.T) {
 		}
 		taken(t, f)
 	})
+}
+
+// A key that can't be read for a moment says nothing about the token: it is
+// kept, and the start is tried again.
+func TestKeyThatCanNotBeReadKeepsTheToken(t *testing.T) {
+	stored := func(f *tunnelFixture) bool {
+		raw, _ := os.ReadFile(filepath.Join(f.dir, tunnelFileName))
+		return strings.Contains(string(raw), run1.Token)
+	}
+	for _, restart := range []bool{true, false} {
+		t.Run(fmt.Sprintf("restart %v", restart), func(t *testing.T) {
+			f := newTunnelFixture(t)
+			f.set(run1)
+			f.tick(true)
+			f.keyAway = true
+			f.docker.label, f.docker.state = "", ""
+			if restart {
+				f.restart()
+			}
+			for range 3 {
+				f.tick(true)
+				f.now = f.now.Add(tunnelRetryMax)
+			}
+			if st := f.tick(true); st.TunnelID != "t-1" || !stored(f) || len(f.docker.starts) != 1 {
+				t.Fatalf("state = %+v, %d starts, stored %v", st, len(f.docker.starts), stored(f))
+			}
+			if p := f.problem("tunnel.start"); !strings.Contains(p, "key") || strings.Contains(p, "agent.key") {
+				t.Errorf("problem %q", p)
+			}
+			if err := f.svc.Set(context.Background(), run1); err == nil || !stored(f) {
+				t.Errorf("tunnel.set: %v", err)
+			}
+			f.keyAway = false
+			f.now = f.now.Add(tunnelRetryMax)
+			f.tick(true)
+			if st := f.tick(true); st.Container != command.TunnelContainerRunning || len(f.docker.starts) != 2 || f.problem("tunnel.start") != "" {
+				t.Errorf("state = %+v, %d starts, problem %q", st, len(f.docker.starts), f.problem("tunnel.start"))
+			}
+			if strings.Contains(f.logs.String(), testToken) {
+				t.Error("the log has the token")
+			}
+		})
+	}
 }
 
 // A stop at each point of a delete.

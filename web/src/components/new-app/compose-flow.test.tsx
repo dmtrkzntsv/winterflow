@@ -439,6 +439,18 @@ describe("ComposeFlow through Cloudflare Tunnel", () => {
     expect(sent(saveApp).config.ingress).toEqual({ domains: [{ domain: "shop.example.com", upstream_port: 8080, ssl: true, via: "cloudflare" }], redirects: [] });
   });
 
+  it("keeps the server's refusal in the form", async () => {
+    const message = 'shop.example.com is already published by the app "Blog". Remove it there first.';
+    const { saveApp, user } = start({ tunnel: true });
+    saveApp.mockRejectedValue(new Error(message));
+    await screen.findByRole("combobox", { name: "Domain" });
+    await user.type(screen.getAllByRole("textbox", { name: "Name" })[0], "shop");
+    await user.type(screen.getAllByRole("textbox", { name: "Name" })[1], "shop");
+    await user.type(screen.getByLabelText("Port"), "8080");
+    await user.click(screen.getByRole("button", { name: "Create app" }));
+    expect(await screen.findByText(message)).toBeInTheDocument();
+  });
+
   it("publishes nothing when the address was left alone", async () => {
     const { saveApp, user } = start({ tunnel: true });
     await screen.findByRole("combobox", { name: "Domain" });

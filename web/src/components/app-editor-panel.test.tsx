@@ -656,6 +656,25 @@ describe("AppEditorPanel with a Cloudflare address", () => {
     await waitFor(() => expect(saveApp).toHaveBeenCalled());
   });
 
+  it("after a save shows the new address's status, and nothing more about the old one", async () => {
+    const ingress = { domains: [{ ...BLOG, domain: "old.example.com" }], redirects: [] as unknown[] };
+    const saveApp = vi.fn<AppsContextValue["saveApp"]>(async () => {
+      ingress.domains = [BLOG];
+      return [];
+    });
+    const user = renderTunnel(saveApp, ingress);
+    await user.click(await screen.findByRole("button", { name: "Remove old.example.com" }));
+    expect(screen.getByText(/old\.example\.com stops working once you save/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Add hostname" }));
+    await user.type(screen.getByRole("textbox", { name: "Name" }), "blog");
+    await user.type(screen.getByLabelText("Port"), "8080");
+    expect(screen.queryByText("Live")).not.toBeInTheDocument();
+    await user.click(save());
+    expect(await screen.findByText("Live")).toBeInTheDocument();
+    expect(screen.queryByText(/old\.example\.com/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/People will reach the app at/)).not.toBeInTheDocument();
+  });
+
   it("refuses a redirect on a Cloudflare address where it stands", async () => {
     const saveApp = vi.fn<AppsContextValue["saveApp"]>(async () => []);
     const user = renderTunnel(saveApp, {

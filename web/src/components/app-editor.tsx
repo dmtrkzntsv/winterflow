@@ -7,22 +7,26 @@ import { EditorSection } from "@/components/editor-section";
 import { FilesSection } from "@/components/files-section";
 import { GitSourceFields } from "@/components/git-source-fields";
 import { ImageVersions } from "@/components/image-versions";
+import { CloudflareAddresses } from "@/components/cloudflare/cloudflare-addresses";
 import { DeclaredVariablesForm } from "@/components/declared-variables-form";
-import { AddressRows, RedirectRows } from "@/components/ingress-editor";
+import { AddressRows, RedirectRows, type IngressRowsProps } from "@/components/ingress-editor";
 import { PortsPanel } from "@/components/ports-panel";
 import { SharedVariablesHint } from "@/components/shared-variables-hint";
 import { VariablesEditor } from "@/components/variables-editor";
+import { useCloudflareAddresses } from "@/context/cloudflare-addresses";
 import { useServers } from "@/context/use-servers";
 import { useRegistrations } from "@/hooks/use-registrations";
 import { useSharedNames } from "@/hooks/use-shared-names";
-import { newGitSource } from "@/lib/app-editor-io";
+import { newGitSource, redirectsShown } from "@/lib/app-editor-io";
 import { imageRefs } from "@/lib/compose-images";
 import { declaredRow } from "@/lib/declared-variables";
 import { hasErrorIn, type FieldErrors } from "@/lib/field-errors";
 import {
   isComposeFile,
+  TUNNEL,
   type AppEditorState,
   type AppSourceConfig,
+  type IngressDomain,
   type StorageVariable,
 } from "@/types/app-config";
 
@@ -36,20 +40,25 @@ type Props = {
   // doesn't fold it away under the cursor).
   refused?: number;
   // keepDomains: the editor saw ingress on. Its Domains stay when ingress
-  // is switched off meanwhile, with a line saying so.
+  // is switched off meanwhile, each saying so.
   keepDomains?: boolean;
+  // savedDomains are the app's addresses as loaded: what a Cloudflare
+  // address's status is about.
+  savedDomains?: readonly IngressDomain[];
 };
+
+const NONE_SAVED: readonly IngressDomain[] = [];
 
 // AppEditor is the Configuration tab's body: only what runs — files,
 // variables, domains and the Git source — with redirects and image
 // versions under "Advanced". The app's name, icon, colour and description
 // live in its Settings. Secrets are flagged here and encrypted by the save.
-export function AppEditor({ state, onChange, errors = {}, refused = 0, keepDomains = false }: Props) {
+export function AppEditor({ state, onChange, errors = {}, refused = 0, keepDomains = false, savedDomains = NONE_SAVED }: Props) {
   const { activeServer, loading: serversLoading } = useServers();
   const serverId = activeServer?.id ?? "";
   const featureOn = Boolean(activeServer?.features?.ingress);
   const ingressOn = keepDomains || featureOn;
-  const ingressGone = keepDomains && !serversLoading && !featureOn;
+  const redirectsOn = redirectsShown(state, ingressOn);
   const shared = useSharedNames(activeServer?.id);
   const { registrations, refresh } = useRegistrations(serverId, ingressOn);
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -126,29 +135,24 @@ export function AppEditor({ state, onChange, errors = {}, refused = 0, keepDomai
 
       {/* activeServer is null while get-servers is in flight: render
           nothing until it resolves so a server with the proxy doesn't
-          flash the "no proxy" line. Without the proxy there is no Domains
-          section, only one quiet line. */}
-      {serversLoading && !keepDomains ? null : ingressOn ? (
-        <EditorSection title="Domains" description="Where people reach the app. Each domain sets how HTTPS works.">
-          {ingressGone ? (
-            <p className="text-sm text-muted-foreground">
-              Ingress is off on this server. These addresses are kept and work again once it is turned on.
-            </p>
-          ) : null}
-          <div className="space-y-2">
-            <h3 className="text-sm font-medium">Addresses</h3>
-            <AddressRows {...rows} />
-          </div>
-        </EditorSection>
-      ) : (
-        <p className="text-sm text-muted-foreground">People reach the app on the port its compose file publishes.</p>
+          flash the "no proxy" line. */}
+      {serversLoading && !keepDomains ? null : (
+        <CloudflareAddresses
+          serverId={serverId}
+          appId={rows.appId}
+          feature={Boolean(activeServer?.features?.tunnel)}
+          ingressOn={featureOn || serversLoading}
+          saved={savedDomains}
+        >
+          <DomainsSection ingressOn={ingressOn} rows={rows} />
+        </CloudflareAddresses>
       )}
 
       <GitSource state={state} onChange={onChange} errors={errors} />
 
-      {ingressOn || hasImages ? (
+      {redirectsOn || hasImages ? (
         <Disclosure label="Advanced" open={advancedOpen} onOpenChange={setAdvancedOpen} className="border-t pt-4">
-          {ingressOn ? (
+          {redirectsOn ? (
             <EditorSection title="Redirects" description="Send a hostname, or a path on it, to another address.">
               <RedirectRows {...rows} />
             </EditorSection>
@@ -170,6 +174,29 @@ export function AppEditor({ state, onChange, errors = {}, refused = 0, keepDomai
         </Disclosure>
       ) : null}
     </div>
+  );
+}
+
+// DomainsSection is where people reach the app. Without the proxy, and
+// without Cloudflare to publish through, it is only one quiet line.
+function DomainsSection({ ingressOn, rows }: { ingressOn: boolean; rows: IngressRowsProps }) {
+  const cf = useCloudflareAddresses();
+  const published = [...cf.saved, ...(rows.state.config.ingress?.domains ?? [])].some((d) => d.via === TUNNEL);
+  if (!ingressOn && !published && !(cf.feature && cf.connection?.connected)) {
+    // Not known yet: nothing, rather than a line that goes again.
+    if (cf.feature && !cf.connection && !cf.error) return null;
+    return <p className="text-sm text-muted-foreground">People reach the app on the port its compose file publishes.</p>;
+  }
+  return (
+    <EditorSection
+      title="Domains"
+      description={ingressOn ? "Where people reach the app. Each domain sets how HTTPS works." : "Where people reach the app."}
+    >
+      <div className="space-y-2">
+        <h3 className="text-sm font-medium">Addresses</h3>
+        <AddressRows {...rows} />
+      </div>
+    </EditorSection>
   );
 }
 

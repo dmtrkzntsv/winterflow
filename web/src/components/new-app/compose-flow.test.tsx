@@ -5,10 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ComposeFlow } from "@/components/new-app/compose-flow";
 import { AppsContext, SaveFailedError, type App, type AppsContextValue } from "@/context/apps-context-base";
-import { WaitTimeoutError } from "@/context/notifications-context-base";
+import { NotificationsContext, WaitTimeoutError } from "@/context/notifications-context-base";
 import { suggestAppLook } from "@/lib/app-look";
+import { connection, notConnected } from "@/test/cloudflare";
 import { fakeAPI } from "@/test/fake-api";
 import { stubViewport } from "@/test/media";
+import { quietNotifications } from "@/test/notifications";
 import { forgetUsedHostPorts } from "@/hooks/use-used-host-ports";
 import { DEFAULT_COMPOSE } from "@/types/app-config";
 
@@ -48,13 +50,15 @@ function renderFlow(saveApp: AppsContextValue["saveApp"], over: Partial<AppsCont
   } as unknown as AppsContextValue;
   return render(
     <MemoryRouter initialEntries={["/server/s1/new?from=compose"]}>
-      <AppsContext.Provider value={value}>
-        <Routes>
-          <Route path="/server/s1/new" element={<ComposeFlow serverId="s1" />} />
-          <Route path="/server/s1/app/:appId" element={<Landing />} />
-          <Route path="/server/s1" element={<p>the apps</p>} />
-        </Routes>
-      </AppsContext.Provider>
+      <NotificationsContext.Provider value={quietNotifications}>
+        <AppsContext.Provider value={value}>
+          <Routes>
+            <Route path="/server/s1/new" element={<ComposeFlow serverId="s1" />} />
+            <Route path="/server/s1/app/:appId" element={<Landing />} />
+            <Route path="/server/s1" element={<p>the apps</p>} />
+          </Routes>
+        </AppsContext.Provider>
+      </NotificationsContext.Provider>
     </MemoryRouter>,
   );
 }
@@ -406,5 +410,53 @@ describe("ComposeFlow", () => {
     renderFlow(vi.fn());
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.getByText("the apps")).toBeInTheDocument();
+  });
+});
+
+describe("ComposeFlow through Cloudflare Tunnel", () => {
+  const start = (features: Record<string, boolean>, conn = connection()) => {
+    server = { id: "s1", name: "Alpha", features };
+    fakeAPI({
+      "/api/v1/cloudflare/get-connection": conn,
+      "/api/v1/cloudflare/check-hostname": { usable: true, reason: "" },
+      "/api/v1/domain/get-domains": { domains: [] },
+      "/api/v1/domains/check": { available: true, covered: true, registration: null, claims: null },
+    });
+    const saveApp = vi.fn(async () => [app("new1", "shop")]);
+    renderFlow(saveApp);
+    return { saveApp, user: userEvent.setup() };
+  };
+
+  it("publishes a new app with ingress off", async () => {
+    const { saveApp, user } = start({ tunnel: true });
+    await screen.findByRole("combobox", { name: "Domain" });
+    await user.type(screen.getAllByRole("textbox", { name: "Name" })[0], "shop");
+    expect(screen.getByRole("combobox", { name: "Reached through" })).toHaveDisplayValue("Cloudflare Tunnel");
+    await user.type(screen.getAllByRole("textbox", { name: "Name" })[1], "shop");
+    await user.type(screen.getByLabelText("Port"), "8080");
+    await user.click(screen.getByRole("button", { name: "Create app" }));
+    await screen.findByText("app new1");
+    expect(sent(saveApp).config.ingress).toEqual({ domains: [{ domain: "shop.example.com", upstream_port: 8080, ssl: true, via: "cloudflare" }], redirects: [] });
+  });
+
+  it("publishes nothing when the address was left alone", async () => {
+    const { saveApp, user } = start({ tunnel: true });
+    await screen.findByRole("combobox", { name: "Domain" });
+    await user.type(screen.getAllByRole("textbox", { name: "Name" })[0], "shop");
+    await user.click(screen.getByRole("button", { name: "Create app" }));
+    await screen.findByText("app new1");
+    expect(sent(saveApp).config).not.toHaveProperty("ingress");
+  });
+
+  it("starts on ingress when that is on", async () => {
+    start({ tunnel: true, ingress: true });
+    expect(await screen.findByRole("combobox", { name: "Reached through" })).toHaveDisplayValue("This server's ingress");
+    expect(screen.getByLabelText("Hostname")).toBeInTheDocument();
+  });
+
+  it("keeps the quiet line with ingress off and no account", async () => {
+    start({ tunnel: true }, notConnected());
+    expect(await screen.findByText("People reach the app on the port its compose file publishes.")).toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Reached through" })).not.toBeInTheDocument();
   });
 });

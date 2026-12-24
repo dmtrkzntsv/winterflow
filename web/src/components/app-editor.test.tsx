@@ -5,9 +5,12 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppEditor } from "@/components/app-editor";
+import { NotificationsContext } from "@/context/notifications-context-base";
 import { emptyEditorState, newGitSource } from "@/lib/app-editor-io";
 import type { FieldErrors } from "@/lib/field-errors";
+import { connection, notConnected, publications } from "@/test/cloudflare";
 import { fakeAPI } from "@/test/fake-api";
+import { quietNotifications } from "@/test/notifications";
 import type { AppEditorState } from "@/types/app-config";
 
 let servers: { activeServer: { id: string; features?: Record<string, boolean> } | null; loading: boolean };
@@ -258,5 +261,50 @@ describe("AppEditor", () => {
     expect(screen.queryByLabelText("Redirect to")).not.toBeInTheDocument();
     rerender(<Harness initial={redirectState()} errors={REDIRECT_ERR} refused={2} />);
     expect(screen.getByLabelText("Redirect to")).toBeInTheDocument();
+  });
+});
+
+describe("AppEditor through Cloudflare Tunnel", () => {
+  const QUIET = "People reach the app on the port its compose file publishes.";
+  const TUNNEL = { activeServer: { id: "s1", features: { tunnel: true } }, loading: false };
+  const API = { "/api/v1/cloudflare/get-connection": connection(), "/api/v1/cloudflare/get-publications": publications() };
+  const renderEditor = (initial: AppEditorState) =>
+    render(
+      <NotificationsContext.Provider value={quietNotifications}>
+        <Harness initial={initial} />
+      </NotificationsContext.Provider>,
+    );
+
+  it("has the Domains section with ingress off once an account is connected", async () => {
+    servers = TUNNEL;
+    const api = fakeAPI(API);
+    renderEditor(emptyEditorState());
+    expect(await screen.findByRole("heading", { name: "Domains" })).toBeInTheDocument();
+    expect(screen.queryByText(QUIET)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Add hostname" }));
+    expect(screen.getByRole("combobox", { name: "Reached through" })).toHaveDisplayValue("Cloudflare Tunnel");
+    expect(api.calls.map((c) => c.path)).toEqual(["/api/v1/cloudflare/get-connection"]);
+  });
+
+  it("keeps the quiet line without an account, or when that can't be read", async () => {
+    servers = TUNNEL;
+    fakeAPI({ "/api/v1/cloudflare/get-connection": notConnected() });
+    const { unmount } = renderEditor(emptyEditorState());
+    expect(await screen.findByText(QUIET)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Domains" })).not.toBeInTheDocument();
+    unmount();
+    fakeAPI({});
+    renderEditor(emptyEditorState());
+    expect(await screen.findByText(QUIET)).toBeInTheDocument();
+  });
+
+  it("shows a redirect that is in the way of a Cloudflare address, with ingress off", async () => {
+    servers = TUNNEL;
+    fakeAPI(API);
+    const s = redirectState();
+    s.config.ingress!.domains = [{ id: "d1", domain: "old.example.com", upstream_port: 80, ssl: true, via: "cloudflare" }];
+    renderEditor(s);
+    await userEvent.click(await screen.findByRole("button", { name: "Advanced" }));
+    expect(screen.getByLabelText("Redirect hostname")).toHaveValue("old.example.com");
   });
 });

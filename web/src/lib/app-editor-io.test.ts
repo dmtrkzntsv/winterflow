@@ -366,3 +366,38 @@ describe("app editor io: stored secrets", () => {
     expect(editorErrors(stored())).toEqual({});
   });
 });
+
+describe("addresses through Cloudflare Tunnel", () => {
+  const load = (ingress: unknown) =>
+    stateFromDetail("app-1", {
+      app: { app_id: "app-1", config: b64(JSON.stringify({ name: "blog", files: [{ filename: "compose.yml" }], ingress })), files: [{ name: "compose.yml", content: b64("services: {}") }], variables: [] },
+      revision: 1,
+      available_revisions: null,
+    });
+  const redirect = (path: string) => ({ domain: "blog.example.com", path, to: "https://example.org", code: 301, ssl: true });
+
+  it("keeps via through a load and a save, and adds no key to the others", async () => {
+    const domains = [
+      { domain: "blog.example.com", upstream_port: 8080, ssl: true, via: "cloudflare" },
+      { domain: "shop.example.com", upstream_port: 8081, ssl: false },
+    ];
+    const s = load({ domains, redirects: [] });
+    expect(s.config.ingress!.domains[0].via).toBe("cloudflare");
+    expect(s.config.ingress!.domains[1]).not.toHaveProperty("via");
+    expect((await buildSavePayload(s, async () => "K", "app-1")).config.ingress?.domains).toEqual(domains);
+    s.config.ingress!.domains[0].via = "";
+    expect((await buildSavePayload(s, async () => "K", "app-1")).config.ingress?.domains[0]).not.toHaveProperty("via");
+  });
+
+  it("refuses a redirect on such an address, whole or by path", () => {
+    const s = load({ domains: [{ domain: "blog.example.com", upstream_port: 8080, ssl: true, via: "cloudflare" }], redirects: [redirect(""), redirect("/old")] });
+    const message = "Redirects don't work on an address reached through Cloudflare Tunnel.";
+    expect(Object.values(editorErrors(s))).toEqual([message, message]);
+  });
+
+  it("refuses one hostname twice, however each is reached", () => {
+    const row = { domain: "blog.example.com", upstream_port: 8080, ssl: true };
+    const s = load({ domains: [row, { ...row, via: "cloudflare" }], redirects: [] });
+    expect(Object.values(editorErrors(s))).toEqual(["This hostname is already used above."]);
+  });
+});

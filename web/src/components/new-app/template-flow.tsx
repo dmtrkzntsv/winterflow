@@ -9,7 +9,9 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { AddressRow } from "@/components/address-row";
 import { CatalogLogo } from "@/components/catalog-logo";
+import { CloudflareAddresses } from "@/components/cloudflare/cloudflare-addresses";
 import { Disclosure } from "@/components/disclosure";
 import { EmptyState } from "@/components/empty-state";
 import { FieldMessage, FormField } from "@/components/form-field";
@@ -21,13 +23,14 @@ import { LoadError, PageSpinner } from "@/components/page-states";
 import { VariableFields } from "@/components/variable-fields";
 import { useApps } from "@/context/use-apps";
 import { useBackups } from "@/context/use-backups";
+import { defaultVia, useCloudflareAddresses } from "@/context/cloudflare-addresses";
 import { useServers } from "@/context/use-servers";
 import { useRegistrations } from "@/hooks/use-registrations";
 import { useTemplateLooks } from "@/hooks/use-template-looks";
 import { PHONE_QUERY } from "@/components/responsive-dialog";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { useTemplatesApi } from "@/hooks/use-templates-api";
-import { validHostname } from "@/lib/domains";
+import { validHostname, type RegisteredDomain } from "@/lib/domains";
 import { errorHeadline } from "@/lib/errors";
 import { focusFirstInvalid, invalidAttrs } from "@/lib/field-errors";
 import { uniqueAppName } from "@/lib/new-app";
@@ -42,13 +45,20 @@ import {
   type TemplateView,
   type UpdateInstanceBody,
 } from "@/lib/templates";
+import { TUNNEL, type AddressVia, type IngressDomain } from "@/types/app-config";
+
+const NO_ERRORS: Record<string, string> = {};
+const NONE_SAVED: readonly IngressDomain[] = [];
+
+// HostInput is a hostname being typed; via is absent until it is chosen.
+type HostInput = { host: string; via?: AddressVia };
 
 // TemplateFlow is New app → From a template: pick an org or catalog
 // template, name the app (the template's name by default), fill in
 // the variables its compose file declares (required ones first, optional
 // ones under "More options", the compose file's own values shown), give
 // each http port it exposes a hostname when the server has registered
-// domains, turn on the backups it declares with a storage each, then
+// domains or a Cloudflare account is connected, turn on the backups it declares with a storage each, then
 // Create app. Secret values are encrypted in the browser for this server.
 // The version (latest by default) is under "Advanced". initialTemplate is
 // picked to begin with (a template page's Create app).
@@ -58,7 +68,8 @@ export function TemplateFlow({ serverId, initialTemplate = "" }: { serverId: str
   const { apps, refresh, reconcile, noteDeployFailure } = useApps();
   const { serverStorages } = useBackups();
   const { servers } = useServers();
-  const ingressOn = Boolean(servers.find((s) => s.id === serverId)?.features?.ingress);
+  const features = servers.find((s) => s.id === serverId)?.features;
+  const ingressOn = Boolean(features?.ingress);
   const { registrations, refresh: refreshDomains } = useRegistrations(serverId, ingressOn);
   const api = useTemplatesApi();
 
@@ -71,7 +82,7 @@ export function TemplateFlow({ serverId, initialTemplate = "" }: { serverId: str
   const [view, setView] = useState<TemplateView | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
   // hosts are the hostnames typed per http expose target.
-  const [hosts, setHosts] = useState<Record<string, string>>({});
+  const [hosts, setHosts] = useState<Record<string, HostInput>>({});
   // storages are this server's storage names (null while read).
   const [storages, setStorages] = useState<string[] | null>(null);
   // backups are the backups turned on, with their storage, by name.
@@ -147,12 +158,12 @@ export function TemplateFlow({ serverId, initialTemplate = "" }: { serverId: str
   const required = vars.filter((v) => v.required);
   const optional = vars.filter((v) => !v.required);
   const errors = variableErrors(vars, values);
-  // Hostnames go to the http ports the compose file exposes, and only on a
-  // server that routes them (a registered domain covers each).
-  const targets = registrations.length > 0 ? (view?.detected.expose ?? []).filter((e) => e.protocol === "http") : [];
+  // Hostnames go to the http ports the compose file exposes. HostsSection
+  // asks for them only where one can be reached.
+  const targets = (view?.detected.expose ?? []).filter((e) => e.protocol === "http");
   const hostErrors: Record<string, string> = {};
   for (const t of targets) {
-    const h = (hosts[t.target] ?? "").trim();
+    const h = (hosts[t.target]?.host ?? "").trim();
     if (h && !validHostname(h)) hostErrors[t.target] = "This isn't a valid hostname.";
   }
   const declaredBackups = view?.detected.backups ?? [];
@@ -216,7 +227,10 @@ export function TemplateFlow({ serverId, initialTemplate = "" }: { serverId: str
       const given = Object.fromEntries(Object.entries(plain).filter(([, v]) => v !== ""));
       const secrets = await sealSecrets(api, serverId, typed);
       const hostList: InstanceHost[] = targets
-        .map((t) => ({ host: (hosts[t.target] ?? "").trim(), expose: t.target }))
+        .map((t) => {
+          const h = hosts[t.target];
+          return { host: (h?.host ?? "").trim(), expose: t.target, ...(h?.via === TUNNEL ? { via: TUNNEL } : {}) };
+        })
         .filter((h) => h.host !== "");
       const on = Object.fromEntries(declaredBackups.map((b) => [b.name, choice(b.name)] as const).filter(([, c]) => c.enabled));
       const body: UpdateInstanceBody = {
@@ -435,32 +449,17 @@ export function TemplateFlow({ serverId, initialTemplate = "" }: { serverId: str
           </section>
 
           {targets.length > 0 ? (
-            <section aria-labelledby="hosts-title" className="space-y-3">
-              <h2 id="hosts-title" className="text-[15px] font-semibold">
-                Hostnames
-              </h2>
-              <p className="text-xs text-muted-foreground">Optional: a hostname for each web port the app exposes.</p>
-              {targets.map((t) => (
-                <HostnameField
-                  key={t.id}
-                  rowId={`host-${t.container}-${t.port}`}
-                  value={hosts[t.target] ?? ""}
-                  label={`Hostname for ${t.target}`}
-                  placeholder="app.example.com"
-                  rowClassName="flex flex-wrap items-center gap-2 sm:flex-nowrap"
-                  inputClassName="basis-full sm:basis-auto"
-                  checked
-                  serverId={serverId}
-                  registrations={registrations}
-                  error={tried ? hostErrors[t.target] : undefined}
-                  onChange={(v) => setHosts((prev) => ({ ...prev, [t.target]: v }))}
-                  onRegistration={() => {}}
-                  onReturn={refreshDomains}
-                >
-                  <span className="shrink-0 font-mono text-xs text-muted-foreground">→ {t.target}</span>
-                </HostnameField>
-              ))}
-            </section>
+            <CloudflareAddresses serverId={serverId} feature={Boolean(features?.tunnel)} ingressOn={ingressOn} saved={NONE_SAVED}>
+              <HostsSection
+                targets={targets}
+                hosts={hosts}
+                onChange={(target, next) => setHosts((prev) => ({ ...prev, [target]: next }))}
+                errors={tried ? hostErrors : NO_ERRORS}
+                serverId={serverId}
+                registrations={registrations}
+                onRefresh={refreshDomains}
+              />
+            </CloudflareAddresses>
           ) : null}
 
           {declaredBackups.length > 0 ? (
@@ -555,5 +554,84 @@ export function TemplateFlow({ serverId, initialTemplate = "" }: { serverId: str
         </>
       )}
     </div>
+  );
+}
+
+// HostsSection asks for a hostname for each web port the template exposes,
+// where one can be reached: a registered domain covers it, or a Cloudflare
+// account publishes it.
+function HostsSection({
+  targets,
+  hosts,
+  onChange,
+  errors,
+  serverId,
+  registrations,
+  onRefresh,
+}: {
+  targets: { id: string; target: string; container: string; port: number }[];
+  hosts: Record<string, HostInput>;
+  onChange: (target: string, next: HostInput) => void;
+  errors: Record<string, string>;
+  serverId: string;
+  registrations: RegisteredDomain[];
+  onRefresh: () => void;
+}) {
+  const cf = useCloudflareAddresses();
+  if (registrations.length === 0 && !(cf.feature && cf.connection?.connected)) return null;
+  return (
+    <section aria-labelledby="hosts-title" className="space-y-3">
+      <h2 id="hosts-title" className="text-[15px] font-semibold">
+        Hostnames
+      </h2>
+      <p className="text-xs text-muted-foreground">Optional: a hostname for each web port the app exposes.</p>
+      {targets.map((t) => {
+        const { host, via: chosen } = hosts[t.target] ?? { host: "" };
+        const via = chosen ?? (host === "" ? defaultVia(cf) : "");
+        const rowId = `host-${t.container}-${t.port}`;
+        const set = (next: string) => onChange(t.target, { host: next, via });
+        const target = <span className="shrink-0 font-mono text-xs text-muted-foreground">→ {t.target}</span>;
+        return (
+          <AddressRow
+            key={t.id}
+            rowId={rowId}
+            value={host}
+            via={via}
+            onVia={(next) => onChange(t.target, { host, via: next })}
+            onChange={set}
+            error={errors[t.target]}
+            labelSuffix={` for ${t.target}`}
+            target={target}
+            ingress={
+              <HostnameField
+                rowId={rowId}
+                value={host}
+                label={`Hostname for ${t.target}`}
+                placeholder="app.example.com"
+                rowClassName="flex flex-wrap items-center gap-2 sm:flex-nowrap"
+                inputClassName="basis-full sm:basis-auto"
+                checked
+                serverId={serverId}
+                registrations={registrations}
+                error={errors[t.target]}
+                boxed={false}
+                onChange={set}
+                onRegistration={() => {}}
+                onReturn={onRefresh}
+              >
+                {target}
+              </HostnameField>
+            }
+            footer={
+              via === "" && !cf.ingressOn ? (
+                <p className="mt-2 text-xs text-muted-foreground">
+                  Ingress is off on this server. This address works once it is turned on.
+                </p>
+              ) : null
+            }
+          />
+        );
+      })}
+    </section>
   );
 }

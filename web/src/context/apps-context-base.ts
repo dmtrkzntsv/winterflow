@@ -9,6 +9,8 @@ export type AppDomain = {
   domain: string;
   ssl: boolean;
   kind: "route" | "redirect";
+  // "cloudflare" for an address reached through Cloudflare Tunnel.
+  via?: string;
 };
 
 export type App = {

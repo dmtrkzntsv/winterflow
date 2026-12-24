@@ -6,11 +6,13 @@ import { Disclosure } from "@/components/disclosure";
 import { FileEditors } from "@/components/files-section";
 import { FieldMessage, FormField } from "@/components/form-field";
 import { ImageVersions } from "@/components/image-versions";
-import { AddressRows, RedirectRows } from "@/components/ingress-editor";
+import { CloudflareAddresses } from "@/components/cloudflare/cloudflare-addresses";
+import { AddressRows, RedirectRows, type IngressRowsProps } from "@/components/ingress-editor";
 import { NameField } from "@/components/name-field";
 import { CreateBar } from "@/components/new-app/create-bar";
 import { SharedVariablesHint } from "@/components/shared-variables-hint";
 import { VariablesEditor } from "@/components/variables-editor";
+import { useCloudflareAddresses } from "@/context/cloudflare-addresses";
 import { useServers } from "@/context/use-servers";
 import { useCreateForm } from "@/hooks/use-create-form";
 import { useRegistrations } from "@/hooks/use-registrations";
@@ -22,7 +24,9 @@ import { undeclaredNames, withVariables } from "@/lib/file-variables";
 import { firstFreeHostPort, randomHostPort } from "@/lib/host-ports";
 import { composeStart, withHostPort } from "@/lib/new-app";
 import { appsPath } from "@/lib/routes";
-import type { AppEditorState } from "@/types/app-config";
+import type { AppEditorState, IngressDomain } from "@/types/app-config";
+
+const NONE_SAVED: readonly IngressDomain[] = [];
 
 // ComposeFlow is New app → Compose file: a name (its tile follows it), the
 // compose file (with an offer to add the ${NAME}s it uses that nothing
@@ -48,11 +52,14 @@ export function ComposeFlow({ serverId }: { serverId: string }) {
   const [varsOpen, setVarsOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
 
-  // ready is what Create sends: the untouched Address row dropped (and the
-  // whole ingress on a server without the proxy).
+  // ready is what Create sends: the untouched Address row dropped (and on a
+  // server without the proxy every redirect and address, except those the
+  // user filled in with Cloudflare as a choice).
   const ready = useMemo(() => {
     const pruned = pruneBlankAddresses(state);
-    return ingressOn ? pruned : { ...pruned, config: { ...pruned.config, ingress: undefined } };
+    if (ingressOn) return pruned;
+    const domains = (pruned.config.ingress?.domains ?? []).filter((d) => d.via !== undefined);
+    return { ...pruned, config: { ...pruned.config, ingress: domains.length > 0 ? { domains, redirects: [] } : undefined } };
   }, [state, ingressOn]);
   const { form, errors, invalid, busy, error, stillCreating, held, submit } = useCreateForm(serverId, ready);
   const config = state.config;
@@ -126,20 +133,15 @@ export function ComposeFlow({ serverId }: { serverId: string }) {
         <SharedVariablesHint shared={shared} />
       </Disclosure>
 
-      {serversLoading ? null : ingressOn ? (
-        <section aria-labelledby="address-title" className="space-y-3">
-          <div className="space-y-1">
-            <h2 id="address-title" className="text-[15px] font-semibold">
-              Address
-            </h2>
-            <p className="text-sm text-muted-foreground">Where people reach the app. Leave it empty to keep the app private.</p>
-          </div>
-          <AddressRows {...rows} addLabel="Add another" emptyNote={null} />
-        </section>
-      ) : (
-        <p className="text-sm text-muted-foreground">
-          People reach the app on the port its compose file publishes.
-        </p>
+      {serversLoading ? null : (
+        <CloudflareAddresses
+          serverId={serverId}
+          feature={Boolean(activeServer?.features?.tunnel)}
+          ingressOn={ingressOn}
+          saved={NONE_SAVED}
+        >
+          <AddressSection rows={rows} />
+        </CloudflareAddresses>
       )}
 
       <Disclosure open={moreOpen} onOpenChange={setMoreOpen}>
@@ -176,5 +178,27 @@ export function ComposeFlow({ serverId }: { serverId: string }) {
         held={held}
       />
     </div>
+  );
+}
+
+// AddressSection is the new app's address, or without the proxy and without
+// a Cloudflare account one quiet line.
+function AddressSection({ rows }: { rows: IngressRowsProps }) {
+  const cf = useCloudflareAddresses();
+  if (!cf.ingressOn && !(cf.feature && cf.connection?.connected)) {
+    // Not known yet: nothing, rather than a line that goes again.
+    if (cf.feature && !cf.connection && !cf.error) return null;
+    return <p className="text-sm text-muted-foreground">People reach the app on the port its compose file publishes.</p>;
+  }
+  return (
+    <section aria-labelledby="address-title" className="space-y-3">
+      <div className="space-y-1">
+        <h2 id="address-title" className="text-[15px] font-semibold">
+          Address
+        </h2>
+        <p className="text-sm text-muted-foreground">Where people reach the app. Leave it empty to keep the app private.</p>
+      </div>
+      <AddressRows {...rows} addLabel="Add another" emptyNote={null} />
+    </section>
   );
 }

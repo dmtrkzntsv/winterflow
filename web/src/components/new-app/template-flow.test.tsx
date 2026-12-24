@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TemplateFlow } from "@/components/new-app/template-flow";
 import { NotificationsContext, type NotificationsContextValue } from "@/context/notifications-context-base";
 import { ApiError, LOAD_TIMEOUT_MS, type TemplateView } from "@/lib/templates";
+import { connection, notConnected } from "@/test/cloudflare";
 import { fakeAPI } from "@/test/fake-api";
 import type { DeclaredVariable } from "@/types/app-config";
 
@@ -16,9 +17,9 @@ vi.mock("@/lib/ecies", () => ({
   encryptSecret: vi.fn(async (value: string, key: string) => `ct(${key}):${value}`),
 }));
 // ingress says whether server s1 runs the built-in proxy (hostnames).
-const ingress = vi.hoisted(() => ({ on: false }));
+const ingress = vi.hoisted(() => ({ on: false, tunnel: undefined as boolean | undefined }));
 vi.mock("@/context/use-servers", () => ({
-  useServers: () => ({ activeServerId: "s1", servers: [{ id: "s1", name: "alpha", features: { ingress: ingress.on } }] }),
+  useServers: () => ({ activeServerId: "s1", servers: [{ id: "s1", name: "alpha", features: { ingress: ingress.on, ...(ingress.tunnel ? { tunnel: true } : {}) } }] }),
 }));
 const refresh = vi.hoisted(() => vi.fn(async () => {}));
 const reconcile = vi.hoisted(() => vi.fn(async (): Promise<{ id: string }[]> => []));
@@ -176,6 +177,7 @@ beforeEach(() => {
   reconcile.mockImplementation(async () => []);
   noteDeployFailure.mockReset();
   ingress.on = false;
+  ingress.tunnel = undefined;
   apps.list = [];
   waitFor_.mockReset();
   serverStorages.mockImplementation(async () => ["tenants", "local"]);
@@ -718,5 +720,64 @@ describe("TemplateFlow", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("TemplateFlow through Cloudflare Tunnel", () => {
+  const cloudflare = (conn = connection()) => ({
+    "/api/v1/cloudflare/get-connection": conn,
+    "/api/v1/cloudflare/check-hostname": { usable: true, reason: "" },
+    "/api/v1/instance/create-instance": { request_id: "" },
+  });
+
+  it("sends via with the hostname, ingress off", async () => {
+    ingress.tunnel = true;
+    const user = userEvent.setup();
+    const api = fakeAPI(routes(cloudflare()));
+    renderFlow();
+    await user.type(await screen.findByRole("textbox", { name: "Name for app:8080" }), "shop");
+    expect(screen.getByRole("combobox", { name: "Reached through" })).toHaveDisplayValue("Cloudflare Tunnel");
+    await fill(user);
+    await user.click(screen.getByRole("button", { name: "Install" }));
+    await screen.findByText("the new app");
+    expect(api.posted("/api/v1/instance/create-instance")[0]).toMatchObject({
+      hosts: [{ host: "shop.example.com", expose: "app:8080", via: "cloudflare" }],
+    });
+  });
+
+  it("starts on ingress when that is on, and sends no via for it", async () => {
+    ingress.tunnel = true;
+    ingress.on = true;
+    const user = userEvent.setup();
+    const api = fakeAPI(routes(cloudflare()));
+    renderFlow();
+    expect(await screen.findByRole("combobox", { name: "Reached through" })).toHaveDisplayValue("This server's ingress");
+    await user.type(screen.getByLabelText("Hostname for app:8080"), "shop.example.com");
+    await fill(user);
+    await user.click(screen.getByRole("button", { name: "Install" }));
+    await screen.findByText("the new app");
+    expect((api.posted("/api/v1/instance/create-instance")[0] as { hosts: unknown }).hosts).toEqual([{ host: "shop.example.com", expose: "app:8080" }]);
+  });
+
+  it("keeps the server's refusal in the form", async () => {
+    ingress.tunnel = true;
+    const user = userEvent.setup();
+    const message = "shop.example.com is still being removed from Cloudflare. Try again in a minute.";
+    fakeAPI(routes({ ...cloudflare(), "/api/v1/instance/create-instance": new ApiError(message, 400) }));
+    renderFlow();
+    await user.type(await screen.findByRole("textbox", { name: "Name for app:8080" }), "shop");
+    await fill(user);
+    await user.click(screen.getByRole("button", { name: "Install" }));
+    expect(await screen.findByText(message)).toBeInTheDocument();
+  });
+
+  it("asks for no hostname with ingress off and no account", async () => {
+    ingress.tunnel = true;
+    const api = fakeAPI(routes(cloudflare(notConnected())));
+    renderFlow();
+    await screen.findByLabelText("Instance name (NAME)");
+    await waitFor(() => expect(api.calls.some((c) => c.path === "/api/v1/cloudflare/get-connection")).toBe(true));
+    await act(async () => {});
+    expect(screen.queryByRole("heading", { name: "Hostnames" })).not.toBeInTheDocument();
   });
 });

@@ -2,25 +2,30 @@ import type { ComponentProps } from "react";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppOverview } from "@/components/app-page/app-overview";
 import { AppsContext, type App, type AppsContextValue } from "@/context/apps-context-base";
+import { NotificationsContext } from "@/context/notifications-context-base";
 import { useAppDetail } from "@/hooks/use-app-detail";
 import type { AppAddress } from "@/lib/app-summary";
 import { forgetRevisions, resetRevisionsCache } from "@/lib/revisions";
 import { resetHeldHealth } from "@/lib/backup-activity";
 import type { BackupHealth, EffectiveBackup } from "@/lib/backups";
 import type { RegisteredDomain } from "@/lib/domains";
+import { connection, dnsRecord, notConnected, publication, publications } from "@/test/cloudflare";
+import { fakeAPI } from "@/test/fake-api";
 import { flushPending } from "@/test/flush";
+import { quietNotifications } from "@/test/notifications";
 
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
 const backups = vi.hoisted(() => ({ runBackup: vi.fn() }));
 vi.mock("@/context/use-backups", () => ({ useBackups: () => backups }));
 let ingress = true;
+let tunnel = false;
 vi.mock("@/context/use-servers", () => ({
-  useServers: () => ({ activeServerId: "srv-1", activeServer: { id: "srv-1", features: { ingress } } }),
+  useServers: () => ({ activeServerId: "srv-1", activeServer: { id: "srv-1", features: { ingress, ...(tunnel ? { tunnel } : {}) } } }),
 }));
 vi.mock("@/components/app-metrics", () => ({
   AppMetricBlocks: () => <div data-testid="kpi-blocks" />,
@@ -75,7 +80,9 @@ function renderOverview(
   const view = render(
     <MemoryRouter>
       <AppsContext.Provider value={ctx as unknown as AppsContextValue}>
-        <Harness app={{ ...APP, ...over.app }} status={over.status ?? 1} {...props} />
+        <NotificationsContext.Provider value={quietNotifications}>
+          <Harness app={{ ...APP, ...over.app }} status={over.status ?? 1} {...props} />
+        </NotificationsContext.Provider>
       </AppsContext.Provider>
     </MemoryRouter>,
   );
@@ -391,5 +398,54 @@ describe("AppOverview", () => {
     renderOverview();
     await screen.findByRole("list", { name: "Recent changes" });
     expect(ctx.getRevisions).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("AppOverview through Cloudflare Tunnel", () => {
+  const BLOG = { domain: "blog.example.com", ssl: false, kind: "route" as const, via: "cloudflare" };
+  const PUBLICATIONS = "/api/v1/cloudflare/get-publications";
+  const CONNECTION = "/api/v1/cloudflare/get-connection";
+  const access = () => within(screen.getByRole("region", { name: "Access" }));
+  beforeEach(() => {
+    ingress = false;
+    tunnel = true;
+    ctx.getApp.mockReset().mockResolvedValue({ backups: [] });
+    ctx.getRevisions.mockReset().mockResolvedValue(REVISIONS);
+  });
+  afterEach(() => {
+    tunnel = false;
+    vi.unstubAllGlobals();
+  });
+
+  it("links the address by https with its badge and status, and settles a conflict", async () => {
+    const user = userEvent.setup();
+    const api = fakeAPI({ [PUBLICATIONS]: publications({ publications: [publication({ server_id: "srv-1", status: "conflict", conflict: [dnsRecord()] })] }), "/api/v1/cloudflare/replace-records": null });
+    renderOverview({ app: { domains: [BLOG, { domain: "shop.example.com", ssl: true, kind: "route" }] } });
+    expect(access().getByRole("link", { name: "blog.example.com" })).toHaveAttribute("href", "https://blog.example.com");
+    expect(access().getAllByText("Cloudflare")).toHaveLength(1);
+    await user.click(await access().findByRole("button", { name: "Replace blog.example.com" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Replace" }));
+    await waitFor(() =>
+      expect(api.posted("/api/v1/cloudflare/replace-records")).toEqual([{ server_id: "srv-1", hostname: "blog.example.com", records: [dnsRecord()] }]),
+    );
+  });
+
+  it("asks nothing about Cloudflare for other addresses", async () => {
+    const api = fakeAPI({});
+    renderOverview({ app: { domains: [{ domain: "shop.example.com", ssl: true, kind: "route" }] } });
+    await flushPending();
+    expect(api.calls).toEqual([]);
+  });
+
+  it("offers Add a domain with ingress off once an account is connected", async () => {
+    fakeAPI({ [CONNECTION]: connection() });
+    const { unmount } = renderOverview();
+    expect(await access().findByRole("link", { name: "Add a domain" })).toBeInTheDocument();
+    unmount();
+    const api = fakeAPI({ [CONNECTION]: notConnected() });
+    renderOverview();
+    await waitFor(() => expect(api.calls).toHaveLength(1));
+    await flushPending();
+    expect(access().queryByRole("link", { name: "Add a domain" })).not.toBeInTheDocument();
   });
 });

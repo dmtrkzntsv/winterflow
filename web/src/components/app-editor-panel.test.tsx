@@ -5,8 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppEditorPanel } from "@/components/app-editor-panel";
 import { AppsContext, type App, type AppDetailPayload, type AppsContextValue } from "@/context/apps-context-base";
+import { NotificationsContext } from "@/context/notifications-context-base";
 import { forgetAppDetails, readAppDetail } from "@/hooks/use-app-detail";
+import { connection, publications } from "@/test/cloudflare";
+import { fakeAPI } from "@/test/fake-api";
 import { flushPending } from "@/test/flush";
+import { quietNotifications } from "@/test/notifications";
 
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
@@ -562,5 +566,105 @@ describe("AppEditorPanel", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(name).toHaveFocus();
     expect(saveApp).not.toHaveBeenCalled();
+  });
+});
+
+describe("AppEditorPanel with a Cloudflare address", () => {
+  const BLOG = { domain: "blog.example.com", upstream_port: 8080, ssl: true, via: "cloudflare" };
+  const renderTunnel = (saveApp: AppsContextValue["saveApp"], ingress: unknown) => {
+    toast.success.mockReset();
+    toast.error.mockReset();
+    servers = { activeServer: { id: "s1", features: { tunnel: true } }, loading: false };
+    fakeAPI({
+      "/api/v1/cloudflare/get-connection": connection(),
+      "/api/v1/cloudflare/get-publications": publications(),
+      "/api/v1/cloudflare/check-hostname": { usable: true, reason: "" },
+    });
+    const value = { apps: [], getApp: vi.fn(async () => withStored(ingress)), saveApp, getPublicKey: vi.fn(async () => "K"), refresh: vi.fn() };
+    render(
+      <MemoryRouter>
+        <NotificationsContext.Provider value={quietNotifications}>
+          <AppsContext.Provider value={value as unknown as AppsContextValue}>
+            <AppEditorPanel appId="a1" />
+          </AppsContext.Provider>
+        </NotificationsContext.Provider>
+      </MemoryRouter>,
+    );
+    return userEvent.setup();
+  };
+  const save = () => screen.getByRole("button", { name: "Save & redeploy" });
+  const refuse = (message: string) =>
+    vi.fn<AppsContextValue["saveApp"]>(async () => {
+      throw new Error(message);
+    });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("is not dirty from opening it, with ingress off, and saves an edited name", async () => {
+    const saveApp = vi.fn<AppsContextValue["saveApp"]>(async () => []);
+    const user = renderTunnel(saveApp, { domains: [BLOG], redirects: [] });
+    const name = await screen.findByRole("textbox", { name: "Name" });
+    expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
+    await user.type(name, "2");
+    await user.click(save());
+    await waitFor(() => expect(saveApp).toHaveBeenCalled());
+    expect(saveApp.mock.calls[0][0].config).toMatchObject({ ingress: { domains: [{ ...BLOG, domain: "blog2.example.com" }] } });
+  });
+
+  it("keeps a refusal that names an address at its field until it is edited", async () => {
+    const message = 'blog2.example.com is already published by the app "Shop". Remove it there first.';
+    const user = renderTunnel(refuse(message), { domains: [BLOG], redirects: [] });
+    const name = await screen.findByRole("textbox", { name: "Name" });
+    await user.type(name, "2");
+    await user.click(save());
+    await waitFor(() => expect(name).toHaveFocus());
+    expect(name).toHaveAccessibleDescription(message);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(save()).toBeEnabled();
+    await user.type(name, "3");
+    expect(screen.queryByText(message)).not.toBeInTheDocument();
+  });
+
+  it("keeps a refusal about the account in the form, focused", async () => {
+    const message = "The Cloudflare account is being disconnected. Connect it again to publish on its domains.";
+    const user = renderTunnel(refuse(message), { domains: [BLOG], redirects: [] });
+    await user.type(await screen.findByRole("textbox", { name: "Name" }), "2");
+    await user.click(save());
+    const alert = await screen.findByText(message);
+    await waitFor(() => expect(document.activeElement).toContainElement(alert));
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("reports any other failure as before", async () => {
+    const user = renderTunnel(refuse("port is already allocated"), { domains: [BLOG], redirects: [] });
+    await user.type(await screen.findByRole("textbox", { name: "Name" }), "2");
+    await user.click(save());
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Failed to update app", { description: "port is already allocated" }));
+  });
+
+  it("checks an edited or new address with ingress off, but not a stored ingress row left alone", async () => {
+    const saveApp = vi.fn<AppsContextValue["saveApp"]>(async () => []);
+    const user = renderTunnel(saveApp, { domains: [{ domain: "shop.example.com", upstream_port: 0, ssl: true }], redirects: [] });
+    await user.click(await screen.findByRole("button", { name: "Add hostname" }));
+    await user.type(await screen.findByRole("textbox", { name: "Name" }), "blog");
+    await user.click(save());
+    expect(saveApp).not.toHaveBeenCalled();
+    const ports = screen.getAllByLabelText("Port");
+    expect(ports[0]).not.toHaveAttribute("aria-invalid");
+    expect(ports[1]).toHaveAttribute("aria-invalid", "true");
+    await user.type(ports[1], "8080");
+    await user.click(save());
+    await waitFor(() => expect(saveApp).toHaveBeenCalled());
+  });
+
+  it("refuses a redirect on a Cloudflare address where it stands", async () => {
+    const saveApp = vi.fn<AppsContextValue["saveApp"]>(async () => []);
+    const user = renderTunnel(saveApp, {
+      domains: [{ domain: "blog.example.com", upstream_port: 8080, ssl: true }],
+      redirects: [{ domain: "blog.example.com", path: "/old", to: "https://example.org", code: 301 }],
+    });
+    await user.selectOptions(await screen.findByRole("combobox", { name: "Reached through" }), "Cloudflare Tunnel");
+    await user.click(save());
+    expect(saveApp).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Redirect hostname")).toHaveAccessibleDescription(/Redirects don't work on an address reached through Cloudflare Tunnel/);
   });
 });

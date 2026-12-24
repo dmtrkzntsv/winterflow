@@ -4,6 +4,7 @@ import type { BackupHealth } from "@/lib/backups";
 import { coveringDomain, type RegisteredDomain } from "@/lib/domains";
 import { isLoopback, type PublishedPort } from "@/lib/host-ports";
 import type { AppTab } from "@/lib/routes";
+import { TUNNEL } from "@/types/app-config";
 
 // What the Apps page and the app page say about an app at a glance: where
 // it lives, how many apps run, the one warning a card carries.
@@ -19,10 +20,13 @@ export type AddressTLS = "https" | "proxy" | null;
 // AppAddress is a public address of an app: the hostname (with the port
 // for a published one), the URL that opens it ("" for a published port a
 // browser can't open: a range, or udp) and how it is served; service names
-// the compose service a published port belongs to.
-export type AppAddress = { host: string; url: string; tls: AddressTLS; service?: string };
+// the compose service a published port belongs to; via is TUNNEL for one
+// reached through Cloudflare Tunnel.
+export type AppAddress = { host: string; url: string; tls: AddressTLS; service?: string; via?: typeof TUNNEL };
 
 function addressOf(d: AppDomain, registrations: readonly RegisteredDomain[]): AppAddress {
+  // Cloudflare serves it by https, whatever this server's ingress would do.
+  if (d.via === TUNNEL) return { host: d.domain, url: `https://${d.domain}`, tls: null, via: TUNNEL };
   const covering = coveringDomain(d.domain, registrations);
   if (!covering) return { host: d.domain, url: `${d.ssl ? "https" : "http"}://${d.domain}`, tls: null };
   // A tunnel or proxy in front terminates TLS too: people reach it by https.

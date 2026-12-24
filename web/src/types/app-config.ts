@@ -35,6 +35,11 @@ export type AppSourceConfig = {
   token_set?: boolean;
 };
 
+// TUNNEL is the via of an address reached through Cloudflare Tunnel; "" is
+// the server's own ingress.
+export const TUNNEL = "cloudflare" as const;
+export type AddressVia = "" | typeof TUNNEL;
+
 export type IngressDomain = {
   id: string; // localId, editor-only — stripped on save
   domain: string;
@@ -44,6 +49,9 @@ export type IngressDomain = {
   expose?: string;
   upstream_port: number | ""; // "" while the field is empty in the editor
   ssl: boolean;
+  // via is how the address is reached; absent or "" is the server's ingress
+  // (absent also for a new row nobody chose for yet). Sent only for TUNNEL.
+  via?: AddressVia;
 };
 
 // ExposedPort is an x-winterflow expose entry with the host port the agent

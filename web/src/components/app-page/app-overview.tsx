@@ -3,9 +3,11 @@ import { Link } from "react-router-dom";
 import { ArrowRight, Copy, ExternalLink } from "lucide-react";
 import { toast } from "sonner";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { AppMetricBlocks } from "@/components/app-metrics";
+import { AppPublication } from "@/components/cloudflare/app-publication";
 import { RevisionBadge } from "@/components/app-page/revision-badge";
 import { InlineError } from "@/components/inline-error";
 import { RestorePointsDialog } from "@/components/restore-points-dialog";
@@ -18,11 +20,13 @@ import type { AppDetailRead } from "@/hooks/use-app-detail";
 import { useServerPath } from "@/context/use-server-path";
 import { useServers } from "@/context/use-servers";
 import { useAppRevisions } from "@/hooks/use-app-revisions";
+import { useCloudflareAccount } from "@/hooks/use-cloudflare-account";
 import { useRunBackup } from "@/hooks/use-run-backup";
 import { appAddresses, containerHint, containersSummary, serviceLabels, type AppAddress } from "@/lib/app-summary";
 import { backupRowState, restoringBackup, shownHealth, useActivity, useOverlays } from "@/lib/backup-activity";
 import type { EffectiveBackup } from "@/lib/backups";
 import { copyText } from "@/lib/clipboard";
+import { usePublications, type PublicationsRead } from "@/lib/cloudflare";
 import type { RegisteredDomain } from "@/lib/domains";
 import { revisionLabel } from "@/lib/revision-labels";
 import { revisionFlags } from "@/lib/revisions";
@@ -85,11 +89,23 @@ function StatusWidget({ app, status, className }: { app: App; status: number | u
   );
 }
 
+// Published hands its children the app's one read of what it publishes
+// through Cloudflare. Mounted only for an app that does: it polls.
+function Published({ app, children }: { app: App; children: (read: PublicationsRead) => ReactNode }) {
+  return children(usePublications(app.serverId, app.id));
+}
+
+// WithAccount shows its children once a Cloudflare account is connected.
+function WithAccount({ children }: { children: ReactNode }) {
+  return useCloudflareAccount().connection?.connected ? children : null;
+}
+
 // AccessWidget is where the app is reachable: each domain with how it is
 // served (from its registered domain's TLS mode; nothing when no domain
 // covers it), then each published port on the server's IP with its
 // service; without one, the way to add a domain (only when this server
-// runs the built-in proxy).
+// runs the built-in proxy, or can publish through a connected Cloudflare
+// account). An address reached through Cloudflare says how far it got.
 function AccessWidget({
   app,
   registrations,
@@ -112,58 +128,69 @@ function AccessWidget({
       toast.error("Couldn't copy: select the text and copy it yourself");
     }
   };
+  const list = (read?: PublicationsRead) => (
+    <ul className="space-y-1.5">
+      {addresses.map((a) => (
+        <li key={a.host} className="text-sm">
+          <div className="flex min-w-0 items-center justify-between gap-3">
+            <span className="flex min-w-0 items-center gap-1">
+              {a.url ? (
+                <a
+                  href={a.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex min-w-0 items-center gap-1 font-medium hover:underline max-sm:min-h-10"
+                >
+                  <span className="truncate">{a.host}</span>
+                  <ExternalLink className="size-3.5 shrink-0" aria-hidden />
+                </a>
+              ) : (
+                // A port range or a udp port: nothing a browser opens.
+                <span className="truncate font-medium">{a.host}</span>
+              )}
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                className="size-7 shrink-0 text-muted-foreground max-sm:size-10"
+                aria-label={`Copy ${a.url || a.host}`}
+                onClick={() => void copy(a.url || a.host)}
+              >
+                <Copy className="size-3.5" aria-hidden />
+              </Button>
+            </span>
+            {a.via ? (
+              <Badge variant="outline" className="shrink-0">
+                Cloudflare
+              </Badge>
+            ) : a.tls ? (
+              <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                <StatusDot tone={a.tls === "https" ? "ok" : "idle"} />
+                {a.tls === "https" ? "HTTPS" : "Behind your proxy"}
+              </span>
+            ) : a.service ? (
+              <span className="shrink-0 font-mono text-xs text-muted-foreground">{a.service}</span>
+            ) : null}
+          </div>
+          {a.via && read ? <AppPublication hostname={a.host} read={read} className="mb-1" /> : null}
+        </li>
+      ))}
+    </ul>
+  );
+  const addDomain = (
+    <Button asChild size="sm" variant="outline">
+      <Link to={toServer(appSub(app.id, "configuration"))}>Add a domain</Link>
+    </Button>
+  );
   return (
     <Section title="Access" className={cn(CARD, className)}>
       {addresses.length === 0 ? (
         <div className="space-y-2">
           <p className="text-sm text-muted-foreground">No public address.</p>
-          {activeServer?.features?.ingress ? (
-            <Button asChild size="sm" variant="outline">
-              <Link to={toServer(appSub(app.id, "configuration"))}>Add a domain</Link>
-            </Button>
-          ) : null}
+          {activeServer?.features?.ingress ? addDomain : activeServer?.features?.tunnel ? <WithAccount>{addDomain}</WithAccount> : null}
         </div>
       ) : (
-        <ul className="space-y-1.5">
-          {addresses.map((a) => (
-            <li key={a.host} className="flex min-w-0 items-center justify-between gap-3 text-sm">
-              <span className="flex min-w-0 items-center gap-1">
-                {a.url ? (
-                  <a
-                    href={a.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex min-w-0 items-center gap-1 font-medium hover:underline max-sm:min-h-10"
-                  >
-                    <span className="truncate">{a.host}</span>
-                    <ExternalLink className="size-3.5 shrink-0" aria-hidden />
-                  </a>
-                ) : (
-                  // A port range or a udp port: nothing a browser opens.
-                  <span className="truncate font-medium">{a.host}</span>
-                )}
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="ghost"
-                  className="size-7 shrink-0 text-muted-foreground max-sm:size-10"
-                  aria-label={`Copy ${a.url || a.host}`}
-                  onClick={() => void copy(a.url || a.host)}
-                >
-                  <Copy className="size-3.5" aria-hidden />
-                </Button>
-              </span>
-              {a.tls ? (
-                <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-                  <StatusDot tone={a.tls === "https" ? "ok" : "idle"} />
-                  {a.tls === "https" ? "HTTPS" : "Behind your proxy"}
-                </span>
-              ) : a.service ? (
-                <span className="shrink-0 font-mono text-xs text-muted-foreground">{a.service}</span>
-              ) : null}
-            </li>
-          ))}
-        </ul>
+        addresses.some((a) => a.via) ? <Published app={app}>{list}</Published> : list()
       )}
     </Section>
   );

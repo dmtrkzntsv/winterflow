@@ -125,8 +125,9 @@ export type SaveTemplateBody = {
 
 export type InstanceState = "pending" | "created" | "deleted" | "unlinked";
 
-// InstanceHost routes a hostname to an http expose entry (its target).
-export type InstanceHost = { host: string; expose: string };
+// InstanceHost routes a hostname to an http expose entry (its target);
+// via "cloudflare" publishes it through Cloudflare Tunnel.
+export type InstanceHost = { host: string; expose: string; via?: string };
 
 // BackupChoice is an instance's setting for one backup its compose file
 // declares; a backup without one starts off.

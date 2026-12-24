@@ -206,3 +206,13 @@ describe("containersSummary", () => {
     expect(containersSummary(undefined, [])).toBe("No containers reported yet");
   });
 });
+
+describe("addresses through Cloudflare Tunnel", () => {
+  it("open by https whatever the ssl flag or a covering domain says", () => {
+    const app = { domains: [{ domain: "blog.example.com", ssl: false, kind: "route" as const, via: "cloudflare" }] };
+    const want = { host: "blog.example.com", url: "https://blog.example.com", tls: null, via: "cloudflare" };
+    expect(appAddresses(app)).toEqual([want]);
+    expect(appAddresses(app, [{ name: "*.example.com", tls: "off" }])).toEqual([want]);
+    expect(primaryAddress(app)?.url).toBe("https://blog.example.com");
+  });
+});

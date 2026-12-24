@@ -14,6 +14,7 @@ import { focusFirstInvalid } from "@/lib/field-errors";
 import { splitValues, variableErrors } from "@/lib/template-values";
 import { sealSecrets, type InstanceView, type TemplateView } from "@/lib/templates";
 import { templatePath } from "@/lib/routes";
+import { TUNNEL } from "@/types/app-config";
 
 // storedValues are the form's starting values: the plain values the
 // instance holds (secrets start blank: blank keeps them).
@@ -174,7 +175,11 @@ export function InstancePanel({
             {hosts.map((h) => (
               <li key={h.host}>
                 <span className="font-mono">{h.host}</span>
-                <span className="text-muted-foreground"> → {h.expose}</span>
+                <span className="text-muted-foreground">
+                  {" "}
+                  → {h.expose}
+                  {h.via === TUNNEL ? " · Cloudflare Tunnel" : ""}
+                </span>
               </li>
             ))}
           </ul>

@@ -3,16 +3,20 @@ import { Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { AddressRow } from "@/components/address-row";
 import { FieldMessage } from "@/components/form-field";
 import { NativeSelect } from "@/components/native-select";
 import { HostnameField } from "@/components/hostname-field";
 import { EmptyNote } from "@/components/page-states";
+import { defaultVia, useCloudflareAddresses } from "@/context/cloudflare-addresses";
 import { newAddressRow } from "@/lib/app-editor-io";
 import type { RegisteredDomain } from "@/lib/domains";
 import { invalidAttrs, type FieldErrors } from "@/lib/field-errors";
 import {
   exposeTarget,
   localId,
+  TUNNEL,
+  type AddressVia,
   type AppEditorState,
   type AppIngress,
   type IngressDomain,
@@ -49,8 +53,10 @@ function ingressOf(state: AppEditorState): AppIngress {
 }
 
 // AddressRows edits where the app answers: hostname -> the port the compose
-// file publishes on 127.0.0.1. Hostnames must sit under a domain registered
-// on the server; HTTPS follows that registration (shown under the row).
+// file publishes on 127.0.0.1. Through the server's ingress, hostnames must
+// sit under a domain registered on the server; HTTPS follows that
+// registration (shown under the row). Through Cloudflare Tunnel, they sit on
+// a domain of the connected account (see CloudflareAddresses, around it).
 export function AddressRows({
   state,
   onChange,
@@ -62,12 +68,47 @@ export function AddressRows({
   addLabel = "Add hostname",
   emptyNote = "Add a hostname to send web traffic to this app.",
 }: IngressRowsProps) {
+  const cf = useCloudflareAddresses();
   const ing = ingressOf(state);
   const setIngress = (next: AppIngress) => onChange({ ...state, config: { ...state.config, ingress: next } });
+  const savedRow = (id: string) => cf.saved.find((d) => d.id === id);
+  // viaOf is how a row is reached; a blank new row nobody chose for follows
+  // the default, without that being written.
+  const viaOf = (d: IngressDomain): AddressVia => d.via ?? (d.domain === "" && !savedRow(d.id) ? defaultVia(cf) : "");
   const update = (id: string, patch: Partial<IngressDomain>) =>
-    setIngress({ ...ing, domains: ing.domains.map((d) => (d.id === id ? { ...d, ...patch } : d)) });
+    setIngress({
+      ...ing,
+      domains: ing.domains.map((d) =>
+        d.id !== id
+          ? d
+          : // The first edit of a new row settles the choice shown.
+            { ...d, ...(cf.feature && d.via === undefined && !savedRow(id) ? { via: viaOf(d) } : {}), ...patch },
+      ),
+    });
+  const setVia = (d: IngressDomain, via: AddressVia) => {
+    const saved = savedRow(d.id);
+    const next: IngressDomain = { ...d, via };
+    // A row back to how it was loaded holds no edit.
+    if (saved && !saved.via && via === "") delete next.via;
+    setIngress({ ...ing, domains: ing.domains.map((x) => (x.id === d.id ? next : x)) });
+  };
   // The app's web ports (http expose entries) a hostname can be sent to.
   const targets = (state.expose ?? []).filter((e) => e.protocol === "http").map(exposeTarget);
+
+  // The saved Cloudflare addresses no row has any more: the save takes them
+  // down. One whose row is still here is said there.
+  const kept = new Set(ing.domains.filter((d) => viaOf(d) === TUNNEL).map((d) => d.domain));
+  const dropped = cf.saved.filter((d) => d.via === TUNNEL && !kept.has(d.domain));
+  const removed = dropped.filter((d) => !ing.domains.some((x) => x.id === d.id));
+  const droppedNote = (old: IngressDomain, now?: IngressDomain) => {
+    if (now && now.domain === old.domain)
+      return `Once you save, ${old.domain} no longer goes through Cloudflare Tunnel. Point its DNS at this server to keep it working.`;
+    const status = cf.publications?.answer?.publications.find((p) => p.hostname === old.domain)?.status;
+    // Not up at Cloudflare: there is nothing that stops working.
+    return status === "conflict" || status === "unclaimed" || status === "removing"
+      ? `${old.domain} is removed from this app once you save.`
+      : `${old.domain} stops working once you save.`;
+  };
 
   return (
     <div className="space-y-3">
@@ -75,29 +116,11 @@ export function AddressRows({
       {ing.domains.map((d) => {
         const portId = `port-${d.id}`;
         const portError = errors[`port:${d.id}`];
-        return (
-          <HostnameField
-            key={d.id}
-            rowId={d.id}
-            value={d.domain}
-            label="Hostname"
-            placeholder="app.example.com"
-            // Phones put the hostname on its own row: it's the long,
-            // important part, and the port fits beside the button.
-            rowClassName="flex flex-wrap items-center gap-2 sm:flex-nowrap"
-            inputClassName="basis-full sm:basis-auto"
-            checked
-            serverId={serverId}
-            appId={appId}
-            registrations={registrations}
-            error={errors[`domain:${d.id}`]}
-            footer={<FieldMessage id={portId} message={portError} className="mt-2" />}
-            onChange={(domain) => update(d.id, { domain })}
-            onRegistration={(reg) => {
-              if (d.ssl !== legacySSL(reg)) update(d.id, { ssl: legacySSL(reg) });
-            }}
-            onReturn={onRefresh}
-          >
+        const via = viaOf(d);
+        const saved = savedRow(d.id);
+        const old = dropped.find((x) => x.id === d.id);
+        const target = (
+          <>
             {targets.length > 0 || d.expose ? (
               <NativeSelect
                 // The row's port field while it sends to an expose entry
@@ -130,18 +153,76 @@ export function AddressRows({
                 onChange={(e) => update(d.id, { upstream_port: e.target.value === "" ? "" : Number(e.target.value) })}
               />
             )}
-            <Button
-              size="icon"
-              variant="ghost"
-              className="ml-auto size-8 shrink-0 text-muted-foreground hover:text-destructive sm:ml-0"
-              aria-label={`Remove ${d.domain || "hostname"}`}
-              onClick={() => setIngress({ ...ing, domains: ing.domains.filter((x) => x.id !== d.id) })}
-            >
-              <Trash2 className="size-4" />
-            </Button>
-          </HostnameField>
+          </>
+        );
+        const remove = (
+          <Button
+            size="icon"
+            variant="ghost"
+            className="ml-auto size-8 shrink-0 text-muted-foreground hover:text-destructive sm:ml-0"
+            aria-label={`Remove ${d.domain || "hostname"}`}
+            onClick={() => setIngress({ ...ing, domains: ing.domains.filter((x) => x.id !== d.id) })}
+          >
+            <Trash2 className="size-4" />
+          </Button>
+        );
+        return (
+          <AddressRow
+            key={d.id}
+            rowId={d.id}
+            value={d.domain}
+            via={via}
+            savedVia={saved ? (saved.via ?? "") : undefined}
+            onVia={(next) => setVia(d, next)}
+            onChange={(domain) => update(d.id, { domain, via: TUNNEL })}
+            error={errors[`domain:${d.id}`]}
+            target={target}
+            remove={remove}
+            ingress={
+              <HostnameField
+                rowId={d.id}
+                value={d.domain}
+                label="Hostname"
+                placeholder="app.example.com"
+                // Phones put the hostname on its own row: it's the long,
+                // important part, and the port fits beside the button.
+                rowClassName="flex flex-wrap items-center gap-2 sm:flex-nowrap"
+                inputClassName="basis-full sm:basis-auto"
+                checked
+                serverId={serverId}
+                appId={appId}
+                registrations={registrations}
+                error={errors[`domain:${d.id}`]}
+                boxed={false}
+                onChange={(domain) => update(d.id, { domain })}
+                onRegistration={(reg) => {
+                  if (d.ssl !== legacySSL(reg)) update(d.id, { ssl: legacySSL(reg) });
+                }}
+                onReturn={onRefresh}
+              >
+                {target}
+                {remove}
+              </HostnameField>
+            }
+            footer={
+              <>
+                <FieldMessage id={portId} message={portError} className="mt-2" />
+                {via === "" && !cf.ingressOn ? (
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    Ingress is off on this server. This address works once it is turned on.
+                  </p>
+                ) : null}
+                {old ? <p className="mt-2 text-xs [overflow-wrap:anywhere]">{droppedNote(old, d)}</p> : null}
+              </>
+            }
+          />
         );
       })}
+      {removed.map((d) => (
+        <p key={d.id} className="text-xs [overflow-wrap:anywhere]">
+          {droppedNote(d)}
+        </p>
+      ))}
       {ing.domains.some((d) => !d.expose) ? (
         <p className="text-xs text-muted-foreground">
           The compose file must publish each port on 127.0.0.1, e.g. <code>127.0.0.1:8088:80</code>.
@@ -150,7 +231,15 @@ export function AddressRows({
       <Button
         size="sm"
         variant="outline"
-        onClick={() => setIngress({ ...ing, domains: [...ing.domains, { ...newAddressRow(), ...(targets[0] ? { expose: targets[0] } : {}) }] })}
+        onClick={() =>
+          setIngress({
+            ...ing,
+            domains: [
+              ...ing.domains,
+              { ...newAddressRow(), ...(targets[0] ? { expose: targets[0] } : {}), ...(cf.feature ? { via: defaultVia(cf) } : {}) },
+            ],
+          })
+        }
       >
         <Plus className="size-4" /> {addLabel}
       </Button>

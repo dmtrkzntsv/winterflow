@@ -46,6 +46,7 @@ type AppDomainResponse = {
   domain: string;
   ssl: boolean;
   kind: "route" | "redirect";
+  via?: string;
 };
 
 type AppResponse = {

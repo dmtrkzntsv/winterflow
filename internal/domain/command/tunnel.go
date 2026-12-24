@@ -23,6 +23,10 @@ const (
 	TunnelContainerRunning  = "running"
 	TunnelContainerStarting = "starting"
 	TunnelContainerFailed   = "failed"
+	// TunnelContainerUnmanaged: TunnelID's connector exists, but this agent
+	// has no stored tunnel for it (it lost its state, or a removal failed).
+	// The answer is tunnel.set with its token, or with Remove.
+	TunnelContainerUnmanaged = "unmanaged"
 )
 
 // TunnelAck names a report: Epoch grows at every agent start, Seq counts

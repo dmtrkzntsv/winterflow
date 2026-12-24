@@ -151,7 +151,8 @@ an account.
   newer than the stored one; a lower epoch is taken only when the higher one
   has been silent for 10 minutes (the file was lost and the clock went back).
 - `held` are ports the agent still holds although no app publishes on them.
-- `tunnel_id`, `container` (`none`, `running`, `starting`, `failed`),
+- `tunnel_id`, `container` (`none`, `running`, `starting`, `failed`,
+  `unmanaged`: our container runs, but this agent lost its stored token),
   `connections` and `serving` (the hostnames in the configuration the connector
   has applied) say what runs here.
 
@@ -241,7 +242,10 @@ pins. A port is released only when all three are true:
    connector container exists. When `/config` cannot be read, it stays held.
 
 The API acknowledges whenever a report has `held` ports, with or without a
-tunnel. A port typed by hand (`upstream_port`) is outside this: nobody
+tunnel. An agent that lost `tunnel.json` holds every port (`held: [0]`) until it
+has a tunnel again and has read the applied configuration, then only the ports
+that configuration names. An app's deletion is noted in `tunnel.json` before its
+folder goes, so a stop in between never holds its port for good. A port typed by hand (`upstream_port`) is outside this: nobody
 allocates it.
 
 ## 3. API
@@ -342,8 +346,8 @@ A pass for a server, on the claims that have a port and are not `removing`:
    name, else create it.
 3. **Routes.** PUT the whole configuration when its hash changed: one rule per
    hostname to `http://127.0.0.1:<port>`, then `http_status:404`.
-4. **Agent.** Send `tunnel.set` when the agent reports another tunnel id (with
-   the token, encrypted for the server) or `held` ports. Its `ack` is the
+4. **Agent.** Send `tunnel.set` when the agent reports another tunnel id or an
+   `unmanaged` container (with the token, encrypted for the server) or `held` ports. Its `ack` is the
    report this pass started from.
 5. **DNS.** For each hostname without an active record, list its A, AAAA and
    CNAME records. None: store a `create_id`, then create a proxied CNAME to

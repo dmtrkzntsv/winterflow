@@ -494,8 +494,8 @@ func (r *Repository) errPortHeldLocked(appID, entry string, port int, name strin
 		}
 	}
 	if o, ok := r.portIndex[port]; ok && o.appID == appID {
-		return fmt.Errorf("%w: %s: port %d belongs to %s of this app, and a Cloudflare hostname leads there; save with another port for %s first, then give it port %d a few minutes later",
-			ErrPortTaken, entry, port, o.entry, entry, port)
+		return fmt.Errorf("%w: %s: port %d belongs to %s of this app, and a Cloudflare hostname leads there; leave %s on another port in this save, and give it port %d a few minutes after %s has left that port",
+			ErrPortTaken, entry, port, o.entry, entry, port, o.entry)
 	}
 	if name == "" {
 		return fmt.Errorf("%w: %s: port %d may still be used by a Cloudflare hostname; try again in a few minutes", ErrPortTaken, entry, port)

@@ -367,7 +367,7 @@ func TestHeldPortStaysWithItsEntry(t *testing.T) {
 	r.TunnelApps()
 	_, err := r.saveWithoutDeploy(exposePayload("app-1", adminCompose, `"ports":{"admin:9000/http":{"host":31000,"pinned":true}}`))
 	if !errors.Is(err, ErrPortTaken) || !strings.Contains(err.Error(), "port 31000 belongs to web:8080/http of this app") ||
-		!strings.Contains(err.Error(), "save with another port for admin:9000/http first") {
+		!strings.Contains(err.Error(), "leave admin:9000/http on another port in this save") {
 		t.Fatalf("pin: %v", err)
 	}
 	// What the refusal says to do works.

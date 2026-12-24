@@ -70,7 +70,7 @@ The row shows how far it got:
 | An error         | The text says what to do. **Retry** tries again at once. |
 
 Winterflow never changes a DNS record it did not make without asking. With
-**Needs your OK** you see the records in the way, and **Replace** puts the
+**Needs your OK** you see the records in the way, and **Replace record** puts the
 tunnel's record in their place. The old records are not restored when you
 unpublish.
 
@@ -214,7 +214,7 @@ Run `unset CF_TOKEN` when you are done.
 6. **Existing record.** Create an A record `shop.example.com`, then publish that
    name. The row says **Needs your OK** and shows the record, not an error.
 7. **Replace (batch call).** Give the name an A and an AAAA record and press
-   **Replace**. Exactly one record remains, the tunnel's CNAME. That the call
+   **Replace records**. Exactly one record remains, the tunnel's CNAME. That the call
    is all or nothing cannot be provoked by hand; report a name left with part
    of the old records.
 8. **A record created during a publish.** Winterflow expects the error codes

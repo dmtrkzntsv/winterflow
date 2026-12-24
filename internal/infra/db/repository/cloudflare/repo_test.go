@@ -366,14 +366,15 @@ func TestUnreportedClaimGrace(t *testing.T) {
 			if got := tunnel(t, r, srv1).WantRev; got != want+1 {
 				t.Fatalf("want_rev = %d, was %d", got, want)
 			}
-			// One something was made for is removed, not forgotten.
+			// One something was made for is never forgotten, and removed only
+			// when its app is there without it.
 			claim(t, r, srv1, appA, shop, t0)
 			l := acquire(t, r, srv1, "w", t0)
 			h := claimOf(srv1, appA, shop)
 			h.CreateID = "c1"
 			must(t, r.SetHostname(ctx, l, h))
 			report(t, r, state(1, 3, tc.apps...), t0.Add(16*time.Minute))
-			if h := host(t, r, srv1, shop); h == nil || !h.Removing {
+			if h := host(t, r, srv1, shop); h == nil || h.Removing != (len(tc.apps) > 0) {
 				t.Fatalf("claim with a create id = %+v", h)
 			}
 		})

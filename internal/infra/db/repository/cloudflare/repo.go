@@ -631,7 +631,7 @@ func (r *Repo) applyClaims(ctx context.Context, serverID string, st command.Tunn
 		case neverReported && row.CreateID == "" && row.RecordID == "":
 			// Its save failed, and nothing was made for it.
 			err = r.q.DeleteCloudflareHostname(ctx, q, deleteHostnameParams{OrgID: row.OrgID, Hostname: row.Hostname})
-		case neverReported || inReport:
+		case inReport:
 			_, err = r.q.MarkCloudflareHostnameRemoving(ctx, q, markHostnameRemovingParams{
 				UpdatedAt: types.DateTime(r.now()), OrgID: row.OrgID, Hostname: row.Hostname, ServerID: serverID,
 			})

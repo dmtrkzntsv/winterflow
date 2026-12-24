@@ -302,11 +302,18 @@ export function editorErrors(state: AppEditorState, draft = false): FieldErrors 
   return out;
 }
 
+// addressesChanged says whether the addresses differ from the saved ones.
+export function addressesChanged(state: AppEditorState, saved: readonly IngressDomain[]): boolean {
+  return JSON.stringify(state.config.ingress?.domains ?? []) !== JSON.stringify(saved);
+}
+
 // redirectsShown says whether the editor shows the app's redirects: with
-// ingress, and without it when one may be in the way of a Cloudflare address.
-export function redirectsShown(state: AppEditorState, ingressOn: boolean): boolean {
+// ingress, and without it when one may be in the way of a Cloudflare address
+// or lost its address to an edit.
+export function redirectsShown(state: AppEditorState, ingressOn: boolean, saved: readonly IngressDomain[]): boolean {
   const ing = state.config.ingress;
-  return ingressOn || (Boolean(ing?.redirects.length) && Boolean(ing?.domains.some((d) => d.via === TUNNEL)));
+  if (ingressOn || !ing?.redirects.length) return ingressOn;
+  return ing.domains.some((d) => d.via === TUNNEL) || addressesChanged(state, saved);
 }
 
 // shownErrors are editorErrors' problems the editor can show. Without
@@ -321,7 +328,7 @@ export function shownErrors(state: AppEditorState, ingressOn: boolean, saved: re
   const asSaved = new Set(saved.map((d) => JSON.stringify(d)));
   const published = new Set(domains.filter((d) => d.via === TUNNEL).map((d) => d.domain));
   const hidden = new Set(domains.filter((d) => !published.has(d.domain) && asSaved.has(JSON.stringify(d))).map((d) => d.id));
-  const redirects = redirectsShown(state, ingressOn);
+  const redirects = redirectsShown(state, ingressOn, saved);
   return Object.fromEntries(
     Object.entries(found).filter(([k]) => {
       if (k.startsWith("redirect-")) return redirects;

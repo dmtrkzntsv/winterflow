@@ -61,11 +61,14 @@ export function TunnelHostnameField({ value, zones, onChange, labelSuffix = "", 
     onChange(joinHostname(name, zone));
   };
 
-  const field = {
-    "aria-invalid": invalid,
-    "aria-describedby": describedBy,
-    className: cn("min-w-0 flex-1 font-mono", invalid && "border-destructive focus-visible:ring-destructive"),
-  };
+  // Of a blank address it is the domain that is missing.
+  const inDomain = invalid && value === "" && !asText;
+  const problem = (here: boolean, described: boolean, className: string) => ({
+    "aria-invalid": here,
+    "aria-describedby": described ? describedBy : undefined,
+    className: cn(className, here && "border-destructive focus-visible:ring-destructive"),
+  });
+  const field = problem(invalid && !inDomain, !inDomain, "min-w-0 flex-1 font-mono");
   return (
     <div className={cn("flex min-w-0 items-center gap-1.5", className)}>
       {asText ? (
@@ -99,7 +102,7 @@ export function TunnelHostnameField({ value, zones, onChange, labelSuffix = "", 
           key="domain"
           aria-label={`Domain${labelSuffix}`}
           value={asText ? "" : parts.zone}
-          className="w-auto max-w-[60%] flex-1 font-mono max-sm:h-10"
+          {...problem(inDomain, inDomain, "w-auto max-w-[60%] flex-1 font-mono max-sm:h-10")}
           onChange={(e) => pickZone(e.target.value)}
         >
           {asText || parts.zone === "" ? <option value="">{asText ? "Another domain" : "Choose a domain"}</option> : null}

@@ -453,7 +453,7 @@ All need a signed-in user and act on the caller's organization; those with a
 | `POST /api/v1/cloudflare/connect` | `token`, optional `account_id` (behind `AuthLimit`) |
 | `POST /api/v1/cloudflare/refresh-domains` | reads the zones again |
 | `POST /api/v1/cloudflare/disconnect` | optional `force` |
-| `GET /api/v1/cloudflare/check-hostname` | `server_id`, `hostname`, `app_id`: usable, or why not (database only) |
+| `GET /api/v1/cloudflare/check-hostname` | `server_id`, `hostname`, `app_id`: usable, or why not, also when another app of the server has it through ingress (database only) |
 | `GET /api/v1/cloudflare/get-publications` | `server_id`, optional `app_id`: each hostname's state, error, conflict, and the connector's |
 | `POST /api/v1/cloudflare/replace-records` | `server_id`, `hostname`, `records` as shown |
 | `POST /api/v1/cloudflare/publish-hostname` | `server_id`, `app_id`, `hostname`: claim a reported one |
@@ -493,6 +493,15 @@ the template form share the row). Each address starts with how it is reached:
 - "This server's ingress" keeps today's row. An empty name means the domain
   itself.
 - With no connection the Cloudflare choice links to the settings page.
+- With ingress off and no connection there are no address rows. On a server
+  with the feature `tunnel` the line that says so ("People reach the app on the
+  port its compose file publishes.") goes on with "You can also publish it
+  through Cloudflare", a link to the settings page; the template form has "To
+  give the app a hostname, publish it through Cloudflare". It is the one place
+  the pages change for an organization without a connection. An account that
+  can't be read is said there, with "Try again".
+- What the text says of an address taken away holds for a draft too: the agent
+  reports what is saved, deployed or not.
 - The section works while the server's ingress is off; only ingress rows then
   say that ingress is off.
 - After a save the row shows Publishing, Connecting, Live, Needs your OK (with

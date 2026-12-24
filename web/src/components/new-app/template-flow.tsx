@@ -12,6 +12,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { AddressRow } from "@/components/address-row";
 import { CatalogLogo } from "@/components/catalog-logo";
 import { CloudflareAddresses } from "@/components/cloudflare/cloudflare-addresses";
+import { PublishOffer } from "@/components/cloudflare/publish-offer";
 import { Disclosure } from "@/components/disclosure";
 import { EmptyState } from "@/components/empty-state";
 import { FieldMessage, FormField } from "@/components/form-field";
@@ -580,7 +581,14 @@ function HostsSection({
   const cf = useCloudflareAddresses();
   // One already typed is sent, so it stays in sight.
   const typed = targets.some((t) => hosts[t.target]?.host);
-  if (registrations.length === 0 && !typed && !(cf.feature && cf.connection?.connected)) return null;
+  if (registrations.length === 0 && !typed && !(cf.feature && cf.connection?.connected)) {
+    if (!cf.feature || (!cf.connection && !cf.error)) return null;
+    return (
+      <p className="text-sm text-muted-foreground">
+        <PublishOffer lead="To give the app a hostname," />
+      </p>
+    );
+  }
   return (
     <section aria-labelledby="hosts-title" className="space-y-3">
       <h2 id="hosts-title" className="text-[15px] font-semibold">
@@ -598,6 +606,7 @@ function HostsSection({
             key={t.id}
             rowId={rowId}
             value={host}
+            name={t.target}
             via={via}
             onVia={(next) => onChange(t.target, { host, via: next })}
             onChange={set}

@@ -31,10 +31,19 @@ const NONE_SAVED: IngressDomain[] = [];
 // or save. rowId is the address it names, "" when it is about the account.
 type Refusal = { message: string; rowId: string };
 
+// IN_USE starts the API's refusal of hostnames other apps of the server have,
+// "; " between them (model.ErrDomainTaken).
+const IN_USE = "domain already in use: ";
+
 // cloudflareRefusal reads a failed save's message as one, or null for any
 // other failure. The API's refusals of a hostname start with it.
 function cloudflareRefusal(state: AppEditorState, message: string): Refusal | null {
   const rows = (state.config.ingress?.domains ?? []).filter((d) => d.via === TUNNEL);
+  if (message.startsWith(IN_USE)) {
+    const text = message.slice(IN_USE.length);
+    const taken = rows.find((d) => `; ${text}`.includes(`; ${d.domain} is already used by app `));
+    return taken ? { message: text, rowId: taken.id } : null;
+  }
   const row = rows.find((d) => d.domain !== "" && message.startsWith(`${d.domain} `));
   if (row) return { message, rowId: row.id };
   return rows.length > 0 && message.includes("Cloudflare") ? { message, rowId: "" } : null;

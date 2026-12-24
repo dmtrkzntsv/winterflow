@@ -39,8 +39,8 @@ function Harness({ saved, feature, ingressOn, errors, start }: { saved: IngressD
   );
 }
 const domains = () => JSON.parse(screen.getByTestId("domains").textContent ?? "[]") as IngressDomain[];
-const through = () => screen.getByRole("combobox", { name: "Reached through" });
-const THROUGH = { name: "Reached through" };
+const through = () => screen.getByRole("combobox", { name: /^Reached through/ });
+const THROUGH = { name: /^Reached through/ };
 
 function setup(over: { saved?: IngressDomain[]; start?: IngressDomain[]; feature?: boolean; ingressOn?: boolean; errors?: FieldErrors; api?: Record<string, unknown> } = {}) {
   const api = fakeAPI({
@@ -166,6 +166,22 @@ describe("address rows: Cloudflare Tunnel", () => {
     expect(api.calls.filter((c) => c.path === "/api/v1/domains/check")).toEqual([]);
   });
 
+  it("asks again when the account is read again", async () => {
+    let check = { usable: false, reason: "blog2.example.com is not on a connected domain." };
+    const { user } = setup({ saved: [BLOG], api: { [`${CF}check-hostname`]: () => check } });
+    await user.type(await screen.findByRole("textbox", { name: "Name" }), "2");
+    expect(await screen.findByText(check.reason)).toBeInTheDocument();
+    check = { usable: true, reason: "" };
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    expect(await screen.findByText("People will reach the app at https://blog2.example.com")).toBeInTheDocument();
+  });
+
+  it("tells the rows' choices apart by name", async () => {
+    setup({ saved: [BLOG], start: [BLOG, { ...SHOP, domain: "", id: "d9" }] });
+    expect(await screen.findByRole("combobox", { name: "Reached through for blog.example.com" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Reached through for address 2" })).toBeInTheDocument();
+  });
+
   it("an address on an unlisted domain stays, as text", async () => {
     setup({ saved: [{ ...BLOG, domain: "blog.example.net" }], api: publishing({ hostname: "blog.example.net" }) });
     await screen.findByRole("combobox", { name: "Domain" });
@@ -174,9 +190,10 @@ describe("address rows: Cloudflare Tunnel", () => {
 
   it("marks the field its message is about", async () => {
     setup({ start: [{ ...BLOG, domain: "" }], errors: { "domain:d1": "Enter a hostname." } });
-    const name = await screen.findByRole("textbox", { name: "Name" });
-    expect(name).toHaveAttribute("aria-invalid", "true");
-    expect(name).toHaveAccessibleDescription("Choose a domain.");
+    const domain = await screen.findByRole("combobox", { name: "Domain" });
+    expect(domain).toHaveAttribute("aria-invalid", "true");
+    expect(domain).toHaveAccessibleDescription("Choose a domain.");
+    expect(screen.getByRole("textbox", { name: "Name" })).not.toHaveAttribute("aria-invalid", "true");
   });
 
   it("says ingress is off beside the rows that use it only", async () => {
@@ -255,7 +272,7 @@ describe("address rows: a published address", () => {
     const name = screen.getByRole("textbox", { name: "Name" });
     await user.type(name, "2");
     expect(screen.queryByText("Live")).not.toBeInTheDocument();
-    expect(screen.getByText("blog.example.com stops working once you save.")).toBeInTheDocument();
+    expect(screen.getByText("blog.example.com stops working once you save, also as a draft.")).toBeInTheDocument();
     await user.type(name, "{Backspace}");
     expect(screen.getByText("Live")).toBeInTheDocument();
     expect(screen.queryByText(/stops working/)).not.toBeInTheDocument();
@@ -265,16 +282,16 @@ describe("address rows: a published address", () => {
     const { user } = setup({ saved: [BLOG] });
     await screen.findByText("Live");
     await user.selectOptions(through(), "This server's ingress");
-    expect(screen.getByText(/Once you save, blog\.example\.com no longer goes through Cloudflare Tunnel/)).toBeInTheDocument();
+    expect(screen.getByText(/Once you save, also as a draft, blog\.example\.com no longer goes through Cloudflare Tunnel/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Remove blog.example.com" }));
-    expect(screen.getByText("blog.example.com stops working once you save.")).toBeInTheDocument();
+    expect(screen.getByText("blog.example.com stops working once you save, also as a draft.")).toBeInTheDocument();
   });
 
   it.each(["conflict", "unclaimed", "removing"] as const)("doesn't claim a removed address in state %s ever worked", async (status) => {
     const { user } = setup({ saved: [BLOG], api: publishing({ status, conflict: status === "conflict" ? [dnsRecord()] : [] }) });
     await screen.findByText({ conflict: "Needs your OK", unclaimed: "Not published", removing: "Removing" }[status]);
     await user.click(screen.getByRole("button", { name: "Remove blog.example.com" }));
-    expect(screen.getByText("blog.example.com is removed from this app once you save.")).toBeInTheDocument();
+    expect(screen.getByText("blog.example.com is removed from this app once you save, also as a draft.")).toBeInTheDocument();
     expect(screen.queryByText(/stops working/)).not.toBeInTheDocument();
   });
 

@@ -7,6 +7,7 @@ import { FileEditors } from "@/components/files-section";
 import { FieldMessage, FormField } from "@/components/form-field";
 import { ImageVersions } from "@/components/image-versions";
 import { CloudflareAddresses } from "@/components/cloudflare/cloudflare-addresses";
+import { PortOnly } from "@/components/cloudflare/publish-offer";
 import { AddressRows, RedirectRows, type IngressRowsProps } from "@/components/ingress-editor";
 import { NameField } from "@/components/name-field";
 import { CreateBar } from "@/components/new-app/create-bar";
@@ -185,13 +186,9 @@ export function ComposeFlow({ serverId }: { serverId: string }) {
 // a Cloudflare account one quiet line.
 function AddressSection({ rows }: { rows: IngressRowsProps }) {
   const cf = useCloudflareAddresses();
-  // One already typed is sent, so it stays in sight.
-  const typed = rows.state.config.ingress?.domains.some((d) => d.via !== undefined && d.domain !== "");
-  if (!cf.ingressOn && !typed && !(cf.feature && cf.connection?.connected)) {
-    // Not known yet: nothing, rather than a line that goes again.
-    if (cf.feature && !cf.connection && !cf.error) return null;
-    return <p className="text-sm text-muted-foreground">People reach the app on the port its compose file publishes.</p>;
-  }
+  // What Create sends, or refuses, stays in sight.
+  const typed = pruneBlankAddresses(rows.state).config.ingress?.domains.some((d) => d.via !== undefined);
+  if (!cf.ingressOn && !typed && !(cf.feature && cf.connection?.connected)) return <PortOnly />;
   return (
     <section aria-labelledby="address-title" className="space-y-3">
       <div className="space-y-1">

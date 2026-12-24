@@ -10,6 +10,8 @@ import { TUNNEL, type AddressVia } from "@/types/app-config";
 type Props = {
   rowId: string;
   value: string;
+  // name tells the row's choice apart from the others'.
+  name: string;
   via: AddressVia;
   // savedVia is how the saved row is reached; undefined for a new one.
   savedVia?: AddressVia;
@@ -27,7 +29,7 @@ type Props = {
 
 // AddressRow is one address of an app: how it is reached (asked only where
 // there is a choice), then the fields that way needs.
-export function AddressRow({ rowId, value, via, savedVia, onVia, onChange, error, labelSuffix, target, remove, ingress, footer }: Props) {
+export function AddressRow({ rowId, value, name, via, savedVia, onVia, onChange, error, labelSuffix, target, remove, ingress, footer }: Props) {
   const cf = useCloudflareAddresses();
   const viaId = `via-${rowId}`;
   // A saved Cloudflare address keeps its fields without an account: the app
@@ -50,7 +52,7 @@ export function AddressRow({ rowId, value, via, savedVia, onVia, onChange, error
         <div className="mb-2">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <label htmlFor={viaId} className="text-xs text-muted-foreground">
-              Reached through
+              Reached through <span className="sr-only">for {name}</span>
             </label>
             <NativeSelect
               id={viaId}

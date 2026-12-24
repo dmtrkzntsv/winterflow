@@ -100,20 +100,21 @@ export function AddressRows({
   const kept = new Set(ing.domains.filter((d) => viaOf(d) === TUNNEL).map((d) => d.domain));
   const dropped = cf.saved.filter((d) => d.via === TUNNEL && !kept.has(d.domain));
   const removed = dropped.filter((d) => !ing.domains.some((x) => x.id === d.id));
+  // A draft counts as well: the agent reports what is saved, deployed or not.
   const droppedNote = (old: IngressDomain, now?: IngressDomain) => {
     if (now && now.domain === old.domain)
-      return `Once you save, ${old.domain} no longer goes through Cloudflare Tunnel. Point its DNS at this server to keep it working.`;
+      return `Once you save, also as a draft, ${old.domain} no longer goes through Cloudflare Tunnel. Point its DNS at this server to keep it working.`;
     const status = cf.publications?.answer?.publications.find((p) => p.hostname === old.domain)?.status;
     // Not up at Cloudflare: there is nothing that stops working.
     return status === "conflict" || status === "unclaimed" || status === "removing"
-      ? `${old.domain} is removed from this app once you save.`
-      : `${old.domain} stops working once you save.`;
+      ? `${old.domain} is removed from this app once you save, also as a draft.`
+      : `${old.domain} stops working once you save, also as a draft.`;
   };
 
   return (
     <div className="space-y-3">
       {ing.domains.length === 0 && emptyNote ? <EmptyNote>{emptyNote}</EmptyNote> : null}
-      {ing.domains.map((d) => {
+      {ing.domains.map((d, i) => {
         const portId = `port-${d.id}`;
         const portError = errors[`port:${d.id}`];
         const via = viaOf(d);
@@ -171,6 +172,7 @@ export function AddressRows({
             key={d.id}
             rowId={d.id}
             value={d.domain}
+            name={d.domain || `address ${i + 1}`}
             via={via}
             savedVia={saved ? (saved.via ?? "") : undefined}
             onVia={(next) => setVia(d, next)}

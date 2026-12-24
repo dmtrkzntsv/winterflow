@@ -624,6 +624,31 @@ describe("AppEditorPanel with a Cloudflare address", () => {
     expect(screen.queryByText(message)).not.toBeInTheDocument();
   });
 
+  it("shows at the row that an app of this server has the hostname through ingress", async () => {
+    const message = 'domain already in use: blog2.example.com is already used by app "Shop" on this server';
+    const user = renderTunnel(refuse(message), { domains: [BLOG], redirects: [] });
+    const name = await screen.findByRole("textbox", { name: "Name" });
+    await user.type(name, "2");
+    await user.click(save());
+    await waitFor(() => expect(name).toHaveFocus());
+    expect(name).toHaveAccessibleDescription('blog2.example.com is already used by app "Shop" on this server');
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("finds its row among several hostnames in use, and leaves an ingress row's to the toast", async () => {
+    const used = 'domain already in use: a.example.com is already used by app "Shop" on this server';
+    const both = `${used}; blog2.example.com is already used by app "Shop" on this server`;
+    const saveApp = refuse(both);
+    const user = renderTunnel(saveApp, { domains: [BLOG], redirects: [] });
+    const name = await screen.findByRole("textbox", { name: "Name" });
+    await user.type(name, "2");
+    await user.click(save());
+    await waitFor(() => expect(name).toHaveAccessibleDescription(/^a\.example\.com is .*; blog2\.example\.com is/));
+    saveApp.mockRejectedValue(new Error(used));
+    await user.click(save());
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Failed to update app", { description: used }));
+  });
+
   it("keeps a refusal about the account in the form, focused", async () => {
     const message = "The Cloudflare account is being disconnected. Connect it again to publish on its domains.";
     const user = renderTunnel(refuse(message), { domains: [BLOG], redirects: [] });
@@ -675,13 +700,29 @@ describe("AppEditorPanel with a Cloudflare address", () => {
     expect(screen.queryByText(/People will reach the app at/)).not.toBeInTheDocument();
   });
 
+  it("shows the redirects a removed ingress address leaves behind, with ingress off", async () => {
+    const saveApp = vi.fn<AppsContextValue["saveApp"]>(async () => []);
+    const user = renderTunnel(saveApp, {
+      domains: [{ domain: "shop.example.com", upstream_port: 8080, ssl: true }],
+      redirects: [{ domain: "shop.example.com", path: "/old", to: "https://example.org", code: 301 }],
+    });
+    await user.click(await screen.findByRole("button", { name: "Remove shop.example.com" }));
+    await user.click(save());
+    expect(saveApp).not.toHaveBeenCalled();
+    const host = await screen.findByLabelText("Redirect hostname");
+    expect(host).toHaveAttribute("aria-invalid", "true");
+    await user.click(screen.getByRole("button", { name: /Remove redirect/ }));
+    await user.click(save());
+    await waitFor(() => expect(saveApp).toHaveBeenCalled());
+  });
+
   it("refuses a redirect on a Cloudflare address where it stands", async () => {
     const saveApp = vi.fn<AppsContextValue["saveApp"]>(async () => []);
     const user = renderTunnel(saveApp, {
       domains: [{ domain: "blog.example.com", upstream_port: 8080, ssl: true }],
       redirects: [{ domain: "blog.example.com", path: "/old", to: "https://example.org", code: 301 }],
     });
-    await user.selectOptions(await screen.findByRole("combobox", { name: "Reached through" }), "Cloudflare Tunnel");
+    await user.selectOptions(await screen.findByRole("combobox", { name: /^Reached through/ }), "Cloudflare Tunnel");
     await user.click(save());
     expect(saveApp).not.toHaveBeenCalled();
     expect(screen.getByLabelText("Redirect hostname")).toHaveAccessibleDescription(/Redirects don't work on an address reached through Cloudflare Tunnel/);

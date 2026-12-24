@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { ExternalLink } from "lucide-react";
 
 import { AppPublication } from "@/components/cloudflare/app-publication";
+import { AccountUnread } from "@/components/cloudflare/publish-offer";
 import { CloudflareSettingsLink } from "@/components/cloudflare/settings-link";
 import { TunnelHostnameField } from "@/components/cloudflare/tunnel-hostname-field";
 import { FieldMessage } from "@/components/form-field";
@@ -30,7 +31,7 @@ type Props = {
 export function TunnelAddress({ rowId, value, onChange, blocked, error, labelSuffix, target, remove }: Props) {
   const cf = useCloudflareAddresses();
   const saved = value !== "" && cf.saved.some((d) => d.via === TUNNEL && d.domain === value);
-  const reason = useTunnelCheck(cf.serverId, cf.appId, value, !blocked && !saved && validHostname(value));
+  const reason = useTunnelCheck(cf.serverId, cf.appId, value, !blocked && !saved && validHostname(value), cf.connection);
   const zones = cf.connection?.zones ?? [];
   const row = "flex flex-wrap items-center gap-2 sm:flex-nowrap";
 
@@ -45,16 +46,7 @@ export function TunnelAddress({ rowId, value, onChange, blocked, error, labelSuf
           ) : blocked === "loading" ? (
             "Reading the Cloudflare domains…"
           ) : (
-            <>
-              Couldn't read the Cloudflare domains.{" "}
-              <button
-                type="button"
-                className="inline-flex items-center underline underline-offset-4 max-sm:min-h-10"
-                onClick={() => void cf.reload()}
-              >
-                Try again
-              </button>
-            </>
+            <AccountUnread />
           )}
         </p>
         {remove}

@@ -8,6 +8,7 @@ import { FilesSection } from "@/components/files-section";
 import { GitSourceFields } from "@/components/git-source-fields";
 import { ImageVersions } from "@/components/image-versions";
 import { CloudflareAddresses } from "@/components/cloudflare/cloudflare-addresses";
+import { PortOnly } from "@/components/cloudflare/publish-offer";
 import { DeclaredVariablesForm } from "@/components/declared-variables-form";
 import { AddressRows, RedirectRows, type IngressRowsProps } from "@/components/ingress-editor";
 import { PortsPanel } from "@/components/ports-panel";
@@ -17,7 +18,7 @@ import { useCloudflareAddresses } from "@/context/cloudflare-addresses";
 import { useServers } from "@/context/use-servers";
 import { useRegistrations } from "@/hooks/use-registrations";
 import { useSharedNames } from "@/hooks/use-shared-names";
-import { newGitSource, redirectsShown } from "@/lib/app-editor-io";
+import { addressesChanged, newGitSource, redirectsShown } from "@/lib/app-editor-io";
 import { imageRefs } from "@/lib/compose-images";
 import { declaredRow } from "@/lib/declared-variables";
 import { hasErrorIn, type FieldErrors } from "@/lib/field-errors";
@@ -58,7 +59,7 @@ export function AppEditor({ state, onChange, errors = {}, refused = 0, keepDomai
   const serverId = activeServer?.id ?? "";
   const featureOn = Boolean(activeServer?.features?.ingress);
   const ingressOn = keepDomains || featureOn;
-  const redirectsOn = redirectsShown(state, ingressOn);
+  const redirectsOn = redirectsShown(state, ingressOn, savedDomains);
   const shared = useSharedNames(activeServer?.id);
   const { registrations, refresh } = useRegistrations(serverId, ingressOn);
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -182,11 +183,10 @@ export function AppEditor({ state, onChange, errors = {}, refused = 0, keepDomai
 function DomainsSection({ ingressOn, rows }: { ingressOn: boolean; rows: IngressRowsProps }) {
   const cf = useCloudflareAddresses();
   const published = [...cf.saved, ...(rows.state.config.ingress?.domains ?? [])].some((d) => d.via === TUNNEL);
-  if (!ingressOn && !published && !(cf.feature && cf.connection?.connected)) {
-    // Not known yet: nothing, rather than a line that goes again.
-    if (cf.feature && !cf.connection && !cf.error) return null;
-    return <p className="text-sm text-muted-foreground">People reach the app on the port its compose file publishes.</p>;
-  }
+  // An edit made while there was a choice stays in sight: it is saved, and
+  // may be what Save refuses.
+  const edited = cf.feature && addressesChanged(rows.state, cf.saved);
+  if (!ingressOn && !published && !edited && !(cf.feature && cf.connection?.connected)) return <PortOnly />;
   return (
     <EditorSection
       title="Domains"

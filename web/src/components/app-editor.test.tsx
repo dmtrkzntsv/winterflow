@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import { emptyEditorState, newGitSource } from "@/lib/app-editor-io";
 import type { FieldErrors } from "@/lib/field-errors";
 import { connection, notConnected, publications } from "@/test/cloudflare";
 import { fakeAPI } from "@/test/fake-api";
+import { flushPending } from "@/test/flush";
 import { quietNotifications } from "@/test/notifications";
 import type { AppEditorState } from "@/types/app-config";
 
@@ -282,20 +283,51 @@ describe("AppEditor through Cloudflare Tunnel", () => {
     expect(await screen.findByRole("heading", { name: "Domains" })).toBeInTheDocument();
     expect(screen.queryByText(QUIET)).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Add hostname" }));
-    expect(screen.getByRole("combobox", { name: "Reached through" })).toHaveDisplayValue("Cloudflare Tunnel");
+    expect(screen.getByRole("combobox", { name: /^Reached through/ })).toHaveDisplayValue("Cloudflare Tunnel");
     expect(api.calls.map((c) => c.path)).toEqual(["/api/v1/cloudflare/get-connection"]);
   });
 
-  it("keeps the quiet line without an account, or when that can't be read", async () => {
+  it("points to the Cloudflare settings beside the quiet line without an account", async () => {
     servers = TUNNEL;
     fakeAPI({ "/api/v1/cloudflare/get-connection": notConnected() });
-    const { unmount } = renderEditor(emptyEditorState());
-    expect(await screen.findByText(QUIET)).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Domains" })).not.toBeInTheDocument();
-    unmount();
-    fakeAPI({});
     renderEditor(emptyEditorState());
     expect(await screen.findByText(QUIET)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /publish it through Cloudflare/ })).toHaveAttribute("href", "/settings/cloudflare");
+    expect(screen.queryByRole("heading", { name: "Domains" })).not.toBeInTheDocument();
+  });
+
+  it("says nothing of Cloudflare on a server without the feature", () => {
+    servers = { activeServer: { id: "s1", features: {} }, loading: false };
+    const api = fakeAPI({});
+    renderEditor(emptyEditorState());
+    expect(screen.getByText(QUIET)).toBeInTheDocument();
+    expect(screen.queryByText(/Cloudflare/)).not.toBeInTheDocument();
+    expect(api.calls).toEqual([]);
+  });
+
+  it("says so, with a way to try again, when the account can't be read with ingress off", async () => {
+    servers = TUNNEL;
+    let answer: unknown = new Error("boom");
+    fakeAPI({ "/api/v1/cloudflare/get-connection": () => answer });
+    renderEditor(emptyEditorState());
+    expect(await screen.findByText(/Couldn't read the Cloudflare domains/)).toBeInTheDocument();
+    expect(screen.getByText(QUIET)).toBeInTheDocument();
+    answer = connection();
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("heading", { name: "Domains" })).toBeInTheDocument();
+  });
+
+  it("keeps an unsaved row in sight when the account goes away", async () => {
+    servers = TUNNEL;
+    let answer = connection();
+    fakeAPI({ "/api/v1/cloudflare/get-connection": () => answer });
+    renderEditor(emptyEditorState());
+    await userEvent.click(await screen.findByRole("button", { name: "Add hostname" }));
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: /^Reached through/ }), "This server's ingress");
+    answer = notConnected();
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    await flushPending();
+    expect(screen.getByLabelText("Hostname")).toBeInTheDocument();
   });
 
   it("shows a redirect that is in the way of a Cloudflare address, with ingress off", async () => {

@@ -736,7 +736,7 @@ describe("TemplateFlow through Cloudflare Tunnel", () => {
     const api = fakeAPI(routes(cloudflare()));
     renderFlow();
     await user.type(await screen.findByRole("textbox", { name: "Name for app:8080" }), "shop");
-    expect(screen.getByRole("combobox", { name: "Reached through" })).toHaveDisplayValue("Cloudflare Tunnel");
+    expect(screen.getByRole("combobox", { name: /^Reached through/ })).toHaveDisplayValue("Cloudflare Tunnel");
     await fill(user);
     await user.click(screen.getByRole("button", { name: "Install" }));
     await screen.findByText("the new app");
@@ -751,7 +751,7 @@ describe("TemplateFlow through Cloudflare Tunnel", () => {
     const user = userEvent.setup();
     const api = fakeAPI(routes(cloudflare()));
     renderFlow();
-    expect(await screen.findByRole("combobox", { name: "Reached through" })).toHaveDisplayValue("This server's ingress");
+    expect(await screen.findByRole("combobox", { name: /^Reached through/ })).toHaveDisplayValue("This server's ingress");
     await user.type(screen.getByLabelText("Hostname for app:8080"), "shop.example.com");
     await fill(user);
     await user.click(screen.getByRole("button", { name: "Install" }));
@@ -783,13 +783,19 @@ describe("TemplateFlow through Cloudflare Tunnel", () => {
     expect(await screen.findByText(/No Cloudflare account is connected/)).toBeInTheDocument();
   });
 
-  it("asks for no hostname with ingress off and no account", async () => {
+  it("says so when the account can't be read", async () => {
     ingress.tunnel = true;
-    const api = fakeAPI(routes(cloudflare(notConnected())));
+    fakeAPI(routes({ ...cloudflare(), "/api/v1/cloudflare/get-connection": new Error("boom") }));
     renderFlow();
-    await screen.findByLabelText("Instance name (NAME)");
-    await waitFor(() => expect(api.calls.some((c) => c.path === "/api/v1/cloudflare/get-connection")).toBe(true));
-    await act(async () => {});
+    expect(await screen.findByText(/Couldn't read the Cloudflare domains/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
+
+  it("points to the Cloudflare settings instead of asking for a hostname without an account", async () => {
+    ingress.tunnel = true;
+    fakeAPI(routes(cloudflare(notConnected())));
+    renderFlow();
+    expect(await screen.findByRole("link", { name: /publish it through Cloudflare/ })).toHaveAttribute("href", "/settings/cloudflare");
     expect(screen.queryByRole("heading", { name: "Hostnames" })).not.toBeInTheDocument();
   });
 });

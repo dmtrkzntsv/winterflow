@@ -431,7 +431,7 @@ describe("ComposeFlow through Cloudflare Tunnel", () => {
     const { saveApp, user } = start({ tunnel: true });
     await screen.findByRole("combobox", { name: "Domain" });
     await user.type(screen.getAllByRole("textbox", { name: "Name" })[0], "shop");
-    expect(screen.getByRole("combobox", { name: "Reached through" })).toHaveDisplayValue("Cloudflare Tunnel");
+    expect(screen.getByRole("combobox", { name: /^Reached through/ })).toHaveDisplayValue("Cloudflare Tunnel");
     await user.type(screen.getAllByRole("textbox", { name: "Name" })[1], "shop");
     await user.type(screen.getByLabelText("Port"), "8080");
     await user.click(screen.getByRole("button", { name: "Create app" }));
@@ -472,13 +472,29 @@ describe("ComposeFlow through Cloudflare Tunnel", () => {
 
   it("starts on ingress when that is on", async () => {
     start({ tunnel: true, ingress: true });
-    expect(await screen.findByRole("combobox", { name: "Reached through" })).toHaveDisplayValue("This server's ingress");
+    expect(await screen.findByRole("combobox", { name: /^Reached through/ })).toHaveDisplayValue("This server's ingress");
     expect(screen.getByLabelText("Hostname")).toBeInTheDocument();
   });
 
-  it("keeps the quiet line with ingress off and no account", async () => {
+  it("says so when the account can't be read with ingress off", async () => {
+    start({ tunnel: true }, new Error("boom"));
+    expect(await screen.findByText(/Couldn't read the Cloudflare domains/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
+
+  it("keeps a row with only a port in sight when the account goes away", async () => {
+    let conn = connection();
+    const { user } = start({ tunnel: true }, () => conn);
+    await user.type(await screen.findByLabelText("Port"), "8080");
+    conn = notConnected();
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    expect(await screen.findByText(/No Cloudflare account is connected/)).toBeInTheDocument();
+  });
+
+  it("points to the Cloudflare settings beside the quiet line with ingress off and no account", async () => {
     start({ tunnel: true }, notConnected());
     expect(await screen.findByText("People reach the app on the port its compose file publishes.")).toBeInTheDocument();
-    expect(screen.queryByRole("combobox", { name: "Reached through" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /publish it through Cloudflare/ })).toHaveAttribute("href", "/settings/cloudflare");
+    expect(screen.queryByRole("combobox", { name: /^Reached through/ })).not.toBeInTheDocument();
   });
 });

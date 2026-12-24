@@ -521,8 +521,8 @@ it: a known limit, stated in the docs. An older API ignores `tunnel.state`.
   container, a blocked port 7844, a
   `tunnel.set` that arrives late, a report from before an agent restart, a
   reconnect before the first report.
-- Web: unit tests of the row, the settings page and the states; one Playwright
-  flow against the fake.
+- Web: unit tests of the row, the settings page and the states; a scripted browser
+  run against the fake for the UI review (the repo has no e2e suite to extend).
 
 ### Not verified against the real service
 

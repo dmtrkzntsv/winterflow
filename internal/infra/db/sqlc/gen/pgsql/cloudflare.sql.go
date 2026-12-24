@@ -598,17 +598,28 @@ func (q *Queries) ListServerCloudflareHostnames(ctx context.Context, serverID st
 }
 
 const lockCloudflareConnection = `-- name: LockCloudflareConnection :one
-SELECT state FROM cloudflare_connections WHERE org_id = $1
+SELECT org_id, account_id, account_name, token_encrypted, state, zones, zones_at, error, created_at, updated_at FROM cloudflare_connections WHERE org_id = $1
 FOR SHARE
 `
 
 // LockCloudflareConnection keeps the connection from changing until the end
 // of the transaction.
-func (q *Queries) LockCloudflareConnection(ctx context.Context, orgID string) (string, error) {
+func (q *Queries) LockCloudflareConnection(ctx context.Context, orgID string) (CloudflareConnection, error) {
 	row := q.db.QueryRowContext(ctx, lockCloudflareConnection, orgID)
-	var state string
-	err := row.Scan(&state)
-	return state, err
+	var i CloudflareConnection
+	err := row.Scan(
+		&i.OrgID,
+		&i.AccountID,
+		&i.AccountName,
+		&i.TokenEncrypted,
+		&i.State,
+		&i.Zones,
+		&i.ZonesAt,
+		&i.Error,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const lockCloudflareTunnel = `-- name: LockCloudflareTunnel :one
@@ -705,9 +716,9 @@ type LockServerInOrgParams struct {
 // Cloudflare connections, tunnels and hostname claims.
 //
 // Locks, in this order: the servers row, apps rows, the tunnel row (several:
-// by server_id), the connection, hostname rows. The tunnel row is the mutex of a server's
-// claims: each writer below that has no lease condition of its own runs in a
-// transaction that locked it.
+// by server_id), the connection, hostname rows. The tunnel row is the mutex of
+// a server's claims: each writer below that has no lease condition of its own
+// runs in a transaction that locked it.
 // LockServerInOrg keeps the server from being deleted until the end of the
 // transaction. No row: it is gone, or another organization's.
 func (q *Queries) LockServerInOrg(ctx context.Context, arg LockServerInOrgParams) (string, error) {

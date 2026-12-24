@@ -126,8 +126,9 @@ func (pgsqlQuerier) ListServerCloudflareHostnames(ctx context.Context, db backen
 	return out, nil
 }
 
-func (pgsqlQuerier) LockCloudflareConnection(ctx context.Context, db backend.DBTX, orgID string) (string, error) {
-	return pgsqlgen.New(db).LockCloudflareConnection(ctx, orgID)
+func (pgsqlQuerier) LockCloudflareConnection(ctx context.Context, db backend.DBTX, orgID string) (connectionRow, error) {
+	row, err := pgsqlgen.New(db).LockCloudflareConnection(ctx, orgID)
+	return connectionRow(row), err
 }
 
 func (pgsqlQuerier) LockCloudflareTunnel(ctx context.Context, db backend.DBTX, serverID string) (tunnelRow, error) {

@@ -461,8 +461,18 @@ func (p *pass) askTunnel(ctx context.Context, do func(context.Context, string, f
 	return err
 }
 
+// lease is the pass's lease for a write that may store a new create id: only
+// for the connection this pass works with. (p.l itself is shared with keep.)
+func (p *pass) lease() port.Lease {
+	l := p.l
+	if p.conn != nil {
+		l.ConnToken = p.conn.TokenEncrypted
+	}
+	return l
+}
+
 func (p *pass) setTunnel(ctx context.Context, createID, id string) error {
-	err := p.u.d.Repo.SetTunnelIDs(ctx, p.l, createID, id)
+	err := p.u.d.Repo.SetTunnelIDs(ctx, p.lease(), createID, id)
 	if errors.Is(err, port.ErrNotConnected) {
 		return errLookAgain
 	}
@@ -790,7 +800,7 @@ func (p *pass) records(ctx context.Context, h *model.CloudflareHostname) (list [
 
 // set stores what was done for the claim.
 func (p *pass) set(ctx context.Context, h *model.CloudflareHostname) error {
-	err := p.u.d.Repo.SetHostname(ctx, p.l, *h)
+	err := p.u.d.Repo.SetHostname(ctx, p.lease(), *h)
 	switch {
 	case errors.Is(err, model.ErrNotFound):
 		return errClaimGone

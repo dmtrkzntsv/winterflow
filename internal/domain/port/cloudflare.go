@@ -13,8 +13,9 @@ import (
 // ended the pass. Nothing was written.
 var ErrLeaseLost = errors.New("cloudflare: the lease is lost")
 
-// ErrNotConnected: the organization has no Cloudflare connection any more, or
-// it is being disconnected, so nothing new may be made for it. Nothing was
+// ErrNotConnected: the organization has no Cloudflare connection any more, it
+// is being disconnected, or it is not the one the pass works with (see
+// Lease.ConnToken), so nothing new may be made for it. Nothing was
 // written; the lease is still held.
 var ErrNotConnected = errors.New("cloudflare: not connected")
 
@@ -23,10 +24,15 @@ var ErrNotConnected = errors.New("cloudflare: not connected")
 //
 // Owner must be unique per acquisition (a random id, never a process name):
 // a row that was deleted and made again counts Gen from the start.
+//
+// ConnToken is the TokenEncrypted of the connection the pass works with. The
+// pass sets it; a new create id is stored for that connection only, and for
+// none while it is "".
 type Lease struct {
-	ServerID string
-	Owner    string
-	Gen      int64
+	ServerID  string
+	Owner     string
+	Gen       int64
+	ConnToken string
 }
 
 // CloudflareRepository persists the organizations' Cloudflare connections,
@@ -124,7 +130,8 @@ type CloudflareRepository interface {
 	Finish(ctx context.Context, l Lease, doneRev int64, next *time.Time, attempts int64, errText string, verified bool) error
 	// SetTunnelIDs stores the tunnel's create id and id. A create id that is
 	// not the stored one answers ErrNotConnected, and changes nothing, without
-	// a connection or while it is disconnecting: write it down before the call
+	// a connection, while it is disconnecting or when its token is not
+	// l.ConnToken: write it down before the call
 	// to Cloudflare, and do not make that call then.
 	SetTunnelIDs(ctx context.Context, l Lease, createID, tunnelID string) error
 	SetConfigHash(ctx context.Context, l Lease, hash string) error

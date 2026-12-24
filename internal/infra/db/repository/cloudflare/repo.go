@@ -92,7 +92,7 @@ type querier interface {
 	ListDueCloudflareTunnels(ctx context.Context, db backend.DBTX, p listDueTunnelsParams) ([]string, error)
 	ListOrgCloudflareTunnelServers(ctx context.Context, db backend.DBTX, orgID string) ([]string, error)
 	ListServerCloudflareHostnames(ctx context.Context, db backend.DBTX, serverID string) ([]hostnameRow, error)
-	LockCloudflareConnection(ctx context.Context, db backend.DBTX, orgID string) (string, error)
+	LockCloudflareConnection(ctx context.Context, db backend.DBTX, orgID string) (connectionRow, error)
 	LockCloudflareTunnel(ctx context.Context, db backend.DBTX, serverID string) (tunnelRow, error)
 	LockOrgCloudflareTunnels(ctx context.Context, db backend.DBTX, orgID string) ([]tunnelRow, error)
 	LockServerInOrg(ctx context.Context, db backend.DBTX, p lockServerInOrgParams) (string, error)
@@ -920,18 +920,25 @@ func (r *Repo) withLease(ctx context.Context, l port.Lease, fn func(ctx context.
 }
 
 // mayCreate refuses, with port.ErrNotConnected, to store a new create id for
-// an org without a connection or with one that is being disconnected. ctx
-// must carry the caller's transaction: the connection stays as it is until
-// the id is stored, so a disconnect sees one or the other.
-func (r *Repo) mayCreate(ctx context.Context, orgID, stored, createID string) error {
+// an org without a connection, with one that is being disconnected or with one
+// of another token than the pass's. ctx must carry the caller's transaction:
+// the connection stays as it is until the id is stored, so a disconnect sees
+// one or the other.
+func (r *Repo) mayCreate(ctx context.Context, l port.Lease, orgID, stored, createID string) error {
 	if createID == "" || createID == stored {
 		return nil
 	}
-	state, err := r.q.LockCloudflareConnection(ctx, r.tx.Querier(ctx), orgID)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && state == string(model.CloudflareConnDisconnecting)) {
+	c, err := r.q.LockCloudflareConnection(ctx, r.tx.Querier(ctx), orgID)
+	if errors.Is(err, sql.ErrNoRows) {
 		return port.ErrNotConnected
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if c.State == string(model.CloudflareConnDisconnecting) || l.ConnToken == "" || c.TokenEncrypted != l.ConnToken {
+		return port.ErrNotConnected
+	}
+	return nil
 }
 
 // held maps the outcome of a write conditional on the lease.
@@ -983,7 +990,7 @@ func (r *Repo) Finish(ctx context.Context, l port.Lease, doneRev int64, next *ti
 // SetTunnelIDs stores the tunnel's create id and id.
 func (r *Repo) SetTunnelIDs(ctx context.Context, l port.Lease, createID, tunnelID string) error {
 	return r.withLease(ctx, l, func(ctx context.Context, row tunnelRow) error {
-		if err := r.mayCreate(ctx, row.OrgID, row.CreateID, createID); err != nil {
+		if err := r.mayCreate(ctx, l, row.OrgID, row.CreateID, createID); err != nil {
 			return err
 		}
 		return held(r.q.SetCloudflareTunnelIDs(ctx, r.tx.Querier(ctx), setTunnelIDsParams{
@@ -1018,7 +1025,7 @@ func (r *Repo) SetHostname(ctx context.Context, l port.Lease, h model.Cloudflare
 		if err != nil {
 			return notFound(err)
 		}
-		if err := r.mayCreate(ctx, row.OrgID, stored.CreateID, h.CreateID); err != nil {
+		if err := r.mayCreate(ctx, l, row.OrgID, stored.CreateID, h.CreateID); err != nil {
 			return err
 		}
 		n, err := r.q.SetCloudflareHostnameResult(ctx, r.tx.Querier(ctx), setHostnameResultParams{
@@ -1145,7 +1152,7 @@ func hydrateHostname(row hostnameRow) (model.CloudflareHostname, error) {
 	h := model.CloudflareHostname{
 		OrgID: row.OrgID, Hostname: row.Hostname, ServerID: row.ServerID, AppID: row.AppID, ClaimedAt: row.ClaimedAt.Time(),
 		Removing: row.Removing, ZoneID: row.ZoneID, CreateID: row.CreateID, RecordID: row.RecordID,
-		State: model.HostnameState(row.State), Error: row.Error,
+		State: model.HostnameState(row.State), Error: row.Error, UpdatedAt: row.UpdatedAt.Time(),
 	}
 	if row.Port != nil {
 		h.Port = int(*row.Port)

@@ -105,6 +105,43 @@ func TestNoNewCreateIDWithoutConnection(t *testing.T) {
 	must(t, record(blog, "", ""))
 }
 
+// A pass that stalled while its account was disconnected and another one
+// connected would make a tunnel or a record with the old token.
+func TestNoNewCreateIDForAnotherToken(t *testing.T) {
+	r, _ := open(t)
+	ctx := dbtest.Ctx(t)
+	connect(t, r, org1)
+	claim(t, r, srv1, appA, blog, t0)
+	l := acquire(t, r, srv1, "w", t0)
+	must(t, r.SetTunnelIDs(ctx, l, "c1", ""))
+	h := claimOf(srv1, appA, blog)
+	h.CreateID, h.State = "c2", model.HostnamePending
+	must(t, r.SetHostname(ctx, l, h))
+
+	c, err := r.GetConnection(ctx, org1)
+	must(t, err)
+	c.AccountID, c.TokenEncrypted = "other", "sealed again"
+	must(t, r.SaveConnection(ctx, c))
+	none := l
+	none.ConnToken = ""
+	for _, l := range []port.Lease{l, none} {
+		if err := r.SetTunnelIDs(ctx, l, "new", ""); !errors.Is(err, port.ErrNotConnected) {
+			t.Errorf("token %q: SetTunnelIDs = %v", l.ConnToken, err)
+		}
+		h.CreateID = "new"
+		if err := r.SetHostname(ctx, l, h); !errors.Is(err, port.ErrNotConnected) {
+			t.Errorf("token %q: SetHostname = %v", l.ConnToken, err)
+		}
+	}
+	if tn, h := tunnel(t, r, srv1), host(t, r, srv1, blog); tn.CreateID != "c1" || h.CreateID != "c2" {
+		t.Errorf("stored %q and %q", tn.CreateID, h.CreateID)
+	}
+	// What was under way is still written down.
+	must(t, r.SetTunnelIDs(ctx, l, "c1", "t1"))
+	l.ConnToken = "sealed again"
+	must(t, r.SetTunnelIDs(ctx, l, "c3", ""))
+}
+
 // The connection is being deleted while a pass on a server that had no tunnel
 // row at that moment stores its create id: the write waits, then is refused.
 func TestCreateIDWaitsForDisconnect(t *testing.T) {
@@ -221,6 +258,7 @@ func TestForceDisconnectFindsNewServer(t *testing.T) {
 		if l, _, ok, err = r.Acquire(txCtx, srv3, "w", t0, t0.Add(time.Minute)); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
+		l.ConnToken = "sealed"
 		if err := errors.Join(r.SetTunnelIDs(txCtx, l, "c3", ""), r.SetHostname(txCtx, l, h)); err != nil {
 			return err
 		}

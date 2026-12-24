@@ -107,7 +107,7 @@ func (sqliteQuerier) ListServerCloudflareHostnames(ctx context.Context, db backe
 	return sqlitegen.New(db).ListServerCloudflareHostnames(ctx, serverID)
 }
 
-func (sqliteQuerier) LockCloudflareConnection(ctx context.Context, db backend.DBTX, orgID string) (string, error) {
+func (sqliteQuerier) LockCloudflareConnection(ctx context.Context, db backend.DBTX, orgID string) (connectionRow, error) {
 	return sqlitegen.New(db).LockCloudflareConnection(ctx, orgID)
 }
 

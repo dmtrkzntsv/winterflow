@@ -1,9 +1,9 @@
 -- Cloudflare connections, tunnels and hostname claims.
 --
--- Locks (Postgres), in this order: the servers row, apps rows, the tunnel row (several:
--- by server_id), the connection, hostname rows. The tunnel row is the mutex of a server's
--- claims: each writer below that has no lease condition of its own runs in a
--- transaction that locked it.
+-- Locks (Postgres), in this order: the servers row, apps rows, the tunnel row
+-- (several: by server_id), the connection, hostname rows. The tunnel row is the
+-- mutex of a server's claims: each writer below that has no lease condition of
+-- its own runs in a transaction that locked it.
 
 -- LockServerInOrg keeps the server from being deleted until the end of the
 -- transaction. No row: it is gone, or another organization's.
@@ -17,7 +17,7 @@ SELECT * FROM cloudflare_connections WHERE org_id = sqlc.arg(org_id);
 -- LockCloudflareConnection keeps the connection from changing until the end
 -- of the transaction.
 -- name: LockCloudflareConnection :one
-SELECT state FROM cloudflare_connections WHERE org_id = sqlc.arg(org_id);
+SELECT * FROM cloudflare_connections WHERE org_id = sqlc.arg(org_id);
 
 -- name: UpsertCloudflareConnection :exec
 INSERT INTO cloudflare_connections (org_id, account_id, account_name, token_encrypted, state, zones, zones_at, error, created_at, updated_at)

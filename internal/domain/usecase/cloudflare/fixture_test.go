@@ -215,6 +215,11 @@ func (e *env) worker(serverID string, fn func(l port.Lease)) {
 	}
 	t, err := e.repo.GetTunnel(e.ctx(), serverID)
 	e.must(err)
+	c, err := e.uc.connection(e.ctx(), t.OrgID)
+	e.must(err)
+	if c != nil {
+		l.ConnToken = c.TokenEncrypted
+	}
 	if fn != nil {
 		fn(l)
 	}

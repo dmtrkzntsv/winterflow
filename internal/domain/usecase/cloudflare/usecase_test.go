@@ -368,6 +368,7 @@ func TestDisconnectUnderAPass(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatal(ok, err)
 	}
+	l.ConnToken = e.conn().TokenEncrypted
 	disconnect := func() {
 		t.Helper()
 		if left, err := e.uc.Disconnect(e.ctx(), org1, false); err != nil || left != nil {

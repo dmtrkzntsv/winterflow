@@ -111,6 +111,7 @@ func acquire(t *testing.T, r *Repo, serverID, owner string, now time.Time) port.
 	if err != nil || !ok {
 		t.Fatalf("Acquire = %v, %v", ok, err)
 	}
+	l.ConnToken = "sealed" // as connect stores it
 	return l
 }
 
@@ -1267,14 +1268,14 @@ func TestIDSpelling(t *testing.T) {
 	}
 	want := func() int64 { return tunnel(t, r, srv).WantRev }
 
-	err := r.SaveConnection(ctx, model.CloudflareConnection{OrgID: upOrg, TokenEncrypted: "s", State: model.CloudflareConnActive})
+	err := r.SaveConnection(ctx, model.CloudflareConnection{OrgID: upOrg, TokenEncrypted: "sealed", State: model.CloudflareConnActive})
 	check("SaveConnection", err == nil, err)
-	must(t, r.SaveConnection(ctx, model.CloudflareConnection{OrgID: org, TokenEncrypted: "s", State: model.CloudflareConnActive}))
+	must(t, r.SaveConnection(ctx, model.CloudflareConnection{OrgID: org, TokenEncrypted: "sealed", State: model.CloudflareConnActive}))
 	_, err = r.GetConnection(ctx, upOrg)
 	check("GetConnection", err == nil, err)
-	ok, err := r.SetConnectionState(ctx, upOrg, "s", model.CloudflareConnActive, "")
+	ok, err := r.SetConnectionState(ctx, upOrg, "sealed", model.CloudflareConnActive, "")
 	check("SetConnectionState", ok, err)
-	ok, err = r.SetZones(ctx, upOrg, "s", nil, t0)
+	ok, err = r.SetZones(ctx, upOrg, "sealed", nil, t0)
 	check("SetZones", ok, err)
 	list, err := r.ListHostnames(ctx, upOrg)
 	check("ListHostnames", len(list) == 1, err)
@@ -1304,7 +1305,7 @@ func TestIDSpelling(t *testing.T) {
 	if l.ServerID != srv {
 		t.Errorf("the lease names %s", l.ServerID)
 	}
-	l.ServerID = upSrv
+	l.ServerID, l.ConnToken = upSrv, "sealed"
 	err = r.Renew(ctx, l, t0.Add(time.Hour))
 	check("Renew", err == nil, err)
 	err = r.SetConfigHash(ctx, l, "h")

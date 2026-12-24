@@ -447,6 +447,7 @@ func TestTakeoverReadsBack(t *testing.T) {
 	now := r.clock()
 	l, _, _, err := r.repo.Acquire(r.ctx(), srv1, "dead", now, now.Add(time.Minute))
 	r.must(err)
+	l.ConnToken = r.conn().TokenEncrypted
 	r.must(r.repo.SetTunnelIDs(r.ctx(), l, "00112233445566aa", ""))
 	id, err := r.api.CreateTunnel(r.ctx(), r.cf.Token, r.cf.AccountID, "winterflow-00112233445566aa")
 	r.must(err)

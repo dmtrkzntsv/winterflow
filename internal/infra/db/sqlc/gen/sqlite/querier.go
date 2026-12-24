@@ -411,7 +411,7 @@ type Querier interface {
 	LockAppOnServer(ctx context.Context, arg LockAppOnServerParams) (string, error)
 	// LockCloudflareConnection keeps the connection from changing until the end
 	// of the transaction.
-	LockCloudflareConnection(ctx context.Context, orgID string) (string, error)
+	LockCloudflareConnection(ctx context.Context, orgID string) (CloudflareConnection, error)
 	LockCloudflareTunnel(ctx context.Context, serverID string) (CloudflareTunnel, error)
 	// LockHubCertificates serializes Trust per hub id on Postgres; SQLite has
 	// one connection and serializes transactions already, so this is a no-op.
@@ -427,10 +427,10 @@ type Querier interface {
 	LockServerForProblems(ctx context.Context, serverID string) (string, error)
 	// Cloudflare connections, tunnels and hostname claims.
 	//
-	// Locks (Postgres), in this order: the servers row, apps rows, the tunnel row (several:
-	// by server_id), the connection, hostname rows. The tunnel row is the mutex of a server's
-	// claims: each writer below that has no lease condition of its own runs in a
-	// transaction that locked it.
+	// Locks (Postgres), in this order: the servers row, apps rows, the tunnel row
+	// (several: by server_id), the connection, hostname rows. The tunnel row is the
+	// mutex of a server's claims: each writer below that has no lease condition of
+	// its own runs in a transaction that locked it.
 	// LockServerInOrg keeps the server from being deleted until the end of the
 	// transaction. No row: it is gone, or another organization's.
 	LockServerInOrg(ctx context.Context, arg LockServerInOrgParams) (string, error)

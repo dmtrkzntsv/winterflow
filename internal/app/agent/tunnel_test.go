@@ -724,6 +724,10 @@ func TestFirstStartWithAnUnwritableFolder(t *testing.T) {
 	if len(f.events) != 0 || !strings.Contains(f.problem("tunnel.start"), "can't be saved") {
 		t.Fatalf("events %+v, problem %q", f.events, f.problem("tunnel.start"))
 	}
+	// The same text each time, or the problem is reported as a new one.
+	if got := f.problem("tunnel.start"); !strings.HasSuffix(got, filepath.Join(f.dir, "tunnel.json")+": permission denied") {
+		t.Fatalf("problem %q", got)
+	}
 	if err := os.Chmod(f.dir, 0o700); err != nil {
 		t.Fatal(err)
 	}

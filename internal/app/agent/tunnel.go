@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"winterflow/internal/domain/command"
@@ -661,7 +662,13 @@ func (s *TunnelService) saveLocked() error {
 	}
 	err := fsutil.WriteFileAtomic(s.path(tunnelFileName), raw, 0o600, "."+tunnelFileName+"-*")
 	if err != nil {
-		s.saveErr = "The tunnel's state can't be saved, so changes of the apps' tunnel hostnames are not published: " + command.ExternalText(err.Error())
+		// The error names a temporary file, another one each time: the
+		// problem's text stays the same with the file's own name.
+		why := err.Error()
+		if errno := syscall.Errno(0); errors.As(err, &errno) {
+			why = s.path(tunnelFileName) + ": " + errno.Error()
+		}
+		s.saveErr = "The tunnel's state can't be saved, so changes of the apps' tunnel hostnames are not published: " + command.ExternalText(why)
 	} else {
 		s.saved, s.saveErr = raw, ""
 	}

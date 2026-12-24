@@ -64,8 +64,9 @@ before the app has started, visitors see an error page from Cloudflare until
 then.
 
 If you switch an address that goes through the ingress to Cloudflare Tunnel,
-its present DNS record is in the way: the address needs your OK after the save,
-and does not lead to the app until you give it.
+it needs your OK after the save if it has a DNS record of its own, and does not
+lead to the app until you give it. A name that only a wildcard record serves
+needs no OK.
 
 The address shows how far it got, in the app and on the Cloudflare settings
 page:
@@ -76,7 +77,7 @@ page:
 | Connecting       | The server is connecting to Cloudflare. |
 | Live             | Visitors can reach the app. |
 | Needs your OK    | The name already has a DNS record. |
-| Not published    | The app has the address, but it is not published. Press **Publish** in the app. |
+| Not published    | The app has the address, but it is not published, for example after a rollback or an edit on the server. Press **Publish** in the app. |
 | Removing         | The address is being removed from Cloudflare. |
 | Cloudflare not connected | The address is published again once you connect an account. |
 | Server is offline | Winterflow goes on when the server is back. |

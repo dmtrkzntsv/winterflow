@@ -43,30 +43,33 @@ const errorText = (e: unknown) => (e instanceof Error ? e.message : undefined);
 
 const sharedKey = (p: Publication) => `${p.server_id}/${p.error}`;
 
+// saidByAccount: a refused token's own error, which the account box says.
+const saidByAccount = (c: CloudflareConnection, p: Publication) =>
+  c.state === "unauthorized" && p.error.startsWith("Cloudflare no longer accepts the stored API token");
+
 // sharedErrors are the errors that several addresses of one server carry (its
-// connector doesn't start, say): the page says each once, not in every row.
-function sharedErrors(publications: Publication[]): Map<string, Publication> {
-  const seen = new Map<string, Publication>();
-  const shared = new Map<string, Publication>();
-  for (const p of publications) {
-    if (!p.error || p.status === "live") continue;
-    const key = sharedKey(p);
-    if (seen.has(key)) shared.set(key, p);
-    else seen.set(key, p);
+// connector doesn't start, say), with those addresses: the page says each
+// once, not in every row.
+function sharedErrors(c: CloudflareConnection | null): Map<string, Publication[]> {
+  const groups = new Map<string, Publication[]>();
+  for (const p of c?.publications ?? []) {
+    if (!p.error || p.status === "live" || (c && saidByAccount(c, p))) continue;
+    groups.set(sharedKey(p), [...(groups.get(sharedKey(p)) ?? []), p]);
   }
-  return shared;
+  return new Map([...groups].filter(([, ps]) => ps.length > 1));
 }
 
 // TunnelProblems are what is wrong with a whole server's tunnel: the errors
-// its addresses share, with one Retry, and what the server reports itself
-// (an Inbox entry of its opens this page). The same text is said once.
-function TunnelProblems({ shared, onRetry }: { shared: Map<string, Publication>; onRetry?: (serverId: string) => Promise<void> }) {
+// its addresses share, naming them, with one Retry, and what the server
+// reports itself (an Inbox entry of its opens this page). The same text is
+// said once.
+function TunnelProblems({ shared, onRetry }: { shared: Map<string, Publication[]>; onRetry?: (serverId: string) => Promise<void> }) {
   const { data } = useActiveAlerts();
   const { servers } = useServers();
   const [busy, setBusy] = useState(false);
   const nameOf = (id: string) => servers.find((s) => s.id === id)?.name ?? "A server";
   const errors = [...shared].map(
-    ([key, p]): Problem => ({ id: key, section: "tunnel", severity: "error", message: `${nameOf(p.server_id)}: ${p.error}` }),
+    ([key, [p]]): Problem => ({ id: key, section: "tunnel", severity: "error", message: `${nameOf(p.server_id)}: ${p.error}` }),
   );
   const said = new Set(errors.map((e) => e.message));
   const reported = data
@@ -96,18 +99,25 @@ function TunnelProblems({ shared, onRetry }: { shared: Map<string, Publication>;
       problems={[...errors, ...reported]}
       section="tunnel"
       action={(problem) => {
-        const p = shared.get(problem.id);
-        return p && onRetry ? (
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy}
-            aria-label={`Retry ${nameOf(p.server_id)}`}
-            onClick={() => void retry(p.server_id)}
-          >
-            Retry
-          </Button>
-        ) : null;
+        const about = shared.get(problem.id);
+        if (!about) return null;
+        const serverId = about[0].server_id;
+        return (
+          <div className="space-y-2">
+            <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">Addresses: {about.map((p) => p.hostname).join(", ")}</p>
+            {onRetry ? (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                aria-label={`Retry ${nameOf(serverId)}`}
+                onClick={() => void retry(serverId)}
+              >
+                Retry
+              </Button>
+            ) : null}
+          </div>
+        );
       }}
     />
   );
@@ -256,7 +266,7 @@ function PublishedAddresses({
 }: {
   connection: CloudflareConnection;
   // shared are the errors the page says on top.
-  shared: Map<string, Publication>;
+  shared: Map<string, Publication[]>;
   reload: () => Promise<void>;
   // opener is told what opened the dialog, for onClosed to give the focus
   // back (its row may be gone).
@@ -326,7 +336,7 @@ function PublishedAddresses({
                 <PublicationStatus
                   publication={p}
                   appName={names.get(p.app_id)}
-                  errorShown={shared.has(sharedKey(p))}
+                  errorShown={shared.has(sharedKey(p)) || saidByAccount(connection, p)}
                   onReplace={
                     active
                       ? async (records) => {
@@ -427,7 +437,7 @@ export default function SettingsCloudflarePage() {
     else focusHeading(content.current);
   };
 
-  const shared = sharedErrors(connection?.publications ?? []);
+  const shared = sharedErrors(connection);
   // A refused token stops everything: trying again needs a new one.
   const retryServer = async (serverId: string) => {
     await retryTunnel(serverId);

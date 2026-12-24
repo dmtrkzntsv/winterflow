@@ -58,7 +58,8 @@ export function TunnelAddress({ rowId, value, onChange, blocked, error, labelSuf
   const hintId = `${rowId}-hint`;
   const noDomain = cf.connection?.connected && !zones.some((z) => z.status === "active");
   const preview = !saved && !reason && !error && validHostname(value);
-  // The app has it through the ingress now, so its DNS leads to the server.
+  // The app has it through the ingress now, so its DNS
+  // leads to the server: by a record of its own, or a wildcard one.
   const moved = !saved && cf.saved.some((d) => d.domain === value);
   const describedBy = error ? errorId(rowId) : reason ? hintId : undefined;
   return (
@@ -89,7 +90,7 @@ export function TunnelAddress({ rowId, value, onChange, blocked, error, labelSuf
           <p>{cf.drafts ? "Publishing starts when you save, also as a draft." : "Publishing starts when the app is created."}</p>
           {moved ? (
             <p className="text-foreground">
-              Its present DNS record is in the way: the address needs your OK after the save, and doesn't lead to the app until then.
+              If the address has a DNS record of its own, it needs your OK after the save and doesn't lead to the app until then.
             </p>
           ) : null}
         </div>

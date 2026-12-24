@@ -97,7 +97,7 @@ function WithAccount({ children }: { children: ReactNode }) {
 // AccessWidget is where the app is reachable: each domain with how it is
 // served (from its registered domain's TLS mode; nothing when no domain
 // covers it), then each published port on the server's IP with its
-// service; without one, the way to add a domain (only when this server
+// service; without one, the way to add an address (only when this server
 // runs the built-in proxy, or can publish through a connected Cloudflare
 // account). An address reached through Cloudflare says how far it got, and
 // is a link only once it leads to the app.
@@ -175,9 +175,9 @@ function AccessWidget({
       ))}
     </ul>
   );
-  const addDomain = (
+  const addAddress = (
     <Button asChild size="sm" variant="outline">
-      <Link to={toServer(appSub(app.id, "configuration"))}>Add a domain</Link>
+      <Link to={toServer(appSub(app.id, "configuration"))}>Add address</Link>
     </Button>
   );
   return (
@@ -185,7 +185,7 @@ function AccessWidget({
       {addresses.length === 0 ? (
         <div className="space-y-2">
           <p className="text-sm text-muted-foreground">No public address.</p>
-          {activeServer?.features?.ingress ? addDomain : activeServer?.features?.tunnel ? <WithAccount>{addDomain}</WithAccount> : null}
+          {activeServer?.features?.ingress ? addAddress : activeServer?.features?.tunnel ? <WithAccount>{addAddress}</WithAccount> : null}
         </div>
       ) : (
         list

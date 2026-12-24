@@ -103,14 +103,14 @@ describe("address rows: Cloudflare Tunnel", () => {
     expect(screen.getAllByRole("combobox", THROUGH)[1]).toHaveDisplayValue("This server's ingress");
   });
 
-  it("says of an ingress address moved to Cloudflare that its DNS record is in the way", async () => {
+  it("says of an ingress address moved to Cloudflare what a DNS record of its own means", async () => {
     const { user } = setup({ saved: [SHOP] });
     await user.selectOptions(await screen.findByRole("combobox", THROUGH), "Cloudflare Tunnel");
-    expect(await screen.findByText(/Its present DNS record is in the way/)).toHaveTextContent("needs your OK after the save, and doesn't lead to the app until then");
+    expect(await screen.findByText(/^If the address has a DNS record of its own/)).toHaveTextContent("it needs your OK after the save and doesn't lead to the app until then");
     // Another name has no record of this app's.
     await user.type(screen.getByRole("textbox", { name: "Name" }), "2");
     expect(await screen.findByText("People will reach the app at https://shop2.example.com")).toBeInTheDocument();
-    expect(screen.queryByText(/in the way/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/DNS record of its own/)).not.toBeInTheDocument();
   });
 
   it("asks nothing and shows the rows as before on a server without the feature", async () => {
@@ -219,7 +219,7 @@ describe("address rows: a published address", () => {
     ["connecting", "Connecting", /Waiting for the server to connect/],
     ["live", "Live", null],
     ["conflict", "Needs your OK", /already has a DNS record \(A 203\.0\.113\.7\), so it leads elsewhere/],
-    ["unclaimed", "Not published", /came back with a rollback or an edit on the server/],
+    ["unclaimed", "Not published", /isn't published, for example after a rollback or an edit on the server/],
     ["removing", "Removing", /taking this address down/],
     ["disconnected", "Cloudflare not connected", /tries to publish it again once an account is connected/],
     ["offline", "Server is offline", /once the server is back online/],

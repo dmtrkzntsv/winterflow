@@ -34,7 +34,7 @@ function noteOf(p: Publication): string {
         ? `${p.hostname} already has a DNS record (${recordText(p.conflict[0])}), so it leads elsewhere. Replace the record to send visitors to this app, or choose another address.`
         : `${p.hostname} already has DNS records, so it leads elsewhere. Replace the records to send visitors to this app, or choose another address.`;
     case "unclaimed":
-      return "The address came back with a rollback or an edit on the server. Publish it to make it reachable.";
+      return "The app has this address, but it isn't published, for example after a rollback or an edit on the server. Publish it to make it reachable.";
     case "disconnected":
       return "Winterflow tries to publish it again once an account is connected.";
     case "offline":

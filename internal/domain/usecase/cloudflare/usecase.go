@@ -199,7 +199,7 @@ var (
 	errTokenRefused = model.Rejected("Cloudflare does not accept this API token. Check that it was copied whole and has not expired.")
 	// errStoredRefused is errTokenRefused for the token of the connection.
 	errStoredRefused = &refusal{errTokenRefused, "Cloudflare no longer accepts the stored API token. It may have expired or been revoked."}
-	errTokenLost     = model.Rejected("The stored Cloudflare API token can't be read, since ENCRYPTION_KEY is missing or was changed. Set the old key again, or replace the token in Settings, Cloudflare.")
+	errTokenLost     = model.Rejected("The stored Cloudflare API token can't be read, since ENCRYPTION_KEY is missing or was changed. Set the old key again and restart Winterflow. If you no longer have it, make sure a new key is set, then replace the token in Settings, Cloudflare.")
 	errNotConnected  = model.Rejected("No Cloudflare account is connected. Connect one in Settings, Cloudflare.")
 	errChanged       = model.Rejected("The Cloudflare connection was changed meanwhile. Reload the page and try again.")
 

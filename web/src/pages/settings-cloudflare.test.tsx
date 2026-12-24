@@ -281,6 +281,8 @@ describe("Cloudflare settings, connected", () => {
     // Its own error, and the only one of another server, stay in their rows.
     expect(await row("wiki.example.com")).toHaveTextContent("Another.");
     expect(await row("shop.example.org")).toHaveTextContent("no space left");
+    // The error names what it is about.
+    expect(screen.getByRole("list", { name: "Problems" })).toHaveTextContent("blog.example.com, docs.example.com");
     // What the server reports itself is the same: still one line.
     await waitFor(() => expect(api.calls.some((c) => c.path === "/api/v1/alerts/get-active")).toBe(true));
     expect(screen.getAllByText(`home-server: ${error}`)).toHaveLength(1);
@@ -288,6 +290,21 @@ describe("Cloudflare settings, connected", () => {
     expect(api.posted(apiPath("retry"))).toEqual([{ server_id: "s1" }]);
     // The server's own report stays until it clears.
     await waitFor(() => expect(screen.queryByRole("button", { name: "Retry home-server" })).not.toBeInTheDocument());
+  });
+
+  it("says a refused token in the account box only", async () => {
+    const gone = "Cloudflare no longer accepts the stored API token.";
+    const at = (hostname: string, error = `${gone} Replace the token in Settings, Cloudflare.`) => publication({ hostname, status: "error", error });
+    answer = connection({
+      state: "unauthorized",
+      error: `${gone} It may have expired or been revoked.`,
+      publications: [at("blog.example.com"), at("docs.example.com"), at("wiki.example.com", "No such domain.")],
+    });
+    renderPage();
+    expect(await row("blog.example.com")).toHaveTextContent("Error");
+    expect(await row("wiki.example.com")).toHaveTextContent("No such domain.");
+    expect(screen.getAllByText(/no longer accepts the stored API token/)).toHaveLength(1);
+    expect(screen.queryByRole("list", { name: "Problems" })).not.toBeInTheDocument();
   });
 
   it("points to the apps while nothing is published", async () => {
@@ -480,6 +497,7 @@ describe("Cloudflare settings, connected", () => {
     const dialog = await screen.findByRole("alertdialog");
     expect(dialog).toHaveAccessibleName("Disconnect without cleaning up?");
     // The error may pass: this must not read as a refused token.
+    expect(dialog).toHaveTextContent(/^Disconnect without cleaning up\?If you do this, Winterflow stops trying to remove/);
     expect(dialog).toHaveTextContent(/still trying/);
     expect(dialog).toHaveTextContent(/remove what is left yourself/);
     expect(dialog).not.toHaveTextContent(/no longer accepts/);

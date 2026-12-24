@@ -93,7 +93,7 @@ export function DisconnectDialog({
       title={force ? "Disconnect without cleaning up?" : "Disconnect Cloudflare?"}
       description={
         force
-          ? `Winterflow stops trying to remove its tunnels and DNS records at Cloudflare and forgets the account. You remove what is left yourself: you get a list of it. ${why}`
+          ? `If you do this, Winterflow stops trying to remove its tunnels and DNS records at Cloudflare and forgets the account. You remove what is left yourself: you get a list of it. ${why}`
           : "Winterflow removes the tunnels and DNS records it made at Cloudflare, then forgets the account. Your apps keep their addresses and are published again once you connect an account."
       }
       confirmLabel={force ? "Disconnect anyway" : "Disconnect"}

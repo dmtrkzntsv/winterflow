@@ -191,7 +191,7 @@ describe("AppOverview", () => {
     // No registration covers it: no claim either way.
     expect(row("shop.lan")).not.toHaveTextContent(/HTTPS|proxy|HTTP only/);
     expect(access).not.toHaveTextContent("HTTP only");
-    expect(within(access).queryByRole("link", { name: "Add a domain" })).not.toBeInTheDocument();
+    expect(within(access).queryByRole("link", { name: "Add address" })).not.toBeInTheDocument();
   });
 
   it("lists the published ports after the domains, with their service, and copies them", async () => {
@@ -252,17 +252,17 @@ describe("AppOverview", () => {
     expect(screen.getByRole("region", { name: "Status" }).parentElement).toHaveClass("max-lg:contents");
   });
 
-  it("offers Add a domain without an address, only with the built-in proxy", () => {
+  it("offers Add address without an address, only with the built-in proxy", () => {
     renderOverview();
     const access = screen.getByRole("region", { name: "Access" });
     expect(access).toHaveTextContent("No public address.");
-    expect(within(access).getByRole("link", { name: "Add a domain" })).toHaveAttribute("href", "/server/srv-1/app/a1?tab=configuration");
+    expect(within(access).getByRole("link", { name: "Add address" })).toHaveAttribute("href", "/server/srv-1/app/a1?tab=configuration");
   });
 
-  it("has no Add a domain on a server without the proxy", () => {
+  it("has no Add address on a server without the proxy", () => {
     ingress = false;
     renderOverview();
-    expect(within(screen.getByRole("region", { name: "Access" })).queryByRole("link", { name: "Add a domain" })).not.toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Access" })).queryByRole("link", { name: "Add address" })).not.toBeInTheDocument();
   });
 
   it("shows the resource blocks and leads to the metrics", () => {
@@ -451,15 +451,15 @@ describe("AppOverview through Cloudflare Tunnel", () => {
     expect(api.calls).toEqual([]);
   });
 
-  it("offers Add a domain with ingress off once an account is connected", async () => {
+  it("offers Add address with ingress off once an account is connected", async () => {
     fakeAPI({ [CONNECTION]: connection() });
     const { unmount } = renderOverview();
-    expect(await access().findByRole("link", { name: "Add a domain" })).toBeInTheDocument();
+    expect(await access().findByRole("link", { name: "Add address" })).toBeInTheDocument();
     unmount();
     const api = fakeAPI({ [CONNECTION]: notConnected() });
     renderOverview();
     await waitFor(() => expect(api.calls).toHaveLength(1));
     await flushPending();
-    expect(access().queryByRole("link", { name: "Add a domain" })).not.toBeInTheDocument();
+    expect(access().queryByRole("link", { name: "Add address" })).not.toBeInTheDocument();
   });
 });

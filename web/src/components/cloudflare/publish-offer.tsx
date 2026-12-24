@@ -24,7 +24,7 @@ export function PublishOffer({ lead }: { lead: string }) {
   if (connection.connected) return null;
   return (
     <span>
-      {lead} <CloudflareSettingsLink>publish it through Cloudflare</CloudflareSettingsLink>.
+      {lead} <CloudflareSettingsLink inline>publish it through Cloudflare</CloudflareSettingsLink>.
     </span>
   );
 }

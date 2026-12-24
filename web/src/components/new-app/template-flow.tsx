@@ -582,7 +582,8 @@ function HostsSection({
   // One already typed is sent, so it stays in sight.
   const typed = targets.some((t) => hosts[t.target]?.host);
   if (registrations.length === 0 && !typed && !(cf.feature && cf.connection?.connected)) {
-    if (!cf.feature || (!cf.connection && !cf.error)) return null;
+    // With ingress on a registered domain is the way, as ever.
+    if (cf.ingressOn || !cf.feature || (!cf.connection && !cf.error)) return null;
     return (
       <p className="text-sm text-muted-foreground">
         <PublishOffer lead="To give the app a hostname," />

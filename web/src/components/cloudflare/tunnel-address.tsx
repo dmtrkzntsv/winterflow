@@ -58,7 +58,7 @@ export function TunnelAddress({ rowId, value, onChange, blocked, error, labelSuf
   const hintId = `${rowId}-hint`;
   const noDomain = cf.connection?.connected && !zones.some((z) => z.status === "active");
   const preview = !saved && !reason && !error && validHostname(value);
-  const describedBy = [error ? errorId(rowId) : "", reason ? hintId : ""].filter(Boolean).join(" ") || undefined;
+  const describedBy = error ? errorId(rowId) : reason ? hintId : undefined;
   return (
     <>
       <div className={row}>
@@ -75,8 +75,8 @@ export function TunnelAddress({ rowId, value, onChange, blocked, error, labelSuf
         {remove}
       </div>
       <FieldMessage id={rowId} message={error} className="mt-2" />
-      {/* The server's refusal of a save may be the same sentence. */}
-      {reason && reason !== error ? (
+      {/* A refused save says the same, in much the same words. */}
+      {reason && !error ? (
         <p id={hintId} className="mt-2 text-xs text-destructive [overflow-wrap:anywhere]">
           {reason}
         </p>

@@ -8,6 +8,7 @@ import { NotificationsContext, type NotificationsContextValue } from "@/context/
 import { ApiError, LOAD_TIMEOUT_MS, type TemplateView } from "@/lib/templates";
 import { connection, notConnected } from "@/test/cloudflare";
 import { fakeAPI } from "@/test/fake-api";
+import { flushPending } from "@/test/flush";
 import type { DeclaredVariable } from "@/types/app-config";
 
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
@@ -789,6 +790,20 @@ describe("TemplateFlow through Cloudflare Tunnel", () => {
     renderFlow();
     expect(await screen.findByText(/Couldn't read the Cloudflare domains/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
+
+  it("says nothing of Cloudflare with ingress on and no registered domain", async () => {
+    ingress.tunnel = true;
+    ingress.on = true;
+    for (const conn of [notConnected(), new Error("boom")]) {
+      const api = fakeAPI(routes({ ...cloudflare(), "/api/v1/cloudflare/get-connection": conn, "/api/v1/domain/get-domains": { domains: [] } }));
+      const { unmount } = renderFlow();
+      await screen.findByLabelText("Instance name (NAME)");
+      await waitFor(() => expect(api.calls.some((c) => c.path === "/api/v1/cloudflare/get-connection")).toBe(true));
+      await flushPending();
+      expect(screen.queryByText(/Cloudflare/)).not.toBeInTheDocument();
+      unmount();
+    }
   });
 
   it("points to the Cloudflare settings instead of asking for a hostname without an account", async () => {

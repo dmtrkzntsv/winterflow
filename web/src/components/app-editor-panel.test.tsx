@@ -571,14 +571,14 @@ describe("AppEditorPanel", () => {
 
 describe("AppEditorPanel with a Cloudflare address", () => {
   const BLOG = { domain: "blog.example.com", upstream_port: 8080, ssl: true, via: "cloudflare" };
-  const renderTunnel = (saveApp: AppsContextValue["saveApp"], ingress: unknown) => {
+  const renderTunnel = (saveApp: AppsContextValue["saveApp"], ingress: unknown, check = { usable: true, reason: "" }) => {
     toast.success.mockReset();
     toast.error.mockReset();
     servers = { activeServer: { id: "s1", features: { tunnel: true } }, loading: false };
     fakeAPI({
       "/api/v1/cloudflare/get-connection": connection(),
       "/api/v1/cloudflare/get-publications": publications(),
-      "/api/v1/cloudflare/check-hostname": { usable: true, reason: "" },
+      "/api/v1/cloudflare/check-hostname": check,
     });
     const value = { apps: [], getApp: vi.fn(async () => withStored(ingress)), saveApp, getPublicKey: vi.fn(async () => "K"), refresh: vi.fn() };
     render(
@@ -626,12 +626,17 @@ describe("AppEditorPanel with a Cloudflare address", () => {
 
   it("shows at the row that an app of this server has the hostname through ingress", async () => {
     const message = 'domain already in use: blog2.example.com is already used by app "Shop" on this server';
-    const user = renderTunnel(refuse(message), { domains: [BLOG], redirects: [] });
+    const user = renderTunnel(refuse(message), { domains: [BLOG], redirects: [] }, {
+      usable: false,
+      reason: 'blog2.example.com is already used by the app "Shop" on this server. Remove it there first.',
+    });
     const name = await screen.findByRole("textbox", { name: "Name" });
     await user.type(name, "2");
+    expect(await screen.findByText(/Remove it there first/)).toBeInTheDocument();
     await user.click(save());
     await waitFor(() => expect(name).toHaveFocus());
     expect(name).toHaveAccessibleDescription('blog2.example.com is already used by app "Shop" on this server');
+    expect(screen.getAllByText(/is already used by/)).toHaveLength(1);
     expect(toast.error).not.toHaveBeenCalled();
   });
 

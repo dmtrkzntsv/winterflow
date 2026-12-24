@@ -270,6 +270,8 @@ echo "docker $*" >> "$CALLS"
 case "${CONNECTOR:-}" in
     ours)    echo 'abc123 {"dev.winterflow.tunnel":"tunnel-1"}' ;;
     foreign) echo 'def456 {"com.example":"dev.winterflow.tunnel"}' ;;
+    warned)  echo 'abc123 {"dev.winterflow.tunnel":"tunnel-1"}'; echo 'WARNING: Error loading config file: {permission denied}' >&2 ;;
+    garbled) echo 'WARNING: nothing else was said' >&2 ;;
     down)    echo 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.' >&2; exit 1 ;;
     *)       echo 'Error response from daemon: No such container: winterflow-cloudflared' >&2; exit 1 ;;
 esac
@@ -290,33 +292,41 @@ ct_run() {
 # The helper on its own (install-agent.sh carries the same block).
 helper="$(awk '$0 == "# --- shared: connector ---" {on=1} on {print} on && $0 == "# --- end shared ---" {on=0}' "$INSTALL_SH")"
 printf '%s\n' 'set -euo pipefail' 'log() { echo "log: $*"; }' 'warn() { echo "warn: $*" >&2; }' 'DRY_RUN=${DRY:-0}' \
-    "$helper" 'remove_connector' 'echo returned' > "$ct/helper.sh"
+    "$helper" 'if remove_connector; then echo "returned gone"; else echo "returned kept"; fi' > "$ct/helper.sh"
 
 ct_run ours "$ct/helper.sh"
 assert_contains "connector ours: removed by id" "$CT_CALLS" "docker rm -f abc123"
 assert_contains "connector ours: says so" "$CT_OUT" "Removed the Cloudflare Tunnel connector"
+assert_contains "connector ours: reports it gone" "$CT_OUT" "returned gone"
+ct_run warned "$ct/helper.sh"
+assert_contains "a docker warning after the answer: still ours" "$CT_CALLS" "docker rm -f abc123"
+ct_run garbled "$ct/helper.sh"
+assert_contains "no container line in the answer: says it could not ask" "$CT_OUT" "could not ask Docker"
+assert_contains "no container line in the answer: reports it kept" "$CT_OUT" "returned kept"
+assert_not_contains "no container line in the answer: nothing removed" "$CT_CALLS" "docker rm"
 DRY=1 ct_run ours "$ct/helper.sh"
 assert_contains "connector ours, dry run: says so" "$CT_OUT" "Would remove the Cloudflare Tunnel connector"
 assert_not_contains "connector ours, dry run: not removed" "$CT_CALLS" "docker rm"
 ct_run foreign "$ct/helper.sh"
 assert_contains "connector without the label: one line says why it stays" "$CT_OUT" "keeping the container winterflow-cloudflared"
 assert_not_contains "connector without the label: never removed" "$CT_CALLS" "docker rm"
+assert_contains "connector without the label: none of ours is left" "$CT_OUT" "returned gone"
 ct_run "" "$ct/helper.sh"
-[ "$CT_OUT" = returned ] && pass "no connector: nothing said" || fail "no connector: nothing said" "$CT_OUT"
+[ "$CT_OUT" = "returned gone" ] && pass "no connector: nothing said" || fail "no connector: nothing said" "$CT_OUT"
 assert_not_contains "no connector: nothing removed" "$CT_CALLS" "docker rm"
 ct_run down "$ct/helper.sh"
 assert_contains "docker down: says it could not ask" "$CT_OUT" "could not ask Docker"
-assert_contains "docker down: goes on" "$CT_OUT" "returned"
+assert_contains "docker down: goes on, reports it kept" "$CT_OUT" "returned kept"
 assert_not_contains "docker down: nothing removed" "$CT_CALLS" "docker rm"
 printf '#!/bin/sh\nexit 124\n' > "$ct/bin/timeout"; chmod +x "$ct/bin/timeout"
 ct_run ours "$ct/helper.sh"
 assert_contains "docker hangs: says it could not ask" "$CT_OUT" "could not ask Docker"
-assert_contains "docker hangs: goes on" "$CT_OUT" "returned"
+assert_contains "docker hangs: goes on, reports it kept" "$CT_OUT" "returned kept"
 command rm -f "$ct/bin/timeout"
 assert_contains "docker calls are bounded" "$helper" "timeout -k"
 mkdir -p "$ct/empty"
 no_docker="$(PATH="$ct/empty" "$BASH" "$ct/helper.sh" 2>&1)" || fail "no docker: succeeds" "exit $?"
-[ "$no_docker" = returned ] && pass "no docker: nothing to do" || fail "no docker: nothing to do" "$no_docker"
+[ "$no_docker" = "returned gone" ] && pass "no docker: nothing to do" || fail "no docker: nothing to do" "$no_docker"
 
 # --uninstall and --purge, dry: nothing but the question to Docker.
 for flag in --uninstall --purge; do

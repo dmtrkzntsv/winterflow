@@ -114,6 +114,8 @@ echo "docker $*" >> "$CALLS"
 case "${CONNECTOR:-}" in
     ours)    echo 'abc123 {"dev.winterflow.tunnel":"tunnel-1"}' ;;
     foreign) echo 'def456 {"com.example":"dev.winterflow.tunnel"}' ;;
+    warned)  echo 'abc123 {"dev.winterflow.tunnel":"tunnel-1"}'; echo 'WARNING: Error loading config file: {permission denied}' >&2 ;;
+    garbled) echo 'WARNING: nothing else was said' >&2 ;;
     down)    echo 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.' >&2; exit 1 ;;
     *)       echo 'Error response from daemon: No such container: winterflow-cloudflared' >&2; exit 1 ;;
 esac
@@ -147,6 +149,7 @@ done
 WF_INSTALL_ROOT="$ct_root" ct_run ours "$SCRIPT" --dry-run --reenroll
 assert_contains "dry --reenroll: connector would be removed" "$CT_OUT" "Would remove the Cloudflare Tunnel connector"
 assert_not_contains "dry --reenroll: connector not removed" "$CT_CALLS" "docker rm"
+assert_contains "dry --reenroll: says the old token goes" "$CT_OUT" "tunnel/token"
 WF_INSTALL_ROOT="$ct_root" ct_run foreign "$SCRIPT" --dry-run --reenroll
 assert_contains "dry --reenroll: a foreign container stays" "$CT_OUT" "keeping the container winterflow-cloudflared"
 WF_INSTALL_ROOT="$ct_root" ct_run ours "$SCRIPT" --dry-run
@@ -183,7 +186,17 @@ exec "$real_install" "\${args[@]}"
 STUB
         printf '#!/bin/sh\necho "systemctl $*" >> "%s/calls"\ncase "$1" in --version) echo "systemd 255";; is-active) exit 0;; esac\nexit 0\n' "$r" > "$bin/systemctl"
         printf '#!/bin/sh\nshift 3\nexec "$@"\n' > "$bin/runuser"
-        printf '#!/bin/sh\necho "docker $*" >> "%s/calls"\nif [ "$1 $2" = "container inspect" ]; then\n    [ -f "%s/connector" ] || { echo "Error: No such container: winterflow-cloudflared" >&2; exit 1; }\n    cat "%s/connector"\nfi\nexit 0\n' "$r" "$r" "$r" > "$bin/docker"
+        cat > "$bin/docker" <<STUB
+#!/bin/sh
+echo "docker \$*" >> "$r/calls"
+if [ "\$1" = rm ] && [ -f "$r/rm-fails" ]; then exit 1; fi
+if [ "\$1 \$2" = "container inspect" ]; then
+    [ -f "$r/docker-down" ] && { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+    [ -f "$r/connector" ] || { echo "Error: No such container: winterflow-cloudflared" >&2; exit 1; }
+    cat "$r/connector"
+fi
+exit 0
+STUB
         printf '#!/bin/sh\nexit 0\n' > "$bin/chown"
         printf '#!/bin/sh\nexit 0\n' > "$bin/usermod"
         printf '#!/bin/sh\nexit 0\n' > "$bin/sleep"
@@ -311,6 +324,32 @@ STUB
         [ "$RUN_STATUS" -ne 0 ] && pass "no runuser/setpriv: installer fails" || fail "no runuser/setpriv: installer fails" "status 0"
     fi
     rm -rf "$r"
+
+    # --reenroll: the old tunnel token goes with its connector. While the
+    # connector may still be there, the token stays; tunnel.json always does.
+    ours='abc123 {"dev.winterflow.tunnel":"tunnel-1"}'
+    for case in removed absent foreign down rm-fails; do
+        r="$(mktemp -d)"
+        run_install "$r" 0 "$good"
+        tun="$r/var/lib/winterflow/tunnel"
+        mkdir -p "$tun"
+        echo secret > "$tun/token"; echo secret > "$tun/.token-123"; echo '{}' > "$tun/tunnel.json"
+        case "$case" in
+            removed)  echo "$ours" > "$r/connector" ;;
+            foreign)  echo 'def456 {"com.example":"x"}' > "$r/connector" ;;
+            down)     : > "$r/docker-down" ;;
+            rm-fails) echo "$ours" > "$r/connector"; : > "$r/rm-fails" ;;
+        esac
+        run_install "$r" 0 "$good" --reenroll
+        [ "$RUN_STATUS" -eq 0 ] && pass "reenroll ($case): succeeds" || fail "reenroll ($case): succeeds" "status $RUN_STATUS: $RUN_OUT"
+        left="$(ls -A "$tun" | tr '\n' ' ')"
+        case "$case" in
+            down|rm-fails) want=".token-123 token tunnel.json " ;;
+            *) want="tunnel.json " ;;
+        esac
+        [ "$left" = "$want" ] && pass "reenroll ($case): tunnel folder" || fail "reenroll ($case): tunnel folder" "want '$want' got '$left'"
+        rm -rf "$r"
+    done
 
     # --uninstall and --purge remove the connector after the unit stopped; a
     # container of that name that isn't ours stays.

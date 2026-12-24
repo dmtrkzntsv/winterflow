@@ -58,6 +58,8 @@ The row shows how far it got:
 | Live             | Visitors can reach the app. |
 | Needs your OK    | The name already has a DNS record. |
 | Not published    | The app has the address, but it is not published. Press **Publish**. |
+| Removing         | The address is being removed from Cloudflare. |
+| Cloudflare not connected | The address is published again once you connect an account. |
 | Server is offline | Winterflow goes on when the server is back. |
 | An error         | The text says what to do. **Retry** tries again at once. |
 
@@ -88,10 +90,12 @@ Tunnels you made by hand keep working; Winterflow does not touch them.
 - **Tunnel traffic skips Winterflow's request limit.** It does not pass the
   ingress. Set rate limits in Cloudflare if you need them. Your app sees the
   visitor's address in the `CF-Connecting-IP` header.
-- **Your Cloudflare account can reach local ports.** The tunnel's routes are
-  stored at Cloudflare and `cloudflared` runs on the server's own network, so
-  whoever controls the account could point a name at any port that listens on
-  `127.0.0.1`. Protect the account with two-factor sign-in.
+- **Your Cloudflare account can reach everything the server can.** The
+  tunnel's routes are stored at Cloudflare and `cloudflared` runs on the
+  server's own network, so whoever controls the account could point a name at
+  any port on the server, and at any machine the server can reach, such as your
+  router's admin page or another computer on your home network. Protect the
+  account with two-factor sign-in.
 - A server cannot publish a name by itself. Only an address a signed-in user
   saved is published.
 
@@ -147,6 +151,20 @@ The built-in way has been tested against a stand-in for Cloudflare, not against
 Cloudflare itself. Run this once with a real account and a test domain, and
 report what differs.
 
+Items 4, 5 and 8 call Cloudflare's API. Set this up once, in bash, on your own
+computer. Type the token at the prompt: written into a command, it would stay
+in your shell history. The helper also keeps it out of the process list.
+
+```sh
+read -rsp 'API token: ' CF_TOKEN; echo
+cf() { printf 'Authorization: Bearer %s\n' "$CF_TOKEN" | curl -sS -H @- "$@"; }
+API=https://api.cloudflare.com/client/v4
+ACCOUNT_ID=your-account-id   # both ids are on the domain's Overview page
+ZONE_ID=your-zone-id
+```
+
+Run `unset CF_TOKEN` when you are done.
+
 1. **Permission names.** The token page offers the three permissions under the
    names in the table above.
 2. **Missing permission.** A token without DNS Edit is refused, or fails at the
@@ -156,12 +174,20 @@ report what differs.
    `Managed by Winterflow (...)`, 16 letters and digits.
 4. **Exact name filters.** With a record `mytest.example.com` already there,
    publishing `test.example.com` reports no conflict and leaves that record
-   alone. In the API, listing the account's tunnels with `name` set to part of
-   the tunnel's name shows how that filter matches; Winterflow compares the name
-   again itself.
-5. **Comment filter.** In the API, listing DNS records with `comment.exact` set
-   to that comment returns that record only. Winterflow reads the comment back
-   and does not depend on the filter.
+   alone. To see how the tunnel filter matches, ask for part of a tunnel's
+   name; Winterflow compares the name again itself.
+
+   ```sh
+   cf "$API/accounts/$ACCOUNT_ID/cfd_tunnel?name=winterflow-&is_deleted=false"
+   ```
+5. **Comment filter.** Listing DNS records with `comment.exact` set to the
+   comment from item 3 returns that record only. Winterflow reads the comment
+   back and does not depend on the filter.
+
+   ```sh
+   cf -G "$API/zones/$ZONE_ID/dns_records" \
+     --data-urlencode 'comment.exact=Managed by Winterflow (0123456789abcdef)'
+   ```
 6. **Existing record.** Create an A record `shop.example.com`, then publish that
    name. The row says **Needs your OK** and shows the record, not an error.
 7. **Replace (batch call).** Give the name an A and an AAAA record and press
@@ -169,8 +195,14 @@ report what differs.
    is all or nothing cannot be provoked by hand; report a name left with part
    of the old records.
 8. **A record created during a publish.** Winterflow expects the error codes
-   81053, 81057 or 81058 then. To see Cloudflare's code, create a CNAME through
-   the API for a name that already has a record.
+   81053, 81057 or 81058 then. To see Cloudflare's code, create a CNAME for a
+   name that already has a record.
+
+   ```sh
+   cf -X POST "$API/zones/$ZONE_ID/dns_records" \
+     -H 'Content-Type: application/json' \
+     --data '{"type":"CNAME","name":"test.example.com","content":"example.org","proxied":true}'
+   ```
 9. **Delete with connections (`cascade=true`).** Unpublish the last address of
    a server: the tunnel disappears. Then, with a separate agent: publish again,
    stop the agent service (its connector keeps running) and remove the server

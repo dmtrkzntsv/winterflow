@@ -502,10 +502,11 @@ Cloudflare settings page.
   the zones to publish on.
 - A tunnel token lets its holder serve that server's hostnames. It exists on
   that server only.
-- **Cloudflare can reach local ports.** The tunnel's routes live at
+- **Cloudflare can reach what the server can.** The tunnel's routes live at
   Cloudflare and the connector is on the host's network, so whoever controls
-  the Cloudflare account could route a hostname to any port on the server's
-  loopback. The settings page and the docs say so.
+  the Cloudflare account could route a hostname to any port on the server and
+  to any machine it can reach, such as a router's admin page or another machine
+  on the LAN. The settings page and the docs say so.
 - **Tunnel traffic does not pass the ingress throttle.** This is an explicit
   exception to the rule in `CLAUDE.md`, which is changed with this feature:
   Caddy may be off, and Cloudflare is what faces the internet. Apps see the

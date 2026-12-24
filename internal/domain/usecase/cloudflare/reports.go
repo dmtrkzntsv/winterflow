@@ -69,8 +69,9 @@ func (u *UseCase) answer(ctx context.Context, serverID string, st command.Tunnel
 	var req command.TunnelSetRequest
 	if st.TunnelID != "" && st.TunnelID != t.TunnelID {
 		req.Remove = st.TunnelID
-	}
-	if len(st.Held) > 0 {
+	} else if len(st.Held) > 0 {
+		// Never beside a removal, which may fail: that connector can still
+		// lead to the ports. The report after it is acknowledged.
 		unused, err := u.unused(ctx, serverID, t, st.Held)
 		if err != nil {
 			return err

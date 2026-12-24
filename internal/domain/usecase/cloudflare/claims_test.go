@@ -97,6 +97,22 @@ func TestClaimNormalizesHostname(t *testing.T) {
 	}
 }
 
+// An app's configuration keeps the spelling its user typed.
+func TestSpellingOfAHostnameDoesNotMatter(t *testing.T) {
+	e := newEnv(t)
+	const typed = "Blog.Example.COM"
+	e.must(e.uc.ClaimTunnel(e.ctx(), srv1, appA, []string{typed}))
+	e.uc.OnState(e.ctx(), srv1, report(1, publishes(appA, to(typed, 20001))))
+	if h := e.claims(org1)[blog]; h.Port != 20001 {
+		t.Fatalf("claim = %+v", h)
+	}
+	e.must(e.uc.EndGraceTunnel(e.ctx(), srv1, appA, []string{typed}))
+	e.uc.OnState(e.ctx(), srv1, report(2, publishes(appA)))
+	if h := e.claims(org1)[blog]; h.Removing {
+		t.Fatal("a kept hostname lost its grace")
+	}
+}
+
 func TestClaimAllOrNone(t *testing.T) {
 	e := newEnv(t)
 	e.must(e.uc.ClaimTunnel(e.ctx(), srv3, appB, []string{shop}))
@@ -198,14 +214,14 @@ func TestReplace(t *testing.T) {
 	zoneID := e.connect()
 	e.must(e.uc.ClaimTunnel(e.ctx(), srv1, appA, []string{blog}))
 	a := model.DNSRecord{ID: "r1", Type: "A", Name: blog, Content: "203.0.113.7", Comment: "mine", ModifiedOn: "2026-01-01T00:00:00Z"}
-	aaaa := model.DNSRecord{ID: "r2", Type: "AAAA", Name: blog, Content: "2001:db8::7", ModifiedOn: "2026-01-01T00:00:01Z"}
+	txt := model.DNSRecord{ID: "r2", Type: "TXT", Name: blog, Content: "made up", ModifiedOn: "2026-01-01T00:00:01Z"}
 	replace := func(shown ...model.DNSRecord) error { return e.uc.Replace(e.ctx(), org1, srv1, blog, shown) }
 	refusedWith(t, replace(a), "changed meanwhile") // no conflict
 
-	e.made(srv1, "t1", model.CloudflareHostname{Hostname: blog, ZoneID: zoneID, State: model.HostnameConflict, Conflict: []model.DNSRecord{a, aaaa}})
+	e.made(srv1, "t1", model.CloudflareHostname{Hostname: blog, ZoneID: zoneID, State: model.HostnameConflict, Conflict: []model.DNSRecord{a, txt}})
 	edited := a
-	edited.Content = "203.0.113.8"
-	for _, shown := range [][]model.DNSRecord{nil, {a}, {a, a}, {edited, aaaa}, {a, aaaa, a}} {
+	edited.Type, edited.Content = "CNAME", "old.example.org"
+	for _, shown := range [][]model.DNSRecord{nil, {a}, {a, a}, {edited, txt}, {a, txt, a}} {
 		refusedWith(t, replace(shown...), "changed meanwhile")
 	}
 	if h := e.claims(org1)[blog]; h.Replace != nil {
@@ -214,11 +230,11 @@ func TestReplace(t *testing.T) {
 	shown := a
 	shown.Comment = "sent by a client"
 	e.woken()
-	e.must(replace(aaaa, shown))
-	if h := e.claims(org1)[blog]; !reflect.DeepEqual(h.Replace, []model.DNSRecord{a, aaaa}) || !e.due(srv1) || !e.woken() {
+	e.must(replace(txt, shown))
+	if h := e.claims(org1)[blog]; !reflect.DeepEqual(h.Replace, []model.DNSRecord{a, txt}) || !e.due(srv1) || !e.woken() {
 		t.Fatalf("claim = %+v", h)
 	}
-	if err := e.uc.Replace(e.ctx(), org1, srv3, blog, []model.DNSRecord{a, aaaa}); !errors.Is(err, model.ErrNotFound) {
+	if err := e.uc.Replace(e.ctx(), org1, srv3, blog, []model.DNSRecord{a, txt}); !errors.Is(err, model.ErrNotFound) {
 		t.Fatalf("another server: %v", err)
 	}
 }

@@ -142,6 +142,22 @@ func TestStrayConnectorIsRemoved(t *testing.T) {
 	}
 }
 
+// After a forced disconnect the old connector may still lead to the held
+// ports: they are acknowledged only once it is gone.
+func TestStrayConnectorHoldsBackTheAcknowledgement(t *testing.T) {
+	e := newEnv(t)
+	st := held(1, 20001)
+	st.TunnelID, st.Container = "t1", command.TunnelContainerUnmanaged
+	e.uc.OnState(e.ctx(), srv1, st)
+	e.idle()
+	e.uc.OnState(e.ctx(), srv1, held(2, 20001))
+	e.idle()
+	want := []command.TunnelSetRequest{{Remove: "t1"}, {Ack: command.TunnelAck{Epoch: 1, Seq: 2}}}
+	if got := e.sets(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("sent %+v, want %+v", got, want)
+	}
+}
+
 func TestOneTunnelSetAtATime(t *testing.T) {
 	e := newEnv(t)
 	e.out.hold = true
@@ -195,6 +211,14 @@ func TestUnmanagedConnectorAsksForAPass(t *testing.T) {
 	if want := []int{0, 1, 2, 4, 8}; !reflect.DeepEqual(due, want) {
 		t.Errorf("passes at %v, want %v", due, want)
 	}
+
+	// The very same report again counts like a new one.
+	e.pass(time.Hour)
+	seq--
+	if !state(command.TunnelContainerUnmanaged) {
+		t.Error("a repeated report asked for nothing")
+	}
+	e.worker(srv1, nil)
 
 	// Answered: the next loss starts over.
 	if state(command.TunnelContainerRunning) || !state(command.TunnelContainerUnmanaged) {

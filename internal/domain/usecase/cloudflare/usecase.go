@@ -399,9 +399,8 @@ func (u *UseCase) checkStrands(ctx context.Context, orgID string, account Accoun
 			seen = slices.ContainsFunc(zones, func(z model.CloudflareZone) bool { return strings.EqualFold(z.Name, name) })
 		} else {
 			// Its name is not known any more.
-			seen = slices.ContainsFunc(zones, func(z model.CloudflareZone) bool {
-				return strings.HasSuffix("."+strings.ToLower(h.Hostname), "."+strings.ToLower(z.Name))
-			})
+			_, reason := model.ZoneFor(zones, h.Hostname)
+			seen = reason == ""
 		}
 		if seen {
 			continue

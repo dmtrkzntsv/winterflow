@@ -182,6 +182,31 @@ func TestStrandedRecordOfAnUnknownDomain(t *testing.T) {
 	refusedWith(t, err, "the domain of "+blog)
 }
 
+// A domain further up does not stand in for the one the record is in.
+func TestStrandedRecordOfACloserDomain(t *testing.T) {
+	const deep = "a.sub.example.com"
+	r := newRig(t)
+	r.cf.AddZone("sub.example.com")
+	r.connect()
+	r.save(srv1, appA, to(deep, 20001))
+	r.settle()
+	r.wantStatus(srv1, deep, StatusLive)
+	if h := r.claims(org1)[deep]; h.RecordID == "" {
+		t.Fatalf("claim %+v", h)
+	}
+	c := r.conn()
+	zones := slices.DeleteFunc(slices.Clone(c.Zones), func(z model.CloudflareZone) bool { return z.Name == "sub.example.com" })
+	if ok, err := r.repo.SetZones(r.ctx(), org1, c.TokenEncrypted, zones, r.clock()); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	r.cf.RemoveZone("sub.example.com")
+	_, err := r.uc.Connect(r.ctx(), org1, r.cf.ReissueToken(), "")
+	if !errors.Is(err, ErrStrands) {
+		t.Fatalf("err = %v", err)
+	}
+	refusedWith(t, err, "the domain of "+deep)
+}
+
 // A domain that was removed and added again has another id, and no pass moves
 // its records while the token is refused: the new token has to be taken.
 func TestConnectAfterDomainWasAddedAgain(t *testing.T) {

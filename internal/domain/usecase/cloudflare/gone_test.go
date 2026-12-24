@@ -424,6 +424,32 @@ func TestLostTunnelIsNotPublishedAgain(t *testing.T) {
 	r.wantLive(srv1, blog, 20001)
 }
 
+// The same, and the agent is offline at the next pass, which has no reason to
+// ask for the tunnel again.
+func TestLostTunnelIsNotPublishedAgainOffline(t *testing.T) {
+	r := published(t)
+	r.must(r.api.DeleteTunnel(r.ctx(), r.cf.Token, r.cf.AccountID, r.tunnelRow(srv1).TunnelID))
+	r.agents[srv1].lose(true)
+	r.take()
+	r.cf.Fail("DELETE /accounts", 1000, 500)
+	r.round()
+	if did := r.take(); !slices.Contains(did, "delete record") {
+		t.Fatalf("did %q", did)
+	}
+	r.agents[srv1].setOffline(true)
+	for range 10 {
+		r.round()
+	}
+	if did := r.take(); slices.Contains(did, "create record") {
+		t.Errorf("did %q", did)
+	}
+	r.cf.Heal()
+	r.agents[srv1].setOffline(false)
+	r.pass(time.Hour)
+	r.settle()
+	r.wantLive(srv1, blog, 20001)
+}
+
 // The pass that finds the domains changed has the organization's other
 // servers look too.
 func TestChangedDomainsWakeTheOtherServers(t *testing.T) {

@@ -598,6 +598,11 @@ func (p *pass) configure(ctx context.Context) error {
 // be nobody's. The claims keep their ports, as before a first tunnel, and the
 // next pass makes another after the wait of a failure.
 func (p *pass) lost(ctx context.Context) error {
+	// Should this be cut short, no later pass takes the routes as written and
+	// publishes on the dead tunnel.
+	if err := p.setHash(ctx, ""); err != nil {
+		return err
+	}
 	for i := range p.claims {
 		h := &p.claims[i]
 		if !madeRecord(*h) {

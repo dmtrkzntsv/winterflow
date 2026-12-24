@@ -50,8 +50,8 @@ func bootPublishes(t *testing.T, topology string, boot bootFunc) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dbtest.SeedServer(t, conn, org, first) // the standalone's embedded agent reports as this one
-	dbtest.Exec(t, conn, `INSERT INTO servers (server_id, organization_id, name, created_at) VALUES (?, ?, 'box2', '2026-12-15 00:00:00')`, server, org)
+	dbtest.SeedServer(t, conn, org, first) // the oldest server: the standalone's embedded agent reports as this one
+	dbtest.Exec(t, conn, `INSERT INTO servers (server_id, organization_id, name, created_at) VALUES (?, ?, 'box2', '2100-01-01 00:00:00')`, server, org)
 	dbtest.SeedApp(t, conn, app, server, "Blog")
 	if err := conn.Shutdown(); err != nil {
 		t.Fatal(err)

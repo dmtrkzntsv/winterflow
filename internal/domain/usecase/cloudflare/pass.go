@@ -107,20 +107,32 @@ type pass struct {
 	text string
 }
 
-// pass takes the server's lease and does what is to be done for it.
-func (w *worker) pass(ctx context.Context, serverID string) {
+// pass takes the server's lease and does what is to be done for it. ok is
+// false when the database did not answer: the server is due as before.
+func (w *worker) pass(ctx context.Context, serverID string) (ok bool) {
 	u := w.u
 	now := u.now()
-	l, takeover, ok, err := u.d.Repo.Acquire(ctx, serverID, util.GenerateID(), now, now.Add(u.t.Lease))
-	if err != nil || !ok {
-		if err != nil && ctx.Err() == nil {
+	l, takeover, held, err := u.d.Repo.Acquire(ctx, serverID, util.GenerateID(), now, now.Add(u.t.Lease))
+	if err != nil {
+		if ctx.Err() == nil {
 			u.d.Log.Warn("cloudflare: take a server", "error", err, "server_id", serverID)
 		}
-		return
+		return false
 	}
+	if !held {
+		return true
+	}
+	p := &pass{w: w, u: u, l: l, verify: takeover}
+	// The renewals stop before end gives the lease back: one that finds it
+	// gone cancels what is under way.
+	p.end(ctx, p.underLease(ctx))
+	return true
+}
+
+// underLease runs the pass while keep renews its lease.
+func (p *pass) underLease(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	kept := make(chan struct{})
-	p := &pass{w: w, u: u, l: l, verify: takeover}
 	go func() {
 		defer close(kept)
 		p.keep(ctx, cancel)
@@ -129,10 +141,10 @@ func (w *worker) pass(ctx context.Context, serverID string) {
 		cancel()
 		<-kept
 	}()
-	if err = p.load(ctx); err == nil {
-		err = p.run(ctx)
+	if err := p.load(ctx); err != nil {
+		return err
 	}
-	p.end(ctx, err)
+	return p.run(ctx)
 }
 
 // keep renews the lease while the pass waits for an agent or Cloudflare, and

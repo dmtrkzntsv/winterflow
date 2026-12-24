@@ -2,12 +2,15 @@ package cloudflare
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"winterflow/internal/domain/model"
+	"winterflow/internal/domain/port"
 )
 
 // run starts Run and stops it with the test.
@@ -230,5 +233,33 @@ func TestLeaseIsKept(t *testing.T) {
 	}
 	if len(r.named(blog)) != 0 {
 		t.Error("a record was made after the disconnect")
+	}
+}
+
+// refusingRepo is a database that still reads but no longer writes.
+type refusingRepo struct {
+	port.CloudflareRepository
+	tries atomic.Int64
+}
+
+func (f *refusingRepo) Acquire(context.Context, string, string, time.Time, time.Time) (port.Lease, bool, bool, error) {
+	f.tries.Add(1)
+	return port.Lease{}, false, false, errors.New("the disk is full")
+}
+
+func TestFailingDatabaseIsNotHammered(t *testing.T) {
+	r := newRig(t)
+	r.connect()
+	r.save(srv1, appA, to(blog, 20001))
+	r.report()
+	d := r.deps
+	repo := &refusingRepo{CloudflareRepository: r.deps.Repo}
+	d.Repo, d.Timing = repo, Timing{Tick: time.Hour}
+	r.start(d)
+	r.run()
+	eventually(t, "a try", func() bool { return repo.tries.Load() > 0 })
+	time.Sleep(200 * time.Millisecond)
+	if n := repo.tries.Load(); n != 1 {
+		t.Errorf("%d tries within one wait", n)
 	}
 }

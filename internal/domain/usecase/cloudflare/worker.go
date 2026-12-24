@@ -62,8 +62,9 @@ type worker struct {
 
 	mu   sync.Mutex
 	busy map[string]bool
-	// paused are the organizations Cloudflare limits, until when. A change
-	// ends a server's own wait, never this one.
+	// paused are the organizations Cloudflare limits, or whose servers the
+	// database did not let us take, until when. A change ends a server's own wait,
+	// never this one.
 	paused map[string]time.Time
 	// again is when a server's wait is over.
 	again map[string]time.Time
@@ -166,7 +167,12 @@ func (w *worker) turn(ctx context.Context, org string, servers []string) {
 		if limited || ctx.Err() != nil {
 			return
 		}
-		w.pass(ctx, id)
+		if !w.pass(ctx, id) {
+			// Its servers are still due: without a wait they would be
+			// tried again at once, over and over.
+			w.pause(org, w.u.now().Add(w.u.t.RetryMin))
+			return
+		}
 	}
 }
 

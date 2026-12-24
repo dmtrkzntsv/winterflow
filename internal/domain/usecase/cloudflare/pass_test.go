@@ -1232,3 +1232,49 @@ func TestMayAck(t *testing.T) {
 		}
 	}
 }
+
+// The renewals end before the lease is given back: one that comes later finds
+// no lease, and must not cut off what the pass does last.
+func TestPassEndsAfterItsLease(t *testing.T) {
+	r := published(t)
+	d := r.deps
+	d.Timing = Timing{Renew: time.Millisecond}
+	d.Repo = &hookedRepo{CloudflareRepository: r.deps.Repo, after: map[string]func(){
+		"Finish": func() { time.Sleep(100 * time.Millisecond) },
+	}}
+	r.start(d)
+	if _, err := r.uc.Disconnect(r.ctx(), org1, false); err != nil {
+		t.Fatal(err)
+	}
+	r.w.look(context.Background()) // no sweep
+	r.w.wait()
+	if c, err := r.uc.connection(r.ctx(), org1); c != nil || err != nil {
+		t.Errorf("connection %+v, %v", c, err)
+	}
+}
+
+// A token refused in a pass that began before the disconnect does not end the
+// disconnect.
+func TestRefusedWhileDisconnectBegins(t *testing.T) {
+	r := published(t)
+	r.save(srv1, appA, to(blog, 20001), to(shop, 20002))
+	r.report()
+	reached := false
+	r.onCloudflare(func(string, string) {
+		if reached {
+			return
+		}
+		reached = true
+		r.cf.RevokeAs(401, 1000)
+		if _, err := r.uc.Disconnect(context.Background(), org1, false); err != nil {
+			t.Error(err)
+		}
+	})
+	r.look()
+	if c := r.conn(); !reached || c.State != model.CloudflareConnDisconnecting || c.Error == "" {
+		t.Errorf("reached %v, connection %+v", reached, c)
+	}
+	if !r.due(srv1) {
+		t.Error("nothing goes on with the disconnect")
+	}
+}

@@ -41,6 +41,7 @@ const (
 	tunnelProblemSource     = "tunnel"
 	problemTunnelStart      = "tunnel.start"
 	problemTunnelConnection = "tunnel.connection"
+	problemTunnelPorts      = "tunnel.ports"
 
 	// tunnelEventInterval is how often tunnel.state is sent unchanged;
 	// tunnelFastInterval how often the connector is asked for tunnelFastFor
@@ -71,6 +72,10 @@ const (
 // tunnelNoConnectionText is tunnel.connection's message.
 const tunnelNoConnectionText = "The Cloudflare Tunnel connector runs, but has had no connection to Cloudflare for two minutes. " +
 	"Allow outgoing connections to port 7844 (TCP and UDP)."
+
+// tunnelPortsText is tunnel.ports' message, there while AllPorts is held.
+const tunnelPortsText = "Winterflow lost its record of this server's Cloudflare Tunnel, so apps can't be given new ports until it has checked which ones Cloudflare still uses. " +
+	"Check the Cloudflare connection in Settings."
 
 // TunnelDocker is the orchestrator as the tunnel service uses it.
 type TunnelDocker interface {
@@ -103,11 +108,14 @@ type TunnelDeps struct {
 // first of the latest unbroken run of reports in which all of them
 // were read and none publishes on it (0: there is none). Port
 // dockercompose.AllPorts stands for every port: the state was lost, and Epoch
-// and Seq name the first report since.
+// and Seq name the first report since. Named: only the connector's
+// configuration named the port when AllPorts ended, so an app that can't be
+// read may be behind it, which no acknowledgement is about.
 type tunnelPort struct {
 	Port  int      `json:"port"`
 	Apps  []string `json:"apps"`
 	Name  string   `json:"name"`
+	Named bool     `json:"named,omitempty"`
 	Epoch int64    `json:"epoch"`
 	Seq   int64    `json:"seq"`
 }
@@ -216,6 +224,7 @@ func NewTunnelService(d TunnelDeps) *TunnelService {
 		s.container = command.TunnelContainerStarting
 	}
 	s.holdLocked()
+	s.problemsLocked()
 	return s
 }
 
@@ -258,10 +267,25 @@ func (s *TunnelService) load() (f tunnelFile) {
 		f.holdAll()
 		return f
 	}
-	if f.Token == "" || !dockercompose.ValidTunnelID(f.TunnelID) {
-		f.TunnelID, f.Token, f.Image, f.MetricsPort = "", "", "", 0 // of no use without one another
+	if f.TunnelID != "" || f.Token != "" {
+		if _, err := s.openToken(f.Token); err != nil || !dockercompose.ValidTunnelID(f.TunnelID) {
+			s.d.Log.Error("the stored tunnel can't be used on this server any more; waiting for its token", "tunnel_id", f.TunnelID)
+			f.dropTunnel()
+		}
 	}
 	return f
+}
+
+// dropTunnel forgets a tunnel whose token can't be used, so the reports ask
+// for another. What a lost state holds waits for an acknowledgement of a
+// later report: the tunnel is still there, and so are its routes.
+func (f *tunnelFile) dropTunnel() {
+	f.TunnelID, f.Token, f.Image, f.MetricsPort = "", "", "", 0
+	for i := range f.Ports {
+		if p := &f.Ports[i]; p.Named || p.Port == dockercompose.AllPorts {
+			p.Epoch, p.Seq = 0, 0
+		}
+	}
 }
 
 // holdAll holds every port: the state was lost.
@@ -345,7 +369,9 @@ func (s *TunnelService) Set(ctx context.Context, in command.TunnelSetRequest) er
 			return errors.New("invalid tunnel id")
 		}
 	}
-	s.noteAck(in.Ack)
+	if in.TunnelID == "" {
+		s.noteAck(in.Ack)
+	} // else once the tunnel is stored: see runTunnel
 	if in.TunnelID == "" && in.Remove == "" {
 		return nil
 	}
@@ -369,7 +395,7 @@ func (s *TunnelService) Set(ctx context.Context, in command.TunnelSetRequest) er
 		}
 	}
 	if in.TunnelID != "" {
-		return s.runTunnel(ctx, in.TunnelID, in.Token)
+		return s.runTunnel(ctx, in.TunnelID, in.Token, in.Ack)
 	}
 	return nil
 }
@@ -379,14 +405,15 @@ func (s *TunnelService) Set(ctx context.Context, in command.TunnelSetRequest) er
 // acknowledgement would otherwise be newer than every report.
 func (s *TunnelService) noteAck(a command.TunnelAck) {
 	s.mu.Lock()
-	made := a.Epoch < s.file.Epoch || a.Epoch == s.file.Epoch && a.Seq <= s.seq
-	newer := made && s.ack.Before(a)
-	if newer {
-		s.ack = a
-	}
+	s.noteAckLocked(a)
 	s.mu.Unlock()
-	if newer {
-		wake(s.wakeup)
+	wake(s.wakeup)
+}
+
+func (s *TunnelService) noteAckLocked(a command.TunnelAck) {
+	made := a.Epoch < s.file.Epoch || a.Epoch == s.file.Epoch && a.Seq <= s.seq
+	if made && s.ack.Before(a) {
+		s.ack = a
 	}
 }
 
@@ -451,8 +478,10 @@ func (s *TunnelService) removeToken() error {
 }
 
 // runTunnel makes tunnel id with its encrypted token the server's, now,
-// whatever wait an earlier failure left.
-func (s *TunnelService) runTunnel(ctx context.Context, id, ciphertext string) error {
+// whatever wait an earlier failure left. The acknowledgement counts from the
+// moment the tunnel is stored: with neither a tunnel nor a connector it would
+// end the hold on every port, though the connector still to come has routes.
+func (s *TunnelService) runTunnel(ctx context.Context, id, ciphertext string, ack command.TunnelAck) error {
 	token, err := s.openToken(ciphertext)
 	if err != nil {
 		return err
@@ -463,6 +492,7 @@ func (s *TunnelService) runTunnel(ctx context.Context, id, ciphertext string) er
 	same := ok && state == "running" && label == id && s.file.TunnelID == id && s.file.Image == dockercompose.ConnectorImage &&
 		string(onDisk) == token && s.startErr == "" && !s.noConnectionLocked()
 	s.file.TunnelID, s.file.Token = id, ciphertext
+	s.noteAckLocked(ack)
 	if s.file.Unsure {
 		s.file.holdAll() // the container that could tell is replaced now
 	}
@@ -570,11 +600,22 @@ func (s *TunnelService) resume(ctx context.Context) error {
 }
 
 // outcome runs a start and keeps its failure as the problem tunnel.start.
-// It stays there until the connector answers.
+// It stays there until the connector answers. A stored token that can't be
+// decrypted any more is dropped instead: the reports ask for another.
 func (s *TunnelService) outcome(ctx context.Context, fn func() error) error {
 	err := fn()
 	if err == nil {
 		return nil
+	}
+	if errors.Is(err, errTunnelToken) {
+		s.d.Log.Error("the stored tunnel token can't be decrypted on this server any more; waiting for another")
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.file.dropTunnel()
+		s.startErr, s.attempts, s.nextTry = "", 0, time.Time{}
+		_ = s.saveLocked()
+		s.problemsLocked()
+		return err
 	}
 	var text string
 	switch {
@@ -582,8 +623,6 @@ func (s *TunnelService) outcome(ctx context.Context, fn func() error) error {
 		text = "A container named winterflow-cloudflared exists that Winterflow did not create. Remove or rename it."
 	case errors.Is(err, dockercompose.ErrRootlessDocker):
 		text = "Cloudflare Tunnel does not work with rootless Docker."
-	case errors.Is(err, errTunnelToken):
-		text = "The tunnel token could not be decrypted on this server. Connect the Cloudflare account again."
 	default:
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			err = fmt.Errorf("it took longer than %d minutes: %w", int(tunnelSetBound.Minutes()), err)
@@ -625,7 +664,7 @@ func (s *TunnelService) saveLocked() error {
 func (s *TunnelService) holdLocked() {
 	held := make(map[int]string, len(s.file.Ports)+1)
 	if s.file.Unsure {
-		held[dockercompose.AllPorts] = ""
+		held[dockercompose.AwaitDocker] = ""
 	}
 	for _, p := range s.file.Ports {
 		held[p.Port] = p.Name
@@ -667,6 +706,7 @@ func (s *TunnelService) trackLocked(apps []command.TunnelApp, gone []string, rep
 				p.Apps = append(p.Apps, a)
 			}
 		}
+		p.Named = false
 	}
 	// A marked app that was read is there after all.
 	s.file.Deleting = slices.DeleteFunc(s.file.Deleting, func(a string) bool { return read[a] })
@@ -691,8 +731,9 @@ func (s *TunnelService) trackLocked(apps []command.TunnelApp, gone []string, rep
 // AllPorts ends after an acknowledgement too: without a stored tunnel once
 // there is no connector, else once the stored tunnel's applied configuration
 // was read. The ports it names are held from then on, since an app that can't
-// be read may be behind them; report, which is about to be sent, has none of
-// them.
+// be read may be behind them (Named); report, which is about to be sent, has
+// none of them. While a tunnel is stored, a missing container ends neither:
+// the next one applies the same configuration.
 func (s *TunnelService) releaseLocked(ack command.TunnelAck, gone bool, applied *appliedConfig, report command.TunnelAck) {
 	var named []int
 	s.file.Ports = slices.DeleteFunc(s.file.Ports, func(p tunnelPort) bool {
@@ -701,7 +742,7 @@ func (s *TunnelService) releaseLocked(ack command.TunnelAck, gone bool, applied 
 		}
 		all := p.Port == dockercompose.AllPorts
 		switch {
-		case gone && (!all || s.file.TunnelID == ""):
+		case gone && (!all && !p.Named || s.file.TunnelID == ""):
 			return true
 		case applied == nil || applied.anyPort:
 			return false
@@ -713,7 +754,7 @@ func (s *TunnelService) releaseLocked(ack command.TunnelAck, gone bool, applied 
 	})
 	for _, port := range named {
 		if !slices.ContainsFunc(s.file.Ports, func(p tunnelPort) bool { return p.Port == port }) {
-			s.file.Ports = append(s.file.Ports, tunnelPort{Port: port, Epoch: report.Epoch, Seq: report.Seq})
+			s.file.Ports = append(s.file.Ports, tunnelPort{Port: port, Named: true, Epoch: report.Epoch, Seq: report.Seq})
 		}
 	}
 	slices.SortFunc(s.file.Ports, func(a, b tunnelPort) int { return a.Port - b.Port })
@@ -947,13 +988,15 @@ func (s *TunnelService) pass(ctx context.Context, sink EventSink, always bool) (
 	if !known && s.seenGen == s.opGen {
 		seen = s.seen // a docker ps that failed says nothing; good for the report only
 	}
-	if err := s.saveLocked(); err != nil {
-		// Nothing is reported that is not on disk; the ports stay held in
-		// memory. Tried again within the minute.
+	err := s.saveLocked()
+	// Even when that failed: a port let go of here is held again after a
+	// restart, and one that is new is held already.
+	s.holdLocked()
+	if err != nil {
+		// Nothing is reported that is not on disk. Tried again within the minute.
 		s.mu.Unlock()
 		return nil
 	}
-	s.holdLocked()
 	st := s.stateLocked(report, state, known, settled, seen)
 	if settled {
 		fix = s.dueLocked(ctx, label, state, known)
@@ -1043,6 +1086,11 @@ func (s *TunnelService) problemsLocked() {
 	start, connection := s.errorsLocked()
 	set(problemTunnelStart, start)
 	set(problemTunnelConnection, connection)
+	ports := ""
+	if slices.ContainsFunc(s.file.Ports, func(p tunnelPort) bool { return p.Port == dockercompose.AllPorts }) {
+		ports = tunnelPortsText
+	}
+	set(problemTunnelPorts, ports)
 }
 
 func (s *TunnelService) errorsLocked() (start, connection string) {

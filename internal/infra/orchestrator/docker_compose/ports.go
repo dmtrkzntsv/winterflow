@@ -134,7 +134,7 @@ func (r *Repository) syncPorts(appID, dir string, entries []xwinterflow.Expose, 
 			return fmt.Errorf("%w: %s: port %d is used by the app %s", ErrPortTaken, e.ID(), pin.Host, r.appName(r.appDataDir(other), other))
 		}
 		if name, held := r.heldLocked(pin.Host, appID, e.ID()); held {
-			return errPortHeld(e.ID(), pin.Host, name)
+			return r.errPortHeldLocked(e.ID(), pin.Host, name)
 		}
 		if used[pin.Host] {
 			return fmt.Errorf("%w: two entries are pinned to port %d", model.ErrPortsInvalid, pin.Host)
@@ -182,10 +182,10 @@ func (r *Repository) syncPorts(appID, dir string, entries []xwinterflow.Expose, 
 				host = port
 			}
 		}
-		if _, all := r.heldPorts[AllPorts]; host == 0 && all {
-			return fmt.Errorf("%s: ports can't be given out until Winterflow has checked which ones Cloudflare still uses; try again in a few minutes", e.ID())
-		}
 		if host == 0 {
+			if err := r.errAllHeldLocked(e.ID()); err != nil {
+				return err
+			}
 			return fmt.Errorf("%s: no free port left in the app port range %d-%d; widen it in the server's Settings, Agent, App ports", e.ID(), low, high)
 		}
 		next[e.ID()] = model.PortAllocation{Host: host}

@@ -39,6 +39,10 @@ const (
 // is not known.
 const AllPorts = 0
 
+// AwaitDocker, as a key of SetHeldPorts, holds every port until Docker
+// answered: only then is it known whether any has to be held.
+const AwaitDocker = -1
+
 var (
 	// ErrForeignContainer: the connector's name belongs to a container
 	// Winterflow did not create. It is never touched.
@@ -404,8 +408,8 @@ func (r *Repository) removeAppDir(appID string) error {
 // SetHeldPorts replaces the ports that may not be given out, each with the
 // name of the app to show: Cloudflare may still route that app's hostname to
 // them. The expose entry that has a held port now keeps it; nothing else
-// gets it, not even another entry of the same app. The key AllPorts holds
-// every port.
+// gets it, not even another entry of the same app. The keys AllPorts and
+// AwaitDocker hold every port.
 func (r *Repository) SetHeldPorts(ports map[int]string) {
 	r.portMu.Lock()
 	defer r.portMu.Unlock()
@@ -422,13 +426,29 @@ func (r *Repository) heldLocked(host int, appID, entry string) (name string, hel
 		return "", false
 	}
 	if name, held = r.heldPorts[host]; !held {
-		name, held = r.heldPorts[AllPorts]
+		return "", r.errAllHeldLocked(entry) != nil
 	}
 	return name, held
 }
 
-// errPortHeld refuses a pin on a held port.
-func errPortHeld(entry string, port int, name string) error {
+// errAllHeldLocked says why every port is held; nil when that is not so.
+func (r *Repository) errAllHeldLocked(entry string) error {
+	if _, ok := r.heldPorts[AwaitDocker]; ok {
+		return fmt.Errorf("%s: ports can't be given out yet: Winterflow is waiting for Docker to answer; try again once Docker runs", entry)
+	}
+	if _, ok := r.heldPorts[AllPorts]; ok {
+		return fmt.Errorf("%s: ports can't be given out until Winterflow has checked which ones Cloudflare still uses; check the Cloudflare connection in Settings", entry)
+	}
+	return nil
+}
+
+// errPortHeldLocked refuses a pin on a held port.
+func (r *Repository) errPortHeldLocked(entry string, port int, name string) error {
+	if _, own := r.heldPorts[port]; !own {
+		if err := r.errAllHeldLocked(entry); err != nil {
+			return err
+		}
+	}
 	if name == "" {
 		return fmt.Errorf("%w: %s: port %d may still be used by a Cloudflare hostname; try again in a few minutes", ErrPortTaken, entry, port)
 	}

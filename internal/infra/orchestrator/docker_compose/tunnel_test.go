@@ -376,16 +376,21 @@ func TestRollbackDoesNotTakeAHeldPort(t *testing.T) {
 }
 
 func TestAllPortsHeld(t *testing.T) {
-	r, _ := portRepo(t)
-	mustSave(t, r, "app-1", tunnelCompose, "")
-	r.SetHeldPorts(map[int]string{AllPorts: ""})
-	mustSave(t, r, "app-1", tunnelCompose, "") // keeps what it has
-	if _, err := r.saveWithoutDeploy(exposePayload("app-2", tunnelCompose, "")); err == nil || !strings.Contains(err.Error(), "Cloudflare") {
-		t.Fatalf("allocation: %v", err)
-	}
-	_, err := r.saveWithoutDeploy(exposePayload("app-3", tunnelCompose, `"ports":{"web:8080/http":{"host":31005,"pinned":true}}`))
-	if !errors.Is(err, ErrPortTaken) {
-		t.Fatalf("pin: %v", err)
+	for key, want := range map[int]string{
+		AllPorts:    "check the Cloudflare connection in Settings",
+		AwaitDocker: "waiting for Docker to answer; try again once Docker runs",
+	} {
+		r, _ := portRepo(t)
+		mustSave(t, r, "app-1", tunnelCompose, "")
+		r.SetHeldPorts(map[int]string{key: ""})
+		mustSave(t, r, "app-1", tunnelCompose, "") // keeps what it has
+		for _, extra := range []string{"", `"ports":{"web:8080/http":{"host":31005,"pinned":true}}`} {
+			_, err := r.saveWithoutDeploy(exposePayload("app-2", tunnelCompose, extra))
+			if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "few minutes") ||
+				key == AwaitDocker && strings.Contains(err.Error(), "Cloudflare") {
+				t.Fatalf("%d, %q: %v", key, extra, err)
+			}
+		}
 	}
 }
 

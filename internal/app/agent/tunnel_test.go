@@ -213,6 +213,7 @@ type tunnelFixture struct {
 	events  []command.TunnelState
 	raw     bytes.Buffer
 	sinkErr error
+	keyLost bool // no token can be decrypted
 }
 
 func newTunnelFixture(t *testing.T) *tunnelFixture {
@@ -230,7 +231,7 @@ func (f *tunnelFixture) restart() {
 	f.svc = NewTunnelService(TunnelDeps{
 		Dir: f.dir, Docker: f.docker, Board: f.board, Log: log,
 		Decrypt: func(s string) (string, error) {
-			if tok, ok := strings.CutPrefix(s, "enc:"); ok {
+			if tok, ok := strings.CutPrefix(s, "enc:"); ok && !f.keyLost {
 				return tok, nil
 			}
 			return "", errors.New("bad ciphertext " + s)
@@ -600,7 +601,7 @@ func lostState(t *testing.T, spoil func(dir string) error) *tunnelFixture {
 	f.docker.held = nil
 	f.docker.apps, f.docker.incomplete = []command.TunnelApp{appWith("a", blog)}, true
 	f.restart()
-	if !slices.Contains(f.docker.heldPorts(), dockercompose.AllPorts) {
+	if held := f.docker.heldPorts(); !slices.Contains(held, dockercompose.AllPorts) && !slices.Contains(held, dockercompose.AwaitDocker) {
 		t.Fatalf("held at start = %v", f.docker.heldPorts())
 	}
 	return f
@@ -681,9 +682,12 @@ func TestFirstStart(t *testing.T) {
 	f := newTunnelFixture(t)
 	f.docker.unknown = true
 	f.restart()
-	f.wantHeld("not known", noHeld, 0)
+	f.wantHeld("not known", noHeld, dockercompose.AwaitDocker)
 	f.restart()
-	f.wantHeld("not known, restarted", noHeld, 0)
+	f.wantHeld("not known, restarted", noHeld, dockercompose.AwaitDocker)
+	if f.problem("tunnel.ports") != "" {
+		t.Fatal("a first start is no lost state")
+	}
 	if got := f.svc.nextLook(time.Minute); got > time.Second {
 		t.Fatalf("looks again after %s", got)
 	}
@@ -692,6 +696,182 @@ func TestFirstStart(t *testing.T) {
 	if got := f.svc.nextLook(time.Minute); got != time.Minute {
 		t.Fatalf("looks again after %s", got)
 	}
+}
+
+// An unwritable folder holds no port on a server that never had a tunnel.
+func TestFirstStartWithAnUnwritableFolder(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes anywhere")
+	}
+	f := newTunnelFixture(t)
+	if err := os.MkdirAll(f.dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(f.dir, 0o700) })
+	f.restart()
+	f.tick(true)
+	if held := f.docker.heldPorts(); len(held) != 0 {
+		t.Fatalf("held = %v", held)
+	}
+	if len(f.events) != 0 || !strings.Contains(f.problem("tunnel.start"), "can't be saved") {
+		t.Fatalf("events %+v, problem %q", f.events, f.problem("tunnel.start"))
+	}
+	if err := os.Chmod(f.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if f.tick(false); len(f.events) != 1 || f.problem("tunnel.start") != "" {
+		t.Fatalf("events %+v, problem %q", f.events, f.problem("tunnel.start"))
+	}
+}
+
+// An acknowledgement that comes with a tunnel counts only once that tunnel
+// is stored: before, there is neither a tunnel nor a connector, which would
+// end the hold on every port.
+func TestAckComesAfterItsTunnel(t *testing.T) {
+	for name, set := range map[string]func(f *tunnelFixture, in command.TunnelSetRequest) error{
+		"a token that can't be read": func(f *tunnelFixture, in command.TunnelSetRequest) error {
+			in.Token = "spoiled"
+			return f.svc.Set(context.Background(), in)
+		},
+		"still waiting": func(f *tunnelFixture, in command.TunnelSetRequest) error {
+			f.svc.ops <- struct{}{}
+			defer func() { <-f.svc.ops }()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+			defer cancel()
+			return f.svc.Set(ctx, in)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := lostState(t, spoilState["broken"])
+			f.docker.label, f.docker.state = "", ""
+			st := f.tick(true)
+			in := run1
+			in.Ack = command.TunnelAck{Epoch: st.Epoch, Seq: st.Seq}
+			if set(f, in) == nil {
+				t.Fatal("no error")
+			}
+			f.wantHeld("not taken", []int{0}, 0, 20013)
+			f.metrics.set(readyJSON(4), appliedJSON(3, blog, other))
+			f.set(in)
+			f.tick(true)
+			f.wantHeld("taken", []int{20020}, 20013, 20020)
+		})
+	}
+}
+
+// What only a lost state holds outlives the connector's container: one made
+// anew applies the same configuration, and no acknowledged report was about
+// the app behind it.
+func TestLostStateHoldsOutliveTheContainer(t *testing.T) {
+	vanish := func(d *fakeTunnelDocker) { d.label, d.state, d.startErr = "", "", errors.New("no") }
+	for _, keyLost := range []bool{false, true} {
+		f := lostState(t, spoilState["broken"])
+		st := f.tick(true)
+		in := run1
+		in.Ack = command.TunnelAck{Epoch: st.Epoch, Seq: st.Seq}
+		f.metrics.set(readyJSON(4), appliedJSON(0))
+		f.set(in) // nothing applied yet: every port is held
+		f.keyLost = keyLost
+		f.docker.set(vanish)
+		f.tick(true)
+		f.wantHeld("all", []int{0}, 0, 20013)
+
+		f.keyLost = false
+		f.docker.set(func(d *fakeTunnelDocker) { d.startErr = nil })
+		f.metrics.set(readyJSON(4), appliedJSON(3, blog, other))
+		st = f.tick(true)
+		in.Token, in.Ack = "enc:bmV3", command.TunnelAck{Epoch: st.Epoch, Seq: st.Seq}
+		f.set(in)
+		f.tick(true)
+		f.ack(f.tick(true))
+		f.wantHeld("named", []int{20020}, 20013, 20020)
+		f.keyLost = keyLost
+		f.docker.set(vanish)
+		f.tick(true)
+		f.wantHeld("named, without a container", []int{20020}, 20013, 20020)
+		st = f.tick(true)
+		f.set(command.TunnelSetRequest{Remove: "t-1", Ack: command.TunnelAck{Epoch: st.Epoch, Seq: st.Seq}})
+		f.wantHeld("removed", noHeld, 20013)
+	}
+}
+
+// As long as a lost state holds every port, the board says what to do.
+func TestLostStateIsAProblem(t *testing.T) {
+	f := lostState(t, spoilState["broken"])
+	if !strings.Contains(f.problem("tunnel.ports"), "Cloudflare connection in Settings") {
+		t.Fatalf("at start: %q", f.problem("tunnel.ports"))
+	}
+	st := f.tick(true)
+	if f.problem("tunnel.ports") == "" {
+		t.Fatal("gone after a report")
+	}
+	in := run1
+	in.Ack = command.TunnelAck{Epoch: st.Epoch, Seq: st.Seq}
+	f.set(in)
+	f.tick(true)
+	if p := f.problem("tunnel.ports"); p != "" {
+		t.Fatalf("settled: %q", p)
+	}
+	f = lostState(t, os.RemoveAll) // known only once Docker answered
+	if f.problem("tunnel.ports") != "" {
+		t.Fatal("before Docker answered")
+	}
+	if f.tick(true); f.problem("tunnel.ports") == "" {
+		t.Fatal("no problem")
+	}
+}
+
+// A stored token this server can't decrypt any more is none: the agent
+// reports what makes the API send another.
+func TestUndecryptableStoredToken(t *testing.T) {
+	want := func(t *testing.T, st command.TunnelState, id, container string) {
+		t.Helper()
+		if st.TunnelID != id || st.Container != container {
+			t.Fatalf("state = %+v", st)
+		}
+	}
+	taken := func(t *testing.T, f *tunnelFixture) {
+		t.Helper()
+		f.keyLost = false
+		f.set(run1)
+		want(t, f.tick(true), "t-1", command.TunnelContainerRunning)
+	}
+	t.Run("beside its connector", func(t *testing.T) {
+		f := newTunnelFixture(t)
+		f.set(run1)
+		f.tick(true)
+		f.keyLost = true
+		f.restart()
+		want(t, f.tick(true), "t-1", command.TunnelContainerUnmanaged)
+		taken(t, f)
+		if len(f.docker.starts) != 2 {
+			t.Fatalf("%d starts", len(f.docker.starts))
+		}
+	})
+	t.Run("without a connector", func(t *testing.T) {
+		f := newTunnelFixture(t)
+		f.set(run1)
+		f.tick(true)
+		f.keyLost = true
+		f.docker.label, f.docker.state = "", ""
+		f.restart()
+		want(t, f.tick(true), "", command.TunnelContainerNone)
+		taken(t, f)
+	})
+	t.Run("while the agent runs", func(t *testing.T) {
+		f := newTunnelFixture(t)
+		f.set(run1)
+		f.tick(true)
+		f.keyLost = true
+		f.docker.state = "exited"
+		f.tick(true) // the repair finds out
+		st := f.tick(true)
+		want(t, st, "t-1", command.TunnelContainerUnmanaged)
+		if st.Error != "" || strings.Contains(f.logs.String(), testToken) {
+			t.Fatalf("state %+v", st)
+		}
+		taken(t, f)
+	})
 }
 
 // A stop at each point of a delete.

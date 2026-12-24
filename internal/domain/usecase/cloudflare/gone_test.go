@@ -1,13 +1,17 @@
 package cloudflare
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"winterflow/internal/domain/model"
+	"winterflow/pkg/logger"
 )
 
 // What Cloudflare says is gone, and what only reads like it.
@@ -372,4 +376,109 @@ func TestSilentAgentsHoldNoSlots(t *testing.T) {
 	eventually(t, "published", func() bool { return r.claims(org1)[blog].State == model.HostnameActive })
 	close(block)
 	r.w.wait()
+}
+
+// Waiting for an agent is free, but not without end.
+func TestBusyOrganizationsHaveACeiling(t *testing.T) {
+	r := newRig(t)
+	r.connect()
+	r.save(srv1, appA, to(blog, 20001))
+	r.report()
+	for i := range maxBusy {
+		r.w.busy[strconv.Itoa(i)] = true
+	}
+	r.w.waiting = maxBusy
+	r.look()
+	if row := r.tunnelRow(srv1); row.TunnelID != "" {
+		t.Fatal("one more is worked on")
+	}
+	delete(r.w.busy, "0")
+	r.w.waiting--
+	r.look()
+	if row := r.tunnelRow(srv1); row.TunnelID == "" {
+		t.Fatal("not worked on with room for it")
+	}
+}
+
+// The agent's token shows that the tunnel is gone, and its deletion fails:
+// nothing is made again for the dead tunnel.
+func TestLostTunnelIsNotPublishedAgain(t *testing.T) {
+	r := published(t)
+	dead := r.tunnelRow(srv1).TunnelID
+	r.must(r.api.DeleteTunnel(r.ctx(), r.cf.Token, r.cf.AccountID, dead))
+	r.agents[srv1].lose(true) // so it needs the token again
+	r.take()
+	r.cf.Fail("DELETE /accounts", 1000, 500)
+	for range 10 {
+		r.round()
+	}
+	if did := r.take(); slices.Contains(did, "create record") || !slices.Contains(did, "delete record") {
+		t.Errorf("did %q", did)
+	}
+	if row := r.tunnelRow(srv1); row.TunnelID != dead || row.Attempts == 0 || row.Error == "" {
+		t.Errorf("tunnel %q, attempts %d, error %q", row.TunnelID, row.Attempts, row.Error)
+	}
+	r.cf.Heal()
+	r.pass(time.Hour)
+	r.settle()
+	r.wantLive(srv1, blog, 20001)
+}
+
+// The pass that finds the domains changed has the organization's other
+// servers look too.
+func TestChangedDomainsWakeTheOtherServers(t *testing.T) {
+	r := published(t)
+	r.save(srv3, appB, to("docs.example.com", 20005))
+	r.settle()
+	r.cf.RemoveZone("example.com")
+	zone := r.cf.AddZone("example.com")
+	r.save(srv1, appA, to(blog, 20001), to(shop, 20002))
+	r.settle()
+	r.wantLive(srv3, "docs.example.com", 20005)
+	if h := r.claims(org1)["docs.example.com"]; h.ZoneID != zone {
+		t.Errorf("claim %+v", h)
+	}
+}
+
+// A record given up with its domain is named in the log.
+func TestRecordGoneWithItsDomainIsLogged(t *testing.T) {
+	r := published(t)
+	var logs bytes.Buffer
+	d := r.deps
+	d.Log = &logger.Logger{Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+	r.start(d)
+	zone := r.claims(org1)[blog].ZoneID
+	r.save(srv1, appA)
+	r.cf.RemoveZone("example.com")
+	r.settle()
+	if text := logs.String(); strings.Count(text, "hostname="+blog) != 1 || !strings.Contains(text, "zone_id="+zone) {
+		t.Errorf("log %s", text)
+	}
+}
+
+// The user deletes the records right before they are replaced.
+func TestRecordsChangedMeanwhileSaysSo(t *testing.T) {
+	r := published(t)
+	theirs := r.cf.AddRecord("example.com", model.DNSRecord{Type: "A", Name: shop, Content: "203.0.113.7"})
+	zone := r.claims(org1)[blog].ZoneID
+	r.save(srv1, appA, to(blog, 20001), to(shop, 20002))
+	r.settle()
+	r.must(r.uc.Replace(r.ctx(), org1, srv1, shop, r.wantStatus(srv1, shop, StatusConflict).Conflict))
+	reads := 0
+	r.onCloudflare(func(method, path string) {
+		if method != "GET" || !strings.HasSuffix(path, "/dns_records") {
+			return
+		}
+		if reads++; reads == 2 { // the one right before the batch
+			if err := r.api.DeleteRecord(context.Background(), r.cf.Token, zone, theirs.ID); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	r.look()
+	if h := r.claims(org1)[shop]; !strings.Contains(h.Error, "changed") || strings.Contains(h.Error, "could not be asked") {
+		t.Errorf("after %d reads: claim %+v", reads, h)
+	}
+	r.settle()
+	r.wantLive(srv1, shop, 20002)
 }

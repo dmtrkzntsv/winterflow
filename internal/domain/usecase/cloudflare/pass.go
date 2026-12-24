@@ -32,7 +32,7 @@ var (
 	// errZoneGone: the domain a record is in was removed from Cloudflare.
 	errZoneGone = errors.New("the domain is gone")
 	// errRecordsChanged: the records to replace are not those the user saw.
-	errRecordsChanged = errors.New("the records changed meanwhile")
+	errRecordsChanged = model.Rejected("The DNS records at this name changed while they were being replaced, so Winterflow left them alone. It looks at them again.")
 	// errTunnelLost ends the pass that found the tunnel gone.
 	errTunnelLost = model.Rejected("The server's tunnel was deleted at Cloudflare. Winterflow makes a new one.")
 
@@ -69,12 +69,18 @@ func stored(err error) error {
 	return abandoned{err}
 }
 
+// final is a failure like any other, but no later step may follow it.
+type final struct{ error }
+
+func (e final) Unwrap() error { return e.error }
+
 // ends reports whether err ends the pass; any other holds up one hostname or
 // one step.
 func ends(err error) bool {
 	var gone abandoned
 	var limited cf.RateLimited
-	return errors.As(err, &gone) || errors.As(err, &limited) || errors.Is(err, cf.ErrUnauthorized) ||
+	var last final
+	return errors.As(err, &gone) || errors.As(err, &last) || errors.As(err, &limited) || errors.Is(err, cf.ErrUnauthorized) ||
 		errors.Is(err, errLookAgain) || errors.Is(err, errTunnelLost)
 }
 
@@ -250,7 +256,10 @@ func (p *pass) readZones(ctx context.Context) error {
 			return errLookAgain
 		}
 		p.conn.Zones = mine
-		p.u.notify(ctx, p.t.OrgID, "")
+		// The organization's other servers may have records to move too.
+		if err := p.u.changedOrg(ctx, p.t.OrgID); err != nil {
+			return stored(err)
+		}
 	}
 	p.zones = zones
 	return nil
@@ -647,7 +656,12 @@ func (p *pass) tellAgent(ctx context.Context) error {
 	if needs && p.token != "" && p.configured() {
 		err := p.giveTunnel(ctx)
 		if errors.Is(err, errTunnelGone) {
-			return p.lost(ctx)
+			// The stored routes still read as written: publish would make
+			// the records again, for the dead tunnel.
+			if err := p.lost(ctx); err != nil {
+				return final{err}
+			}
+			return nil
 		}
 		if err != nil {
 			return err
@@ -857,7 +871,11 @@ func (p *pass) failHostname(ctx context.Context, h *model.CloudflareHostname, er
 func (p *pass) unrecord(ctx context.Context, h *model.CloudflareHostname) error {
 	list, err := p.records(ctx, h)
 	if errors.Is(err, errZoneGone) {
-		return p.clearRecord(ctx, h) // with the whole domain
+		// With the whole domain, or the token no longer sees it: then the
+		// record stays, and only this line names it.
+		p.u.d.Log.Warn("cloudflare: a record is given up, its domain is not among the token's any more",
+			"hostname", h.Hostname, "zone_id", h.ZoneID)
+		return p.clearRecord(ctx, h)
 	}
 	if err != nil {
 		return err

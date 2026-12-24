@@ -10,8 +10,11 @@ import (
 )
 
 // maxOrgs bounds the organizations worked on at once, those that only wait for
-// an agent aside.
-const maxOrgs = 16
+// an agent aside; maxBusy bounds them all.
+const (
+	maxOrgs = 16
+	maxBusy = 256
+)
 
 // Run makes the Cloudflare accounts match the claims until ctx is done: a
 // look now, then one on every Wake, once a Tick (the idle cost: two indexed
@@ -152,7 +155,7 @@ func (w *worker) look(ctx context.Context) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, org := range orgs {
-		if _, limited := w.paused[org]; limited || w.busy[org] || len(w.busy)-w.waiting >= maxOrgs {
+		if _, limited := w.paused[org]; limited || w.busy[org] || len(w.busy)-w.waiting >= maxOrgs || len(w.busy) >= maxBusy {
 			continue // looked at again when the pause, its turn or another's ends
 		}
 		w.busy[org] = true

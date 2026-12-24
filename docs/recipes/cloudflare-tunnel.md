@@ -33,6 +33,8 @@ Token**. Give it these three permissions:
 | Zone    | Zone              | Read   |
 
 Limit the token to the account and to the domains you want to publish on.
+Before you take a domain away from the token later, unpublish the addresses on
+it: Winterflow can't remove their DNS records without access.
 
 ### 2. Connect the account
 

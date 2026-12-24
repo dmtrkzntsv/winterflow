@@ -122,13 +122,19 @@ Uninstalling Winterflow does not clean up Cloudflare. Do it in this order:
   settings page no longer lists its addresses, then run
   `install-agent.sh --uninstall` or `--purge`.
 
-Both installers also remove the `winterflow-cloudflared` container, as does
-`install-agent.sh --reenroll`. After a re-enrollment the machine is a new
-server: publish its apps again with **Publish**.
+Both installers also remove the `winterflow-cloudflared` container.
 
-If you uninstalled first, delete by hand in Cloudflare the DNS records with the
-comment `Managed by Winterflow (...)` and the tunnels named `winterflow-...`
-that belong to that server.
+To enroll a machine again, first remove its old server in Winterflow and wait
+until the settings page no longer lists its addresses, then run
+`install-agent.sh --reenroll`. The installer removes the old connector. The
+machine is a new server now: publish its apps again with **Publish**.
+
+If you uninstalled an agent's server before removing it, remove it in
+Winterflow now; that cleans up Cloudflare too. A standalone machine after
+`--uninstall` still has its data: install again and disconnect. After `--purge`,
+delete by hand in Cloudflare the DNS records with the comment
+`Managed by Winterflow (...)` and the tunnels named `winterflow-...` that belong
+to that machine.
 
 If you downgrade a server's agent to a version without tunnel support, its
 addresses stop working until you update it again. Avoid rolling an app back on
@@ -150,7 +156,9 @@ report what differs.
    `Managed by Winterflow (...)`, 16 letters and digits.
 4. **Exact name filters.** With a record `mytest.example.com` already there,
    publishing `test.example.com` reports no conflict and leaves that record
-   alone. A second address on the same server makes no second tunnel.
+   alone. In the API, listing the account's tunnels with `name` set to part of
+   the tunnel's name shows how that filter matches; Winterflow compares the name
+   again itself.
 5. **Comment filter.** In the API, listing DNS records with `comment.exact` set
    to that comment returns that record only. Winterflow reads the comment back
    and does not depend on the filter.
@@ -178,8 +186,8 @@ report what differs.
 
 This way runs `cloudflared` as a regular Winterflow app in front of the
 embedded Caddy ingress. You make the tunnel and its hostnames yourself. Use it
-for what the built-in way does not cover, such as a 32-bit ARM server, a
-wildcard name or the Winterflow UI itself. TLS ends at Cloudflare; the tunnel
+for what the built-in way does not cover, such as a wildcard name or the
+Winterflow UI itself. TLS ends at Cloudflare; the tunnel
 carries traffic to Caddy, and Caddy fans out to your apps by hostname.
 
 ```

@@ -9,7 +9,9 @@ import {
   alertTargetPath,
   channelSummary,
   effective,
+  entryPath,
   formatAlertValue,
+  problemLabel,
   routingText,
   ruleSummary,
   SERVICES,
@@ -147,5 +149,12 @@ describe("sortRules", () => {
       { id: "6", metric: "temperature" },
     ] as const;
     expect(sortRules([...rules]).map((r) => r.id)).toEqual(["3", "1", "5", "4", "2", "6"]);
+  });
+});
+
+describe("tunnel problems", () => {
+  it("are named and lead to the Cloudflare page", () => {
+    expect(problemLabel("settings.tunnel")).toBe("Cloudflare Tunnel");
+    expect(entryPath({ server_id: "s1", app_id: "", metric: "settings.tunnel" })).toBe("/settings/cloudflare");
   });
 });

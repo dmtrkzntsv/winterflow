@@ -184,6 +184,7 @@ const SECTION_LABELS: Record<string, string> = {
   monitoring: "Monitoring",
   ports: "App ports",
   ingress: "Ingress",
+  tunnel: "Cloudflare Tunnel",
   file: "Settings file",
 };
 

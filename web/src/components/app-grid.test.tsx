@@ -255,7 +255,12 @@ describe("AppGrid", () => {
     const { unmount } = renderGrid({ apps: [], loading: true });
     expect(screen.getAllByRole("status", { name: "Loading apps" })).toHaveLength(3);
     unmount();
+    const failed = renderGrid({ apps: [], error: "agent offline" });
+    expect(screen.getByText("agent offline")).toBeInTheDocument();
+    failed.unmount();
+    // A list read before stays in sight.
     renderGrid({ error: "agent offline" });
     expect(screen.getByText("agent offline")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Shop" })).toBeInTheDocument();
   });
 });

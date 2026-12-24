@@ -184,9 +184,8 @@ export function AppGrid() {
       </div>
     );
   }
-  if (error) {
-    return <p className="text-sm text-destructive">{error}</p>;
-  }
+  const problem = error ? <p className="text-sm text-destructive">{error}</p> : null;
+  if (problem && apps.length === 0) return problem;
   if (apps.length === 0) {
     return <NoApps />;
   }
@@ -216,6 +215,8 @@ export function AppGrid() {
         ];
   return (
     <div className="space-y-3">
+      {/* The list below is the last one read. */}
+      {problem}
       {filtering ? (
         <Input
           type="search"

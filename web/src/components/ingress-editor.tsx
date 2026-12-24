@@ -52,8 +52,8 @@ function ingressOf(state: AppEditorState): AppIngress {
   return state.config.ingress ?? emptyIngress();
 }
 
-// AddressRows edits where the app answers: hostname -> the port the compose
-// file publishes on 127.0.0.1. Through the server's ingress, hostnames must
+// AddressRows edits where the app answers: hostname -> the host port the
+// compose file publishes. Through the server's ingress, hostnames must
 // sit under a domain registered on the server; HTTPS follows that
 // registration (shown under the row). Through Cloudflare Tunnel, they sit on
 // a domain of the connected account (see CloudflareAddresses, around it).
@@ -65,8 +65,8 @@ export function AddressRows({
   registrations,
   onRefresh,
   errors = {},
-  addLabel = "Add hostname",
-  emptyNote = "Add a hostname to send web traffic to this app.",
+  addLabel = "Add address",
+  emptyNote = "Add an address to send web traffic to this app.",
 }: IngressRowsProps) {
   const cf = useCloudflareAddresses();
   const ing = ingressOf(state);
@@ -142,17 +142,21 @@ export function AddressRows({
               </NativeSelect>
             ) : null}
             {d.expose ? null : (
-              <Input
-                id={portId}
-                value={d.upstream_port}
-                type="number"
-                inputMode="numeric"
-                placeholder="8088"
-                aria-label="Port"
-                title="The port the compose file publishes on 127.0.0.1"
-                {...invalidAttrs(portId, portError, "w-28 shrink-0")}
-                onChange={(e) => update(d.id, { upstream_port: e.target.value === "" ? "" : Number(e.target.value) })}
-              />
+              <span className="inline-flex shrink-0 items-center gap-2">
+                <label htmlFor={portId} className="text-xs text-muted-foreground">
+                  Host port
+                </label>
+                <Input
+                  id={portId}
+                  value={d.upstream_port}
+                  type="number"
+                  inputMode="numeric"
+                  placeholder="8088"
+                  title="The port the compose file publishes on the server"
+                  {...invalidAttrs(portId, portError, "w-28 shrink-0")}
+                  onChange={(e) => update(d.id, { upstream_port: e.target.value === "" ? "" : Number(e.target.value) })}
+                />
+              </span>
             )}
           </>
         );
@@ -161,7 +165,7 @@ export function AddressRows({
             size="icon"
             variant="ghost"
             className="ml-auto size-8 shrink-0 text-muted-foreground hover:text-destructive sm:ml-0"
-            aria-label={`Remove ${d.domain || "hostname"}`}
+            aria-label={`Remove ${d.domain || "address"}`}
             onClick={() => setIngress({ ...ing, domains: ing.domains.filter((x) => x.id !== d.id) })}
           >
             <Trash2 className="size-4" />
@@ -227,7 +231,8 @@ export function AddressRows({
       ))}
       {ing.domains.some((d) => !d.expose) ? (
         <p className="text-xs text-muted-foreground">
-          The compose file must publish each port on 127.0.0.1, e.g. <code>127.0.0.1:8088:80</code>.
+          Publish the port in the compose file. On 127.0.0.1, e.g. <code>127.0.0.1:8088:80</code>, it can be reached only through this
+          address.
         </p>
       ) : null}
       <Button

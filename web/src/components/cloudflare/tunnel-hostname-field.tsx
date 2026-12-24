@@ -87,7 +87,7 @@ export function TunnelHostnameField({ value, zones, onChange, labelSuffix = "", 
           <Input
             key="name"
             value={parts.name}
-            placeholder="blog"
+            placeholder="optional"
             aria-label={`Name${labelSuffix}`}
             {...field}
             onChange={(e) => typeName(e.target.value)}

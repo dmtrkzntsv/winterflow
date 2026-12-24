@@ -8,6 +8,7 @@ import { AppOverview } from "@/components/app-page/app-overview";
 import { AppsContext, type App, type AppsContextValue } from "@/context/apps-context-base";
 import { NotificationsContext } from "@/context/notifications-context-base";
 import { useAppDetail } from "@/hooks/use-app-detail";
+import { useAppPublications } from "@/hooks/use-app-publications";
 import type { AppAddress } from "@/lib/app-summary";
 import { forgetRevisions, resetRevisionsCache } from "@/lib/revisions";
 import { resetHeldHealth } from "@/lib/backup-activity";
@@ -68,9 +69,10 @@ const ctx = {
 };
 
 // Harness reads the app the way the page does and hands the read over.
-function Harness(props: Omit<ComponentProps<typeof AppOverview>, "read">) {
+function Harness(props: Omit<ComponentProps<typeof AppOverview>, "read" | "publications">) {
   const read = useAppDetail(props.app.id, props.app.version);
-  return <AppOverview {...props} read={read} />;
+  const publications = useAppPublications(props.app);
+  return <AppOverview {...props} read={read} publications={publications} />;
 }
 
 function renderOverview(
@@ -347,7 +349,7 @@ describe("AppOverview", () => {
       expect.stringContaining("Renamed to Shop"),
     ]);
     expect(within(list).getAllByRole("listitem")[0]).toHaveTextContent("Draft");
-    expect(within(list).getAllByRole("listitem")[1]).toHaveTextContent("Live");
+    expect(within(list).getAllByRole("listitem")[1]).toHaveTextContent("Current");
     await user.click(within(region).getByRole("button", { name: "View history" }));
     expect(props.onOpenHistory).toHaveBeenCalled();
   });
@@ -389,7 +391,7 @@ describe("AppOverview", () => {
     // Start brings the draft live without a commit: the version stays.
     ctx.getRevisions.mockResolvedValue({ ...REVISIONS, deployed: "dddd" });
     act(() => forgetRevisions("a1"));
-    await waitFor(() => expect(screen.getByRole("list", { name: "Recent changes" })).toHaveTextContent("Live"));
+    await waitFor(() => expect(screen.getByRole("list", { name: "Recent changes" })).toHaveTextContent("Current"));
     expect(screen.getByRole("list", { name: "Recent changes" })).not.toHaveTextContent("Draft");
     expect(ctx.getRevisions).toHaveBeenCalledTimes(2);
     first.unmount();
@@ -417,17 +419,29 @@ describe("AppOverview through Cloudflare Tunnel", () => {
     vi.unstubAllGlobals();
   });
 
-  it("links the address by https with its badge and status, and settles a conflict", async () => {
+  it("shows an address that needs an OK as text with its badge and status, and settles the conflict", async () => {
     const user = userEvent.setup();
     const api = fakeAPI({ [PUBLICATIONS]: publications({ publications: [publication({ server_id: "srv-1", status: "conflict", conflict: [dnsRecord()] })] }), "/api/v1/cloudflare/replace-records": null });
     renderOverview({ app: { domains: [BLOG, { domain: "shop.example.com", ssl: true, kind: "route" }] } });
-    expect(access().getByRole("link", { name: "blog.example.com" })).toHaveAttribute("href", "https://blog.example.com");
+    expect(access().getByText("blog.example.com")).toBeInTheDocument();
+    expect(access().getByRole("button", { name: "Copy https://blog.example.com" })).toBeInTheDocument();
+    expect(access().getByRole("link", { name: "shop.example.com" })).toBeInTheDocument();
     expect(access().getAllByText("Cloudflare")).toHaveLength(1);
-    await user.click(await access().findByRole("button", { name: "Replace blog.example.com" }));
-    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Replace" }));
+    const replace = await access().findByRole("button", { name: "Replace record blog.example.com" });
+    expect(access().queryByRole("link", { name: "blog.example.com" })).not.toBeInTheDocument();
+    await user.click(replace);
+    const dialog = await screen.findByRole("alertdialog", { name: "Replace the DNS record of blog.example.com?" });
+    expect(dialog).toHaveTextContent("Visitors will reach Shop instead of what the record leads to now.");
+    await user.click(within(dialog).getByRole("button", { name: "Replace record" }));
     await waitFor(() =>
       expect(api.posted("/api/v1/cloudflare/replace-records")).toEqual([{ server_id: "srv-1", hostname: "blog.example.com", records: [dnsRecord()] }]),
     );
+  });
+
+  it.each(["live", "offline", "error"] as const)("links an address that is %s", async (status) => {
+    fakeAPI({ [PUBLICATIONS]: publications({ publications: [publication({ status })] }) });
+    renderOverview({ app: { domains: [BLOG] } });
+    expect(await access().findByRole("link", { name: "blog.example.com" })).toHaveAttribute("href", "https://blog.example.com");
   });
 
   it("asks nothing about Cloudflare for other addresses", async () => {

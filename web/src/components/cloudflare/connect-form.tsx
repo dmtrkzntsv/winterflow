@@ -18,10 +18,13 @@ export function SecurityNote({ className }: { className?: string }) {
   return (
     <div role="note" className={cn("flex items-start gap-2 rounded-xl border bg-muted/30 px-4 py-2.5 text-sm", className)}>
       <Info className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
-      <p>
-        Whoever controls the connected Cloudflare account can reach anything your servers can reach: any port on them, and other
-        machines on their network, such as a router. Protect the account with a strong password and two-factor sign-in.
-      </p>
+      <div className="space-y-1">
+        <p className="font-medium">Protect your Cloudflare account</p>
+        <p className="text-muted-foreground">
+          Whoever controls it can reach any port on your servers and other devices on their network, such as a router. Use a strong
+          password and two-factor sign-in.
+        </p>
+      </div>
     </div>
   );
 }
@@ -164,7 +167,7 @@ export function ConnectForm({ submitLabel, onConnected, onCancel, onBusyChange }
             id={tokenId}
             label="API token"
             error={error}
-            hint="Stored encrypted. It is never shown again or sent to a server."
+            hint="Stored encrypted. Winterflow never shows it again or sends it to your app servers."
           >
             <PasswordInput
               ref={tokenField}

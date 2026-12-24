@@ -22,11 +22,11 @@ import { useServers } from "@/context/use-servers";
 import { useAppRevisions } from "@/hooks/use-app-revisions";
 import { useCloudflareAccount } from "@/hooks/use-cloudflare-account";
 import { useRunBackup } from "@/hooks/use-run-backup";
-import { appAddresses, containerHint, containersSummary, serviceLabels, type AppAddress } from "@/lib/app-summary";
+import { appAddresses, containerHint, containersSummary, opensApp, serviceLabels, type AppAddress } from "@/lib/app-summary";
 import { backupRowState, restoringBackup, shownHealth, useActivity, useOverlays } from "@/lib/backup-activity";
 import type { EffectiveBackup } from "@/lib/backups";
 import { copyText } from "@/lib/clipboard";
-import { usePublications, type PublicationsRead } from "@/lib/cloudflare";
+import type { PublicationsRead } from "@/lib/cloudflare";
 import type { RegisteredDomain } from "@/lib/domains";
 import { revisionLabel } from "@/lib/revision-labels";
 import { revisionFlags } from "@/lib/revisions";
@@ -89,12 +89,6 @@ function StatusWidget({ app, status, className }: { app: App; status: number | u
   );
 }
 
-// Published hands its children the app's one read of what it publishes
-// through Cloudflare. Mounted only for an app that does: it polls.
-function Published({ app, children }: { app: App; children: (read: PublicationsRead) => ReactNode }) {
-  return children(usePublications(app.serverId, app.id));
-}
-
 // WithAccount shows its children once a Cloudflare account is connected.
 function WithAccount({ children }: { children: ReactNode }) {
   return useCloudflareAccount().connection?.connected ? children : null;
@@ -105,16 +99,19 @@ function WithAccount({ children }: { children: ReactNode }) {
 // covers it), then each published port on the server's IP with its
 // service; without one, the way to add a domain (only when this server
 // runs the built-in proxy, or can publish through a connected Cloudflare
-// account). An address reached through Cloudflare says how far it got.
+// account). An address reached through Cloudflare says how far it got, and
+// is a link only once it leads to the app.
 function AccessWidget({
   app,
   registrations,
   ports,
+  publications,
   className,
 }: {
   app: App;
   registrations: RegisteredDomain[];
   ports: AppAddress[];
+  publications: PublicationsRead;
   className?: string;
 }) {
   const { activeServer } = useServers();
@@ -128,25 +125,26 @@ function AccessWidget({
       toast.error("Couldn't copy: select the text and copy it yourself");
     }
   };
-  const list = (read?: PublicationsRead) => (
+  const list = (
     <ul className="space-y-1.5">
       {addresses.map((a) => (
         <li key={a.host} className="text-sm">
           <div className="flex min-w-0 items-center justify-between gap-3">
             <span className="flex min-w-0 items-center gap-1">
-              {a.url ? (
+              {opensApp(a, publications, app.id) === true ? (
                 <a
                   href={a.url}
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex min-w-0 items-center gap-1 font-medium hover:underline max-sm:min-h-10"
                 >
-                  <span className="truncate">{a.host}</span>
+                  <span className="[overflow-wrap:anywhere]">{a.host}</span>
                   <ExternalLink className="size-3.5 shrink-0" aria-hidden />
                 </a>
               ) : (
-                // A port range or a udp port: nothing a browser opens.
-                <span className="truncate font-medium">{a.host}</span>
+                // A port range or a udp port, which no browser opens, or an
+                // address that doesn't lead to the app.
+                <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{a.host}</span>
               )}
               <Button
                 type="button"
@@ -172,7 +170,7 @@ function AccessWidget({
               <span className="shrink-0 font-mono text-xs text-muted-foreground">{a.service}</span>
             ) : null}
           </div>
-          {a.via && read ? <AppPublication hostname={a.host} read={read} className="mb-1" /> : null}
+          {a.via ? <AppPublication hostname={a.host} read={publications} appName={app.name} className="mb-1" /> : null}
         </li>
       ))}
     </ul>
@@ -190,7 +188,7 @@ function AccessWidget({
           {activeServer?.features?.ingress ? addDomain : activeServer?.features?.tunnel ? <WithAccount>{addDomain}</WithAccount> : null}
         </div>
       ) : (
-        addresses.some((a) => a.via) ? <Published app={app}>{list}</Published> : list()
+        list
       )}
     </Section>
   );
@@ -408,11 +406,13 @@ function RecentChangesWidget({
 // changes beside access and backups, at a glance (two independent columns
 // from lg; below, one column ordered Status, Access, Backups, Recent
 // changes, Resources). read is the page's read of the app (its backups;
-// ports are the published ones it found, see portAddresses).
+// ports are the published ones it found, see portAddresses); publications
+// its read of the app's Cloudflare addresses.
 export function AppOverview({
   app,
   status,
   read,
+  publications,
   ports = [],
   registrations = [],
   onOpenHistory,
@@ -420,6 +420,7 @@ export function AppOverview({
   app: App;
   status: number | undefined;
   read: AppDetailRead;
+  publications: PublicationsRead;
   ports?: AppAddress[];
   registrations?: RegisteredDomain[];
   onOpenHistory: () => void;
@@ -434,7 +435,13 @@ export function AppOverview({
         <RecentChangesWidget app={app} enabled={settled} onOpenHistory={onOpenHistory} className="order-4 lg:order-none" />
       </div>
       <div className="min-w-0 max-lg:contents lg:space-y-4">
-        <AccessWidget app={app} registrations={registrations} ports={ports} className="order-2 lg:order-none" />
+        <AccessWidget
+          app={app}
+          registrations={registrations}
+          ports={ports}
+          publications={publications}
+          className="order-2 lg:order-none"
+        />
         <BackupsWidget app={app} read={read} className="order-3 lg:order-none" />
       </div>
     </div>

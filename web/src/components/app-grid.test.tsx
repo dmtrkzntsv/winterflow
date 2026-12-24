@@ -5,7 +5,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AppGrid } from "@/components/app-grid";
 import { AppsContext, type App, type AppsContextValue } from "@/context/apps-context-base";
+import { NotificationsContext } from "@/context/notifications-context-base";
+import { dnsRecord, publication, publications } from "@/test/cloudflare";
 import { fakeAPI } from "@/test/fake-api";
+import { quietNotifications } from "@/test/notifications";
 import type { InstanceView, TemplateSummary } from "@/lib/templates";
 
 let listedTemplates: TemplateSummary[] = [];
@@ -50,7 +53,9 @@ const tree = (over: Partial<AppsContextValue>) => (
         } as unknown as AppsContextValue
       }
     >
-      <AppGrid />
+      <NotificationsContext.Provider value={quietNotifications}>
+        <AppGrid />
+      </NotificationsContext.Provider>
     </AppsContext.Provider>
   </MemoryRouter>
 );
@@ -62,6 +67,20 @@ function renderGrid(over: Partial<AppsContextValue>) {
 const card = (name: string) => screen.getByRole("link", { name }).closest("li")!;
 
 describe("AppGrid", () => {
+  it("links a Cloudflare address only where it leads to the app", async () => {
+    const via = (domain: string) => ({ domains: [{ domain, ssl: true, kind: "route" as const, via: "cloudflare" }] });
+    const api = fakeAPI({
+      "/api/v1/domain/get-domains": { domains: [] },
+      "/api/v1/cloudflare/get-publications": publications({
+        publications: [publication(), publication({ hostname: "shop.example.com", app_id: "a2", status: "conflict", conflict: [dnsRecord()] })],
+      }),
+    });
+    renderGrid({ apps: [app("a1", "Blog", via("blog.example.com")), app("a2", "Shop", via("shop.example.com"))] });
+    expect(await within(card("Blog")).findByRole("link", { name: "blog.example.com" })).toBeInTheDocument();
+    expect(card("Shop")).not.toHaveTextContent("shop.example.com");
+    // One read for the whole server.
+    expect(api.calls.filter((c) => c.path.endsWith("get-publications")).map((c) => c.query)).toEqual(["?server_id=srv-1"]);
+  });
   it("shows a catalog instance upgrade state even without an address or warning", async () => {
     listedTemplates = [{
       id: "t1", source: "catalog", slug: "proxy", name: "Proxy", latest_revision: 4, instances: 1, behind: 1,

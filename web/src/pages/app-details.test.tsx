@@ -8,11 +8,13 @@ import { CommandPaletteProvider } from "@/context/palette-context";
 import { NotificationsContext, type NotificationsContextValue } from "@/context/notifications-context-base";
 import { useCommandPalette } from "@/context/use-palette";
 import AppDetailsPage from "@/pages/app-details";
+import type { PublicationsRead } from "@/lib/cloudflare";
 import type { BackupHealth } from "@/lib/backups";
 import type { InstanceView, TemplateView } from "@/lib/templates";
 import type { DraftState } from "@/lib/template-draft";
 import type { DeclaredVariable } from "@/types/app-config";
 import { trackActivity } from "@/lib/backup-activity";
+import { dnsRecord, publication, publications } from "@/test/cloudflare";
 import { fakeAPI } from "@/test/fake-api";
 import { flushPending } from "@/test/flush";
 
@@ -26,15 +28,18 @@ vi.mock("@/components/app-page/app-overview", () => ({
   AppOverview: ({
     app,
     registrations,
+    publications,
     onOpenHistory,
   }: {
     app: { name: string };
     registrations?: { name: string }[];
+    publications: PublicationsRead;
     onOpenHistory: () => void;
   }) => (
     <div>
       <p>the overview of {app.name}</p>
       <p>overview domains: {(registrations ?? []).map((r) => r.name).join(", ")}</p>
+      <p>address status: {publications.answer?.publications.map((x) => x.status).join(", ")}</p>
       <button type="button" onClick={onOpenHistory}>
         View history
       </button>
@@ -202,6 +207,41 @@ describe("AppDetailsPage", () => {
     expect(screen.queryByText("Idle")).not.toBeInTheDocument();
     await user.click(within(banner).getByRole("button", { name: "Show details" }));
     expect(within(banner).getByText(/Container a Creating/)).toBeVisible();
+  });
+
+  describe("with a Cloudflare address", () => {
+    const BLOG = { domain: "blog.example.com", ssl: true, kind: "route" as const, via: "cloudflare" };
+    const open = (over: Parameters<typeof publication>[0]) => {
+      let list = [publication({ server_id: "s", ...over })];
+      const api = fakeAPI({ "/api/v1/cloudflare/get-publications": () => publications({ publications: list }) });
+      renderPage("/app/a1", {}, { app: { domains: [BLOG] } });
+      return { api, drop: () => (list = []) };
+    };
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("opens it once it leads to the app", async () => {
+      const { api } = open({ status: "live" });
+      // No other action stands in Open's place while the status is read.
+      expect(screen.getByRole("button", { name: "Open" })).toBeDisabled();
+      expect(await screen.findByRole("link", { name: "Open" })).toHaveAttribute("href", "https://blog.example.com");
+      expect(api.calls.filter((c) => c.path.endsWith("get-publications"))).toHaveLength(1);
+    });
+
+    it("offers no Open, and no link, while it leads elsewhere", async () => {
+      open({ status: "conflict", conflict: [dnsRecord()] });
+      expect(await screen.findByText("address status: conflict")).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Open" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: /blog\.example\.com/ })).not.toBeInTheDocument();
+    });
+
+    it("reads the app again when the address is gone from the server", async () => {
+      const { drop } = open({ status: "removing" });
+      expect(await screen.findByText("address status: removing")).toBeInTheDocument();
+      expect(refresh).not.toHaveBeenCalled();
+      drop();
+      act(() => void document.dispatchEvent(new Event("visibilitychange")));
+      await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    });
   });
 
   it("gives its parts keys of their own", async () => {

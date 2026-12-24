@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link } from "react-router-dom";
-import { CircleX, ExternalLink, KeyRound, RefreshCw } from "lucide-react";
+import { CircleX, Copy, ExternalLink, KeyRound, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 
 import { ConnectForm, SecurityNote } from "@/components/cloudflare/connect-form";
@@ -33,18 +33,43 @@ import {
   type CloudflareConnection,
   type Publication,
 } from "@/lib/cloudflare";
+import { copyText } from "@/lib/clipboard";
 import { focusHeading } from "@/lib/focus";
-import { appPath } from "@/lib/routes";
+import { appPath, appsPath } from "@/lib/routes";
 import type { Problem } from "@/lib/server-settings";
 import { relativeTime } from "@/lib/utils";
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : undefined);
 
-// TunnelProblems are what the organization's servers report about their
-// tunnels (an Inbox entry of theirs opens this page), each with its server.
-function TunnelProblems() {
+const sharedKey = (p: Publication) => `${p.server_id}/${p.error}`;
+
+// sharedErrors are the errors that several addresses of one server carry (its
+// connector doesn't start, say): the page says each once, not in every row.
+function sharedErrors(publications: Publication[]): Map<string, Publication> {
+  const seen = new Map<string, Publication>();
+  const shared = new Map<string, Publication>();
+  for (const p of publications) {
+    if (!p.error || p.status === "live") continue;
+    const key = sharedKey(p);
+    if (seen.has(key)) shared.set(key, p);
+    else seen.set(key, p);
+  }
+  return shared;
+}
+
+// TunnelProblems are what is wrong with a whole server's tunnel: the errors
+// its addresses share, with one Retry, and what the server reports itself
+// (an Inbox entry of its opens this page). The same text is said once.
+function TunnelProblems({ shared, onRetry }: { shared: Map<string, Publication>; onRetry?: (serverId: string) => Promise<void> }) {
   const { data } = useActiveAlerts();
-  const problems = data
+  const { servers } = useServers();
+  const [busy, setBusy] = useState(false);
+  const nameOf = (id: string) => servers.find((s) => s.id === id)?.name ?? "A server";
+  const errors = [...shared].map(
+    ([key, p]): Problem => ({ id: key, section: "tunnel", severity: "error", message: `${nameOf(p.server_id)}: ${p.error}` }),
+  );
+  const said = new Set(errors.map((e) => e.message));
+  const reported = data
     .filter((a) => problemSection(a.metric) === "tunnel")
     .map(
       (a): Problem => ({
@@ -53,22 +78,67 @@ function TunnelProblems() {
         severity: a.severity === "warning" ? "warning" : "error",
         message: `${a.server_name}: ${activeTitle(a)}`,
       }),
-    );
-  return <ProblemList problems={problems} section="tunnel" />;
+    )
+    .filter((p) => !said.has(p.message));
+
+  const retry = async (serverId: string) => {
+    setBusy(true);
+    try {
+      await onRetry?.(serverId);
+    } catch (e) {
+      toast.error("Couldn't try again", { description: errorText(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <ProblemList
+      problems={[...errors, ...reported]}
+      section="tunnel"
+      action={(problem) => {
+        const p = shared.get(problem.id);
+        return p && onRetry ? (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            aria-label={`Retry ${nameOf(p.server_id)}`}
+            onClick={() => void retry(p.server_id)}
+          >
+            Retry
+          </Button>
+        ) : null;
+      }}
+    />
+  );
 }
 
 // LeftAtCloudflare lists what a forced disconnect left behind. Winterflow
 // has forgotten it, so the list stays until the person dismisses it.
 function LeftAtCloudflare({ left, onDismiss }: { left: string[]; onDismiss: () => void }) {
+  const copy = async () => {
+    try {
+      await copyText(left.join("\n"));
+      toast.success("List copied");
+    } catch {
+      toast.error("Couldn't copy the list", { description: "Select it and copy it yourself." });
+    }
+  };
   return (
     <Section
       title="Remove these at Cloudflare"
-      description="Winterflow couldn't remove them and has forgotten them. This list is gone once you leave the page."
+      description="Winterflow couldn't remove them. It doesn't keep this list: copy it before you leave the page."
       className="rounded-xl border border-status-warn/40 bg-status-warn/5 p-4"
       actions={
-        <Button size="sm" variant="outline" onClick={onDismiss}>
-          Dismiss
-        </Button>
+        <>
+          <Button size="sm" variant="outline" onClick={() => void copy()}>
+            <Copy className="size-4" aria-hidden />
+            Copy list
+          </Button>
+          <Button size="sm" variant="outline" onClick={onDismiss}>
+            Dismiss
+          </Button>
+        </>
       }
     >
       <ul aria-label="Left at Cloudflare" className="space-y-1 font-mono text-xs [overflow-wrap:anywhere]">
@@ -179,18 +249,22 @@ function Domains({ connection, onRefreshed }: { connection: CloudflareConnection
 
 function PublishedAddresses({
   connection,
+  shared,
   reload,
   opener,
   onClosed,
 }: {
   connection: CloudflareConnection;
+  // shared are the errors the page says on top.
+  shared: Map<string, Publication>;
   reload: () => Promise<void>;
   // opener is told what opened the dialog, for onClosed to give the focus
   // back (its row may be gone).
   opener: RefObject<HTMLElement | null>;
   onClosed: (e: Event) => void;
 }) {
-  const { servers } = useServers();
+  const { servers, activeServerId } = useServers();
+  const appsServer = activeServerId ?? servers[0]?.id;
   const release = useConfirmTarget<Publication>();
   const { publications } = connection;
   // An address is known before its new app is; one without an app has none.
@@ -251,6 +325,8 @@ function PublishedAddresses({
               detail={
                 <PublicationStatus
                   publication={p}
+                  appName={names.get(p.app_id)}
+                  errorShown={shared.has(sharedKey(p))}
                   onReplace={
                     active
                       ? async (records) => {
@@ -290,7 +366,15 @@ function PublishedAddresses({
         </RowList>
       ) : (
         <EmptyNote>
-          Nothing is published yet. Open an app, go to Configuration, and add an address reached through Cloudflare Tunnel.
+          Nothing is published yet: open one of your{" "}
+          {appsServer ? (
+            <Link to={appsPath(appsServer)} className="font-medium text-foreground underline underline-offset-4">
+              apps
+            </Link>
+          ) : (
+            "apps"
+          )}{" "}
+          and add an address through Cloudflare Tunnel in its configuration.
         </EmptyNote>
       )}
       <ConfirmDialog
@@ -343,6 +427,14 @@ export default function SettingsCloudflarePage() {
     else focusHeading(content.current);
   };
 
+  const shared = sharedErrors(connection?.publications ?? []);
+  // A refused token stops everything: trying again needs a new one.
+  const retryServer = async (serverId: string) => {
+    await retryTunnel(serverId);
+    await reload();
+    focusPage();
+  };
+
   const replaceButton = (
     <Button
       size="sm"
@@ -381,7 +473,8 @@ export default function SettingsCloudflarePage() {
     >
       <div className="space-y-3">
         <p className="text-sm">
-          Connected to <span className="font-medium [overflow-wrap:anywhere]">{c.account_name}</span>
+          {c.state === "disconnecting" ? "Disconnecting from" : "Connected to"}{" "}
+          <span className="font-medium [overflow-wrap:anywhere]">{c.account_name}</span>
         </p>
         {c.state === "disconnecting" ? (
           <div className="flex items-start gap-2 rounded-xl border bg-muted/30 px-4 py-2.5 text-sm">
@@ -403,7 +496,7 @@ export default function SettingsCloudflarePage() {
                 <p className="text-muted-foreground">Addresses that are live stay live. Replace the token to change anything.</p>
               ) : c.state === "disconnecting" ? (
                 <p className="text-muted-foreground">
-                  Winterflow keeps trying. If the token no longer works, replace it: that also stops the disconnect, so disconnect again
+                  {/tries again/.test(c.error) ? null : "Winterflow keeps trying. "}If the token no longer works, replace it: that also stops the disconnect, so disconnect again
                   afterwards.
                 </p>
               ) : null}
@@ -411,7 +504,7 @@ export default function SettingsCloudflarePage() {
           </div>
         ) : null}
         {c.can_connect ? null : <NoKey stored />}
-        <SecurityNote />
+        {c.state === "disconnecting" ? null : <SecurityNote />}
       </div>
     </Section>
   );
@@ -460,7 +553,7 @@ export default function SettingsCloudflarePage() {
           </Section>
         )}
         {c.connected || c.publications.length > 0 ? (
-          <PublishedAddresses connection={c} reload={reload} opener={opener} onClosed={closed} />
+          <PublishedAddresses connection={c} shared={shared} reload={reload} opener={opener} onClosed={closed} />
         ) : null}
       </>
     );
@@ -473,7 +566,10 @@ export default function SettingsCloudflarePage() {
       <p role="status" aria-label="Cloudflare status" className="sr-only">
         {summaryOf(connection)}
       </p>
-      <TunnelProblems />
+      <TunnelProblems
+        shared={shared}
+        onRetry={connection?.state === "active" || connection?.state === "disconnecting" ? retryServer : undefined}
+      />
       <div ref={content} className="space-y-6">
         {body}
       </div>
@@ -483,7 +579,7 @@ export default function SettingsCloudflarePage() {
           if (open || !checking) setReplacing(open);
         }}
         title="Replace the token"
-        description="The new token must be for the same Cloudflare account and see every domain in use."
+        description={`The new token must be for ${connection?.account_name || "the same Cloudflare account"} and see every domain in use.`}
         onCloseAutoFocus={closed}
       >
         <ConnectForm

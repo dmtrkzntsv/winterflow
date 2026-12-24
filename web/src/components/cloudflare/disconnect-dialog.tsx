@@ -81,19 +81,19 @@ export function DisconnectDialog({
   };
 
   const why = failing
-    ? "Winterflow is still trying to remove the tunnels and DNS records it made. The error may pass, or a new token may help. "
+    ? "Winterflow is still trying: the error may pass, or a new token may help."
     : refused
-      ? "Cloudflare no longer accepts the token, so Winterflow can't remove the tunnels and DNS records it made there. To have them removed, replace the token first. "
-      : "Winterflow can't remove the tunnels and DNS records it made. ";
+      ? "Cloudflare no longer accepts the token. To have them removed, replace the token first."
+      : "It can't remove them now.";
 
   return (
     <ConfirmDialog
       open={open}
       onOpenChange={onOpenChange}
-      title="Disconnect Cloudflare?"
+      title={force ? "Disconnect without cleaning up?" : "Disconnect Cloudflare?"}
       description={
         force
-          ? `${why}If you disconnect anyway, Winterflow forgets the account and gives you a list of what to remove at Cloudflare by hand.`
+          ? `Winterflow stops trying to remove its tunnels and DNS records at Cloudflare and forgets the account. You remove what is left yourself: you get a list of it. ${why}`
           : "Winterflow removes the tunnels and DNS records it made at Cloudflare, then forgets the account. Your apps keep their addresses and are published again once you connect an account."
       }
       confirmLabel={force ? "Disconnect anyway" : "Disconnect"}

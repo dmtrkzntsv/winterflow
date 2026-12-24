@@ -15,7 +15,7 @@ import { Spinner } from "@/components/ui/spinner";
 export type ConfirmDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  title: string;
+  title: ReactNode;
   description?: ReactNode;
   // confirmLabel names the action ("Remove", "Delete app"), never "OK".
   confirmLabel: string;

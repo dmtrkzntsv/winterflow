@@ -264,7 +264,7 @@ describe("ComposeFlow", () => {
     renderFlow(saveApp);
     await user.type(screen.getByLabelText("Name"), "web");
     await user.type(screen.getByLabelText("Hostname"), "example.com");
-    await user.type(screen.getByLabelText("Port"), "8088");
+    await user.type(screen.getByLabelText("Host port"), "8088");
     await user.click(screen.getByRole("button", { name: "Create app" }));
     await screen.findByText("app new1");
     expect(sent(saveApp).config.ingress).toEqual({
@@ -287,7 +287,7 @@ describe("ComposeFlow", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Some fields need attention.");
     expect(screen.getByLabelText("Name")).toHaveAccessibleDescription("Give the app a name.");
     expect(screen.getByRole("textbox", { name: "Variable name" })).toHaveAccessibleDescription("Name this variable.");
-    expect(screen.getByLabelText("Port")).toHaveAccessibleDescription("Enter a port from 1 to 65535.");
+    expect(screen.getByLabelText("Host port")).toHaveAccessibleDescription("Enter a port from 1 to 65535.");
     await waitFor(() => expect(screen.getByLabelText("Name")).toHaveFocus());
     expect(saveApp).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
@@ -433,8 +433,8 @@ describe("ComposeFlow through Cloudflare Tunnel", () => {
     await user.type(screen.getAllByRole("textbox", { name: "Name" })[0], "shop");
     expect(screen.getByRole("combobox", { name: /^Reached through/ })).toHaveDisplayValue("Cloudflare Tunnel");
     await user.type(screen.getAllByRole("textbox", { name: "Name" })[1], "shop");
-    expect(await screen.findByText("It goes live as soon as the app is created.")).toBeInTheDocument();
-    await user.type(screen.getByLabelText("Port"), "8080");
+    expect(await screen.findByText("Publishing starts when the app is created.")).toBeInTheDocument();
+    await user.type(screen.getByLabelText("Host port"), "8080");
     await user.click(screen.getByRole("button", { name: "Create app" }));
     await screen.findByText("app new1");
     expect(sent(saveApp).config.ingress).toEqual({ domains: [{ domain: "shop.example.com", upstream_port: 8080, ssl: true, via: "cloudflare" }], redirects: [] });
@@ -447,7 +447,7 @@ describe("ComposeFlow through Cloudflare Tunnel", () => {
     await screen.findByRole("combobox", { name: "Domain" });
     await user.type(screen.getAllByRole("textbox", { name: "Name" })[0], "shop");
     await user.type(screen.getAllByRole("textbox", { name: "Name" })[1], "shop");
-    await user.type(screen.getByLabelText("Port"), "8080");
+    await user.type(screen.getByLabelText("Host port"), "8080");
     await user.click(screen.getByRole("button", { name: "Create app" }));
     expect(await screen.findByText(message)).toBeInTheDocument();
   });
@@ -486,7 +486,7 @@ describe("ComposeFlow through Cloudflare Tunnel", () => {
   it("keeps a row with only a port in sight when the account goes away", async () => {
     let conn = connection();
     const { user } = start({ tunnel: true }, () => conn);
-    await user.type(await screen.findByLabelText("Port"), "8080");
+    await user.type(await screen.findByLabelText("Host port"), "8080");
     conn = notConnected();
     act(() => void document.dispatchEvent(new Event("visibilitychange")));
     expect(await screen.findByText(/No Cloudflare account is connected/)).toBeInTheDocument();
@@ -495,7 +495,7 @@ describe("ComposeFlow through Cloudflare Tunnel", () => {
   it("points to the Cloudflare settings beside the quiet line with ingress off and no account", async () => {
     start({ tunnel: true }, notConnected());
     expect(await screen.findByText("People reach the app on the port its compose file publishes.")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /publish it through Cloudflare/ })).toHaveAttribute("href", "/settings/cloudflare");
+    expect(screen.getByRole("link", { name: /connect Cloudflare/ })).toHaveAttribute("href", "/settings/cloudflare");
     expect(screen.queryByRole("combobox", { name: /^Reached through/ })).not.toBeInTheDocument();
   });
 });

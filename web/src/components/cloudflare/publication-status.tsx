@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { useConfirmTarget } from "@/hooks/use-confirm-target";
 import { publicationInfo, type DNSRecord, type Publication } from "@/lib/cloudflare";
 import { returnFocusTo } from "@/lib/focus";
+import type { StatusInfo } from "@/lib/status";
 import { cn } from "@/lib/utils";
 
 const recordText = (r: DNSRecord) => `${r.type} ${r.content}`;
@@ -24,23 +25,42 @@ function RecordList({ records, className }: { records: DNSRecord[]; className?: 
 // noteOf is what a status means for the person when the API gives no text.
 function noteOf(p: Publication): string {
   switch (p.status) {
+    case "publishing":
+      return p.error ? "" : "Setting up the address at Cloudflare.";
+    case "connecting":
+      return p.error ? "" : "Waiting for the server to connect to Cloudflare.";
     case "conflict":
       return p.conflict.length === 1
-        ? `${p.hostname} already has a DNS record: ${recordText(p.conflict[0])}`
-        : `${p.hostname} already has DNS records:`;
+        ? `${p.hostname} already has a DNS record (${recordText(p.conflict[0])}), so it leads elsewhere. Replace the record to send visitors to this app, or choose another address.`
+        : `${p.hostname} already has DNS records, so it leads elsewhere. Replace the records to send visitors to this app, or choose another address.`;
     case "unclaimed":
-      return "The app has this address, but it isn't published.";
+      return "The address came back with a rollback or an edit on the server. Publish it to make it reachable.";
     case "disconnected":
-      return "It is published again once an account is connected.";
+      return "Winterflow tries to publish it again once an account is connected.";
     case "offline":
-      return "Winterflow goes on when the server is back.";
+      return "Winterflow goes on by itself once the server is back online.";
+    case "removing":
+      return p.error ? "It may still be reachable." : "";
     default:
       return "";
   }
 }
 
+// pillOf is a status's pill; a removal that fails is a warning, as the
+// address may still work.
+function pillOf(p: Publication): StatusInfo {
+  const info = publicationInfo(p.status);
+  return p.status === "removing" && p.error ? { ...info, tone: "warn" } : info;
+}
+
+const recordWord = (records: DNSRecord[]) => (records.length === 1 ? "record" : "records");
+
 export type PublicationStatusProps = {
   publication: Publication;
+  // appName names the app in the question before records are replaced.
+  appName?: string;
+  // errorShown: the page shows the error, and its Retry, elsewhere.
+  errorShown?: boolean;
   // Each action's button shows only with its handler and in a status it
   // helps. A handler that rejects is reported here, in a toast.
   // onReplace gets the records the person agreed to replace.
@@ -52,7 +72,15 @@ export type PublicationStatusProps = {
 
 // PublicationStatus is the one place that turns a published address's
 // status into words and buttons. It asks before replacing records itself.
-export function PublicationStatus({ publication: p, onReplace, onPublish, onRetry, className }: PublicationStatusProps) {
+export function PublicationStatus({
+  publication: p,
+  appName,
+  errorShown = false,
+  onReplace,
+  onPublish,
+  onRetry,
+  className,
+}: PublicationStatusProps) {
   const [busy, setBusy] = useState(false);
   // The records as shown when the question was asked: a read that lands
   // meanwhile must not change what the person agrees to.
@@ -84,7 +112,7 @@ export function PublicationStatus({ publication: p, onReplace, onPublish, onRetr
   };
 
   const shown = replacing.target?.conflict ?? [];
-  const canRetry = onRetry && p.status !== "live" && (p.status === "error" || p.error !== "");
+  const canRetry = onRetry && !errorShown && p.status !== "live" && (p.status === "error" || p.error !== "");
   const button = (label: string, onClick: () => void) => (
     <Button type="button" size="sm" variant="outline" disabled={busy} aria-label={`${label} ${p.hostname}`} onClick={onClick}>
       {label}
@@ -95,10 +123,10 @@ export function PublicationStatus({ publication: p, onReplace, onPublish, onRetr
     <div
       ref={root}
       tabIndex={-1}
-      className={cn("space-y-1.5 rounded-sm text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring", className)}
+      className={cn("w-fit max-w-full space-y-1.5 rounded-sm text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring", className)}
     >
       <div className="flex flex-wrap items-center gap-2">
-        <StatusPill status={publicationInfo(p.status)} />
+        <StatusPill status={pillOf(p)} />
         {onPublish && p.status === "unclaimed" ? button("Publish", () => void run(onPublish, "Couldn't publish the address")) : null}
         {onReplace && p.status === "conflict" && p.conflict.length > 0 ? (
           <Button
@@ -106,31 +134,34 @@ export function PublicationStatus({ publication: p, onReplace, onPublish, onRetr
             type="button"
             size="sm"
             variant="outline"
-            aria-label={`Replace ${p.hostname}`}
+            aria-label={`Replace ${recordWord(p.conflict)} ${p.hostname}`}
             onClick={() => replacing.ask(p)}
           >
-            Replace
+            Replace {recordWord(p.conflict)}
           </Button>
         ) : null}
         {canRetry ? button("Retry", () => void run(onRetry, "Couldn't try again")) : null}
       </div>
       {note ? <p className="text-muted-foreground [overflow-wrap:anywhere]">{note}</p> : null}
       {p.status === "conflict" && p.conflict.length > 1 ? <RecordList records={p.conflict} className="text-muted-foreground" /> : null}
-      {p.error && p.status !== "live" ? (
+      {p.error && !errorShown && p.status !== "live" ? (
         <p className={cn("[overflow-wrap:anywhere]", p.status === "error" ? "text-destructive" : "text-foreground")}>{p.error}</p>
       ) : null}
       <ConfirmDialog
         open={replacing.open}
         onOpenChange={replacing.onOpenChange}
-        title={shown.length === 1 ? "Replace this DNS record?" : "Replace these DNS records?"}
-        description={
-          <>
-            <span className="[overflow-wrap:anywhere] font-medium text-foreground">{replacing.target?.hostname}</span> will lead to the app
-            instead. Whatever uses the address now stops working. Winterflow doesn't put the old{" "}
-            {shown.length === 1 ? "record" : "records"} back, also not when you stop publishing the app.
-          </>
+        title={
+          <span className="[overflow-wrap:anywhere]">
+            Replace the DNS {recordWord(shown)} of {replacing.target?.hostname}?
+          </span>
         }
-        confirmLabel="Replace"
+        description={
+          <span className="[overflow-wrap:anywhere]">
+            Visitors will reach {appName || "the app"} instead of what the {recordWord(shown)} {shown.length === 1 ? "leads" : "lead"} to
+            now. Winterflow won't put the old {recordWord(shown)} back, even if you stop publishing the app.
+          </span>
+        }
+        confirmLabel={`Replace ${recordWord(shown)}`}
         pendingLabel="Replacing…"
         onCloseAutoFocus={returnFocusTo(replaceButton, root)}
         onConfirm={() => (replacing.target ? replace(replacing.target) : undefined)}

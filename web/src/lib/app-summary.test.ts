@@ -12,6 +12,7 @@ import {
   portAddresses,
   primaryAddress,
 } from "@/lib/app-summary";
+import { publication, publications } from "@/test/cloudflare";
 
 const shop = {
   name: "Shop",
@@ -213,6 +214,36 @@ describe("addresses through Cloudflare Tunnel", () => {
     const want = { host: "blog.example.com", url: "https://blog.example.com", tls: null, via: "cloudflare" };
     expect(appAddresses(app)).toEqual([want]);
     expect(appAddresses(app, [{ name: "*.example.com", tls: "off" }])).toEqual([want]);
-    expect(primaryAddress(app)?.url).toBe("https://blog.example.com");
+  });
+
+  const app = {
+    id: "a1",
+    domains: [
+      { domain: "blog.example.com", ssl: true, kind: "route" as const, via: "cloudflare" },
+      { domain: "shop.example.com", ssl: true, kind: "route" as const },
+    ],
+  };
+  const known = (over: Parameters<typeof publication>[0] = {}) => ({ answer: publications({ publications: [publication(over)] }), error: "" });
+
+  it.each(["live", "offline", "error"] as const)("a %s address is the one to open", (status) => {
+    expect(primaryAddress(app, [], [], known({ status }))).toMatchObject({ host: "blog.example.com", url: "https://blog.example.com" });
+  });
+
+  it.each(["conflict", "unclaimed", "disconnected", "removing", "publishing", "connecting"] as const)(
+    "a %s address gives way to the first that leads to the app",
+    (status) => {
+      expect(primaryAddress(app, [], [], known({ status }))?.host).toBe("shop.example.com");
+      expect(primaryAddress({ ...app, domains: [app.domains[0]] }, [], [], known({ status }))).toBeNull();
+    },
+  );
+
+  it("one that isn't reported, is another app's, or couldn't be read doesn't open", () => {
+    expect(primaryAddress(app, [], [], known({ hostname: "wiki.example.com" }))?.host).toBe("shop.example.com");
+    expect(primaryAddress(app, [], [], known({ app_id: "a2" }))?.host).toBe("shop.example.com");
+    expect(primaryAddress(app, [], [], { answer: null, error: "boom" })?.host).toBe("shop.example.com");
+  });
+
+  it("is pending until its status is read, so nothing else takes its place meanwhile", () => {
+    expect(primaryAddress(app, [], [], { answer: null, error: "" })).toMatchObject({ host: "blog.example.com", pending: true });
   });
 });

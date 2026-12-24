@@ -195,7 +195,9 @@ function AddressSection({ rows }: { rows: IngressRowsProps }) {
         <h2 id="address-title" className="text-[15px] font-semibold">
           Address
         </h2>
-        <p className="text-sm text-muted-foreground">Where people reach the app. Leave it empty to keep the app private.</p>
+        <p className="text-sm text-muted-foreground">
+          Where people reach the app. Leave it empty to add no address. Ports the compose file publishes can still be reached.
+        </p>
       </div>
       <AddressRows {...rows} addLabel="Add another" emptyNote={null} />
     </section>

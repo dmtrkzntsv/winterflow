@@ -1,6 +1,7 @@
 import { AppStatusCode, type App, type AppDomain } from "@/context/apps-context-base";
 import { hasRunningContainers, type ContainerStatusWire } from "@/lib/app-status";
 import type { BackupHealth } from "@/lib/backups";
+import type { PublicationsRead, PublicationState } from "@/lib/cloudflare";
 import { coveringDomain, type RegisteredDomain } from "@/lib/domains";
 import { isLoopback, type PublishedPort } from "@/lib/host-ports";
 import type { AppTab } from "@/lib/routes";
@@ -23,6 +24,25 @@ export type AddressTLS = "https" | "proxy" | null;
 // the compose service a published port belongs to; via is TUNNEL for one
 // reached through Cloudflare Tunnel.
 export type AppAddress = { host: string; url: string; tls: AddressTLS; service?: string; via?: typeof TUNNEL };
+
+// Published is a read of where Cloudflare addresses stand (usePublications).
+export type Published = Pick<PublicationsRead, "answer" | "error">;
+
+// LEADS: with these a Cloudflare address leads to the app, or did and will
+// again (offline, error); with any other it leads nowhere or elsewhere.
+const LEADS = new Set<PublicationState>(["live", "offline", "error"]);
+
+// opensApp says whether an address is one to link: not a port a browser
+// can't open, nor a Cloudflare address that doesn't lead to the app.
+// "pending" while the first read of its status is under way.
+export function opensApp(a: AppAddress, published?: Published, appId?: string): boolean | "pending" {
+  if (a.url === "") return false;
+  if (a.via !== TUNNEL) return true;
+  if (!published) return false;
+  if (!published.answer) return published.error === "" ? "pending" : false;
+  const p = published.answer.publications.find((x) => x.hostname === a.host && (!appId || x.app_id === appId));
+  return p !== undefined && LEADS.has(p.status);
+}
 
 function addressOf(d: AppDomain, registrations: readonly RegisteredDomain[]): AppAddress {
   // Cloudflare serves it by https, whatever this server's ingress would do.
@@ -69,14 +89,20 @@ export function appAddresses(
   return [...(app.domains ?? []).filter((d) => d.kind === "route").map((d) => addressOf(d, registrations)), ...ports];
 }
 
-// primaryAddress is the address the UI opens ("Open"): the first domain,
-// else the first published port a browser opens; null without one.
+// primaryAddress is the address the UI opens ("Open"): the first domain
+// that leads to the app, else the first published port a browser opens; null
+// without one. pending: it may be the one, its status is being read.
 export function primaryAddress(
-  app: Pick<App, "domains">,
+  app: Pick<App, "domains"> & { id?: string },
   registrations: readonly RegisteredDomain[] = [],
   ports: readonly AppAddress[] = [],
-): AppAddress | null {
-  return appAddresses(app, registrations, ports).find((a) => a.url !== "") ?? null;
+  published?: Published,
+): (AppAddress & { pending?: true }) | null {
+  for (const a of appAddresses(app, registrations, ports)) {
+    const opens = opensApp(a, published, app.id);
+    if (opens) return opens === "pending" ? { ...a, pending: true } : a;
+  }
+  return null;
 }
 
 export type AppCounts = {

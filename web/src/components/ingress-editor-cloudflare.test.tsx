@@ -77,7 +77,7 @@ describe("address rows: Cloudflare Tunnel", () => {
   it("publishes a new address with a name and a domain", async () => {
     const { user } = setup({ ingressOn: false });
     await act(async () => {});
-    await user.click(screen.getByRole("button", { name: "Add hostname" }));
+    await user.click(screen.getByRole("button", { name: "Add address" }));
     // Ingress is off and an account is connected: Cloudflare is the default.
     expect(through()).toHaveDisplayValue("Cloudflare Tunnel");
     expect(domains()[0].domain).toBe("");
@@ -99,8 +99,18 @@ describe("address rows: Cloudflare Tunnel", () => {
     // As loaded: nothing left to save.
     expect(domains()).toEqual([SHOP]);
     expect(screen.getByLabelText("Hostname")).toHaveValue("shop.example.com");
-    await user.click(screen.getByRole("button", { name: "Add hostname" }));
+    await user.click(screen.getByRole("button", { name: "Add address" }));
     expect(screen.getAllByRole("combobox", THROUGH)[1]).toHaveDisplayValue("This server's ingress");
+  });
+
+  it("says of an ingress address moved to Cloudflare that its DNS record is in the way", async () => {
+    const { user } = setup({ saved: [SHOP] });
+    await user.selectOptions(await screen.findByRole("combobox", THROUGH), "Cloudflare Tunnel");
+    expect(await screen.findByText(/Its present DNS record is in the way/)).toHaveTextContent("needs your OK after the save, and doesn't lead to the app until then");
+    // Another name has no record of this app's.
+    await user.type(screen.getByRole("textbox", { name: "Name" }), "2");
+    expect(await screen.findByText("People will reach the app at https://shop2.example.com")).toBeInTheDocument();
+    expect(screen.queryByText(/in the way/)).not.toBeInTheDocument();
   });
 
   it("asks nothing and shows the rows as before on a server without the feature", async () => {
@@ -123,7 +133,7 @@ describe("address rows: Cloudflare Tunnel", () => {
   it("links to the settings instead of the fields without an account, and keeps the way back", async () => {
     const { user, reads } = setup({ api: { [`${CF}get-connection`]: notConnected() } });
     await waitFor(() => expect(reads("get-connection")).toHaveLength(1));
-    await user.click(screen.getByRole("button", { name: "Add hostname" }));
+    await user.click(screen.getByRole("button", { name: "Add address" }));
     await user.selectOptions(through(), "Cloudflare Tunnel");
     const link = await screen.findByRole("link", { name: /Connect an account/ });
     expect(link).toHaveAttribute("href", "/settings/cloudflare");
@@ -137,7 +147,7 @@ describe("address rows: Cloudflare Tunnel", () => {
     let answer = notConnected();
     const { user, reads } = setup({ api: { [`${CF}get-connection`]: () => answer } });
     await waitFor(() => expect(reads("get-connection")).toHaveLength(1));
-    await user.click(screen.getByRole("button", { name: "Add hostname" }));
+    await user.click(screen.getByRole("button", { name: "Add address" }));
     await user.selectOptions(through(), "Cloudflare Tunnel");
     answer = connection();
     act(() => void document.dispatchEvent(new Event("visibilitychange")));
@@ -148,7 +158,7 @@ describe("address rows: Cloudflare Tunnel", () => {
     let answer: unknown = new Error("boom");
     const { user, reads } = setup({ api: { [`${CF}get-connection`]: () => answer } });
     await waitFor(() => expect(reads("get-connection")).toHaveLength(1));
-    await user.click(screen.getByRole("button", { name: "Add hostname" }));
+    await user.click(screen.getByRole("button", { name: "Add address" }));
     await user.selectOptions(through(), "Cloudflare Tunnel");
     expect(await screen.findByText(/Couldn't read the Cloudflare domains/)).toBeInTheDocument();
     answer = connection();
@@ -205,14 +215,14 @@ describe("address rows: Cloudflare Tunnel", () => {
 
 describe("address rows: a published address", () => {
   const words: [PublicationState, string, RegExp | null][] = [
-    ["publishing", "Publishing", null],
-    ["connecting", "Connecting", null],
+    ["publishing", "Publishing", /Setting up the address at Cloudflare/],
+    ["connecting", "Connecting", /Waiting for the server to connect/],
     ["live", "Live", null],
-    ["conflict", "Needs your OK", /already has a DNS record: A 203\.0\.113\.7/],
-    ["unclaimed", "Not published", /isn't published/],
+    ["conflict", "Needs your OK", /already has a DNS record \(A 203\.0\.113\.7\), so it leads elsewhere/],
+    ["unclaimed", "Not published", /came back with a rollback or an edit on the server/],
     ["removing", "Removing", /taking this address down/],
-    ["disconnected", "Cloudflare not connected", /once an account is connected/],
-    ["offline", "Server is offline", /when the server is back/],
+    ["disconnected", "Cloudflare not connected", /tries to publish it again once an account is connected/],
+    ["offline", "Server is offline", /once the server is back online/],
     ["error", "Error", /The port could not be reached/],
   ];
   it.each(words)("reads %s as %s", async (status, label, note) => {
@@ -236,12 +246,12 @@ describe("address rows: a published address", () => {
   it("asks before replacing, sends the records shown and reads again", async () => {
     const record = dnsRecord();
     const { user, api, reads } = setup({ saved: [BLOG], api: publishing({ status: "conflict", conflict: [record] }) });
-    await user.click(await screen.findByRole("button", { name: "Replace blog.example.com" }));
+    await user.click(await screen.findByRole("button", { name: "Replace record blog.example.com" }));
     const dialog = await screen.findByRole("alertdialog");
-    expect(dialog).toHaveTextContent(/doesn't put the old record back/);
+    expect(dialog).toHaveTextContent(/won't put the old record back/);
     expect(api.posted(`${CF}replace-records`)).toEqual([]);
     const before = reads("get-publications").length;
-    await user.click(within(dialog).getByRole("button", { name: "Replace" }));
+    await user.click(within(dialog).getByRole("button", { name: "Replace record" }));
     await waitFor(() => expect(api.posted(`${CF}replace-records`)).toEqual([{ server_id: "s1", hostname: "blog.example.com", records: [record] }]));
     await waitFor(() => expect(reads("get-publications").length).toBeGreaterThan(before));
   });
@@ -259,8 +269,13 @@ describe("address rows: a published address", () => {
     expect(api.posted(`${CF}retry`)).toEqual([{ server_id: "s1" }]);
   });
 
+  it("says of an address the server doesn't report that it is new, or was removed meanwhile", async () => {
+    setup({ saved: [BLOG], api: { [`${CF}get-publications`]: publications({ publications: [] }) } });
+    expect(await screen.findByText(/hasn't reported this address yet, or it was removed from the app meanwhile/)).toBeInTheDocument();
+  });
+
   it("offers neither with a refused token", async () => {
-    setup({ saved: [BLOG], api: publishing({ status: "error", error: "Cloudflare no longer accepts the stored API token." }, "unauthorized") });
+    setup({ saved: [BLOG], api: publishing({ status: "error", error: "Cloudflare no longer accepts the stored API token. Replace the token in Settings, Cloudflare." }, "unauthorized") });
     expect(await screen.findByText(/no longer accepts/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Retry/ })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Open Cloudflare settings/ })).toBeInTheDocument();

@@ -674,11 +674,11 @@ describe("AppEditorPanel with a Cloudflare address", () => {
   it("checks an edited or new address with ingress off, but not a stored ingress row left alone", async () => {
     const saveApp = vi.fn<AppsContextValue["saveApp"]>(async () => []);
     const user = renderTunnel(saveApp, { domains: [{ domain: "shop.example.com", upstream_port: 0, ssl: true }], redirects: [] });
-    await user.click(await screen.findByRole("button", { name: "Add hostname" }));
+    await user.click(await screen.findByRole("button", { name: "Add address" }));
     await user.type(await screen.findByRole("textbox", { name: "Name" }), "blog");
     await user.click(save());
     expect(saveApp).not.toHaveBeenCalled();
-    const ports = screen.getAllByLabelText("Port");
+    const ports = screen.getAllByLabelText("Host port");
     expect(ports[0]).not.toHaveAttribute("aria-invalid");
     expect(ports[1]).toHaveAttribute("aria-invalid", "true");
     await user.type(ports[1], "8080");
@@ -695,9 +695,9 @@ describe("AppEditorPanel with a Cloudflare address", () => {
     const user = renderTunnel(saveApp, ingress);
     await user.click(await screen.findByRole("button", { name: "Remove old.example.com" }));
     expect(screen.getByText(/old\.example\.com stops working once you save/)).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Add hostname" }));
+    await user.click(screen.getByRole("button", { name: "Add address" }));
     await user.type(screen.getByRole("textbox", { name: "Name" }), "blog");
-    await user.type(screen.getByLabelText("Port"), "8080");
+    await user.type(screen.getByLabelText("Host port"), "8080");
     expect(screen.queryByText("Live")).not.toBeInTheDocument();
     await user.click(save());
     expect(await screen.findByText("Live")).toBeInTheDocument();

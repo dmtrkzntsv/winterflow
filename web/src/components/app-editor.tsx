@@ -187,7 +187,14 @@ function DomainsSection({ ingressOn, rows }: { ingressOn: boolean; rows: Ingress
   // An edit made while there was a choice stays in sight: it is saved, and
   // may be what Save refuses.
   const edited = addressesChanged(rows.state, cf.saved);
-  if (!ingressOn && !published && !edited && !(cf.feature && cf.connection?.connected)) return <PortOnly />;
+  if (!ingressOn && !published && !edited && !(cf.feature && cf.connection?.connected)) {
+    // The next section begins with a line.
+    return (
+      <div className="pb-6">
+        <PortOnly />
+      </div>
+    );
+  }
   return (
     <EditorSection
       title="Domains"

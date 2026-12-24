@@ -586,16 +586,16 @@ function HostsSection({
     if (cf.ingressOn || !cf.feature || (!cf.connection && !cf.error)) return null;
     return (
       <p className="text-sm text-muted-foreground">
-        <PublishOffer lead="To give the app a hostname," />
+        <PublishOffer />
       </p>
     );
   }
   return (
     <section aria-labelledby="hosts-title" className="space-y-3">
       <h2 id="hosts-title" className="text-[15px] font-semibold">
-        Hostnames
+        Addresses
       </h2>
-      <p className="text-xs text-muted-foreground">Optional: a hostname for each web port the app exposes.</p>
+      <p className="text-xs text-muted-foreground">Optional: an address for each web port the app exposes.</p>
       {targets.map((t) => {
         const { host, via: chosen } = hosts[t.target] ?? { host: "" };
         const via = chosen ?? (host === "" ? defaultVia(cf) : "");

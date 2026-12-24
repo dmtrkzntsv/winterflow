@@ -282,7 +282,7 @@ describe("AppEditor through Cloudflare Tunnel", () => {
     renderEditor(emptyEditorState());
     expect(await screen.findByRole("heading", { name: "Domains" })).toBeInTheDocument();
     expect(screen.queryByText(QUIET)).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Add hostname" }));
+    await userEvent.click(screen.getByRole("button", { name: "Add address" }));
     expect(screen.getByRole("combobox", { name: /^Reached through/ })).toHaveDisplayValue("Cloudflare Tunnel");
     expect(api.calls.map((c) => c.path)).toEqual(["/api/v1/cloudflare/get-connection"]);
   });
@@ -292,7 +292,7 @@ describe("AppEditor through Cloudflare Tunnel", () => {
     fakeAPI({ "/api/v1/cloudflare/get-connection": notConnected() });
     renderEditor(emptyEditorState());
     expect(await screen.findByText(QUIET)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /publish it through Cloudflare/ })).toHaveAttribute("href", "/settings/cloudflare");
+    expect(screen.getByRole("link", { name: /connect Cloudflare/ })).toHaveAttribute("href", "/settings/cloudflare");
     expect(screen.queryByRole("heading", { name: "Domains" })).not.toBeInTheDocument();
   });
 
@@ -322,7 +322,7 @@ describe("AppEditor through Cloudflare Tunnel", () => {
     let answer = connection();
     fakeAPI({ "/api/v1/cloudflare/get-connection": () => answer });
     renderEditor(emptyEditorState());
-    await userEvent.click(await screen.findByRole("button", { name: "Add hostname" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Add address" }));
     await userEvent.selectOptions(screen.getByRole("combobox", { name: /^Reached through/ }), "This server's ingress");
     answer = notConnected();
     act(() => void document.dispatchEvent(new Event("visibilitychange")));
@@ -334,21 +334,21 @@ describe("AppEditor through Cloudflare Tunnel", () => {
     servers = TUNNEL;
     fakeAPI(API);
     const { rerender } = renderEditor(emptyEditorState());
-    await userEvent.click(await screen.findByRole("button", { name: "Add hostname" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Add address" }));
     await userEvent.selectOptions(screen.getByRole("combobox", { name: /^Reached through/ }), "This server's ingress");
     servers = { activeServer: { id: "s1", features: {} }, loading: false };
     rerender(editor(emptyEditorState()));
     expect(screen.getByLabelText("Hostname")).toBeInTheDocument();
   });
 
-  it("says a new address goes live with the save, also of a draft", async () => {
+  it("says a new address is published with the save, also of a draft", async () => {
     servers = TUNNEL;
     fakeAPI({ ...API, "/api/v1/cloudflare/check-hostname": { usable: true, reason: "" } });
     renderEditor(emptyEditorState());
-    await userEvent.click(await screen.findByRole("button", { name: "Add hostname" }));
-    expect(screen.queryByText(/goes live/)).not.toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("button", { name: "Add address" }));
+    expect(screen.queryByText(/Publishing starts/)).not.toBeInTheDocument();
     await userEvent.type(screen.getByRole("textbox", { name: "Name" }), "blog");
-    expect(await screen.findByText("It goes live as soon as you save, also as a draft.")).toBeInTheDocument();
+    expect(await screen.findByText("Publishing starts when you save, also as a draft.")).toBeInTheDocument();
   });
 
   it("shows a redirect that is in the way of a Cloudflare address, with ingress off", async () => {

@@ -375,7 +375,7 @@ describe("TemplateFlow", () => {
     fakeAPI(routes());
     renderFlow();
     await screen.findByLabelText("Instance name (NAME)");
-    expect(screen.queryByRole("heading", { name: "Hostnames" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Addresses" })).not.toBeInTheDocument();
   });
 
   it("creates the app with encrypted secrets, its name and a browser key, then opens it", async () => {
@@ -738,7 +738,7 @@ describe("TemplateFlow through Cloudflare Tunnel", () => {
     renderFlow();
     await user.type(await screen.findByRole("textbox", { name: "Name for app:8080" }), "shop");
     expect(screen.getByRole("combobox", { name: /^Reached through/ })).toHaveDisplayValue("Cloudflare Tunnel");
-    expect(await screen.findByText("It goes live as soon as the app is created.")).toBeInTheDocument();
+    expect(await screen.findByText("Publishing starts when the app is created.")).toBeInTheDocument();
     await fill(user);
     await user.click(screen.getByRole("button", { name: "Install" }));
     await screen.findByText("the new app");
@@ -811,7 +811,7 @@ describe("TemplateFlow through Cloudflare Tunnel", () => {
     ingress.tunnel = true;
     fakeAPI(routes(cloudflare(notConnected())));
     renderFlow();
-    expect(await screen.findByRole("link", { name: /publish it through Cloudflare/ })).toHaveAttribute("href", "/settings/cloudflare");
-    expect(screen.queryByRole("heading", { name: "Hostnames" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: /connect Cloudflare/ })).toHaveAttribute("href", "/settings/cloudflare");
+    expect(screen.queryByRole("heading", { name: "Addresses" })).not.toBeInTheDocument();
   });
 });

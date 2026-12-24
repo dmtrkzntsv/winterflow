@@ -15,16 +15,16 @@ export function AccountUnread() {
 }
 
 // PublishOffer stands where a form has no address fields: without an account
-// it points to connecting one (lead begins its sentence), and it says when
-// the account could not be read. Nothing on a server that can't publish.
-export function PublishOffer({ lead }: { lead: string }) {
+// it points to connecting one, and it says when the account could not be
+// read. Nothing on a server that can't publish.
+export function PublishOffer() {
   const { feature, connection, error } = useCloudflareAddresses();
   if (!feature) return null;
   if (!connection) return error ? <AccountUnread /> : null;
   if (connection.connected) return null;
   return (
     <span>
-      {lead} <CloudflareSettingsLink inline>publish it through Cloudflare</CloudflareSettingsLink>.
+      To publish the app on your own domain, <CloudflareSettingsLink inline>connect Cloudflare</CloudflareSettingsLink> in Settings.
     </span>
   );
 }
@@ -37,7 +37,7 @@ export function PortOnly() {
   if (feature && !connection && !error) return null;
   return (
     <p className="text-sm text-muted-foreground">
-      People reach the app on the port its compose file publishes. <PublishOffer lead="You can also" />
+      People reach the app on the port its compose file publishes. <PublishOffer />
     </p>
   );
 }

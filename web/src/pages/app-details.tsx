@@ -32,6 +32,7 @@ import { useServers } from "@/context/use-servers";
 import { useDeleteApp, useSaveAsTemplate } from "@/hooks/use-app-actions";
 import { useAppDetail } from "@/hooks/use-app-detail";
 import { useAppInstance } from "@/hooks/use-app-instance";
+import { useAppPublications } from "@/hooks/use-app-publications";
 import { useHistorySheet } from "@/hooks/use-history-sheet";
 import { useAddressRegistrations } from "@/hooks/use-registrations";
 import { useBackUpNow } from "@/hooks/use-run-backup";
@@ -106,6 +107,8 @@ export default function AppDetailsPage() {
   const ports = useMemo(() => (detail ? portAddresses(appPublishedPorts(detail), serverIp) : []), [detail, serverIp]);
   // One read of the server's domains for the header's and Overview's HTTPS state.
   const registrations = useAddressRegistrations(app?.serverId);
+  // One read of where its Cloudflare addresses stand, for both as well.
+  const publications = useAppPublications(app, () => void refresh());
   const lookup = useAppInstance(app);
   // ownership is the template side of the app (null for a plain app). Only
   // this app's own instance is ever used.
@@ -256,6 +259,7 @@ export default function AppDetailsPage() {
         app={app}
         registrations={registrations}
         ports={ports}
+        publications={publications}
         status={status}
         failed={failed}
         instance={inst}
@@ -346,6 +350,7 @@ export default function AppDetailsPage() {
             status={status}
             read={read}
             ports={ports}
+            publications={publications}
             registrations={registrations}
             onOpenHistory={() => setHistoryOpen(true)}
           />

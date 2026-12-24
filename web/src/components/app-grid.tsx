@@ -15,7 +15,8 @@ import { useServerPath } from "@/context/use-server-path";
 import { useServers } from "@/context/use-servers";
 import { useAddressRegistrations } from "@/hooks/use-registrations";
 import { useTemplatesApi } from "@/hooks/use-templates-api";
-import { appWarning, filterApps, FILTER_THRESHOLD, primaryAddress, type AppWarning } from "@/lib/app-summary";
+import { appWarning, filterApps, FILTER_THRESHOLD, primaryAddress, type AppWarning, type Published } from "@/lib/app-summary";
+import { usePublications } from "@/lib/cloudflare";
 import type { RegisteredDomain } from "@/lib/domains";
 import { TILE_GRID } from "@/lib/grid";
 import { appLabel } from "@/lib/kpi";
@@ -23,6 +24,7 @@ import { appSub, newAppSub } from "@/lib/routes";
 import { appStatus } from "@/lib/status";
 import { cn } from "@/lib/utils";
 import type { InstanceView, TemplateSummary } from "@/lib/templates";
+import { TUNNEL } from "@/types/app-config";
 
 function AppTileSkeleton() {
   return (
@@ -72,6 +74,7 @@ function AppCard({
   failed = false,
   warning,
   registrations,
+  publications,
   index,
   template,
   instance,
@@ -81,12 +84,13 @@ function AppCard({
   failed?: boolean;
   warning: AppWarning | null;
   registrations: RegisteredDomain[];
+  publications: Published;
   index: number;
   template?: TemplateSummary;
   instance?: InstanceView;
 }) {
   const toServer = useServerPath();
-  const address = primaryAddress(app, registrations);
+  const address = primaryAddress(app, registrations, [], publications);
   const named = Boolean(app.name?.trim());
   const upgradeAvailable = template?.source === "catalog" && instance !== undefined && instance.revision < template.latest_revision;
   return (
@@ -108,7 +112,9 @@ function AppCard({
           </div>
           {address || warning || upgradeAvailable ? (
             <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-              {address ? (
+              {address?.pending ? (
+                <span className="truncate">{address.host}</span>
+              ) : address ? (
                 <a
                   href={address.url}
                   target="_blank"
@@ -146,6 +152,9 @@ export function AppGrid() {
   const { apps, statusByApp, backupsByApp, staleVarsByApp, deployFailures, loading, error } = useApps();
   const { activeServerId } = useServers();
   const registrations = useAddressRegistrations(activeServerId);
+  // One read for the server's cards, only if one has a Cloudflare address.
+  const publishes = apps.some((a) => (a.domains ?? []).some((d) => d.via === TUNNEL));
+  const publications = usePublications(publishes ? (activeServerId ?? "") : "");
   const templatesApi = useTemplatesApi();
   const [catalog, setCatalog] = useState<{ serverId: string | null; templates: TemplateSummary[]; instances: InstanceView[] }>({ serverId: null, templates: [], instances: [] });
   useEffect(() => {
@@ -234,6 +243,7 @@ export function AppGrid() {
                   failed={Boolean(deployFailures?.[app.id])}
                   warning={appWarning(backupsByApp?.[app.id], staleVarsByApp?.[app.id], statusByApp[app.id])}
                   registrations={registrations}
+                  publications={publications}
                   index={index}
                   template={currentCatalog.templates.find((t) => t.id === app.templateId)}
                   instance={currentCatalog.instances.find((i) => i.app_id === app.id && i.template_id === app.templateId)}

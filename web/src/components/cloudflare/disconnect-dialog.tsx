@@ -1,15 +1,25 @@
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { disconnectAccount, type CloudflareConnection, type PublicationState } from "@/lib/cloudflare";
+import { InlineError } from "@/components/inline-error";
+import { cannotCleanUp, disconnectAccount, type CloudflareConnection, type PublicationState } from "@/lib/cloudflare";
 
 // UNAFFECTED: these don't lead to the server now, so nothing goes offline.
 const UNAFFECTED = new Set<PublicationState>(["conflict", "unclaimed", "removing", "disconnected"]);
 
+// situation is what the question depends on. A new token shows in the state
+// or, where that stays active, in the time the domains were read.
+const situation = (c: CloudflareConnection | null) =>
+  c ? `${c.state}/${c.state === "disconnecting" && c.error !== ""}/${c.zones_at}` : "";
+
 // DisconnectDialog asks before the account is disconnected, naming the
-// addresses that go offline. With a token Cloudflare refused, Winterflow
-// can't remove anything there: the person may disconnect anyway. connection
-// is the one shown when the dialog was opened (null: never opened).
+// addresses that go offline. Where Winterflow can't remove what it made (a
+// refused token, a disconnect that fails, or the API says so when asked),
+// the person may disconnect anyway and is told what that leaves. connection
+// is the current one: the question is about the one at opening, and closes
+// when it no longer holds, so nobody forgets an account that was repaired
+// meanwhile.
 export function DisconnectDialog({
   connection,
   open,
@@ -25,19 +35,52 @@ export function DisconnectDialog({
   onDisconnected: (left: string[]) => Promise<void>;
   onCloseAutoFocus?: (event: Event) => void;
 }) {
-  const refused = connection?.state === "unauthorized";
-  const hostnames = (connection?.publications ?? []).filter((p) => !UNAFFECTED.has(p.status)).map((p) => p.hostname);
+  const [asked, setAsked] = useState(connection);
+  // refusal is the API's answer to a plain disconnect that can't clean up.
+  const [refusal, setRefusal] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [wasOpen, setWasOpen] = useState(false);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) {
+      setAsked(connection);
+      setRefusal("");
+      setBusy(false);
+    }
+  }
+
+  const changed = open && wasOpen && situation(connection) !== situation(asked);
+  useEffect(() => {
+    // Its own disconnect changes the connection too.
+    if (!changed || busy) return;
+    toast.error("The Cloudflare connection was changed meanwhile", { description: "Look at it again before you disconnect." });
+    onOpenChange(false);
+  }, [changed, busy, onOpenChange]);
+
+  const refused = asked?.state === "unauthorized";
+  const failing = asked?.state === "disconnecting";
+  const force = refused || failing || refusal !== "";
+  const hostnames = (asked?.publications ?? []).filter((p) => !UNAFFECTED.has(p.status)).map((p) => p.hostname);
 
   const disconnect = async () => {
     let left: string[];
+    setBusy(true);
     try {
-      left = await disconnectAccount(refused);
+      left = await disconnectAccount(force);
     } catch (e) {
-      toast.error("Couldn't disconnect", { description: e instanceof Error ? e.message : undefined });
+      setBusy(false);
+      if (!force && cannotCleanUp(e)) setRefusal((e as Error).message);
+      else toast.error("Couldn't disconnect", { description: e instanceof Error ? e.message : undefined });
       throw e;
     }
     await onDisconnected(left);
   };
+
+  const why = failing
+    ? "Winterflow is still trying to remove the tunnels and DNS records it made. The error may pass, or a new token may help. "
+    : refused
+      ? "Cloudflare no longer accepts the token, so Winterflow can't remove the tunnels and DNS records it made there. To have them removed, replace the token first. "
+      : "Winterflow can't remove the tunnels and DNS records it made. ";
 
   return (
     <ConfirmDialog
@@ -45,15 +88,16 @@ export function DisconnectDialog({
       onOpenChange={onOpenChange}
       title="Disconnect Cloudflare?"
       description={
-        refused
-          ? "Cloudflare no longer accepts the token, so Winterflow can't remove the tunnels and DNS records it made there. To have them removed, replace the token first. If you disconnect anyway, you get a list of what to remove by hand."
+        force
+          ? `${why}If you disconnect anyway, Winterflow forgets the account and gives you a list of what to remove at Cloudflare by hand.`
           : "Winterflow removes the tunnels and DNS records it made at Cloudflare, then forgets the account. Your apps keep their addresses and are published again once you connect an account."
       }
-      confirmLabel={refused ? "Disconnect anyway" : "Disconnect"}
+      confirmLabel={force ? "Disconnect anyway" : "Disconnect"}
       pendingLabel="Disconnecting…"
       onCloseAutoFocus={onCloseAutoFocus}
       onConfirm={disconnect}
     >
+      {refusal ? <InlineError>{refusal}</InlineError> : null}
       {hostnames.length > 0 ? (
         <div className="space-y-1.5 text-sm">
           <p>These addresses stop working:</p>

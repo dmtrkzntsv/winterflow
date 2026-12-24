@@ -206,6 +206,30 @@ describe("useCloudflareConnection", () => {
     expect(reads(api)).toBe(3);
   });
 
+  it("a hidden tab leaves events and a returning stream until it is shown", async () => {
+    const api = fakeAPI({ [CONNECTION]: connection() });
+    const { result, rerender } = renderHook(() => useCloudflareConnection(), { wrapper });
+    await waitFor(() => expect(result.current.connection).not.toBeNull());
+    await setHidden(true);
+    await emit({ payload: { server_id: "s1" } });
+    value = ctx(false);
+    rerender();
+    value = ctx(true);
+    rerender();
+    await act(async () => {});
+    expect(reads(api)).toBe(1);
+    await setHidden(false);
+    await waitFor(() => expect(reads(api)).toBe(2));
+  });
+
+  it("asks for no OK while disconnecting", async () => {
+    fakeAPI({
+      [CONNECTION]: connection({ state: "disconnecting", publications: [publication({ status: "conflict", conflict: [dnsRecord()] })] }),
+    });
+    const { result } = renderHook(() => useCloudflareConnection(), { wrapper });
+    await waitFor(() => expect(result.current.connection?.publications[0]).toMatchObject({ status: "disconnected", conflict: [] }));
+  });
+
   it("stops with the page", async () => {
     vi.useFakeTimers();
     const api = fakeAPI({ [CONNECTION]: connection() });

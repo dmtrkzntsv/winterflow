@@ -431,9 +431,11 @@ confirmation says so.
   clean up: another account, or a token that does not see every domain
   Winterflow has records in, is refused, naming them. The old token stays.
 - **Disconnect** removes everything Winterflow created, then the token. The
-  confirmation lists the hostnames that go offline. With a token that no
-  longer works, "Disconnect anyway" forgets the ids and shows what is left at
-  Cloudflare. The claims stay, without resources, so the apps are published
+  confirmation lists the hostnames that go offline. Where Winterflow can't
+  clean up (Cloudflare refused the token, a disconnect fails, or a plain
+  disconnect is refused because the stored token can't be used),
+  "Disconnect anyway" forgets the ids and shows what is left at Cloudflare.
+  The claims stay, without resources, so the apps are published
   again after a new connect; an offline server's connector is stopped at its
   next report.
 - **Removing a server** marks its claims `removing` in the same transaction.

@@ -87,7 +87,7 @@ describe("Cloudflare settings, not connected", () => {
     });
     const field = await tokenField();
     expect(field).toHaveAttribute("type", "password");
-    expect(field).toHaveAttribute("autocomplete", "off");
+    expect(field).toHaveAttribute("autocomplete", "new-password");
     await user.type(field, `  ${TOKEN} `);
     await user.click(screen.getByRole("button", { name: "Connect" }));
     expect(await screen.findByText("Example Account")).toBeInTheDocument();
@@ -141,6 +141,19 @@ describe("Cloudflare settings, not connected", () => {
     await user.click(connect);
     expect(await screen.findByText("Club")).toBeInTheDocument();
     expect(api.posted(apiPath("connect"))).toEqual([{ token: TOKEN }, { token: TOKEN, account_id: "acc-2" }]);
+  });
+
+  it("a refused account takes the focus to the reason", async () => {
+    const { user } = renderPage({
+      [apiPath("connect")]: (body: unknown) =>
+        (body as { account_id?: string }).account_id
+          ? new Error("The token can't manage tunnels in Club.")
+          : { accounts: [{ id: "acc-1", name: "Family" }, { id: "acc-2", name: "Club" }] },
+    });
+    await user.type(await tokenField(), `${TOKEN}{Enter}`);
+    await user.click(await screen.findByRole("radio", { name: "Club" }));
+    await user.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(screen.getByText("The token can't manage tunnels in Club.")).toHaveFocus());
   });
 
   it("without an encryption key it says to set one, and shows no form", async () => {
@@ -203,14 +216,28 @@ describe("Cloudflare settings, connected", () => {
   });
 
   it("replaces the records shown", async () => {
-    const { api, user } = renderPage({ [apiPath("replace-records")]: null });
+    const conflict = answer.publications[1].conflict;
+    const { api, user } = renderPage({
+      // As the API answers once the consent is stored, before the records are replaced.
+      [apiPath("replace-records")]: () => {
+        answer = { ...answer, publications: [answer.publications[0], { ...answer.publications[1], status: "publishing", conflict: [] }] };
+        return null;
+      },
+    });
     await user.click(within(await row("shop.example.org")).getByRole("button", { name: /^Replace/ }));
     await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Replace" }));
     await waitFor(() =>
       expect(api.posted(apiPath("replace-records"))).toEqual([
-        { server_id: "s2", hostname: "shop.example.org", records: answer.publications[1].conflict },
+        { server_id: "s2", hostname: "shop.example.org", records: conflict },
       ]),
     );
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    const shop = await row("shop.example.org");
+    expect(shop).toHaveTextContent("Publishing");
+    expect(shop).not.toHaveTextContent("Needs your OK");
+    expect(within(shop).queryByRole("button")).not.toBeInTheDocument();
+    // The button is gone: the focus stays with its address, not at the page's top.
+    await waitFor(() => expect(shop).toContainElement(document.activeElement as HTMLElement));
   });
 
   it("reads the domains again", async () => {
@@ -243,6 +270,9 @@ describe("Cloudflare settings, connected", () => {
     await waitFor(() => expect(button).toHaveFocus());
     await user.click(button);
     const dialog = await screen.findByRole("alertdialog");
+    // A save may not have arrived yet, or never will: only the report is known.
+    expect(dialog).toHaveTextContent("home-server hasn't reported an app with the address blog.example.com");
+    expect(dialog).not.toHaveTextContent(/any more/);
     expect(api.posted(apiPath("release-hostname"))).toEqual([]);
     await user.click(within(dialog).getByRole("button", { name: "Release" }));
     await waitFor(() => expect(api.posted(apiPath("release-hostname"))).toEqual([{ hostname: "blog.example.com" }]));
@@ -261,6 +291,63 @@ describe("Cloudflare settings, connected", () => {
     await waitFor(() => expect(button).toHaveFocus());
     await user.click(button);
     expect(within(await screen.findByRole("dialog")).getByLabelText("API token")).toHaveValue("");
+  });
+
+  it("keeps the token dialog open while the token is checked", async () => {
+    let finish = () => {};
+    const { user } = renderPage({ [apiPath("connect")]: () => new Error("Try later.") });
+    const plain = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (String(url).includes("cloudflare/connect")) await new Promise<void>((r) => (finish = r));
+      return plain(url, init);
+    });
+    await user.click(await screen.findByRole("button", { name: "Replace token" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText("API token"), `${TOKEN}{Enter}`);
+    expect(await within(dialog).findByText("Checking the token…")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("dialog")).toHaveAttribute("data-state", "open");
+    finish();
+    expect(await within(dialog).findByText("Try later.")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("without its key it says to bring the old one back, or to set one and replace the token", async () => {
+    answer = connection({ can_connect: false });
+    renderPage();
+    const key = await screen.findByText("ENCRYPTION_KEY");
+    expect(key.closest("div")).toHaveTextContent(/previous ENCRYPTION_KEY/);
+    expect(key.closest("div")).toHaveTextContent(/set a new one, restart Winterflow, then replace the token/);
+    expect(screen.queryByRole("button", { name: "Replace token" })).not.toBeInTheDocument();
+  });
+
+  it("tells a screen reader what changed, in one place", async () => {
+    const { emit } = renderPage();
+    // Mounted before there is anything to say, so the first change is announced too.
+    const status = screen.getByRole("status", { name: "Cloudflare status" });
+    await waitFor(() => expect(status).toHaveTextContent("Published addresses: Live 1, Needs your OK 1."));
+    answer = connection({ state: "unauthorized", error: "Cloudflare does not accept this API token." });
+    emit({ type: "cloudflare", ref: "" });
+    await waitFor(() => expect(status).toHaveTextContent("Cloudflare no longer accepts the token. Published addresses: Live 1."));
+    answer = connection({ state: "disconnecting", publications: [] });
+    emit({ type: "cloudflare", ref: "" });
+    await waitFor(() => expect(status).toHaveTextContent(/^Disconnecting from Cloudflare\.$/));
+    answer = connection({ state: "disconnecting", error: "timeout", publications: [] });
+    emit({ type: "cloudflare", ref: "" });
+    await waitFor(() => expect(status).toHaveTextContent("Disconnecting from Cloudflare failed, Winterflow keeps trying."));
+    answer = notConnected();
+    emit({ type: "cloudflare", ref: "" });
+    await waitFor(() => expect(status).toHaveTextContent("Cloudflare is not connected."));
+    expect(screen.getAllByRole("status")).toEqual([status]);
+  });
+
+  it("a conflict asks for nothing while disconnecting", async () => {
+    answer = { ...answer, state: "disconnecting" };
+    renderPage();
+    const shop = await row("shop.example.org");
+    expect(shop).toHaveTextContent("Cloudflare not connected");
+    expect(shop).not.toHaveTextContent("Needs your OK");
   });
 
   it("lists what goes offline before it disconnects, then shows the progress", async () => {
@@ -314,12 +401,109 @@ describe("Cloudflare settings, connected", () => {
     expect(screen.queryByRole("list", { name: "Left at Cloudflare" })).not.toBeInTheDocument();
   });
 
-  it("says why a disconnect does not get on, and takes a new token", async () => {
+  it("a disconnect that fails says why, takes a new token, and can be ended by hand", async () => {
     answer = connection({ state: "disconnecting", error: "Cloudflare could not be asked: timeout" });
-    renderPage();
+    const { api, user } = renderPage({
+      [apiPath("disconnect")]: () => {
+        answer = notConnected();
+        return { left: ["DNS record blog.example.com"] };
+      },
+    });
     expect(await screen.findByText("Cloudflare could not be asked: timeout")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Replace token" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Disconnect anyway/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Disconnect anyway" }));
+    const dialog = await screen.findByRole("alertdialog");
+    // The error may pass: this must not read as a refused token.
+    expect(dialog).toHaveTextContent(/still trying/);
+    expect(dialog).toHaveTextContent(/by hand/);
+    expect(dialog).not.toHaveTextContent(/no longer accepts/);
+    expect(api.posted(apiPath("disconnect"))).toEqual([]);
+    await user.click(within(dialog).getByRole("button", { name: "Disconnect anyway" }));
+    expect(await screen.findByRole("list", { name: "Left at Cloudflare" })).toHaveTextContent("DNS record blog.example.com");
+    expect(api.posted(apiPath("disconnect"))).toEqual([{ force: true }]);
+  });
+
+  it("offers Disconnect anyway in the dialog once Winterflow said it can't clean up", async () => {
+    // As the API words it (the contract tests pin "disconnect anyway").
+    const refusal =
+      "Cloudflare no longer accepts the stored API token, so what Winterflow made there can't be removed. " +
+      "Connect again with a new token first, or disconnect anyway and remove it by hand.";
+    const { api, user } = renderPage({
+      [apiPath("disconnect")]: (body: unknown) => {
+        if (!(body as { force?: boolean }).force) return new Error(refusal);
+        answer = notConnected();
+        return { left: ["tunnel winterflow-0123456789abcdef"] };
+      },
+    });
+    const open = await screen.findByRole("button", { name: "Disconnect" });
+    await user.click(open);
+    let dialog = await screen.findByRole("alertdialog");
+    await user.click(within(dialog).getByRole("button", { name: "Disconnect" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(refusal);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(dialog).toHaveTextContent(/list of what to remove/);
+    // Another opening starts over: the token may have been replaced.
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    await user.click(open);
+    dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Disconnect" }));
+    await user.click(await within(dialog).findByRole("button", { name: "Disconnect anyway" }));
+    expect(await screen.findByRole("list", { name: "Left at Cloudflare" })).toHaveTextContent("tunnel winterflow-0123456789abcdef");
+    expect(api.posted(apiPath("disconnect"))).toEqual([{}, {}, { force: true }]);
+  });
+
+  it("adds to the list of what is left, never replaces it", async () => {
+    answer = connection({ state: "unauthorized" });
+    let left = ["tunnel winterflow-0123456789abcdef", "DNS record blog.example.com"];
+    const { emit, user } = renderPage({
+      [apiPath("disconnect")]: () => {
+        answer = notConnected();
+        return { left };
+      },
+    });
+    const force = async () => {
+      await user.click(await screen.findByRole("button", { name: "Disconnect" }));
+      await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: /^Disconnect/ }));
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    };
+    const items = () => within(screen.getByRole("list", { name: "Left at Cloudflare" })).getAllByRole("listitem").map((li) => li.textContent);
+    await force();
+    expect(items()).toEqual(left);
+    const first = left;
+    left = ["DNS record blog.example.com", "DNS record shop.example.org"];
+    answer = connection({ state: "unauthorized" });
+    emit({ type: "cloudflare", ref: "" });
+    await force();
+    expect(items()).toEqual([...first, "DNS record shop.example.org"]);
+    // A plain disconnect leaves nothing, and says nothing about the earlier ones.
+    left = [];
+    answer = connection();
+    emit({ type: "cloudflare", ref: "" });
+    await force();
+    expect(items()).toHaveLength(3);
+  });
+
+  it.each<[string, () => CloudflareConnection, boolean]>([
+    ["a refused token", () => connection({ state: "unauthorized", error: "Refused." }), false],
+    ["a failing disconnect", () => connection({ state: "disconnecting", error: "timeout" }), false],
+    ["a disconnect Winterflow couldn't start", () => connection(), true],
+  ])("never forgets a connection repaired while the question is open: %s", async (_, broken, ask) => {
+    answer = broken();
+    const { api, emit, user } = renderPage({ [apiPath("disconnect")]: new Error("Or disconnect anyway.") });
+    await user.click(await screen.findByRole("button", { name: /^Disconnect/ }));
+    const dialog = await screen.findByRole("alertdialog");
+    if (ask) await user.click(within(dialog).getByRole("button", { name: "Disconnect" }));
+    expect(await within(dialog).findByRole("button", { name: "Disconnect anyway" })).toBeInTheDocument();
+    // A teammate replaced the token: the domains were read with the new one.
+    answer = connection({ zones_at: "2026-12-24T08:30:00Z" });
+    emit({ type: "cloudflare", ref: "" });
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(toast.error).toHaveBeenCalledWith("The Cloudflare connection was changed meanwhile", expect.anything());
+    expect(api.posted(apiPath("disconnect"))).toEqual(ask ? [{}] : []);
+    await user.click(screen.getByRole("button", { name: "Disconnect" }));
+    expect(within(await screen.findByRole("alertdialog")).queryByRole("button", { name: "Disconnect anyway" })).not.toBeInTheDocument();
   });
 
   it("reports a refused disconnect and stays open", async () => {
@@ -329,7 +513,8 @@ describe("Cloudflare settings, connected", () => {
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith("Couldn't disconnect", { description: "The Cloudflare connection was changed meanwhile." }),
     );
-    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    // Any other refusal is no reason to leave things behind.
+    expect(within(screen.getByRole("alertdialog")).queryByRole("button", { name: "Disconnect anyway" })).not.toBeInTheDocument();
   });
 });
 

@@ -116,9 +116,9 @@ is refused until then.
 
 **Disconnect** on the settings page removes every tunnel and DNS record
 Winterflow made, then forgets the token. Your apps keep their addresses and are
-published again when you connect again. If the token no longer works,
-**Disconnect anyway** forgets it all and lists what you have to remove at
-Cloudflare by hand.
+published again when you connect again. If Winterflow can't remove them (the
+token no longer works, or disconnecting keeps failing), **Disconnect anyway**
+forgets it all and lists what you have to remove at Cloudflare by hand.
 
 Uninstalling Winterflow does not clean up Cloudflare. Do it in this order:
 

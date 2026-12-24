@@ -24,6 +24,7 @@ import { activeTitle } from "@/lib/alert-text";
 import { problemSection } from "@/lib/alerts";
 import {
   CLOUDFLARE_DASHBOARD_URL,
+  publicationInfo,
   refreshDomains,
   releaseHostname,
   replaceRecords,
@@ -88,14 +89,44 @@ function LeftAtCloudflare({ left, onDismiss }: { left: string[]; onDismiss: () =
   );
 }
 
-// NoKey stands in for the token form without ENCRYPTION_KEY.
-function NoKey() {
+// NoKey stands in for the token form without ENCRYPTION_KEY. stored: there
+// is a token already, which only its own key opens.
+function NoKey({ stored }: { stored?: boolean }) {
+  const name = <code className="font-mono text-foreground">ENCRYPTION_KEY</code>;
+  if (stored) {
+    return (
+      <EmptyNote>
+        Winterflow can't read the stored Cloudflare token without its key. Put the previous {name} back in Winterflow's configuration
+        and restart Winterflow. If you no longer have it, set a new one, restart Winterflow, then replace the token here.
+      </EmptyNote>
+    );
+  }
   return (
     <EmptyNote>
-      Winterflow stores the Cloudflare token encrypted and needs a key for that. Set <code className="font-mono text-foreground">ENCRYPTION_KEY</code>{" "}
-      in Winterflow's configuration to a long random value, restart Winterflow, then come back here.
+      Winterflow stores the Cloudflare token encrypted and needs a key for that. Set {name} in Winterflow's configuration to a long random value, restart Winterflow, then come back here.
     </EmptyNote>
   );
+}
+
+// summaryOf is what a screen reader hears when something changes: the
+// connection, and how many addresses are in which state.
+function summaryOf(c: CloudflareConnection | null): string {
+  if (!c) return "";
+  const parts: string[] = [];
+  if (c.state === "disconnecting") {
+    parts.push(c.error ? "Disconnecting from Cloudflare failed, Winterflow keeps trying." : "Disconnecting from Cloudflare.");
+  } else if (c.state === "unauthorized") {
+    parts.push("Cloudflare no longer accepts the token.");
+  } else if (!c.connected) {
+    parts.push("Cloudflare is not connected.");
+  }
+  const counts = new Map<string, number>();
+  for (const p of c.publications) {
+    const { label } = publicationInfo(p.status);
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  if (counts.size > 0) parts.push(`Published addresses: ${[...counts].map(([label, n]) => `${label} ${n}`).join(", ")}.`);
+  return parts.join(" ");
 }
 
 function Domains({ connection, onRefreshed }: { connection: CloudflareConnection; onRefreshed: () => Promise<void> }) {
@@ -186,7 +217,7 @@ function PublishedAddresses({
           </Link>
         ) : (
           // The names may still be on their way, or their read failed.
-          (p.releasable ? "No app" : "An app")
+          (p.releasable ? "No app reported" : "An app")
         )}
         {server ? ` on ${server}` : null}
       </>
@@ -266,8 +297,10 @@ function PublishedAddresses({
         title="Release this address?"
         description={
           <>
-            No app on its server uses <span className="font-medium text-foreground [overflow-wrap:anywhere]">{release.target?.hostname}</span> any
-            more. Winterflow removes its DNS record, and you can use the address for another app.
+            {servers.find((s) => s.id === release.target?.server_id)?.name ?? "The server"} hasn't reported an app with the address{" "}
+            <span className="font-medium text-foreground [overflow-wrap:anywhere]">{release.target?.hostname}</span>. If you have just
+            saved one, give it a few minutes first. Winterflow removes the address's DNS record, and you can use the address for another
+            app.
           </>
         }
         confirmLabel="Release"
@@ -286,8 +319,9 @@ function PublishedAddresses({
 export default function SettingsCloudflarePage() {
   const { connection, error, reload } = useCloudflareConnection();
   const [replacing, setReplacing] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [left, setLeft] = useState<string[]>([]);
-  const disconnecting = useConfirmTarget<CloudflareConnection>();
+  const [disconnecting, setDisconnecting] = useState(false);
   const content = useRef<HTMLDivElement>(null);
 
   // focusPage keeps the keyboard's place: what had the focus may be gone
@@ -327,16 +361,17 @@ export default function SettingsCloudflarePage() {
       actions={
         <>
           {c.can_connect ? replaceButton : null}
-          {c.state !== "disconnecting" ? (
+          {/* Not while a disconnect gets on; one that fails can be ended by hand. */}
+          {c.state !== "disconnecting" || c.error ? (
             <Button
               size="sm"
               variant="outline"
               onClick={(e) => {
                 opener.current = e.currentTarget;
-                disconnecting.ask(c);
+                setDisconnecting(true);
               }}
             >
-              Disconnect
+              {c.state === "disconnecting" ? "Disconnect anyway" : "Disconnect"}
             </Button>
           ) : null}
         </>
@@ -347,7 +382,7 @@ export default function SettingsCloudflarePage() {
           Connected to <span className="font-medium [overflow-wrap:anywhere]">{c.account_name}</span>
         </p>
         {c.state === "disconnecting" ? (
-          <div role="status" className="flex items-start gap-2 rounded-xl border bg-muted/30 px-4 py-2.5 text-sm">
+          <div className="flex items-start gap-2 rounded-xl border bg-muted/30 px-4 py-2.5 text-sm">
             <Spinner className="mt-0.5 size-4 shrink-0" aria-hidden />
             <div className="space-y-1">
               <p className="font-medium">Disconnecting…</p>
@@ -373,7 +408,7 @@ export default function SettingsCloudflarePage() {
             </div>
           </div>
         ) : null}
-        {c.can_connect ? null : <NoKey />}
+        {c.can_connect ? null : <NoKey stored />}
         <SecurityNote />
       </div>
     </Section>
@@ -432,13 +467,19 @@ export default function SettingsCloudflarePage() {
   return (
     <div className="space-y-6">
       <PageHeader title="Cloudflare" subtitle="Publish apps on your own domains through Cloudflare Tunnel." />
+      {/* Always mounted, so a change of its text is announced. */}
+      <p role="status" aria-label="Cloudflare status" className="sr-only">
+        {summaryOf(connection)}
+      </p>
       <TunnelProblems />
       <div ref={content} className="space-y-6">
         {body}
       </div>
       <ResponsiveDialog
         open={replacing}
-        onOpenChange={setReplacing}
+        onOpenChange={(open) => {
+          if (open || !checking) setReplacing(open);
+        }}
         title="Replace the token"
         description="The new token must be for the same Cloudflare account and see every domain in use."
         onCloseAutoFocus={closed}
@@ -450,15 +491,17 @@ export default function SettingsCloudflarePage() {
             setReplacing(false);
           }}
           onCancel={() => setReplacing(false)}
+          onBusyChange={setChecking}
         />
       </ResponsiveDialog>
       <DisconnectDialog
-        connection={disconnecting.target}
-        open={disconnecting.open}
-        onOpenChange={disconnecting.onOpenChange}
+        connection={connection}
+        open={disconnecting}
+        onOpenChange={setDisconnecting}
         onCloseAutoFocus={closed}
         onDisconnected={async (list) => {
-          setLeft(list);
+          // Winterflow has forgotten the earlier ones too: only Dismiss drops them.
+          setLeft((before) => [...new Set([...before, ...list])]);
           await reload();
         }}
       />

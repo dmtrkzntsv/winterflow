@@ -145,6 +145,13 @@ export async function disconnectAccount(force = false): Promise<string[]> {
   return out?.left ?? [];
 }
 
+// cannotCleanUp: a disconnect was refused because Winterflow can't remove
+// what it made, so only a forced one gets on. The API has no code for it;
+// its text names the way out, and the API's own tests pin those words.
+export function cannotCleanUp(e: unknown): boolean {
+  return e instanceof Error && /disconnect anyway/i.test(e.message);
+}
+
 // replaceRecords agrees to replace the records in the way of an address:
 // exactly those the person was shown (its conflict).
 export async function replaceRecords(serverId: string, hostname: string, records: DNSRecord[]): Promise<void> {
@@ -190,12 +197,25 @@ function isMoving(a: { state: ConnectionState; publications: Publication[] }): b
   return a.state === "disconnecting" || a.publications.some((p) => MOVING.has(p.status));
 }
 
+// settled is an answer as the pages show it: while the account is being
+// disconnected nothing is published, so a record in the way needs no OK.
+function settled<T extends { state: ConnectionState; publications: Publication[] }>(a: T): T {
+  if (a.state !== "disconnecting") return a;
+  return {
+    ...a,
+    publications: a.publications.map((p) => (p.status === "conflict" ? { ...p, status: "disconnected", conflict: [], error: "" } : p)),
+  };
+}
+
+const pageVisible = () => document.visibilityState === "visible";
+
 type Read<T> = { answer: T | null; error: string; reload: () => Promise<void> };
 
 // useCloudflareRead keeps an answer current: it reads on mount, on a
 // cloudflare event of serverId (null: of any server), when the event stream
 // is back after a drop, when the page becomes visible, and on a timer while
-// it is visible. A failed read keeps the last answer. key names what read
+// it is visible; a hidden page waits until it is shown. A failed read keeps
+// the last answer. key names what read
 // reads; "" reads nothing.
 function useCloudflareRead<T extends { state: ConnectionState; publications: Publication[] }>(
   key: string,
@@ -218,7 +238,7 @@ function useCloudflareRead<T extends { state: ConnectionState; publications: Pub
       if (!alive) return;
       try {
         const answer = await withDeadline(READ_DEADLINE_MS, (signal) => readRef.current(signal));
-        if (alive) setState({ key, answer, error: "" });
+        if (alive) setState({ key, answer: settled(answer), error: "" });
       } catch (e) {
         if (!alive) return;
         const error = e instanceof Error && e.message ? e.message : "Couldn't read what is published through Cloudflare";
@@ -228,12 +248,12 @@ function useCloudflareRead<T extends { state: ConnectionState; publications: Pub
     reloadRef.current = reload;
     void reload();
     const unsubscribe = subscribe((n) => {
-      if (n.type !== CLOUDFLARE_NOTIFICATION) return;
+      if (n.type !== CLOUDFLARE_NOTIFICATION || !pageVisible()) return;
       const from = (n.payload as { server_id?: string } | undefined)?.server_id;
       if (serverId === null || !from || from === serverId) void reload();
     });
     const onVisible = () => {
-      if (document.visibilityState === "visible") void reload();
+      if (pageVisible()) void reload();
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
@@ -257,7 +277,7 @@ function useCloudflareRead<T extends { state: ConnectionState; publications: Pub
   const wasConnected = useRef(connected);
   const wasUp = useRef(connected);
   useEffect(() => {
-    if (connected && !wasConnected.current && wasUp.current) void reloadRef.current?.();
+    if (connected && !wasConnected.current && wasUp.current && pageVisible()) void reloadRef.current?.();
     wasConnected.current = connected;
     if (connected) wasUp.current = true;
   }, [connected]);

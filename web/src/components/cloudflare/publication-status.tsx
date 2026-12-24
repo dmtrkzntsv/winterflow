@@ -58,6 +58,8 @@ export function PublicationStatus({ publication: p, onReplace, onPublish, onRetr
   // meanwhile must not change what the person agrees to.
   const replacing = useConfirmTarget<Publication>();
   const replaceButton = useRef<HTMLButtonElement>(null);
+  // root takes the focus once the button has gone with the conflict.
+  const root = useRef<HTMLDivElement>(null);
   const note = noteOf(p);
 
   const run = async (action: () => Promise<void>, failed: string) => {
@@ -73,7 +75,8 @@ export function PublicationStatus({ publication: p, onReplace, onPublish, onRetr
 
   const replace = async (target: Publication) => {
     try {
-      await onReplace?.(target.conflict);
+      if (!onReplace) throw new Error("The Cloudflare connection was changed meanwhile.");
+      await onReplace(target.conflict);
     } catch (e) {
       toast.error("Couldn't replace the DNS records", { description: e instanceof Error ? e.message : undefined });
       throw e;
@@ -89,7 +92,11 @@ export function PublicationStatus({ publication: p, onReplace, onPublish, onRetr
   );
 
   return (
-    <div className={cn("space-y-1.5 text-xs", className)}>
+    <div
+      ref={root}
+      tabIndex={-1}
+      className={cn("space-y-1.5 rounded-sm text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring", className)}
+    >
       <div className="flex flex-wrap items-center gap-2">
         <StatusPill status={publicationInfo(p.status)} />
         {onPublish && p.status === "unclaimed" ? button("Publish", () => void run(onPublish, "Couldn't publish the address")) : null}
@@ -125,7 +132,7 @@ export function PublicationStatus({ publication: p, onReplace, onPublish, onRetr
         }
         confirmLabel="Replace"
         pendingLabel="Replacing…"
-        onCloseAutoFocus={returnFocusTo(replaceButton)}
+        onCloseAutoFocus={returnFocusTo(replaceButton, root)}
         onConfirm={() => (replacing.target ? replace(replacing.target) : undefined)}
       >
         <RecordList records={shown} className="rounded-md border bg-muted/30 px-3 py-2" />

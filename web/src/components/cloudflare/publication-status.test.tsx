@@ -74,6 +74,15 @@ describe("PublicationStatus", () => {
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
   });
 
+  it("doesn't pretend to replace once the caller can't any more", async () => {
+    const p = publication({ status: "conflict", conflict: [dnsRecord()] });
+    const { rerender } = render(<PublicationStatus publication={p} {...all()} />);
+    await userEvent.click(screen.getByRole("button", { name: "Replace blog.example.com" }));
+    rerender(<PublicationStatus publication={p} />);
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Replace" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+  });
+
   it("keeps the question open and says why when replacing fails", async () => {
     const on = all();
     on.onReplace.mockRejectedValue(new Error("The DNS records changed meanwhile."));

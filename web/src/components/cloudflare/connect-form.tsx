@@ -32,12 +32,15 @@ export type ConnectFormProps = {
   // onConnected runs once the account is connected and the token is cleared.
   onConnected: () => void | Promise<void>;
   onCancel?: () => void;
+  // onBusyChange says when the token is being checked: a dialog around the
+  // form must not close meanwhile.
+  onBusyChange?: (busy: boolean) => void;
 };
 
 // ConnectForm takes a Cloudflare API token: how to make one, the token
 // field and, when the token sees several accounts, which one to connect.
 // The token lives in this component's state only, until it is accepted.
-export function ConnectForm({ submitLabel, onConnected, onCancel }: ConnectFormProps) {
+export function ConnectForm({ submitLabel, onConnected, onCancel, onBusyChange }: ConnectFormProps) {
   const id = useId();
   const tokenId = `${id}-token`;
   const accountsId = `${id}-accounts`;
@@ -54,6 +57,11 @@ export function ConnectForm({ submitLabel, onConnected, onCancel }: ConnectFormP
   useEffect(() => {
     if (choosing) focusFirstField(accountsRef.current);
   }, [choosing]);
+
+  // A refused choice: the button that had the focus was disabled meanwhile.
+  useEffect(() => {
+    if (choosing && error) document.getElementById(errorId(accountsId))?.focus();
+  }, [choosing, error, accountsId]);
 
   // useAnother goes back to the token field.
   const useAnother = () => {
@@ -74,6 +82,7 @@ export function ConnectForm({ submitLabel, onConnected, onCancel }: ConnectFormP
       return;
     }
     setBusy(true);
+    onBusyChange?.(true);
     setError("");
     try {
       const several = await connectAccount(value, accountId || undefined);
@@ -93,6 +102,7 @@ export function ConnectForm({ submitLabel, onConnected, onCancel }: ConnectFormP
       if (!choosing) tokenField.current?.focus();
     } finally {
       setBusy(false);
+      onBusyChange?.(false);
     }
   };
 
@@ -161,7 +171,7 @@ export function ConnectForm({ submitLabel, onConnected, onCancel }: ConnectFormP
               id={tokenId}
               value={token}
               readOnly={busy}
-              autoComplete="off"
+              autoComplete="new-password"
               spellCheck={false}
               toggleLabel="Show token"
               hideLabel="Hide token"

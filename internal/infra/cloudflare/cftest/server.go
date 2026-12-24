@@ -68,8 +68,8 @@ type tunnel struct {
 // injection fails or drops the next n requests whose "METHOD /path?query"
 // contains match; status 0 drops the answer.
 type injection struct {
-	match     string
-	n, status int
+	match           string
+	n, status, code int
 }
 
 // Server is the fake. AccountID is fixed once it is made; Token changes only
@@ -98,6 +98,8 @@ type Server struct {
 	limited    int
 	retryAfter time.Duration
 	onRequest  func(method, path string)
+	// noConfig: see UnconfiguredNotFound.
+	noConfig bool
 }
 
 // New serves a fake with one account on a loopback port until the test ends.
@@ -298,10 +300,29 @@ func (s *Server) Permit(perm string, ok bool) {
 
 // Fail answers status to the next n requests whose "METHOD /path?query"
 // (the path without /client/v4) contains match, doing nothing.
-func (s *Server) Fail(match string, n, status int) {
+func (s *Server) Fail(match string, n, status int) { s.FailAs(match, n, status, status) }
+
+// FailAs is Fail with an error code of its own.
+func (s *Server) FailAs(match string, n, status, code int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.injections = append(s.injections, &injection{match, n, status})
+	s.injections = append(s.injections, &injection{match, n, status, code})
+}
+
+// Heal ends every injected failure.
+func (s *Server) Heal() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.injections = nil
+}
+
+// UnconfiguredNotFound has the configuration of a tunnel that was never
+// configured answer 404 with code 1055, as the real API was seen to do,
+// instead of an empty one.
+func (s *Server) UnconfiguredNotFound() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.noConfig = true
 }
 
 // DropAnswer does the work of the next n matching requests (as Fail matches),
@@ -442,7 +463,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		in := s.injected(key)
 		switch {
 		case in != nil && in.status != 0:
-			a = refused(in.status, in.status, "injected failure")
+			a = refused(in.status, in.code, "injected failure")
 		case s.denied[c.perm]:
 			a, drop = refused(http.StatusForbidden, 10000, "Authentication error"), in != nil
 		default:
@@ -679,6 +700,9 @@ func (s *Server) getConfig(acc, id string) answer {
 	t := s.tunnel(acc, id)
 	if t == nil {
 		return noTunnel()
+	}
+	if t.rules == nil && s.noConfig {
+		return refused(http.StatusNotFound, 1055, "Configuration for tunnel not found")
 	}
 	v := configView{TunnelID: id}
 	if t.rules != nil {

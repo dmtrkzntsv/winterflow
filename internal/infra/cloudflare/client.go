@@ -152,6 +152,10 @@ func (c *Client) FindTunnel(ctx context.Context, token, account, name string) (s
 		return "", err
 	}
 	tunnels, err := list[tunnel](ctx, c, token, path, url.Values{"name": {name}, "is_deleted": {"false"}}, 100)
+	if errors.Is(err, ErrNotFound) {
+		// The account's tunnels were not listed: that says nothing about this one.
+		return "", fmt.Errorf("cloudflare could not list the account's tunnels: %s", err)
+	}
 	if err != nil {
 		return "", err
 	}

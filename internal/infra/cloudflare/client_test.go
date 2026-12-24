@@ -542,3 +542,13 @@ func TestListingThatNeverEnds(t *testing.T) {
 		t.Fatalf("err = %v after %d requests", err, requests.Load())
 	}
 }
+
+// A listing that answers 404 says nothing about the tunnel.
+func TestFindTunnelNeedsTheListing(t *testing.T) {
+	fake := cftest.New(t)
+	c := newClient(t, fake.URL())
+	fake.FailAs("/cfd_tunnel", 1, 404, 1003)
+	if _, err := c.FindTunnel(context.Background(), fake.Token, fake.AccountID, "winterflow-aa11"); err == nil || errors.Is(err, cloudflare.ErrNotFound) {
+		t.Errorf("err = %v", err)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -162,4 +163,33 @@ func TestSetZonesAcceptsTokenAgain(t *testing.T) {
 			t.Errorf("%s: became %s %q", state, c.State, c.Error)
 		}
 	}
+}
+
+func TestDisconnectingOrgs(t *testing.T) {
+	r, _ := open(t)
+	ctx := dbtest.Ctx(t)
+	want := func(orgs ...string) {
+		t.Helper()
+		got, err := r.DisconnectingOrgs(ctx)
+		must(t, err)
+		if !slices.Equal(got, orgs) {
+			t.Fatalf("orgs = %q, want %q", got, orgs)
+		}
+	}
+	want()
+	connect(t, r, org2)
+	connect(t, r, org1)
+	want()
+	setState(t, r, "sealed", model.CloudflareConnUnauthorized, "")
+	want()
+	setState(t, r, "sealed", model.CloudflareConnDisconnecting, "")
+	want(org1)
+	if ok, err := r.SetConnectionState(ctx, org2, "sealed", model.CloudflareConnDisconnecting, ""); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	want(org1, org2)
+	if !deleteIfClean(t, r) {
+		t.Fatal("not deleted")
+	}
+	want(org2)
 }

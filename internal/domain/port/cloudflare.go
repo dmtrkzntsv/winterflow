@@ -60,6 +60,10 @@ type CloudflareRepository interface {
 	// pass may be about to make something: call it again after Finish. A
 	// worker whose lease ran out is fenced off.
 	DeleteConnectionIfClean(ctx context.Context, orgID string) (bool, error)
+	// DisconnectingOrgs lists the orgs whose connection is disconnecting. A
+	// process that dies before DeleteConnectionIfClean may leave one that no
+	// server has work for: call that for each at start and now and then.
+	DisconnectingOrgs(ctx context.Context) ([]string, error)
 
 	// Claim publishes h.Hostname from h.AppID on h.ServerID (its other fields
 	// are ignored). A claim of the same server and app is renewed: removing

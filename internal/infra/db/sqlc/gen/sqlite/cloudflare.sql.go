@@ -462,6 +462,33 @@ func (q *Queries) ListCloudflareHostnames(ctx context.Context, orgID string) ([]
 	return items, nil
 }
 
+const listDisconnectingCloudflareOrgs = `-- name: ListDisconnectingCloudflareOrgs :many
+SELECT org_id FROM cloudflare_connections WHERE state = 'disconnecting' ORDER BY org_id ASC
+`
+
+func (q *Queries) ListDisconnectingCloudflareOrgs(ctx context.Context) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listDisconnectingCloudflareOrgs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var org_id string
+		if err := rows.Scan(&org_id); err != nil {
+			return nil, err
+		}
+		items = append(items, org_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDueCloudflareTunnels = `-- name: ListDueCloudflareTunnels :many
 SELECT server_id FROM cloudflare_tunnels
 WHERE (want_rev > done_rev OR verified_at <= ?1)

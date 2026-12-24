@@ -62,6 +62,9 @@ WHERE cloudflare_connections.org_id = sqlc.arg(org_id) AND cloudflare_connection
     SELECT 1 FROM cloudflare_hostnames AS h
     WHERE h.org_id = cloudflare_connections.org_id AND (h.record_id <> '' OR h.create_id <> ''));
 
+-- name: ListDisconnectingCloudflareOrgs :many
+SELECT org_id FROM cloudflare_connections WHERE state = 'disconnecting' ORDER BY org_id ASC;
+
 -- name: DeleteCloudflareConnection :exec
 DELETE FROM cloudflare_connections WHERE org_id = sqlc.arg(org_id);
 

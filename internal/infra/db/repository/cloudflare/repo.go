@@ -88,6 +88,7 @@ type querier interface {
 	GetCloudflareTunnel(ctx context.Context, db backend.DBTX, serverID string) (tunnelRow, error)
 	InsertCloudflareTunnel(ctx context.Context, db backend.DBTX, p insertTunnelParams) error
 	ListCloudflareHostnames(ctx context.Context, db backend.DBTX, orgID string) ([]hostnameRow, error)
+	ListDisconnectingCloudflareOrgs(ctx context.Context, db backend.DBTX) ([]string, error)
 	ListDueCloudflareTunnels(ctx context.Context, db backend.DBTX, p listDueTunnelsParams) ([]string, error)
 	ListServerCloudflareHostnames(ctx context.Context, db backend.DBTX, serverID string) ([]hostnameRow, error)
 	LockCloudflareConnection(ctx context.Context, db backend.DBTX, orgID string) (string, error)
@@ -324,6 +325,11 @@ func (r *Repo) DeleteConnectionIfClean(ctx context.Context, orgID string) (delet
 		return nil
 	})
 	return deleted, err
+}
+
+// DisconnectingOrgs lists the orgs whose connection is disconnecting.
+func (r *Repo) DisconnectingOrgs(ctx context.Context) ([]string, error) {
+	return r.q.ListDisconnectingCloudflareOrgs(ctx, r.tx.Querier(ctx))
 }
 
 // ForceDisconnect forgets the org's tunnels, records and connection in one

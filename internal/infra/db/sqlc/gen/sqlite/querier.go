@@ -329,6 +329,7 @@ type Querier interface {
 	// (<=): a parked rollout is due on the poll that follows its park.
 	ListClaimableRollouts(ctx context.Context, leaseUntil *types.DateTime) ([]string, error)
 	ListCloudflareHostnames(ctx context.Context, orgID string) ([]CloudflareHostname, error)
+	ListDisconnectingCloudflareOrgs(ctx context.Context) ([]string, error)
 	ListDueCloudflareTunnels(ctx context.Context, arg ListDueCloudflareTunnelsParams) ([]string, error)
 	// Ended runs of every server, or of one (an empty server id is no filter),
 	// read newest first from idx_command_runs_ended. The unary + keeps

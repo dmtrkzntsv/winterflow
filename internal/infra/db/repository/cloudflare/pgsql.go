@@ -102,6 +102,10 @@ func (pgsqlQuerier) ListCloudflareHostnames(ctx context.Context, db backend.DBTX
 	return out, nil
 }
 
+func (pgsqlQuerier) ListDisconnectingCloudflareOrgs(ctx context.Context, db backend.DBTX) ([]string, error) {
+	return pgsqlgen.New(db).ListDisconnectingCloudflareOrgs(ctx)
+}
+
 func (pgsqlQuerier) ListDueCloudflareTunnels(ctx context.Context, db backend.DBTX, p listDueTunnelsParams) ([]string, error) {
 	return pgsqlgen.New(db).ListDueCloudflareTunnels(ctx, pgsqlgen.ListDueCloudflareTunnelsParams(p))
 }

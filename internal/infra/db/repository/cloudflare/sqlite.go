@@ -91,6 +91,10 @@ func (sqliteQuerier) ListCloudflareHostnames(ctx context.Context, db backend.DBT
 	return sqlitegen.New(db).ListCloudflareHostnames(ctx, orgID)
 }
 
+func (sqliteQuerier) ListDisconnectingCloudflareOrgs(ctx context.Context, db backend.DBTX) ([]string, error) {
+	return sqlitegen.New(db).ListDisconnectingCloudflareOrgs(ctx)
+}
+
 func (sqliteQuerier) ListDueCloudflareTunnels(ctx context.Context, db backend.DBTX, p listDueTunnelsParams) ([]string, error) {
 	return sqlitegen.New(db).ListDueCloudflareTunnels(ctx, p)
 }

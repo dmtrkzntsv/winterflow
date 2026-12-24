@@ -55,6 +55,10 @@ var (
 // conflictCodes are Cloudflare's "a record already exists" errors.
 var conflictCodes = []int{81053, 81057, 81058}
 
+// tokenCodes are Cloudflare's "this token is no good" errors. Which status a
+// revoked token gets is not documented, so they count at any below 500.
+var tokenCodes = []int{1000, 6003, 9109}
+
 // RateLimited is a request Cloudflare refused for now.
 type RateLimited struct{ RetryAfter time.Duration }
 
@@ -166,7 +170,7 @@ func (c *Client) TunnelsReadable(ctx context.Context, token, account string) err
 	if err != nil {
 		return err
 	}
-	_, err = c.do(ctx, token, http.MethodGet, path, url.Values{"is_deleted": {"false"}, "per_page": {"1"}}, nil, nil)
+	_, err = c.do(ctx, token, http.MethodGet, path, url.Values{"is_deleted": {"false"}, "per_page": {"5"}}, nil, nil)
 	return err
 }
 
@@ -378,12 +382,14 @@ func list[T any](ctx context.Context, c *Client, token, path string, query url.V
 	return nil, errors.New("cloudflare: the listing has too many pages")
 }
 
+type apiError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
 type envelope struct {
-	Success bool `json:"success"`
-	Errors  []struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-	} `json:"errors"`
+	Success    bool            `json:"success"`
+	Errors     []apiError      `json:"errors"`
 	Result     json.RawMessage `json:"result"`
 	ResultInfo struct {
 		TotalPages int `json:"total_pages"`
@@ -450,6 +456,11 @@ func (c *Client) do(ctx context.Context, token, method, path string, query url.V
 		}
 		return env.ResultInfo.TotalPages, nil
 	}
+	// A success status that says neither "done" nor why not tells nothing
+	// about a change.
+	if ok && len(env.Errors) == 0 {
+		return 0, unknown(errors.New("cloudflare: the answer does not say it succeeded"))
+	}
 	return 0, refusal(resp, env, token, unknown)
 }
 
@@ -466,6 +477,17 @@ func refusal(resp *http.Response, env envelope, token string, unknown func(error
 		}
 		return fmt.Errorf("%w: %s", kind, msg)
 	}
+	has := func(codes []int) bool {
+		for _, e := range env.Errors {
+			if slices.Contains(codes, e.Code) {
+				return true
+			}
+		}
+		return false
+	}
+	if resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests && has(tokenCodes) {
+		return with(ErrUnauthorized)
+	}
 	switch resp.StatusCode {
 	case http.StatusUnauthorized:
 		return with(ErrUnauthorized)
@@ -474,16 +496,15 @@ func refusal(resp *http.Response, env envelope, token string, unknown func(error
 	case http.StatusNotFound:
 		// Only Cloudflare's own 404 says the thing is gone: a delete counts
 		// it as done, so another server's must not.
-		if len(env.Errors) > 0 {
+		if slices.ContainsFunc(env.Errors, func(e apiError) bool { return e.Code != 0 }) {
 			return with(ErrNotFound)
 		}
 	case http.StatusTooManyRequests:
 		return RateLimited{RetryAfter: retryAfter(resp.Header.Get("Retry-After"))}
 	}
-	for _, e := range env.Errors {
-		if slices.Contains(conflictCodes, e.Code) {
-			return with(ErrConflict)
-		}
+	// A server error says nothing about a change, whatever its code.
+	if resp.StatusCode < 500 && has(conflictCodes) {
+		return with(ErrConflict)
 	}
 	err := fmt.Errorf("cloudflare answered HTTP %d", resp.StatusCode)
 	if msg != "" {

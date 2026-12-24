@@ -35,6 +35,7 @@ const (
 const (
 	prefix     = "/client/v4"
 	maxComment = 100
+	minPerPage = 5
 )
 
 // TB is what New needs of a *testing.T.
@@ -58,7 +59,8 @@ type zone struct {
 
 type tunnel struct {
 	Tunnel
-	deleted bool
+	deleted   bool
+	connected bool
 	// rules is nil until the tunnel is configured.
 	rules []cloudflare.Rule
 }
@@ -83,9 +85,10 @@ type Server struct {
 	fail   func(format string, args ...any)
 	wg     sync.WaitGroup
 
-	mu         sync.Mutex
-	closed     bool
-	revoked    bool
+	mu     sync.Mutex
+	closed bool
+	// revoked is what every request answers once the token is revoked.
+	revoked    *answer
 	denied     map[string]bool
 	seq        int
 	accounts   []account
@@ -248,11 +251,33 @@ func (s *Server) Config(tunnelID string) []cloudflare.Rule {
 	return nil
 }
 
-// Revoke makes the token unknown: every request answers 401.
-func (s *Server) Revoke() {
+// Revoke makes the token unknown: every request answers 401 with code 1000.
+func (s *Server) Revoke() { s.RevokeAs(http.StatusUnauthorized, 1000) }
+
+// RevokeAs is Revoke with another status and error codes: how the real API
+// answers a revoked token is not documented (403 9109, 400 6003 and 1000).
+func (s *Server) RevokeAs(status int, codes ...int) {
+	a := answer{status: status, message: "Invalid API Token"}
+	if len(codes) > 0 {
+		a.code, a.more = codes[0], codes[1:]
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.revoked = true
+	s.revoked = &a
+}
+
+// Connect marks the tunnel as having a connector: it is then deleted only
+// with cascade=true.
+func (s *Server) Connect(tunnelID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, t := range s.tunnels {
+		if t.ID == tunnelID {
+			t.connected = true
+			return
+		}
+	}
+	s.fail("cftest: Connect: no tunnel %q", tunnelID)
 }
 
 // ReissueToken replaces the token with a new, accepted one (after Revoke, to
@@ -260,7 +285,7 @@ func (s *Server) Revoke() {
 func (s *Server) ReissueToken() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.Token, s.revoked = "cftest-token-"+s.newID(), false
+	s.Token, s.revoked = "cftest-token-"+s.newID(), nil
 	return s.Token
 }
 
@@ -326,6 +351,7 @@ func recordIndex(records []model.DNSRecord, id string) int {
 type answer struct {
 	status  int
 	code    int
+	more    []int // further error codes
 	message string
 	result  any
 	info    any
@@ -345,6 +371,9 @@ func (a answer) encode() []byte {
 	errs := []apiError{}
 	if a.status != http.StatusOK {
 		errs = append(errs, apiError{a.code, a.message})
+		for _, code := range a.more {
+			errs = append(errs, apiError{code, a.message})
+		}
 	}
 	raw, err := json.Marshal(struct {
 		Success  bool       `json:"success"`
@@ -401,7 +430,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var a answer
 	drop := false
 	switch {
-	case s.revoked || r.Header.Get("Authorization") != "Bearer "+s.Token:
+	case s.revoked != nil:
+		a = *s.revoked
+	case r.Header.Get("Authorization") != "Bearer "+s.Token:
 		a = refused(http.StatusUnauthorized, 1000, "Invalid API Token")
 	case s.limited > 0:
 		s.limited--
@@ -467,7 +498,7 @@ func (s *Server) route(method, path string) (call, bool) {
 		case len(p) == 3 && method == http.MethodPost:
 			run = func(_ url.Values, b []byte) answer { return s.createTunnel(acc, b) }
 		case len(p) == 4 && method == http.MethodDelete:
-			run = func(url.Values, []byte) answer { return s.deleteTunnel(acc, p[3]) }
+			run = func(q url.Values, _ []byte) answer { return s.deleteTunnel(acc, p[3], q.Get("cascade") == "true") }
 		case len(p) == 5 && p[4] == "token" && method == http.MethodGet:
 			run = func(url.Values, []byte) answer { return s.tunnelToken(acc, p[3]) }
 		case len(p) == 5 && p[4] == "configurations" && method == http.MethodGet:
@@ -516,13 +547,13 @@ func paged[T any](items []T, q url.Values, perPage, maxPerPage int) answer {
 		if raw := q.Get(name); raw != "" {
 			n, err := strconv.Atoi(raw)
 			if err != nil || n < 1 {
-				return refused(http.StatusBadRequest, 6003, "invalid "+name)
+				return refused(http.StatusBadRequest, 1004, "invalid "+name)
 			}
 			*v = n
 		}
 	}
-	if perPage > maxPerPage {
-		return refused(http.StatusBadRequest, 6003, "per_page is too large")
+	if q.Has("per_page") && (perPage < minPerPage || perPage > maxPerPage) {
+		return refused(http.StatusBadRequest, 1004, "per_page is out of range")
 	}
 	from := min((page-1)*perPage, len(items))
 	out := append([]T{}, items[from:min(from+perPage, len(items))]...)
@@ -612,10 +643,13 @@ func (s *Server) tunnel(acc, id string) *tunnel {
 
 func noTunnel() answer { return refused(http.StatusNotFound, 1003, "Tunnel not found") }
 
-func (s *Server) deleteTunnel(acc, id string) answer {
+func (s *Server) deleteTunnel(acc, id string, cascade bool) answer {
 	t := s.tunnel(acc, id)
 	if t == nil {
 		return noTunnel()
+	}
+	if t.connected && !cascade {
+		return refused(http.StatusBadRequest, 1022, "Cannot delete the tunnel: it has active connections")
 	}
 	t.deleted = true
 	return ok(tunnelView{ID: t.ID, Name: t.Name})

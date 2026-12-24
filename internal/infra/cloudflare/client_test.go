@@ -431,3 +431,114 @@ func TestDeleteCascadesAndRecordsHaveAutomaticTTL(t *testing.T) {
 		t.Fatalf("seen = %q", seen)
 	}
 }
+
+// A 2xx that says neither "done" nor why not leaves a change unknown.
+func TestSuccessNotSaidIsUncertain(t *testing.T) {
+	ctx := context.Background()
+	for _, body := range []string{`{}`, `null`, `{"status":"ok"}`, `{"success":false}`} {
+		c := stub(t, func(w http.ResponseWriter, r *http.Request) { answer(w, 200, body) })
+		if err := c.PutConfig(ctx, secretToken, "acc", "tun", nil); !errors.As(err, new(cloudflare.Uncertain)) {
+			t.Errorf("write %s: err = %v", body, err)
+		}
+		_, err := c.GetConfig(ctx, secretToken, "acc", "tun")
+		if err == nil || errors.As(err, new(cloudflare.Uncertain)) {
+			t.Errorf("read %s: err = %v", body, err)
+		}
+	}
+}
+
+func TestServerErrorWithConflictCodeIsUncertain(t *testing.T) {
+	for _, code := range []int{81053, 81057, 81058} {
+		c := stub(t, func(w http.ResponseWriter, r *http.Request) {
+			answer(w, 500, fmt.Sprintf(`{"success":false,"errors":[{"code":%d,"message":"exists"}]}`, code))
+		})
+		_, err := c.CreateRecord(context.Background(), secretToken, "zone", model.DNSRecord{})
+		if !errors.As(err, new(cloudflare.Uncertain)) || errors.Is(err, cloudflare.ErrConflict) {
+			t.Errorf("%d: err = %v", code, err)
+		}
+	}
+}
+
+func TestNotFoundNeedsACode(t *testing.T) {
+	for _, body := range []string{
+		`{"success":false,"errors":[{}]}`, `{"errors":[{"message":"no route"}]}`, `{"errors":["no route"]}`,
+	} {
+		c := stub(t, func(w http.ResponseWriter, r *http.Request) { answer(w, 404, body) })
+		if err := c.DeleteRecord(context.Background(), secretToken, "zone", "rec"); err == nil {
+			t.Errorf("%s: read as gone", body)
+		}
+	}
+}
+
+func TestTokenCodesAreUnauthorized(t *testing.T) {
+	ctx := context.Background()
+	for _, status := range []int{200, 400, 403, 404} {
+		for _, code := range []int{1000, 6003, 9109} {
+			c := stub(t, func(w http.ResponseWriter, r *http.Request) {
+				answer(w, status, fmt.Sprintf(`{"success":false,"errors":[{"code":1,"message":"first"},{"code":%d}]}`, code))
+			})
+			err := c.DeleteRecord(ctx, secretToken, "zone", "rec")
+			if !errors.Is(err, cloudflare.ErrUnauthorized) || errors.As(err, new(cloudflare.Uncertain)) {
+				t.Errorf("%d code %d: err = %v", status, code, err)
+			}
+		}
+	}
+	c := stub(t, func(w http.ResponseWriter, r *http.Request) {
+		answer(w, 500, `{"success":false,"errors":[{"code":1000,"message":"x"}]}`)
+	})
+	err := c.DeleteRecord(ctx, secretToken, "zone", "rec")
+	if errors.Is(err, cloudflare.ErrUnauthorized) || !errors.As(err, new(cloudflare.Uncertain)) {
+		t.Errorf("500: err = %v", err)
+	}
+}
+
+func TestRevokedVariants(t *testing.T) {
+	for name, revoke := range map[string]func(*cftest.Server){
+		"401":            func(s *cftest.Server) { s.Revoke() },
+		"403 9109":       func(s *cftest.Server) { s.RevokeAs(http.StatusForbidden, 9109) },
+		"400 6003, 1000": func(s *cftest.Server) { s.RevokeAs(http.StatusBadRequest, 6003, 1000) },
+	} {
+		fake := cftest.New(t)
+		revoke(fake)
+		if _, err := newClient(t, fake.URL()).Zones(context.Background(), fake.Token); !errors.Is(err, cloudflare.ErrUnauthorized) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
+// records answers a page of n records.
+func records(n int) string {
+	items := make([]string, n)
+	for i := range items {
+		items[i] = fmt.Sprintf(`{"id":"r%d","type":"A","name":"a.example.com"}`, i)
+	}
+	return `{"success":true,"result":[` + strings.Join(items, ",") + `]}`
+}
+
+func TestListingWithoutTotalPages(t *testing.T) {
+	var requests atomic.Int32
+	c := stub(t, func(w http.ResponseWriter, r *http.Request) {
+		n := 100
+		if requests.Add(1) == 3 {
+			n = 7
+		}
+		answer(w, 200, records(n))
+	})
+	got, err := c.Records(context.Background(), secretToken, "zone", "a.example.com")
+	if err != nil || len(got) != 207 || requests.Load() != 3 {
+		t.Fatalf("%d records in %d requests, %v", len(got), requests.Load(), err)
+	}
+}
+
+func TestListingThatNeverEnds(t *testing.T) {
+	var requests atomic.Int32
+	page := records(100)
+	c := stub(t, func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		answer(w, 200, page)
+	})
+	_, err := c.Records(context.Background(), secretToken, "zone", "a.example.com")
+	if err == nil || !strings.Contains(err.Error(), "too many pages") || requests.Load() != 200 {
+		t.Fatalf("err = %v after %d requests", err, requests.Load())
+	}
+}

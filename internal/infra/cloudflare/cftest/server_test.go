@@ -330,3 +330,32 @@ func TestReissueToken(t *testing.T) {
 		t.Errorf("old token = %d", r.status)
 	}
 }
+
+func TestSmallPageRefused(t *testing.T) {
+	s := cftest.New(t)
+	zone := s.AddZone("example.com")
+	for _, path := range []string{"/zones", "/zones/" + zone + "/dns_records", "/accounts/" + s.AccountID + "/cfd_tunnel"} {
+		if r := must(t, s, "GET", path+"?per_page=4", ""); r.status != 400 {
+			t.Errorf("%s per_page=4: %d", path, r.status)
+		}
+		if r := must(t, s, "GET", path+"?per_page=5", ""); r.status != 200 {
+			t.Errorf("%s per_page=5: %d", path, r.status)
+		}
+	}
+}
+
+func TestConnectedTunnelNeedsCascade(t *testing.T) {
+	s := cftest.New(t)
+	tunnels := "/accounts/" + s.AccountID + "/cfd_tunnel"
+	var tun struct{ ID string }
+	if err := json.Unmarshal(must(t, s, "POST", tunnels, `{"name":"one","config_src":"cloudflare"}`).result, &tun); err != nil {
+		t.Fatal(err)
+	}
+	s.Connect(tun.ID)
+	if r := must(t, s, "DELETE", tunnels+"/"+tun.ID, ""); r.success || r.status != 400 || len(s.Tunnels()) != 1 {
+		t.Fatalf("without cascade: %d", r.status)
+	}
+	if r := must(t, s, "DELETE", tunnels+"/"+tun.ID+"?cascade=true", ""); !r.success || len(s.Tunnels()) != 0 {
+		t.Fatalf("with cascade: %d", r.status)
+	}
+}

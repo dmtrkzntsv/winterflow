@@ -1,6 +1,6 @@
 # Publishing apps through Cloudflare Tunnel
 
-Date: 2026-12-23. Status: approved in outline, reviewed before planning.
+Date: 2026-12-23. Status: reviewed, ready for planning.
 
 ## Intent
 
@@ -59,7 +59,8 @@ servers to a Tailscale network, then closing a server's inbound ports.
 
 ```
 app settings: blog.example.com, via cloudflare, web:8080
-      | app.save (committed in the app's config.json)
+      | save-app: the API claims the hostname for this app and server,
+      |           then app.save (committed in the app's config.json)
       v
 agent: resolves web:8080 to 127.0.0.1:20013, sends tunnel.state
       v
@@ -69,11 +70,15 @@ API reconciler (one server at a time)
                    '-- docker run cloudflared --network host
 ```
 
-The agent's disk stays the truth for what an app publishes. The API holds the
-Cloudflare token and is the only side that talks to Cloudflare. Cloudflare's
-state is made to match what the agent last reported, so a rollback, a source
-update, a delete, a rename or a changed host port all take the same path as a
-save.
+Three facts, each with one owner:
+
+- **The claim** (the API's database) says that a signed-in user published this
+  hostname from this app on this server. Without one nothing is published,
+  whatever an agent reports.
+- **The report** (the agent) says which port the hostname leads to now, and
+  whether the app still has it. A rollback, a source update, a rename or a
+  changed port reaches the API this way, the same as a save.
+- **Cloudflare** is made to match the claims that have a port.
 
 ## 1. App configuration
 
@@ -95,18 +100,26 @@ Rules for a hostname with `via: cloudflare` (a tunnel hostname):
 - The target is `expose` or `upstream_port` as today, always
   `http://127.0.0.1:<host port>`.
 
-`CheckSave` checks each tunnel hostname the app does not already hold as a
-tunnel hostname on that server (held ones pass, so an app stays editable while
-Cloudflare is disconnected):
+`CheckSave`, for every save that contains a tunnel hostname:
 
-- the server's agent has the feature `tunnel`, else `ErrAgentTooOld`;
+- the server's agent has the feature `tunnel`, else `ErrAgentTooOld`. Held
+  hostnames are not exempt: an agent that does not know `via` would serve
+  them through the ordinary ingress.
+
+And for each tunnel hostname this app has no claim on (claimed ones pass, so an
+app stays editable while Cloudflare is disconnected):
+
 - the organization has a usable connection;
 - the hostname is a zone's apex or exactly one label under it (longest zone
   wins). Cloudflare's free certificate covers no deeper name, so a deeper one
   would be published with a broken certificate;
-- no other server or app of the organization publishes it.
+- no other app of the organization has a claim on it. The refusal names that
+  app, or says that the name is still being removed. So a hostname moves in
+  two steps, and no two servers ever compete for it.
 
-These run from the database only; a save never waits for Cloudflare.
+`DispatchSave` stores the claims just before it sends the command (the primary
+key decides a race). These checks use the database only; a save never waits for
+Cloudflare. A template instance goes through the same two calls.
 
 `app_domains` gains a `via` column, so app cards link tunnel hostnames with
 `https://` whatever the old `ssl` flag says.
@@ -119,91 +132,129 @@ an account.
 
 ### Reporting: the `tunnel.state` event
 
-`appagent.TunnelService` reads the apps the way the ingress does and builds
-`routes`: `{hostname, app_id, port}`, sorted by hostname, first app wins as in
-Caddy's build. The event is
+`appagent.TunnelService` reads the apps the way the ingress does. The event is
 
 ```
-{ routes, complete, rev, tunnel_id, container, error }
+{ epoch, seq,
+  apps: [{app_id, routes: [{hostname, port}]}],
+  tunnel_id, container, connections, error }
 ```
 
-- `rev`: 16 hex digits of the SHA-256 of `routes` and `complete`.
-- `complete` is false when apps-data is missing or an app's config cannot be
-  read. The API then adds and updates routes but removes nothing.
-- `tunnel_id` and `container` (`none`, `running`, `starting`, `failed`): what
-  runs here.
+- `apps` names **every app whose configuration was read**, with an empty list
+  for one that publishes nothing. An app that could not be read is left out.
+  Absence is never evidence of a removal: an unmounted disk, an empty
+  apps-data or a broken file reports fewer apps and changes nothing.
+- `epoch` is new at each agent start, `seq` counts within it. A report older
+  than the stored one of the same epoch is dropped.
+- `tunnel_id`, `container` (`none`, `running`, `starting`, `failed`) and
+  `connections` say what runs here.
 
 It is sent at start, once a minute, and at once after anything that reloads
 the ingress today (save, delete, rollback, rename, source update) or changes
-the container. Reading is file work only, cached until such a change, so the
-minute tick costs nothing. An unreadable apps-data that is an empty mount
-point looks like "no apps" (the known limit ingress has too), so a report
-whose routes go from some to none with no app command since is sent with
-`complete: false`.
+the container. The app list is cached until such a change, so the minute tick
+costs no disk work.
 
 ### Running: the `tunnel.set` command
 
-`{tunnel_id, token}`; an empty `tunnel_id` removes the container. `token` is
-the tunnel token as ECIES ciphertext for the server's public key, so it is
-never plain on Redis or in `command_results`. The command is in `OffBridge`
-and `OutlivesStream` and bounded at 5 minutes (it pulls an image).
+`{tunnel_id, token, ports, remove}`:
 
-The agent stores `{AGENT_DATA_DIR}/tunnel/tunnel.json` (the id and the
-ciphertext) and `token` (plain, 0600, folder 0700), then runs, all arguments
-as a `[]string`:
+- `tunnel_id` and `token`: run this tunnel. `token` is the tunnel token as
+  ECIES ciphertext for the server's public key, so it is never plain on Redis
+  or in `command_results`. Left out, the running tunnel stays as it is.
+- `ports`: the local ports in the configuration Cloudflare now has (see
+  **Held ports**).
+- `remove`: a tunnel id. The container and both files are deleted only when
+  they belong to it, so a late removal never stops a newer tunnel.
+
+It is in `OffBridge` and `OutlivesStream` and bounded at 5 minutes (it pulls an
+image).
+
+The agent stores `{AGENT_DATA_DIR}/tunnel/tunnel.json` (id, ciphertext,
+metrics port, held ports) and `token` (plain, 0600, folder 0700), then runs,
+all arguments as a `[]string`:
 
 ```
 docker run -d --name winterflow-cloudflared --restart unless-stopped
-  --network host --user <agent uid>:<gid> --read-only --cap-drop ALL
+  --network host --userns host --user <uid>:<gid> --read-only --cap-drop ALL
   --security-opt no-new-privileges --memory 256m --pids-limit 256
   --log-opt max-size=5m --log-opt max-file=2
   --label dev.winterflow.tunnel=<tunnel_id>
   -v <data dir>/tunnel/token:/token:ro -e TUNNEL_TOKEN_FILE=/token
-  cloudflare/cloudflared:<version>@<digest>
-  tunnel --no-autoupdate --metrics 127.0.0.1:0 run
+  cloudflare/cloudflared:<version>@<index digest>
+  tunnel --no-autoupdate --metrics 127.0.0.1:<metrics port> run
 ```
 
-- `--network host`: apps listen on 127.0.0.1. Metrics are bound to loopback,
-  since the container default is every interface.
+- `--network host`: apps listen on 127.0.0.1. `--userns host` lets it work,
+  and lets the token be read, on a daemon with `userns-remap`.
+- The user is the agent's own; when the agent runs as root it is 65532 (the
+  image's user), which then owns the token file.
+- Metrics are bound to loopback, since the container default is every
+  interface. The port is a free one picked at each new container.
 - The token is a file: neither argv (the Processes tab shows it) nor env.
 - The image is pinned by version and multi-arch digest in one constant and
   changes with Winterflow releases. An agent that starts with another pin, or
   whose container has another tunnel id, replaces the container.
 
 The container's state comes from the status reporter's existing `docker ps
---all`; there is no new poll. A missing container is started again, a failed
-start retried after 30 s, doubling up to 10 minutes.
+--all`; there is no new poll by fork. While it runs, one GET a minute to its
+`/ready` on loopback (3 s, 4 KiB) gives `connections`; every 5 s for the first
+two minutes of a new container, so the page turns Live quickly.
+
+A missing container is created, a stopped one started and one that cannot
+start is recreated with a new metrics port, after 30 s, doubling up to 10
+minutes. A `tunnel.set` resets that wait, which is what Retry does.
 
 Problems on the settings board (section `tunnel`, so they reach the Inbox):
-`tunnel.start` (error: the image could not be pulled or the container not
-started) and `tunnel.running` (error: the container keeps restarting or was
-stopped). Docker's text goes through `command.ExternalText`.
+
+- `tunnel.start` (error): the image could not be pulled or the container not
+  started or kept running. Docker's text goes through `command.ExternalText`.
+- `tunnel.connection` (error): it runs, but has had no connection to
+  Cloudflare for two minutes: "allow outgoing connections to port 7844 (TCP
+  and UDP)".
 
 `tunnel` is a feature an agent reports on amd64 and arm64 only. Rootless
-Docker is not supported (its "host" network is not the host's): the service
-detects it from `docker info` once, before the first start, and reports
-`tunnel.start`.
+Docker is not supported (its "host" network is not the host's): `docker info`
+is read once, before a container is first created, and `tunnel.start` says so.
+
+### Held ports
+
+A host port freed by one app may be given to another. If Cloudflare still
+routed the old hostname to it, a private app would be public. So the agent
+holds every port it ever reported for a tunnel hostname, on disk, until a
+`tunnel.set` whose `ports` no longer has it (or the `remove` of its tunnel).
+`ports.go` treats a held port as taken by another app, for allocation and for
+pins. The API sends `ports` after each change of the configuration. A port
+typed by hand (`upstream_port`) is outside this: nobody allocates it.
 
 ## 3. API
 
 ### Data (migration 0030)
 
-External resources must outlive the rows that asked for them, so the tunnel
-and record tables have **no** foreign key to servers or apps.
+What exists at Cloudflare must outlive the rows that asked for it, so the
+tunnel and hostname tables have **no** foreign key to servers or apps.
 
-- `cloudflare_connections`: `org_id` (key, cascades), `account_id`,
-  `account_name`, `token_encrypted`, `state` (`active`, `unauthorized`,
-  `disconnecting`), `zones` (JSON: id, name, status), `zones_at`, `error`,
-  `created_at`, `updated_at`.
-- `cloudflare_tunnels`: `server_id` (key), `org_id`, `account_id`,
-  `tunnel_id`, `routes` (JSON, the last report), `routes_rev`, `complete`,
-  `agent_tunnel_id`, `agent_container`, `config_hash`, `removed` (the server
-  was deleted), `want_rev`/`done_rev` (integers), `attempts`, `next_at`,
-  `error`, `lease_owner`, `lease_until`, `checked_at`.
-- `cloudflare_records`: `(org_id, hostname)` (key), `server_id`, `app_id`,
-  `zone_id`, `record_id`, `state` (`pending`, `active`, `conflict`, `error`),
-  `conflict` (JSON: the existing records' id, type, content), `replace_ids`
-  (JSON: what the user agreed to replace), `error`, `updated_at`.
+- `cloudflare_connections`: `org_id` (key), `account_id`, `account_name`,
+  `token_encrypted`, `state` (`active`, `unauthorized`, `disconnecting`),
+  `zones` (JSON: id, name, status), `zones_at`, `error`, `created_at`,
+  `updated_at`. Organizations cannot be deleted today; the reference to them
+  does not cascade, so whoever adds that must disconnect first.
+- `cloudflare_tunnels`, one per server: `server_id` (key), `org_id`,
+  `create_id`, `tunnel_id`, the agent's last report (`report`, `epoch`, `seq`,
+  `reported_at`), `config_hash`, `ports_sent`, `want_rev`, `done_rev`,
+  `attempts`, `next_at`, `error`, `lease_owner`, `lease_gen`, `lease_until`,
+  `verified_at`.
+- `cloudflare_hostnames`, the claims and what was made for them:
+  `(org_id, hostname)` (key), `server_id`, `app_id`, `claimed_at`, `port` (the
+  last reported one; NULL until the first report), `removing`, `zone_id`,
+  `create_id`, `record_id`, `state` (`pending`, `active`, `conflict`,
+  `error`), `conflict` (JSON: the records found), `replace` (JSON: the records
+  the user agreed to replace), `error`, `updated_at`.
+
+`create_id` is 16 random hex digits stored **before** the create is sent. The
+tunnel is named `winterflow-<create_id>` and the DNS record's comment is
+`Managed by Winterflow (<create_id>)`. Something is ours only when its id is
+stored or it carries our `create_id`, never because it has an expected name or
+points at our tunnel.
 
 The API token is sealed with `pkg/secretbox` under a purpose of its own
 (`secretbox.NewFor(secret, purpose)`; channels keep today's key and text).
@@ -218,59 +269,106 @@ Cloudflare's message through `ExternalText`). The base URL is
 `CLOUDFLARE_API_URL` (default `https://api.cloudflare.com/client/v4`, https
 only, http only to loopback), which tests point at a fake.
 
+### Claims and reports
+
+A stored report updates the claims of that server, in one transaction:
+
+- an app in the report has a claimed hostname: its `port` is set;
+- an app in the report no longer has it: `removing`, unless the claim is newer
+  than 15 minutes and was never reported (its save is still under way);
+- an app that is not in the report: nothing changes, except when the API has
+  no such app on that server any more (deleted, or missing for 30 days, see
+  `SyncApps`) and the claim is older than 15 minutes: `removing`;
+- a reported tunnel hostname without a claim (a rollback brought it back, or
+  another app holds it) is not published. The app page says so, with a
+  **Publish** button that makes the claim after the same checks as a save.
+
+Saving the hostname again clears `removing`. A claim whose app is gone from the
+disk without a trace can be released by hand on the settings page.
+
 ### Reconciler
 
 `internal/domain/usecase/cloudflare`, one worker per API process, started
-like the rollout worker once commands can flow. An event, a user action or a
-connect raises `want_rev` and wakes it; it also looks once a minute (one
-indexed query when idle). It takes one server at a time with a 2-minute lease
-renewed every 30 s; every write names the lease owner, so replicas never work
-on one server together. `done_rev` is set to the `want_rev` it started from;
-a change made meanwhile makes it run again, and several merge into one.
+like the rollout worker once commands can flow. A changed report, a user action
+or a connect raises `want_rev` and wakes it; it also looks once a minute (one
+indexed query when idle).
 
-A pass for a server:
+**One writer.** It takes one server at a time with a 2-minute lease, renewed
+every 30 s. Each acquisition adds one to `lease_gen`, and every database write
+of the pass names it. A failed renewal cancels the pass. Each write to
+Cloudflare first confirms that the lease has at least 60 s left, more than the
+15 s a request may take. A pass that took over an expired lease, or follows a
+write whose answer was lost, trusts neither `config_hash` nor a missing id and
+reads Cloudflare first.
 
-1. **Plan.** Take the reported routes whose zone the connection has and whose
-   hostname no other server holds; the rest get a record row in `error` that
-   says why. Nothing published, a removed server or a disconnecting account
-   means "remove everything".
-2. **Tunnel.** No stored id: look for a tunnel named
-   `winterflow-<server_id>` (a create whose answer was lost), else create it.
-   Its name holds the server's id, so an exact match is ours.
+`done_rev` is set to the `want_rev` the pass started from, so a change made
+meanwhile makes it run again, and several merge into one.
+
+A pass for a server, on the claims that have a port and are not `removing`:
+
+1. **Check.** A claim whose zone the connection no longer has gets `error`. A
+   server whose agent lost the feature `tunnel` (a downgrade) counts as having
+   no routes: held ports no longer protect anyone there. Its DNS records and
+   claims stay, with "update the server's agent".
+2. **Tunnel.** No `tunnel_id`: store a `create_id`, look for a tunnel of that
+   name, else create it.
 3. **Routes.** PUT the whole configuration when its hash changed: one rule per
    hostname to `http://127.0.0.1:<port>`, then `http_status:404`.
-4. **Connector.** When the agent does not report this tunnel id: get the
-   tunnel token, encrypt it for the server, send `tunnel.set`, await it.
+4. **Agent.** Send `tunnel.set` when the agent reports another tunnel id or
+   the ports changed: the token encrypted for the server, and the ports.
 5. **DNS.** For each hostname without an active record, list its A, AAAA and
-   CNAME records. None: create a proxied CNAME to `<tunnel id>.cfargotunnel.com`
-   with the comment "Managed by Winterflow". One that already points at our
-   tunnel: adopt it. Anything else: `conflict`, nothing changed.
-6. **Removals**, only from a `complete` report: delete the DNS record first,
-   then drop the route.
+   CNAME records. None: store a `create_id`, then create a proxied CNAME to
+   `<tunnel id>.cfargotunnel.com`. One with our `create_id`: take its id.
+   Anything else, even one that points at our tunnel: `conflict`, nothing
+   changed.
+6. **Removals.** For a `removing` claim: delete the DNS record, then PUT the
+   configuration without it, then send the ports, then delete the claim.
 
-A record is deleted only when Cloudflare still shows the stored record id
-pointing at our tunnel; a record the user changed is left alone and forgotten.
+A record is deleted only when Cloudflare still shows the stored id pointing at
+our tunnel; one the user changed is left alone and forgotten. A create whose
+answer was lost is looked up by its `create_id` before the claim goes, twice,
+30 s apart, so a record that appears late is still found.
 
-Removing everything: DNS records, then `tunnel.set` with no id (waited for at
-most 30 s, skipped when the server is gone or offline), then the tunnel with
-`cascade=true`, then the rows. A row stays until Cloudflare confirmed.
+With no claims left on the server, or the server deleted: `tunnel.set` with
+`remove`, then the tunnel is deleted with `cascade=true`, then its row. Every
+row is deleted with its `want_rev`, `lease_gen` and (a claim) `removing` as
+conditions, so a hostname published during the removal is kept and handled by
+the next pass.
+
+**A connector nobody wants.** When an agent reports a tunnel id that is not its
+server's current one, whoever handles the report sends `tunnel.set` with
+`remove` for that id. An agent that was offline during a disconnect is cleaned
+up this way at its next report, with nothing to remember. A deleted server's
+agent can no longer be told; its tunnel is gone at Cloudflare, so the token
+left there is worthless, and the installer removes the container on
+`--reenroll` and `--uninstall`.
 
 Failures: `rate limited` waits what Cloudflare asks. `unauthorized` sets the
-connection to `unauthorized` and stops all work for it until the user
-connects again; nothing is removed. Anything else retries after 30 s,
-doubling up to 30 minutes. One bad hostname never holds up the others.
+connection to `unauthorized` and stops all work for it until the user connects
+again; nothing is removed. Anything else retries after 30 s, doubling up to 30
+minutes. One bad hostname never holds up the others.
 
-Drift: once a day a pass runs in full (configuration written again, each
-record compared). A record deleted by hand is created again; one changed by
-hand becomes a `conflict`.
+Drift: once a day a pass reads everything again. A record deleted by hand is
+created again; one changed by hand becomes a `conflict`.
+
+### Live
+
+A hostname is **Live** only when its record is active, the configuration that
+holds it is written, and the agent reports this tunnel with at least one
+connection. Until then it is **Connecting**; after two minutes the page shows
+the `tunnel.connection` text.
 
 ### Conflicts
 
 The app page shows what exists: "blog.example.com already has a DNS record:
-A 203.0.113.7". **Replace** sends the ids the user saw. The reconciler lists
-the records again and replaces them only when they are exactly those ids, with
-Cloudflare's batch call (deletes and the create in one request). The old
-record is not restored when the app is unpublished; the confirmation says so.
+A 203.0.113.7". **Replace** sends back the records the user saw (id, type,
+content, proxied, modified time). The reconciler lists the records again and
+replaces them only when they are exactly those, with Cloudflare's batch call
+(deletes and the create in one request); otherwise the consent is dropped and
+the page shows the new state. Consent ends with the claim. Cloudflare has no
+conditional write, so an edit in the moment between that check and the batch is
+not seen. The old record is not restored when the app is unpublished; the
+confirmation says so.
 
 ### Connect, disconnect, server removal
 
@@ -283,12 +381,12 @@ record is not restored when the app is unpublished; the confirmation says so.
   tunnels or records exist.
 - **Disconnect** removes everything Winterflow created, then the token. The
   confirmation lists the hostnames that go offline. With a token that no
-  longer works, "Disconnect anyway" forgets the rows and shows what is left at
-  Cloudflare. The apps keep their setting and are published again after a new
-  connect.
-- **Removing a server** marks its row `removed` in the same transaction.
-- **An app missing from a report** is an ordinary removal; an offline server
-  reports nothing, so nothing is removed.
+  longer works, "Disconnect anyway" forgets the ids and shows what is left at
+  Cloudflare. The claims stay, without resources, so the apps are published
+  again after a new connect; an offline server's connector is stopped at its
+  next report.
+- **Removing a server** marks its claims `removing` in the same transaction.
+- **An offline server** reports nothing, so nothing of it is removed.
 
 ### Routes
 
@@ -303,7 +401,9 @@ All need a signed-in user and act on the caller's organization; those with a
 | `POST /api/v1/cloudflare/disconnect` | optional `force` |
 | `GET /api/v1/cloudflare/check-hostname` | `server_id`, `hostname`, `app_id`: usable, or why not (database only) |
 | `GET /api/v1/cloudflare/get-publications` | `server_id`, optional `app_id`: each hostname's state, error, conflict, and the connector's |
-| `POST /api/v1/cloudflare/replace-records` | `server_id`, `hostname`, `record_ids` |
+| `POST /api/v1/cloudflare/replace-records` | `server_id`, `hostname`, `records` as shown |
+| `POST /api/v1/cloudflare/publish-hostname` | `server_id`, `app_id`, `hostname`: claim a reported one |
+| `POST /api/v1/cloudflare/release-hostname` | `hostname`: only one whose app the server does not report |
 | `POST /api/v1/cloudflare/retry` | `server_id`: run now |
 
 An SSE notification `cloudflare` (`{server_id}`) tells the organization to
@@ -317,7 +417,8 @@ notification reaches only the replica that did the work.
 to Cloudflare's token page, the three permissions to give (Account: Cloudflare
 Tunnel, Edit; Zone: DNS, Edit; Zone: Zone, Read) and the token field.
 Connected: the account, its domains, the published hostnames with their app
-and server, Refresh, Replace token, Disconnect.
+and server (Release on one whose app is gone), Refresh, Replace token,
+Disconnect.
 
 ```
 Cloudflare                                         [Refresh] [Disconnect]
@@ -340,8 +441,9 @@ the template form share the row). Each address starts with how it is reached:
 - With no connection the Cloudflare choice links to the settings page.
 - The section works while the server's ingress is off; only ingress rows then
   say that ingress is off.
-- After a save the row shows Publishing, Live, Needs your OK (with Replace) or
-  the error with Retry.
+- After a save the row shows Publishing, Connecting, Live, Needs your OK (with
+  Replace), Not published (with Publish, after a rollback) or the error with
+  Retry.
 
 **App overview** lists tunnel addresses as `https://` links with the badge
 "Cloudflare" and the same states. Inbox problems of section `tunnel` open the
@@ -362,15 +464,22 @@ Cloudflare settings page.
   exception to the rule in `CLAUDE.md`, which is changed with this feature:
   Caddy may be off, and Cloudflare is what faces the internet. Apps see the
   visitor's address in `CF-Connecting-IP`.
+- **A server cannot publish on its own.** An agent's report only gives the port
+  of a hostname a signed-in user claimed for that app on that server, so a
+  taken-over server cannot create names under the organization's domains.
+- A port is not given to another app while Cloudflare may still route to it.
 - Everything is scoped by organization in SQL; a hostname of another
   organization is never named.
 
 ## 6. Old peers
 
 An agent without `tunnel` would treat `via` as an ordinary hostname, so the
-API refuses such a save. After a downgrade the container keeps running and the
-stored routes stay; Caddy leaves the uncovered hostname out with a warning. An
-older API ignores `tunnel.state`.
+API refuses every save that has one, claimed or not. After a downgrade the
+connector container keeps running, but the reconciler takes the routes out of
+the tunnel's configuration, since that agent holds no ports; an update of the
+agent brings them back. A rollback on such an agent can still bring back a
+`via` hostname that a wildcard registration covers, and its ingress would serve
+it: a known limit, stated in the docs. An older API ignores `tunnel.state`.
 
 ## 7. Testing
 
@@ -380,9 +489,13 @@ older API ignores `tunnel.state`.
   API for the calls used, with injectable failures. The contract suite runs
   against it on SQLite and Postgres: connect, publish, conflict and replace,
   unpublish, disconnect, server removal, revoked token, two workers.
-- Failure cases that must have a test: apps-data unreadable, a lost create
-  answer, a crash between each two steps, a changed record at removal, a rate
-  limit, an offline agent, two servers claiming one hostname.
+- Failure cases that must have a test: apps-data unmounted or empty after a
+  restart, one unreadable app, a lost create answer (then unpublish), a crash
+  between each two steps, a record changed before removal or replace, a user's
+  own record pointing at our tunnel, a publish during the removal, a stale
+  lease holder, a rate limit, an agent offline during disconnect, a report
+  with an unclaimed hostname, a held port, a downgraded agent, a stopped
+  container, a blocked port 7844.
 - Web: unit tests of the row, the settings page and the states; one Playwright
   flow against the fake.
 
@@ -392,7 +505,7 @@ No Cloudflare account is available to the build, so these stay assumptions
 until someone runs the checklist in `docs/recipes/cloudflare-tunnel.md`:
 `name` filters matching exactly (the client compares again), `cascade=true` on
 delete (taken from `cloudflared`'s own client), the batch call being atomic,
-the errors for an existing record, and the permission names on the token page.
+`comment.exact` as a filter, `/ready` as the sign of a working route, the errors for an existing record, and the permission names on the token page.
 
 ## 8. Documentation
 

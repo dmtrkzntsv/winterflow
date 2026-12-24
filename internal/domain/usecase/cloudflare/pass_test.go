@@ -944,13 +944,7 @@ func TestReconnectWaitsForReport(t *testing.T) {
 func TestRemovedServerIsCleaned(t *testing.T) {
 	r := published(t)
 	check := r.foreign()
-	r.agents[srv1].setOffline(true)
-	r.must(r.d.Tx.WithTx(r.ctx(), func(ctx context.Context) error {
-		if _, err := r.d.Tx.Querier(ctx).ExecContext(ctx, `DELETE FROM servers WHERE server_id = '`+srv1+`'`); err != nil {
-			return err
-		}
-		return r.repo.RemoveForServer(ctx, srv1)
-	}))
+	r.removeServer(srv1)
 	n := len(r.agents[srv1].seen())
 	r.settle()
 	r.wantNothing()

@@ -9,7 +9,8 @@ import (
 	"winterflow/internal/domain/model"
 )
 
-// maxOrgs bounds the organizations worked on at once.
+// maxOrgs bounds the organizations worked on at once, those that only wait for
+// an agent aside.
 const maxOrgs = 16
 
 // Run makes the Cloudflare accounts match the claims until ctx is done: a
@@ -62,6 +63,9 @@ type worker struct {
 
 	mu   sync.Mutex
 	busy map[string]bool
+	// waiting counts the busy ones that wait for an agent, which can take
+	// minutes and costs nothing.
+	waiting int
 	// paused are the organizations Cloudflare limits, or whose servers the
 	// database did not let us take, until when. A change ends a server's own wait,
 	// never this one.
@@ -70,11 +74,20 @@ type worker struct {
 	again map[string]time.Time
 	// missed is when something with a create id was first looked for in vain.
 	missed map[string]time.Time
+	// failed counts the passes in a row that could not read back a published
+	// hostname, by server and hostname.
+	failed map[string]failures
+}
+
+type failures struct {
+	n    int
+	last time.Time
 }
 
 func newWorker(u *UseCase) *worker {
 	return &worker{u: u, over: make(chan struct{}, 1), busy: map[string]bool{},
-		paused: map[string]time.Time{}, again: map[string]time.Time{}, missed: map[string]time.Time{}}
+		paused: map[string]time.Time{}, again: map[string]time.Time{}, missed: map[string]time.Time{},
+		failed: map[string]failures{}}
 }
 
 // sweep ends the disconnects whose last step nobody took: a process that
@@ -139,7 +152,7 @@ func (w *worker) look(ctx context.Context) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, org := range orgs {
-		if _, limited := w.paused[org]; limited || w.busy[org] || len(w.busy) >= maxOrgs {
+		if _, limited := w.paused[org]; limited || w.busy[org] || len(w.busy)-w.waiting >= maxOrgs {
 			continue // looked at again when the pause, its turn or another's ends
 		}
 		w.busy[org] = true
@@ -176,6 +189,24 @@ func (w *worker) turn(ctx context.Context, org string, servers []string) {
 	}
 }
 
+// awaiting runs call, which waits for an agent, without its organization's
+// slot. Afterwards there may be more than maxOrgs for a moment.
+func (w *worker) awaiting(call func() error) error {
+	w.mu.Lock()
+	w.waiting++
+	w.mu.Unlock()
+	select {
+	case w.over <- struct{}{}:
+	default:
+	}
+	defer func() {
+		w.mu.Lock()
+		w.waiting--
+		w.mu.Unlock()
+	}()
+	return call()
+}
+
 // wait returns once no turn is under way.
 func (w *worker) wait() { w.wg.Wait() }
 
@@ -197,6 +228,28 @@ func (w *worker) prune() {
 			delete(w.missed, id)
 		}
 	}
+	for key, f := range w.failed {
+		if now.Sub(f.last) > 24*time.Hour {
+			delete(w.failed, key)
+		}
+	}
+}
+
+// failedAgain counts another pass that could not read the hostname back;
+// readBack ends the count.
+func (w *worker) failedAgain(h model.CloudflareHostname) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	key := h.ServerID + " " + h.Hostname
+	n := w.failed[key].n + 1
+	w.failed[key] = failures{n, w.u.now()}
+	return n
+}
+
+func (w *worker) readBack(h model.CloudflareHostname) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.failed, h.ServerID+" "+h.Hostname)
 }
 
 // next is when the first wait ends.

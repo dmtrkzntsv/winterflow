@@ -27,6 +27,14 @@ var (
 	errLookAgain = errors.New("something changed during the pass")
 	// errClaimGone: nothing may be made for the hostname any more.
 	errClaimGone = errors.New("the claim is gone")
+	// errTunnelGone: Cloudflare no longer lists the server's tunnel.
+	errTunnelGone = errors.New("the tunnel is gone")
+	// errZoneGone: the domain a record is in was removed from Cloudflare.
+	errZoneGone = errors.New("the domain is gone")
+	// errRecordsChanged: the records to replace are not those the user saw.
+	errRecordsChanged = errors.New("the records changed meanwhile")
+	// errTunnelLost ends the pass that found the tunnel gone.
+	errTunnelLost = model.Rejected("The server's tunnel was deleted at Cloudflare. Winterflow makes a new one.")
 
 	// The two texts of a server that waits for its agent. Any report of it
 	// makes the server due (see answer).
@@ -35,6 +43,11 @@ var (
 
 	errNoServerKey = model.Rejected("The server's encryption key is not known yet, so its tunnel can't be started. Reconnect the server's agent.")
 )
+
+// shownAfter is how many passes in a row have to fail to read a published
+// hostname back before the page says so: the site most likely still works. The
+// waits between them add up to a quarter of an hour.
+const shownAfter = 6
 
 // waitsForAgent: text is one a report of the server's agent settles.
 func waitsForAgent(text string) bool {
@@ -61,7 +74,8 @@ func stored(err error) error {
 func ends(err error) bool {
 	var gone abandoned
 	var limited cf.RateLimited
-	return errors.As(err, &gone) || errors.As(err, &limited) || errors.Is(err, cf.ErrUnauthorized) || errors.Is(err, errLookAgain)
+	return errors.As(err, &gone) || errors.As(err, &limited) || errors.Is(err, cf.ErrUnauthorized) ||
+		errors.Is(err, errLookAgain) || errors.Is(err, errTunnelLost)
 }
 
 // pass is one look at a server: what its last report and the claims ask for
@@ -98,7 +112,10 @@ type pass struct {
 	acked   bool
 	deleted bool // the row
 	changed bool // the pages have something new to read
-	zonesOK bool // the token still reads the zones
+	// zones is every domain the token sees, once this pass read them.
+	zones []cf.Zone
+	// routeErr is why the tunnel or its routes are not as they should be.
+	routeErr error
 	// soon: look again shortly.
 	soon bool
 	// err is the first failure, text what the server's row says about it
@@ -187,30 +204,56 @@ func (p *pass) write(ctx context.Context, perm string, call func() error) error 
 }
 
 // ask is a call to Cloudflare that takes the permission perm. When Cloudflare
-// forbids it, the zones, which every token reads, tell a token that is no good
-// from one without the permission.
+// refuses it, the zones, which every token reads, tell a token that is no good
+// from one that may not do this: the codes alone don't.
 func (p *pass) ask(ctx context.Context, perm string, call func() error) error {
 	err := call()
 	if err != nil && ctx.Err() != nil {
 		return abandoned{ctx.Err()}
 	}
-	if !errors.Is(err, cf.ErrForbidden) {
+	if !errors.Is(err, cf.ErrForbidden) && !errors.Is(err, cf.ErrUnauthorized) {
 		return err
 	}
-	if !p.zonesOK {
-		_, zerr := p.u.d.API.Zones(ctx, p.token)
-		var limited cf.RateLimited
-		switch {
-		case ctx.Err() != nil:
-			return abandoned{ctx.Err()}
-		case errors.Is(zerr, cf.ErrUnauthorized), errors.Is(zerr, cf.ErrForbidden):
-			return cf.ErrUnauthorized
-		case errors.As(zerr, &limited):
-			return zerr
-		}
-		p.zonesOK = zerr == nil
+	if err := p.readZones(ctx); err != nil {
+		return err
 	}
 	return missing(perm)
+}
+
+// readZones reads the domains anew, once in a pass, and stores them when they
+// changed. ErrUnauthorized: the token does not even read those.
+func (p *pass) readZones(ctx context.Context) error {
+	if p.zones != nil {
+		return nil
+	}
+	zones, err := p.u.d.API.Zones(ctx, p.token)
+	switch {
+	case ctx.Err() != nil:
+		return abandoned{ctx.Err()}
+	case errors.Is(err, cf.ErrUnauthorized), errors.Is(err, cf.ErrForbidden):
+		return cf.ErrUnauthorized
+	case err != nil:
+		return err
+	}
+	mine := zonesOf(zones, p.conn.AccountID)
+	if len(mine) == 0 {
+		// The token may have lost sight of them: that says nothing about any.
+		return &refusal{ErrTokenPermissions, "The Cloudflare API token no longer sees a domain in the connected account (" + p.conn.AccountName +
+			"). Give the token access to the account's domains at Cloudflare."}
+	}
+	if !slices.Equal(mine, p.conn.Zones) {
+		applied, err := p.u.d.Repo.SetZones(ctx, p.t.OrgID, p.conn.TokenEncrypted, mine, p.u.now())
+		if err != nil {
+			return stored(err)
+		}
+		if !applied {
+			return errLookAgain
+		}
+		p.conn.Zones = mine
+		p.u.notify(ctx, p.t.OrgID, "")
+	}
+	p.zones = zones
+	return nil
 }
 
 // load reads what the pass works on, with the lease in hand: a disconnect
@@ -253,7 +296,8 @@ func (p *pass) run(ctx context.Context) error {
 		if err := p.withdraw(ctx); err != nil {
 			return err
 		}
-		if err := p.step(ctx, p.route(ctx)); err != nil {
+		p.routeErr = p.route(ctx)
+		if err := p.step(ctx, p.routeErr); err != nil {
 			return err
 		}
 	}
@@ -376,7 +420,7 @@ func (p *pass) route(ctx context.Context) error {
 		return nil
 	}
 	err := p.configure(ctx)
-	if errors.Is(err, cf.ErrNotFound) {
+	if errors.Is(err, errTunnelGone) {
 		return p.lost(ctx)
 	}
 	return err
@@ -388,6 +432,24 @@ func (p *pass) findTunnel(ctx context.Context) (id string, err error) {
 		return err
 	})
 	return id, err
+}
+
+// askTunnel is ask for the server's tunnel, and write its writes. A 404 may
+// mean the tunnel, something of it, or nothing at all, and what follows from
+// a tunnel that is gone can't be taken back: errTunnelGone is answered only
+// when Cloudflare does not list it either.
+func (p *pass) askTunnel(ctx context.Context, do func(context.Context, string, func() error) error, call func() error) error {
+	err := do(ctx, permTunnelEdit, call)
+	if !errors.Is(err, cf.ErrNotFound) {
+		return err
+	}
+	switch _, ferr := p.findTunnel(ctx); {
+	case errors.Is(ferr, cf.ErrNotFound):
+		return errTunnelGone
+	case ferr != nil:
+		return ferr
+	}
+	return err
 }
 
 func (p *pass) setTunnel(ctx context.Context, createID, id string) error {
@@ -449,12 +511,16 @@ func (p *pass) createTunnel(ctx context.Context) error {
 	return p.setTunnel(ctx, p.t.CreateID, id)
 }
 
-func (p *pass) getConfig(ctx context.Context) (rules []cf.Rule, err error) {
-	err = p.ask(ctx, permTunnelEdit, func() (err error) {
+// getConfig reads the tunnel's routes; written is false when it never had any.
+func (p *pass) getConfig(ctx context.Context) (rules []cf.Rule, written bool, err error) {
+	err = p.askTunnel(ctx, p.ask, func() (err error) {
 		rules, err = p.u.d.API.GetConfig(ctx, p.token, p.conn.AccountID, p.t.TunnelID)
 		return err
 	})
-	return rules, err
+	if errors.Is(err, cf.ErrNotFound) {
+		return nil, false, nil // the tunnel is there
+	}
+	return rules, err == nil, err
 }
 
 func (p *pass) setHash(ctx context.Context, hash string) error {
@@ -476,11 +542,11 @@ func (p *pass) configure(ctx context.Context) error {
 			return nil
 		}
 		p.t.ConfigHash = "" // not trusted until it is read
-		have, err := p.getConfig(ctx)
+		have, written, err := p.getConfig(ctx)
 		if err != nil {
 			return err
 		}
-		if slices.Equal(have, rules) {
+		if written && slices.Equal(have, rules) {
 			p.t.ConfigHash = hash
 			return nil
 		}
@@ -489,16 +555,16 @@ func (p *pass) configure(ctx context.Context) error {
 		return err
 	}
 	p.changed = true
-	err := p.write(ctx, permTunnelEdit, func() error {
+	err := p.askTunnel(ctx, p.write, func() error {
 		return p.u.d.API.PutConfig(ctx, p.token, p.conn.AccountID, p.t.TunnelID, rules)
 	})
 	var unsure cf.Uncertain
 	if !ends(err) && errors.As(err, &unsure) {
-		have, gerr := p.getConfig(ctx)
-		if ends(gerr) || errors.Is(gerr, cf.ErrNotFound) {
+		have, written, gerr := p.getConfig(ctx)
+		if ends(gerr) || errors.Is(gerr, errTunnelGone) {
 			return gerr
 		}
-		if gerr == nil && slices.Equal(have, rules) {
+		if written && slices.Equal(have, rules) {
 			err = nil
 		}
 	}
@@ -508,8 +574,10 @@ func (p *pass) configure(ctx context.Context) error {
 	return p.setHash(ctx, hash)
 }
 
-// lost forgets a tunnel somebody deleted at Cloudflare, once no record of ours
-// leads to it. The claims' ports come back with the next report.
+// lost forgets a tunnel Cloudflare no longer lists, once no record of ours
+// leads to it. It is deleted all the same: one that is there after all would
+// be nobody's. The claims keep their ports, as before a first tunnel, and the
+// next pass makes another after the wait of a failure.
 func (p *pass) lost(ctx context.Context) error {
 	for i := range p.claims {
 		h := &p.claims[i]
@@ -523,13 +591,23 @@ func (p *pass) lost(ctx context.Context) error {
 			return errLookAgain // it is looked for once more
 		}
 	}
-	if err := p.forgetTunnel(ctx); err != nil {
+	if err := p.deleteTunnel(ctx); err != nil {
 		return err
 	}
-	if p.stays() {
-		return errLookAgain
+	if !p.stays() {
+		return p.forgetTunnel(ctx)
 	}
-	return nil
+	if err := p.setTunnel(ctx, "", ""); err != nil {
+		return err
+	}
+	return errTunnelLost
+}
+
+// deleteTunnel deletes the tunnel; one that is gone already is deleted.
+func (p *pass) deleteTunnel(ctx context.Context) error {
+	return p.write(ctx, permTunnelEdit, func() error {
+		return p.u.d.API.DeleteTunnel(ctx, p.token, p.conn.AccountID, p.t.TunnelID)
+	})
 }
 
 func (p *pass) forgetTunnel(ctx context.Context) error {
@@ -568,7 +646,7 @@ func (p *pass) tellAgent(ctx context.Context) error {
 	given := false
 	if needs && p.token != "" && p.configured() {
 		err := p.giveTunnel(ctx)
-		if errors.Is(err, cf.ErrNotFound) {
+		if errors.Is(err, errTunnelGone) {
 			return p.lost(ctx)
 		}
 		if err != nil {
@@ -596,7 +674,7 @@ func (p *pass) giveTunnel(ctx context.Context) error {
 		return errNoServerKey
 	}
 	var token string
-	if err := p.ask(ctx, permTunnelEdit, func() (err error) {
+	if err := p.askTunnel(ctx, p.ask, func() (err error) {
 		token, err = p.u.d.API.TunnelToken(ctx, p.token, p.conn.AccountID, p.t.TunnelID)
 		return err
 	}); err != nil {
@@ -651,7 +729,7 @@ func (p *pass) command(ctx context.Context, req command.TunnelSetRequest) error 
 	if err := p.renew(ctx); err != nil {
 		return err
 	}
-	err := p.u.tunnelSet(ctx, p.t.ServerID, req)
+	err := p.w.awaiting(func() error { return p.u.tunnelSet(ctx, p.t.ServerID, req) })
 	if err != nil && ctx.Err() != nil {
 		return abandoned{ctx.Err()}
 	}
@@ -677,12 +755,23 @@ func isOurs(h model.CloudflareHostname, r model.DNSRecord) bool {
 	return (h.RecordID != "" && r.ID == h.RecordID) || (h.CreateID != "" && strings.Contains(r.Comment, recordComment(h.CreateID)))
 }
 
+// records are the ones at the hostname. errZoneGone: the claim's domain is not
+// among those read just now; no other error says anything about a record.
 func (p *pass) records(ctx context.Context, h *model.CloudflareHostname) (list []model.DNSRecord, err error) {
 	err = p.ask(ctx, permDNSEdit, func() (err error) {
 		list, err = p.u.d.API.Records(ctx, p.token, h.ZoneID, h.Hostname)
 		return err
 	})
-	return list, err
+	if !errors.Is(err, cf.ErrNotFound) && !errors.Is(err, ErrTokenPermissions) {
+		return list, err
+	}
+	if zerr := p.readZones(ctx); zerr != nil {
+		return nil, zerr
+	}
+	if !slices.ContainsFunc(p.zones, func(z cf.Zone) bool { return z.ID == h.ZoneID }) {
+		return nil, errZoneGone
+	}
+	return nil, err
 }
 
 // set stores what was done for the claim.
@@ -737,16 +826,25 @@ func (p *pass) withdraw(ctx context.Context) error {
 }
 
 // failHostname notes the failure of one hostname: the others go on. One that
-// is published, or that the user is asked about, stays so.
+// is published stays so for the first failures, and one the user is asked
+// about stays so.
 func (p *pass) failHostname(ctx context.Context, h *model.CloudflareHostname, err error) error {
 	p.err = cmp.Or(p.err, err)
-	if h.State == model.HostnameActive && !p.goes(*h) {
-		return nil
-	}
-	if h.State == model.HostnamePending && !p.goes(*h) {
+	was, text := h.State, reads(ctx, err)
+	switch {
+	case p.goes(*h):
+	case h.State == model.HostnameActive:
+		if p.w.failedAgain(*h) < shownAfter {
+			return nil
+		}
+		h.State = model.HostnameError
+	case h.State == model.HostnamePending:
 		h.State = model.HostnameError
 	}
-	h.Error = reads(ctx, err)
+	if h.State == was && h.Error == text {
+		return nil
+	}
+	h.Error = text
 	if err := p.set(ctx, h); !errors.Is(err, errClaimGone) {
 		return err
 	}
@@ -758,9 +856,10 @@ func (p *pass) failHostname(ctx context.Context, h *model.CloudflareHostname, er
 // id when the record was not found but may still show up: soon is set then.
 func (p *pass) unrecord(ctx context.Context, h *model.CloudflareHostname) error {
 	list, err := p.records(ctx, h)
-	if errors.Is(err, cf.ErrNotFound) {
-		list = nil // the whole zone is gone
-	} else if err != nil {
+	if errors.Is(err, errZoneGone) {
+		return p.clearRecord(ctx, h) // with the whole domain
+	}
+	if err != nil {
 		return err
 	}
 	i := slices.IndexFunc(list, func(r model.DNSRecord) bool { return isOurs(*h, r) })
@@ -797,6 +896,8 @@ func (p *pass) publish(ctx context.Context) error {
 		err := p.publishOne(ctx, h)
 		if err != nil && !ends(err) && !errors.Is(err, errClaimGone) {
 			err = p.failHostname(ctx, h, err)
+		} else if err == nil {
+			p.w.readBack(*h)
 		}
 		if err != nil && !errors.Is(err, errClaimGone) {
 			return err
@@ -806,22 +907,37 @@ func (p *pass) publish(ctx context.Context) error {
 }
 
 func (p *pass) publishOne(ctx context.Context, h *model.CloudflareHostname) error {
-	zone, reason := model.ZoneFor(p.conn.Zones, h.Hostname)
-	if reason != "" {
-		if h.State == model.HostnameError && h.Error == reason {
+	for range 2 {
+		zone, reason := model.ZoneFor(p.conn.Zones, h.Hostname)
+		if reason != "" {
+			if h.State == model.HostnameError && h.Error == reason {
+				return nil
+			}
+			// No failure: it waits for the domain, not for another try.
+			h.State, h.Error = model.HostnameError, reason
+			return p.set(ctx, h)
+		}
+		if p.routeErr != nil && (h.State == model.HostnameActive || h.State == model.HostnameError) {
+			return p.routeErr // it can't be read back without its route
+		}
+		if p.t.TunnelID == "" || !p.configured() || !p.routes(*h) {
 			return nil
 		}
-		// No failure: it waits for the domain, not for another try.
-		h.State, h.Error = model.HostnameError, reason
-		return p.set(ctx, h)
+		if madeRecord(*h) && h.ZoneID != "" && h.ZoneID != zone.ID {
+			// The domain was removed and added again, or a closer one was added.
+			if err := p.unrecord(ctx, h); err != nil || madeRecord(*h) {
+				return err
+			}
+		}
+		if !madeRecord(*h) || h.ZoneID == "" {
+			h.ZoneID = zone.ID
+		}
+		if err := p.record(ctx, h); !errors.Is(err, errZoneGone) {
+			return err
+		}
+		// The domains were read anew, without this one: once more with them.
 	}
-	if p.t.TunnelID == "" || !p.configured() || !p.routes(*h) {
-		return nil
-	}
-	if !madeRecord(*h) || h.ZoneID == "" {
-		h.ZoneID = zone.ID
-	}
-	return p.record(ctx, h)
+	return errLookAgain
 }
 
 // record gets the hostname its record: exactly one, ours, to the server's
@@ -858,7 +974,7 @@ func (p *pass) record(ctx context.Context, h *model.CloudflareHostname) error {
 			return p.conflict(ctx, h, list)
 		}
 		var unsure cf.Uncertain
-		if ends(tried) || (!errors.As(tried, &unsure) && !errors.Is(tried, cf.ErrConflict)) {
+		if ends(tried) || (!errors.As(tried, &unsure) && !errors.Is(tried, cf.ErrConflict) && !errors.Is(tried, errRecordsChanged)) {
 			return tried
 		}
 	}
@@ -898,6 +1014,15 @@ func (p *pass) create(ctx context.Context, h *model.CloudflareHostname, old []mo
 		if len(old) == 0 {
 			made, err = p.u.d.API.CreateRecord(ctx, p.token, h.ZoneID, rec)
 			return err
+		}
+		// The records are the user's: read once more, after everything that
+		// takes time, they still have to be what was agreed on.
+		now, err := p.u.d.API.Records(ctx, p.token, h.ZoneID, h.Hostname)
+		if err != nil {
+			return err
+		}
+		if !sameRecords(old, now) {
+			return errRecordsChanged
 		}
 		ids := make([]string, len(old))
 		for i, r := range old {
@@ -1022,9 +1147,7 @@ func (p *pass) removeTunnel(ctx context.Context) error {
 			p.u.d.Log.Warn("cloudflare: stop a server's connector", "error", err, "server_id", p.t.ServerID)
 		}
 	}
-	if err := p.write(ctx, permTunnelEdit, func() error {
-		return p.u.d.API.DeleteTunnel(ctx, p.token, p.conn.AccountID, p.t.TunnelID)
-	}); err != nil {
+	if err := p.deleteTunnel(ctx); err != nil {
 		return err
 	}
 	return p.forgetTunnel(ctx)

@@ -434,7 +434,20 @@ func (r *rig) round() {
 	r.pass(time.Minute)
 }
 
-// busy: a server has work, a pass that ended early, or held ports.
+// removeServer deletes the server as the servers page does; its agent goes
+// silent.
+func (r *rig) removeServer(id string) {
+	r.t.Helper()
+	r.agents[id].setOffline(true)
+	r.must(r.d.Tx.WithTx(r.ctx(), func(ctx context.Context) error {
+		if _, err := r.d.Tx.Querier(ctx).ExecContext(ctx, `DELETE FROM servers WHERE server_id = '`+id+`'`); err != nil {
+			return err
+		}
+		return r.repo.RemoveForServer(ctx, id)
+	}))
+}
+
+// busy: a server has work, waits for another try, a pass that ended early, or held ports.
 func (r *rig) busy() bool {
 	for _, id := range []string{srv1, srv2, srv3} {
 		row, err := r.repo.GetTunnel(context.Background(), id)
@@ -444,7 +457,8 @@ func (r *rig) busy() bool {
 		if err != nil {
 			r.t.Fatal(err)
 		}
-		if row.WantRev > row.DoneRev || row.LeaseOwner != "" || len(lastReport(row).Held) > 0 {
+		if row.WantRev > row.DoneRev || row.LeaseOwner != "" || len(lastReport(row).Held) > 0 ||
+			r.due(id) || (row.NextAt != nil && row.NextAt.Sub(r.clock()) <= r.uc.t.RetryMax) {
 			return true
 		}
 	}

@@ -68,10 +68,10 @@ func (h *hookedRepo) SetHostname(ctx context.Context, l port.Lease, x model.Clou
 // agents, and ends the process at the n-th: before it, or right after it did
 // its work. From then on no call goes through, whatever its context. With
 // lost the process goes on, but does not learn that the n-th call, a change
-// at Cloudflare, was made.
+// at Cloudflare, was made; with unmade it is not made either.
 type cut struct {
 	mu    sync.Mutex
-	mode  string // "before", "after", "lost"
+	mode  string // "before", "after", "lost", "unmade"
 	at    int
 	n     int
 	dead  bool
@@ -93,17 +93,21 @@ func through[T any](c *cut, name string, write bool, call func() (T, error)) (T,
 		c.mu.Unlock()
 		return none, errDead
 	}
-	if c.mode != "lost" || write {
+	survives := c.mode == "lost" || c.mode == "unmade"
+	if !survives || write {
 		c.n++
 		c.names = append(c.names, name)
 	}
-	hit := c.n == c.at && (c.mode != "lost" || write)
+	hit := c.n == c.at && (!survives || write)
 	if hit && c.mode == "before" {
 		c.dead = true
 		c.mu.Unlock()
 		return none, errDead
 	}
 	c.mu.Unlock()
+	if hit && c.mode == "unmade" {
+		return none, cf.Uncertain{Err: errors.New("no answer")}
+	}
 	v, err := call()
 	if hit {
 		c.mu.Lock()
@@ -394,11 +398,37 @@ var crashScenarios = []struct {
 			}
 		},
 	},
+	{
+		name:  "the tunnel deleted by hand",
+		setup: func(r *rig) { r.save(srv1, appA, to(blog, 20001), to(shop, 20002)) },
+		act: func(r *rig) {
+			r.must(r.api.DeleteTunnel(r.ctx(), r.cf.Token, r.cf.AccountID, r.tunnelRow(srv1).TunnelID))
+			r.pass(25 * time.Hour)
+		},
+		check: func(r *rig) {
+			r.wantLive(srv1, blog, 20001)
+			r.wantLive(srv1, shop, 20002)
+			if len(r.ours()) != 1 {
+				r.t.Errorf("tunnels %+v", r.ours())
+			}
+		},
+	},
+	{
+		name:  "the server removed",
+		setup: func(r *rig) { r.save(srv1, appA, to(blog, 20001), to(shop, 20002)) },
+		act:   func(r *rig) { r.removeServer(srv1) },
+		check: func(r *rig) {
+			r.wantNothing()
+			if len(r.claims(org1)) != 0 || r.tunnelRow(srv1).OrgID != "" {
+				r.t.Errorf("claims %v, row %+v", r.claims(org1), r.tunnelRow(srv1))
+			}
+		},
+	},
 }
 
 // TestCrashBetweenSteps ends the process before, and right after, every call
 // it makes to Cloudflare, the database and the agent, and has every change at
-// Cloudflare lose its answer. A new process always gets to the state an
+// Cloudflare lose its answer, made or not. A new process always gets to the state an
 // undisturbed one reaches. The fake agent checks each command meanwhile.
 func TestCrashBetweenSteps(t *testing.T) {
 	for _, s := range crashScenarios {
@@ -436,7 +466,7 @@ func TestCrashBetweenSteps(t *testing.T) {
 				t.Fatalf("%d calls, %d changes: %q", whole.n, writes.n, whole.names)
 			}
 			t.Logf("%d calls, %d changes at Cloudflare", whole.n, writes.n)
-			for mode, total := range map[string]int{"before": whole.n, "after": whole.n, "lost": writes.n} {
+			for mode, total := range map[string]int{"before": whole.n, "after": whole.n, "lost": writes.n, "unmade": writes.n} {
 				for n := 1; n <= total; n++ {
 					c := &cut{mode: mode, at: n}
 					if got := run(t, c); t.Failed() || got != want {

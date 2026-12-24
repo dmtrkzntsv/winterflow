@@ -5,7 +5,7 @@ import { useCloudflareAccount } from "@/hooks/use-cloudflare-account";
 import { usePublications } from "@/lib/cloudflare";
 import { TUNNEL } from "@/types/app-config";
 
-type Props = Pick<CloudflareAddressesValue, "serverId" | "appId" | "feature" | "ingressOn" | "saved"> & { children: ReactNode };
+type Props = Pick<CloudflareAddressesValue, "serverId" | "appId" | "feature" | "ingressOn" | "saved" | "drafts"> & { children: ReactNode };
 
 function Reads({ children, ...known }: Props) {
   const account = useCloudflareAccount();

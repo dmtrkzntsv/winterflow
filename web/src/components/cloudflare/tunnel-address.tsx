@@ -82,7 +82,10 @@ export function TunnelAddress({ rowId, value, onChange, blocked, error, labelSuf
         </p>
       ) : null}
       {preview ? (
-        <p className="mt-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">People will reach the app at https://{value}</p>
+        <div className="mt-2 space-y-0.5 text-xs text-muted-foreground">
+          <p className="[overflow-wrap:anywhere]">People will reach the app at https://{value}</p>
+          <p>{cf.drafts ? "It goes live as soon as you save, also as a draft." : "It goes live as soon as the app is created."}</p>
+        </div>
       ) : null}
       {noDomain ? (
         <p className="mt-2 text-xs text-muted-foreground">

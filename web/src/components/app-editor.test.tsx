@@ -269,12 +269,12 @@ describe("AppEditor through Cloudflare Tunnel", () => {
   const QUIET = "People reach the app on the port its compose file publishes.";
   const TUNNEL = { activeServer: { id: "s1", features: { tunnel: true } }, loading: false };
   const API = { "/api/v1/cloudflare/get-connection": connection(), "/api/v1/cloudflare/get-publications": publications() };
-  const renderEditor = (initial: AppEditorState) =>
-    render(
-      <NotificationsContext.Provider value={quietNotifications}>
-        <Harness initial={initial} />
-      </NotificationsContext.Provider>,
-    );
+  const editor = (initial: AppEditorState) => (
+    <NotificationsContext.Provider value={quietNotifications}>
+      <Harness initial={initial} />
+    </NotificationsContext.Provider>
+  );
+  const renderEditor = (initial: AppEditorState) => render(editor(initial));
 
   it("has the Domains section with ingress off once an account is connected", async () => {
     servers = TUNNEL;
@@ -328,6 +328,27 @@ describe("AppEditor through Cloudflare Tunnel", () => {
     act(() => void document.dispatchEvent(new Event("visibilitychange")));
     await flushPending();
     expect(screen.getByLabelText("Hostname")).toBeInTheDocument();
+  });
+
+  it("keeps an unsaved row in sight when the server loses the feature", async () => {
+    servers = TUNNEL;
+    fakeAPI(API);
+    const { rerender } = renderEditor(emptyEditorState());
+    await userEvent.click(await screen.findByRole("button", { name: "Add hostname" }));
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: /^Reached through/ }), "This server's ingress");
+    servers = { activeServer: { id: "s1", features: {} }, loading: false };
+    rerender(editor(emptyEditorState()));
+    expect(screen.getByLabelText("Hostname")).toBeInTheDocument();
+  });
+
+  it("says a new address goes live with the save, also of a draft", async () => {
+    servers = TUNNEL;
+    fakeAPI({ ...API, "/api/v1/cloudflare/check-hostname": { usable: true, reason: "" } });
+    renderEditor(emptyEditorState());
+    await userEvent.click(await screen.findByRole("button", { name: "Add hostname" }));
+    expect(screen.queryByText(/goes live/)).not.toBeInTheDocument();
+    await userEvent.type(screen.getByRole("textbox", { name: "Name" }), "blog");
+    expect(await screen.findByText("It goes live as soon as you save, also as a draft.")).toBeInTheDocument();
   });
 
   it("shows a redirect that is in the way of a Cloudflare address, with ingress off", async () => {

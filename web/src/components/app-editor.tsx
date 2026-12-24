@@ -144,6 +144,7 @@ export function AppEditor({ state, onChange, errors = {}, refused = 0, keepDomai
           feature={Boolean(activeServer?.features?.tunnel)}
           ingressOn={featureOn || serversLoading}
           saved={savedDomains}
+          drafts
         >
           <DomainsSection ingressOn={ingressOn} rows={rows} />
         </CloudflareAddresses>
@@ -185,7 +186,7 @@ function DomainsSection({ ingressOn, rows }: { ingressOn: boolean; rows: Ingress
   const published = [...cf.saved, ...(rows.state.config.ingress?.domains ?? [])].some((d) => d.via === TUNNEL);
   // An edit made while there was a choice stays in sight: it is saved, and
   // may be what Save refuses.
-  const edited = cf.feature && addressesChanged(rows.state, cf.saved);
+  const edited = addressesChanged(rows.state, cf.saved);
   if (!ingressOn && !published && !edited && !(cf.feature && cf.connection?.connected)) return <PortOnly />;
   return (
     <EditorSection

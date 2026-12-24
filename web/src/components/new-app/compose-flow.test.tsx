@@ -433,6 +433,7 @@ describe("ComposeFlow through Cloudflare Tunnel", () => {
     await user.type(screen.getAllByRole("textbox", { name: "Name" })[0], "shop");
     expect(screen.getByRole("combobox", { name: /^Reached through/ })).toHaveDisplayValue("Cloudflare Tunnel");
     await user.type(screen.getAllByRole("textbox", { name: "Name" })[1], "shop");
+    expect(await screen.findByText("It goes live as soon as the app is created.")).toBeInTheDocument();
     await user.type(screen.getByLabelText("Port"), "8080");
     await user.click(screen.getByRole("button", { name: "Create app" }));
     await screen.findByText("app new1");

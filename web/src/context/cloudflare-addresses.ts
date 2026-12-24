@@ -13,6 +13,8 @@ export type CloudflareAddressesValue = {
   ingressOn: boolean;
   // saved are the app's addresses as last saved.
   saved: readonly IngressDomain[];
+  // drafts: the form can save a draft, whose addresses are published too.
+  drafts?: boolean;
   // connection: null until read, and where nothing asks for it.
   connection: CloudflareConnection | null;
   error: string;

@@ -738,6 +738,7 @@ describe("TemplateFlow through Cloudflare Tunnel", () => {
     renderFlow();
     await user.type(await screen.findByRole("textbox", { name: "Name for app:8080" }), "shop");
     expect(screen.getByRole("combobox", { name: /^Reached through/ })).toHaveDisplayValue("Cloudflare Tunnel");
+    expect(await screen.findByText("It goes live as soon as the app is created.")).toBeInTheDocument();
     await fill(user);
     await user.click(screen.getByRole("button", { name: "Install" }));
     await screen.findByText("the new app");

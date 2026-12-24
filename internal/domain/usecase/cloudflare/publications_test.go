@@ -164,6 +164,41 @@ func TestOfflineAndBack(t *testing.T) {
 	status(StatusLive)
 }
 
+// An agent that was downgraded is connected, but sends no reports.
+func TestSilentAgentWithoutTunnelFeature(t *testing.T) {
+	e := newEnv(t)
+	zoneID := e.connect()
+	e.must(e.uc.ClaimTunnel(e.ctx(), srv1, appA, []string{blog, shop, "gone.example.com"}))
+	st := running(1, "t1", command.TunnelContainerRunning)
+	st.Connections, st.Serving = 4, []string{blog}
+	e.uc.OnState(e.ctx(), srv1, st)
+	e.idle()
+	e.made(srv1, "t1", model.CloudflareHostname{Hostname: blog, ZoneID: zoneID, CreateID: "c", RecordID: "r", State: model.HostnameActive})
+	if ok, err := e.repo.MarkRemoving(e.ctx(), org1, "gone.example.com"); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	const update = "The server's agent is too old to publish through Cloudflare. Update the agent, then try again."
+	want := func(live, pending PublicationStatus, text string) {
+		t.Helper()
+		v, err := e.uc.Publications(e.ctx(), org1, srv1, "")
+		e.must(err)
+		c, err := e.uc.Connection(e.ctx(), org1)
+		e.must(err)
+		for _, list := range [][]Publication{v.Publications, c.Publications} { // blog, gone, shop
+			if len(list) != 3 || list[0].Status != live || list[0].Error != text || list[2].Status != pending || list[2].Error != text ||
+				list[1].Status != StatusRemoving {
+				t.Errorf("publications = %+v, want %s and %s %q", list, live, pending, text)
+			}
+		}
+	}
+	e.features.off = true
+	want(StatusLive, StatusPublishing, "") // it reported a moment ago
+	e.pass(offlineAfter + time.Second)
+	want(StatusError, StatusError, update)
+	e.features.off = false
+	want(StatusOffline, StatusOffline, "")
+}
+
 func TestPublicationsCarryConnectionState(t *testing.T) {
 	e := newEnv(t)
 	state := func() string {

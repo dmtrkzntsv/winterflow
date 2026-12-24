@@ -112,7 +112,7 @@ func (u *UseCase) Connection(ctx context.Context, orgID string) (ConnectionView,
 		}
 		v.Publications = append(v.Publications, publicationOf(conn, h, t, lastReport(t), now))
 	}
-	return v, nil
+	return v, u.explainSilence(ctx, v.Publications)
 }
 
 // Publications are the server's hostnames (one app's when appID is given),
@@ -149,6 +149,9 @@ func (u *UseCase) Publications(ctx context.Context, orgID, serverID, appID strin
 			v.Publications = append(v.Publications, publicationOf(conn, h, t, st, now))
 		}
 	}
+	if err := u.explainSilence(ctx, v.Publications); err != nil {
+		return PublicationsView{}, err
+	}
 	for _, a := range st.Apps {
 		if appID != "" && a.AppID != appID {
 			continue
@@ -168,6 +171,29 @@ func (u *UseCase) Publications(ctx context.Context, orgID, serverID, appID strin
 		return cmp.Or(strings.Compare(a.Hostname, b.Hostname), strings.Compare(a.AppID, b.AppID))
 	})
 	return v, nil
+}
+
+// explainSilence tells an agent that is too old to send reports, after a
+// downgrade say, from a server that is offline.
+func (u *UseCase) explainSilence(ctx context.Context, pubs []Publication) error {
+	reports := map[string]bool{} // by server
+	for i, p := range pubs {
+		if p.Status != StatusOffline {
+			continue
+		}
+		ok, known := reports[p.ServerID]
+		if !known {
+			var err error
+			if ok, err = u.d.Features.ServerHasFeature(ctx, p.ServerID, command.FeatureTunnel); err != nil {
+				return err
+			}
+			reports[p.ServerID] = ok
+		}
+		if !ok {
+			pubs[i].Status, pubs[i].Error = StatusError, errAgentTooOld.Error()
+		}
+	}
+	return nil
 }
 
 // publicationOf is the claim as the pages show it. conn is nil without a

@@ -20,7 +20,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"winterflow/internal/domain/command"
@@ -387,7 +386,7 @@ func (s *TunnelService) Set(ctx context.Context, in command.TunnelSetRequest) er
 	select {
 	case s.ops <- struct{}{}:
 	case <-ctx.Done():
-		return errors.New("the tunnel connector is busy; try again")
+		return errors.New("the tunnel connector is busy")
 	}
 	s.beginOp()
 	defer func() {
@@ -464,10 +463,10 @@ func (s *TunnelService) remove(ctx context.Context, id string) error {
 		}
 	}
 	if derr := s.d.Docker.RemoveConnector(ctx, id); derr != nil && !errors.Is(derr, dockercompose.ErrForeignContainer) {
-		return errors.New("The Cloudflare Tunnel connector could not be removed: " + command.ExternalText(derr.Error()))
+		return errors.New(command.ExternalSentence("The Cloudflare Tunnel connector could not be removed", derr.Error()))
 	}
 	if err != nil {
-		return fmt.Errorf("remove the tunnel's files: %w", err)
+		return fmt.Errorf("the tunnel's files could not be removed: %w", err)
 	}
 	return nil
 }
@@ -546,7 +545,7 @@ func (s *TunnelService) writeToken() (uid, gid int, err error) {
 			return 0, 0, err
 		}
 	}
-	if err := fsutil.WriteFileAtomic(path, []byte(token), 0o600, "."+tunnelTokenName+"-*"); err != nil {
+	if err := writeTunnelFile(path, []byte(token)); err != nil {
 		return 0, 0, err
 	}
 	uid, gid = os.Getuid(), os.Getgid()
@@ -637,7 +636,7 @@ func (s *TunnelService) outcome(ctx context.Context, fn func() error) error {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			err = fmt.Errorf("it took longer than %d minutes: %w", int(tunnelSetBound.Minutes()), err)
 		}
-		text = "The Cloudflare Tunnel connector could not be started: " + command.ExternalText(err.Error())
+		text = command.ExternalSentence("The Cloudflare Tunnel connector could not be started", err.Error())
 	}
 	s.mu.Lock()
 	s.startErr = text
@@ -660,20 +659,28 @@ func (s *TunnelService) saveLocked() error {
 	if bytes.Equal(raw, s.saved) {
 		return nil
 	}
-	err := fsutil.WriteFileAtomic(s.path(tunnelFileName), raw, 0o600, "."+tunnelFileName+"-*")
+	err := writeTunnelFile(s.path(tunnelFileName), raw)
 	if err != nil {
-		// The error names a temporary file, another one each time: the
-		// problem's text stays the same with the file's own name.
-		why := err.Error()
-		if errno := syscall.Errno(0); errors.As(err, &errno) {
-			why = s.path(tunnelFileName) + ": " + errno.Error()
-		}
-		s.saveErr = "The tunnel's state can't be saved, so changes of the apps' tunnel hostnames are not published: " + command.ExternalText(why)
+		s.saveErr = command.ExternalSentence("The tunnel's state can't be saved, so changes of the apps' tunnel hostnames are not published", err.Error())
 	} else {
 		s.saved, s.saveErr = raw, ""
 	}
 	s.problemsLocked()
 	return err
+}
+
+// writeTunnelFile replaces a file. Its error names that file, not the
+// temporary one, which has another name each time: a problem's text has to
+// stay the same while nothing changed.
+func writeTunnelFile(path string, data []byte) error {
+	err := fsutil.WriteFileAtomic(path, data, 0o600, "."+filepath.Base(path)+"-*")
+	if err == nil {
+		return nil
+	}
+	for cause := errors.Unwrap(err); cause != nil; cause = errors.Unwrap(err) {
+		err = cause
+	}
+	return &os.PathError{Op: "write", Path: path, Err: err}
 }
 
 // holdLocked hands the held ports to the port allocation.

@@ -725,7 +725,7 @@ func TestFirstStartWithAnUnwritableFolder(t *testing.T) {
 		t.Fatalf("events %+v, problem %q", f.events, f.problem("tunnel.start"))
 	}
 	// The same text each time, or the problem is reported as a new one.
-	if got := f.problem("tunnel.start"); !strings.HasSuffix(got, filepath.Join(f.dir, "tunnel.json")+": permission denied") {
+	if got := f.problem("tunnel.start"); !strings.HasSuffix(got, filepath.Join(f.dir, "tunnel.json")+": permission denied.") {
 		t.Fatalf("problem %q", got)
 	}
 	if err := os.Chmod(f.dir, 0o700); err != nil {
@@ -1316,8 +1316,8 @@ func TestStoppedContainerIsStarted(t *testing.T) {
 func TestFailedStartBacksOff(t *testing.T) {
 	f := newTunnelFixture(t)
 	f.docker.startErr = errors.New("pull failed: https://registry.example.com/x")
-	if err := f.svc.Set(context.Background(), run1); err == nil {
-		t.Fatal("no error")
+	if err := f.svc.Set(context.Background(), run1); err == nil || err.Error() != "The Cloudflare Tunnel connector could not be started: pull failed." {
+		t.Fatalf("err = %v", err)
 	}
 	st := f.tick(true)
 	if st.Container != command.TunnelContainerFailed || !strings.Contains(st.Error, "pull failed") ||
@@ -1692,4 +1692,34 @@ func (s *TunnelService) unsure() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.file.Unsure
+}
+
+// A start that can't write says so in the same words at every try: a new text
+// would be a new problem.
+func TestStartThatCanNotWriteKeepsItsText(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes anywhere")
+	}
+	for name, file := range map[string]string{"the state": tunnelFileName, "the token": tunnelTokenName} {
+		t.Run(name, func(t *testing.T) {
+			f := newTunnelFixture(t)
+			f.tick(true)
+			if file == tunnelFileName {
+				// Only the token's write goes through.
+				f.svc.freePort = func() (int, error) { return f.metrics.port, os.Chmod(f.dir, 0o500) }
+			} else if err := os.Chmod(f.dir, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(f.dir, 0o700) })
+			want := "The Cloudflare Tunnel connector could not be started: write " + filepath.Join(f.dir, file) + ": permission denied."
+			for range 2 {
+				if err := f.svc.Set(context.Background(), run1); err == nil || err.Error() != want || f.problem("tunnel.start") != want {
+					t.Fatalf("err %v, problem %q\nwant %q", err, f.problem("tunnel.start"), want)
+				}
+				if err := os.Chmod(f.dir, map[bool]os.FileMode{true: 0o700, false: 0o500}[file == tunnelFileName]); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
 }

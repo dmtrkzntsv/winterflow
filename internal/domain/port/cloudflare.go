@@ -15,6 +15,9 @@ var ErrLeaseLost = errors.New("cloudflare: the lease is lost")
 
 // Lease is one acquisition of a server's tunnel row. Gen grows at each
 // acquisition, so a worker that was taken over never writes again.
+//
+// Owner must be unique per acquisition (a random id, never a process name):
+// a row that was deleted and made again counts Gen from the start.
 type Lease struct {
 	ServerID string
 	Owner    string
@@ -31,12 +34,19 @@ type Lease struct {
 type CloudflareRepository interface {
 	// GetConnection returns the org's connection; model.ErrNotFound without one.
 	GetConnection(ctx context.Context, orgID string) (model.CloudflareConnection, error)
-	// SaveConnection stores c whole, replacing the org's connection.
+	// SaveConnection stores c whole, replacing the org's connection. Only
+	// Connect calls it: whoever changes a connection they read earlier would
+	// bring back a deleted or replaced one (see SetConnectionState, SetZones).
 	SaveConnection(ctx context.Context, c model.CloudflareConnection) error
 	// SetConnectionState changes state and error while the org's connection
 	// still has the token the caller worked with; applied is false, and nothing
-	// changes, when it was replaced meanwhile or there is no connection.
+	// changes, when it was replaced meanwhile or there is no connection. A
+	// disconnecting connection stays so when state is unauthorized; the error
+	// is stored, and applied is true.
 	SetConnectionState(ctx context.Context, orgID, tokenEncrypted string, state model.CloudflareConnState, errText string) (applied bool, err error)
+	// SetZones stores the zones read at at, never the state, while the
+	// connection still has the token they were read with; applied as above.
+	SetZones(ctx context.Context, orgID, tokenEncrypted string, zones []model.CloudflareZone, at time.Time) (applied bool, err error)
 	// DeleteConnectionIfClean deletes the org's connection while it is
 	// disconnecting and no tunnel id, record id or unresolved create id is
 	// left; false otherwise (a reconnect meanwhile keeps the new connection).
@@ -48,6 +58,8 @@ type CloudflareRepository interface {
 	// to replace records is dropped) and claimed_at becomes now. holder is
 	// the claim in the way when another app or server has the hostname;
 	// nothing changes then. model.ErrNotFound when the org has no such server.
+	// Claim several hostnames in a transaction each, or sorted in one outer
+	// transaction: two that claim the same ones in another order deadlock.
 	Claim(ctx context.Context, h model.CloudflareHostname, now time.Time) (holder *model.CloudflareHostname, err error)
 	// ListHostnames lists the org's claims, ListServerHostnames a server's,
 	// by hostname.
@@ -89,7 +101,8 @@ type CloudflareRepository interface {
 	// row that was never verified is not due for that reason, so the pass
 	// that creates a tunnel finishes as verified.
 	ListDue(ctx context.Context, now time.Time) ([]string, error)
-	// Acquire takes the lease unless somebody holds it at now. takeover: the
+	// Acquire takes the lease unless somebody holds it at now. owner must be
+	// unique per acquisition (see Lease). takeover: the
 	// pass before did not finish, so Cloudflare is to be read first.
 	Acquire(ctx context.Context, serverID, owner string, now, until time.Time) (l Lease, takeover, ok bool, err error)
 	Renew(ctx context.Context, l Lease, until time.Time) error

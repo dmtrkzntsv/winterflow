@@ -60,6 +60,7 @@ type (
 	setHostnameResultParams      = sqlitegen.SetCloudflareHostnameResultParams
 	setReplaceParams             = sqlitegen.SetCloudflareReplaceParams
 	setTunnelIDsParams           = sqlitegen.SetCloudflareTunnelIDsParams
+	setZonesParams               = sqlitegen.SetCloudflareZonesParams
 	storeReportParams            = sqlitegen.StoreCloudflareReportParams
 	touchReportParams            = sqlitegen.TouchCloudflareReportParams
 	upsertConnectionParams       = sqlitegen.UpsertCloudflareConnectionParams
@@ -102,6 +103,7 @@ type querier interface {
 	SetCloudflareHostnameResult(ctx context.Context, db backend.DBTX, p setHostnameResultParams) (int64, error)
 	SetCloudflareReplace(ctx context.Context, db backend.DBTX, p setReplaceParams) (int64, error)
 	SetCloudflareTunnelIDs(ctx context.Context, db backend.DBTX, p setTunnelIDsParams) (int64, error)
+	SetCloudflareZones(ctx context.Context, db backend.DBTX, p setZonesParams) (int64, error)
 	StoreCloudflareReport(ctx context.Context, db backend.DBTX, p storeReportParams) error
 	TouchCloudflareReport(ctx context.Context, db backend.DBTX, p touchReportParams) error
 	UpsertCloudflareConnection(ctx context.Context, db backend.DBTX, p upsertConnectionParams) error
@@ -191,6 +193,12 @@ func validText(s string) bool {
 	return s != "" && !strings.ContainsRune(s, 0) && utf8.ValidString(s)
 }
 
+// hostKey is a hostname as the claims hold it; ok is false when no claim can
+// have it.
+func hostKey(hostname string) (key string, ok bool) {
+	return strings.ToLower(hostname), validText(hostname)
+}
+
 // cleanText makes any text storable.
 func cleanText(s string) string {
 	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "")
@@ -263,6 +271,22 @@ func (r *Repo) SetConnectionState(ctx context.Context, orgID, tokenEncrypted str
 	}))
 }
 
+// SetZones stores the zones of a connection that still has the token
+// tokenEncrypted.
+func (r *Repo) SetZones(ctx context.Context, orgID, tokenEncrypted string, zones []model.CloudflareZone, zonesAt time.Time) (bool, error) {
+	orgID, ok := r.id(orgID)
+	if !ok || !validText(tokenEncrypted) {
+		return false, nil
+	}
+	list, err := marshal(zones)
+	if err != nil {
+		return false, err
+	}
+	return affected(r.q.SetCloudflareZones(ctx, r.tx.Querier(ctx), setZonesParams{
+		Zones: list, ZonesAt: at(zonesAt), UpdatedAt: types.DateTime(r.now()), OrgID: orgID, TokenEncrypted: tokenEncrypted,
+	}))
+}
+
 // DeleteConnectionIfClean deletes a disconnecting connection with nothing
 // left at Cloudflare. The org's tunnel rows are locked first, so no pass
 // stores an id between the check and the delete.
@@ -332,11 +356,12 @@ var errHeld = errors.New("held")
 
 // Claim inserts or renews a claim.
 func (r *Repo) Claim(ctx context.Context, h model.CloudflareHostname, now time.Time) (holder *model.CloudflareHostname, err error) {
-	var orgOK, serverOK, appOK bool
+	var orgOK, serverOK, appOK, hostOK bool
+	h.Hostname, hostOK = hostKey(h.Hostname)
 	h.OrgID, orgOK = r.id(h.OrgID)
 	h.ServerID, serverOK = r.id(h.ServerID)
 	h.AppID, appOK = r.id(h.AppID)
-	if !validText(h.Hostname) || !appOK {
+	if !hostOK || !appOK {
 		return nil, model.Rejected("invalid hostname or app id")
 	}
 	if !orgOK || !serverOK {
@@ -416,9 +441,10 @@ func (r *Repo) ListServerHostnames(ctx context.Context, serverID string) ([]mode
 
 // change runs write on the org's claim with its server's tunnel row locked,
 // and raises want_rev when it changed the claim.
-func (r *Repo) change(ctx context.Context, orgID, hostname string, write func(ctx context.Context, orgID, serverID string) (int64, error)) (changed bool, err error) {
+func (r *Repo) change(ctx context.Context, orgID, hostname string, write func(ctx context.Context, orgID, hostname, serverID string) (int64, error)) (changed bool, err error) {
 	orgID, ok := r.id(orgID)
-	if !ok || !validText(hostname) {
+	hostname, hostOK := hostKey(hostname)
+	if !ok || !hostOK {
 		return false, nil
 	}
 	err = r.tx.WithTx(ctx, func(ctx context.Context) error {
@@ -435,7 +461,7 @@ func (r *Repo) change(ctx context.Context, orgID, hostname string, write func(ct
 		if _, err := r.q.LockCloudflareTunnel(ctx, q, row.ServerID); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if changed, err = affected(write(ctx, orgID, row.ServerID)); err != nil || !changed {
+		if changed, err = affected(write(ctx, orgID, hostname, row.ServerID)); err != nil || !changed {
 			return err
 		}
 		return r.q.BumpCloudflareTunnel(ctx, q, row.ServerID)
@@ -445,7 +471,7 @@ func (r *Repo) change(ctx context.Context, orgID, hostname string, write func(ct
 
 // MarkRemoving marks the org's claim as being removed.
 func (r *Repo) MarkRemoving(ctx context.Context, orgID, hostname string) (bool, error) {
-	return r.change(ctx, orgID, hostname, func(ctx context.Context, orgID, serverID string) (int64, error) {
+	return r.change(ctx, orgID, hostname, func(ctx context.Context, orgID, hostname, serverID string) (int64, error) {
 		return r.q.MarkCloudflareHostnameRemoving(ctx, r.tx.Querier(ctx), markHostnameRemovingParams{
 			UpdatedAt: types.DateTime(r.now()), OrgID: orgID, Hostname: hostname, ServerID: serverID,
 		})
@@ -458,7 +484,7 @@ func (r *Repo) SetReplace(ctx context.Context, orgID, hostname string, recs []mo
 	if err != nil {
 		return false, err
 	}
-	return r.change(ctx, orgID, hostname, func(ctx context.Context, orgID, serverID string) (int64, error) {
+	return r.change(ctx, orgID, hostname, func(ctx context.Context, orgID, hostname, serverID string) (int64, error) {
 		return r.q.SetCloudflareReplace(ctx, r.tx.Querier(ctx), setReplaceParams{
 			Records: records, UpdatedAt: types.DateTime(r.now()), OrgID: orgID, Hostname: hostname, ServerID: serverID,
 		})
@@ -604,10 +630,8 @@ func (r *Repo) ApplyReport(ctx context.Context, orgID, serverID string, st comma
 		if err != nil {
 			return err
 		}
-		if claims {
+		if claims || needsPass(row, st.Epoch, cur) {
 			changed = true
-		}
-		if claims || needsPass(row, cur) {
 			return r.q.BumpCloudflareTunnel(ctx, q, serverID)
 		}
 		return nil
@@ -651,15 +675,16 @@ func canonical(st command.TunnelState) (string, command.TunnelState, error) {
 }
 
 // needsPass reports whether a report asks for something besides its claims:
-// the agent no longer runs the server's tunnel, or holds other ports than it
-// said before (they wait for an acknowledgement).
-func needsPass(row tunnelRow, cur command.TunnelState) bool {
+// the agent no longer runs the server's tunnel, or holds ports that wait for an
+// acknowledgement: other ones than it said before, or the same ones since a
+// restart (a new epoch), which loses an acknowledgement.
+func needsPass(row tunnelRow, epoch int64, cur command.TunnelState) bool {
 	var prev command.TunnelState
 	if row.Report != "" {
 		// Our own text; one that does not read counts as no report.
 		_ = json.Unmarshal([]byte(row.Report), &prev)
 	}
-	if len(cur.Held) > 0 && !slices.Equal(cur.Held, prev.Held) {
+	if len(cur.Held) > 0 && (epoch != row.Epoch || !slices.Equal(cur.Held, prev.Held)) {
 		return true
 	}
 	return row.TunnelID != "" && cur.TunnelID != row.TunnelID && cur.TunnelID != prev.TunnelID
@@ -901,13 +926,14 @@ func (r *Repo) SetHostname(ctx context.Context, l port.Lease, h model.Cloudflare
 		return err
 	}
 	return r.withLease(ctx, l, func(ctx context.Context, row tunnelRow) error {
-		if !validText(h.Hostname) {
+		hostname, ok := hostKey(h.Hostname)
+		if !ok {
 			return model.ErrNotFound
 		}
 		n, err := r.q.SetCloudflareHostnameResult(ctx, r.tx.Querier(ctx), setHostnameResultParams{
 			ZoneID: cleanText(h.ZoneID), CreateID: h.CreateID, RecordID: cleanText(h.RecordID), State: string(h.State),
 			Conflict: conflict, Error: cleanText(h.Error), UpdatedAt: types.DateTime(r.now()),
-			OrgID: row.OrgID, Hostname: h.Hostname, ServerID: row.ServerID,
+			OrgID: row.OrgID, Hostname: hostname, ServerID: row.ServerID,
 		})
 		if err == nil && n == 0 {
 			return model.ErrNotFound
@@ -923,7 +949,8 @@ func (r *Repo) ClearReplace(ctx context.Context, l port.Lease, hostname string, 
 		return false, err
 	}
 	err = r.withLease(ctx, l, func(ctx context.Context, row tunnelRow) error {
-		if records == emptyList || !validText(hostname) {
+		hostname, ok := hostKey(hostname)
+		if !ok || records == emptyList {
 			return nil
 		}
 		cleared, err = affected(r.q.ClearCloudflareReplace(ctx, r.tx.Querier(ctx), clearReplaceParams{
@@ -937,7 +964,8 @@ func (r *Repo) ClearReplace(ctx context.Context, l port.Lease, hostname string, 
 // ClearRecord forgets a claim's record.
 func (r *Repo) ClearRecord(ctx context.Context, l port.Lease, hostname, recordID string) error {
 	return r.withLease(ctx, l, func(ctx context.Context, row tunnelRow) error {
-		if !validText(hostname) {
+		hostname, ok := hostKey(hostname)
+		if !ok {
 			return nil
 		}
 		return r.q.ClearCloudflareRecord(ctx, r.tx.Querier(ctx), clearRecordParams{
@@ -961,7 +989,8 @@ func (r *Repo) ClearTunnel(ctx context.Context, l port.Lease, tunnelID string) e
 // DeleteHostname deletes a claim that is still being removed.
 func (r *Repo) DeleteHostname(ctx context.Context, l port.Lease, hostname string, wantRev int64) (deleted bool, err error) {
 	err = r.withLease(ctx, l, func(ctx context.Context, row tunnelRow) error {
-		if row.WantRev != wantRev || !validText(hostname) {
+		hostname, ok := hostKey(hostname)
+		if !ok || row.WantRev != wantRev {
 			return nil
 		}
 		deleted, err = affected(r.q.DeleteRemovingCloudflareHostname(ctx, r.tx.Querier(ctx), deleteRemovingHostnameParams{

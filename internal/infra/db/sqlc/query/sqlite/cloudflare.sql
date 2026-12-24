@@ -27,9 +27,16 @@ SET account_id = excluded.account_id,
     error = excluded.error,
     updated_at = excluded.updated_at;
 
+-- SetCloudflareConnectionState: a refused token never undoes a disconnect.
 -- name: SetCloudflareConnectionState :execrows
 UPDATE cloudflare_connections
-SET state = sqlc.arg(state), error = sqlc.arg(error), updated_at = sqlc.arg(updated_at)
+SET state = CASE WHEN state = 'disconnecting' AND CAST(sqlc.arg(state) AS TEXT) = 'unauthorized' THEN state ELSE CAST(sqlc.arg(state) AS TEXT) END,
+    error = sqlc.arg(error), updated_at = sqlc.arg(updated_at)
+WHERE org_id = sqlc.arg(org_id) AND token_encrypted = sqlc.arg(token_encrypted);
+
+-- name: SetCloudflareZones :execrows
+UPDATE cloudflare_connections
+SET zones = sqlc.arg(zones), zones_at = sqlc.arg(zones_at), updated_at = sqlc.arg(updated_at)
 WHERE org_id = sqlc.arg(org_id) AND token_encrypted = sqlc.arg(token_encrypted);
 
 -- DeleteCleanCloudflareConnection runs after the org's tunnel rows were

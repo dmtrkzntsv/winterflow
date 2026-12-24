@@ -183,6 +183,10 @@ func (pgsqlQuerier) SetCloudflareTunnelIDs(ctx context.Context, db backend.DBTX,
 	return pgsqlgen.New(db).SetCloudflareTunnelIDs(ctx, pgsqlgen.SetCloudflareTunnelIDsParams(p))
 }
 
+func (pgsqlQuerier) SetCloudflareZones(ctx context.Context, db backend.DBTX, p setZonesParams) (int64, error) {
+	return pgsqlgen.New(db).SetCloudflareZones(ctx, pgsqlgen.SetCloudflareZonesParams(p))
+}
+
 func (pgsqlQuerier) StoreCloudflareReport(ctx context.Context, db backend.DBTX, p storeReportParams) error {
 	return pgsqlgen.New(db).StoreCloudflareReport(ctx, pgsqlgen.StoreCloudflareReportParams(p))
 }

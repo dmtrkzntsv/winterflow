@@ -155,6 +155,10 @@ func (sqliteQuerier) SetCloudflareTunnelIDs(ctx context.Context, db backend.DBTX
 	return sqlitegen.New(db).SetCloudflareTunnelIDs(ctx, p)
 }
 
+func (sqliteQuerier) SetCloudflareZones(ctx context.Context, db backend.DBTX, p setZonesParams) (int64, error) {
+	return sqlitegen.New(db).SetCloudflareZones(ctx, p)
+}
+
 func (sqliteQuerier) StoreCloudflareReport(ctx context.Context, db backend.DBTX, p storeReportParams) error {
 	return sqlitegen.New(db).StoreCloudflareReport(ctx, p)
 }

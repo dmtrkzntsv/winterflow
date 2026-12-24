@@ -544,6 +544,8 @@ var (
 	_ = pgsqlgen.SetCloudflareReplaceParams(sqlitegen.SetCloudflareReplaceParams{})
 	_ = sqlitegen.SetCloudflareTunnelIDsParams(pgsqlgen.SetCloudflareTunnelIDsParams{})
 	_ = pgsqlgen.SetCloudflareTunnelIDsParams(sqlitegen.SetCloudflareTunnelIDsParams{})
+	_ = sqlitegen.SetCloudflareZonesParams(pgsqlgen.SetCloudflareZonesParams{})
+	_ = pgsqlgen.SetCloudflareZonesParams(sqlitegen.SetCloudflareZonesParams{})
 	_ = sqlitegen.StoreCloudflareReportParams(pgsqlgen.StoreCloudflareReportParams{})
 	_ = pgsqlgen.StoreCloudflareReportParams(sqlitegen.StoreCloudflareReportParams{})
 	_ = sqlitegen.TouchCloudflareReportParams(pgsqlgen.TouchCloudflareReportParams{})

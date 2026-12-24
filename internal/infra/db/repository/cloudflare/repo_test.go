@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
@@ -158,6 +160,74 @@ func TestConnection(t *testing.T) {
 	}
 	if got, err = r.GetConnection(ctx, org1); err != nil || got.State != model.CloudflareConnActive || got.Error != "" {
 		t.Fatalf("connected again = %+v, %v", got, err)
+	}
+}
+
+// A refused token that arrives after the user disconnected.
+func TestUnauthorizedKeepsDisconnecting(t *testing.T) {
+	r, _ := open(t)
+	ctx := dbtest.Ctx(t)
+	connect(t, r, org1)
+	setState(t, r, "sealed", model.CloudflareConnDisconnecting, "")
+	setState(t, r, "sealed", model.CloudflareConnUnauthorized, "refused")
+	got, err := r.GetConnection(ctx, org1)
+	must(t, err)
+	if got.State != model.CloudflareConnDisconnecting || got.Error != "refused" {
+		t.Fatalf("connection = %+v", got)
+	}
+	// Any other state is the caller's to set.
+	setState(t, r, "sealed", model.CloudflareConnActive, "")
+	if got, err = r.GetConnection(ctx, org1); err != nil || got.State != model.CloudflareConnActive || got.Error != "" {
+		t.Fatalf("connection = %+v, %v", got, err)
+	}
+}
+
+// A refresh that read the zones while the connection changed.
+func TestSetZones(t *testing.T) {
+	r, _ := open(t)
+	ctx := dbtest.Ctx(t)
+	zones := []model.CloudflareZone{{ID: "z2", Name: "example.org", Status: "active"}}
+	later := t0.Add(time.Hour)
+	set := func(token string) bool {
+		t.Helper()
+		ok, err := r.SetZones(ctx, org1, token, zones, later)
+		must(t, err)
+		return ok
+	}
+	get := func() model.CloudflareConnection {
+		t.Helper()
+		c, err := r.GetConnection(ctx, org1)
+		must(t, err)
+		return c
+	}
+
+	if set("sealed") {
+		t.Fatal("applied without a connection")
+	}
+	if _, err := r.GetConnection(ctx, org1); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("a deleted connection came back: %v", err)
+	}
+
+	connect(t, r, org1)
+	for _, state := range []model.CloudflareConnState{model.CloudflareConnActive, model.CloudflareConnDisconnecting} {
+		connect(t, r, org1)
+		setState(t, r, "sealed", state, "text")
+		want := get()
+		want.Zones, want.ZonesAt = zones, later
+		if !set("sealed") {
+			t.Fatalf("%s: not applied", state)
+		}
+		if got := get(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: connection = %+v, want %+v", state, got, want)
+		}
+	}
+
+	must(t, r.SaveConnection(ctx, model.CloudflareConnection{OrgID: org1, AccountID: "acc2", TokenEncrypted: "s2", State: model.CloudflareConnActive}))
+	want := get()
+	for _, token := range []string{"sealed", "", "s\x00"} {
+		if set(token) || !reflect.DeepEqual(get(), want) {
+			t.Fatalf("token %q: a replaced connection became %+v", token, get())
+		}
 	}
 }
 
@@ -537,7 +607,18 @@ func TestReportWakesWorker(t *testing.T) {
 	step("error text", 0, func(s *command.TunnelState) { s.Error = "bad\x00 text \xff" })
 	step("lost the tunnel", 1, func(s *command.TunnelState) { s.TunnelID = "" })
 	step("holds a port", 1, func(s *command.TunnelState) { s.Held = []int{20007} })
+	if report(t, r, func() command.TunnelState { s := base; s.Seq = 100; return s }(), t0) {
+		t.Fatal("the same ports woke the worker again")
+	}
+	// A restarted agent holds them without the acknowledgement it had.
+	seq = 0
+	step("restarted with a port", 1, func(s *command.TunnelState) { s.Epoch++ })
 	step("released it", 0, func(s *command.TunnelState) { s.Held = nil })
+	base.Epoch++
+	if base.Seq = 1; report(t, r, base, t0) || tunnel(t, r, srv1).WantRev != want {
+		t.Fatal("a restart without held ports woke the worker")
+	}
+	seq = 1
 	step("unclaimed hostname", 0, func(s *command.TunnelState) { s.Apps = append(s.Apps, app(appB, to(shop, 20002))) })
 }
 
@@ -741,13 +822,33 @@ func TestConcurrentWriters(t *testing.T) {
 				return err
 			})
 			run(func(int) error {
-				l, _, ok, err := r.Acquire(ctx, s, "w", t0, t0)
+				l, _, ok, err := r.Acquire(ctx, s, uuid.NewString(), t0, t0)
 				if err != nil || !ok {
 					return err
 				}
 				h := claimOf(s, appA, blog)
 				h.CreateID = "c"
 				return errors.Join(r.SetHostname(ctx, l, h), r.Finish(ctx, l, 1, nil, 0, "", false))
+			})
+			// A worker that removes what is being removed, the row included.
+			run(func(int) error {
+				tn, err := r.GetTunnel(ctx, s)
+				if err != nil {
+					return err
+				}
+				l, _, ok, err := r.Acquire(ctx, s, uuid.NewString(), t0, t0)
+				if err != nil || !ok {
+					return err
+				}
+				for _, name := range []string{blog, shop} {
+					if _, err := r.DeleteHostname(ctx, l, name, tn.WantRev); err != nil {
+						return err
+					}
+				}
+				if deleted, err := r.DeleteTunnel(ctx, l, tn.WantRev); err != nil || deleted {
+					return err
+				}
+				return r.Finish(ctx, l, tn.WantRev, nil, 0, "", false)
 			})
 		}
 	}
@@ -756,7 +857,17 @@ func TestConcurrentWriters(t *testing.T) {
 	run(func(int) error { _, err := r.DeleteConnectionIfClean(ctx, org1); return err })
 	run(func(int) error { return r.RemoveForApp(ctx, srv1, appA) })
 	run(func(int) error { _, err := r.MarkRemoving(ctx, org1, shop); return err })
+	run(func(int) error { _, err := r.MarkRemoving(ctx, org1, blog); return err })
 	wg.Wait()
+	for name, query := range map[string]string{
+		"claims without a tunnel row": `SELECT CAST(count(*) AS TEXT) FROM cloudflare_hostnames AS h
+			WHERE NOT EXISTS (SELECT 1 FROM cloudflare_tunnels AS t WHERE t.server_id = h.server_id AND t.org_id = h.org_id)`,
+		"hostnames held twice": `SELECT CAST(count(*) - count(DISTINCT (org_id, LOWER(hostname))) AS TEXT) FROM cloudflare_hostnames`,
+	} {
+		if n := dbtest.QueryString(t, d, query); n != "0" {
+			t.Errorf("%s: %s", name, n)
+		}
+	}
 }
 
 func TestClearReplaceKeepsNewerConsent(t *testing.T) {
@@ -995,6 +1106,38 @@ func TestSetHostname(t *testing.T) {
 	}
 }
 
+// A hostname is stored and matched in lower case, whatever the caller gives.
+func TestHostnameCase(t *testing.T) {
+	r, _ := open(t)
+	ctx := dbtest.Ctx(t)
+	const mixed = "Blog.Example.com"
+	recs := []model.DNSRecord{{ID: "r9"}}
+	claim(t, r, srv1, appA, mixed, t0)
+	if holder, err := r.Claim(ctx, claimOf(srv1, appB, "BLOG.example.com"), t0); err != nil || holder == nil || holder.Hostname != blog {
+		t.Fatalf("holder = %+v, %v", holder, err)
+	}
+	if ok, err := r.SetReplace(ctx, org1, mixed, recs); err != nil || !ok {
+		t.Fatalf("SetReplace = %v, %v", ok, err)
+	}
+	l := acquire(t, r, srv1, "w", t0)
+	h := claimOf(srv1, appA, mixed)
+	h.RecordID, h.CreateID = "r1", "c1"
+	must(t, r.SetHostname(ctx, l, h))
+	if ok, err := r.ClearReplace(ctx, l, mixed, recs); err != nil || !ok {
+		t.Fatalf("ClearReplace = %v, %v", ok, err)
+	}
+	must(t, r.ClearRecord(ctx, l, mixed, "r1"))
+	if got := host(t, r, srv1, blog); got == nil || got.RecordID != "" {
+		t.Fatalf("claim = %+v", got)
+	}
+	if ok, err := r.MarkRemoving(ctx, org1, mixed); err != nil || !ok {
+		t.Fatalf("MarkRemoving = %v, %v", ok, err)
+	}
+	if ok, err := r.DeleteHostname(ctx, l, mixed, tunnel(t, r, srv1).WantRev); err != nil || !ok {
+		t.Fatalf("DeleteHostname = %v, %v", ok, err)
+	}
+}
+
 func TestDeleteHostnameConditions(t *testing.T) {
 	r, _ := open(t)
 	ctx := dbtest.Ctx(t)
@@ -1109,6 +1252,8 @@ func TestIDSpelling(t *testing.T) {
 	check("GetConnection", err == nil, err)
 	ok, err := r.SetConnectionState(ctx, upOrg, "s", model.CloudflareConnActive, "")
 	check("SetConnectionState", ok, err)
+	ok, err = r.SetZones(ctx, upOrg, "s", nil, t0)
+	check("SetZones", ok, err)
 	list, err := r.ListHostnames(ctx, upOrg)
 	check("ListHostnames", len(list) == 1, err)
 	list, err = r.ListServerHostnames(ctx, upSrv)

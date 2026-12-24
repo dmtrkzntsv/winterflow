@@ -775,7 +775,8 @@ func (q *Queries) SetCloudflareConfigHash(ctx context.Context, arg SetCloudflare
 
 const setCloudflareConnectionState = `-- name: SetCloudflareConnectionState :execrows
 UPDATE cloudflare_connections
-SET state = ?1, error = ?2, updated_at = ?3
+SET state = CASE WHEN state = 'disconnecting' AND CAST(?1 AS TEXT) = 'unauthorized' THEN state ELSE CAST(?1 AS TEXT) END,
+    error = ?2, updated_at = ?3
 WHERE org_id = ?4 AND token_encrypted = ?5
 `
 
@@ -787,6 +788,7 @@ type SetCloudflareConnectionStateParams struct {
 	TokenEncrypted string
 }
 
+// SetCloudflareConnectionState: a refused token never undoes a disconnect.
 func (q *Queries) SetCloudflareConnectionState(ctx context.Context, arg SetCloudflareConnectionStateParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, setCloudflareConnectionState,
 		arg.State,
@@ -909,6 +911,34 @@ func (q *Queries) SetCloudflareTunnelIDs(ctx context.Context, arg SetCloudflareT
 		arg.ServerID,
 		arg.LeaseOwner,
 		arg.LeaseGen,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setCloudflareZones = `-- name: SetCloudflareZones :execrows
+UPDATE cloudflare_connections
+SET zones = ?1, zones_at = ?2, updated_at = ?3
+WHERE org_id = ?4 AND token_encrypted = ?5
+`
+
+type SetCloudflareZonesParams struct {
+	Zones          string
+	ZonesAt        *types.DateTime
+	UpdatedAt      types.DateTime
+	OrgID          string
+	TokenEncrypted string
+}
+
+func (q *Queries) SetCloudflareZones(ctx context.Context, arg SetCloudflareZonesParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setCloudflareZones,
+		arg.Zones,
+		arg.ZonesAt,
+		arg.UpdatedAt,
+		arg.OrgID,
+		arg.TokenEncrypted,
 	)
 	if err != nil {
 		return 0, err

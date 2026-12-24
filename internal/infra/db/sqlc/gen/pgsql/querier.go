@@ -530,11 +530,13 @@ type Querier interface {
 	SetAlertEventDeliveries(ctx context.Context, arg SetAlertEventDeliveriesParams) error
 	SetCloudflareClaimedAt(ctx context.Context, arg SetCloudflareClaimedAtParams) error
 	SetCloudflareConfigHash(ctx context.Context, arg SetCloudflareConfigHashParams) (int64, error)
+	// SetCloudflareConnectionState: a refused token never undoes a disconnect.
 	SetCloudflareConnectionState(ctx context.Context, arg SetCloudflareConnectionStateParams) (int64, error)
 	SetCloudflareHostnamePort(ctx context.Context, arg SetCloudflareHostnamePortParams) error
 	SetCloudflareHostnameResult(ctx context.Context, arg SetCloudflareHostnameResultParams) (int64, error)
 	SetCloudflareReplace(ctx context.Context, arg SetCloudflareReplaceParams) (int64, error)
 	SetCloudflareTunnelIDs(ctx context.Context, arg SetCloudflareTunnelIDsParams) (int64, error)
+	SetCloudflareZones(ctx context.Context, arg SetCloudflareZonesParams) (int64, error)
 	// Moves a server to another hub only while it is still on from_hub (empty for
 	// none): a replica that moved it first wins, the caller reads that hub.
 	SetServerHub(ctx context.Context, arg SetServerHubParams) (int64, error)

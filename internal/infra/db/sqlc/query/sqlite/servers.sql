@@ -117,10 +117,10 @@ WHERE hub_id IS NOT NULL
 GROUP BY hub_id
 ORDER BY hub_id;
 
--- name: DeleteServerRow :exec
+-- name: DeleteServerRow :one
 -- Cascades to the server's certificates, capabilities, features, apps,
 -- storages, shared variables, metrics, alerts and template instances.
-DELETE FROM servers WHERE server_id = ?;
+DELETE FROM servers WHERE server_id = ? RETURNING server_id;
 
 -- name: DeleteServerDomainRows :exec
 -- app_domains carries no foreign key to servers.

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -772,6 +773,39 @@ func TestDeleteServerDuringClaims(t *testing.T) {
 		wg.Wait()
 		if n := dbtest.QueryString(t, d, `SELECT CAST(count(*) AS TEXT) FROM cloudflare_hostnames WHERE server_id = ? AND removing = FALSE`, srv); n != "0" {
 			t.Fatalf("round %d: %s claims of a deleted server are not being removed", i, n)
+		}
+	}
+}
+
+// Postgres compares a server id as uuid, so another spelling of it deletes
+// the server too: the tables that hold it as text follow. On SQLite such an
+// id names no server.
+func TestDeleteServerOtherSpelling(t *testing.T) {
+	const srv = "0a1b2c3d-0000-7000-8000-00000000abcd"
+	for _, id := range []string{strings.ToUpper(srv), "{" + srv + "}"} {
+		repo, d := newRepo(t)
+		dbtest.SeedServer(t, d, org1, srv)
+		dbtest.Exec(t, d, `INSERT INTO cloudflare_tunnels (server_id, org_id) VALUES (?, ?)`, srv, org1)
+		dbtest.Exec(t, d, `INSERT INTO cloudflare_hostnames (org_id, hostname, server_id, app_id, claimed_at, updated_at)
+			VALUES (?, 'a.example.com', ?, 'x', '2026-12-23 00:00:00', '2026-12-23 00:00:00')`, org1, srv)
+		dbtest.Exec(t, d, `INSERT INTO app_domains (domain, app_id, server_id, kind, updated_at) VALUES ('a.example.com', ?, ?, 'route', '2026-12-23 00:00:00')`, dbtest.ID(41), srv)
+		dbtest.Exec(t, d, `INSERT INTO agent_enrollments (enrollment_id, poll_secret_hash, csr, hostname, codes_issued, state, server_id)
+			VALUES (?, 'h', 'c', 'box', 1, 'claimed', ?)`, dbtest.ID(51), srv)
+		if err := repo.DeleteServer(dbtest.Ctx(t), id); err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]string{
+			"servers": countRows(t, d, "servers", srv), "app_domains": countRows(t, d, "app_domains", srv),
+			"agent_enrollments": countRows(t, d, "agent_enrollments", srv),
+			"removing":          countRows(t, d, "(SELECT * FROM cloudflare_hostnames WHERE removing = TRUE) AS h", srv),
+			"want_rev":          dbtest.QueryString(t, d, `SELECT CAST(want_rev AS TEXT) FROM cloudflare_tunnels`),
+		}
+		want := map[string]string{"servers": "1", "app_domains": "1", "agent_enrollments": "1", "removing": "0", "want_rev": "0"}
+		if d.Driver == backend.Postgres {
+			want = map[string]string{"servers": "0", "app_domains": "0", "agent_enrollments": "0", "removing": "1", "want_rev": "1"}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %v, want %v", id, got, want)
 		}
 	}
 }

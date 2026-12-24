@@ -575,3 +575,32 @@ func TestSyncAppsExpiryKeepsClaims(t *testing.T) {
 		t.Fatalf("claims = %s", got)
 	}
 }
+
+// Postgres compares ids as uuid: a delete that spells them in upper case
+// deletes the app, and marks its claims. On SQLite such ids name nothing.
+func TestDeleteAppOtherSpelling(t *testing.T) {
+	const srv, app = "0a1b2c3d-0000-7000-8000-00000000abcd", "0a1b2c3d-0000-7000-8000-00000000abce"
+	for _, ids := range [][2]string{{srv, strings.ToUpper(app)}, {strings.ToUpper(srv), app}, {strings.ToUpper(srv), strings.ToUpper(app)}} {
+		d := dbtest.Open(t)
+		dbtest.SeedServer(t, d, org1, srv)
+		repo, err := New(d.Tx, d.Driver, dbtest.Log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dbtest.SeedApp(t, d, app, srv, "a")
+		seedClaim(t, d, org1, srv, app, "a.example.com")
+		seedSample(t, d, srv, app)
+		if err := repo.DeleteApp(dbtest.Ctx(t), ids[0], ids[1]); err != nil {
+			t.Fatal(err)
+		}
+		got := dbtest.QueryString(t, d, `SELECT CAST(count(*) AS TEXT) FROM apps`) + " " +
+			dbtest.QueryString(t, d, `SELECT CAST(count(*) AS TEXT) FROM metric_samples`) + " " + removingClaims(t, d)
+		want := "1 1 0 3"
+		if d.Driver == backend.Postgres {
+			want = "0 0 1 4"
+		}
+		if got != want {
+			t.Errorf("%v: apps, samples, removing, want_rev = %s, want %s", ids, got, want)
+		}
+	}
+}

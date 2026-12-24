@@ -72,7 +72,7 @@ type querier interface {
 	SetServerHub(ctx context.Context, db backend.DBTX, p setHubParams) (int64, error)
 	GetActiveServerCertificate(ctx context.Context, db backend.DBTX, serverID string) (string, error)
 	CountServersByHub(ctx context.Context, db backend.DBTX) ([]hubCountRow, error)
-	DeleteServerRow(ctx context.Context, db backend.DBTX, serverID string) error
+	DeleteServerRow(ctx context.Context, db backend.DBTX, serverID string) (string, error)
 	DeleteServerDomainRows(ctx context.Context, db backend.DBTX, serverID string) error
 	DeleteServerEnrollments(ctx context.Context, db backend.DBTX, serverID string) error
 }
@@ -457,20 +457,25 @@ func (r *Repo) CountServersByHub(ctx context.Context) (map[string]int, error) {
 // (app_domains, agent_enrollments) are deleted explicitly. Its Cloudflare
 // tunnel and hostnames stay, marked, for the worker to remove there; that
 // comes after the row, whose delete locks the server and its apps, as an app's
-// delete locks its app before the tunnel. Unknown id: no-op.
+// delete locks its app before the tunnel. What follows the row uses the id it
+// held: serverID may spell it in another way. Unknown id: no-op.
 func (r *Repo) DeleteServer(ctx context.Context, serverID string) error {
 	return r.tx.WithTx(ctx, func(ctx context.Context) error {
 		db := r.tx.Querier(ctx)
-		if err := r.q.DeleteServerDomainRows(ctx, db, serverID); err != nil {
+		id, err := r.q.DeleteServerRow(ctx, db, serverID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
 			return err
 		}
-		if err := r.q.DeleteServerEnrollments(ctx, db, serverID); err != nil {
+		if err := r.q.DeleteServerDomainRows(ctx, db, id); err != nil {
 			return err
 		}
-		if err := r.q.DeleteServerRow(ctx, db, serverID); err != nil {
+		if err := r.q.DeleteServerEnrollments(ctx, db, id); err != nil {
 			return err
 		}
-		return r.claims.RemoveForServer(ctx, serverID)
+		return r.claims.RemoveForServer(ctx, id)
 	})
 }
 

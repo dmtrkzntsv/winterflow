@@ -100,15 +100,17 @@ func (q *Queries) DeleteServerProblems(ctx context.Context, serverID string) (in
 	return result.RowsAffected()
 }
 
-const deleteServerRow = `-- name: DeleteServerRow :exec
-DELETE FROM servers WHERE server_id = ?
+const deleteServerRow = `-- name: DeleteServerRow :one
+DELETE FROM servers WHERE server_id = ? RETURNING server_id
 `
 
 // Cascades to the server's certificates, capabilities, features, apps,
 // storages, shared variables, metrics, alerts and template instances.
-func (q *Queries) DeleteServerRow(ctx context.Context, serverID string) error {
-	_, err := q.db.ExecContext(ctx, deleteServerRow, serverID)
-	return err
+func (q *Queries) DeleteServerRow(ctx context.Context, serverID string) (string, error) {
+	row := q.db.QueryRowContext(ctx, deleteServerRow, serverID)
+	var server_id string
+	err := row.Scan(&server_id)
+	return server_id, err
 }
 
 const disableServerFeatures = `-- name: DisableServerFeatures :exec

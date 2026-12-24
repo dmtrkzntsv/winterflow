@@ -117,7 +117,7 @@ type Querier interface {
 	DeleteServerProblems(ctx context.Context, serverID string) (int64, error)
 	// Cascades to the server's certificates, capabilities, features, apps,
 	// storages, shared variables, metrics, alerts and template instances.
-	DeleteServerRow(ctx context.Context, serverID string) error
+	DeleteServerRow(ctx context.Context, serverID string) (string, error)
 	DeleteServerStorage(ctx context.Context, arg DeleteServerStorageParams) error
 	DeleteServerStoragesByServer(ctx context.Context, serverID string) error
 	DeleteSharedCiphertext(ctx context.Context, arg DeleteSharedCiphertextParams) error

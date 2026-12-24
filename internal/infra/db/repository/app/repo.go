@@ -145,7 +145,7 @@ func (r *Repo) upsertApp(ctx context.Context, a model.App) error {
 	if err != nil {
 		return err
 	}
-	if err := r.deleteApp(ctx, holder, a.ID); err != nil {
+	if _, err := r.deleteApp(ctx, holder, a.ID); err != nil {
 		return err
 	}
 	_, err = r.q.UpsertApp(ctx, q, upsertFor(a))
@@ -161,29 +161,32 @@ func (r *Repo) upsertApp(ctx context.Context, a model.App) error {
 // (deleteApp).
 func (r *Repo) DeleteApp(ctx context.Context, serverID, appID string) error {
 	return r.tx.WithTx(ctx, func(ctx context.Context) error {
-		if err := r.deleteApp(ctx, serverID, appID); err != nil {
+		held, err := r.deleteApp(ctx, serverID, appID)
+		if err != nil {
 			return err
 		}
-		return r.claims.RemoveForApp(ctx, serverID, appID)
+		return r.claims.RemoveForApp(ctx, serverID, held)
 	})
 }
 
 // deleteApp locks the app's row on serverID, then drops its samples and
 // alert data and the row; ctx must carry the caller's transaction. An empty
 // id is a no-op: app_id = "" marks the servers' own metric rows and alert
-// targets. Every statement is scoped by server.
-func (r *Repo) deleteApp(ctx context.Context, serverID, appID string) error {
+// targets. Every statement is scoped by server. held is the id the row had,
+// appID when there was none.
+func (r *Repo) deleteApp(ctx context.Context, serverID, appID string) (held string, err error) {
 	if appID == "" || !r.validID(serverID) || !r.validID(appID) {
-		return nil
+		return appID, nil
 	}
 	q := r.tx.Querier(ctx)
-	if _, err := r.q.LockAppOnServer(ctx, q, lockParams{AppID: appID, ServerID: serverID}); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		return err
+	held, err = r.q.LockAppOnServer(ctx, q, lockParams{AppID: appID, ServerID: serverID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return appID, nil
 	}
-	p := scopeParams{ServerID: serverID, AppID: appID}
+	if err != nil {
+		return "", err
+	}
+	p := scopeParams{ServerID: serverID, AppID: held}
 	for _, del := range []func(context.Context, backend.DBTX, scopeParams) error{
 		r.q.DeleteMetricSamplesByApp,
 		r.q.DeleteAlertOverridesByApp,
@@ -191,10 +194,10 @@ func (r *Repo) deleteApp(ctx context.Context, serverID, appID string) error {
 		r.q.DeleteAlertEventsByApp,
 	} {
 		if err := del(ctx, q, p); err != nil {
-			return err
+			return "", err
 		}
 	}
-	return r.q.DeleteApp(ctx, q, p)
+	return held, r.q.DeleteApp(ctx, q, p)
 }
 
 // validID reports whether id can name a row: Postgres compares app and
@@ -255,7 +258,7 @@ func (r *Repo) SyncApps(ctx context.Context, serverID string, apps []model.App) 
 				continue
 			}
 			if since := missing[id]; since != nil && now.Sub(since.Time()) > missingKept {
-				if err := r.deleteApp(ctx, serverID, id); err != nil {
+				if _, err := r.deleteApp(ctx, serverID, id); err != nil {
 					return err
 				}
 				continue

@@ -971,3 +971,109 @@ func TestOrgScope(t *testing.T) {
 		}
 	}
 }
+
+// Every method takes an id in another spelling as the id it is on Postgres
+// and as naming nothing on SQLite; none is ever stored.
+func TestIDSpelling(t *testing.T) {
+	const org, srv, appID = "0a1b2c3d-0000-7000-8000-00000000abcc", "0a1b2c3d-0000-7000-8000-00000000abcd", "0a1b2c3d-0000-7000-8000-00000000abce"
+	upOrg, upSrv, upApp := strings.ToUpper(org), strings.ToUpper(srv), strings.ToUpper(appID)
+	r, d := open(t)
+	ctx := dbtest.Ctx(t)
+	dbtest.SeedServer(t, d, org, srv)
+	same := d.Driver == backend.Postgres // the spellings are one id
+
+	for _, ids := range [][3]string{{upOrg, srv, appID}, {org, upSrv, appID}, {org, srv, upApp}, {org, "{" + srv + "}", appID}} {
+		_, err := r.Claim(ctx, model.CloudflareHostname{OrgID: ids[0], Hostname: blog, ServerID: ids[1], AppID: ids[2]}, t0)
+		if braced := strings.HasPrefix(ids[1], "{"); (err == nil) != (same && !braced) {
+			t.Fatalf("Claim %v = %v", ids, err)
+		}
+	}
+	if _, err := r.Claim(ctx, model.CloudflareHostname{OrgID: org, Hostname: blog, ServerID: srv, AppID: appID}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if h := host(t, r, srv, blog); h == nil || h.OrgID != org || h.ServerID != srv || h.AppID != appID {
+		t.Fatalf("claim = %+v", h)
+	}
+	check := func(name string, did bool, err error) {
+		t.Helper()
+		if err != nil && !errors.Is(err, model.ErrNotFound) && !errors.Is(err, port.ErrLeaseLost) {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if did != same {
+			t.Errorf("%s: did = %v, want %v", name, did, same)
+		}
+	}
+	want := func() int64 { return tunnel(t, r, srv).WantRev }
+
+	err := r.SaveConnection(ctx, model.CloudflareConnection{OrgID: upOrg, State: model.CloudflareConnActive})
+	check("SaveConnection", err == nil, err)
+	must(t, r.SaveConnection(ctx, model.CloudflareConnection{OrgID: org, State: model.CloudflareConnActive}))
+	_, err = r.GetConnection(ctx, upOrg)
+	check("GetConnection", err == nil, err)
+	err = r.SetConnectionState(ctx, upOrg, model.CloudflareConnActive, "")
+	check("SetConnectionState", err == nil, err)
+	list, err := r.ListHostnames(ctx, upOrg)
+	check("ListHostnames", len(list) == 1, err)
+	list, err = r.ListServerHostnames(ctx, upSrv)
+	check("ListServerHostnames", len(list) == 1, err)
+	_, err = r.GetTunnel(ctx, upSrv)
+	check("GetTunnel", err == nil, err)
+	for name, bump := range map[string]func() error{
+		"Bump": func() error { return r.Bump(ctx, upSrv) }, "BumpOrg": func() error { return r.BumpOrg(ctx, upOrg) },
+	} {
+		before := want()
+		err = bump()
+		check(name, want() > before, err)
+	}
+	// The report's own app ids too.
+	changed, err := r.ApplyReport(ctx, upOrg, upSrv, state(1, 1, app(upApp, to(blog, 20001))), t0)
+	check("ApplyReport", changed && host(t, r, srv, blog).Port == 20001, err)
+	ok, err := r.SetReplace(ctx, upOrg, blog, []model.DNSRecord{{ID: "x"}})
+	check("SetReplace", ok, err)
+	l, _, ok, err := r.Acquire(ctx, upSrv, "w", t0, t0.Add(time.Minute))
+	check("Acquire", ok, err)
+	if !ok {
+		l = acquire(t, r, srv, "w", t0)
+	}
+	if l.ServerID != srv {
+		t.Errorf("the lease names %s", l.ServerID)
+	}
+	l.ServerID = upSrv
+	err = r.Renew(ctx, l, t0.Add(time.Hour))
+	check("Renew", err == nil, err)
+	err = r.SetConfigHash(ctx, l, "h")
+	check("SetConfigHash", err == nil, err)
+	err = r.SetTunnelIDs(ctx, l, "c", "t")
+	check("SetTunnelIDs", err == nil, err)
+	err = r.SetHostname(ctx, l, model.CloudflareHostname{Hostname: blog, State: model.HostnameActive})
+	check("SetHostname", err == nil, err)
+	must(t, r.RemoveForApp(ctx, upSrv, upApp))
+	check("RemoveForApp", host(t, r, srv, blog).Removing, nil)
+	ok, err = r.DeleteHostname(ctx, l, blog, want())
+	check("DeleteHostname", ok, err)
+
+	claim := model.CloudflareHostname{OrgID: org, Hostname: shop, ServerID: srv, AppID: appID}
+	_, err = r.Claim(ctx, claim, t0)
+	must(t, err)
+	ok, err = r.MarkRemoving(ctx, upOrg, shop)
+	check("MarkRemoving", ok, err)
+	_, err = r.Claim(ctx, claim, t0)
+	must(t, err)
+	must(t, r.RemoveForServer(ctx, upSrv))
+	check("RemoveForServer", host(t, r, srv, shop).Removing, nil)
+	_, err = r.ForceDisconnect(ctx, upOrg)
+	_, connErr := r.GetConnection(ctx, org)
+	check("ForceDisconnect", errors.Is(connErr, model.ErrNotFound), err)
+	must(t, r.SaveConnection(ctx, model.CloudflareConnection{OrgID: org, State: model.CloudflareConnDisconnecting}))
+	must(t, func() error {
+		l := acquire(t, r, srv, "w2", t0.Add(2*time.Hour))
+		return errors.Join(r.SetTunnelIDs(ctx, l, "", ""), r.Finish(ctx, l, 0, nil, 0, "", false))
+	}())
+	ok, err = r.DeleteConnectionIfClean(ctx, upOrg)
+	check("DeleteConnectionIfClean", ok, err)
+
+	if n := dbtest.QueryString(t, d, `SELECT CAST((SELECT count(*) FROM cloudflare_hostnames WHERE server_id <> LOWER(server_id) OR app_id <> LOWER(app_id))
+		+ (SELECT count(*) FROM cloudflare_tunnels WHERE server_id <> LOWER(server_id)) AS TEXT)`); n != "0" {
+		t.Fatalf("%s rows hold another spelling", n)
+	}
+}

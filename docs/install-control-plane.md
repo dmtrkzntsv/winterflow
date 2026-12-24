@@ -115,6 +115,10 @@ certificate (the CA is kept) and, once the new one is trusted, retires the
 old hub id's certificates (`winterflow-api hub-retire`); a retire that fails
 only warns and is retried on the next run. Pass `--version vX.Y.Z` to pin a release.
 
+Upgrade the control plane before the agents. An API that is older than an agent
+ignores the events it does not know and logs a warning for each; the agent's
+Cloudflare Tunnel report comes every minute.
+
 ### Upgrading to this version
 
 Rerun `install-control-plane.sh` and every `install-hub.sh` before agents

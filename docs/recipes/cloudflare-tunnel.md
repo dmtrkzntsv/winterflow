@@ -51,6 +51,10 @@ Open the app: **Configuration → Domains**, add an address, choose
 **Cloudflare Tunnel**, type a name, pick the domain and the service and port it
 leads to, and save. Leave the name empty to use the domain itself.
 
+The address is set up while the app is still being deployed. If it is Live
+before the app has started, visitors see an error page from Cloudflare until
+then.
+
 The row shows how far it got:
 
 | State            | Meaning |
@@ -73,6 +77,11 @@ unpublish.
 To unpublish, remove the address from the app, or delete the app. To move an
 address to another app, remove it from the first one, wait until it is gone,
 then add it to the second.
+
+If Winterflow restarts while an app is being deleted, it may miss that the
+delete went through. The app is gone then, but its address stays published.
+Press **Release** beside the address in **Settings → Organization →
+Cloudflare**.
 
 ### What it does not cover
 
@@ -111,6 +120,18 @@ on the Cloudflare settings page. A container of your own named
 After you remove an address, Winterflow keeps its port reserved until
 Cloudflare no longer points at it. A save that gives that port to another app
 is refused until then.
+
+Delete an app in Winterflow, never by removing its folder on the server. A
+folder that is only missing may come back (a disk that is not mounted, for
+one), so the port of its Cloudflare address stays reserved for good, even after
+you release the address.
+
+### Upgrading
+
+With the API and the agents on separate machines, upgrade the API (the control
+plane) first, then the agents. An older API ignores what a newer agent reports
+about its tunnel: it writes a warning to its log every minute for each server
+until it is upgraded, and nothing else happens.
 
 ### Disconnecting, removing and uninstalling
 

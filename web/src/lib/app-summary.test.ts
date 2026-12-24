@@ -225,11 +225,11 @@ describe("addresses through Cloudflare Tunnel", () => {
   };
   const known = (over: Parameters<typeof publication>[0] = {}) => ({ answer: publications({ publications: [publication(over)] }), error: "" });
 
-  it.each(["live", "offline", "error"] as const)("a %s address is the one to open", (status) => {
+  it.each(["live", "offline"] as const)("a %s address is the one to open", (status) => {
     expect(primaryAddress(app, [], [], known({ status }))).toMatchObject({ host: "blog.example.com", url: "https://blog.example.com" });
   });
 
-  it.each(["conflict", "unclaimed", "disconnected", "removing", "publishing", "connecting"] as const)(
+  it.each(["conflict", "unclaimed", "disconnected", "removing", "publishing", "connecting", "error"] as const)(
     "a %s address gives way to the first that leads to the app",
     (status) => {
       expect(primaryAddress(app, [], [], known({ status }))?.host).toBe("shop.example.com");

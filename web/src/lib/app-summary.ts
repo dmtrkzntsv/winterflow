@@ -29,8 +29,9 @@ export type AppAddress = { host: string; url: string; tls: AddressTLS; service?:
 export type Published = Pick<PublicationsRead, "answer" | "error">;
 
 // LEADS: with these a Cloudflare address leads to the app, or did and will
-// again (offline, error); with any other it leads nowhere or elsewhere.
-const LEADS = new Set<PublicationState>(["live", "offline", "error"]);
+// again (offline). With any other it leads nowhere or elsewhere, or that
+// isn't known: an address in error may never have worked.
+const LEADS = new Set<PublicationState>(["live", "offline"]);
 
 // opensApp says whether an address is one to link: not a port a browser
 // can't open, nor a Cloudflare address that doesn't lead to the app.

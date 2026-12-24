@@ -438,7 +438,7 @@ describe("AppOverview through Cloudflare Tunnel", () => {
     );
   });
 
-  it.each(["live", "offline", "error"] as const)("links an address that is %s", async (status) => {
+  it.each(["live", "offline"] as const)("links an address that is %s", async (status) => {
     fakeAPI({ [PUBLICATIONS]: publications({ publications: [publication({ status })] }) });
     renderOverview({ app: { domains: [BLOG] } });
     expect(await access().findByRole("link", { name: "blog.example.com" })).toHaveAttribute("href", "https://blog.example.com");

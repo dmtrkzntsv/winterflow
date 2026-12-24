@@ -23,16 +23,19 @@ function RecordList({ records, className }: { records: DNSRecord[]; className?: 
 }
 
 // noteOf is what a status means for the person when the API gives no text.
-function noteOf(p: Publication): string {
+function noteOf(p: Publication, canReplace: boolean): string {
   switch (p.status) {
     case "publishing":
       return p.error ? "" : "Setting up the address at Cloudflare.";
     case "connecting":
       return p.error ? "" : "Waiting for the server to connect to Cloudflare.";
     case "conflict":
-      return p.conflict.length === 1
-        ? `${p.hostname} already has a DNS record (${recordText(p.conflict[0])}), so it leads elsewhere. Replace the record to send visitors to this app, or choose another address.`
-        : `${p.hostname} already has DNS records, so it leads elsewhere. Replace the records to send visitors to this app, or choose another address.`;
+      return (
+        (p.conflict.length === 1
+          ? `${p.hostname} already has a DNS record (${recordText(p.conflict[0])}), so it leads elsewhere.`
+          : `${p.hostname} already has DNS records, so it leads elsewhere.`) +
+        (canReplace ? ` Replace the ${recordWord(p.conflict)} to send visitors to this app, or choose another address.` : "")
+      );
     case "unclaimed":
       return "The app has this address, but it isn't published, for example after a rollback or an edit on the server. Publish it to make it reachable.";
     case "disconnected":
@@ -88,7 +91,7 @@ export function PublicationStatus({
   const replaceButton = useRef<HTMLButtonElement>(null);
   // root takes the focus once the button has gone with the conflict.
   const root = useRef<HTMLDivElement>(null);
-  const note = noteOf(p);
+  const note = noteOf(p, Boolean(onReplace) && p.conflict.length > 0);
 
   const run = async (action: () => Promise<void>, failed: string) => {
     setBusy(true);

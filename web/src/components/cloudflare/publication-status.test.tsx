@@ -95,6 +95,15 @@ describe("PublicationStatus", () => {
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
   });
 
+  it("says to replace a record only where that can be done", () => {
+    const p = publication({ status: "conflict", conflict: [dnsRecord()] });
+    const { rerender } = render(<PublicationStatus publication={p} {...all()} />);
+    expect(screen.getByText(/Replace the record to send visitors to this app/)).toBeInTheDocument();
+    rerender(<PublicationStatus publication={p} />);
+    expect(screen.getByText(/so it leads elsewhere\.$/)).toBeInTheDocument();
+    expect(buttons()).toEqual([]);
+  });
+
   it("doesn't pretend to replace once the caller can't any more", async () => {
     const p = publication({ status: "conflict", conflict: [dnsRecord()] });
     const { rerender } = render(<PublicationStatus publication={p} {...all()} />);

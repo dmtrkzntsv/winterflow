@@ -275,12 +275,12 @@ export default function AppDetailsPage() {
 
       {failure ? (
         <DeployFailedBanner
-          key={`failed-`}
+          key={`failed-${app.id}`}
           error={failure}
           onOpenConfiguration={tab === "configuration" ? undefined : () => setTab("configuration")}
         />
       ) : null}
-      <StaleVarsBadge key={`vars-`} appId={app.id} />
+      <StaleVarsBadge key={`vars-${app.id}`} appId={app.id} />
       <FiringBanner key={`alerts-${app.id}`} serverId={app.serverId} appId={app.id} />
 
       {upgradeTarget && inst ? (
@@ -396,7 +396,7 @@ export default function AppDetailsPage() {
       </UnderlineTabs>
 
       <HistorySheet
-        key={`history-`}
+        key={`history-${app.id}`}
         appId={app.id}
         ownership={ownership}
         open={historyOpen}

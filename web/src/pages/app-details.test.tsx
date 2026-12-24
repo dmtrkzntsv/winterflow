@@ -213,6 +213,20 @@ describe("AppDetailsPage", () => {
     expect(texts.filter((t) => t.includes("same key"))).toEqual([]);
   });
 
+  it("closes a failure's details on moving to another failed app", async () => {
+    const user = userEvent.setup();
+    const apps = [
+      { id: "a1", serverId: "s", name: "Shop", version: "3", icon: "", color: "", createdAt: "" },
+      { id: "a2", serverId: "s", name: "Blog", version: "1", icon: "", color: "", createdAt: "" },
+    ];
+    const deployFailures = { a1: "Container a  Creating\nport taken", a2: "Container b  Creating\nno such image" };
+    renderPage("/app/a1", {}, { ctx: { apps, deployFailures, statusByApp: { a1: 2, a2: 2 } } as unknown as Partial<AppsContextValue> });
+    await user.click(await screen.findByRole("button", { name: "Show details" }));
+    await user.click(screen.getByRole("link", { name: "open a2 settings" }));
+    expect(await screen.findByText("no such image")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Show details" })).toBeInTheDocument();
+  });
+
   it("offers its actions in the ⌘K palette", async () => {
     const user = userEvent.setup();
     const control = vi.fn(async () => {});

@@ -10,7 +10,9 @@ package cloudflare
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -348,9 +350,22 @@ func callError(ctx context.Context, err error) error {
 	case errors.Is(err, cf.ErrUnauthorized):
 		return errTokenRefused
 	case errors.As(err, &limited):
-		return model.Rejected("Cloudflare is limiting requests. Try again in " + limited.RetryAfter.String() + ".")
+		return model.Rejected("Cloudflare is limiting requests. Try again in " + inWords(limited.RetryAfter) + ".")
 	}
 	return model.Rejected("Cloudflare could not be asked: " + command.ExternalText(err.Error()))
+}
+
+// inWords is a wait as the user reads it: seconds below a minute, else whole
+// minutes, rounded up.
+func inWords(d time.Duration) string {
+	n, unit := max(int(math.Ceil(d.Seconds())), 1), "second"
+	if n >= 60 {
+		n, unit = (n+59)/60, "minute"
+	}
+	if n != 1 {
+		unit += "s"
+	}
+	return strconv.Itoa(n) + " " + unit
 }
 
 func accountsOf(zones []cf.Zone) []Account {

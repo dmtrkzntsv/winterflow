@@ -15,6 +15,7 @@ import (
 
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
+	cf "winterflow/internal/infra/cloudflare"
 	"winterflow/internal/infra/cloudflare/cftest"
 )
 
@@ -79,7 +80,7 @@ func TestConnectRefusals(t *testing.T) {
 		t.Error("the refusal quotes the token")
 	}
 	e.cf.RateLimit(1, 90*time.Second)
-	refusedWith(t, connect(e.cf.Token), "limiting", "1m30s")
+	refusedWith(t, connect(e.cf.Token), "limiting", "2 minutes")
 	e.cf.Fail("dns_records", 1, http.StatusInternalServerError)
 	refusedWith(t, connect(e.cf.Token), "could not be asked")
 	ctx, cancel := context.WithCancel(e.ctx())
@@ -536,5 +537,21 @@ func TestForcedDisconnectOfAWorkingConnection(t *testing.T) {
 	r.connState(model.CloudflareConnDisconnecting)
 	if left, err := r.uc.Disconnect(r.ctx(), org1, true); err != nil || len(left) != 2 {
 		t.Errorf("while disconnecting = %q, %v", left, err)
+	}
+}
+
+func TestRateLimitIsSaidInWords(t *testing.T) {
+	for wait, want := range map[time.Duration]string{
+		time.Second:      "1 second",
+		45 * time.Second: "45 seconds",
+		time.Minute:      "1 minute",
+		61 * time.Second: "2 minutes",
+		10 * time.Minute: "10 minutes",
+		time.Hour:        "60 minutes",
+	} {
+		err := callError(context.Background(), cf.RateLimited{RetryAfter: wait})
+		if got := "Cloudflare is limiting requests. Try again in " + want + "."; err.Error() != got {
+			t.Errorf("%v: %q, want %q", wait, err, got)
+		}
 	}
 }

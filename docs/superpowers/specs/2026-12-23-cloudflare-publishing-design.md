@@ -397,7 +397,9 @@ the `tunnel.connection` text.
 A server whose last `tunnel.state` is older than 3 minutes makes its hostnames
 **Server is offline** instead of Live, Connecting or Publishing. What the user
 can settle without the server keeps its own status: removing, an error, a
-conflict, no connection. A server that never reported is waited for. With a
+conflict, no connection. A server that never reported is waited for. One
+whose agent does not have the `tunnel` feature (a downgrade) sends no reports at
+all, so there the page says to update the agent instead. With a
 refused token (`unauthorized`) a live hostname stays Live; any other says to
 connect the account again.
 

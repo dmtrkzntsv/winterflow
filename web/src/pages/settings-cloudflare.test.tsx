@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -213,6 +213,22 @@ describe("Cloudflare settings, connected", () => {
     const shop = await row("shop.example.org");
     expect(shop).toHaveTextContent("Shop on vps");
     expect(shop).toHaveTextContent("Needs your OK");
+  });
+
+  it("names an app made while the page is open", async () => {
+    let created = false;
+    const both = answer.publications;
+    answer = { ...answer, publications: [both[1]] };
+    const { emit } = renderPage({ "/api/v1/app/get-apps": () => ({ apps: created ? [{ id: "a1", name: "Blog" }, { id: "a2", name: "Shop" }] : [{ id: "a2", name: "Shop" }] }) });
+    await screen.findByText("shop.example.org");
+    // The address is there before the server's list names its app.
+    answer = { ...answer, publications: [publication({ server_id: "s2" }), both[1]] };
+    act(() => emit({ type: "cloudflare", payload: { server_id: "s2" } } as never));
+    expect(await row("shop.example.org")).toHaveTextContent("Shop on vps");
+    await waitFor(async () => expect(await row("blog.example.com")).toHaveTextContent("An app on vps"));
+    created = true;
+    act(() => emit({ type: "cloudflare", payload: { server_id: "s2" } } as never));
+    await waitFor(async () => expect(await row("blog.example.com")).toHaveTextContent("Blog on vps"));
   });
 
   it("replaces the records shown", async () => {

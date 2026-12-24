@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode, type RefObject } from "react";
+import { useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link } from "react-router-dom";
 import { CircleX, ExternalLink, KeyRound, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
@@ -191,9 +191,11 @@ function PublishedAddresses({
   onClosed: (e: Event) => void;
 }) {
   const { servers } = useServers();
-  const names = useAppNames(connection.publications.map((p) => p.server_id));
   const release = useConfirmTarget<Publication>();
   const { publications } = connection;
+  // An address is known before its new app is; one without an app has none.
+  const sought = useMemo(() => publications.filter((p) => !p.releasable).map((p) => p.app_id), [publications]);
+  const names = useAppNames(publications.map((p) => p.server_id), sought);
   const active = connection.state === "active";
 
   const confirmRelease = async (p: Publication) => {

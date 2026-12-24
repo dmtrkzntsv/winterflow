@@ -416,8 +416,9 @@ func (uc *UseCase) CheckDomain(ctx context.Context, serverID, domain, excludeApp
 	return out, nil
 }
 
-// requireCovered refuses an ingress hostname no domain registered on
-// serverID covers (the agent drops uncovered hosts again in BuildConfig).
+// requireCovered refuses an ingress hostname (tunnel hostnames are not the
+// ingress's) no domain registered on serverID covers (the agent drops
+// uncovered hosts again in BuildConfig).
 // Hostnames appID already holds are grandfathered: the registration index
 // may still be empty right after an upgrade until the agent's first
 // domain.list, and domain.delete is refused while an app uses a covered
@@ -432,7 +433,7 @@ func (uc *UseCase) requireCovered(ctx context.Context, serverID, appID string, i
 		return err
 	}
 	var held map[string]bool
-	for _, host := range ing.DomainNames() {
+	for _, host := range ing.ProxyDomainNames() {
 		if _, ok := model.Winning(regs, host); ok {
 			continue
 		}
@@ -449,19 +450,22 @@ func (uc *UseCase) requireCovered(ctx context.Context, serverID, appID string, i
 	return nil
 }
 
-// heldHostnames is the set of hostnames appID holds on serverID per the
-// app_domains index (empty for a new app or without the index).
+// heldHostnames is the set of ingress hostnames appID holds on serverID per
+// the app_domains index (empty for a new app or without the index). A
+// hostname held through a tunnel was never covered, so it is not one.
 func (uc *UseCase) heldHostnames(ctx context.Context, serverID, appID string) (map[string]bool, error) {
 	held := map[string]bool{}
 	if uc.domains == nil {
 		return held, nil
 	}
-	hosts, err := uc.domains.ListForApp(ctx, serverID, appID)
+	apps, err := uc.domains.ListForServer(ctx, serverID)
 	if err != nil {
 		return nil, err
 	}
-	for _, h := range hosts {
-		held[h] = true
+	for _, h := range apps[appID] {
+		if h.Via != model.ViaCloudflare {
+			held[h.Domain] = true
+		}
 	}
 	return held, nil
 }

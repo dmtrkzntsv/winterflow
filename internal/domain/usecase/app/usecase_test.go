@@ -97,7 +97,7 @@ type fakeDomainRepo struct {
 	held        map[string][]model.AppDomainInfo
 	heldErr     error
 	claimErr    error
-	forApp      int // ListForApp calls
+	forApp      int // held-hostname lookups (ListForServer)
 }
 
 func (f *fakeDomainRepo) FindClaims(_ context.Context, serverID string, _ []string, _ string) ([]model.DomainClaim, error) {
@@ -117,10 +117,10 @@ func (f *fakeDomainRepo) ReplaceForServer(_ context.Context, serverID string, _ 
 	return nil
 }
 func (f *fakeDomainRepo) ListForServer(_ context.Context, _ string) (map[string][]model.AppDomainInfo, error) {
+	f.forApp++
 	return f.held, f.heldErr
 }
 func (f *fakeDomainRepo) ListForApp(_ context.Context, _, appID string) ([]string, error) {
-	f.forApp++
 	var hosts []string
 	for _, d := range f.held[appID] {
 		hosts = append(hosts, d.Domain)

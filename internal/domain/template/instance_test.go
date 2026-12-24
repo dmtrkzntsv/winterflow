@@ -35,6 +35,32 @@ func TestCheckHosts(t *testing.T) {
 	wantInvalid(t, CheckHosts(s, many), "at most 50")
 }
 
+func TestInstanceHostVia(t *testing.T) {
+	s := spec(t)
+	hosts := []model.InstanceHost{{Host: "notes.example.com", Expose: "app:8080", Via: model.ViaCloudflare}}
+	if err := CheckHosts(s, hosts); err != nil {
+		t.Fatal(err)
+	}
+	_, p, err := Render(notes(), Input{AppID: "a", Name: "notes", Hosts: hosts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ing, err := model.ParseIngress(p.Config)
+	if err != nil || !reflect.DeepEqual(ing.TunnelDomainNames(), []string{"notes.example.com"}) {
+		t.Fatalf("ingress = %+v, %v", ing, err)
+	}
+	hosts[0].Via = "other"
+	wantInvalid(t, CheckHosts(s, hosts), `via "other"`)
+
+	// A host without via hashes as it did before the field existed, so a
+	// create replayed across an upgrade is still the same request.
+	got := RequestHash(HashInput{ServerID: "srv-1", TemplateID: "tpl-1", Revision: 2, Name: "blog",
+		Hosts: []model.InstanceHost{{Host: "blog.example.com", Expose: "web:8080"}}})
+	if want := "6dc45c20203d1422e70533acdc3709b103c5044071c916498a69fbdccbd40ae9"; got != want {
+		t.Fatalf("hash = %s, want %s", got, want)
+	}
+}
+
 func TestCreateBackups(t *testing.T) {
 	s := spec(t)
 	got, err := CreateBackups(s, map[string]BackupChoice{"db": {Enabled: true, Storage: "nas"}})

@@ -318,7 +318,7 @@ func build(apps []AppIngress, regs []domains.Registration, opts Options) (built,
 		// registration's). On cross-app duplicates the app keeps its other
 		// domains — only the contested hostname is dropped.
 		mine := map[string]model.DomainTLS{}
-		for _, d := range a.Ingress.DomainNames() {
+		for _, d := range a.Ingress.ProxyDomainNames() {
 			win, ok := model.Winning(regs, d)
 			if !ok {
 				warnings = append(warnings, fmt.Sprintf("app %s: domain %s is not covered by a domain on this server, skipping", a.AppID, d))
@@ -354,6 +354,9 @@ func build(apps []AppIngress, regs []domains.Registration, opts Options) (built,
 			}
 		}
 		for _, d := range a.Ingress.Domains {
+			if d.Via == model.ViaCloudflare {
+				continue // the tunnel's, not the ingress's
+			}
 			port := d.UpstreamPort
 			if d.Expose != "" {
 				host, ok := a.Ports[d.Expose]

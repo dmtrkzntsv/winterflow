@@ -75,11 +75,14 @@ func seedRegistrations(apps []AppIngress) []model.RegisteredDomain {
 		out = append(out, model.RegisteredDomain{Name: host, TLS: mode})
 	}
 	for _, a := range sorted {
+		proxy := a.Ingress.ProxyDomainNames()
 		for _, d := range a.Ingress.Domains {
-			add(d.Domain, d.SSL)
+			if slices.Contains(proxy, d.Domain) {
+				add(d.Domain, d.SSL)
+			}
 		}
 		for _, r := range a.Ingress.Redirects {
-			if r.Path == "" {
+			if r.Path == "" && slices.Contains(proxy, r.Domain) {
 				add(r.Domain, r.SSL)
 			}
 		}
@@ -93,7 +96,7 @@ func domainUsers(apps []AppIngress, regs []domains.Registration) map[string][]st
 	out := map[string][]string{}
 	for _, a := range apps {
 		used := map[string]bool{}
-		for _, h := range a.Ingress.DomainNames() {
+		for _, h := range a.Ingress.ProxyDomainNames() {
 			if win, ok := model.Winning(regs, h); ok && !used[win.Name] {
 				used[win.Name] = true
 				out[win.Name] = append(out[win.Name], a.AppID)
@@ -188,7 +191,7 @@ func orphanedBy(apps []AppIngress, regs []domains.Registration, name string) []A
 	}
 	var out []AppIngress
 	for _, a := range apps {
-		for _, h := range a.Ingress.DomainNames() {
+		for _, h := range a.Ingress.ProxyDomainNames() {
 			if win, ok := model.Winning(regs, h); !ok || win.Name != name {
 				continue
 			}

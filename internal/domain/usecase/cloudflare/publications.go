@@ -231,6 +231,9 @@ func statusOf(conn *model.CloudflareConnection, h model.CloudflareHostname, t mo
 		return StatusRemoving, why(h.Error, t.Error)
 	case conn == nil:
 		return StatusDisconnected, ""
+	case h.State == model.HostnameConflict && len(h.Replace) > 0 && conn.State == model.CloudflareConnActive:
+		// The user agreed; the pass uses the consent up or ends it.
+		return StatusPublishing, cmp.Or(h.Error, t.Error)
 	case h.State == model.HostnameConflict:
 		return StatusConflict, why(h.Error)
 	case h.State == model.HostnameError:

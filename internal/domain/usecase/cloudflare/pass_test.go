@@ -177,6 +177,9 @@ func TestReplaceOnlyWhatWasShown(t *testing.T) {
 	}
 	// Edited after the user agreed: nothing is replaced, the page shows it.
 	r.must(r.uc.Replace(r.ctx(), org1, srv1, shop, shown))
+	if p := r.wantStatus(srv1, shop, StatusPublishing); len(p.Conflict) != 0 {
+		t.Errorf("still shown: %+v", p.Conflict)
+	}
 	r.cf.EditRecord("example.com", theirs.ID, func(rec *model.DNSRecord) { rec.Content = "203.0.113.9" })
 	r.take()
 	r.settle()

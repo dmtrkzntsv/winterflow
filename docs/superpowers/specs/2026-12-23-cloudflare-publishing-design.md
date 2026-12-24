@@ -403,6 +403,11 @@ all, so there the page says to update the agent instead. With a
 refused token (`unauthorized`) a live hostname stays Live; any other says to
 connect the account again.
 
+A conflict reads **Publishing** from the moment the user agrees to **Replace**,
+while the connection is active, also with the server offline: the change is made
+at Cloudflare. The pass uses the consent up, or drops it when it finds other
+records than those agreed to; the row then reads **Needs your OK** again.
+
 ### Conflicts
 
 The app page shows what exists: "blog.example.com already has a DNS record:

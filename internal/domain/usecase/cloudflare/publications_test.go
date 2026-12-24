@@ -26,6 +26,9 @@ func TestPublicationStatus(t *testing.T) {
 		return func(i *in) { i.h.State, i.h.Error = s, text }
 	}
 	pending := state(model.HostnamePending, "")
+	agreed := func(i *in) {
+		i.h.State, i.h.Replace = model.HostnameConflict, []model.DNSRecord{{ID: "theirs"}}
+	}
 	removing := func(i *in) { i.h.Removing = true }
 	made := func(i *in) { i.h.RecordID = "r1" }
 	noPort := func(i *in) { i.h.Port = 0 }
@@ -76,6 +79,11 @@ func TestPublicationStatus(t *testing.T) {
 		{"conflict", []func(*in){state(model.HostnameConflict, ""), noPort}, StatusConflict, ""},
 		{"conflict, token refused", []func(*in){state(model.HostnameConflict, ""), refused}, StatusConflict, errTokenGone},
 		{"conflict, no connection", []func(*in){noConn, state(model.HostnameConflict, "")}, StatusDisconnected, ""},
+		{"conflict, agreed to replace", []func(*in){agreed}, StatusPublishing, ""},
+		{"conflict, agreed to replace, why", []func(*in){agreed, passFailed}, StatusPublishing, "the pass failed"},
+		{"conflict, agreed to replace, offline", []func(*in){agreed, silent}, StatusPublishing, ""},
+		{"conflict, agreed to replace, token refused", []func(*in){agreed, refused}, StatusConflict, errTokenGone},
+		{"conflict, agreed to replace, disconnecting", []func(*in){agreed, disconnecting}, StatusConflict, ""},
 		{"error", []func(*in){state(model.HostnameError, "no such zone"), noPort}, StatusError, "no such zone"},
 		{"error, token refused", []func(*in){state(model.HostnameError, "no such zone"), refused}, StatusError, errTokenGone},
 

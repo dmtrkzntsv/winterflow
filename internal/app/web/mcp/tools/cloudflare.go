@@ -54,6 +54,9 @@ func (t *tools) listCloudflareDomains(ctx context.Context, _ noInput) *sdk.CallT
 	if fail != nil {
 		return fail
 	}
+	if t.Cloudflare == nil {
+		return webmcp.ErrorText("publishing through Cloudflare is not available")
+	}
 	orgID, err := t.Users.PrimaryOrganizationID(ctx, userID)
 	if err != nil {
 		return t.fail(err, "resolve the organization")

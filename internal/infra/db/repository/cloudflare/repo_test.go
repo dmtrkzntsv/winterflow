@@ -808,7 +808,7 @@ func TestConcurrentWriters(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := range rounds {
-				if err := fn(i); err != nil && !errors.Is(err, port.ErrLeaseLost) && !errors.Is(err, model.ErrNotFound) {
+				if err := fn(i); err != nil && !errors.Is(err, port.ErrLeaseLost) && !errors.Is(err, model.ErrNotFound) && !errors.Is(err, port.ErrNotConnected) {
 					t.Error(err)
 					return
 				}
@@ -831,7 +831,7 @@ func TestConcurrentWriters(t *testing.T) {
 				}
 				h := claimOf(s, appA, blog)
 				h.CreateID = "c"
-				return errors.Join(r.SetHostname(ctx, l, h), r.Finish(ctx, l, 1, nil, 0, "", false))
+				return errors.Join(r.SetTunnelIDs(ctx, l, "c", ""), r.SetHostname(ctx, l, h), r.Finish(ctx, l, 1, nil, 0, "", false))
 			})
 			// A worker that removes what is being removed, the row included.
 			run(func(int) error {
@@ -856,6 +856,14 @@ func TestConcurrentWriters(t *testing.T) {
 		}
 	}
 	run(func(int) error { _, err := r.ForceDisconnect(ctx, org1); return err })
+	run(func(int) error {
+		c := model.CloudflareConnection{OrgID: org1, AccountID: "acc", TokenEncrypted: "sealed", State: model.CloudflareConnActive}
+		return r.SaveConnection(ctx, c)
+	})
+	run(func(int) error {
+		_, err := r.SetConnectionState(ctx, org1, "sealed", model.CloudflareConnDisconnecting, "")
+		return err
+	})
 	run(func(int) error { return r.BumpOrg(ctx, org1) })
 	run(func(int) error { _, err := r.DeleteConnectionIfClean(ctx, org1); return err })
 	run(func(int) error { return r.RemoveForApp(ctx, srv1, appA) })

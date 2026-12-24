@@ -18,6 +18,7 @@ import (
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/dbtest"
 	apprepo "winterflow/internal/infra/db/repository/app"
+	appdomainrepo "winterflow/internal/infra/db/repository/appdomain"
 	cfrepo "winterflow/internal/infra/db/repository/cloudflare"
 	"winterflow/internal/infra/db/repository/sharedvar"
 	"winterflow/pkg/secretbox"
@@ -129,13 +130,15 @@ func newEnv(t *testing.T) *env {
 	e.repo.SetNow(e.clock)
 	apps, err := apprepo.New(d.Tx, d.Driver, dbtest.Log)
 	e.must(err)
+	domains, err := appdomainrepo.New(d.Tx, d.Driver, dbtest.Log)
+	e.must(err)
 	servers, err := sharedvar.New(d.Tx, d.Driver, dbtest.Log)
 	e.must(err)
 	api, err := cf.New(e.cf.URL())
 	e.must(err)
 	box, err := secretbox.NewFor("test secret", "cloudflare")
 	e.must(err)
-	e.deps = Deps{Repo: e.repo, Tx: d.Tx, API: api, Box: box, Servers: servers, Features: e.features, Apps: apps, Dispatcher: e.out,
+	e.deps = Deps{Repo: e.repo, Tx: d.Tx, API: api, Box: box, Servers: servers, Features: e.features, Apps: apps, Domains: domains, Dispatcher: e.out,
 		Notifications: e.out, Members: fakeMembers{}, Log: dbtest.Log, Now: e.clock}
 	e.uc = New(e.deps)
 	return e

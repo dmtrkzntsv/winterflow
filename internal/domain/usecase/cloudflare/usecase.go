@@ -93,6 +93,12 @@ type Apps interface {
 	GetApp(ctx context.Context, appID string) (model.App, error)
 }
 
+// AppDomains knows the hostnames of every server's apps
+// (port.AppDomainRepository satisfies it).
+type AppDomains interface {
+	FindClaims(ctx context.Context, serverID string, domains []string, excludeAppID string) ([]model.DomainClaim, error)
+}
+
 // Members lists an org's user ids, the audience of the notifications.
 type Members interface {
 	GetOrgUserIDs(ctx context.Context, orgID string) ([]string, error)
@@ -121,6 +127,7 @@ type Deps struct {
 	Servers       Servers
 	Features      port.ServerFeatures
 	Apps          Apps
+	Domains       AppDomains
 	Dispatcher    port.CommandDispatcher
 	Notifications Publisher
 	Members       Members

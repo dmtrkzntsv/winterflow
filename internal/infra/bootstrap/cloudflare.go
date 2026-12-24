@@ -54,7 +54,7 @@ func newCloudflare(r repos, conn *db.DB, d port.CommandDispatcher, nm port.Notif
 		box = nil
 	}
 	return cloudflare.New(cloudflare.Deps{
-		Repo: r.cloudflare, Tx: conn.Tx, API: client, Box: box, Servers: r.sharedVar, Features: r.server, Apps: r.app,
+		Repo: r.cloudflare, Tx: conn.Tx, API: client, Box: box, Servers: r.sharedVar, Features: r.server, Apps: r.app, Domains: r.appDomain,
 		Dispatcher: d, Notifications: nm, Members: r.server, Log: log, Timing: o.cloudflareTiming,
 	})
 }

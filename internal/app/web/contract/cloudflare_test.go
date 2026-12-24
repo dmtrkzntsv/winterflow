@@ -477,6 +477,42 @@ func TestCloudflareBadAPIURL(t *testing.T) {
 	owner.succeed(t, saveVia(owner.serverID(t), "", "Plain"), nil)
 }
 
+// TestCloudflareCheckHostnameOfIngress: a hostname another app of the server
+// has through the ingress is not usable; the save says the same.
+func TestCloudflareCheckHostnameOfIngress(t *testing.T) {
+	t.Parallel()
+	ce := newCFEnv(t)
+	ce.connect(t)
+	registerDomain(t, ce.owner, ce.sid, "*.example.com", model.DomainTLSOff)
+	raw, _ := json.Marshal(map[string]any{"ingress": model.Ingress{
+		Domains: []model.IngressDomain{{Domain: "blog.example.com", UpstreamPort: 8080}}, Redirects: []model.IngressRedirect{},
+	}})
+	var saved command.SaveAppResponse
+	ce.owner.succeed(t, post("/api/v1/app/save-app", happ.SaveAppRequest{ServerID: ce.sid, App: model.App{Name: "Shop"}, Config: raw}), &saved)
+	check := func(app string) (c hcloudflare.HostnameCheck) {
+		answer(t, ce.owner.get(t, "/api/v1/cloudflare/check-hostname",
+			url.Values{"server_id": {ce.sid}, "app_id": {app}, "hostname": {"blog.example.com"}}).expect(t, http.StatusOK), &c)
+		return c
+	}
+	want := hcloudflare.HostnameCheck{Reason: `blog.example.com is already used by the app "Shop" on this server. Remove it there first.`}
+	if c := check(""); c != want {
+		t.Errorf("another app = %+v", c)
+	}
+	if c := check(saved.AppID); !c.Usable {
+		t.Errorf("the app itself = %+v", c)
+	}
+	r := answer(t, ce.owner.do(t, saveVia(ce.sid, "", "Blog", "blog.example.com")).expect(t, http.StatusBadRequest), nil)
+	var refused struct{ Message string }
+	if err := json.Unmarshal(r.Body, &refused); err != nil {
+		t.Fatal(err)
+	}
+	// The web finds the address in this text (cloudflareRefusal in
+	// web/src/components/app-editor-panel.tsx).
+	if refused.Message != `domain already in use: blog.example.com is already used by app "Shop" on this server` {
+		t.Errorf("save = %q", refused.Message)
+	}
+}
+
 func TestCloudflareConnectLimited(t *testing.T) {
 	t.Parallel()
 	ce := newCFEnv(t)

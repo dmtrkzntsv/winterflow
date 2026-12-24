@@ -11,6 +11,7 @@ import (
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
 	appuc "winterflow/internal/domain/usecase/app"
+	"winterflow/internal/infra/db/dbtest"
 )
 
 func TestCheckTunnel(t *testing.T) {
@@ -158,6 +159,33 @@ func TestCheckHostname(t *testing.T) {
 	e.features.off = true
 	if ok, reason, err := e.uc.CheckHostname(e.ctx(), org1, srv1, "", blog); ok || !strings.Contains(reason, "Update the agent") || err != nil {
 		t.Errorf("old agent = %v, %q, %v", ok, reason, err)
+	}
+}
+
+// TestCheckHostnameUsedByAnApp: a hostname another app of the server has
+// through its ingress, which the save would refuse.
+func TestCheckHostnameUsedByAnApp(t *testing.T) {
+	e := newEnv(t)
+	e.connect()
+	dbtest.SeedApp(t, e.d, dbtest.ID(24), srv1, "Wiki")
+	has := func(hostname, serverID, appID string) {
+		dbtest.Exec(t, e.d, `INSERT INTO app_domains (domain, app_id, server_id, kind, ssl, upstream_port, target, code, via, updated_at)
+			VALUES (?, ?, ?, 'route', ?, 8080, '', 0, '', '2026-12-23 10:00:00')`, hostname, appID, serverID, false)
+	}
+	has(blog, srv1, appA)
+	has(shop, srv3, appB)                // another server's: a hostname is unique per server
+	has("other.example.com", srv1, appC) // a row that names another organization's app
+	for _, c := range []struct{ app, hostname, want string }{
+		{"", "Blog.example.com", `blog.example.com is already used by the app "Blog" on this server. Remove it there first.`},
+		{dbtest.ID(24), blog, `blog.example.com is already used by the app "Blog" on this server. Remove it there first.`},
+		{appA, blog, ""},
+		{"", shop, ""},
+		{"", "other.example.com", "other.example.com is already used by another app on this server."},
+	} {
+		ok, reason, err := e.uc.CheckHostname(e.ctx(), org1, srv1, c.app, c.hostname)
+		if err != nil || ok != (c.want == "") || reason != c.want {
+			t.Errorf("%q for %q = %v, %q, %v; want %q", c.hostname, c.app, ok, reason, err, c.want)
+		}
 	}
 }
 

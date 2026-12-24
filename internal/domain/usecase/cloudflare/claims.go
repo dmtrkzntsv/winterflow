@@ -216,10 +216,30 @@ func (u *UseCase) CheckHostname(ctx context.Context, orgID, serverID, appID, hos
 		return false, "Enter a name like blog.example.com.", nil
 	}
 	err = u.check(ctx, orgID, serverID, appID, []string{hostname})
+	if err == nil {
+		err = u.notInUse(ctx, serverID, appID, hostname)
+	}
 	if errors.Is(err, model.ErrRejected) {
 		return false, err.Error(), nil
 	}
 	return err == nil, "", err
+}
+
+// notInUse refuses a hostname another app of the server has, through its
+// ingress too: a hostname is unique per server, and the save refuses it.
+func (u *UseCase) notInUse(ctx context.Context, serverID, appID, hostname string) error {
+	used, err := u.d.Domains.FindClaims(ctx, serverID, []string{hostname}, appID)
+	if err != nil || len(used) == 0 {
+		return err
+	}
+	name, err := u.appName(ctx, model.CloudflareHostname{ServerID: serverID, AppID: used[0].AppID})
+	if err != nil {
+		return err
+	}
+	if name == "" {
+		return model.Rejected(hostname + " is already used by another app on this server.")
+	}
+	return model.Rejected(fmt.Sprintf("%s is already used by the app %q on this server. Remove it there first.", hostname, name))
 }
 
 // Publish claims a hostname the server's last report names for the app but

@@ -140,7 +140,8 @@ type tunnelFile struct {
 // ops is held by whoever changes the container, for minutes when an image is
 // pulled; the report loop only ever tries it. mu guards the rest, for memory
 // and file work alone; the orchestrator's port lock and the board's are taken
-// under it, never the other way round.
+// under it, never the other way round. An app's file lock comes before it
+// (Deleting), so no app is read with mu held.
 type TunnelService struct {
 	d   TunnelDeps
 	now func() time.Time
@@ -929,7 +930,7 @@ func (s *TunnelService) pass(ctx context.Context, sink EventSink, always bool) (
 	}
 	settled := gen == s.opGen && !s.acting // what was seen is still true
 	report := command.TunnelAck{Epoch: s.file.Epoch, Seq: s.seq + 1}
-	if known {
+	if known && settled {
 		s.label, s.seen, s.seenGen = label, seen, gen
 	}
 	if settled && known && s.file.Unsure {
@@ -1076,6 +1077,9 @@ func (s *TunnelService) stateLocked(report command.TunnelAck, state string, know
 		s.container = command.TunnelContainerStarting
 	case st.TunnelID == "":
 		s.container = command.TunnelContainerNone
+	case s.file.TunnelID == "" && (!settled || s.seenGen != s.opGen):
+		// The container changed since it was last seen: it may be gone.
+		s.container = command.TunnelContainerStarting
 	case s.file.TunnelID == "":
 		s.container = command.TunnelContainerUnmanaged
 	case known && state == "running" && s.label == st.TunnelID:

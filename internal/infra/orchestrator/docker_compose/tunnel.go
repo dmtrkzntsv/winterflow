@@ -390,12 +390,10 @@ func (r *Repository) AppGone(appID string) bool {
 }
 
 // removeAppDir removes an app's folder, announced (OnAppDelete) in one step
-// with it, so no report reads the app in between.
-func (r *Repository) removeAppDir(ctx context.Context, appID string) error {
-	unlock, err := r.lockApp(ctx, appID)
-	if err != nil {
-		return err
-	}
+// with it, so no report reads the app in between. It takes no context: the
+// app's containers are gone by then, whoever still waits for the delete.
+func (r *Repository) removeAppDir(appID string) error {
+	unlock, _ := r.lockApp(context.Background(), appID)
 	defer unlock()
 	if r.onAppDelete != nil {
 		r.onAppDelete(appID)

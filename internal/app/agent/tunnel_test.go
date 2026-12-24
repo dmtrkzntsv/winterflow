@@ -1008,6 +1008,25 @@ func TestStrayConnectorIsNamedAndRemoved(t *testing.T) {
 	}
 }
 
+// A report made across a removal must not name the removed connector as
+// unmanaged: the API would send its token again.
+func TestRemoveDuringAPassIsNotUnmanaged(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.set(run1)
+	f.tick(true)
+	f.docker.onRead = func() {
+		f.docker.onRead = nil
+		f.set(command.TunnelSetRequest{Remove: "t-1"})
+	}
+	f.svc.Changed()
+	if st := f.tick(true); st.Container != command.TunnelContainerStarting {
+		t.Fatalf("state = %+v", st)
+	}
+	if st := f.tick(true); st.Container != command.TunnelContainerNone || st.TunnelID != "" {
+		t.Fatalf("state = %+v", st)
+	}
+}
+
 // A foreign container doesn't block a removal: there is nothing of ours.
 func TestRemoveBesideAForeignContainer(t *testing.T) {
 	f := newTunnelFixture(t)

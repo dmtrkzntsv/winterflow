@@ -434,3 +434,34 @@ func TestDeleteIsAnnounced(t *testing.T) {
 		t.Fatal("gone without an apps folder")
 	}
 }
+
+// A delete whose caller is gone still removes the folder: the containers
+// went already.
+func TestDeleteOutlivesItsCaller(t *testing.T) {
+	t.Setenv("PATH", t.TempDir()) // no docker
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r, _ := portRepo(t)
+	mustSave(t, r, "app-1", tunnelCompose, "")
+	held, err := r.lockApp(context.Background(), "app-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := r.DeleteApp(ctx, "app-1", false, false); done <- err }()
+	select { // it reaches the folder and waits for its other writer
+	case err := <-done:
+		t.Fatalf("ended beside another writer: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case err := <-done:
+		t.Fatalf("gave up: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	held()
+	if err := <-done; err != nil || !r.AppGone("app-1") {
+		t.Fatalf("err %v, gone %v", err, r.AppGone("app-1"))
+	}
+}

@@ -243,6 +243,25 @@ func (u *UseCase) Publish(ctx context.Context, orgID, serverID, appID, hostname 
 	return u.claimAll(ctx, serverID, appID, []string{hostname}, false)
 }
 
+// ClaimedBy are the hostnames the app publishes through Cloudflare.
+func (u *UseCase) ClaimedBy(ctx context.Context, serverID, appID string) ([]string, error) {
+	info, err := u.serverOrg(ctx, serverID)
+	if err != nil {
+		return nil, err
+	}
+	claims, err := u.d.Repo.ListServerHostnames(ctx, info.ServerID)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, h := range claims {
+		if !h.Removing && strings.EqualFold(h.AppID, appID) {
+			names = append(names, h.Hostname)
+		}
+	}
+	return names, nil
+}
+
 // releasable: the claim's app is not in its server's last report, or the
 // claim never got further than Winterflow.
 func releasable(h model.CloudflareHostname, st command.TunnelState) bool {

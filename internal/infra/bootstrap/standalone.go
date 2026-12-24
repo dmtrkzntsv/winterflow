@@ -128,6 +128,7 @@ func BootstrapStandalone(ctx context.Context, log *logger.Logger, cfg *config.Se
 		go tunnel.Run(ctx, sink)
 	}
 	StartRollouts(ctx, deps)
+	StartCloudflare(ctx, deps)
 	StartCatalog(ctx, deps)
 
 	// Report the embedded server's capabilities (specs, IP, version, public

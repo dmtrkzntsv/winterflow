@@ -2780,6 +2780,567 @@ paths:
       summary: Describe an OAuth authorization request for the consent page
       tags:
       - oauth
+  /api/v1/cloudflare/check-hostname:
+    get:
+      description: 'Asks the database only, not Cloudflare: a DNS record in the way
+        shows up after the save.'
+      operationId: cloudflareCheckHostname
+      parameters:
+      - in: query
+        name: server_id
+        required: true
+        schema:
+          type: string
+      - in: query
+        name: hostname
+        required: true
+        schema:
+          type: string
+      - description: The app that would use it; absent for a new one.
+        in: query
+        name: app_id
+        schema:
+          description: The app that would use it; absent for a new one.
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    $ref: '#/components/schemas/HostnameCheck'
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Not Found
+      security:
+      - bearer: []
+      - cookie: []
+      summary: Whether an app could publish a hostname through Cloudflare, or why
+        not
+      tags:
+      - cloudflare
+  /api/v1/cloudflare/connect:
+    post:
+      description: 'Checks the token at Cloudflare first. When it sees several accounts
+        nothing is stored: `accounts` lists them, and the call is repeated with `account_id`.
+        Otherwise the answer is empty and the account is connected.'
+      operationId: cloudflareConnect
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConnectRequest'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ConnectResult'
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+        "429":
+          content:
+            text/plain:
+              schema:
+                type: string
+          description: Too Many Requests
+      security:
+      - bearer: []
+      - cookie: []
+      summary: Connect a Cloudflare account with an API token
+      tags:
+      - cloudflare
+  /api/v1/cloudflare/disconnect:
+    post:
+      description: The tunnels and DNS records Winterflow made are removed first,
+        in the background; the connection reads `disconnecting` meanwhile. With `force`
+        the account is forgotten at once and `left` names what stays at Cloudflare.
+        The apps keep their hostnames, which are published again once an account is
+        connected.
+      operationId: cloudflareDisconnect
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DisconnectRequest'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    $ref: '#/components/schemas/DisconnectResponse'
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+      security:
+      - bearer: []
+      - cookie: []
+      summary: Disconnect the Cloudflare account
+      tags:
+      - cloudflare
+  /api/v1/cloudflare/get-connection:
+    get:
+      description: Read from the database. Never holds the API token. `can_connect`
+        is false without `ENCRYPTION_KEY`.
+      operationId: cloudflareGetConnection
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ConnectionView'
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+      security:
+      - bearer: []
+      - cookie: []
+      summary: The organization's Cloudflare account, its domains and every published
+        hostname
+      tags:
+      - cloudflare
+  /api/v1/cloudflare/get-publications:
+    get:
+      operationId: cloudflareGetPublications
+      parameters:
+      - in: query
+        name: server_id
+        required: true
+        schema:
+          type: string
+      - description: Only this app's hostnames.
+        in: query
+        name: app_id
+        schema:
+          description: Only this app's hostnames.
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    $ref: '#/components/schemas/PublicationsView'
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Not Found
+      security:
+      - bearer: []
+      - cookie: []
+      summary: The hostnames a server publishes through Cloudflare, with their state
+      tags:
+      - cloudflare
+  /api/v1/cloudflare/publish-hostname:
+    post:
+      operationId: cloudflarePublishHostname
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PublishHostnameRequest'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    type: "null"
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Not Found
+      security:
+      - bearer: []
+      - cookie: []
+      summary: Publish a hostname the app has on its server but nobody claimed (status
+        unclaimed)
+      tags:
+      - cloudflare
+  /api/v1/cloudflare/refresh-domains:
+    post:
+      operationId: cloudflareRefreshDomains
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    type: "null"
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+      security:
+      - bearer: []
+      - cookie: []
+      summary: Read the account's domains from Cloudflare again
+      tags:
+      - cloudflare
+  /api/v1/cloudflare/release-hostname:
+    post:
+      operationId: cloudflareReleaseHostname
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReleaseHostnameRequest'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    type: "null"
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Not Found
+      security:
+      - bearer: []
+      - cookie: []
+      summary: Give up a hostname whose app is gone from its server (releasable)
+      tags:
+      - cloudflare
+  /api/v1/cloudflare/replace-records:
+    post:
+      description: Refused (400) when the records are no longer the ones sent.
+      operationId: cloudflareReplaceRecords
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReplaceRecordsRequest'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    type: "null"
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Not Found
+      security:
+      - bearer: []
+      - cookie: []
+      summary: Replace the DNS records in the way of a hostname
+      tags:
+      - cloudflare
+  /api/v1/cloudflare/retry:
+    post:
+      operationId: cloudflareRetry
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RetryRequest'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    type: "null"
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Not Found
+      security:
+      - bearer: []
+      - cookie: []
+      summary: Look at a server's tunnel and DNS records now
+      tags:
+      - cloudflare
   /api/v1/domain/create:
     post:
       description: In certificate mode `certificate` is the PEM chain and `key` the
@@ -5787,7 +6348,7 @@ paths:
       description: |-
         Server-sent events, each `data: <Notification JSON>`.
 
-        Subscribe BEFORE dispatching a 202 operation: results are best-effort, not buffered or replayed. A result produced while no stream is open, or while this stream is not being read, is dropped. An operation_result is delivered only to the open streams of the user who dispatched it; match it on ref == the 202's data.request_id. server_status, apps_status, alert, command_run, server_settings, inbox and vars.* events go to every member of the server's organization, rollout events to every member of the rollout's organization; they interleave with results; ignore types you do not handle.
+        Subscribe BEFORE dispatching a 202 operation: results are best-effort, not buffered or replayed. A result produced while no stream is open, or while this stream is not being read, is dropped. An operation_result is delivered only to the open streams of the user who dispatched it; match it on ref == the 202's data.request_id. server_status, apps_status, alert, command_run, server_settings, inbox, cloudflare and vars.* events go to every member of the server's organization, rollout events to every member of the rollout's organization; they interleave with results; ignore types you do not handle.
       operationId: sse
       responses:
         "200":
@@ -7677,6 +8238,16 @@ components:
       required:
       - request_id
       type: object
+    Account:
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+      required:
+      - id
+      - name
+      type: object
     ActiveAlert:
       properties:
         app_id:
@@ -8405,6 +8976,26 @@ components:
       - response_types
       - token_endpoint_auth_method
       type: object
+    CloudflarePayload:
+      properties:
+        server_id:
+          type: string
+      required:
+      - server_id
+      type: object
+    CloudflareZone:
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        status:
+          type: string
+      required:
+      - id
+      - name
+      - status
+      type: object
     CodeResponse:
       properties:
         code:
@@ -8545,6 +9136,26 @@ components:
       - server_id
       - app_id
       type: object
+    ConnectRequest:
+      properties:
+        account_id:
+          description: One of the accounts an earlier call answered, when the token
+            sees several.
+          type: string
+        token:
+          description: A Cloudflare API token that may edit the account's Cloudflare
+            Tunnels and the DNS of its zones. Stored encrypted; no route answers it.
+          type: string
+      required:
+      - token
+      type: object
+    ConnectResult:
+      properties:
+        accounts:
+          items:
+            $ref: '#/components/schemas/Account'
+          type: array
+      type: object
     ConnectedApp:
       properties:
         client_name:
@@ -8568,6 +9179,58 @@ components:
       - is_loopback
       - created_at
       - last_used_at
+      type: object
+    ConnectionView:
+      properties:
+        account_name:
+          type: string
+        can_connect:
+          type: boolean
+        connected:
+          type: boolean
+        error:
+          type: string
+        publications:
+          items:
+            $ref: '#/components/schemas/Publication'
+          type:
+          - array
+          - "null"
+        state:
+          type: string
+        zones:
+          items:
+            $ref: '#/components/schemas/CloudflareZone'
+          type:
+          - array
+          - "null"
+        zones_at:
+          format: date-time
+          type:
+          - "null"
+          - string
+      required:
+      - connected
+      - state
+      - error
+      - account_name
+      - zones
+      - zones_at
+      - publications
+      - can_connect
+      type: object
+    ConnectorView:
+      properties:
+        connections:
+          type: integer
+        container:
+          type: string
+        error:
+          type: string
+      required:
+      - container
+      - connections
+      - error
       type: object
     ContainerStatus:
       properties:
@@ -8689,7 +9352,9 @@ components:
           type: object
         hosts:
           description: Hostnames, each routed to an http expose entry (<service>:<port>)
-            of the template; each must be covered by a domain registered on the server.
+            of the template; with via cloudflare it is published through the connected
+            Cloudflare account, any other must be covered by a domain registered on
+            the server.
           items:
             $ref: '#/components/schemas/InstanceHostInput'
           type: array
@@ -8825,6 +9490,48 @@ components:
           type: string
       required:
       - name
+      type: object
+    DNSRecord:
+      properties:
+        comment:
+          type: string
+        content:
+          type: string
+        id:
+          type: string
+        modified_on:
+          type: string
+        name:
+          type: string
+        proxied:
+          type: boolean
+        type:
+          type: string
+      required:
+      - id
+      - type
+      - name
+      - content
+      - comment
+      - proxied
+      - modified_on
+      type: object
+    DNSRecordInput:
+      properties:
+        comment:
+          type: string
+        content:
+          type: string
+        id:
+          type: string
+        modified_on:
+          type: string
+        name:
+          type: string
+        proxied:
+          type: boolean
+        type:
+          type: string
       type: object
     DeclaredCommand:
       properties:
@@ -9182,6 +9889,23 @@ components:
       - container
       - port
       - protocol
+      type: object
+    DisconnectRequest:
+      properties:
+        force:
+          description: Forget the account without removing anything at Cloudflare.
+          type: boolean
+      type: object
+    DisconnectResponse:
+      properties:
+        left:
+          items:
+            type: string
+          type:
+          - array
+          - "null"
+      required:
+      - left
       type: object
     Disk:
       properties:
@@ -9856,6 +10580,16 @@ components:
           - "null"
       required:
       - storages
+      type: object
+    HostnameCheck:
+      properties:
+        reason:
+          type: string
+        usable:
+          type: boolean
+      required:
+      - usable
+      - reason
       type: object
     IDRequest:
       properties:
@@ -10685,6 +11419,16 @@ components:
         - properties:
             payload:
               $ref: '#/components/schemas/InboxPayload'
+      - anyOf:
+        - not:
+            properties:
+              type:
+                const: cloudflare
+            required:
+            - type
+        - properties:
+            payload:
+              $ref: '#/components/schemas/CloudflarePayload'
       properties:
         error:
           type: string
@@ -10702,6 +11446,7 @@ components:
             - command_run: #/components/schemas/CommandRunPayload
             - server_settings: #/components/schemas/ServerSettingsPayload
             - inbox: #/components/schemas/InboxPayload
+            - cloudflare: #/components/schemas/CloudflarePayload
         ref:
           type: string
         status:
@@ -11067,6 +11812,68 @@ components:
       required:
       - public_key
       type: object
+    Publication:
+      properties:
+        app_id:
+          type: string
+        conflict:
+          items:
+            $ref: '#/components/schemas/DNSRecord'
+          type:
+          - array
+          - "null"
+        error:
+          type: string
+        hostname:
+          type: string
+        releasable:
+          type: boolean
+        server_id:
+          type: string
+        status:
+          type: string
+      required:
+      - hostname
+      - app_id
+      - server_id
+      - status
+      - error
+      - conflict
+      - releasable
+      type: object
+    PublicationsView:
+      properties:
+        connected:
+          type: boolean
+        connector:
+          $ref: '#/components/schemas/ConnectorView'
+        publications:
+          items:
+            $ref: '#/components/schemas/Publication'
+          type:
+          - array
+          - "null"
+        state:
+          type: string
+      required:
+      - connected
+      - state
+      - publications
+      - connector
+      type: object
+    PublishHostnameRequest:
+      properties:
+        app_id:
+          type: string
+        hostname:
+          type: string
+        server_id:
+          type: string
+      required:
+      - server_id
+      - app_id
+      - hostname
+      type: object
     RegisterRequest:
       properties:
         email:
@@ -11124,6 +11931,13 @@ components:
       required:
       - address
       type: object
+    ReleaseHostnameRequest:
+      properties:
+        hostname:
+          type: string
+      required:
+      - hostname
+      type: object
     ReloadRequest:
       properties:
         app_ids:
@@ -11157,6 +11971,25 @@ components:
       required:
       - app_id
       - name
+      type: object
+    ReplaceRecordsRequest:
+      properties:
+        hostname:
+          type: string
+        records:
+          description: The records in the way exactly as get-publications showed them
+            (conflict).
+          items:
+            $ref: '#/components/schemas/DNSRecordInput'
+          type:
+          - array
+          - "null"
+        server_id:
+          type: string
+      required:
+      - server_id
+      - hostname
+      - records
       type: object
     RequestView:
       properties:
@@ -11290,6 +12123,13 @@ components:
           type: string
         variable_id:
           type: string
+      type: object
+    RetryRequest:
+      properties:
+        server_id:
+          type: string
+      required:
+      - server_id
       type: object
     RevisionInfo:
       properties:

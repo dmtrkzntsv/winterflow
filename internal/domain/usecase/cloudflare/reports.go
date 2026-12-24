@@ -25,6 +25,7 @@ const allPorts = 0
 // of a tunnel that is not the server's, and acknowledging held ports on a
 // server with no tunnel. Those leave on a goroutine of their own.
 func (u *UseCase) OnState(ctx context.Context, serverID string, st command.TunnelState) {
+	process := ctx // what is sent outlives this call, not the process
 	ctx, cancel := context.WithTimeout(ctx, stateTimeout)
 	defer cancel()
 	info, err := u.serverOrg(ctx, serverID)
@@ -54,13 +55,14 @@ func (u *UseCase) OnState(ctx context.Context, serverID string, st command.Tunne
 	} else if offline(before, u.now()) {
 		u.notify(ctx, info.OrgID, serverID) // it is back
 	}
-	if err := u.answer(ctx, serverID, st); err != nil {
+	if err := u.answer(ctx, process, serverID, st); err != nil {
 		u.d.Log.Error("cloudflare: answer a report", "error", err, "server_id", serverID)
 	}
 }
 
-// answer does what a stored report asks for besides a pass.
-func (u *UseCase) answer(ctx context.Context, serverID string, st command.TunnelState) error {
+// answer does what a stored report asks for besides a pass. What it sends ends
+// with process.
+func (u *UseCase) answer(ctx, process context.Context, serverID string, st command.TunnelState) error {
 	t, err := u.d.Repo.GetTunnel(ctx, serverID)
 	stored := err == nil
 	if err != nil && !errors.Is(err, model.ErrNotFound) {
@@ -95,7 +97,7 @@ func (u *UseCase) answer(ctx context.Context, serverID string, st command.Tunnel
 		}
 	}
 	if req != (command.TunnelSetRequest{}) {
-		u.send(serverID, req)
+		u.send(process, serverID, req)
 	}
 	return nil
 }
@@ -170,9 +172,10 @@ func (u *UseCase) published(ctx context.Context, t model.CloudflareTunnel) (bool
 	return slices.ContainsFunc(claims, func(h model.CloudflareHostname) bool { return !h.Removing && h.Port != 0 }), err
 }
 
-// send sends one tunnel.set off the caller's goroutine. One at a time per
-// server: a report that comes meanwhile is repeated within a minute.
-func (u *UseCase) send(serverID string, req command.TunnelSetRequest) {
+// send sends one tunnel.set off the caller's goroutine, which ends with ctx.
+// One at a time per server: a report that comes meanwhile is repeated within a
+// minute.
+func (u *UseCase) send(ctx context.Context, serverID string, req command.TunnelSetRequest) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.sending[serverID] {
@@ -185,7 +188,7 @@ func (u *UseCase) send(serverID string, req command.TunnelSetRequest) {
 			delete(u.sending, serverID)
 			u.mu.Unlock()
 		}()
-		if err := u.tunnelSet(context.Background(), serverID, req); err != nil {
+		if err := u.tunnelSet(ctx, serverID, req); err != nil {
 			u.d.Log.Warn("cloudflare: tunnel.set", "error", err, "server_id", serverID)
 		}
 	}()

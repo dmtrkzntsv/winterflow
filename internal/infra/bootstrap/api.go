@@ -65,6 +65,7 @@ func BootstrapAPI(ctx context.Context, log *logger.Logger, cfg *config.ServerCon
 	deps.HubJoin = hubjoin.New(deps.HubTokenRepository, deps.HubCertRepository, users, signer, registry, nil)
 	deps.AgentHub = agenthub.New(servers, registry, deps.HubPicker, deps.HubCertRepository, log)
 	StartRollouts(ctx, deps)
+	StartCloudflare(ctx, deps)
 	StartCatalog(ctx, deps)
 	return deps
 }

@@ -25,7 +25,7 @@ type deleteDomainInput struct {
 
 func (t *tools) domains(s *sdk.Server) {
 	add(s, "list_domains", "The domains registered on a server, each with its TLS mode and the apps using it. "+
-		"Every ingress hostname must be covered by one.", readOnly, t.listDomains)
+		"Every ingress hostname without via: \"cloudflare\" must be covered by one.", readOnly, t.listDomains)
 	add(s, "create_domain", "Register a domain on a server (or change its TLS mode), so apps there can route "+
 		"hostnames it covers. An uploaded certificate is set in the Winterflow UI.", nil, t.createDomain)
 	add(s, "delete_domain", "Remove a domain registration; refused while an app uses it.",

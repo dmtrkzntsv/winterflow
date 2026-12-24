@@ -157,6 +157,9 @@ type eventSink struct {
 	// settings, when set, keeps the API's copy of each agent's settings
 	// current from the agent.settings events and the registrations.
 	settings settingsEvents
+	// tunnels, when set, takes what agents report of their Cloudflare
+	// tunnels.
+	tunnels tunnelEvents
 	// monitor is what each agent last said of its monitoring.
 	monitor monitorFlags
 }
@@ -221,6 +224,12 @@ func (f *monitorFlags) len() int {
 type settingsEvents interface {
 	event(ctx context.Context, serverID string, ev command.AgentSettingsEvent)
 	connected(ctx context.Context, serverID string, features map[string]bool, removedProblems bool)
+}
+
+// tunnelEvents is the Cloudflare hook of the event sink
+// (cloudflare.UseCase). It must not wait for Cloudflare or an agent.
+type tunnelEvents interface {
+	OnState(ctx context.Context, serverID string, st command.TunnelState)
 }
 
 // runsEvents are the command history hooks of the event sink (runsSync).
@@ -365,6 +374,18 @@ func (s *eventSink) handle(ctx context.Context, ev bus.EventMessage) {
 			s.runs.event(ctx, ev.ServerID, run)
 		}
 		return
+	case bus.EventTunnelState:
+		// Not a liveness signal: it says what the apps want published and
+		// what the connector serves.
+		var st command.TunnelState
+		if err := json.Unmarshal(ev.Payload, &st); err != nil {
+			s.log.Warn("failed to decode tunnel.state event", "server_id", ev.ServerID, "error", err)
+			return
+		}
+		if s.tunnels != nil {
+			s.tunnels.OnState(ctx, ev.ServerID, st)
+		}
+		return
 	case bus.EventAgentSettings:
 		// Not a status signal: the liveness cache is left alone.
 		s.agentSettings(ctx, ev, now)
@@ -500,7 +521,7 @@ func (s *eventSink) sweep(ctx context.Context, cache *status.Cache, now time.Tim
 // liveness, capabilities, status), updating the in-memory status cache and the
 // DB, and pushing transitions over SSE. It also runs the expiry sweeper. It is
 // the API's consumer of events:<region>.
-func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, serverRepo port.ServerRepository, nm port.NotificationManager, cfg *config.ServerConfig, log *logger.Logger, indexSync serverSync, vars varsDriver, ms metricsStore, latest *metrics.LatestStore, alerts alertObserver, runs runsEvents, settings settingsEvents) {
+func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, serverRepo port.ServerRepository, nm port.NotificationManager, cfg *config.ServerConfig, log *logger.Logger, indexSync serverSync, vars varsDriver, ms metricsStore, latest *metrics.LatestStore, alerts alertObserver, runs runsEvents, settings settingsEvents, tunnels tunnelEvents) {
 	sink := &eventSink{
 		cache:    cache,
 		store:    serverRepo,
@@ -512,6 +533,7 @@ func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, 
 		alerts:   alerts,
 		runs:     runs,
 		settings: settings,
+		tunnels:  tunnels,
 	}
 	if !cfg.IsStandalone() {
 		sink.known = newKnownServers(serverRepo).known

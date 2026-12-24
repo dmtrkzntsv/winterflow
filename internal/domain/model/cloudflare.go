@@ -19,6 +19,9 @@ type CloudflareZone struct {
 	Status string `json:"status"`
 }
 
+// Usable: Cloudflare serves the zone, so a hostname can be published on it.
+func (z CloudflareZone) Usable() bool { return z.Status == cloudflareZoneActive }
+
 // cloudflareZoneActive is the status of a zone Cloudflare serves.
 const cloudflareZoneActive = "active"
 
@@ -132,7 +135,7 @@ func ZoneFor(zones []CloudflareZone, hostname string) (z CloudflareZone, reason 
 	levels := 0
 	for _, c := range zones {
 		name := strings.ToLower(c.Name)
-		if c.Status != cloudflareZoneActive || len(name) <= len(z.Name) {
+		if !c.Usable() || len(name) <= len(z.Name) {
 			continue
 		}
 		if host == name {

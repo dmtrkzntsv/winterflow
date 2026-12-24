@@ -412,3 +412,27 @@ func TestAgentSettingsEventReachesTheWatch(t *testing.T) {
 		t.Fatalf("liveness = %v", got)
 	}
 }
+
+type tunnelHook struct{ states []command.TunnelState }
+
+func (h *tunnelHook) OnState(_ context.Context, _ string, st command.TunnelState) {
+	h.states = append(h.states, st)
+}
+
+// tunnel.state reaches the Cloudflare usecase decoded, and is no status
+// signal.
+func TestTunnelStateEventIsNoLivenessSignal(t *testing.T) {
+	rec := &recorder{}
+	sink, cache := newTestSink(rec, []string{"alice"})
+	hook := &tunnelHook{}
+	sink.tunnels = hook
+	ctx := context.Background()
+	sink.handle(ctx, bus.EventMessage{ServerID: "srv-1", Kind: bus.EventTunnelState, Payload: []byte(`{"epoch":1,"seq":2,"held":[20001]}`)})
+	sink.handle(ctx, bus.EventMessage{ServerID: "srv-1", Kind: bus.EventTunnelState, Payload: []byte(`{"epoch":`)})
+	if len(hook.states) != 1 || hook.states[0].Seq != 2 || len(hook.states[0].Held) != 1 {
+		t.Fatalf("states = %+v", hook.states)
+	}
+	if got := cache.ServerLiveness("srv-1", time.Now()); rec.count() != 0 || got == status.LivenessOnline {
+		t.Fatalf("%d notifications, liveness %v", rec.count(), got)
+	}
+}

@@ -28,6 +28,8 @@ func TestMain(m *testing.M) {
 		"ENCRYPTION_KEY": "contract-secret",
 		"WEB_URL":        "http://127.0.0.1",
 		"AGENT_DATA_DIR": tmp,
+		// Nothing listens there: only an env with WithCloudflare has one.
+		"CLOUDFLARE_API_URL": "http://127.0.0.1:1/client/v4",
 	} {
 		os.Setenv(k, v)
 	}

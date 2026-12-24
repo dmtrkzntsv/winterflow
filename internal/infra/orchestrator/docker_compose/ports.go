@@ -134,7 +134,7 @@ func (r *Repository) syncPorts(appID, dir string, entries []xwinterflow.Expose, 
 			return fmt.Errorf("%w: %s: port %d is used by the app %s", ErrPortTaken, e.ID(), pin.Host, r.appName(r.appDataDir(other), other))
 		}
 		if name, held := r.heldLocked(pin.Host, appID, e.ID()); held {
-			return r.errPortHeldLocked(e.ID(), pin.Host, name)
+			return r.errPortHeldLocked(appID, e.ID(), pin.Host, name)
 		}
 		if used[pin.Host] {
 			return fmt.Errorf("%w: two entries are pinned to port %d", model.ErrPortsInvalid, pin.Host)

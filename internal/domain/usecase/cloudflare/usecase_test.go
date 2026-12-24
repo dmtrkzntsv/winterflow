@@ -512,6 +512,9 @@ func TestDisconnectWithRefusedToken(t *testing.T) {
 	e.deps.Box = nil
 	_, err = New(e.deps).Disconnect(e.ctx(), org1, false)
 	refusedWith(t, err, "disconnect anyway", "ENCRYPTION_KEY")
+	if err := New(e.deps).RefreshZones(e.ctx(), org1); !errors.Is(err, errTokenLost) {
+		t.Errorf("refresh = %v", err)
+	}
 	if strings.Contains(err.Error(), "no longer accepts") {
 		t.Errorf("Cloudflare is blamed: %v", err)
 	}

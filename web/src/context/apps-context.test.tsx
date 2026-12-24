@@ -202,6 +202,26 @@ describe("AppsProvider apps", () => {
     await waitUntil(() => expect(result.current.apps).toHaveLength(2));
     expect(result.current.apps.map((a) => a.templateId)).toEqual(["t1", undefined]);
   });
+
+  it("drops a deleted app also when the read after the delete fails", async () => {
+    const app = { server_id: "srv-1", name: "shop", version: "1", icon: "", color: "", created_at: "" };
+    let deleted = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/v1/app/get-apps?"))
+          return deleted ? json(500, {}) : json(200, { data: { apps: [{ ...app, id: "a1" }, { ...app, id: "a2" }] } });
+        if (url.includes("delete-app")) deleted = true;
+        return json(202, { data: { request_id: "r1" } });
+      }),
+    );
+    const { result } = renderHook(() => useApps(), { wrapper });
+    await waitUntil(() => expect(result.current.apps).toHaveLength(2));
+    waitFor.mockResolvedValueOnce({ status: 0, payload: {} });
+    await act(() => result.current.remove("a1"));
+    expect(result.current.apps.map((a) => a.id)).toEqual(["a2"]);
+  });
 });
 
 describe("AppsProvider and the kept histories", () => {

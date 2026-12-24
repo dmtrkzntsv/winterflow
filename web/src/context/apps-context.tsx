@@ -418,6 +418,8 @@ export function AppsProvider({ children }: { children: ReactNode }) {
       );
       forgetRevisions(appId, { gone: true });
       clearDeployFailure(appId);
+      // A read that fails after the delete keeps the last list: drop the app.
+      setApps((prev) => prev.filter((a) => a.id !== appId));
       const res = payload as
         | { warnings?: string[]; volumes_deleted?: boolean; backups_deleted?: boolean }
         | undefined;

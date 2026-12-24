@@ -366,9 +366,14 @@ func TestHeldPortStaysWithItsEntry(t *testing.T) {
 	mustSave(t, r, "app-1", tunnelCompose, viaIngress("blog.example.com"))
 	r.TunnelApps()
 	_, err := r.saveWithoutDeploy(exposePayload("app-1", adminCompose, `"ports":{"admin:9000/http":{"host":31000,"pinned":true}}`))
-	if !errors.Is(err, ErrPortTaken) {
+	if !errors.Is(err, ErrPortTaken) || !strings.Contains(err.Error(), "port 31000 belongs to web:8080/http of this app") ||
+		!strings.Contains(err.Error(), "save with another port for admin:9000/http first") {
 		t.Fatalf("pin: %v", err)
 	}
+	// What the refusal says to do works.
+	mustSave(t, r, "app-1", adminCompose, "")
+	r.SetHeldPorts(nil)
+	mustSave(t, r, "app-1", adminCompose, `"ports":{"admin:9000/http":{"host":31000,"pinned":true}}`)
 }
 
 // Rolling back to a revision that had the port gives it another one.

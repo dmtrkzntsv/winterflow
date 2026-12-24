@@ -1,10 +1,186 @@
-# Exposing apps with Cloudflare Tunnel
+# Publishing apps with Cloudflare Tunnel
 
-Run `cloudflared` as a regular winterflow app in front of the embedded Caddy
-ingress. No port forwarding, no public IP, no inbound 80/443 on the host —
-ideal for a homelab. TLS terminates at the Cloudflare edge; the tunnel carries
-traffic to Caddy over an encrypted outbound connection, and Caddy fans out to
-your apps by hostname.
+A Cloudflare Tunnel puts an app on your domain without an open port, a public
+IP or Winterflow's ingress. Your server connects out to Cloudflare, and
+visitors reach the app through that connection.
+
+```
+browser ──TLS──> Cloudflare ──tunnel──> winterflow-cloudflared (on your server)
+                                              │ http://127.0.0.1:<the app's port>
+                                              ▼
+                                           your app
+```
+
+Winterflow can do the whole setup for you. The [manual setup](#by-hand) is
+further down, for what the built-in way does not cover.
+
+## The built-in way
+
+You connect your Cloudflare account once. After that you publish an app from
+its own settings: Winterflow creates one tunnel per server and the DNS records,
+runs `cloudflared` as the container `winterflow-cloudflared`, and removes all
+of it when nothing uses it any more.
+
+### 1. Create an API token
+
+In Cloudflare: **My Profile → API Tokens → Create Token → Create Custom
+Token**. Give it these three permissions:
+
+| Scope   | Permission        | Access |
+| ------- | ----------------- | ------ |
+| Account | Cloudflare Tunnel | Edit   |
+| Zone    | DNS               | Edit   |
+| Zone    | Zone              | Read   |
+
+Limit the token to the account and to the domains you want to publish on.
+
+### 2. Connect the account
+
+In Winterflow: **Settings → Organization → Cloudflare**, paste the token and
+connect. If a permission is missing, the message names it. A missing Edit
+permission may only show when you publish the first address.
+
+Winterflow stores the token encrypted and never sends it to a server. It needs
+`ENCRYPTION_KEY` to be set; the installers set it.
+
+### 3. Publish an app
+
+Open the app: **Configuration → Domains**, add an address, choose
+**Cloudflare Tunnel**, type a name, pick the domain and the service and port it
+leads to, and save. Leave the name empty to use the domain itself.
+
+The row shows how far it got:
+
+| State            | Meaning |
+| ---------------- | ------- |
+| Publishing       | The tunnel or the DNS record is being made. |
+| Connecting       | The server is connecting to Cloudflare. |
+| Live             | Visitors can reach the app. |
+| Needs your OK    | The name already has a DNS record. |
+| Not published    | The app has the address, but it is not published. Press **Publish**. |
+| Server is offline | Winterflow goes on when the server is back. |
+| An error         | The text says what to do. **Retry** tries again at once. |
+
+Winterflow never changes a DNS record it did not make without asking. With
+**Needs your OK** you see the records in the way, and **Replace** puts the
+tunnel's record in their place. The old records are not restored when you
+unpublish.
+
+To unpublish, remove the address from the app, or delete the app. To move an
+address to another app, remove it from the first one, wait until it is gone,
+then add it to the second.
+
+### What it does not cover
+
+- 32-bit ARM servers. Cloudflare publishes its image for amd64 and arm64 only.
+- Rootless Docker.
+- Redirects on a tunnel address.
+- Names more than one level below the domain: `blog.example.com` works,
+  `a.blog.example.com` does not, since Cloudflare's free certificate would not
+  cover it.
+- Wildcard names, and tcp or udp apps.
+- Cloudflare Access, WAF and cache settings, and several Cloudflare accounts.
+
+Tunnels you made by hand keep working; Winterflow does not touch them.
+
+### What to know about security
+
+- **Tunnel traffic skips Winterflow's request limit.** It does not pass the
+  ingress. Set rate limits in Cloudflare if you need them. Your app sees the
+  visitor's address in the `CF-Connecting-IP` header.
+- **Your Cloudflare account can reach local ports.** The tunnel's routes are
+  stored at Cloudflare and `cloudflared` runs on the server's own network, so
+  whoever controls the account could point a name at any port that listens on
+  `127.0.0.1`. Protect the account with two-factor sign-in.
+- A server cannot publish a name by itself. Only an address a signed-in user
+  saved is published.
+
+### If it stays on Connecting
+
+Allow outgoing connections to port 7844, both TCP and UDP. Other problems with
+the connector, such as an image that could not be pulled, show in the Inbox and
+on the Cloudflare settings page. A container of your own named
+`winterflow-cloudflared` is never touched; rename it.
+
+After you remove an address, Winterflow keeps its port reserved until
+Cloudflare no longer points at it. A save that gives that port to another app
+is refused until then.
+
+### Disconnecting, removing and uninstalling
+
+**Disconnect** on the settings page removes every tunnel and DNS record
+Winterflow made, then forgets the token. Your apps keep their addresses and are
+published again when you connect again. If the token no longer works,
+**Disconnect anyway** forgets it all and lists what you have to remove at
+Cloudflare by hand.
+
+Uninstalling Winterflow does not clean up Cloudflare. Do it in this order:
+
+- **One machine (standalone):** disconnect Cloudflare, wait until the page
+  shows no connection, then run `install.sh --uninstall` or `--purge`.
+- **A server with the agent:** remove the server in Winterflow, wait until the
+  settings page no longer lists its addresses, then run
+  `install-agent.sh --uninstall` or `--purge`.
+
+Both installers also remove the `winterflow-cloudflared` container, as does
+`install-agent.sh --reenroll`. After a re-enrollment the machine is a new
+server: publish its apps again with **Publish**.
+
+If you uninstalled first, delete by hand in Cloudflare the DNS records with the
+comment `Managed by Winterflow (...)` and the tunnels named `winterflow-...`
+that belong to that server.
+
+If you downgrade a server's agent to a version without tunnel support, its
+addresses stop working until you update it again. Avoid rolling an app back on
+such an agent: a wildcard domain registered for the ingress could then serve a
+tunnel address.
+
+### Checklist for a first run with a real account
+
+The built-in way has been tested against a stand-in for Cloudflare, not against
+Cloudflare itself. Run this once with a real account and a test domain, and
+report what differs.
+
+1. **Permission names.** The token page offers the three permissions under the
+   names in the table above.
+2. **Missing permission.** A token without DNS Edit is refused, or fails at the
+   first publish, with a message that names the permission.
+3. **Publish.** `test.example.com` becomes Live. Cloudflare shows one tunnel
+   `winterflow-...` and a proxied CNAME with the comment
+   `Managed by Winterflow (...)`, 16 letters and digits.
+4. **Exact name filters.** With a record `mytest.example.com` already there,
+   publishing `test.example.com` reports no conflict and leaves that record
+   alone. A second address on the same server makes no second tunnel.
+5. **Comment filter.** In the API, listing DNS records with `comment.exact` set
+   to that comment returns that record only. Winterflow reads the comment back
+   and does not depend on the filter.
+6. **Existing record.** Create an A record `shop.example.com`, then publish that
+   name. The row says **Needs your OK** and shows the record, not an error.
+7. **Replace (batch call).** Give the name an A and an AAAA record and press
+   **Replace**. Exactly one record remains, the tunnel's CNAME. That the call
+   is all or nothing cannot be provoked by hand; report a name left with part
+   of the old records.
+8. **A record created during a publish.** Winterflow expects the error codes
+   81053, 81057 or 81058 then. To see Cloudflare's code, create a CNAME through
+   the API for a name that already has a record.
+9. **Delete with connections (`cascade=true`).** Unpublish the last address of
+   a server: the tunnel disappears. Then, with a separate agent: publish again,
+   stop the agent service (its connector keeps running) and remove the server
+   in Winterflow. The tunnel still disappears.
+10. **Deleted tunnel.** Delete the tunnel in Cloudflare by hand. After the next
+    change to an address, or within a day, Winterflow makes a new one.
+11. **Deleted record.** Delete a record by hand. It is back within a day.
+12. **Revoked token.** Revoke the token, then publish. The page asks you to
+    connect again, and nothing is removed.
+13. **Disconnect.** No tunnel and no record of Winterflow's remains.
+
+## By hand
+
+This way runs `cloudflared` as a regular Winterflow app in front of the
+embedded Caddy ingress. You make the tunnel and its hostnames yourself. Use it
+for what the built-in way does not cover, such as a 32-bit ARM server, a
+wildcard name or the Winterflow UI itself. TLS ends at Cloudflare; the tunnel
+carries traffic to Caddy, and Caddy fans out to your apps by hostname.
 
 ```
 browser ──TLS──> Cloudflare edge ──tunnel──> cloudflared (winterflow app)
@@ -16,12 +192,12 @@ browser ──TLS──> Cloudflare edge ──tunnel──> cloudflared (winter
                                              your apps
 ```
 
-## 1. Create the tunnel
+### 1. Create the tunnel
 
 In the Cloudflare Zero Trust dashboard: **Networks → Tunnels → Create a
 tunnel** (remotely managed). Copy the tunnel token.
 
-## 2. Create a `cloudflared` app in winterflow
+### 2. Create a `cloudflared` app in winterflow
 
 Compose file:
 
@@ -45,7 +221,7 @@ The `extra_hosts` entry is required on Linux: it maps
 `host.docker.internal` to the docker host so the container can reach the
 Caddy ingress that runs inside the winterflow agent process.
 
-## 3. Route public hostnames to Caddy
+### 3. Route public hostnames to Caddy
 
 In the tunnel's **Public Hostnames**, point each hostname at the same origin:
 
@@ -62,7 +238,7 @@ routes by hostname from there. A wildcard hostname (`*.example.com`) also
 works; add the wildcard CNAME pointing at `<tunnel-id>.cfargotunnel.com`
 to your DNS zone yourself.
 
-## 4. Turn on the ingress and add the domain with TLS off
+### 4. Turn on the ingress and add the domain with TLS off
 
 In **Settings → Server · {name} → Domains**, turn on **Use ingress** in the
 Ingress section at the top and save; the proxy starts at once, no restart
@@ -73,7 +249,7 @@ Cloudflare already terminates TLS at the edge; with no inbound 80/443,
 Let's Encrypt issuance can't complete behind a tunnel, so winterflow serves
 these hostnames over plain HTTP only and never asks for a certificate.
 
-## 5. Configure app domains in winterflow
+### 5. Configure app domains in winterflow
 
 On each app's page, under **Configuration → Domains**, add the hostname
 (pick the domain from the suggestions and type the label) and set the
@@ -82,7 +258,7 @@ upstream port to the app's published host port. The row shows the
 the address as **Behind your proxy** (its link opens `https://`). An
 unknown hostname under the wildcard answers a plain 404.
 
-## 6. Let the rate limiter see real visitors
+### 6. Let the rate limiter see real visitors
 
 The ingress throttles per client IP (**Requests per second per visitor** and
 **Burst** under **Advanced** in the Ingress section). Behind the tunnel every
@@ -133,7 +309,7 @@ separated by commas, at most 200):
 173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,141.101.64.0/18,108.162.192.0/18,190.93.240.0/20,188.114.96.0/20,197.234.240.0/22,198.41.128.0/17,162.158.0.0/15,104.16.0.0/13,104.24.0.0/14,172.64.0.0/13,131.0.72.0/22,2400:cb00::/32,2606:4700::/32,2803:f800::/32,2405:b500::/32,2405:8100::/32,2a06:98c0::/29,2c0f:f248::/32
 ```
 
-## Notes
+### Notes
 
 - Because nothing binds public 80/443, winterflow can run unprivileged:
   set `INGRESS_HTTP_PORT=8081` in the server's environment (for example —

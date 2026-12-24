@@ -56,8 +56,11 @@
 #                    user (winterflow) unless --user says otherwise.
 #   --dry-run        Print the unit/config that would be written and exit
 #                    without changing anything. Does not require root.
-#   --uninstall      Stop and remove the service, binary, and unit file.
-#                    Config and data are kept; remove them manually.
+#   --uninstall      Stop and remove the service, binary, and unit file, and
+#                    the Cloudflare Tunnel connector container, if Winterflow
+#                    made one. Config and data are kept; remove them manually.
+#                    The tunnel and DNS records at Cloudflare stay: disconnect
+#                    Cloudflare in the web UI first.
 #   --purge          Like --uninstall, but also delete the config, all data
 #                    (database, certs, deployed app repos), logs, and the
 #                    service user — unless it is a real login account, which
@@ -380,6 +383,39 @@ JSON
 }
 # --- end shared ---
 
+# --- shared: connector ---
+remove_connector() {
+    # The agent's Cloudflare tunnel connector is a container of its own, so it
+    # outlives the service: remove it, when its label says Winterflow made it.
+    # Call it once the service stopped, which would make it again. Never fails
+    # and never hangs: without an answer from Docker it says so and goes on.
+    local name="winterflow-cloudflared" label="dev.winterflow.tunnel" out id
+    local unsure="could not ask Docker about the container winterflow-cloudflared (the Cloudflare Tunnel connector); if it is there with the label dev.winterflow.tunnel, remove it with: docker rm -f winterflow-cloudflared"
+    command -v docker >/dev/null 2>&1 || return 0
+    if ! out="$(timeout -k 5 20 docker container inspect --format '{{.Id}} {{json .Config.Labels}}' "$name" 2>&1)"; then
+        case "$out" in
+            *[Nn]"o such container"*) ;;
+            *) warn "$unsure" ;;
+        esac
+        return 0
+    fi
+    out="${out##*$'\n'}" # docker may print warnings first
+    id="${out%% *}"
+    case "$out" in
+        *"\"${label}\":"*) ;;
+        *) warn "keeping the container ${name}: it has no ${label} label, so Winterflow did not create it."
+           return 0 ;;
+    esac
+    if [ "$DRY_RUN" -eq 1 ]; then
+        log "Would remove the Cloudflare Tunnel connector (container ${name})."
+    elif timeout -k 5 60 docker rm -f "$id" >/dev/null 2>&1; then
+        log "Removed the Cloudflare Tunnel connector (container ${name})."
+    else
+        warn "could not remove the container ${name}; remove it with: docker rm -f ${name}"
+    fi
+}
+# --- end shared ---
+
 # --- shared: limits ---
 default_cpu_quota() {
     # Leave one core of headroom so orchestration bursts (docker compose,
@@ -635,6 +671,12 @@ main() {
     fi
 
     if [ "$UNINSTALL" -eq 1 ]; then
+        if [ "$DRY_RUN" -eq 1 ]; then
+            log "Dry run: would stop and remove the ${SERVICE_NAME} service and binary, changing nothing now."
+            [ "$PURGE" -eq 0 ] || echo "Would also delete ${CONFIG_DIR}, ${DATA_DIR}, the logs and the service user."
+            remove_connector
+            exit 0
+        fi
         if [ "$PURGE" -eq 1 ]; then
             # Piped stdin means the confirm below cannot actually ask anyone —
             # never let an irreversible purge default to yes.
@@ -649,6 +691,7 @@ main() {
         fi
         log "Uninstalling ${SERVICE_NAME} service"
         systemctl disable --now "$SERVICE_NAME" 2>/dev/null || true
+        remove_connector
         rm -f "$UNIT_FILE" "$BINARY_DEST"
         systemctl daemon-reload
         log "Removed service and binary."

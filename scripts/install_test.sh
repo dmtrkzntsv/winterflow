@@ -257,6 +257,95 @@ fi
 rm -rf "$mig_tmp"
 assert_contains "rerun reconciles a kept env file" "$(cat "$INSTALL_SH")" 'reconcile_encryption_key "$ENV_FILE"'
 
+# --- the Cloudflare tunnel connector ------------------------------------------
+
+# Stub docker (CONNECTOR says what has the connector's name), systemctl and rm,
+# so no run here reaches this machine's daemon, services or files.
+ct="$(mktemp -d)"
+mkdir -p "$ct/bin"
+cat > "$ct/bin/docker" <<'STUB'
+#!/bin/sh
+echo "docker $*" >> "$CALLS"
+[ "$1 $2" = "container inspect" ] || exit 0
+case "${CONNECTOR:-}" in
+    ours)    echo 'abc123 {"dev.winterflow.tunnel":"tunnel-1"}' ;;
+    foreign) echo 'def456 {"com.example":"dev.winterflow.tunnel"}' ;;
+    down)    echo 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.' >&2; exit 1 ;;
+    *)       echo 'Error response from daemon: No such container: winterflow-cloudflared' >&2; exit 1 ;;
+esac
+STUB
+printf '#!/bin/sh\necho "systemctl $*" >> "$CALLS"\n' > "$ct/bin/systemctl"
+printf '#!/bin/sh\necho "rm $*" >> "$CALLS"\n' > "$ct/bin/rm"
+chmod +x "$ct/bin"/*
+
+# ct_run CONNECTOR SCRIPT [args] -> CT_OUT, CT_CALLS, CT_STATUS
+ct_run() {
+    local connector="$1"; shift
+    : > "$ct/calls"
+    CT_STATUS=0
+    CT_OUT="$(PATH="$ct/bin:$PATH" CALLS="$ct/calls" CONNECTOR="$connector" bash "$@" </dev/null 2>&1)" || CT_STATUS=$?
+    CT_CALLS="$(cat "$ct/calls")"
+}
+
+# The helper on its own (install-agent.sh carries the same block).
+helper="$(awk '$0 == "# --- shared: connector ---" {on=1} on {print} on && $0 == "# --- end shared ---" {on=0}' "$INSTALL_SH")"
+printf '%s\n' 'set -euo pipefail' 'log() { echo "log: $*"; }' 'warn() { echo "warn: $*" >&2; }' 'DRY_RUN=${DRY:-0}' \
+    "$helper" 'remove_connector' 'echo returned' > "$ct/helper.sh"
+
+ct_run ours "$ct/helper.sh"
+assert_contains "connector ours: removed by id" "$CT_CALLS" "docker rm -f abc123"
+assert_contains "connector ours: says so" "$CT_OUT" "Removed the Cloudflare Tunnel connector"
+DRY=1 ct_run ours "$ct/helper.sh"
+assert_contains "connector ours, dry run: says so" "$CT_OUT" "Would remove the Cloudflare Tunnel connector"
+assert_not_contains "connector ours, dry run: not removed" "$CT_CALLS" "docker rm"
+ct_run foreign "$ct/helper.sh"
+assert_contains "connector without the label: one line says why it stays" "$CT_OUT" "keeping the container winterflow-cloudflared"
+assert_not_contains "connector without the label: never removed" "$CT_CALLS" "docker rm"
+ct_run "" "$ct/helper.sh"
+[ "$CT_OUT" = returned ] && pass "no connector: nothing said" || fail "no connector: nothing said" "$CT_OUT"
+assert_not_contains "no connector: nothing removed" "$CT_CALLS" "docker rm"
+ct_run down "$ct/helper.sh"
+assert_contains "docker down: says it could not ask" "$CT_OUT" "could not ask Docker"
+assert_contains "docker down: goes on" "$CT_OUT" "returned"
+assert_not_contains "docker down: nothing removed" "$CT_CALLS" "docker rm"
+printf '#!/bin/sh\nexit 124\n' > "$ct/bin/timeout"; chmod +x "$ct/bin/timeout"
+ct_run ours "$ct/helper.sh"
+assert_contains "docker hangs: says it could not ask" "$CT_OUT" "could not ask Docker"
+assert_contains "docker hangs: goes on" "$CT_OUT" "returned"
+command rm -f "$ct/bin/timeout"
+assert_contains "docker calls are bounded" "$helper" "timeout -k"
+mkdir -p "$ct/empty"
+no_docker="$(PATH="$ct/empty" "$BASH" "$ct/helper.sh" 2>&1)" || fail "no docker: succeeds" "exit $?"
+[ "$no_docker" = returned ] && pass "no docker: nothing to do" || fail "no docker: nothing to do" "$no_docker"
+
+# --uninstall and --purge, dry: nothing but the question to Docker.
+for flag in --uninstall --purge; do
+    ct_run ours "$INSTALL_SH" --dry-run "$flag"
+    [ "$CT_STATUS" -eq 0 ] && pass "dry $flag exits 0" || fail "dry $flag exits 0" "$CT_STATUS: $CT_OUT"
+    assert_contains "dry $flag: connector would be removed" "$CT_OUT" "Would remove the Cloudflare Tunnel connector"
+    assert_not_contains "dry $flag: no service touched" "$CT_CALLS" "systemctl"
+    assert_not_contains "dry $flag: nothing deleted" "$CT_CALLS" "rm "
+    ct_run foreign "$INSTALL_SH" --dry-run "$flag"
+    assert_contains "dry $flag: a foreign container stays" "$CT_OUT" "keeping the container winterflow-cloudflared"
+done
+
+# A real --uninstall with the stubs: the service stops first (a running one
+# would make the container again). Not as root: rm above is only a stub.
+if [ "$(id -u)" -ne 0 ]; then
+    real_id="$(command -v id)"
+    printf '#!/bin/sh\n[ "$1" = "-u" ] && [ $# -eq 1 ] && { echo 0; exit 0; }\nexec "%s" "$@"\n' "$real_id" > "$ct/bin/id"
+    chmod +x "$ct/bin/id"
+    ct_run ours "$INSTALL_SH" --uninstall
+    [ "$CT_STATUS" -eq 0 ] && pass "--uninstall exits 0" || fail "--uninstall exits 0" "$CT_STATUS: $CT_OUT"
+    order="$(grep -oE '^(systemctl disable|docker rm)' <<<"$CT_CALLS" | tr '\n' ',')"
+    [ "$order" = "systemctl disable,docker rm," ] && pass "--uninstall: connector removed after the service stopped" \
+        || fail "--uninstall: connector removed after the service stopped" "$CT_CALLS"
+    ct_run down "$INSTALL_SH" --uninstall
+    [ "$CT_STATUS" -eq 0 ] && pass "--uninstall with Docker down exits 0" || fail "--uninstall with Docker down exits 0" "$CT_STATUS: $CT_OUT"
+    command rm -f "$ct/bin/id"
+fi
+command rm -rf "$ct"
+
 # Dry run must not require root and must not write anything.
 if [ "$(id -u)" -ne 0 ]; then
     pass "dry-run ran without root"

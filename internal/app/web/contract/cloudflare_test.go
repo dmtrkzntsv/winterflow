@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -65,10 +66,15 @@ var cfTiming = cloudflare.Timing{Tick: 50 * time.Millisecond, RetryMin: 50 * tim
 
 func newCFEnv(t *testing.T) *cfEnv {
 	t.Helper()
+	return newCFEnvTiming(t, cfTiming)
+}
+
+func newCFEnvTiming(t *testing.T, timing cloudflare.Timing) *cfEnv {
+	t.Helper()
 	fake := cftest.New(t) // before the env: its worker stops first
 	fake.AddZone("example.com")
 	fake.AddZone("example.org")
-	e := newEnv(t, bootstrap.WithCloudflare(fake.URL(), cfTiming))
+	e := newEnv(t, bootstrap.WithCloudflare(fake.URL(), timing))
 	ce := &cfEnv{env: e, cf: fake, owner: e.claim(t)}
 	ce.sid = ce.owner.serverID(t)
 	ta := &tunnelAgent{e: e, cf: fake, sid: ce.sid, keyDir: t.TempDir(), port: 20000,
@@ -435,6 +441,93 @@ func TestCloudflareConnectAndPublish(t *testing.T) {
 	answer(t, owner.post(t, "/api/v1/cloudflare/retry", hcloudflare.RetryRequest{ServerID: ce.sid}).expect(t, http.StatusOK), nil)
 }
 
+// TestCloudflareWithoutTick: what a user or an agent changes is handled at
+// once, not at the worker's next look.
+func TestCloudflareWithoutTick(t *testing.T) {
+	t.Parallel()
+	timing := cfTiming
+	timing.Tick = time.Hour
+	ce := newCFEnvTiming(t, timing)
+	ce.connect(t)
+	app := ce.publish(t, "", "Blog", "blog.example.com")
+	ce.waitStatus(t, "blog.example.com", cloudflare.StatusLive)
+	ce.wantRecord(t, "blog.example.com")
+	ce.publish(t, app, "Blog")
+	ce.waitStatus(t, "blog.example.com", "")
+	if recs := ce.named("blog.example.com"); len(recs) != 0 {
+		t.Fatalf("records after unpublishing = %+v", recs)
+	}
+}
+
+// TestCloudflareBadAPIURL: an address that is no good stops nothing else, and
+// no token goes anywhere, Cloudflare's own API included.
+func TestCloudflareBadAPIURL(t *testing.T) {
+	t.Parallel()
+	const badURL = "http://cloudflare.example.com/client/v4"
+	e := newEnv(t, bootstrap.WithCloudflare(badURL, cfTiming))
+	owner := e.claim(t)
+	if e.deps.Cloudflare == nil || e.deps.TunnelClaims() == nil {
+		t.Fatal("no Cloudflare usecase")
+	}
+	r := answer(t, owner.do(t, fromIP("203.0.113.8", post("/api/v1/cloudflare/connect", hcloudflare.ConnectRequest{Token: "cftest-token"}))).
+		expect(t, http.StatusBadRequest), nil)
+	if !strings.Contains(string(r.Body), "CLOUDFLARE_API_URL is not usable") || strings.Contains(string(r.Body), "example.com") {
+		t.Fatalf("connect = %s", r.Body)
+	}
+	owner.succeed(t, saveVia(owner.serverID(t), "", "Plain"), nil)
+}
+
+func TestCloudflareConnectLimited(t *testing.T) {
+	t.Parallel()
+	ce := newCFEnv(t)
+	try := fromIP("203.0.113.9", post("/api/v1/cloudflare/connect", hcloudflare.ConnectRequest{Token: "cftest-token-wrong"}))
+	for range 40 {
+		if r := answer(t, ce.owner.do(t, try), nil); r.Status == http.StatusTooManyRequests {
+			return
+		} else if r.Status != http.StatusBadRequest {
+			t.Fatalf("connect = %d %s", r.Status, r.Body)
+		}
+	}
+	t.Fatal("40 tokens in a row and no 429")
+}
+
+func TestCloudflareRefreshLimited(t *testing.T) {
+	t.Parallel()
+	ce := newCFEnv(t)
+	ce.connect(t)
+	status := make([]int, 60) // at once: a refresh may take longer than the limiter's refill
+	var wg sync.WaitGroup
+	for i := range status {
+		wg.Go(func() { status[i] = ce.owner.post(t, "/api/v1/cloudflare/refresh-domains", nil).Status })
+	}
+	wg.Wait()
+	if !slices.Contains(status, http.StatusOK) || !slices.Contains(status, http.StatusTooManyRequests) {
+		t.Fatalf("60 refreshes at once = %v, want some 200 and some 429", status)
+	}
+}
+
+// TestCloudflareWithoutEncryptionKey: a token could not be stored, so none is
+// taken. Not parallel: it changes the environment.
+func TestCloudflareWithoutEncryptionKey(t *testing.T) {
+	t.Setenv("ENCRYPTION_KEY", "")
+	t.Setenv("JWT_SECRET", "")
+	ce := newCFEnv(t)
+	var asked atomic.Bool
+	ce.cf.OnRequest(func(string, string) { asked.Store(true) })
+	r := answer(t, ce.owner.get(t, "/api/v1/cloudflare/get-connection", nil).expect(t, http.StatusOK), nil)
+	if !strings.Contains(string(r.Body), `"can_connect":false`) {
+		t.Fatalf("get-connection = %s", r.Body)
+	}
+	r = answer(t, ce.owner.do(t, ce.connectCall(ce.cf.Token, "")).expect(t, http.StatusBadRequest), nil)
+	if !strings.Contains(string(r.Body), "ENCRYPTION_KEY") || asked.Load() {
+		t.Fatalf("connect = %s, Cloudflare asked: %v", r.Body, asked.Load())
+	}
+	text, isErr := callTool(t, ce.owner.pat(t), "list_cloudflare_domains", map[string]any{})
+	if isErr || !strings.Contains(text, "ENCRYPTION_KEY") {
+		t.Fatalf("list_cloudflare_domains = %s", text)
+	}
+}
+
 func TestCloudflareChooseAccount(t *testing.T) {
 	t.Parallel()
 	ce := newCFEnv(t)
@@ -752,6 +845,11 @@ func TestMCPListCloudflareDomains(t *testing.T) {
 		len(v.Domains) != 2 || v.Domains[0].Name != "example.com" || !v.Domains[0].Usable {
 		t.Fatalf("connected = %+v", v)
 	}
+	ce.cf.Revoke()
+	answer(t, ce.owner.post(t, "/api/v1/cloudflare/refresh-domains", nil).expect(t, http.StatusBadRequest), nil)
+	if v := list(agent); v.State != "unauthorized" || !strings.Contains(v.Hint, "connects the Cloudflare account again") {
+		t.Fatalf("refused token = %+v", v)
+	}
 	stranger, _ := ce.foreignClient(t)
 	if v := list(stranger.pat(t)); v.Connected || len(v.Domains) != 0 {
 		t.Fatalf("another organization sees %+v", v)
@@ -803,6 +901,17 @@ func TestMCPSaveAppVia(t *testing.T) {
 	if !isErr || !strings.Contains(text, `via: "cloudflare"`) {
 		t.Fatalf("save_app with a secret request = %s", text)
 	}
+	// A redirect for the name takes the site off as well.
+	for _, args := range []map[string]any{
+		{"domains": []map[string]any{}, "redirects": []map[string]any{{"domain": "blog.example.com", "to": "https://www.example.org", "code": 301}}},
+		{"domains": []map[string]any{{"domain": "www.example.com", "upstream_port": 8080}},
+			"redirects": []map[string]any{{"domain": "blog.example.com", "path": "/old", "to": "https://www.example.org", "code": 301}}},
+	} {
+		text, isErr = callTool(t, agent, "save_app", map[string]any{"server_id": ce.sid, "app_id": saved.AppID, "name": "Blog", "ingress": args})
+		if !isErr || !strings.Contains(text, "Nothing was saved") || !strings.Contains(text, `via: "cloudflare"`) {
+			t.Fatalf("save_app with a redirect = %s", text)
+		}
+	}
 	// Another hostname through the ingress is fine beside it.
 	if text, isErr = save(saved.AppID, map[string]any{"domain": "blog.example.com", "upstream_port": 8080, "via": "cloudflare"},
 		map[string]any{"domain": "www.example.com", "upstream_port": 8080}); isErr {
@@ -811,8 +920,40 @@ func TestMCPSaveAppVia(t *testing.T) {
 	// In the UI leaving it out is how a user switches back.
 	raw := json.RawMessage(`{"ingress":{"domains":[{"domain":"blog.example.com","upstream_port":8080}]}}`)
 	ce.owner.succeed(t, post("/api/v1/app/save-app", happ.SaveAppRequest{ServerID: ce.sid, App: model.App{ID: saved.AppID, Name: "Blog"}, Config: raw}), nil)
+	// Before the agent's next report too, which still names it.
+	if text, isErr = save(saved.AppID, map[string]any{"domain": "blog.example.com", "upstream_port": 8080}); isErr {
+		t.Fatalf("save_app right after the switch = %s", text)
+	}
 	ce.waitStatus(t, "blog.example.com", "")
 	if text, isErr = save(saved.AppID, map[string]any{"domain": "blog.example.com", "upstream_port": 8080}); isErr {
 		t.Fatalf("save_app after the switch = %s", text)
 	}
+}
+
+// TestMCPSaveAppViaRefused: a save the agent refused keeps its hostname, but
+// published nothing, and a client that tries again without via is told so.
+func TestMCPSaveAppViaRefused(t *testing.T) {
+	t.Parallel()
+	ce := newCFEnv(t)
+	ce.connect(t)
+	app := ce.publish(t, "", "Blog")
+	ce.agent.on(command.TypeAppSave, func(json.RawMessage) reply { return reply{Err: "no space left"} })
+	agent := ce.owner.pat(t)
+	save := func(via string) (string, bool) {
+		return callTool(t, agent, "save_app", map[string]any{"server_id": ce.sid, "app_id": app, "name": "Blog",
+			"ingress": map[string]any{"domains": []map[string]any{{"domain": "blog.example.com", "upstream_port": 8080, "via": via}}}})
+	}
+	if text, isErr := save("cloudflare"); !isErr || !strings.Contains(text, "no space left") {
+		t.Fatalf("refused save = %s", text)
+	}
+	text, isErr := save("")
+	if !isErr || strings.Contains(text, "is published") || !strings.Contains(text, "has not reached its server") ||
+		!strings.Contains(text, `via: "cloudflare"`) || !strings.Contains(text, "Nothing was saved") {
+		t.Fatalf("retry without via = %s", text)
+	}
+	ce.agent.on(command.TypeAppSave, ce.ta.save)
+	if text, isErr := save("cloudflare"); isErr {
+		t.Fatalf("retry with via = %s", text)
+	}
+	ce.waitStatus(t, "blog.example.com", cloudflare.StatusLive)
 }

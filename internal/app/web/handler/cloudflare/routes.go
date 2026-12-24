@@ -69,7 +69,8 @@ type RetryRequest struct {
 }
 
 // Routes is the Cloudflare handler's slice of the route table. connect takes
-// a credential and calls Cloudflare with it, so it sits behind g.AuthLimit.
+// a credential and calls Cloudflare with it, so it sits behind g.AuthLimit;
+// refresh-domains calls Cloudflare each time: g.UserLimit.
 func (h *Handler) Routes(g api.Guards) []api.Route {
 	bad := []int{http.StatusBadRequest}
 	onServer := []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound}
@@ -90,7 +91,9 @@ func (h *Handler) Routes(g api.Guards) []api.Route {
 		},
 		{
 			Method: http.MethodPost, Path: "/api/v1/cloudflare/refresh-domains", Handler: h.RefreshDomains, Auth: api.User,
-			Summary: "Read the account's domains from Cloudflare again", Tag: "cloudflare", Errors: bad,
+			Middleware: []api.Middleware{g.UserLimit},
+			Summary:    "Read the account's domains from Cloudflare again", Tag: "cloudflare",
+			Errors: []int{http.StatusBadRequest, http.StatusTooManyRequests},
 		},
 		{
 			Method: http.MethodPost, Path: "/api/v1/cloudflare/disconnect", Handler: h.Disconnect, Auth: api.User,

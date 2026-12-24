@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 
 	"winterflow/internal/domain/port"
 	"winterflow/internal/domain/usecase/cloudflare"
@@ -15,6 +16,9 @@ import (
 // cloudflareTokenPurpose separates the API tokens' key from the other uses of
 // ENCRYPTION_KEY. Changing it makes every stored token unreadable.
 const cloudflareTokenPurpose = "cloudflare api token"
+
+// errCloudflareURL answers every call while CLOUDFLARE_API_URL is no good.
+var errCloudflareURL = errors.New("the address in CLOUDFLARE_API_URL is not usable")
 
 // StartCloudflare starts the worker that makes and removes tunnels and DNS
 // records: one per API process, any number of them share the work through a
@@ -32,6 +36,8 @@ func WithCloudflare(url string, t cloudflare.Timing) CoreOption {
 
 // newCloudflare builds the usecase the routes, the app saves, the events sink
 // and the worker share. Without ENCRYPTION_KEY no account can be connected.
+// With an unusable CLOUDFLARE_API_URL every call to Cloudflare is refused:
+// the rest of Winterflow runs, and no token goes to another address.
 func newCloudflare(r repos, conn *db.DB, d port.CommandDispatcher, nm port.NotificationManager, o coreOptions, cfg *config.ServerConfig, log *logger.Logger) *cloudflare.UseCase {
 	url := o.cloudflareURL
 	if url == "" {
@@ -39,7 +45,8 @@ func newCloudflare(r repos, conn *db.DB, d port.CommandDispatcher, nm port.Notif
 	}
 	client, err := cf.New(url)
 	if err != nil {
-		log.Fatalf("CLOUDFLARE_API_URL: %v", err)
+		log.Error("CLOUDFLARE_API_URL is not usable; nothing can be published through Cloudflare until it is corrected", "error", err)
+		client = cf.Refusing(errCloudflareURL)
 	}
 	box, err := secretbox.NewFor(cfg.GetEncryptionKey().Value, cloudflareTokenPurpose)
 	if err != nil {

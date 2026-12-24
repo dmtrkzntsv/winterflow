@@ -88,9 +88,13 @@ type Rule struct {
 
 // Client calls one Cloudflare API. Safe for concurrent use.
 type Client struct {
-	base string
-	http *http.Client
+	base    string
+	http    *http.Client
+	refusal error // every call's answer, when set
 }
+
+// Refusing is a client that asks nothing: every call answers err.
+func Refusing(err error) *Client { return &Client{refusal: err} }
 
 // New makes the client of the API at baseURL.
 func New(baseURL string) (*Client, error) {
@@ -404,6 +408,9 @@ type envelope struct {
 // answers the listing's page count. Anything but a GET is a change: when
 // it may have been made and the answer does not say, the error is Uncertain.
 func (c *Client) do(ctx context.Context, token, method, path string, query url.Values, in, out any) (int, error) {
+	if c.refusal != nil {
+		return 0, c.refusal
+	}
 	write := method != http.MethodGet
 	unknown := func(err error) error {
 		if write {

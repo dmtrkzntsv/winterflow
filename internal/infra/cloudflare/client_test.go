@@ -552,3 +552,18 @@ func TestFindTunnelNeedsTheListing(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+// Refusing calls nothing, and says of no change that it may have been made.
+func TestRefusing(t *testing.T) {
+	why := errors.New("not configured")
+	c := cloudflare.Refusing(why)
+	ctx := context.Background()
+	_, zones := c.Zones(ctx, "token")
+	_, create := c.CreateTunnel(ctx, "token", "acc", "name")
+	for name, err := range map[string]error{"read": zones, "create": create, "delete": c.DeleteTunnel(ctx, "token", "acc", "id")} {
+		var uncertain cloudflare.Uncertain
+		if !errors.Is(err, why) || errors.As(err, &uncertain) {
+			t.Errorf("%s = %v", name, err)
+		}
+	}
+}

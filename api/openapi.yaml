@@ -3166,6 +3166,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "429":
+          content:
+            text/plain:
+              schema:
+                type: string
+          description: Too Many Requests
       security:
       - bearer: []
       - cookie: []

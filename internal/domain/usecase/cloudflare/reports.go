@@ -73,6 +73,13 @@ func (u *UseCase) answer(ctx context.Context, serverID string, st command.Tunnel
 	if err := u.nudge(ctx, serverID, t, st); err != nil {
 		return err
 	}
+	if waitsForAgent(t.Error) && t.WantRev == t.DoneRev {
+		// The same report as before the silence changes nothing by itself.
+		if err := u.d.Repo.Bump(ctx, serverID); err != nil {
+			return err
+		}
+		u.wakeWorker()
+	}
 	var req command.TunnelSetRequest
 	if st.TunnelID != "" && st.TunnelID != t.TunnelID {
 		req.Remove = st.TunnelID

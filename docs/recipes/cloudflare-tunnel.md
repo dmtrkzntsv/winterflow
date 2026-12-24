@@ -45,7 +45,7 @@ show when you publish the first address. If Cloudflare later refuses the token,
 the page says so: live addresses stay live, and **Replace token** lets you go
 on.
 
-Winterflow stores the token encrypted and never sends it to a server. It needs
+Winterflow stores the token encrypted and never sends it to your app servers. It needs
 `ENCRYPTION_KEY` to be set; the installers set it.
 
 ### 3. Publish an app

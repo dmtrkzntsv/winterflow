@@ -124,7 +124,13 @@ type CloudflareHostname struct {
 	Conflict []DNSRecord
 	Replace  []DNSRecord
 	Error    string
+	// UpdatedAt is read only: every write sets it.
+	UpdatedAt time.Time
 }
+
+// GraceEnded reports whether the app may lose the claim with its server's
+// next report: it was saved without the hostname, or rolled back.
+func (h CloudflareHostname) GraceEnded() bool { return h.ClaimedAt.Unix() <= 0 }
 
 // ZoneFor is the longest active zone that is hostname or its parent by exactly
 // one label: Cloudflare's free certificate covers no deeper name. reason is

@@ -1118,7 +1118,7 @@ func TestSetHostname(t *testing.T) {
 		AppID: appB, ServerID: srv3, Port: 5, Removing: true, ClaimedAt: t0.Add(time.Hour), Replace: []model.DNSRecord{{ID: "y"}}}
 	must(t, r.SetHostname(ctx, l, h))
 	want := model.CloudflareHostname{OrgID: org1, Hostname: blog, ServerID: srv1, AppID: appA, ClaimedAt: t0, Port: 20001,
-		ZoneID: "z1", CreateID: "c1", RecordID: "r1", State: model.HostnameConflict, Conflict: h.Conflict, Error: "bad"}
+		ZoneID: "z1", CreateID: "c1", RecordID: "r1", State: model.HostnameConflict, Conflict: h.Conflict, Error: "bad", UpdatedAt: t0}
 	if got := host(t, r, srv1, blog); !reflect.DeepEqual(*got, want) {
 		t.Fatalf("claim = %+v\nwant %+v", *got, want)
 	}

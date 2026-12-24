@@ -3,16 +3,22 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
+	"winterflow/internal/domain/port"
 )
 
 const tunnelConfig = `{"name":"demo","ingress":{"domains":[{"domain":"blog.example.com","upstream_port":8088,"via":"cloudflare"}],"redirects":[]}}`
 
 func TestCheckSaveTunnelNeedsNoRegistration(t *testing.T) {
 	uc := newDomainsUseCase(&recordingDispatcher{}, newFakeServerDomains())
+	uc.tunnels = &fakeTunnels{}
 	check := func(cfg string) error {
 		_, err := uc.CheckSave(context.Background(), "srv-1", model.App{Name: "demo"}, command.AppPayload{Config: []byte(cfg)}, false)
 		return err
@@ -37,5 +43,168 @@ func TestCheckSaveTunnelHostnameNotGrandfathered(t *testing.T) {
 		command.AppPayload{Config: ingressWith("blog.example.com", "")}, false)
 	if !errors.Is(err, model.ErrDomainNotCovered) {
 		t.Fatalf("err = %v, want not covered", err)
+	}
+}
+
+// fakeTunnels writes each call down, like the dispatcher it stands beside.
+type fakeTunnels struct {
+	calls                        []string
+	checkErr, claimErr, graceErr error
+}
+
+func (f *fakeTunnels) note(what, serverID, appID string, hostnames []string) {
+	f.calls = append(f.calls, fmt.Sprintf("%s %s %s %v", what, serverID, appID, hostnames))
+}
+
+func (f *fakeTunnels) CheckTunnel(_ context.Context, serverID, appID string, hostnames []string) error {
+	f.note("check", serverID, appID, hostnames)
+	return f.checkErr
+}
+
+func (f *fakeTunnels) ClaimTunnel(_ context.Context, serverID, appID string, hostnames []string) error {
+	f.note("claim", serverID, appID, hostnames)
+	return f.claimErr
+}
+
+func (f *fakeTunnels) EndGraceTunnel(_ context.Context, serverID, appID string, keep []string) error {
+	f.note("grace", serverID, appID, keep)
+	return f.graceErr
+}
+
+func (f *fakeTunnels) Dispatch(_ context.Context, in port.DispatchInput) (string, error) {
+	f.calls = append(f.calls, "send "+string(in.Type))
+	return "req", nil
+}
+
+func newTunnelUseCase() (*UseCase, *fakeTunnels) {
+	f := &fakeTunnels{}
+	uc := newDomainsUseCase(f, newFakeServerDomains())
+	uc.tunnels = f
+	return uc, f
+}
+
+func (f *fakeTunnels) want(t *testing.T, calls ...string) {
+	t.Helper()
+	if !slices.Equal(f.calls, calls) {
+		t.Errorf("calls = %q, want %q", f.calls, calls)
+	}
+	f.calls = nil
+}
+
+func saveTunnel(uc *UseCase, config string, draft bool, gate func(context.Context) error) (string, error) {
+	appID, _, err := uc.SaveAppGated(context.Background(), "u", "srv-1", model.App{ID: "app-1", Name: "demo"},
+		command.AppPayload{Config: []byte(config)}, draft, nil, gate)
+	return appID, err
+}
+
+func TestSaveClaimsBeforeDispatch(t *testing.T) {
+	const hosts = " srv-1 app-1 [blog.example.com]"
+	for _, draft := range []bool{false, true} {
+		uc, f := newTunnelUseCase()
+		if _, err := saveTunnel(uc, tunnelConfig, draft, nil); err != nil {
+			t.Fatal(err)
+		}
+		f.want(t, "check"+hosts, "grace"+hosts, "claim"+hosts, "send app.save")
+	}
+
+	// The last hostname is dropped by a save that has none.
+	uc, f := newTunnelUseCase()
+	if _, err := saveTunnel(uc, `{"name":"demo"}`, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.want(t, "grace srv-1 app-1 []", "send app.save")
+
+	// What a template instance uses claims too, for the id a new app got.
+	checked, err := uc.CheckSave(context.Background(), "srv-1", model.App{Name: "demo"}, command.AppPayload{Config: []byte(tunnelConfig)}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := uc.DispatchSave(context.Background(), "u", checked, nil); err != nil {
+		t.Fatal(err)
+	}
+	hostsNew := " srv-1 " + checked.AppID() + " [blog.example.com]"
+	f.want(t, "check"+hostsNew, "grace"+hostsNew, "claim"+hostsNew, "send app.save")
+}
+
+func TestFailedClaimSendsNothing(t *testing.T) {
+	refused := model.Rejected("held")
+	for name, set := range map[string]func(f *fakeTunnels){
+		"check": func(f *fakeTunnels) { f.checkErr = refused },
+		"grace": func(f *fakeTunnels) { f.graceErr = refused },
+		"claim": func(f *fakeTunnels) { f.claimErr = refused },
+	} {
+		uc, f := newTunnelUseCase()
+		set(f)
+		gated := false
+		// Nothing was sent, so what the gate would mark sent stays usable
+		// and no app id is answered.
+		appID, err := saveTunnel(uc, tunnelConfig, false, func(context.Context) error { gated = true; return nil })
+		if !errors.Is(err, refused) || appID != "" || gated {
+			t.Errorf("%s: app %q, gate %v, err %v", name, appID, gated, err)
+		}
+		if slices.Contains(f.calls, "send app.save") {
+			t.Errorf("%s: the save was sent", name)
+		}
+	}
+}
+
+func TestTunnelHostnameWithoutTunnelsIsRefused(t *testing.T) {
+	uc := newDomainsUseCase(&recordingDispatcher{}, newFakeServerDomains())
+	if _, err := saveTunnel(uc, tunnelConfig, false, nil); !errors.Is(err, model.ErrRejected) {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := saveTunnel(uc, `{"name":"demo"}`, false, nil); err != nil {
+		t.Fatalf("a save without one: %v", err)
+	}
+}
+
+func TestRollbackEndsGraceBeforeDispatch(t *testing.T) {
+	uc, f := newTunnelUseCase()
+	if _, err := uc.RollbackApp(context.Background(), "u", "srv-1", "app-1", "abc"); err != nil {
+		t.Fatal(err)
+	}
+	f.want(t, "grace srv-1 app-1 []", "send app.rollback")
+	f.graceErr = errors.New("database")
+	if _, err := uc.RollbackApp(context.Background(), "u", "srv-1", "app-1", "abc"); err == nil {
+		t.Fatal("rolled back")
+	}
+	f.want(t, "grace srv-1 app-1 []")
+}
+
+// flakyDeletes fails the first fails deletes.
+type flakyDeletes struct {
+	noopAppRepo
+	fails, calls int
+}
+
+func (f *flakyDeletes) DeleteApp(context.Context, string, string) error {
+	if f.calls++; f.calls <= f.fails {
+		return errors.New("database is busy")
+	}
+	return nil
+}
+
+// Deleting the app's row is also what unpublishes its hostnames, and nothing
+// else would.
+func TestDeleteAppRowIsRetried(t *testing.T) {
+	for fails, want := range map[int]int{0: 1, 1: 2, 2: 3, 99: 1 + len(deleteRetryPauses)} {
+		synctest.Test(t, func(t *testing.T) {
+			repo, disp := &flakyDeletes{fails: fails}, &captureDispatcher{}
+			uc := newTestUseCase(disp)
+			uc.repo = repo
+			if _, err := uc.DeleteApp(context.Background(), "u", "srv-1", "app-1", false, false); err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			disp.last.OnResult(port.CommandResult{Success: true})
+			if time.Since(start) != 0 {
+				t.Error("the result handler waited")
+			}
+			time.Sleep(time.Hour)
+			synctest.Wait()
+			if repo.calls != want {
+				t.Errorf("%d failures: %d deletes, want %d", fails, repo.calls, want)
+			}
+		})
 	}
 }

@@ -126,3 +126,16 @@ type CloudflareRepository interface {
 	DeleteHostname(ctx context.Context, l Lease, hostname string, wantRev int64) (bool, error)
 	DeleteTunnel(ctx context.Context, l Lease, wantRev int64) (bool, error)
 }
+
+// TunnelClaims is what saving an app needs of the Cloudflare tunnel
+// (*usecase/cloudflare.UseCase). It uses the database only: a save never waits
+// for Cloudflare. Hostnames come lower-cased.
+type TunnelClaims interface {
+	// CheckTunnel says whether the app may publish the hostnames through the
+	// server's tunnel (model.Rejected when not). It changes nothing.
+	CheckTunnel(ctx context.Context, serverID, appID string, hostnames []string) error
+	// ClaimTunnel claims them for the app, all or none.
+	ClaimTunnel(ctx context.Context, serverID, appID string, hostnames []string) error
+	// EndGraceTunnel is CloudflareRepository.EndGrace.
+	EndGraceTunnel(ctx context.Context, serverID, appID string, keep []string) error
+}

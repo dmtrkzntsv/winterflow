@@ -859,11 +859,10 @@ func sameRecords(shown, list []model.DNSRecord) bool {
 	})
 }
 
-// create makes the record in place of old. What replaces something gets a
-// create id of its own: the old one may be on the record it replaces.
+// create makes the record in place of old.
 func (p *pass) create(ctx context.Context, h *model.CloudflareHostname, old []model.DNSRecord) error {
 	fresh := h.CreateID == ""
-	if fresh || len(old) > 0 {
+	if fresh {
 		h.CreateID = newCreateID()
 		if err := p.set(ctx, h); err != nil {
 			return err

@@ -555,6 +555,12 @@ func TestMissingPermissionIsNamed(t *testing.T) {
 	}
 	r.wantStatus(srv1, blog, StatusLive)
 	r.cf.Permit(cftest.PermDNSEdit, true)
+	r.cf.Fail("POST /zones", 1, 403) // may read, not change
+	r.pass(time.Hour)
+	r.round()
+	if h := r.claims(org1)[shop]; h.CreateID != "" || !strings.Contains(h.Error, permDNSEdit) {
+		t.Errorf("claim after a refused create: %+v", h)
+	}
 	r.settle()
 	r.wantLive(srv1, shop, 20002)
 
@@ -1103,5 +1109,126 @@ func TestRecordLikeALostOneIsTheUsers(t *testing.T) {
 	r.settle()
 	if _, ok := r.claims(org1)[shop]; ok || !slices.Equal(r.named(shop), []model.DNSRecord{theirs}) {
 		t.Errorf("claim %v, records %+v", ok, r.named(shop))
+	}
+}
+
+// The routes were written, but nobody knows: going back to the ones before is
+// a change.
+func TestUnknownConfigIsWrittenAgain(t *testing.T) {
+	r := published(t)
+	r.edit(srv1, appA, to(blog, 20009))
+	r.onCloudflare(func(method, path string) {
+		if method == "PUT" {
+			r.onCloudflare(nil)
+			r.cf.DropAnswer("PUT ", 1)
+			r.cf.Fail("GET ", 1, 500)
+		}
+	})
+	r.round()
+	id := r.tunnelRow(srv1).TunnelID
+	if got := rulePorts(r.cf.Config(id)); !slices.Equal(got, []int{20009}) || r.tunnelRow(srv1).Error == "" {
+		t.Fatalf("routed %v, row %+v", got, r.tunnelRow(srv1))
+	}
+	r.edit(srv1, appA, to(blog, 20001))
+	r.settle()
+	r.wantLive(srv1, blog, 20001)
+}
+
+// A hostname that is still routed keeps its claim.
+func TestClaimStaysUntilItsRouteIsGone(t *testing.T) {
+	r := published(t)
+	r.save(srv1, appA, to(blog, 20001), to(shop, 20002))
+	r.settle()
+	r.cf.Fail("PUT ", 1, 500)
+	r.save(srv1, appA, to(blog, 20001))
+	r.round()
+	if h, ok := r.claims(org1)[shop]; !ok || !h.Removing {
+		t.Errorf("claim %+v, %v", h, ok)
+	}
+	r.settle()
+	if _, ok := r.claims(org1)[shop]; ok {
+		t.Error("shop is still there")
+	}
+}
+
+// The claim goes while its record is being made: nobody would remove that.
+func TestRecordOfAVanishedClaimIsRemoved(t *testing.T) {
+	r := published(t)
+	r.save(srv1, appA, to(blog, 20001), to(shop, 20002))
+	r.onCloudflare(func(method, path string) {
+		if method == "POST" && whatOf(path) == "record" {
+			r.onCloudflare(nil)
+			if _, err := r.d.SQL.Exec(`DELETE FROM cloudflare_hostnames WHERE hostname = '` + shop + `'`); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	r.round()
+	if got := r.named(shop); len(got) != 0 {
+		t.Errorf("records %+v", got)
+	}
+}
+
+// The pass that removed the last of a disconnected account ends it itself.
+func TestDisconnectEndsWithItsPass(t *testing.T) {
+	r := published(t)
+	if _, err := r.uc.Disconnect(r.ctx(), org1, false); err != nil {
+		t.Fatal(err)
+	}
+	r.w.look(context.Background()) // no sweep
+	r.w.wait()
+	if c, err := r.uc.connection(r.ctx(), org1); c != nil || err != nil {
+		t.Errorf("connection %+v, %v", c, err)
+	}
+}
+
+func TestMayAck(t *testing.T) {
+	const ours, running, unmanaged = "t1", command.TunnelContainerRunning, command.TunnelContainerUnmanaged
+	claim := func(port int) []model.CloudflareHostname {
+		return []model.CloudflareHostname{{Hostname: blog, AppID: appA, Port: port}}
+	}
+	named, without := publishes(appA, to(blog, 20001)), publishes(appA)
+	for _, tt := range []struct {
+		name      string
+		tunnel    string // the server's
+		reported  string
+		container string
+		held      []int
+		apps      []command.TunnelApp
+		claims    []model.CloudflareHostname
+		given     bool
+		unwritten bool
+		want      bool
+	}{
+		{name: "nothing held", tunnel: ours, reported: ours, container: running},
+		{name: "a free port", tunnel: ours, reported: ours, container: running, held: []int{20005}, want: true},
+		{name: "routes not written", tunnel: ours, reported: ours, container: running, held: []int{20005}, unwritten: true},
+		{name: "no tunnel", held: []int{20005}, want: true},
+		{name: "a stray connector", reported: "t0", container: running, held: []int{20005}},
+		{name: "a stray connector, replaced", tunnel: ours, reported: "t0", container: running, held: []int{20005}, given: true, want: true},
+		{name: "the app has it", tunnel: ours, reported: ours, container: running, held: []int{20005}, apps: []command.TunnelApp{named}, claims: claim(20001), want: true},
+		{name: "a claim keeps the port", tunnel: ours, reported: ours, container: running, held: []int{20001}, apps: []command.TunnelApp{without}, claims: claim(20001)},
+		{name: "a claim of an unreadable app keeps it", tunnel: ours, reported: ours, container: running, held: []int{20001}, claims: claim(20001)},
+		{name: "a claim keeps another", tunnel: ours, reported: ours, container: running, held: []int{20005}, apps: []command.TunnelApp{without}, claims: claim(20001), want: true},
+		{name: "every port, runs", tunnel: ours, reported: ours, container: running, held: []int{0}, want: true},
+		{name: "every port, unmanaged", tunnel: ours, reported: ours, container: unmanaged, held: []int{0}},
+		{name: "every port, nothing runs", tunnel: ours, held: []int{0}},
+		{name: "every port, just given", tunnel: ours, reported: ours, container: unmanaged, held: []int{0}, given: true, want: true},
+		{name: "every port, no tunnel", held: []int{0}, want: true},
+		{name: "every port, a claim out of its app", tunnel: ours, reported: ours, container: running, held: []int{0}, apps: []command.TunnelApp{without}, claims: claim(20001)},
+		{name: "every port, unreadable app, just given", tunnel: ours, reported: ours, container: unmanaged, held: []int{0}, claims: claim(20001), given: true},
+		{name: "every port, unreadable app, runs", tunnel: ours, reported: ours, container: running, held: []int{0}, claims: claim(20001), want: true},
+		{name: "every port, unreadable app, no tunnel", held: []int{0}, claims: claim(20001)},
+	} {
+		p := &pass{knows: true, conn: &model.CloudflareConnection{State: model.CloudflareConnActive,
+			Zones: []model.CloudflareZone{{ID: "z", Name: "example.com", Status: "active"}}}}
+		p.t.TunnelID, p.claims = tt.tunnel, tt.claims
+		p.st = command.TunnelState{TunnelID: tt.reported, Container: tt.container, Held: tt.held, Apps: tt.apps}
+		if !tt.unwritten {
+			p.t.ConfigHash = p.hash(p.rules())
+		}
+		if got := p.mayAck(tt.given); got != tt.want {
+			t.Errorf("%s: %v", tt.name, got)
+		}
 	}
 }

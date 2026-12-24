@@ -42,7 +42,7 @@ func HostCapabilities(diskPath string) map[string]string {
 // and secrets for a run, exec.run events and exec.history. settings_server
 // means the agent knows the backups, monitoring, ports and ingress settings.
 // tunnel means it runs the Cloudflare tunnel connector, on the platforms
-// that has an image for. ingress is whether the proxy runs at registration.
+// cloudflared has an image for. ingress is whether the proxy runs at registration.
 func Features(ingressEnabled bool) map[string]bool {
 	return featuresOn(runtime.GOARCH, ingressEnabled)
 }

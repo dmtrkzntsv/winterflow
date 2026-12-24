@@ -161,8 +161,8 @@ type TunnelService struct {
 	fastUntil         time.Time
 
 	// Only the report loop uses these: the apps as last read, the names of
-	// those that publish, whether all were read, the last event (nil: none sent), and the container's last known
-	// state.
+	// those that publish, whether all were read, the last event (nil: none
+	// sent), and the container's last known state.
 	apps      []command.TunnelApp
 	names     map[string]string
 	allRead   bool

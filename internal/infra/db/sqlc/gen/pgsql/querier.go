@@ -349,6 +349,8 @@ type Querier interface {
 	ListMetricSamples(ctx context.Context, arg ListMetricSamplesParams) ([]MetricSample, error)
 	ListMetricSamplesInRange(ctx context.Context, arg ListMetricSamplesInRangeParams) ([]MetricSample, error)
 	ListNotificationChannels(ctx context.Context, organizationID string) ([]NotificationChannel, error)
+	// ListOrgCloudflareTunnelServers waits for no lock.
+	ListOrgCloudflareTunnelServers(ctx context.Context, orgID string) ([]string, error)
 	// ListOrgFiringAlertStates is an org's firing alerts of enabled rules
 	// with their target names (app_name is '' for server targets).
 	ListOrgFiringAlertStates(ctx context.Context, organizationID string) ([]ListOrgFiringAlertStatesRow, error)
@@ -427,7 +429,7 @@ type Querier interface {
 	// Cloudflare connections, tunnels and hostname claims.
 	//
 	// Locks, in this order: the servers row, apps rows, the tunnel row (several:
-	// by server_id), hostname rows, the connection. The tunnel row is the mutex of a server's
+	// by server_id), the connection, hostname rows. The tunnel row is the mutex of a server's
 	// claims: each writer below that has no lease condition of its own runs in a
 	// transaction that locked it.
 	// LockServerInOrg keeps the server from being deleted until the end of the

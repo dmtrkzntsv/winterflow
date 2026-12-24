@@ -110,6 +110,10 @@ func (pgsqlQuerier) ListDueCloudflareTunnels(ctx context.Context, db backend.DBT
 	return pgsqlgen.New(db).ListDueCloudflareTunnels(ctx, pgsqlgen.ListDueCloudflareTunnelsParams(p))
 }
 
+func (pgsqlQuerier) ListOrgCloudflareTunnelServers(ctx context.Context, db backend.DBTX, orgID string) ([]string, error) {
+	return pgsqlgen.New(db).ListOrgCloudflareTunnelServers(ctx, orgID)
+}
+
 func (pgsqlQuerier) ListServerCloudflareHostnames(ctx context.Context, db backend.DBTX, serverID string) ([]hostnameRow, error) {
 	rows, err := pgsqlgen.New(db).ListServerCloudflareHostnames(ctx, serverID)
 	if err != nil {

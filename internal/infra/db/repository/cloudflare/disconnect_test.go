@@ -193,3 +193,55 @@ func TestDisconnectingOrgs(t *testing.T) {
 	}
 	want(org2)
 }
+
+// The first claim on another server, and its pass, come in between: the forced
+// disconnect has read the org's tunnels, but not yet deleted the connection.
+func TestForceDisconnectFindsNewServer(t *testing.T) {
+	r, d := open(t)
+	if d.Driver != backend.Postgres {
+		t.Skip("one connection on SQLite: nothing runs at once")
+	}
+	ctx := dbtest.Ctx(t)
+	connect(t, r, org1)
+	claim(t, r, srv1, appA, blog, t0)
+	type result struct {
+		left []string
+		err  error
+	}
+	done := make(chan result, 1)
+	h := claimOf(srv3, appB, shop)
+	h.CreateID = "c4"
+	var l port.Lease
+	must(t, d.Tx.WithTx(ctx, func(txCtx context.Context) error {
+		if _, err := r.Claim(txCtx, h, t0); err != nil {
+			return err
+		}
+		var ok bool
+		var err error
+		if l, _, ok, err = r.Acquire(txCtx, srv3, "w", t0, t0.Add(time.Minute)); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		if err := errors.Join(r.SetTunnelIDs(txCtx, l, "c3", ""), r.SetHostname(txCtx, l, h)); err != nil {
+			return err
+		}
+		go func() {
+			left, err := r.ForceDisconnect(ctx, org1)
+			done <- result{left, err}
+		}()
+		waitForLocks(t, d, 1)
+		return nil
+	}))
+	got := <-done
+	if want := []string{"tunnel winterflow-c3", "DNS record " + shop}; got.err != nil || !slices.Equal(got.left, want) {
+		t.Errorf("left = %q, %v, want %q", got.left, got.err, want)
+	}
+	if err := r.SetTunnelIDs(ctx, l, "c3", "t3"); !errors.Is(err, port.ErrLeaseLost) {
+		t.Errorf("the pass was not fenced off: %v", err)
+	}
+	if tn, c := tunnel(t, r, srv3), host(t, r, srv3, shop); tn.CreateID != "" || c.CreateID != "" {
+		t.Errorf("kept %+v and %+v", tn, c)
+	}
+	if _, err := r.GetConnection(ctx, org1); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("connection: %v", err)
+	}
+}

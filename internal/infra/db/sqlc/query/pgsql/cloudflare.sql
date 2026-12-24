@@ -1,7 +1,7 @@
 -- Cloudflare connections, tunnels and hostname claims.
 --
 -- Locks, in this order: the servers row, apps rows, the tunnel row (several:
--- by server_id), hostname rows, the connection. The tunnel row is the mutex of a server's
+-- by server_id), the connection, hostname rows. The tunnel row is the mutex of a server's
 -- claims: each writer below that has no lease condition of its own runs in a
 -- transaction that locked it.
 
@@ -84,6 +84,10 @@ FOR UPDATE;
 SELECT * FROM cloudflare_tunnels WHERE org_id = sqlc.arg(org_id)
 ORDER BY server_id ASC
 FOR UPDATE;
+
+-- ListOrgCloudflareTunnelServers waits for no lock.
+-- name: ListOrgCloudflareTunnelServers :many
+SELECT server_id FROM cloudflare_tunnels WHERE org_id = sqlc.arg(org_id);
 
 -- name: BumpCloudflareTunnel :exec
 UPDATE cloudflare_tunnels SET want_rev = want_rev + 1, next_at = NULL, attempts = 0

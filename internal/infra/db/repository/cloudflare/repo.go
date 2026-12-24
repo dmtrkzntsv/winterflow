@@ -3,7 +3,7 @@
 //
 // The tunnel row is the mutex of its server's claims. Locks are taken in one
 // order everywhere: the servers row, apps rows (both only by callers and
-// Claim), tunnel rows by server id, hostname rows, then the connection.
+// Claim), tunnel rows by server id, the connection, then hostname rows.
 package cloudflare
 
 import (
@@ -90,6 +90,7 @@ type querier interface {
 	ListCloudflareHostnames(ctx context.Context, db backend.DBTX, orgID string) ([]hostnameRow, error)
 	ListDisconnectingCloudflareOrgs(ctx context.Context, db backend.DBTX) ([]string, error)
 	ListDueCloudflareTunnels(ctx context.Context, db backend.DBTX, p listDueTunnelsParams) ([]string, error)
+	ListOrgCloudflareTunnelServers(ctx context.Context, db backend.DBTX, orgID string) ([]string, error)
 	ListServerCloudflareHostnames(ctx context.Context, db backend.DBTX, serverID string) ([]hostnameRow, error)
 	LockCloudflareConnection(ctx context.Context, db backend.DBTX, orgID string) (string, error)
 	LockCloudflareTunnel(ctx context.Context, db backend.DBTX, serverID string) (tunnelRow, error)
@@ -332,20 +333,51 @@ func (r *Repo) DisconnectingOrgs(ctx context.Context) ([]string, error) {
 	return r.q.ListDisconnectingCloudflareOrgs(ctx, r.tx.Querier(ctx))
 }
 
+// errNewTunnel: an org got a tunnel row after its rows were locked.
+var errNewTunnel = errors.New("cloudflare: a new tunnel row")
+
 // ForceDisconnect forgets the org's tunnels, records and connection in one
 // transaction. Raising lease_gen under the tunnel rows' locks fences off a
 // pass that is under way.
+//
+// A server's first claim may add a row after the others were locked, and its
+// pass store a create id there until the connection is deleted. Locking that
+// row then could deadlock with the pass, which waits for the connection (see
+// mayCreate), so it starts over with every row locked. One more round needs one
+// more server published for the first time at that very moment.
 func (r *Repo) ForceDisconnect(ctx context.Context, orgID string) (left []string, err error) {
 	orgID, ok := r.id(orgID)
 	if !ok {
 		return nil, nil
 	}
+	for {
+		left, err = r.forceDisconnect(ctx, orgID)
+		if !errors.Is(err, errNewTunnel) {
+			return left, err
+		}
+	}
+}
+
+func (r *Repo) forceDisconnect(ctx context.Context, orgID string) (left []string, err error) {
 	err = r.tx.WithTx(ctx, func(ctx context.Context) error {
 		left = nil
 		q := r.tx.Querier(ctx)
 		tunnels, err := r.q.LockOrgCloudflareTunnels(ctx, q, orgID)
 		if err != nil {
 			return err
+		}
+		if err := r.q.DeleteCloudflareConnection(ctx, q, orgID); err != nil {
+			return err
+		}
+		// From here on nobody stores a new create id for the org.
+		servers, err := r.q.ListOrgCloudflareTunnelServers(ctx, q, orgID)
+		if err != nil {
+			return err
+		}
+		for _, id := range servers {
+			if !slices.ContainsFunc(tunnels, func(t tunnelRow) bool { return t.ServerID == id }) {
+				return errNewTunnel
+			}
 		}
 		for _, t := range tunnels {
 			switch {
@@ -367,10 +399,7 @@ func (r *Repo) ForceDisconnect(ctx context.Context, orgID string) (left []string
 				left = append(left, "DNS record "+h.Hostname)
 			}
 		}
-		if err := r.q.ForgetCloudflareHostnames(ctx, q, forgetHostnamesParams{UpdatedAt: types.DateTime(r.now()), OrgID: orgID}); err != nil {
-			return err
-		}
-		return r.q.DeleteCloudflareConnection(ctx, q, orgID)
+		return r.q.ForgetCloudflareHostnames(ctx, q, forgetHostnamesParams{UpdatedAt: types.DateTime(r.now()), OrgID: orgID})
 	})
 	return left, err
 }
@@ -976,19 +1005,18 @@ func (r *Repo) SetHostname(ctx context.Context, l port.Lease, h model.Cloudflare
 		if err != nil {
 			return notFound(err)
 		}
+		if err := r.mayCreate(ctx, row.OrgID, stored.CreateID, h.CreateID); err != nil {
+			return err
+		}
 		n, err := r.q.SetCloudflareHostnameResult(ctx, r.tx.Querier(ctx), setHostnameResultParams{
 			ZoneID: cleanText(h.ZoneID), CreateID: h.CreateID, RecordID: cleanText(h.RecordID), State: string(h.State),
 			Conflict: conflict, Error: cleanText(h.Error), UpdatedAt: types.DateTime(r.now()),
 			OrgID: row.OrgID, Hostname: hostname, ServerID: row.ServerID,
 		})
-		if err != nil {
-			return err
-		}
-		if n == 0 {
+		if err == nil && n == 0 {
 			return model.ErrNotFound
 		}
-		// Last, for the order of the locks; a refusal rolls the write back.
-		return r.mayCreate(ctx, row.OrgID, stored.CreateID, h.CreateID)
+		return err
 	})
 }
 

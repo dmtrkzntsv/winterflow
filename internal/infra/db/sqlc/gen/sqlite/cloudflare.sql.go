@@ -526,6 +526,34 @@ func (q *Queries) ListDueCloudflareTunnels(ctx context.Context, arg ListDueCloud
 	return items, nil
 }
 
+const listOrgCloudflareTunnelServers = `-- name: ListOrgCloudflareTunnelServers :many
+SELECT server_id FROM cloudflare_tunnels WHERE org_id = ?1
+`
+
+// ListOrgCloudflareTunnelServers waits for no lock.
+func (q *Queries) ListOrgCloudflareTunnelServers(ctx context.Context, orgID string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listOrgCloudflareTunnelServers, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var server_id string
+		if err := rows.Scan(&server_id); err != nil {
+			return nil, err
+		}
+		items = append(items, server_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listServerCloudflareHostnames = `-- name: ListServerCloudflareHostnames :many
 SELECT org_id, hostname, server_id, app_id, claimed_at, port, removing, zone_id, create_id, record_id, state, "conflict", "replace", error, updated_at FROM cloudflare_hostnames WHERE server_id = ?1 ORDER BY hostname ASC
 `
@@ -673,7 +701,7 @@ type LockServerInOrgParams struct {
 // Cloudflare connections, tunnels and hostname claims.
 //
 // Locks (Postgres), in this order: the servers row, apps rows, the tunnel row (several:
-// by server_id), hostname rows, the connection. The tunnel row is the mutex of a server's
+// by server_id), the connection, hostname rows. The tunnel row is the mutex of a server's
 // claims: each writer below that has no lease condition of its own runs in a
 // transaction that locked it.
 // LockServerInOrg keeps the server from being deleted until the end of the

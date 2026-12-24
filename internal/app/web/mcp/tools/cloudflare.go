@@ -15,7 +15,7 @@ import (
 // (*cfuc.UseCase).
 type Cloudflare interface {
 	Connection(ctx context.Context, orgID string) (cfuc.ConnectionView, error)
-	ClaimedBy(ctx context.Context, serverID, appID string) ([]string, error)
+	ClaimedBy(ctx context.Context, serverID, appID string) ([]cfuc.AppClaim, error)
 }
 
 // cloudflarePublishing is d's Cloudflare usecase, or a nil interface (never a

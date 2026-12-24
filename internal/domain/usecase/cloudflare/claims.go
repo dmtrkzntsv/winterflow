@@ -243,8 +243,16 @@ func (u *UseCase) Publish(ctx context.Context, orgID, serverID, appID, hostname 
 	return u.claimAll(ctx, serverID, appID, []string{hostname}, false)
 }
 
-// ClaimedBy are the hostnames the app publishes through Cloudflare.
-func (u *UseCase) ClaimedBy(ctx context.Context, serverID, appID string) ([]string, error) {
+// AppClaim is a hostname an app publishes through Cloudflare. Served is false
+// while the save that added it has not reached the server.
+type AppClaim struct {
+	Hostname string
+	Served   bool
+}
+
+// ClaimedBy are the hostnames the app publishes through Cloudflare. One it was
+// just saved without is not among them, though the last report still has it.
+func (u *UseCase) ClaimedBy(ctx context.Context, serverID, appID string) ([]AppClaim, error) {
 	info, err := u.serverOrg(ctx, serverID)
 	if err != nil {
 		return nil, err
@@ -253,13 +261,26 @@ func (u *UseCase) ClaimedBy(ctx context.Context, serverID, appID string) ([]stri
 	if err != nil {
 		return nil, err
 	}
-	var names []string
-	for _, h := range claims {
-		if !h.Removing && strings.EqualFold(h.AppID, appID) {
-			names = append(names, h.Hostname)
-		}
+	t, err := u.tunnel(ctx, info.ServerID)
+	if err != nil {
+		return nil, err
 	}
-	return names, nil
+	st := lastReport(t)
+	var out []AppClaim
+	for _, h := range claims {
+		if h.Removing || !strings.EqualFold(h.AppID, appID) || givenUp(h, t) {
+			continue
+		}
+		out = append(out, AppClaim{Hostname: h.Hostname, Served: !neverServed(h, st)})
+	}
+	return out, nil
+}
+
+// givenUp: the claim's grace ended and no report came since. A later report
+// settles it: a claim that outlives one is still the app's, as after a
+// rollback, which ends the grace of every claim.
+func givenUp(h model.CloudflareHostname, t model.CloudflareTunnel) bool {
+	return h.GraceEnded() && (t.ReportedAt == nil || !t.ReportedAt.After(h.UpdatedAt))
 }
 
 // releasable: the claim's app is not in its server's last report, or the

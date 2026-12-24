@@ -1152,7 +1152,7 @@ func hydrateHostname(row hostnameRow) (model.CloudflareHostname, error) {
 	h := model.CloudflareHostname{
 		OrgID: row.OrgID, Hostname: row.Hostname, ServerID: row.ServerID, AppID: row.AppID, ClaimedAt: row.ClaimedAt.Time(),
 		Removing: row.Removing, ZoneID: row.ZoneID, CreateID: row.CreateID, RecordID: row.RecordID,
-		State: model.HostnameState(row.State), Error: row.Error,
+		State: model.HostnameState(row.State), Error: row.Error, UpdatedAt: row.UpdatedAt.Time(),
 	}
 	if row.Port != nil {
 		h.Port = int(*row.Port)

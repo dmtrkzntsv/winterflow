@@ -430,9 +430,9 @@ func (t *tools) saveApp(ctx context.Context, in saveAppInput) *sdk.CallToolResul
 }
 
 // checkVia refuses an edit that has a hostname the app publishes through
-// Cloudflare without via: a client that rebuilt the ingress and dropped the
-// field would take the site off Cloudflare without anybody asking for it. In
-// the UI leaving it out is a choice.
+// Cloudflare without via, as a domain or a redirect: a client that rebuilt the
+// ingress and dropped the field would take the site off Cloudflare without
+// anybody asking for it. In the UI leaving it out is a choice.
 func (t *tools) checkVia(ctx context.Context, in saveAppInput) *sdk.CallToolResult {
 	if in.AppID == "" || in.Ingress == nil || t.Cloudflare == nil {
 		return nil
@@ -443,6 +443,9 @@ func (t *tools) checkVia(ctx context.Context, in saveAppInput) *sdk.CallToolResu
 			plain = append(plain, strings.ToLower(strings.TrimSpace(d.Domain)))
 		}
 	}
+	for _, r := range in.Ingress.Redirects {
+		plain = append(plain, strings.ToLower(strings.TrimSpace(r.Domain)))
+	}
 	if len(plain) == 0 {
 		return nil
 	}
@@ -450,10 +453,16 @@ func (t *tools) checkVia(ctx context.Context, in saveAppInput) *sdk.CallToolResu
 	if err != nil {
 		return t.fail(err, "read the app's Cloudflare hostnames")
 	}
-	for _, hostname := range claimed {
-		if slices.Contains(plain, hostname) {
-			return webmcp.ErrorText(hostname + ` is published through Cloudflare: send it with via: "cloudflare", or use another hostname. ` +
+	for _, c := range claimed {
+		switch {
+		case !slices.Contains(plain, c.Hostname):
+		case c.Served:
+			return webmcp.ErrorText(c.Hostname + ` is published through Cloudflare: send it in domains with via: "cloudflare", or use another hostname. ` +
 				"Only the user can move it off Cloudflare, in the Winterflow UI. Nothing was saved.")
+		default:
+			return webmcp.ErrorText(c.Hostname + ` was saved to go through Cloudflare, but that save has not reached its server: send it in domains with ` +
+				`via: "cloudflare" to publish it, or use another hostname. To use it without Cloudflare, the user saves the app in the ` +
+				"Winterflow UI or releases the address in Settings, Cloudflare. Nothing was saved.")
 		}
 	}
 	return nil

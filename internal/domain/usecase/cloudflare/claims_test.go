@@ -3,9 +3,12 @@ package cloudflare
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
 	appuc "winterflow/internal/domain/usecase/app"
 )
@@ -360,4 +363,41 @@ func TestOtherOrgIsNotFound(t *testing.T) {
 	if _, err := e.uc.Disconnect(e.ctx(), org2, true); err != nil || e.conn().State != model.CloudflareConnActive {
 		t.Errorf("disconnect: %v", err)
 	}
+}
+
+// ClaimedBy tells what a save must not take off Cloudflare unasked: not a
+// hostname a save has just given up, but one a rollback left published.
+func TestClaimedBy(t *testing.T) {
+	e := newEnv(t)
+	want := func(when string, want ...AppClaim) {
+		t.Helper()
+		got, err := e.uc.ClaimedBy(e.ctx(), srv1, strings.ToUpper(appA))
+		e.must(err)
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s: %+v, want %+v", when, got, want)
+		}
+	}
+	state := func(seq int64, routes ...command.TunnelRoute) {
+		e.pass(time.Minute)
+		e.uc.OnState(e.ctx(), srv1, report(seq, publishes(appA, routes...)))
+		e.pass(time.Minute)
+	}
+	want("nothing claimed")
+	e.must(e.uc.ClaimTunnel(e.ctx(), srv1, appA, []string{blog}))
+	want("before its server has it", AppClaim{Hostname: blog})
+	state(1, to(blog, 20001))
+	want("reported", AppClaim{Hostname: blog, Served: true})
+
+	// A save without it: the user moved it off, whatever the last report says.
+	e.must(e.uc.ClaimTunnel(e.ctx(), srv1, appA, nil))
+	want("given up")
+	state(2)
+	want("being removed")
+
+	// A rollback ends the grace of every claim, also of one the app keeps.
+	e.must(e.uc.ClaimTunnel(e.ctx(), srv1, appA, []string{blog}))
+	state(3, to(blog, 20001))
+	e.must(e.uc.EndGraceTunnel(e.ctx(), srv1, appA, nil))
+	state(4, to(blog, 20001))
+	want("kept through a rollback", AppClaim{Hostname: blog, Served: true})
 }

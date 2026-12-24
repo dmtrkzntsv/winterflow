@@ -2,6 +2,7 @@ import {
   BellRing,
   Braces,
   Building2,
+  Cloud,
   Container,
   Cpu,
   Globe,
@@ -60,6 +61,7 @@ export function settingsSections({
       { label: "Profile", to: settingsPath("organization"), icon: Building2, keywords: ["general", "organization", "name"] },
       { label: "Members", to: settingsPath("members"), icon: Users },
       { label: "Shared variables", to: settingsPath("variables"), icon: Braces, keywords: ["env", "environment", "secrets"] },
+      { label: "Cloudflare", to: settingsPath("cloudflare"), icon: Cloud, keywords: ["tunnel", "dns", "domain", "publish"] },
       { label: "Notifications", to: settingsPath("notifications"), icon: BellRing, keywords: ["alerts", "rules", "channels", "email", "telegram"] },
     ],
   });

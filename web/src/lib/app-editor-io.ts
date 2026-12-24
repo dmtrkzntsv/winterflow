@@ -13,6 +13,7 @@ import {
   exposeTarget,
   isComposeFile,
   localId,
+  TUNNEL,
   type AppEditorState,
   type AppFileMeta,
   type AppSourceConfig,
@@ -104,13 +105,14 @@ export function stateFromDetail(
   const ingress = cfgIngress
     ? {
         domains: (cfgIngress.domains ?? []).map((dom) => {
-          const v = dom as { domain?: string; expose?: string; upstream_port?: number; ssl?: boolean };
+          const v = dom as { domain?: string; expose?: string; upstream_port?: number; ssl?: boolean; via?: string };
           return {
             id: localId("dom"),
             domain: v.domain ?? "",
             ...(v.expose ? { expose: v.expose } : {}),
             upstream_port: v.upstream_port ?? ("" as const),
             ssl: v.ssl ?? false,
+            ...(v.via === TUNNEL ? { via: TUNNEL } : {}),
           };
         }),
         redirects: (cfgIngress.redirects ?? []).map((r) => {
@@ -281,13 +283,16 @@ export function editorErrors(state: AppEditorState, draft = false): FieldErrors 
     if (d.upstream_port === "" || !Number.isInteger(port) || port < 1 || port > 65535)
       out[`port:${d.id}`] = "Enter a port from 1 to 65535.";
   }
+  const tunnel = new Set(ing.domains.filter((d) => d.via === TUNNEL).map((d) => d.domain));
   for (const r of ing.redirects) {
     const to = redirectTargetError(r);
     if (to) out[`redirect-to:${r.id}`] = to;
     if (/[{}]/.test(r.path)) out[`redirect-path:${r.id}`] = "The path can't contain { or }.";
     else if (r.path !== "" && !r.path.startsWith("/")) out[`redirect-path:${r.id}`] = "The path must start with /.";
-    const host =
-      r.path === ""
+    // Before claim, which would call a whole-domain redirect a duplicate.
+    const host = tunnel.has(r.domain)
+      ? "Redirects don't work on an address reached through Cloudflare Tunnel."
+      : r.path === ""
         ? claim(r.domain)
         : seen.has(r.domain)
           ? ""
@@ -295,6 +300,42 @@ export function editorErrors(state: AppEditorState, draft = false): FieldErrors 
     if (host) out[`redirect-host:${r.id}`] = host;
   }
   return out;
+}
+
+// addressesChanged says whether the addresses differ from the saved ones.
+export function addressesChanged(state: AppEditorState, saved: readonly IngressDomain[]): boolean {
+  return JSON.stringify(state.config.ingress?.domains ?? []) !== JSON.stringify(saved);
+}
+
+// redirectsShown says whether the editor shows the app's redirects: with
+// ingress, and without it when one may be in the way of a Cloudflare address
+// or lost its address to an edit.
+export function redirectsShown(state: AppEditorState, ingressOn: boolean, saved: readonly IngressDomain[]): boolean {
+  const ing = state.config.ingress;
+  if (ingressOn || !ing?.redirects.length) return ingressOn;
+  return ing.domains.some((d) => d.via === TUNNEL) || addressesChanged(state, saved);
+}
+
+// shownErrors are editorErrors' problems the editor can show. Without
+// ingress, or until the server is known, that leaves out the redirects and
+// the ingress addresses still as saved: they are sent as they were loaded,
+// and must not block Save out of sight, unless a Cloudflare address has the
+// same hostname.
+export function shownErrors(state: AppEditorState, ingressOn: boolean, saved: readonly IngressDomain[], draft: boolean): FieldErrors {
+  const found = editorErrors(state, draft);
+  if (ingressOn) return found;
+  const domains = state.config.ingress?.domains ?? [];
+  const asSaved = new Set(saved.map((d) => JSON.stringify(d)));
+  const published = new Set(domains.filter((d) => d.via === TUNNEL).map((d) => d.domain));
+  const hidden = new Set(domains.filter((d) => !published.has(d.domain) && asSaved.has(JSON.stringify(d))).map((d) => d.id));
+  const redirects = redirectsShown(state, ingressOn, saved);
+  return Object.fromEntries(
+    Object.entries(found).filter(([k]) => {
+      if (k.startsWith("redirect-")) return redirects;
+      const row = /^(?:domain|port):(.*)$/.exec(k);
+      return !row || !hidden.has(row[1]);
+    }),
+  );
 }
 
 // livePins are the pins of the app's expose entries as app.get listed
@@ -407,11 +448,12 @@ export async function buildSavePayload(
     ...(state.config.ingress
       ? {
           ingress: {
-            domains: state.config.ingress.domains.map((d) =>
-              d.expose
-                ? { domain: d.domain.trim(), expose: d.expose, ssl: d.ssl }
-                : { domain: d.domain.trim(), upstream_port: Number(d.upstream_port), ssl: d.ssl },
-            ),
+            domains: state.config.ingress.domains.map((d) => ({
+              domain: d.domain.trim(),
+              ...(d.expose ? { expose: d.expose } : { upstream_port: Number(d.upstream_port) }),
+              ssl: d.ssl,
+              ...(d.via === TUNNEL ? { via: d.via } : {}),
+            })),
             redirects: state.config.ingress.redirects.map((r) => ({
               domain: r.domain.trim(),
               ...(r.path ? { path: r.path.trim() } : {}),

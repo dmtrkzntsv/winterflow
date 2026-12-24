@@ -10,6 +10,7 @@ import (
 	"winterflow/internal/domain/usecase/agenthub"
 	"winterflow/internal/domain/usecase/authn"
 	"winterflow/internal/domain/usecase/authserver"
+	"winterflow/internal/domain/usecase/cloudflare"
 	"winterflow/internal/domain/usecase/cmdresult"
 	"winterflow/internal/domain/usecase/enrollment"
 	"winterflow/internal/domain/usecase/hubjoin"
@@ -73,6 +74,10 @@ type Deps struct {
 	// or the response subscriber). Every handler that queues a rollout must
 	// use this one value (its Wake reaches that worker).
 	Rollouts *rollouts.UseCase
+	// Cloudflare publishes apps through Cloudflare tunnels. WireCore builds
+	// it; its worker is started by StartCloudflare. Everything that saves an
+	// app takes it as TunnelClaims.
+	Cloudflare *cloudflare.UseCase
 	// CommandResults records the commands MCP tools dispatch and their
 	// outcomes (swept hourly by WireCore's maintenance loop).
 	CommandResults *cmdresult.Store

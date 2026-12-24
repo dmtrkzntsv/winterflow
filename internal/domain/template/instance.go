@@ -27,8 +27,8 @@ func CheckName(name string) error {
 
 // CheckHosts checks an instance's hostnames: each a valid hostname, at most
 // once, routed to an http expose entry of the revision (tcp and udp entries
-// never take hostnames). Whether a registered domain covers each, and that
-// no other app holds it, is save-app's check.
+// never take hostnames), with a known via. Whether a registered domain covers
+// each ingress hostname, and that no other app holds it, is save-app's check.
 func CheckHosts(spec xwinterflow.Spec, hosts []model.InstanceHost) error {
 	if len(hosts) > maxHosts {
 		return Invalid("hosts", "at most %d", maxHosts)
@@ -49,7 +49,7 @@ func CheckHosts(spec xwinterflow.Spec, hosts []model.InstanceHost) error {
 func ingressOf(hosts []model.InstanceHost) *model.Ingress {
 	ing := &model.Ingress{Domains: []model.IngressDomain{}, Redirects: []model.IngressRedirect{}}
 	for _, h := range hosts {
-		ing.Domains = append(ing.Domains, model.IngressDomain{Domain: h.Host, Expose: h.Expose})
+		ing.Domains = append(ing.Domains, model.IngressDomain{Domain: h.Host, Expose: h.Expose, Via: h.Via})
 	}
 	return ing
 }

@@ -46,6 +46,7 @@ type AppDomainResponse = {
   domain: string;
   ssl: boolean;
   kind: "route" | "redirect";
+  via?: string;
 };
 
 type AppResponse = {
@@ -117,6 +118,8 @@ export function AppsProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(false);
+  const currentServer = useRef(activeServerId);
+  currentServer.current = activeServerId;
   // request_ids dispatched by this provider that should trigger a re-read of
   // the apps list when their result arrives over SSE.
   const pendingRefs = useRef<Set<string>>(new Set());
@@ -184,7 +187,9 @@ export function AppsProvider({ children }: { children: ReactNode }) {
     return () => window.clearTimeout(timer);
   }, [failures, dropFailures]);
 
-  // loadApps reads the DB-backed list synchronously (no agent hop).
+  // loadApps reads the DB-backed list synchronously (no agent hop). A failed
+  // read keeps the last list of the same server and sets error: emptying it
+  // would close an open app's page, with its unsaved edits.
   const loadApps = useCallback(async (): Promise<App[]> => {
     if (!isAuthenticated || !activeServerId) {
       if (mounted.current) {
@@ -212,8 +217,9 @@ export function AppsProvider({ children }: { children: ReactNode }) {
       setApps(list);
       return list;
     } catch (e) {
-      if (!mounted.current) return [];
-      setApps([]);
+      // A read of the server left meanwhile says nothing about this one.
+      if (!mounted.current || currentServer.current !== activeServerId) return [];
+      setApps((prev) => (prev.some((a) => a.serverId !== activeServerId) ? [] : prev));
       setError(e instanceof Error ? e.message : "Failed to load apps");
       return [];
     } finally {
@@ -412,6 +418,8 @@ export function AppsProvider({ children }: { children: ReactNode }) {
       );
       forgetRevisions(appId, { gone: true });
       clearDeployFailure(appId);
+      // A read that fails after the delete keeps the last list: drop the app.
+      setApps((prev) => prev.filter((a) => a.id !== appId));
       const res = payload as
         | { warnings?: string[]; volumes_deleted?: boolean; backups_deleted?: boolean }
         | undefined;

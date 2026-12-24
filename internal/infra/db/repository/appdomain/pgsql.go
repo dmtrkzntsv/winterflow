@@ -36,10 +36,6 @@ func (pgsqlQuerier) ListAppDomainsByServer(ctx context.Context, db backend.DBTX,
 	return out, nil
 }
 
-func (pgsqlQuerier) ListAppDomainNames(ctx context.Context, db backend.DBTX, p namesParams) ([]string, error) {
-	return pgsqlgen.New(db).ListAppDomainNames(ctx, pgsqlgen.ListAppDomainNamesParams(p))
-}
-
 func (pgsqlQuerier) DeleteAppDomainsByServerApp(ctx context.Context, db backend.DBTX, p scopeParams) error {
 	return pgsqlgen.New(db).DeleteAppDomainsByServerApp(ctx, pgsqlgen.DeleteAppDomainsByServerAppParams(p))
 }

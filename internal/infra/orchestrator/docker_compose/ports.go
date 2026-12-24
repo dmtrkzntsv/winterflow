@@ -112,10 +112,11 @@ func (r *Repository) ensurePortIndex() {
 // change, or what a rolled-back revision had) unless another app holds it
 // now or, new to the app, the probe finds it busy. The rest get the first
 // free port of the settings' app port range, read at each allocation.
-// Entries the compose file no longer has lose their port. One server-wide
-// lock serializes allocations and keeps the index of every app's ports in
-// step; ports the app already holds are never probed (its own containers
-// hold them).
+// Entries the compose file no longer has lose their port. A held port (see
+// SetHeldPorts) is taken for every entry but the one that has it now. One
+// server-wide lock serializes allocations and keeps the index of every
+// app's ports in step; ports the app already holds are never probed (its
+// own containers hold them).
 func (r *Repository) syncPorts(appID, dir string, entries []xwinterflow.Expose, prev, pins map[string]model.PortAllocation) error {
 	r.portMu.Lock()
 	defer r.portMu.Unlock()
@@ -131,6 +132,9 @@ func (r *Repository) syncPorts(appID, dir string, entries []xwinterflow.Expose, 
 		}
 		if other, taken := holder(pin.Host); taken {
 			return fmt.Errorf("%w: %s: port %d is used by the app %s", ErrPortTaken, e.ID(), pin.Host, r.appName(r.appDataDir(other), other))
+		}
+		if name, held := r.heldLocked(pin.Host, appID, e.ID()); held {
+			return r.errPortHeldLocked(appID, e.ID(), pin.Host, name)
 		}
 		if used[pin.Host] {
 			return fmt.Errorf("%w: two entries are pinned to port %d", model.ErrPortsInvalid, pin.Host)
@@ -151,6 +155,9 @@ func (r *Repository) syncPorts(appID, dir string, entries []xwinterflow.Expose, 
 		if _, taken := holder(p.Host); taken {
 			continue
 		}
+		if _, held := r.heldLocked(p.Host, appID, e.ID()); held {
+			continue
+		}
 		if !owned(p.Host) && r.probePort(e.Bind(), p.Host, e.Protocol) != nil {
 			continue
 		}
@@ -165,7 +172,10 @@ func (r *Repository) syncPorts(appID, dir string, entries []xwinterflow.Expose, 
 		}
 		host := 0
 		for port := low; port <= high && host == 0; port++ {
-			if _, held := r.portIndex[port]; held || used[port] {
+			if _, taken := r.portIndex[port]; taken || used[port] {
+				continue
+			}
+			if _, held := r.heldLocked(port, appID, e.ID()); held {
 				continue
 			}
 			if r.probePort(e.Bind(), port, e.Protocol) == nil {
@@ -173,6 +183,9 @@ func (r *Repository) syncPorts(appID, dir string, entries []xwinterflow.Expose, 
 			}
 		}
 		if host == 0 {
+			if err := r.errAllHeldLocked(e.ID()); err != nil {
+				return err
+			}
 			return fmt.Errorf("%s: no free port left in the app port range %d-%d; widen it in the server's Settings, Agent, App ports", e.ID(), low, high)
 		}
 		next[e.ID()] = model.PortAllocation{Host: host}

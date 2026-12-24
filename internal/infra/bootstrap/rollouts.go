@@ -7,6 +7,7 @@ import (
 	"winterflow/internal/domain/port"
 	"winterflow/internal/domain/service/status"
 	appuc "winterflow/internal/domain/usecase/app"
+	"winterflow/internal/domain/usecase/cloudflare"
 	"winterflow/internal/domain/usecase/rollouts"
 	"winterflow/internal/domain/usecase/templates"
 	"winterflow/pkg/logger"
@@ -27,6 +28,9 @@ type CoreOption func(*coreOptions)
 type coreOptions struct {
 	rolloutTiming rollouts.Timing
 	hubRegistry   port.HubRegistry
+	// cloudflareURL replaces CLOUDFLARE_API_URL (WithCloudflare).
+	cloudflareURL    string
+	cloudflareTiming cloudflare.Timing
 	// signInSet replaces the configured sign-in providers
 	// (WithSignInProviders).
 	signInSet       bool
@@ -55,7 +59,7 @@ func WithRolloutTiming(t rollouts.Timing) CoreOption {
 
 // newInstances builds the templates usecase the instance routes and the
 // rollout queue's template_upgrade steps share.
-func newInstances(r repos, d port.CommandDispatcher, cache *status.Cache, log *logger.Logger) *templates.UseCase {
+func newInstances(r repos, d port.CommandDispatcher, tunnels port.TunnelClaims, cache *status.Cache, log *logger.Logger) *templates.UseCase {
 	apps := appuc.NewUseCase(&appuc.Deps{
 		CommandDispatcher:       d,
 		AppRepository:           r.app,
@@ -64,6 +68,7 @@ func newInstances(r repos, d port.CommandDispatcher, cache *status.Cache, log *l
 		ServerStorageRepository: r.serverStorage,
 		Servers:                 r.server,
 		Features:                r.server,
+		Tunnels:                 tunnels,
 		Log:                     log,
 	})
 	return templates.New(templates.Deps{Repo: r.template, Apps: apps, Shared: r.sharedVar, Status: cache, Log: log})

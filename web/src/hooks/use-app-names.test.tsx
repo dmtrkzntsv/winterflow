@@ -36,6 +36,23 @@ describe("useAppNames", () => {
     expect(api.calls).toHaveLength(4);
   });
 
+  it("reads again for an app it has no name for, on each new list of the ones sought", async () => {
+    let listed: { id: string; name: string }[] = [];
+    const api = fakeAPI({ "/api/v1/app/get-apps": () => ({ apps: listed }) });
+    const { result, rerender } = renderHook(({ sought }) => useAppNames(["s1"], sought), { initialProps: { sought: ["a1"] } });
+    await waitFor(() => expect(api.calls).toHaveLength(1));
+
+    // The app was created elsewhere; its address was known before its name.
+    listed = [{ id: "a1", name: "shop" }];
+    rerender({ sought: ["a1"] });
+    await waitFor(() => expect(result.current.get("a1")).toBe("shop"));
+    expect(api.calls).toHaveLength(2);
+
+    // Every name is known: nothing to read.
+    rerender({ sought: ["a1"] });
+    expect(api.calls).toHaveLength(2);
+  });
+
   it("leaves out a server it can't read", async () => {
     fakeAPI({});
     const wrapper = ({ children }: { children: ReactNode }) => (

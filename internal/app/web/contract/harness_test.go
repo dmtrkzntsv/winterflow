@@ -85,9 +85,9 @@ func newEnv(t *testing.T, opts ...bootstrap.CoreOption) *env {
 	if err := appagent.NewInProcessBridge(b, cfg, agent, testLog).Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// As BootstrapStandalone: the rollout worker starts once the bridge
-	// consumes.
+	// As BootstrapStandalone: the workers start once the bridge consumes.
 	bootstrap.StartRollouts(ctx, deps)
+	bootstrap.StartCloudflare(ctx, deps)
 
 	handler := web.NewServer(ctx, deps).Handler
 	srv := httptest.NewUnstartedServer(record(handler))

@@ -148,7 +148,7 @@ func (pgsqlQuerier) CountServersByHub(ctx context.Context, db backend.DBTX) ([]h
 	return out, nil
 }
 
-func (pgsqlQuerier) DeleteServerRow(ctx context.Context, db backend.DBTX, serverID string) error {
+func (pgsqlQuerier) DeleteServerRow(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
 	return pgsqlgen.New(db).DeleteServerRow(ctx, serverID)
 }
 

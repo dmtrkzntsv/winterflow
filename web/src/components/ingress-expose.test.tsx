@@ -41,17 +41,17 @@ describe("address rows: expose targets", () => {
   it("offers the app's web ports, never a tcp one, and a port of the compose file's own", async () => {
     const user = userEvent.setup({ delay: null });
     render(<Harness ingress={{ domains: [], redirects: [] }} />);
-    await user.click(screen.getByRole("button", { name: /Add hostname/ }));
+    await user.click(screen.getByRole("button", { name: /Add address/ }));
     const select = screen.getByRole("combobox", { name: "Send to" });
     expect([...select.querySelectorAll("option")].map((o) => o.textContent)).toEqual(["app:8080", "admin:9000", "Port…"]);
     expect(domains()[0]).toMatchObject({ expose: "app:8080" });
     expect(select).toHaveClass("max-sm:h-10");
-    expect(screen.queryByLabelText("Port")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Host port")).not.toBeInTheDocument();
     await user.selectOptions(select, "admin:9000");
     expect(domains()[0]).toMatchObject({ expose: "admin:9000", upstream_port: "" });
     await user.selectOptions(select, "Port…");
     expect(domains()[0].expose).toBeUndefined();
-    await user.type(screen.getByLabelText("Port"), "8088");
+    await user.type(screen.getByLabelText("Host port"), "8088");
     expect(domains()[0]).toMatchObject({ upstream_port: 8088 });
   });
 
@@ -68,12 +68,12 @@ describe("address rows: expose targets", () => {
   it("leaves the id to the Port input while the row has a port", () => {
     render(<Harness ingress={{ domains: [{ id: "d1", domain: "a.example.com", upstream_port: 8088, ssl: true }], redirects: [] }} />);
     expect(screen.getByRole("combobox", { name: "Send to" })).not.toHaveAttribute("id");
-    expect(screen.getByLabelText("Port")).toHaveAttribute("id", "port-d1");
+    expect(screen.getByLabelText("Host port")).toHaveAttribute("id", "port-d1");
   });
 
   it("keeps the port field alone for an app without expose entries", () => {
     render(<Harness ingress={{ domains: [{ id: "d1", domain: "a.example.com", upstream_port: 8080, ssl: true }], redirects: [] }} expose={[]} />);
     expect(screen.queryByRole("combobox", { name: "Send to" })).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Port")).toHaveValue(8080);
+    expect(screen.getByLabelText("Host port")).toHaveValue(8080);
   });
 });

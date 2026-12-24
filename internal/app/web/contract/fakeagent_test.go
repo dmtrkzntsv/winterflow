@@ -411,6 +411,8 @@ func defaultScript(typ command.Type) script {
 		return func(json.RawMessage) reply {
 			return reply{Payload: command.ExecHistoryResponse{Runs: []command.Run{}, Live: []command.RunKey{}, Rev: command.RunsRev{Epoch: "fake-agent"}}}
 		}
+	case command.TypeTunnelSet:
+		return func(json.RawMessage) reply { return reply{Payload: command.TunnelSetResponse{}} }
 	case command.TypeSettingsGet:
 		return func(json.RawMessage) reply {
 			return reply{Payload: command.SettingsResponse{Settings: command.Settings{Exec: command.DefaultExecSettings()}}}
@@ -488,7 +490,7 @@ func TestFakeAgentAnswersEveryCommandType(t *testing.T) {
 		command.TypeBackupUpdate, command.TypeBackupPoints, command.TypeBackupRun, command.TypeBackupDeletePoint,
 		command.TypeBackupRestore, command.TypeStorageOrphans, command.TypeStorageDeleteOrphan,
 		command.TypeAppExec, command.TypeExecGet, command.TypeExecStop, command.TypeExecList, command.TypeExecHistory,
-		command.TypeSettingsGet, command.TypeSettingsSave,
+		command.TypeSettingsGet, command.TypeSettingsSave, command.TypeTunnelSet,
 	} {
 		payload := []byte(`{}`)
 		if typ == command.TypeStorageSave {

@@ -63,12 +63,16 @@
 #                    agent.env enrollment lines aside (*.old-<timestamp>) and
 #                    enrolls as on a fresh machine. Needed after the server
 #                    was removed in Winterflow; the old server is never
-#                    reactivated.
+#                    reactivated. The old server's Cloudflare Tunnel connector
+#                    container and token are removed.
 #   --dry-run        Print the unit/config and the enrollment plan that would
 #                    be used and exit without changing anything. Does not
 #                    require root.
-#   --uninstall      Stop and remove the service, binary, and unit file.
-#                    Config, certificate and data are kept.
+#   --uninstall      Stop and remove the service, binary, and unit file, and
+#                    the Cloudflare Tunnel connector container, if Winterflow
+#                    made one. Config, certificate and data are kept. Remove
+#                    the server in the web UI first, so the tunnel and DNS
+#                    records at Cloudflare are removed too.
 #   --purge          Like --uninstall, but also delete the agent config,
 #                    certificate, data, and the service user (unless it is a
 #                    real login account, which is kept). Irreversible; asks
@@ -403,6 +407,45 @@ JSON
 }
 # --- end shared ---
 
+# --- shared: connector ---
+remove_connector() {
+    # The agent's Cloudflare tunnel connector is a container of its own, so it
+    # outlives the service: remove it, when its label says Winterflow made it.
+    # Call it once the service stopped, which would make it again. Never hangs.
+    # Returns 0 when no connector of ours is left, 1 when one may be: Docker
+    # did not answer or could not remove it (which it says).
+    local name="winterflow-cloudflared" label="dev.winterflow.tunnel" out line id
+    local unsure="could not ask Docker about the container winterflow-cloudflared (the Cloudflare Tunnel connector); if it is there with the label dev.winterflow.tunnel, remove it with: docker rm -f winterflow-cloudflared"
+    command -v docker >/dev/null 2>&1 || return 0
+    if ! out="$(timeout -k 5 20 docker container inspect --format '{{.Id}} {{json .Config.Labels}}' "$name" 2>&1)"; then
+        case "$out" in
+            *[Nn]"o such container"*) ;;
+            *) warn "$unsure"; return 1 ;;
+        esac
+        return 0
+    fi
+    # Docker may print warnings around the answer: take the line with the id.
+    if ! line="$(grep -m 1 -E '^[0-9a-f]+ (\{|null)' <<<"$out")"; then
+        warn "$unsure"
+        return 1
+    fi
+    id="${line%% *}"
+    case "$line" in
+        *"\"${label}\":"*) ;;
+        *) warn "keeping the container ${name}: it has no ${label} label, so Winterflow did not create it."
+           return 0 ;;
+    esac
+    if [ "$DRY_RUN" -eq 1 ]; then
+        log "Would remove the Cloudflare Tunnel connector (container ${name})."
+    elif timeout -k 5 60 docker rm -f "$id" >/dev/null 2>&1; then
+        log "Removed the Cloudflare Tunnel connector (container ${name})."
+    else
+        warn "could not remove the container ${name}; remove it with: docker rm -f ${name}"
+        return 1
+    fi
+}
+# --- end shared ---
+
 # --- shared: limits ---
 default_cpu_quota() {
     # Leave one core of headroom so orchestration bursts (docker compose,
@@ -659,11 +702,23 @@ set_aside_enrollment() {
     # override the new enrollment's HUB_HOST/HUB_PORT) and drop the
     # enrollment lines from agent.env (a copy of the old file is kept beside
     # it, root-only), so the enrollment below runs as on a fresh machine.
-    # Every step is checked: callers run it in a condition.
+    # Every step but the tunnel's leftovers is checked: callers run it in a
+    # condition.
     local ts f
     ts="$(date -u +%Y%m%dT%H%M%SZ)" || return 1
     log "Re-enrolling: stopping ${SERVICE_NAME}; the old enrollment is kept as *.old-${ts}"
     stop_unit
+    # The new enrollment is another server: the old one's connector goes, and
+    # then the plain tunnel token it reads. tunnel.json stays (held ports).
+    if remove_connector && [ ! -L "${DATA_DIR}/tunnel" ]; then
+        for f in "${DATA_DIR}/tunnel/token" "${DATA_DIR}/tunnel/".token-*; do
+            [ -e "$f" ] || [ -L "$f" ] || continue
+            # Docker makes a folder of a token file that is missing. What is
+            # left is no reason to stop.
+            rm -f "$f" 2>/dev/null || rmdir "$f" 2>/dev/null \
+                || warn "could not remove ${f}, a leftover of the old tunnel; remove it by hand"
+        done
+    fi
     for f in agent.crt agent.key ca.crt; do
         if [ -e "${CERT_DIR}/${f}" ]; then
             mv -f "${CERT_DIR}/${f}" "${CERT_DIR}/${f}.old-${ts}" || return 1
@@ -719,6 +774,12 @@ main() {
     fi
 
     if [ "$UNINSTALL" -eq 1 ]; then
+        if [ "$DRY_RUN" -eq 1 ]; then
+            log "Dry run: would stop and remove the ${SERVICE_NAME} service and binary, changing nothing now."
+            [ "$PURGE" -eq 0 ] || echo "Would also delete ${ENV_FILE}, the certificate, the agent's data and the service user."
+            remove_connector || true
+            exit 0
+        fi
         if [ "$PURGE" -eq 1 ]; then
             # Piped stdin means the confirm below cannot actually ask anyone —
             # never let an irreversible purge default to yes.
@@ -734,6 +795,7 @@ main() {
         fi
         log "Uninstalling ${SERVICE_NAME} service"
         systemctl disable --now "$SERVICE_NAME" 2>/dev/null || true
+        remove_connector || true # it has said why
         rm -f "$UNIT_FILE" "$BINARY_DEST"
         systemctl daemon-reload
         log "Removed service and binary."
@@ -803,6 +865,9 @@ main() {
             echo "re-enroll: ${SERVICE_NAME} is stopped; agent.crt, agent.key, ca.crt, hub.json and the"
             echo "HUB_HOST/HUB_PORT/AGENT_ID/WINTERFLOW_API_URL lines of ${ENV_FILE} are"
             echo "set aside as *.old-<timestamp>, then:"
+            if remove_connector; then
+                echo "delete the old tunnel token (${DATA_DIR}/tunnel/token), then:"
+            fi
             echo "winterflow-agent enroll --url ${API_URL} --cert-dir ${CERT_DIR} --env-out <temp file> --data-dir ${DATA_DIR}"
             echo "run as '${SERVICE_USER}'; on success ${SERVICE_NAME} is enabled and started"
         elif agent_enrolled; then

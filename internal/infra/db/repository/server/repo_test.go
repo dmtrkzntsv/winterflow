@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +18,8 @@ import (
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/backend"
 	"winterflow/internal/infra/db/dbtest"
+	apprepo "winterflow/internal/infra/db/repository/app"
+	"winterflow/internal/infra/db/repository/cloudflare"
 	"winterflow/internal/infra/db/repository/serversettings"
 	"winterflow/internal/infra/db/types"
 )
@@ -683,5 +687,125 @@ func TestActiveServerCertificate(t *testing.T) {
 	got, err := repo.ActiveServerCertificate(ctx, pendingSrv)
 	if err != nil || got != base64.StdEncoding.EncodeToString([]byte("PEM")) {
 		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+func TestDeleteServerMarksClaims(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	dbtest.SeedServer(t, d, org1, srv1)
+	dbtest.SeedServer(t, d, org2, srv2)
+	for _, s := range [][2]string{{org1, srv1}, {org2, srv2}} {
+		dbtest.Exec(t, d, `INSERT INTO cloudflare_tunnels (server_id, org_id, tunnel_id) VALUES (?, ?, 't')`, s[1], s[0])
+		dbtest.Exec(t, d, `INSERT INTO cloudflare_hostnames (org_id, hostname, server_id, app_id, claimed_at, updated_at)
+			VALUES (?, 'a.example.com', ?, 'x', '2026-12-23 00:00:00', '2026-12-23 00:00:00')`, s[0], s[1])
+	}
+	if err := repo.DeleteServer(ctx, srv1); err != nil {
+		t.Fatal(err)
+	}
+	// The rows outlive the server: the worker still has to clean up.
+	for serverID, want := range map[string]string{srv1: "1 1 t", srv2: "0 0 t"} {
+		got := dbtest.QueryString(t, d, `SELECT CAST((SELECT count(*) FROM cloudflare_hostnames AS h WHERE h.server_id = t.server_id AND h.removing = TRUE) AS TEXT)
+			|| ' ' || CAST(t.want_rev AS TEXT) || ' ' || t.tunnel_id FROM cloudflare_tunnels AS t WHERE t.server_id = ?`, serverID)
+		if got != want {
+			t.Errorf("%s = %q, want %q", serverID, got, want)
+		}
+	}
+	// A tunnel without claims is the worker's too.
+	dbtest.Exec(t, d, `DELETE FROM cloudflare_hostnames`)
+	if err := repo.DeleteServer(ctx, srv2); err != nil {
+		t.Fatal(err)
+	}
+	if got := dbtest.QueryString(t, d, `SELECT CAST(want_rev AS TEXT) FROM cloudflare_tunnels WHERE server_id = ?`, srv2); got != "1" {
+		t.Fatalf("want_rev = %s", got)
+	}
+}
+
+// A server deleted while its app is deleted, its agent reports and a save
+// claims a hostname: nothing deadlocks (Postgres), and no claim is left that
+// nobody would remove.
+func TestDeleteServerDuringClaims(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	dbtest.SeedOrg(t, d, org1)
+	apps, err := apprepo.New(d.Tx, d.Driver, dbtest.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := cloudflare.New(d.Tx, d.Driver, dbtest.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 20 {
+		srv, app := dbtest.ID(1000+i), dbtest.ID(2000+i)
+		dbtest.Exec(t, d, `INSERT INTO servers (server_id, organization_id, name, created_at) VALUES (?, ?, 'box', '2026-12-23 00:00:00')`, srv, org1)
+		dbtest.SeedApp(t, d, app, srv, "a")
+		host := func(prefix string) string { return prefix + strings.TrimLeft(srv[24:], "0") + ".example.com" }
+		claim := func(name string) error {
+			_, err := claims.Claim(ctx, model.CloudflareHostname{OrgID: org1, Hostname: name, ServerID: srv, AppID: app}, time.Now())
+			if errors.Is(err, model.ErrNotFound) {
+				return nil // the server is gone
+			}
+			return err
+		}
+		if err := claim(host("a")); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		for _, fn := range []func() error{
+			func() error { return repo.DeleteServer(ctx, srv) },
+			func() error { return apps.DeleteApp(ctx, srv, app) },
+			func() error { return claim(host("b")) },
+			func() error {
+				_, err := claims.ApplyReport(ctx, org1, srv, command.TunnelState{Epoch: 1, Seq: 1,
+					Apps: []command.TunnelApp{{AppID: app, Routes: []command.TunnelRoute{{Hostname: host("a"), Port: 20001}}}}}, time.Now())
+				return err
+			},
+		} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if err := fn(); err != nil {
+					t.Error(err)
+				}
+			}()
+		}
+		wg.Wait()
+		if n := dbtest.QueryString(t, d, `SELECT CAST(count(*) AS TEXT) FROM cloudflare_hostnames WHERE server_id = ? AND removing = FALSE`, srv); n != "0" {
+			t.Fatalf("round %d: %s claims of a deleted server are not being removed", i, n)
+		}
+	}
+}
+
+// Postgres compares a server id as uuid, so another spelling of it deletes
+// the server too: the tables that hold it as text follow. On SQLite such an
+// id names no server.
+func TestDeleteServerOtherSpelling(t *testing.T) {
+	const srv = "0a1b2c3d-0000-7000-8000-00000000abcd"
+	for _, id := range []string{strings.ToUpper(srv), "{" + srv + "}"} {
+		repo, d := newRepo(t)
+		dbtest.SeedServer(t, d, org1, srv)
+		dbtest.Exec(t, d, `INSERT INTO cloudflare_tunnels (server_id, org_id) VALUES (?, ?)`, srv, org1)
+		dbtest.Exec(t, d, `INSERT INTO cloudflare_hostnames (org_id, hostname, server_id, app_id, claimed_at, updated_at)
+			VALUES (?, 'a.example.com', ?, 'x', '2026-12-23 00:00:00', '2026-12-23 00:00:00')`, org1, srv)
+		dbtest.Exec(t, d, `INSERT INTO app_domains (domain, app_id, server_id, kind, updated_at) VALUES ('a.example.com', ?, ?, 'route', '2026-12-23 00:00:00')`, dbtest.ID(41), srv)
+		dbtest.Exec(t, d, `INSERT INTO agent_enrollments (enrollment_id, poll_secret_hash, csr, hostname, codes_issued, state, server_id)
+			VALUES (?, 'h', 'c', 'box', 1, 'claimed', ?)`, dbtest.ID(51), srv)
+		if err := repo.DeleteServer(dbtest.Ctx(t), id); err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]string{
+			"servers": countRows(t, d, "servers", srv), "app_domains": countRows(t, d, "app_domains", srv),
+			"agent_enrollments": countRows(t, d, "agent_enrollments", srv),
+			"removing":          countRows(t, d, "(SELECT * FROM cloudflare_hostnames WHERE removing = TRUE) AS h", srv),
+			"want_rev":          dbtest.QueryString(t, d, `SELECT CAST(want_rev AS TEXT) FROM cloudflare_tunnels`),
+		}
+		want := map[string]string{"servers": "1", "app_domains": "1", "agent_enrollments": "1", "removing": "0", "want_rev": "0"}
+		if d.Driver == backend.Postgres {
+			want = map[string]string{"servers": "0", "app_domains": "0", "agent_enrollments": "0", "removing": "1", "want_rev": "1"}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %v, want %v", id, got, want)
+		}
 	}
 }

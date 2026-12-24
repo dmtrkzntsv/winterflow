@@ -263,6 +263,25 @@ var probes = map[string]probe{
 	"GET /api/v1/secret-request/view":         {malformed: bad("GET", "/api/v1/secret-request/view")},
 	"POST /api/v1/secret-request/submit":      {malformed: bad("POST", "/api/v1/secret-request/submit")},
 
+	// Nothing is connected there, and the calls to Cloudflare go nowhere.
+	"POST /api/v1/cloudflare/connect":          {malformed: fromIP("203.0.113.9", bad("POST", "/api/v1/cloudflare/connect"))},
+	"POST /api/v1/cloudflare/disconnect":       {malformed: bad("POST", "/api/v1/cloudflare/disconnect")},
+	"POST /api/v1/cloudflare/release-hostname": {malformed: bad("POST", "/api/v1/cloudflare/release-hostname")},
+	"GET /api/v1/cloudflare/check-hostname": {valid: func(s string) call {
+		return get("/api/v1/cloudflare/check-hostname", url.Values{"server_id": {s}, "hostname": {"blog.example.com"}})
+	}, malformed: bad("GET", "/api/v1/cloudflare/check-hostname")},
+	"GET /api/v1/cloudflare/get-publications": {valid: func(s string) call { return get("/api/v1/cloudflare/get-publications", aq(s)) },
+		malformed: bad("GET", "/api/v1/cloudflare/get-publications")},
+	"POST /api/v1/cloudflare/replace-records": {valid: func(s string) call {
+		return post("/api/v1/cloudflare/replace-records", map[string]any{"server_id": s, "hostname": "blog.example.com", "records": []any{}})
+	}, malformed: bad("POST", "/api/v1/cloudflare/replace-records")},
+	"POST /api/v1/cloudflare/publish-hostname": {valid: func(s string) call {
+		return post("/api/v1/cloudflare/publish-hostname", map[string]any{"server_id": s, "app_id": anApp, "hostname": "blog.example.com"})
+	}, malformed: bad("POST", "/api/v1/cloudflare/publish-hostname")},
+	"POST /api/v1/cloudflare/retry": {valid: func(s string) call {
+		return post("/api/v1/cloudflare/retry", map[string]any{"server_id": s})
+	}, malformed: bad("POST", "/api/v1/cloudflare/retry")},
+
 	// The template and key do not exist, so the own-server control answers
 	// 404, not 403.
 	"POST /api/v1/instance/create-instance": {valid: func(s string) call {

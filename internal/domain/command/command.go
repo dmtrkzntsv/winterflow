@@ -93,6 +93,9 @@ const (
 	TypeSettingsGet  Type = "settings.get"
 	TypeSettingsSave Type = "settings.save"
 
+	// Run or remove the server's Cloudflare tunnel connector.
+	TypeTunnelSet Type = "tunnel.set"
+
 	// Agent self-management.
 	TypeAgentUpdate Type = "agent.update"
 )
@@ -118,12 +121,13 @@ func (t Type) Detached() bool {
 // goroutine of its own: the detached ones, plus process.list, whose /proc
 // reads can block on a hung process, app.exec (resolves the container and
 // starts the process, bounded at 30 s), exec.stop (a helper container),
-// exec.history (reads every app's records) and settings.save (applies the
-// settings, which can reload the ingress). The gRPC agent runs every
-// request on its own goroutine already.
+// exec.history (reads every app's records), settings.save (applies the
+// settings, which can reload the ingress) and tunnel.set (pulls an image and
+// starts the connector). The gRPC agent runs every request on its own
+// goroutine already.
 func (t Type) OffBridge() bool {
 	return t.Detached() || t == TypeProcessList || t == TypeAppExec || t == TypeExecStop || t == TypeExecHistory ||
-		t == TypeSettingsSave
+		t == TypeSettingsSave || t == TypeTunnelSet
 }
 
 // OutlivesStream reports whether the gRPC agent runs a command on its own
@@ -131,9 +135,9 @@ func (t Type) OffBridge() bool {
 // stream is current when it is done: the detached ones, plus app.exec and
 // exec.stop, which the registry bounds itself and which a hub drain or a
 // stream recycle must not cut midway (a stop takes up to minutes), and
-// settings.save, whose write and apply must not stop halfway.
+// settings.save and tunnel.set, whose write and apply must not stop halfway.
 func (t Type) OutlivesStream() bool {
-	return t.Detached() || t == TypeAppExec || t == TypeExecStop || t == TypeSettingsSave
+	return t.Detached() || t == TypeAppExec || t == TypeExecStop || t == TypeSettingsSave || t == TypeTunnelSet
 }
 
 // ContentTypeJSON is the envelope content type used for every command payload.

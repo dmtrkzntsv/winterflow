@@ -8,6 +8,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -116,6 +117,39 @@ func TestCheckCiphertext(t *testing.T) {
 	} {
 		if err := CheckCiphertext(s); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// Only a key that can't be used is ErrPrivateKey, not a payload it can't open.
+func TestErrPrivateKey(t *testing.T) {
+	dir := t.TempDir()
+	keyPath, _, pub := writeKeyAndCert(t, dir)
+	other, _, _ := writeKeyAndCert(t, t.TempDir())
+	point, err := pub.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := Encrypt(base64.StdEncoding.EncodeToString(point), "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	half := filepath.Join(dir, "half.key")
+	if err := os.WriteFile(half, []byte("-----BEGIN EC PRIV"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		key, payload string
+		want         bool
+	}{
+		"missing":       {filepath.Join(dir, "none.key"), sealed, true},
+		"half written":  {half, sealed, true},
+		"another key":   {other, sealed, false},
+		"broken secret": {keyPath, "x", false},
+	} {
+		_, err := DecryptWithPrivateKey(tc.key, tc.payload)
+		if err == nil || errors.Is(err, ErrPrivateKey) != tc.want {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }

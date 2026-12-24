@@ -5,35 +5,48 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { AppEditor } from "@/components/app-editor";
 import { ConfigBar } from "@/components/config-bar";
+import { ErrorText } from "@/components/error-text";
 import { LoadError, PageSpinner } from "@/components/page-states";
 import { useApps } from "@/context/use-apps";
 import { useServerPath } from "@/context/use-server-path";
 import { useServers } from "@/context/use-servers";
 import {
   buildSavePayload,
-  editorErrors,
   emptyEditorState,
+  shownErrors,
   stateFromDetail,
 } from "@/lib/app-editor-io";
 import { readAppDetail, seedAppDetail } from "@/hooks/use-app-detail";
 import { focusFirstInvalid, type FieldErrors } from "@/lib/field-errors";
 import { appSub } from "@/lib/routes";
 import { isManagedByTemplate } from "@/lib/templates";
-import type { AppEditorState } from "@/types/app-config";
+import { TUNNEL, type AppEditorState, type IngressDomain } from "@/types/app-config";
 
 const NO_ERRORS: FieldErrors = {};
 
-// panelErrors are editorErrors' problems the Configuration tab can show
-// (for a draft: without a required variable left empty). Without the
-// built-in proxy, or until the server is known, the Domains section is not
-// shown, so a stored address or redirect (saved as it was loaded) can't
-// block Save invisibly.
-function panelErrors(state: AppEditorState, domainsShown: boolean, draft: boolean): FieldErrors {
-  const found = editorErrors(state, draft);
-  if (domainsShown) return found;
-  return Object.fromEntries(
-    Object.entries(found).filter(([k]) => !/^(domain:|port:|redirect-)/.test(k)),
-  );
+const NONE_SAVED: IngressDomain[] = [];
+
+// Refusal is what the API said of a save about a Cloudflare address: kept in
+// the form (a toast would be gone before it is acted on) until the next edit
+// or save. rowId is the address it names, "" when it is about the account.
+type Refusal = { message: string; rowId: string };
+
+// IN_USE starts the API's refusal of hostnames other apps of the server have,
+// "; " between them (model.ErrDomainTaken).
+const IN_USE = "domain already in use: ";
+
+// cloudflareRefusal reads a failed save's message as one, or null for any
+// other failure. The API's refusals of a hostname start with it.
+function cloudflareRefusal(state: AppEditorState, message: string): Refusal | null {
+  const rows = (state.config.ingress?.domains ?? []).filter((d) => d.via === TUNNEL);
+  if (message.startsWith(IN_USE)) {
+    const text = message.slice(IN_USE.length);
+    const taken = rows.find((d) => `; ${text}`.includes(`; ${d.domain} is already used by app `));
+    return taken ? { message: text, rowId: taken.id } : null;
+  }
+  const row = rows.find((d) => d.domain !== "" && message.startsWith(`${d.domain} `));
+  if (row) return { message, rowId: row.id };
+  return rows.length > 0 && message.includes("Cloudflare") ? { message, rowId: "" } : null;
 }
 
 // AppEditorPanel is the Configuration tab of a plain app: it loads the
@@ -74,6 +87,9 @@ export function AppEditorPanel({
   // baseline is the loaded state serialized, so "unsaved changes" is a plain
   // comparison rather than per-field tracking.
   const [baseline, setBaseline] = useState("");
+  // saved are the addresses as loaded.
+  const [saved, setSaved] = useState(NONE_SAVED);
+  const [refusal, setRefusal] = useState<Refusal | null>(null);
   // tried: a save was refused, so every field shows its message (and clears
   // it as it is fixed); refused counts the refusals, so each one opens the
   // sections holding a bad field again.
@@ -106,6 +122,8 @@ export function AppEditorPanel({
       const loaded = stateFromDetail(appId, detail);
       setState(loaded);
       setBaseline(JSON.stringify(loaded));
+      setSaved(loaded.config.ingress?.domains ?? NONE_SAVED);
+      setRefusal(null);
       setTried(false);
       setStale(false);
     } catch (e) {
@@ -124,7 +142,7 @@ export function AppEditorPanel({
 
   const handleSave = async (draft: boolean) => {
     if (stale) return;
-    if (Object.keys(panelErrors(state, domainsShown, draft)).length > 0) {
+    if (Object.keys(shownErrors(state, domainsShown, saved, draft)).length > 0) {
       setTried(true);
       setTriedDraft(draft);
       setRefused((n) => n + 1);
@@ -132,6 +150,7 @@ export function AppEditorPanel({
       return;
     }
     setSaving(true);
+    setRefusal(null);
     try {
       const payload = await buildSavePayload(state, getPublicKey, appId);
       const list = await saveApp({ ...payload, draft });
@@ -150,6 +169,11 @@ export function AppEditorPanel({
           description: "Change it through its variables, or detach it from the template in Settings first.",
         });
         void refresh();
+        return;
+      }
+      const about = cloudflareRefusal(state, message);
+      if (about) {
+        setRefusal(about);
         return;
       }
       toast.error(draft ? "Failed to save draft" : "Failed to update app", {
@@ -180,7 +204,13 @@ export function AppEditorPanel({
     else void load();
   }, [reloadSignal, dirty, load]);
 
-  const errors = tried ? panelErrors(state, domainsShown, triedDraft) : NO_ERRORS;
+  // The refusal takes the focus once Save is done with it.
+  useEffect(() => {
+    if (refusal) focusFirstInvalid(root.current);
+  }, [refusal]);
+
+  const found = tried ? shownErrors(state, domainsShown, saved, triedDraft) : NO_ERRORS;
+  const errors = refusal?.rowId ? { [`domain:${refusal.rowId}`]: refusal.message, ...found } : found;
   const [firstKey, firstMessage] = Object.entries(errors)[0] ?? [];
 
   if (loading) return <PageSpinner />;
@@ -250,7 +280,22 @@ export function AppEditorPanel({
           </Button>
         </div>
       ) : null}
-      <AppEditor state={state} onChange={setState} errors={errors} refused={refused} keepDomains={ingressSeen} />
+      {refusal && !refusal.rowId ? (
+        <div tabIndex={-1} data-refusal className="mb-6 scroll-mt-32 rounded-lg border border-destructive/40 px-4 py-3 outline-none">
+          <ErrorText alert icon text={refusal.message} />
+        </div>
+      ) : null}
+      <AppEditor
+        state={state}
+        onChange={(next) => {
+          setState(next);
+          setRefusal(null);
+        }}
+        errors={errors}
+        refused={refused}
+        keepDomains={ingressSeen}
+        savedDomains={saved}
+      />
     </div>
   );
 }

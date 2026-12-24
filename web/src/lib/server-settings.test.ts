@@ -82,6 +82,10 @@ describe("server settings", () => {
     expect(problemPath("s1", "file")).toBe("/server/s1/settings/agent");
   });
 
+  it("opens the organization's Cloudflare page for tunnel problems", () => {
+    expect(problemPath("s1", "tunnel")).toBe("/settings/cloudflare");
+  });
+
   it("lists a section's problems, errors before warnings before notes", () => {
     const p = (id: string, section: string, severity: Problem["severity"]): Problem => ({ id, section, severity, message: id });
     const all = [p("a", "ingress", "info"), p("b", "ingress", "warning"), p("c", "backups", "error"), p("d", "ingress", "error"), p("e", "ingress", "warning")];

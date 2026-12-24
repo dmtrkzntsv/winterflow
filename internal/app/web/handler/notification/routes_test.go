@@ -39,6 +39,7 @@ func TestRoutes(t *testing.T) {
 		"command_run":      model.CommandRunPayload{},
 		"server_settings":  model.ServerSettingsPayload{},
 		"inbox":            model.InboxPayload{},
+		"cloudflare":       model.CloudflarePayload{},
 	}
 	if len(rt.EventPayloads) != len(want) {
 		t.Fatalf("EventPayloads = %+v, want %d entries", rt.EventPayloads, len(want))

@@ -2,25 +2,31 @@ import type { ComponentProps } from "react";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppOverview } from "@/components/app-page/app-overview";
 import { AppsContext, type App, type AppsContextValue } from "@/context/apps-context-base";
+import { NotificationsContext } from "@/context/notifications-context-base";
 import { useAppDetail } from "@/hooks/use-app-detail";
+import { useAppPublications } from "@/hooks/use-app-publications";
 import type { AppAddress } from "@/lib/app-summary";
 import { forgetRevisions, resetRevisionsCache } from "@/lib/revisions";
 import { resetHeldHealth } from "@/lib/backup-activity";
 import type { BackupHealth, EffectiveBackup } from "@/lib/backups";
 import type { RegisteredDomain } from "@/lib/domains";
+import { connection, dnsRecord, notConnected, publication, publications } from "@/test/cloudflare";
+import { fakeAPI } from "@/test/fake-api";
 import { flushPending } from "@/test/flush";
+import { quietNotifications } from "@/test/notifications";
 
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
 const backups = vi.hoisted(() => ({ runBackup: vi.fn() }));
 vi.mock("@/context/use-backups", () => ({ useBackups: () => backups }));
 let ingress = true;
+let tunnel = false;
 vi.mock("@/context/use-servers", () => ({
-  useServers: () => ({ activeServerId: "srv-1", activeServer: { id: "srv-1", features: { ingress } } }),
+  useServers: () => ({ activeServerId: "srv-1", activeServer: { id: "srv-1", features: { ingress, ...(tunnel ? { tunnel } : {}) } } }),
 }));
 vi.mock("@/components/app-metrics", () => ({
   AppMetricBlocks: () => <div data-testid="kpi-blocks" />,
@@ -63,9 +69,10 @@ const ctx = {
 };
 
 // Harness reads the app the way the page does and hands the read over.
-function Harness(props: Omit<ComponentProps<typeof AppOverview>, "read">) {
+function Harness(props: Omit<ComponentProps<typeof AppOverview>, "read" | "publications">) {
   const read = useAppDetail(props.app.id, props.app.version);
-  return <AppOverview {...props} read={read} />;
+  const publications = useAppPublications(props.app);
+  return <AppOverview {...props} read={read} publications={publications} />;
 }
 
 function renderOverview(
@@ -75,7 +82,9 @@ function renderOverview(
   const view = render(
     <MemoryRouter>
       <AppsContext.Provider value={ctx as unknown as AppsContextValue}>
-        <Harness app={{ ...APP, ...over.app }} status={over.status ?? 1} {...props} />
+        <NotificationsContext.Provider value={quietNotifications}>
+          <Harness app={{ ...APP, ...over.app }} status={over.status ?? 1} {...props} />
+        </NotificationsContext.Provider>
       </AppsContext.Provider>
     </MemoryRouter>,
   );
@@ -182,7 +191,7 @@ describe("AppOverview", () => {
     // No registration covers it: no claim either way.
     expect(row("shop.lan")).not.toHaveTextContent(/HTTPS|proxy|HTTP only/);
     expect(access).not.toHaveTextContent("HTTP only");
-    expect(within(access).queryByRole("link", { name: "Add a domain" })).not.toBeInTheDocument();
+    expect(within(access).queryByRole("link", { name: "Add address" })).not.toBeInTheDocument();
   });
 
   it("lists the published ports after the domains, with their service, and copies them", async () => {
@@ -243,17 +252,17 @@ describe("AppOverview", () => {
     expect(screen.getByRole("region", { name: "Status" }).parentElement).toHaveClass("max-lg:contents");
   });
 
-  it("offers Add a domain without an address, only with the built-in proxy", () => {
+  it("offers Add address without an address, only with the built-in proxy", () => {
     renderOverview();
     const access = screen.getByRole("region", { name: "Access" });
     expect(access).toHaveTextContent("No public address.");
-    expect(within(access).getByRole("link", { name: "Add a domain" })).toHaveAttribute("href", "/server/srv-1/app/a1?tab=configuration");
+    expect(within(access).getByRole("link", { name: "Add address" })).toHaveAttribute("href", "/server/srv-1/app/a1?tab=configuration");
   });
 
-  it("has no Add a domain on a server without the proxy", () => {
+  it("has no Add address on a server without the proxy", () => {
     ingress = false;
     renderOverview();
-    expect(within(screen.getByRole("region", { name: "Access" })).queryByRole("link", { name: "Add a domain" })).not.toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Access" })).queryByRole("link", { name: "Add address" })).not.toBeInTheDocument();
   });
 
   it("shows the resource blocks and leads to the metrics", () => {
@@ -340,7 +349,7 @@ describe("AppOverview", () => {
       expect.stringContaining("Renamed to Shop"),
     ]);
     expect(within(list).getAllByRole("listitem")[0]).toHaveTextContent("Draft");
-    expect(within(list).getAllByRole("listitem")[1]).toHaveTextContent("Live");
+    expect(within(list).getAllByRole("listitem")[1]).toHaveTextContent("Current");
     await user.click(within(region).getByRole("button", { name: "View history" }));
     expect(props.onOpenHistory).toHaveBeenCalled();
   });
@@ -382,7 +391,7 @@ describe("AppOverview", () => {
     // Start brings the draft live without a commit: the version stays.
     ctx.getRevisions.mockResolvedValue({ ...REVISIONS, deployed: "dddd" });
     act(() => forgetRevisions("a1"));
-    await waitFor(() => expect(screen.getByRole("list", { name: "Recent changes" })).toHaveTextContent("Live"));
+    await waitFor(() => expect(screen.getByRole("list", { name: "Recent changes" })).toHaveTextContent("Current"));
     expect(screen.getByRole("list", { name: "Recent changes" })).not.toHaveTextContent("Draft");
     expect(ctx.getRevisions).toHaveBeenCalledTimes(2);
     first.unmount();
@@ -391,5 +400,66 @@ describe("AppOverview", () => {
     renderOverview();
     await screen.findByRole("list", { name: "Recent changes" });
     expect(ctx.getRevisions).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("AppOverview through Cloudflare Tunnel", () => {
+  const BLOG = { domain: "blog.example.com", ssl: false, kind: "route" as const, via: "cloudflare" };
+  const PUBLICATIONS = "/api/v1/cloudflare/get-publications";
+  const CONNECTION = "/api/v1/cloudflare/get-connection";
+  const access = () => within(screen.getByRole("region", { name: "Access" }));
+  beforeEach(() => {
+    ingress = false;
+    tunnel = true;
+    ctx.getApp.mockReset().mockResolvedValue({ backups: [] });
+    ctx.getRevisions.mockReset().mockResolvedValue(REVISIONS);
+  });
+  afterEach(() => {
+    tunnel = false;
+    vi.unstubAllGlobals();
+  });
+
+  it("shows an address that needs an OK as text with its badge and status, and settles the conflict", async () => {
+    const user = userEvent.setup();
+    const api = fakeAPI({ [PUBLICATIONS]: publications({ publications: [publication({ server_id: "srv-1", status: "conflict", conflict: [dnsRecord()] })] }), "/api/v1/cloudflare/replace-records": null });
+    renderOverview({ app: { domains: [BLOG, { domain: "shop.example.com", ssl: true, kind: "route" }] } });
+    expect(access().getByText("blog.example.com")).toBeInTheDocument();
+    expect(access().getByRole("button", { name: "Copy https://blog.example.com" })).toBeInTheDocument();
+    expect(access().getByRole("link", { name: "shop.example.com" })).toBeInTheDocument();
+    expect(access().getAllByText("Cloudflare")).toHaveLength(1);
+    const replace = await access().findByRole("button", { name: "Replace record blog.example.com" });
+    expect(access().queryByRole("link", { name: "blog.example.com" })).not.toBeInTheDocument();
+    await user.click(replace);
+    const dialog = await screen.findByRole("alertdialog", { name: "Replace the DNS record of blog.example.com?" });
+    expect(dialog).toHaveTextContent("Visitors will reach Shop instead of what the record leads to now.");
+    await user.click(within(dialog).getByRole("button", { name: "Replace record" }));
+    await waitFor(() =>
+      expect(api.posted("/api/v1/cloudflare/replace-records")).toEqual([{ server_id: "srv-1", hostname: "blog.example.com", records: [dnsRecord()] }]),
+    );
+  });
+
+  it.each(["live", "offline"] as const)("links an address that is %s", async (status) => {
+    fakeAPI({ [PUBLICATIONS]: publications({ publications: [publication({ status })] }) });
+    renderOverview({ app: { domains: [BLOG] } });
+    expect(await access().findByRole("link", { name: "blog.example.com" })).toHaveAttribute("href", "https://blog.example.com");
+  });
+
+  it("asks nothing about Cloudflare for other addresses", async () => {
+    const api = fakeAPI({});
+    renderOverview({ app: { domains: [{ domain: "shop.example.com", ssl: true, kind: "route" }] } });
+    await flushPending();
+    expect(api.calls).toEqual([]);
+  });
+
+  it("offers Add address with ingress off once an account is connected", async () => {
+    fakeAPI({ [CONNECTION]: connection() });
+    const { unmount } = renderOverview();
+    expect(await access().findByRole("link", { name: "Add address" })).toBeInTheDocument();
+    unmount();
+    const api = fakeAPI({ [CONNECTION]: notConnected() });
+    renderOverview();
+    await waitFor(() => expect(api.calls).toHaveLength(1));
+    await flushPending();
+    expect(access().queryByRole("link", { name: "Add address" })).not.toBeInTheDocument();
   });
 });

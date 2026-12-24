@@ -18,7 +18,7 @@ type CreateInstanceRequest struct {
 	Name       string                           `json:"name,omitempty" description:"The app's name; absent: the template's name."`
 	Values     map[string]string                `json:"values,omitempty" description:"Plain values of the variables the compose file declares, by name; a value may not contain $. A variable left out keeps the compose file's own value."`
 	Secrets    map[string]string                `json:"secrets,omitempty" description:"Values of the encrypted variables by name, ECIES-encrypted with the server's public key."`
-	Hosts      []model.InstanceHost             `json:"hosts,omitempty" description:"Hostnames, each routed to an http expose entry (<service>:<port>) of the template; each must be covered by a domain registered on the server."`
+	Hosts      []model.InstanceHost             `json:"hosts,omitempty" description:"Hostnames, each routed to an http expose entry (<service>:<port>) of the template; with via cloudflare it is published through the connected Cloudflare account, any other must be covered by a domain registered on the server."`
 	Backups    map[string]template.BackupChoice `json:"backups,omitempty" description:"Settings of the backups the compose file declares, by name; a backup left out starts off."`
 	Wait       bool                             `json:"wait,omitempty" description:"Hold the request for the outcome (at most 10 minutes)."`
 }

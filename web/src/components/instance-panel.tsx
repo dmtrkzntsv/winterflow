@@ -14,6 +14,7 @@ import { focusFirstInvalid } from "@/lib/field-errors";
 import { splitValues, variableErrors } from "@/lib/template-values";
 import { sealSecrets, type InstanceView, type TemplateView } from "@/lib/templates";
 import { templatePath } from "@/lib/routes";
+import { TUNNEL } from "@/types/app-config";
 
 // storedValues are the form's starting values: the plain values the
 // instance holds (secrets start blank: blank keeps them).
@@ -169,12 +170,16 @@ export function InstancePanel({
         )}
       </EditorSection>
       {hosts.length > 0 ? (
-        <EditorSection title="Hostnames" description="Set when the app was created from the template.">
+        <EditorSection title="Addresses" description="Set when the app was created from the template.">
           <ul className="space-y-1 text-sm">
             {hosts.map((h) => (
               <li key={h.host}>
                 <span className="font-mono">{h.host}</span>
-                <span className="text-muted-foreground"> → {h.expose}</span>
+                <span className="text-muted-foreground">
+                  {" "}
+                  → {h.expose}
+                  {h.via === TUNNEL ? " · Cloudflare Tunnel" : ""}
+                </span>
               </li>
             ))}
           </ul>

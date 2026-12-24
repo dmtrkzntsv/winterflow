@@ -1,6 +1,6 @@
 import { StatusDot } from "@/components/status";
 
-// RevisionBadge is what marks a version of an app: Live (it runs now) or a
+// RevisionBadge is what marks a version of an app: Current (it runs now) or a
 // draft (saved, not deployed; draftLabel says how much to explain).
 export function RevisionBadge({
   isDeployed,
@@ -15,7 +15,7 @@ export function RevisionBadge({
   return (
     <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-foreground">
       <StatusDot tone={isDeployed ? "ok" : "warn"} />
-      {isDeployed ? "Live" : draftLabel}
+      {isDeployed ? "Current" : draftLabel}
     </span>
   );
 }

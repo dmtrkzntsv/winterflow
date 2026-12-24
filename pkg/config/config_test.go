@@ -769,3 +769,15 @@ func TestGetEncryptionKey(t *testing.T) {
 		})
 	}
 }
+
+func TestGetCloudflareAPIURL(t *testing.T) {
+	cfg := NewServerConfig("standalone")
+	t.Setenv("CLOUDFLARE_API_URL", "")
+	if got := cfg.GetCloudflareAPIURL(); got != "https://api.cloudflare.com/client/v4" {
+		t.Errorf("default = %q", got)
+	}
+	t.Setenv("CLOUDFLARE_API_URL", " http://127.0.0.1:9/client/v4/ ")
+	if got := cfg.GetCloudflareAPIURL(); got != "http://127.0.0.1:9/client/v4" {
+		t.Errorf("set = %q", got)
+	}
+}

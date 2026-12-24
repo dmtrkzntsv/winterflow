@@ -3,7 +3,7 @@
 //
 // The tunnel row is the mutex of its server's claims. Locks are taken in one
 // order everywhere: the servers row, apps rows (both only by callers and
-// Claim), tunnel rows by server id, then hostname rows.
+// Claim), tunnel rows by server id, hostname rows, then the connection.
 package cloudflare
 
 import (
@@ -40,6 +40,7 @@ type (
 	clearRecordParams            = sqlitegen.ClearCloudflareRecordParams
 	clearReplaceParams           = sqlitegen.ClearCloudflareReplaceParams
 	clearTunnelParams            = sqlitegen.ClearCloudflareTunnelParams
+	deleteCleanParams            = sqlitegen.DeleteCleanCloudflareConnectionParams
 	deleteHostnameParams         = sqlitegen.DeleteCloudflareHostnameParams
 	deleteTunnelParams           = sqlitegen.DeleteCloudflareTunnelParams
 	deleteRemovingHostnameParams = sqlitegen.DeleteRemovingCloudflareHostnameParams
@@ -74,7 +75,7 @@ type querier interface {
 	ClearCloudflareRecord(ctx context.Context, db backend.DBTX, p clearRecordParams) error
 	ClearCloudflareReplace(ctx context.Context, db backend.DBTX, p clearReplaceParams) (int64, error)
 	ClearCloudflareTunnel(ctx context.Context, db backend.DBTX, p clearTunnelParams) (int64, error)
-	DeleteCleanCloudflareConnection(ctx context.Context, db backend.DBTX, orgID string) (int64, error)
+	DeleteCleanCloudflareConnection(ctx context.Context, db backend.DBTX, p deleteCleanParams) (int64, error)
 	DeleteCloudflareConnection(ctx context.Context, db backend.DBTX, orgID string) error
 	DeleteCloudflareHostname(ctx context.Context, db backend.DBTX, p deleteHostnameParams) error
 	DeleteCloudflareTunnel(ctx context.Context, db backend.DBTX, p deleteTunnelParams) (int64, error)
@@ -89,6 +90,7 @@ type querier interface {
 	ListCloudflareHostnames(ctx context.Context, db backend.DBTX, orgID string) ([]hostnameRow, error)
 	ListDueCloudflareTunnels(ctx context.Context, db backend.DBTX, p listDueTunnelsParams) ([]string, error)
 	ListServerCloudflareHostnames(ctx context.Context, db backend.DBTX, serverID string) ([]hostnameRow, error)
+	LockCloudflareConnection(ctx context.Context, db backend.DBTX, orgID string) (string, error)
 	LockCloudflareTunnel(ctx context.Context, db backend.DBTX, serverID string) (tunnelRow, error)
 	LockOrgCloudflareTunnels(ctx context.Context, db backend.DBTX, orgID string) ([]tunnelRow, error)
 	LockServerInOrg(ctx context.Context, db backend.DBTX, p lockServerInOrgParams) (string, error)
@@ -145,6 +147,9 @@ func New(tx *backend.TxManager, driver string, log *logger.Logger) (*Repo, error
 	}
 	return nil, fmt.Errorf("cloudflare repository: unknown database driver %q", driver)
 }
+
+// SetNow replaces the repository's clock, for tests that have their own.
+func (r *Repo) SetNow(now func() time.Time) { r.now = now }
 
 func at(t time.Time) *types.DateTime {
 	dt := types.DateTime(t)
@@ -288,8 +293,11 @@ func (r *Repo) SetZones(ctx context.Context, orgID, tokenEncrypted string, zones
 }
 
 // DeleteConnectionIfClean deletes a disconnecting connection with nothing
-// left at Cloudflare. The org's tunnel rows are locked first, so no pass
-// stores an id between the check and the delete.
+// left at Cloudflare and no pass under way. The org's tunnel rows are locked
+// first, so no pass starts or stores an id between the check and the delete;
+// one on a row made meanwhile finds the connection gone (see mayCreate). With
+// the connection gone, a worker whose lease ran out is fenced off: it must
+// not go on once another account is connected.
 func (r *Repo) DeleteConnectionIfClean(ctx context.Context, orgID string) (deleted bool, err error) {
 	orgID, ok := r.id(orgID)
 	if !ok {
@@ -297,11 +305,23 @@ func (r *Repo) DeleteConnectionIfClean(ctx context.Context, orgID string) (delet
 	}
 	err = r.tx.WithTx(ctx, func(ctx context.Context) error {
 		q := r.tx.Querier(ctx)
-		if _, err := r.q.LockOrgCloudflareTunnels(ctx, q, orgID); err != nil {
+		tunnels, err := r.q.LockOrgCloudflareTunnels(ctx, q, orgID)
+		if err != nil {
 			return err
 		}
-		deleted, err = affected(r.q.DeleteCleanCloudflareConnection(ctx, q, orgID))
-		return err
+		deleted, err = affected(r.q.DeleteCleanCloudflareConnection(ctx, q, deleteCleanParams{OrgID: orgID, Now: at(r.now())}))
+		if err != nil || !deleted {
+			return err
+		}
+		for _, t := range tunnels {
+			if t.LeaseUntil == nil {
+				continue
+			}
+			if err := r.q.ForgetCloudflareTunnel(ctx, q, t.ServerID); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	return deleted, err
 }
@@ -851,6 +871,21 @@ func (r *Repo) withLease(ctx context.Context, l port.Lease, fn func(ctx context.
 	})
 }
 
+// mayCreate refuses, with port.ErrNotConnected, to store a new create id for
+// an org without a connection or with one that is being disconnected. ctx
+// must carry the caller's transaction: the connection stays as it is until
+// the id is stored, so a disconnect sees one or the other.
+func (r *Repo) mayCreate(ctx context.Context, orgID, stored, createID string) error {
+	if createID == "" || createID == stored {
+		return nil
+	}
+	state, err := r.q.LockCloudflareConnection(ctx, r.tx.Querier(ctx), orgID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && state == string(model.CloudflareConnDisconnecting)) {
+		return port.ErrNotConnected
+	}
+	return err
+}
+
 // held maps the outcome of a write conditional on the lease.
 func held(n int64, err error) error {
 	if err == nil && n == 0 {
@@ -899,13 +934,14 @@ func (r *Repo) Finish(ctx context.Context, l port.Lease, doneRev int64, next *ti
 
 // SetTunnelIDs stores the tunnel's create id and id.
 func (r *Repo) SetTunnelIDs(ctx context.Context, l port.Lease, createID, tunnelID string) error {
-	l, ok := r.leased(l)
-	if !ok {
-		return port.ErrLeaseLost
-	}
-	return held(r.q.SetCloudflareTunnelIDs(ctx, r.tx.Querier(ctx), setTunnelIDsParams{
-		CreateID: createID, TunnelID: cleanText(tunnelID), ServerID: l.ServerID, LeaseOwner: l.Owner, LeaseGen: l.Gen,
-	}))
+	return r.withLease(ctx, l, func(ctx context.Context, row tunnelRow) error {
+		if err := r.mayCreate(ctx, row.OrgID, row.CreateID, createID); err != nil {
+			return err
+		}
+		return held(r.q.SetCloudflareTunnelIDs(ctx, r.tx.Querier(ctx), setTunnelIDsParams{
+			CreateID: createID, TunnelID: cleanText(tunnelID), ServerID: row.ServerID, LeaseOwner: row.LeaseOwner, LeaseGen: row.LeaseGen,
+		}))
+	})
 }
 
 // SetConfigHash stores the hash of the configuration Cloudflare has.
@@ -930,15 +966,23 @@ func (r *Repo) SetHostname(ctx context.Context, l port.Lease, h model.Cloudflare
 		if !ok {
 			return model.ErrNotFound
 		}
+		stored, err := r.q.GetCloudflareHostname(ctx, r.tx.Querier(ctx), getHostnameParams{OrgID: row.OrgID, Hostname: hostname})
+		if err != nil {
+			return notFound(err)
+		}
 		n, err := r.q.SetCloudflareHostnameResult(ctx, r.tx.Querier(ctx), setHostnameResultParams{
 			ZoneID: cleanText(h.ZoneID), CreateID: h.CreateID, RecordID: cleanText(h.RecordID), State: string(h.State),
 			Conflict: conflict, Error: cleanText(h.Error), UpdatedAt: types.DateTime(r.now()),
 			OrgID: row.OrgID, Hostname: hostname, ServerID: row.ServerID,
 		})
-		if err == nil && n == 0 {
+		if err != nil {
+			return err
+		}
+		if n == 0 {
 			return model.ErrNotFound
 		}
-		return err
+		// Last, for the order of the locks; a refusal rolls the write back.
+		return r.mayCreate(ctx, row.OrgID, stored.CreateID, h.CreateID)
 	})
 }
 

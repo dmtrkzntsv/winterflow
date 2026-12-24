@@ -1,0 +1,165 @@
+package cloudflare
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"testing"
+	"time"
+
+	"winterflow/internal/domain/model"
+	"winterflow/internal/domain/port"
+	"winterflow/internal/infra/db/backend"
+	"winterflow/internal/infra/db/dbtest"
+)
+
+func deleteIfClean(t *testing.T, r *Repo) bool {
+	t.Helper()
+	ok, err := r.DeleteConnectionIfClean(dbtest.Ctx(t), org1)
+	must(t, err)
+	return ok
+}
+
+// A pass that holds the token may still make something, though nothing is
+// stored yet.
+func TestDisconnectWaitsForPass(t *testing.T) {
+	r, _ := open(t)
+	ctx := dbtest.Ctx(t)
+	connect(t, r, org1)
+	claim(t, r, srv1, appA, blog, t0)
+	l := acquire(t, r, srv1, "w", t0)
+	setState(t, r, "sealed", model.CloudflareConnDisconnecting, "")
+	if deleteIfClean(t, r) {
+		t.Fatal("deleted under a pass")
+	}
+	must(t, r.Finish(ctx, l, 1, nil, 0, "", false))
+	if !deleteIfClean(t, r) {
+		t.Fatal("kept after the pass")
+	}
+}
+
+// A crashed worker's lease runs out; should that worker be only slow, it
+// writes nothing any more.
+func TestDisconnectFencesExpiredLease(t *testing.T) {
+	r, _ := open(t)
+	ctx := dbtest.Ctx(t)
+	connect(t, r, org1)
+	claim(t, r, srv1, appA, blog, t0)
+	l := acquire(t, r, srv1, "w", t0)
+	setState(t, r, "sealed", model.CloudflareConnDisconnecting, "")
+	r.now = func() time.Time { return t0.Add(2*time.Minute - time.Second) }
+	if deleteIfClean(t, r) {
+		t.Fatal("deleted before the lease ran out")
+	}
+	r.now = func() time.Time { return t0.Add(2 * time.Minute) }
+	if !deleteIfClean(t, r) {
+		t.Fatal("kept after the lease ran out")
+	}
+	connect(t, r, org1) // another account, say
+	if err := r.SetTunnelIDs(ctx, l, "c1", ""); !errors.Is(err, port.ErrLeaseLost) {
+		t.Fatalf("SetTunnelIDs = %v", err)
+	}
+}
+
+func TestNoNewCreateIDWithoutConnection(t *testing.T) {
+	r, _ := open(t)
+	ctx := dbtest.Ctx(t)
+	claim(t, r, srv1, appA, blog, t0)
+	claim(t, r, srv1, appA, shop, t0)
+	l := acquire(t, r, srv1, "w", t0)
+	record := func(hostname, createID, recordID string) error {
+		h := claimOf(srv1, appA, hostname)
+		h.CreateID, h.RecordID, h.State = createID, recordID, model.HostnamePending
+		return r.SetHostname(ctx, l, h)
+	}
+	refused := func(name string) {
+		t.Helper()
+		before := []any{tunnel(t, r, srv1), host(t, r, srv1, shop)}
+		if err := r.SetTunnelIDs(ctx, l, "new", ""); !errors.Is(err, port.ErrNotConnected) {
+			t.Errorf("%s: SetTunnelIDs = %v", name, err)
+		}
+		if err := record(shop, "new", ""); !errors.Is(err, port.ErrNotConnected) {
+			t.Errorf("%s: SetHostname = %v", name, err)
+		}
+		if after := []any{tunnel(t, r, srv1), host(t, r, srv1, shop)}; !reflect.DeepEqual(after, before) {
+			t.Errorf("%s: stored %+v", name, after)
+		}
+	}
+	refused("no connection")
+
+	connect(t, r, org1)
+	must(t, r.SetTunnelIDs(ctx, l, "c1", ""))
+	setState(t, r, "sealed", model.CloudflareConnUnauthorized, "")
+	must(t, record(blog, "c2", ""))
+	setState(t, r, "sealed", model.CloudflareConnDisconnecting, "")
+	refused("disconnecting")
+	// What was under way is still written down, or nobody could remove it.
+	must(t, r.SetTunnelIDs(ctx, l, "c1", "t1"))
+	must(t, record(blog, "c2", "rec1"))
+	must(t, record(shop, "", ""))
+	if deleteIfClean(t, r) {
+		t.Fatal("deleted with a tunnel and a record")
+	}
+	must(t, r.SetTunnelIDs(ctx, l, "", ""))
+	must(t, record(blog, "", ""))
+}
+
+// The connection is being deleted while a pass on a server that had no tunnel
+// row at that moment stores its create id: the write waits, then is refused.
+func TestCreateIDWaitsForDisconnect(t *testing.T) {
+	r, d := open(t)
+	if d.Driver != backend.Postgres {
+		t.Skip("one connection on SQLite: nothing waits")
+	}
+	ctx := dbtest.Ctx(t)
+	for name, write := range map[string]func(l port.Lease) error{
+		"SetTunnelIDs": func(l port.Lease) error { return r.SetTunnelIDs(ctx, l, "c1", "") },
+		"SetHostname": func(l port.Lease) error {
+			h := claimOf(srv1, appA, blog)
+			h.CreateID = "c1"
+			return r.SetHostname(ctx, l, h)
+		},
+	} {
+		connect(t, r, org1)
+		setState(t, r, "sealed", model.CloudflareConnDisconnecting, "")
+		got := make(chan error, 1)
+		var l port.Lease
+		must(t, d.Tx.WithTx(ctx, func(txCtx context.Context) error {
+			if ok, err := r.DeleteConnectionIfClean(txCtx, org1); err != nil || !ok {
+				t.Fatalf("%s: delete = %v, %v", name, ok, err)
+			}
+			claim(t, r, srv1, appA, blog, t0)
+			l = acquire(t, r, srv1, "w", t0)
+			go func() { got <- write(l) }()
+			waitForLocks(t, d, 1)
+			return nil
+		}))
+		if err := <-got; !errors.Is(err, port.ErrNotConnected) {
+			t.Errorf("%s = %v", name, err)
+		}
+		dbtest.Exec(t, d, `DELETE FROM cloudflare_hostnames`)
+		dbtest.Exec(t, d, `DELETE FROM cloudflare_tunnels`)
+	}
+}
+
+func TestSetZonesAcceptsTokenAgain(t *testing.T) {
+	r, _ := open(t)
+	ctx := dbtest.Ctx(t)
+	connect(t, r, org1)
+	for state, want := range map[model.CloudflareConnState]model.CloudflareConnection{
+		model.CloudflareConnUnauthorized:  {State: model.CloudflareConnActive},
+		model.CloudflareConnActive:        {State: model.CloudflareConnActive, Error: "text"},
+		model.CloudflareConnDisconnecting: {State: model.CloudflareConnDisconnecting, Error: "text"},
+	} {
+		connect(t, r, org1)
+		setState(t, r, "sealed", state, "text")
+		if ok, err := r.SetZones(ctx, org1, "sealed", nil, t0); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		c, err := r.GetConnection(ctx, org1)
+		must(t, err)
+		if c.State != want.State || c.Error != want.Error {
+			t.Errorf("%s: became %s %q", state, c.State, c.Error)
+		}
+	}
+}

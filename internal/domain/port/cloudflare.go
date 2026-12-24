@@ -13,6 +13,11 @@ import (
 // ended the pass. Nothing was written.
 var ErrLeaseLost = errors.New("cloudflare: the lease is lost")
 
+// ErrNotConnected: the organization has no Cloudflare connection any more, or
+// it is being disconnected, so nothing new may be made for it. Nothing was
+// written; the lease is still held.
+var ErrNotConnected = errors.New("cloudflare: not connected")
+
 // Lease is one acquisition of a server's tunnel row. Gen grows at each
 // acquisition, so a worker that was taken over never writes again.
 //
@@ -44,12 +49,16 @@ type CloudflareRepository interface {
 	// disconnecting connection stays so when state is unauthorized; the error
 	// is stored, and applied is true.
 	SetConnectionState(ctx context.Context, orgID, tokenEncrypted string, state model.CloudflareConnState, errText string) (applied bool, err error)
-	// SetZones stores the zones read at at, never the state, while the
-	// connection still has the token they were read with; applied as above.
+	// SetZones stores the zones read at at while the connection still has the
+	// token they were read with; applied as above. That token works, so an
+	// unauthorized connection is active again; a disconnecting one stays so.
 	SetZones(ctx context.Context, orgID, tokenEncrypted string, zones []model.CloudflareZone, at time.Time) (applied bool, err error)
 	// DeleteConnectionIfClean deletes the org's connection while it is
 	// disconnecting and no tunnel id, record id or unresolved create id is
 	// left; false otherwise (a reconnect meanwhile keeps the new connection).
+	// While a pass holds a server of the org it answers false too, since the
+	// pass may be about to make something: call it again after Finish. A
+	// worker whose lease ran out is fenced off.
 	DeleteConnectionIfClean(ctx context.Context, orgID string) (bool, error)
 
 	// Claim publishes h.Hostname from h.AppID on h.ServerID (its other fields
@@ -109,11 +118,16 @@ type CloudflareRepository interface {
 	// Finish ends the pass and frees the lease. next and attempts are not
 	// kept when want_rev was raised since Acquire: the server is due at once.
 	Finish(ctx context.Context, l Lease, doneRev int64, next *time.Time, attempts int64, errText string, verified bool) error
+	// SetTunnelIDs stores the tunnel's create id and id. A create id that is
+	// not the stored one answers ErrNotConnected, and changes nothing, without
+	// a connection or while it is disconnecting: write it down before the call
+	// to Cloudflare, and do not make that call then.
 	SetTunnelIDs(ctx context.Context, l Lease, createID, tunnelID string) error
 	SetConfigHash(ctx context.Context, l Lease, hash string) error
 	// SetHostname stores h's zone, create id, record id, state, conflict and
 	// error, never what the claim says. model.ErrNotFound when the server has
-	// no such claim any more: do not create anything for it.
+	// no such claim any more: do not create anything for it. A new create id
+	// is refused with ErrNotConnected as in SetTunnelIDs.
 	SetHostname(ctx context.Context, l Lease, h model.CloudflareHostname) error
 	// ClearRecord forgets the claim's record while it is still recordID (""
 	// with a create id whose record was never found).

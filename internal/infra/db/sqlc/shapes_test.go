@@ -504,6 +504,8 @@ var (
 	_ = pgsqlgen.ClearCloudflareReplaceParams(sqlitegen.ClearCloudflareReplaceParams{})
 	_ = sqlitegen.ClearCloudflareTunnelParams(pgsqlgen.ClearCloudflareTunnelParams{})
 	_ = pgsqlgen.ClearCloudflareTunnelParams(sqlitegen.ClearCloudflareTunnelParams{})
+	_ = sqlitegen.DeleteCleanCloudflareConnectionParams(pgsqlgen.DeleteCleanCloudflareConnectionParams{})
+	_ = pgsqlgen.DeleteCleanCloudflareConnectionParams(sqlitegen.DeleteCleanCloudflareConnectionParams{})
 	_ = sqlitegen.DeleteCloudflareHostnameParams(pgsqlgen.DeleteCloudflareHostnameParams{})
 	_ = pgsqlgen.DeleteCloudflareHostnameParams(sqlitegen.DeleteCloudflareHostnameParams{})
 	_ = sqlitegen.DeleteCloudflareTunnelParams(pgsqlgen.DeleteCloudflareTunnelParams{})

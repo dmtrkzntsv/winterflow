@@ -88,8 +88,9 @@ type Querier interface {
 	DeleteAppDomainsByServer(ctx context.Context, serverID string) error
 	DeleteAppDomainsByServerApp(ctx context.Context, arg DeleteAppDomainsByServerAppParams) error
 	// DeleteCleanCloudflareConnection runs after the org's tunnel rows were
-	// locked, so no worker stores an id between the check and the delete.
-	DeleteCleanCloudflareConnection(ctx context.Context, orgID string) (int64, error)
+	// locked, so no worker stores an id between the check and the delete. A lease
+	// that has not run out may be a pass about to make something.
+	DeleteCleanCloudflareConnection(ctx context.Context, arg DeleteCleanCloudflareConnectionParams) (int64, error)
 	DeleteCloudflareConnection(ctx context.Context, orgID string) error
 	DeleteCloudflareHostname(ctx context.Context, arg DeleteCloudflareHostnameParams) error
 	DeleteCloudflareTunnel(ctx context.Context, arg DeleteCloudflareTunnelParams) (int64, error)
@@ -405,6 +406,9 @@ type Querier interface {
 	// the pruning) of one app. SQLite has no row locks (its writers are
 	// serialized), so this is a plain SELECT; Postgres adds FOR UPDATE.
 	LockAppOnServer(ctx context.Context, arg LockAppOnServerParams) (string, error)
+	// LockCloudflareConnection keeps the connection from changing until the end
+	// of the transaction.
+	LockCloudflareConnection(ctx context.Context, orgID string) (string, error)
 	LockCloudflareTunnel(ctx context.Context, serverID string) (CloudflareTunnel, error)
 	// LockHubCertificates serializes Trust per hub id on Postgres; SQLite has
 	// one connection and serializes transactions already, so this is a no-op.
@@ -421,7 +425,7 @@ type Querier interface {
 	// Cloudflare connections, tunnels and hostname claims.
 	//
 	// Locks (Postgres), in this order: the servers row, apps rows, the tunnel row (several:
-	// by server_id), hostname rows. The tunnel row is the mutex of a server's
+	// by server_id), hostname rows, the connection. The tunnel row is the mutex of a server's
 	// claims: each writer below that has no lease condition of its own runs in a
 	// transaction that locked it.
 	// LockServerInOrg keeps the server from being deleted until the end of the
@@ -527,6 +531,7 @@ type Querier interface {
 	SetCloudflareHostnameResult(ctx context.Context, arg SetCloudflareHostnameResultParams) (int64, error)
 	SetCloudflareReplace(ctx context.Context, arg SetCloudflareReplaceParams) (int64, error)
 	SetCloudflareTunnelIDs(ctx context.Context, arg SetCloudflareTunnelIDsParams) (int64, error)
+	// SetCloudflareZones: a token that lists zones is accepted again.
 	SetCloudflareZones(ctx context.Context, arg SetCloudflareZonesParams) (int64, error)
 	// Moves a server to another hub only while it is still on from_hub (empty for
 	// none): a replica that moved it first wins, the caller reads that hub.

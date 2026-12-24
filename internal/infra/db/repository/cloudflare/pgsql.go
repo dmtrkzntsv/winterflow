@@ -39,8 +39,8 @@ func (pgsqlQuerier) ClearCloudflareTunnel(ctx context.Context, db backend.DBTX, 
 	return pgsqlgen.New(db).ClearCloudflareTunnel(ctx, pgsqlgen.ClearCloudflareTunnelParams(p))
 }
 
-func (pgsqlQuerier) DeleteCleanCloudflareConnection(ctx context.Context, db backend.DBTX, orgID string) (int64, error) {
-	return pgsqlgen.New(db).DeleteCleanCloudflareConnection(ctx, orgID)
+func (pgsqlQuerier) DeleteCleanCloudflareConnection(ctx context.Context, db backend.DBTX, p deleteCleanParams) (int64, error) {
+	return pgsqlgen.New(db).DeleteCleanCloudflareConnection(ctx, pgsqlgen.DeleteCleanCloudflareConnectionParams(p))
 }
 
 func (pgsqlQuerier) DeleteCloudflareConnection(ctx context.Context, db backend.DBTX, orgID string) error {
@@ -116,6 +116,10 @@ func (pgsqlQuerier) ListServerCloudflareHostnames(ctx context.Context, db backen
 		out[i] = hostnameRow(row)
 	}
 	return out, nil
+}
+
+func (pgsqlQuerier) LockCloudflareConnection(ctx context.Context, db backend.DBTX, orgID string) (string, error) {
+	return pgsqlgen.New(db).LockCloudflareConnection(ctx, orgID)
 }
 
 func (pgsqlQuerier) LockCloudflareTunnel(ctx context.Context, db backend.DBTX, serverID string) (tunnelRow, error) {

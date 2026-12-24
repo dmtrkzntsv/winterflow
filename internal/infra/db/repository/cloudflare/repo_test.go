@@ -370,6 +370,7 @@ func TestReportSetsPorts(t *testing.T) {
 
 func TestReportWithoutAppsRemovesNothing(t *testing.T) {
 	r, _ := open(t)
+	connect(t, r, org1)
 	claim(t, r, srv1, appA, blog, t0)
 	report(t, r, state(1, 1, app(appA, to(blog, 20001))), t0)
 	for i := range int64(5) {
@@ -439,6 +440,7 @@ func TestUnreportedClaimGrace(t *testing.T) {
 	}{{"app without it", []command.TunnelApp{app(appA)}}, {"no app", nil}} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, _ := open(t)
+			connect(t, r, org1)
 			ctx := dbtest.Ctx(t)
 			claim(t, r, srv1, appA, blog, t0)
 			report(t, r, state(1, 1, tc.apps...), t0.Add(14*time.Minute))
@@ -580,6 +582,7 @@ func TestSameReportChangesNothing(t *testing.T) {
 // What only the pages show does not wake the worker; what it acts on does.
 func TestReportWakesWorker(t *testing.T) {
 	r, _ := open(t)
+	connect(t, r, org1)
 	ctx := dbtest.Ctx(t)
 	claim(t, r, srv1, appA, blog, t0)
 	l := acquire(t, r, srv1, "w", t0)
@@ -907,14 +910,20 @@ func TestUnresolvedCreateBlocksDisconnect(t *testing.T) {
 	connect(t, r, org1)
 	claim(t, r, srv1, appA, blog, t0)
 	l := acquire(t, r, srv1, "w", t0)
+	must(t, r.Renew(ctx, l, t0)) // out of the way
 	clean := func(want bool, why string) {
 		t.Helper()
+		setState(t, r, "sealed", model.CloudflareConnDisconnecting, "")
 		if ok, err := r.DeleteConnectionIfClean(ctx, org1); err != nil || ok != want {
 			t.Fatalf("%s: DeleteConnectionIfClean = %v, %v", why, ok, err)
 		}
+		if !want {
+			setState(t, r, "sealed", model.CloudflareConnActive, "") // or no create id is stored
+		}
 	}
-	clean(false, "not disconnecting")
-	setState(t, r, "sealed", model.CloudflareConnDisconnecting, "")
+	if ok, err := r.DeleteConnectionIfClean(ctx, org1); err != nil || ok {
+		t.Fatalf("not disconnecting: %v, %v", ok, err)
+	}
 	must(t, r.SetTunnelIDs(ctx, l, "c1", ""))
 	clean(false, "tunnel create id")
 	must(t, r.SetTunnelIDs(ctx, l, "c1", "t1"))
@@ -1086,6 +1095,7 @@ func TestDueAndFinish(t *testing.T) {
 
 func TestSetHostname(t *testing.T) {
 	r, _ := open(t)
+	connect(t, r, org1)
 	ctx := dbtest.Ctx(t)
 	claim(t, r, srv1, appA, blog, t0)
 	report(t, r, state(1, 1, app(appA, to(blog, 20001))), t0)
@@ -1109,6 +1119,7 @@ func TestSetHostname(t *testing.T) {
 // A hostname is stored and matched in lower case, whatever the caller gives.
 func TestHostnameCase(t *testing.T) {
 	r, _ := open(t)
+	connect(t, r, org1)
 	ctx := dbtest.Ctx(t)
 	const mixed = "Blog.Example.com"
 	recs := []model.DNSRecord{{ID: "r9"}}

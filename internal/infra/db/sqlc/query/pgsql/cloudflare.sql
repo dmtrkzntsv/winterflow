@@ -1,7 +1,7 @@
 -- Cloudflare connections, tunnels and hostname claims.
 --
 -- Locks, in this order: the servers row, apps rows, the tunnel row (several:
--- by server_id), hostname rows. The tunnel row is the mutex of a server's
+-- by server_id), hostname rows, the connection. The tunnel row is the mutex of a server's
 -- claims: each writer below that has no lease condition of its own runs in a
 -- transaction that locked it.
 
@@ -14,6 +14,12 @@ FOR KEY SHARE;
 
 -- name: GetCloudflareConnection :one
 SELECT * FROM cloudflare_connections WHERE org_id = sqlc.arg(org_id);
+
+-- LockCloudflareConnection keeps the connection from changing until the end
+-- of the transaction.
+-- name: LockCloudflareConnection :one
+SELECT state FROM cloudflare_connections WHERE org_id = sqlc.arg(org_id)
+FOR SHARE;
 
 -- name: UpsertCloudflareConnection :exec
 INSERT INTO cloudflare_connections (org_id, account_id, account_name, token_encrypted, state, zones, zones_at, error, created_at, updated_at)
@@ -35,19 +41,23 @@ SET state = CASE WHEN state = 'disconnecting' AND CAST(sqlc.arg(state) AS TEXT) 
     error = sqlc.arg(error), updated_at = sqlc.arg(updated_at)
 WHERE org_id = sqlc.arg(org_id) AND token_encrypted = sqlc.arg(token_encrypted);
 
+-- SetCloudflareZones: a token that lists zones is accepted again.
 -- name: SetCloudflareZones :execrows
 UPDATE cloudflare_connections
-SET zones = sqlc.arg(zones), zones_at = sqlc.arg(zones_at), updated_at = sqlc.arg(updated_at)
+SET error = CASE WHEN state = 'unauthorized' THEN '' ELSE error END,
+    state = CASE WHEN state = 'unauthorized' THEN 'active' ELSE state END,
+    zones = sqlc.arg(zones), zones_at = sqlc.arg(zones_at), updated_at = sqlc.arg(updated_at)
 WHERE org_id = sqlc.arg(org_id) AND token_encrypted = sqlc.arg(token_encrypted);
 
 -- DeleteCleanCloudflareConnection runs after the org's tunnel rows were
--- locked, so no worker stores an id between the check and the delete.
+-- locked, so no worker stores an id between the check and the delete. A lease
+-- that has not run out may be a pass about to make something.
 -- name: DeleteCleanCloudflareConnection :execrows
 DELETE FROM cloudflare_connections
 WHERE cloudflare_connections.org_id = sqlc.arg(org_id) AND cloudflare_connections.state = 'disconnecting'
   AND NOT EXISTS (
     SELECT 1 FROM cloudflare_tunnels AS t
-    WHERE t.org_id = cloudflare_connections.org_id AND (t.tunnel_id <> '' OR t.create_id <> ''))
+    WHERE t.org_id = cloudflare_connections.org_id AND (t.tunnel_id <> '' OR t.create_id <> '' OR t.lease_until > sqlc.arg(now)))
   AND NOT EXISTS (
     SELECT 1 FROM cloudflare_hostnames AS h
     WHERE h.org_id = cloudflare_connections.org_id AND (h.record_id <> '' OR h.create_id <> ''));

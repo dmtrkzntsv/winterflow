@@ -176,16 +176,22 @@ DELETE FROM cloudflare_connections
 WHERE cloudflare_connections.org_id = $1 AND cloudflare_connections.state = 'disconnecting'
   AND NOT EXISTS (
     SELECT 1 FROM cloudflare_tunnels AS t
-    WHERE t.org_id = cloudflare_connections.org_id AND (t.tunnel_id <> '' OR t.create_id <> ''))
+    WHERE t.org_id = cloudflare_connections.org_id AND (t.tunnel_id <> '' OR t.create_id <> '' OR t.lease_until > $2))
   AND NOT EXISTS (
     SELECT 1 FROM cloudflare_hostnames AS h
     WHERE h.org_id = cloudflare_connections.org_id AND (h.record_id <> '' OR h.create_id <> ''))
 `
 
+type DeleteCleanCloudflareConnectionParams struct {
+	OrgID string
+	Now   *types.DateTime
+}
+
 // DeleteCleanCloudflareConnection runs after the org's tunnel rows were
-// locked, so no worker stores an id between the check and the delete.
-func (q *Queries) DeleteCleanCloudflareConnection(ctx context.Context, orgID string) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteCleanCloudflareConnection, orgID)
+// locked, so no worker stores an id between the check and the delete. A lease
+// that has not run out may be a pass about to make something.
+func (q *Queries) DeleteCleanCloudflareConnection(ctx context.Context, arg DeleteCleanCloudflareConnectionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteCleanCloudflareConnection, arg.OrgID, arg.Now)
 	if err != nil {
 		return 0, err
 	}
@@ -536,6 +542,20 @@ func (q *Queries) ListServerCloudflareHostnames(ctx context.Context, serverID st
 	return items, nil
 }
 
+const lockCloudflareConnection = `-- name: LockCloudflareConnection :one
+SELECT state FROM cloudflare_connections WHERE org_id = $1
+FOR SHARE
+`
+
+// LockCloudflareConnection keeps the connection from changing until the end
+// of the transaction.
+func (q *Queries) LockCloudflareConnection(ctx context.Context, orgID string) (string, error) {
+	row := q.db.QueryRowContext(ctx, lockCloudflareConnection, orgID)
+	var state string
+	err := row.Scan(&state)
+	return state, err
+}
+
 const lockCloudflareTunnel = `-- name: LockCloudflareTunnel :one
 SELECT server_id, org_id, create_id, tunnel_id, report, epoch, seq, reported_at, config_hash, want_rev, done_rev, attempts, next_at, error, lease_owner, lease_gen, lease_until, verified_at FROM cloudflare_tunnels WHERE server_id = $1
 FOR UPDATE
@@ -630,7 +650,7 @@ type LockServerInOrgParams struct {
 // Cloudflare connections, tunnels and hostname claims.
 //
 // Locks, in this order: the servers row, apps rows, the tunnel row (several:
-// by server_id), hostname rows. The tunnel row is the mutex of a server's
+// by server_id), hostname rows, the connection. The tunnel row is the mutex of a server's
 // claims: each writer below that has no lease condition of its own runs in a
 // transaction that locked it.
 // LockServerInOrg keeps the server from being deleted until the end of the
@@ -923,7 +943,9 @@ func (q *Queries) SetCloudflareTunnelIDs(ctx context.Context, arg SetCloudflareT
 
 const setCloudflareZones = `-- name: SetCloudflareZones :execrows
 UPDATE cloudflare_connections
-SET zones = $1, zones_at = $2, updated_at = $3
+SET error = CASE WHEN state = 'unauthorized' THEN '' ELSE error END,
+    state = CASE WHEN state = 'unauthorized' THEN 'active' ELSE state END,
+    zones = $1, zones_at = $2, updated_at = $3
 WHERE org_id = $4 AND token_encrypted = $5
 `
 
@@ -935,6 +957,7 @@ type SetCloudflareZonesParams struct {
 	TokenEncrypted string
 }
 
+// SetCloudflareZones: a token that lists zones is accepted again.
 func (q *Queries) SetCloudflareZones(ctx context.Context, arg SetCloudflareZonesParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, setCloudflareZones,
 		arg.Zones,

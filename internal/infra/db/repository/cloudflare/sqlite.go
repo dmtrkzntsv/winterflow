@@ -39,8 +39,8 @@ func (sqliteQuerier) ClearCloudflareTunnel(ctx context.Context, db backend.DBTX,
 	return sqlitegen.New(db).ClearCloudflareTunnel(ctx, p)
 }
 
-func (sqliteQuerier) DeleteCleanCloudflareConnection(ctx context.Context, db backend.DBTX, orgID string) (int64, error) {
-	return sqlitegen.New(db).DeleteCleanCloudflareConnection(ctx, orgID)
+func (sqliteQuerier) DeleteCleanCloudflareConnection(ctx context.Context, db backend.DBTX, p deleteCleanParams) (int64, error) {
+	return sqlitegen.New(db).DeleteCleanCloudflareConnection(ctx, p)
 }
 
 func (sqliteQuerier) DeleteCloudflareConnection(ctx context.Context, db backend.DBTX, orgID string) error {
@@ -97,6 +97,10 @@ func (sqliteQuerier) ListDueCloudflareTunnels(ctx context.Context, db backend.DB
 
 func (sqliteQuerier) ListServerCloudflareHostnames(ctx context.Context, db backend.DBTX, serverID string) ([]hostnameRow, error) {
 	return sqlitegen.New(db).ListServerCloudflareHostnames(ctx, serverID)
+}
+
+func (sqliteQuerier) LockCloudflareConnection(ctx context.Context, db backend.DBTX, orgID string) (string, error) {
+	return sqlitegen.New(db).LockCloudflareConnection(ctx, orgID)
 }
 
 func (sqliteQuerier) LockCloudflareTunnel(ctx context.Context, db backend.DBTX, serverID string) (tunnelRow, error) {

@@ -394,6 +394,13 @@ A hostname is **Live** only when its record is active and the agent reports
 this tunnel with at least one connection and the hostname in `serving`. Until then it is **Connecting**; after two minutes the page shows
 the `tunnel.connection` text.
 
+A server whose last `tunnel.state` is older than 3 minutes makes its hostnames
+**Server is offline** instead of Live, Connecting or Publishing. What the user
+can settle without the server keeps its own status: removing, an error, a
+conflict, no connection. A server that never reported is waited for. With a
+refused token (`unauthorized`) a live hostname stays Live; any other says to
+connect the account again.
+
 ### Conflicts
 
 The app page shows what exists: "blog.example.com already has a DNS record:
@@ -479,8 +486,8 @@ the template form share the row). Each address starts with how it is reached:
 - The section works while the server's ingress is off; only ingress rows then
   say that ingress is off.
 - After a save the row shows Publishing, Connecting, Live, Needs your OK (with
-  Replace), Not published (with Publish, after a rollback) or the error with
-  Retry.
+  Replace), Not published (with Publish, after a rollback), Server is offline,
+  or the error with Retry.
 
 **App overview** lists tunnel addresses as `https://` links with the badge
 "Cloudflare" and the same states. Inbox problems of section `tunnel` open the

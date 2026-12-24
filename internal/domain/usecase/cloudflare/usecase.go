@@ -209,7 +209,7 @@ var (
 	errCannotClean = model.Rejected("Cloudflare no longer accepts the stored API token, so what Winterflow made there can't be removed. " +
 		"Replace the token first, or disconnect anyway and remove it by hand.")
 	errCannotRead = model.Rejected("The stored Cloudflare API token can't be read, since ENCRYPTION_KEY is missing or was changed, so what Winterflow made at Cloudflare can't be removed. " +
-		"Set the old key again, or set a new one and replace the token, or disconnect anyway and remove it by hand.")
+		"Set the old key again and restart Winterflow; or set a new one, restart and replace the token; or disconnect anyway and remove it by hand.")
 )
 
 // The permissions a token needs, as Cloudflare's token page names them.

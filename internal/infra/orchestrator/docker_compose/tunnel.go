@@ -485,8 +485,8 @@ func (r *Repository) errAllHeldLocked(entry string) error {
 }
 
 // errPortHeldLocked refuses a pin on a held port. One that another entry of
-// the same app has is let go only by a save that moves the app off it, so
-// trying the same save again never helps.
+// the same app has is let go once a save moved its hostname off it: waiting
+// alone may never help.
 func (r *Repository) errPortHeldLocked(appID, entry string, port int, name string) error {
 	if _, own := r.heldPorts[port]; !own {
 		if err := r.errAllHeldLocked(entry); err != nil {
@@ -494,7 +494,7 @@ func (r *Repository) errPortHeldLocked(appID, entry string, port int, name strin
 		}
 	}
 	if o, ok := r.portIndex[port]; ok && o.appID == appID {
-		return fmt.Errorf("%w: %s: port %d belongs to %s of this app, and a Cloudflare hostname leads there; leave %s on another port in this save, and give it port %d a few minutes after %s has left that port",
+		return fmt.Errorf("%w: %s: port %d belongs to %s of this app, and a Cloudflare hostname leads there or did until just now; leave %s on another port in this save, and give it port %d a few minutes after %s has left that port",
 			ErrPortTaken, entry, port, o.entry, entry, port, o.entry)
 	}
 	if name == "" {

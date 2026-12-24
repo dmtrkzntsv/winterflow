@@ -243,6 +243,7 @@ func WireTunnel(cfg *config.ServerConfig, orch *dockercompose.Repository, d *Dis
 	})
 	d.SetTunnel(s)
 	orch.OnAppDelete(s.Deleting)
+	orch.OnAppCommit(s.Changed)
 	return s
 }
 

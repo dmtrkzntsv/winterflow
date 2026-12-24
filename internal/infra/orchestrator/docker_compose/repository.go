@@ -164,6 +164,8 @@ type Repository struct {
 	heldPorts map[int]string
 	// onAppDelete is told of an app before its folder goes (OnAppDelete).
 	onAppDelete func(appID string)
+	// onAppCommit is told once an app's files were committed (OnAppCommit).
+	onAppCommit func()
 
 	// conn is the tunnel connector's container in the last docker ps
 	// (connOK: it is known); connGen counts its changes (see

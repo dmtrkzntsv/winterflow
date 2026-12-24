@@ -47,8 +47,12 @@ func (r *Repository) SaveAppResult(ctx context.Context, app command.AppPayload, 
 	}
 	defer end()
 	hash, warnings, err := r.save(app, !draft)
-	if err != nil || draft {
+	if err != nil {
 		return hash, warnings, err
+	}
+	r.appCommitted()
+	if draft {
+		return hash, warnings, nil
 	}
 	if err := r.composeUp(ctx, app.AppID); err != nil {
 		return "", warnings, fmt.Errorf("docker compose up: %w", err)
@@ -348,6 +352,7 @@ func (r *Repository) Rollback(ctx context.Context, appID, hash string) (string, 
 	if err != nil {
 		return "", err
 	}
+	r.appCommitted()
 	if err := r.composeUp(ctx, appID); err != nil {
 		return "", fmt.Errorf("docker compose up: %w", err)
 	}
@@ -608,6 +613,7 @@ func (r *Repository) RefreshDueSources(ctx context.Context) []string {
 			if !changed {
 				return
 			}
+			r.appCommitted()
 			r.log.Info("source updated, redeploying", "app_id", appID, "sha", sha)
 			if err := r.deploy(ctx, appID); err != nil {
 				r.log.Warn("redeploy after source update failed", "app_id", appID, "error", err)

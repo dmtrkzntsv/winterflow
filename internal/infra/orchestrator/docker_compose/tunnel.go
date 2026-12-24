@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,8 +24,9 @@ import (
 const (
 	// ConnectorImage is pinned by version and multi-arch digest; a new pin
 	// replaces the running container.
-	ConnectorImage = "cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4"
-	connectorName  = "winterflow-cloudflared"
+	ConnectorImage     = "cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4"
+	connectorImageRepo = "cloudflare/cloudflared"
+	connectorName      = "winterflow-cloudflared"
 	// connectorLabel marks a connector container as ours and names its tunnel.
 	connectorLabel = "dev.winterflow.tunnel"
 
@@ -87,26 +89,27 @@ func (r *Repository) connectorCall(ctx context.Context, args ...string) ([]byte,
 }
 
 // findConnector asks Docker for the container of the connector's exact name:
-// its id ("" when there is none) and the tunnel its label names.
-// ErrForeignContainer when it has no such label.
-func (r *Repository) findConnector(ctx context.Context) (id, tunnelID string, err error) {
-	out, err := r.connectorCall(ctx, "container", "inspect", "--format", "{{.Id}} {{json .Config.Labels}}", connectorName)
+// its id ("" when there is none), the image it was made from and the tunnel
+// its label names. ErrForeignContainer when it has no such label.
+func (r *Repository) findConnector(ctx context.Context) (id, image, tunnelID string, err error) {
+	out, err := r.connectorCall(ctx, "container", "inspect", "--format", "{{.Id}} {{.Config.Image}} {{json .Config.Labels}}", connectorName)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "no such container") {
-			return "", "", nil
+			return "", "", "", nil
 		}
-		return "", "", fmt.Errorf("look for the connector container: %w", err)
+		return "", "", "", fmt.Errorf("look for the connector container: %w", err)
 	}
-	id, raw, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
+	id, rest, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
+	image, raw, _ := strings.Cut(rest, " ")
 	var labels map[string]string
 	if err := json.Unmarshal([]byte(raw), &labels); err != nil || id == "" {
-		return "", "", errors.New("look for the connector container: unexpected answer from docker")
+		return "", "", "", errors.New("look for the connector container: unexpected answer from docker")
 	}
 	tunnelID, ours := labels[connectorLabel]
 	if !ours {
-		return "", "", ErrForeignContainer
+		return "", "", "", ErrForeignContainer
 	}
-	return id, tunnelID, nil
+	return id, image, tunnelID, nil
 }
 
 // refuseRootless asks docker info once, until it answered.
@@ -139,7 +142,7 @@ func (r *Repository) StartConnector(ctx context.Context, s ConnectorSpec) error 
 	if err := r.refuseRootless(ctx); err != nil {
 		return err
 	}
-	if _, _, err := r.findConnector(ctx); err != nil {
+	if _, _, _, err := r.findConnector(ctx); err != nil {
 		return err
 	}
 	if _, err := r.connectorCall(ctx, "image", "inspect", "--format", "{{.Id}}", ConnectorImage); err != nil {
@@ -149,7 +152,7 @@ func (r *Repository) StartConnector(ctx context.Context, s ConnectorSpec) error 
 	}
 	r.setConnector(dockerPS{}, false)
 	// Asked again: the pull may have taken minutes.
-	id, _, err := r.findConnector(ctx)
+	id, previous, _, err := r.findConnector(ctx)
 	if err != nil {
 		return err
 	}
@@ -164,13 +167,39 @@ func (r *Repository) StartConnector(ctx context.Context, s ConnectorSpec) error 
 		return fmt.Errorf("run cloudflared: %w", err)
 	}
 	r.setConnector(runningConnector(s.TunnelID), true)
+	r.removeConnectorImage(ctx, previous)
 	return nil
+}
+
+// removeConnectorImage removes the image a replaced connector of ours was made
+// from, an earlier pin, so small disks don't collect them. Best effort: Docker
+// refuses while a container uses it, and one that also has a tag is left,
+// since removing the pin would take the tag with it.
+func (r *Repository) removeConnectorImage(ctx context.Context, image string) {
+	if image == ConnectorImage || !strings.HasPrefix(image, connectorImageRepo+":") || !strings.Contains(image, "@sha256:") {
+		return
+	}
+	out, err := r.connectorCall(ctx, "image", "inspect", "--format", "{{json .RepoTags}}", image)
+	var tags []string
+	if err == nil {
+		err = json.Unmarshal(out, &tags)
+	}
+	if err == nil {
+		// The containerd image store lists the pin itself here.
+		if slices.ContainsFunc(tags, func(t string) bool { return !strings.Contains(t, "@") }) {
+			return
+		}
+		_, err = r.connectorCall(ctx, "image", "rm", image)
+	}
+	if err != nil {
+		r.log.Info("the previous cloudflared image was not removed", "image", image, "error", err)
+	}
 }
 
 // ResumeConnector starts our stopped connector container.
 func (r *Repository) ResumeConnector(ctx context.Context) error {
 	r.setConnector(dockerPS{}, false)
-	id, tunnelID, err := r.findConnector(ctx)
+	id, _, tunnelID, err := r.findConnector(ctx)
 	if err != nil {
 		return err
 	}
@@ -188,7 +217,7 @@ func (r *Repository) ResumeConnector(ctx context.Context) error {
 // (or none) is left as it is.
 func (r *Repository) RemoveConnector(ctx context.Context, tunnelID string) error {
 	r.setConnector(dockerPS{}, false)
-	id, label, err := r.findConnector(ctx)
+	id, _, label, err := r.findConnector(ctx)
 	if err != nil {
 		return err
 	}
@@ -382,6 +411,19 @@ func (r *Repository) AppName(appID string) string { return r.appName(r.appDataDi
 // OnAppDelete sets what is told of an app right before its folder is removed,
 // with the app's file lock held. Set before commands are served.
 func (r *Repository) OnAppDelete(fn func(appID string)) { r.onAppDelete = fn }
+
+// OnAppCommit sets what is told that an app's files were committed, before
+// they are deployed: a deploy may pull images for a long time. It runs with
+// the app's operation lock held but not its file lock, so the app can be read
+// at once; it must not wait. A change that fails after its commit may not be
+// told of. Set before commands are served.
+func (r *Repository) OnAppCommit(fn func()) { r.onAppCommit = fn }
+
+func (r *Repository) appCommitted() {
+	if r.onAppCommit != nil {
+		r.onAppCommit()
+	}
+}
 
 // AppGone reports whether nothing is left of an app: no folder, or one whose
 // configuration a delete removed already. False while apps-data is missing.

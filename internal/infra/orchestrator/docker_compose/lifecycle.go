@@ -130,8 +130,12 @@ func (r *Repository) UpdateApp(ctx context.Context, appID string) error {
 		return fmt.Errorf("app %s not found", appID)
 	}
 	if r.appSourceSpec(r.appDataDir(appID)) != nil {
-		if _, _, err := r.refreshSourceWithoutDeploy(appID); err != nil {
+		changed, _, err := r.refreshSourceWithoutDeploy(appID)
+		if err != nil {
 			return fmt.Errorf("refresh source: %w", err)
+		}
+		if changed {
+			r.appCommitted()
 		}
 	}
 	// The pull interpolates the compose file too: render the env files the

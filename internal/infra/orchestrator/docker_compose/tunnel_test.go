@@ -1,6 +1,7 @@
 package dockercompose
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -47,9 +48,13 @@ func mustSave(t *testing.T, r *Repository, appID, compose, extra string) {
 }
 
 // fakeConnectorDocker answers the connector's docker calls: labels is the inspect
-// answer's label JSON ("" for no container), fail an error per verb.
+// answer's label JSON ("" for no container), image the container's, fail an
+// error per verb ("image rm" for that one), tags the RepoTags of another image
+// than the pinned one.
 type fakeConnectorDocker struct {
 	labels string
+	image  string
+	tags   string
 	info   string
 	fail   map[string]error
 	calls  [][]string
@@ -58,6 +63,12 @@ type fakeConnectorDocker struct {
 func (f *fakeConnectorDocker) run(_ context.Context, args ...string) ([]byte, error) {
 	f.calls = append(f.calls, args)
 	verb := args[0]
+	if verb == "image" && args[1] == "rm" {
+		return nil, f.fail["image rm"]
+	}
+	if verb == "image" && args[len(args)-1] != ConnectorImage {
+		return []byte(cmp.Or(f.tags, "null") + "\n"), nil
+	}
 	if err := f.fail[verb]; err != nil {
 		return nil, err
 	}
@@ -66,7 +77,7 @@ func (f *fakeConnectorDocker) run(_ context.Context, args ...string) ([]byte, er
 		if f.labels == "" {
 			return nil, errors.New("exit status 1: Error response from daemon: No such container: " + connectorName)
 		}
-		return []byte("c0ffee " + f.labels + "\n"), nil
+		return []byte("c0ffee " + cmp.Or(f.image, ConnectorImage) + " " + f.labels + "\n"), nil
 	case "info":
 		return []byte(f.info), nil
 	}
@@ -468,5 +479,154 @@ func TestDeleteOutlivesItsCaller(t *testing.T) {
 	held()
 	if err := <-done; err != nil || !r.AppGone("app-1") {
 		t.Fatalf("err %v, gone %v", err, r.AppGone("app-1"))
+	}
+}
+
+// Every change that is deployed is announced once it is committed, before
+// the slow part (a pull, compose up), and can be read then.
+func TestCommitIsAnnouncedBeforeTheDeploy(t *testing.T) {
+	r, _ := portRepo(t)
+	up, commit := newUpstream(t)
+	commit("compose.yml", tunnelCompose)
+	ctx := context.Background()
+
+	var steps []string
+	var want string // the app the announcement is about
+	deployErr := error(nil)
+	r.runCompose = func(_ context.Context, _ string, args []string) error {
+		steps = append(steps, "docker")
+		return deployErr
+	}
+	r.OnAppCommit(func() {
+		steps = append(steps, "committed")
+		lockCtx, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
+		defer cancel()
+		unlock, err := r.lockApp(lockCtx, want)
+		if err != nil {
+			t.Error("the app can't be read yet")
+			return
+		}
+		unlock()
+		apps, _ := r.TunnelApps()
+		i := slices.IndexFunc(apps, func(a command.TunnelApp) bool { return a.AppID == want })
+		if i < 0 || len(apps[i].Routes) != 1 || apps[i].Routes[0].Port == 0 {
+			t.Errorf("%s: apps = %+v", want, apps)
+		}
+	})
+	check := func(what string, announced bool) {
+		t.Helper()
+		first := len(steps) > 0 && steps[0] == "committed"
+		count := 0
+		for _, s := range steps {
+			if s == "committed" {
+				count++
+			}
+		}
+		if first != announced || announced && count != 1 || !announced && count != 0 {
+			t.Errorf("%s: steps %v", what, steps)
+		}
+		steps = nil
+	}
+	save := func(id, extra string, draft bool) string {
+		t.Helper()
+		hash, _, err := r.SaveAppResult(ctx, exposePayload(id, tunnelCompose, extra), draft)
+		if err != nil && deployErr == nil {
+			t.Fatal(err)
+		}
+		return hash
+	}
+
+	want = "app-1"
+	hash := save(want, viaIngress("blog.example.com"), false)
+	check("save", true)
+	save(want, viaIngress("shop.example.com"), true)
+	check("draft", true)
+	if _, err := r.Rollback(ctx, want, hash); err != nil {
+		t.Fatal(err)
+	}
+	check("rollback", true)
+	deployErr = errors.New("no such image")
+	save(want, viaIngress("news.example.com"), false)
+	check("a save whose deploy fails", true)
+	deployErr = nil
+
+	want = "git-app"
+	p := sourcePayload(up, "")
+	p.Config = []byte(strings.TrimSuffix(string(p.Config), "}") + "," + viaIngress("git.example.com") + "}")
+	if _, _, err := r.SaveAppResult(ctx, p, false); err != nil {
+		t.Fatal(err)
+	}
+	check("save of a git-sourced app", true)
+	commit("a.txt", "1")
+	if err := r.UpdateApp(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	check("update", true)
+	if err := r.UpdateApp(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	check("update without a change", false)
+	commit("a.txt", "2")
+	if ids := r.RefreshDueSources(ctx); len(ids) != 1 {
+		t.Fatalf("updated %v", ids)
+	}
+	check("source poll", true)
+
+	bad := exposePayload("app-1", tunnelCompose+"  bogus: 1\n", "")
+	if _, _, err := r.SaveAppResult(ctx, bad, false); err == nil {
+		t.Fatal("saved an unknown x-winterflow key")
+	}
+	check("a refused save", false)
+}
+
+const oldConnectorImage = "cloudflare/cloudflared:2026.1.0@sha256:0000000000000000000000000000000000000000000000000000000000000001"
+
+// The image of the connector that was replaced goes, once the new one runs,
+// and is never forced.
+func TestPreviousConnectorImageIsRemoved(t *testing.T) {
+	for name, tc := range map[string]struct {
+		labels, image string
+		tags          string
+		fail          map[string]error
+		removed       bool
+		wantErr       bool
+	}{
+		"another pin":         {labels: `{"dev.winterflow.tunnel":"t-1"}`, image: oldConnectorImage, removed: true},
+		"named by its digest": {labels: `{"dev.winterflow.tunnel":"t-1"}`, image: oldConnectorImage, tags: `["cloudflare/cloudflared@sha256:01"]`, removed: true},
+		"also tagged":         {labels: `{"dev.winterflow.tunnel":"t-1"}`, image: oldConnectorImage, tags: `["cloudflare/cloudflared@sha256:01","cloudflare/cloudflared:2026.1.0"]`},
+		"tags unreadable":     {labels: `{"dev.winterflow.tunnel":"t-1"}`, image: oldConnectorImage, tags: `?`},
+		"in use, or gone":     {labels: `{"dev.winterflow.tunnel":"t-1"}`, image: oldConnectorImage, removed: true, fail: map[string]error{"image rm": errors.New("conflict: image is being used")}},
+		"the same pin":        {labels: `{"dev.winterflow.tunnel":"t-1"}`, image: ConnectorImage},
+		"not a pin of ours":   {labels: `{"dev.winterflow.tunnel":"t-1"}`, image: "cloudflare/cloudflared:latest"},
+		"no container":        {image: oldConnectorImage},
+		"the new one failed":  {labels: `{"dev.winterflow.tunnel":"t-1"}`, image: oldConnectorImage, fail: map[string]error{"run": errors.New("no space")}, wantErr: true},
+		"a foreign container": {labels: `{}`, image: oldConnectorImage, wantErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeConnectorDocker{labels: tc.labels, image: tc.image, tags: tc.tags, fail: tc.fail}
+			r := connectorRepo(t, f)
+			if err := r.StartConnector(context.Background(), testSpec); (err != nil) != tc.wantErr {
+				t.Fatal(err)
+			}
+			var rm [][]string
+			for i, c := range f.calls {
+				if c[0] == "image" && c[1] == "rm" {
+					rm = append(rm, c)
+					if !slices.Contains(f.verbs()[:i], "run") {
+						t.Error("removed before the new one ran")
+					}
+				}
+			}
+			var want [][]string
+			if tc.removed {
+				want = [][]string{{"image", "rm", oldConnectorImage}}
+			}
+			if !reflect.DeepEqual(rm, want) {
+				t.Fatalf("removed %v, want %v", rm, want)
+			}
+			if _, state, ok := r.ConnectorState(); !tc.wantErr && (!ok || state != "running") {
+				t.Fatalf("state %q %v", state, ok)
+			}
+		})
 	}
 }

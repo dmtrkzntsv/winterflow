@@ -88,7 +88,8 @@ func (d *Dispatcher) SetTunnel(s *TunnelService) { d.tunnel = s }
 // tunnel hostnames reported. Warnings are returned for responses that carry
 // them (app.save, domain.create/delete) and logged either way. A command that
 // changes an app's files calls d.tunnel.Changed itself too, since it may fail
-// after they were committed.
+// after they were committed; WireTunnel has the commit itself reported, before
+// the deploy.
 func (d *Dispatcher) reloadIngress(ctx context.Context) []string {
 	d.tunnel.Changed()
 	warnings := d.ingress.Reload(ctx)

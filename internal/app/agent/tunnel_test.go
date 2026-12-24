@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,6 +27,8 @@ import (
 	"winterflow/internal/infra/agentsettings"
 	dockercompose "winterflow/internal/infra/orchestrator/docker_compose"
 	"winterflow/internal/infra/transport/bus"
+	"winterflow/internal/infra/transport/grpc/proto"
+	"winterflow/pkg/config"
 	"winterflow/pkg/crypto"
 	"winterflow/pkg/logger"
 )
@@ -1563,4 +1566,126 @@ func TestCommandsReportTunnelChanges(t *testing.T) {
 			t.Errorf("%s: apps read %d times", typ, f.docker.reads-reads)
 		}
 	}
+}
+
+// A deploy may pull images for longer than the API keeps a claim nobody
+// reports: the hostname is reported while compose up still runs.
+func TestHostnameIsReportedDuringTheDeploy(t *testing.T) {
+	if !TunnelSupported(runtime.GOARCH) {
+		t.Skip("no connector here")
+	}
+	bin := t.TempDir()
+	started, release := filepath.Join(bin, "started"), filepath.Join(bin, "release")
+	script := `#!/bin/sh
+case " $* " in *" up "*)
+	[ -e ` + bin + `/block ] || exit 0
+	: > ` + started + `
+	while [ ! -e ` + release + ` ]; do sleep 0.02; done;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	d := newTestDispatcher(t)
+	d.ingress = &fakeIngress{}
+	board := agentsettings.NewBoard(d.log)
+	svc := WireTunnel(config.NewServerConfig("standalone"), d.orch, d, board, d.log)
+
+	events := make(chan command.TunnelState, 100)
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		svc.Run(ctx, func(_ bus.EventKind, p []byte) error {
+			var st command.TunnelState
+			if err := json.Unmarshal(p, &st); err != nil {
+				return err
+			}
+			events <- st
+			return nil
+		})
+	}()
+	t.Cleanup(func() { cancel(); <-stopped })
+	next := func(hostname string) {
+		t.Helper()
+		timeout := time.After(10 * time.Second)
+		for {
+			select {
+			case st := <-events:
+				for _, a := range st.Apps {
+					if len(a.Routes) == 1 && a.Routes[0].Hostname == hostname && a.Routes[0].Port != 0 {
+						return
+					}
+				}
+			case <-timeout:
+				t.Fatalf("%s is not reported", hostname)
+			}
+		}
+	}
+	if _, err := d.orch.StatusReport(ctx); err != nil { // the first docker ps
+		t.Fatal(err)
+	}
+	for svc.unsure() {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	save := func(hostname string) command.SaveAppRequest {
+		return command.SaveAppRequest{App: command.AppPayload{AppID: "app-1",
+			Config: []byte(`{"name":"x","files":[{"filename":"compose.yml","is_encrypted":false}],"variables":[],
+				"ingress":{"domains":[{"domain":"` + hostname + `","expose":"web:8080","ssl":false,"via":"cloudflare"}],"redirects":[]}}`),
+			Files: []command.ContentItem{{Name: "compose.yml", Content: []byte("services:\n  web:\n    image: nginx\nx-winterflow:\n  expose:\n    - { container: web, port: 8080 }\n")}}}}
+	}
+	// during runs a command whose compose up blocks, and wants the hostname
+	// reported before that ended.
+	during := func(typ command.Type, req any, hostname string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(bin, "block"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan *proto.ResponseEnvelope, 1)
+		go func() { done <- dispatchJSON(t, d, typ, req) }()
+		defer func() {
+			_ = os.WriteFile(release, nil, 0o644)
+			if resp := <-done; resp.Base.ResponseCode != proto.ResponseCode_RESPONSE_CODE_SUCCESS {
+				t.Errorf("%s: %+v", typ, resp.Base)
+			}
+			for _, p := range []string{release, started} {
+				_ = os.Remove(p)
+			}
+		}()
+		for i := 0; ; i++ {
+			if _, err := os.Stat(started); err == nil {
+				break
+			}
+			if i > 1000 {
+				t.Fatal("compose up did not start")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		next(hostname)
+		select {
+		case resp := <-done:
+			t.Error("the deploy had ended")
+			done <- resp
+		default:
+		}
+		if ps := board.List(); len(ps) != 0 {
+			t.Errorf("problems %+v", ps)
+		}
+	}
+	during(command.TypeAppSave, save("blog.example.com"), "blog.example.com")
+	revs, _, err := d.orch.Revisions(ctx, "app-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	during(command.TypeAppSave, save("shop.example.com"), "shop.example.com")
+	during(command.TypeAppRollback, command.RollbackAppRequest{AppID: "app-1", Hash: revs[0].Hash}, "blog.example.com")
+}
+
+// unsure reports whether the service still waits for the first docker ps.
+func (s *TunnelService) unsure() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.file.Unsure
 }

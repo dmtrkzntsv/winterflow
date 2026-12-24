@@ -317,8 +317,9 @@ func (s *Server) Heal() {
 }
 
 // UnconfiguredNotFound has the configuration of a tunnel that was never
-// configured answer 404 with code 1055, as the real API was seen to do,
-// instead of an empty one.
+// configured answer 404 with code 1055 instead of an empty one. That the real
+// API does so is assumed: a public report shows this answer for a deleted
+// tunnel.
 func (s *Server) UnconfiguredNotFound() {
 	s.mu.Lock()
 	defer s.mu.Unlock()

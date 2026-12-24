@@ -204,6 +204,15 @@ describe("AppDetailsPage", () => {
     expect(within(banner).getByText(/Container a Creating/)).toBeVisible();
   });
 
+  it("gives its parts keys of their own", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    renderPage("/app/a1", {}, { ctx: { statusByApp: { a1: 2 }, deployFailures: { a1: "docker compose up: exit status 1" } } });
+    await screen.findByRole("alert");
+    const texts = logged.mock.calls.map((c) => String(c[0]));
+    logged.mockRestore();
+    expect(texts.filter((t) => t.includes("same key"))).toEqual([]);
+  });
+
   it("offers its actions in the ⌘K palette", async () => {
     const user = userEvent.setup();
     const control = vi.fn(async () => {});

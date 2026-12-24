@@ -250,6 +250,7 @@ export default function AppDetailsPage() {
 
   return (
     // A flex column so the Logs tab can fill what is left of the viewport.
+    // Siblings keyed by the app each need a key of their own.
     <div className="flex flex-1 flex-col gap-6">
       <AppHeader
         app={app}
@@ -274,12 +275,12 @@ export default function AppDetailsPage() {
 
       {failure ? (
         <DeployFailedBanner
-          key={app.id}
+          key={`failed-`}
           error={failure}
           onOpenConfiguration={tab === "configuration" ? undefined : () => setTab("configuration")}
         />
       ) : null}
-      <StaleVarsBadge key={app.id} appId={app.id} />
+      <StaleVarsBadge key={`vars-`} appId={app.id} />
       <FiringBanner key={`alerts-${app.id}`} serverId={app.serverId} appId={app.id} />
 
       {upgradeTarget && inst ? (
@@ -395,7 +396,7 @@ export default function AppDetailsPage() {
       </UnderlineTabs>
 
       <HistorySheet
-        key={app.id}
+        key={`history-`}
         appId={app.id}
         ownership={ownership}
         open={historyOpen}

@@ -165,6 +165,23 @@ func TestConnectRefusesTokenThatStrands(t *testing.T) {
 	}
 }
 
+// The stored domains no longer name the one the record is in.
+func TestStrandedRecordOfAnUnknownDomain(t *testing.T) {
+	e := newEnv(t)
+	e.claimed(e.connect())
+	c := e.conn()
+	zones := slices.DeleteFunc(slices.Clone(c.Zones), func(z model.CloudflareZone) bool { return z.Name == "example.com" })
+	if ok, err := e.repo.SetZones(e.ctx(), org1, c.TokenEncrypted, zones, e.clock()); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	e.cf.RemoveZone("example.com")
+	_, err := e.uc.Connect(e.ctx(), org1, e.cf.ReissueToken(), "")
+	if !errors.Is(err, ErrStrands) {
+		t.Fatalf("err = %v", err)
+	}
+	refusedWith(t, err, "the domain of "+blog)
+}
+
 // A domain that was removed and added again has another id, and no pass moves
 // its records while the token is refused: the new token has to be taken.
 func TestConnectAfterDomainWasAddedAgain(t *testing.T) {

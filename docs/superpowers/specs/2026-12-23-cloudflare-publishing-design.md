@@ -140,8 +140,9 @@ an account.
   held, tunnel_id, container, connections, serving, error }
 ```
 
-- `apps` names **every app whose configuration was read**, with an empty list
-  for one that publishes nothing. An app that could not be read is left out.
+- `apps` names **every app whose configuration was read**, with all of its own
+  tunnel hostnames (two apps may name the same one; the claim decides) and an
+  empty list for one that publishes nothing. An app that could not be read is left out.
   Absence is never evidence of a removal: an unmounted disk, an empty
   apps-data or a broken file reports fewer apps and changes nothing.
 - `epoch` and `seq` order the reports. `epoch` is kept in `tunnel.json` and
@@ -197,6 +198,8 @@ docker run -d --name winterflow-cloudflared --restart unless-stopped
 - Metrics are bound to loopback, since the container default is every
   interface. The port is a free one picked at each new container.
 - The token is a file: neither argv (the Processes tab shows it) nor env.
+- A container of that name without the label is not ours: it is never touched,
+  and `tunnel.start` says so.
 - The image is pinned by version and multi-arch digest in one constant and
   changes with Winterflow releases. An agent that starts with another pin, or
   whose container has another tunnel id, replaces the container.

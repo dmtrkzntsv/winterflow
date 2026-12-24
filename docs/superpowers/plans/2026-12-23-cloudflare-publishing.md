@@ -184,12 +184,14 @@ The three tables have the spec's columns; `org_id` references `organizations` wi
 GetConnection(ctx, orgID) (model.CloudflareConnection, error)        // model.ErrNotFound
 SaveConnection(ctx, c) error
 SetConnectionState(ctx, orgID, state, errText string) error
-DeleteConnectionIfClean(ctx, orgID) (bool, error)                    // no tunnel ids and no record ids left
+DeleteConnectionIfClean(ctx, orgID) (bool, error)                    // no tunnel_id, record_id or unresolved create_id left
 Claim(ctx, h model.CloudflareHostname, now) (holder *model.CloudflareHostname, err error) // inserts, or for the same server+app clears removing and renews claimed_at; else the holder; bumps want_rev and creates the tunnel row
 ListHostnames(ctx, orgID) ; ListServerHostnames(ctx, serverID)       // []model.CloudflareHostname
 MarkRemoving(ctx, orgID, hostname) (bool, error)                      // bumps want_rev
 ApplyReport(ctx, orgID, serverID string, st command.TunnelState, now) (changed bool, err error) // the spec's "Claims and reports", one transaction
 SetReplace(ctx, orgID, hostname string, recs []model.DNSRecord) (bool, error)
+ClearReplace(ctx, l Lease, hostname string, consumed []model.DNSRecord) (bool, error) // only while the stored consent equals consumed
+ForceDisconnect(ctx, orgID) (left []string, err error)                // one transaction: lease_gen+1 on the org's tunnels, ids, hashes and ports cleared, claims kept, connection deleted; left names the tunnels and records
 Bump(ctx, serverID) error ; BumpOrg(ctx, orgID) error                 // want_rev+1, next_at NULL, attempts 0
 GetTunnel(ctx, serverID) (model.CloudflareTunnel, error)
 ListDue(ctx, now) ([]string, error)                                   // want_rev > done_rev or verified_at a day old, next_at passed, lease free
@@ -203,7 +205,7 @@ DeleteHostname(ctx, l, hostname string, wantRev int64) (bool, error)  // only wh
 DeleteTunnel(ctx, l, wantRev int64) (bool, error)                     // only without claims
 ```
 
-- [ ] **Step 1: Failing tests.** `TestClaimOnce` (two apps race: one holder), `TestClaimAgainClearsRemoving`, `TestReportSetsPorts`, `TestReportWithoutAppsRemovesNothing`, `TestReportDropsHostnameOnlyFromItsApp`, `TestReportOrder` (older seq dropped; lower epoch dropped until 10 min of silence), `TestUnreportedClaimGrace` (14 min kept; 16 min deleted when it never had a port), `TestSameReportChangesNothing`, `TestDeleteAppMarksClaims` and `TestSyncAppsExpiryKeepsClaims`, `TestDeleteServerMarksClaims`, `TestLeaseGeneration` (an old lease's write gives `ErrLeaseLost`), `TestDeleteHostnameConditions` (a claim renewed meanwhile stays), `TestOrgScope` (another org's hostname is neither listed nor changed), `TestAppDomainVia`.
+- [ ] **Step 1: Failing tests.** `TestClaimOnce` (two apps race: one holder), `TestClaimAgainClearsRemoving`, `TestReportSetsPorts`, `TestReportWithoutAppsRemovesNothing`, `TestReportDropsHostnameOnlyFromItsApp`, `TestReportOrder` (older seq dropped; lower epoch dropped until 10 min of silence), `TestUnreportedClaimGrace` (14 min kept; 16 min deleted when it never had a port), `TestSameReportChangesNothing`, `TestDeleteAppMarksClaims` and `TestSyncAppsExpiryKeepsClaims`, `TestDeleteServerMarksClaims`, `TestForceDisconnectFencesWorker`, `TestClearReplaceKeepsNewerConsent`, `TestUnresolvedCreateBlocksDisconnect`, `TestLeaseGeneration` (an old lease's write gives `ErrLeaseLost`), `TestDeleteHostnameConditions` (a claim renewed meanwhile stays), `TestOrgScope` (another org's hostname is neither listed nor changed), `TestAppDomainVia`.
 - [ ] **Step 2:** `go test ./internal/infra/db/...` → FAIL. **Step 3:** Implement, `make sqlc`. **Step 4:** → PASS, `make sqlc-check` clean.
 - [ ] **Step 5:** Commit `feat: store Cloudflare connections, tunnels and hostname claims`.
 
@@ -217,10 +219,10 @@ DeleteTunnel(ctx, l, wantRev int64) (bool, error)                     // only wi
 
 ```go
 // orchestrator
-func (r *Repository) TunnelApps() []command.TunnelApp          // every app whose config was read, sorted; first app wins a hostname
+func (r *Repository) TunnelApps() []command.TunnelApp          // every app whose config was read, sorted, each with all its own routes; claims decide who owns a duplicate
 func (r *Repository) SetHeldPorts(ports map[int]string)        // port -> app name to show in ErrPortTaken; consulted by syncPorts
 func (r *Repository) ConnectorState() (id, state string, ok bool) // from the last docker ps: the label's tunnel id; ok false when it failed
-func (r *Repository) StartConnector(ctx, s ConnectorSpec) error   // rm -f, then run; ConnectorSpec{TunnelID, TokenFile string; UID, GID, MetricsPort int}
+func (r *Repository) StartConnector(ctx, s ConnectorSpec) error   // removes our own, then run; ErrForeignContainer when the name belongs to one without our label; ConnectorSpec{TunnelID, TokenFile string; UID, GID, MetricsPort int}
 func (r *Repository) ResumeConnector(ctx) error                   // docker start
 func (r *Repository) RemoveConnector(ctx) error
 func connectorArgs(s ConnectorSpec) []string                      // the spec's command line, exactly
@@ -234,9 +236,9 @@ func (s *TunnelService) Run(ctx, sink EventSink)
 
 `Changed` is called wherever the dispatcher reloads the ingress today, also with ingress off, and by the source poller's `AfterSourceUpdate`. A held-port release needs the spec's three conditions; the "first report without it" is stored per port as `{port, app, epoch, seq}` in `tunnel.json`. `tunnel.json` and `token` are 0600 through `fsutil.WriteFileAtomic`; the token file is rewritten in place of the old one before the container is recreated.
 
-- [ ] **Step 1: Failing tests.** `TestConnectorArgs` (the whole slice; the token's text is not in it), `TestReportLeavesOutUnreadableApps`, `TestReportNamesAppsWithoutHostnames`, `TestEpochGrows` (clock set back; file lost), `TestHeldPortIsNotReallocated` (allocation and pin), `TestLateAckReleasesNothing`, `TestReleaseNeedsAppliedConfig` (`/config` still has the port; unreadable; no container), `TestHeldPortsSurviveRestart`, `TestUnclaimedHostnameHoldIsReleased` (no tunnel, ack only), `TestRemoveOnlyItsTunnel`, `TestRemoveDeletesBothFiles`, `TestStoppedContainerIsStarted`, `TestFailedStartBacksOff` (30 s, 60 s, ... 10 min; `Set` resets), `TestNewImagePinReplacesContainer`, `TestNoConnectionProblemAfterTwoMinutes` (and clears), `TestRootlessRefused`, `TestFeatureByArch`, `TestMetricsAnswerIsNotTrusted` (HTML, 2 MiB, a hang → no connections, no crash).
+- [ ] **Step 1: Failing tests.** `TestForeignContainerIsLeftAlone` (start, resume and remove), `TestConnectorArgs` (the whole slice; the token's text is not in it), `TestReportLeavesOutUnreadableApps`, `TestReportNamesAppsWithoutHostnames`, `TestDuplicateHostnameIsReportedByBoth`, `TestEpochGrows` (clock set back; file lost), `TestHeldPortIsNotReallocated` (allocation and pin), `TestLateAckReleasesNothing`, `TestReleaseNeedsAppliedConfig` (`/config` still has the port; unreadable; no container), `TestHeldPortsSurviveRestart`, `TestUnclaimedHostnameHoldIsReleased` (no tunnel, ack only), `TestRemoveOnlyItsTunnel`, `TestRemoveDeletesBothFiles`, `TestStoppedContainerIsStarted`, `TestFailedStartBacksOff` (30 s, 60 s, ... 10 min; `Set` resets), `TestNewImagePinReplacesContainer`, `TestNoConnectionProblemAfterTwoMinutes` (and clears), `TestRootlessRefused`, `TestFeatureByArch`, `TestMetricsAnswerIsNotTrusted` (HTML, 2 MiB, a hang → no connections, no crash).
 - [ ] **Step 2:** `go test ./internal/app/agent/ ./internal/infra/orchestrator/docker_compose/` → FAIL. **Step 3:** Implement. **Step 4:** → PASS.
-- [ ] **Step 5: Real container.** With Docker on this machine, start the connector with a made-up token through `StartConnector`, check with `docker inspect` the user, read-only root, dropped capabilities and memory, and that `ss -ltn` shows the metrics port on 127.0.0.1 only; remove it. Record the output in the task report.
+- [ ] **Step 5: Real container.** With Docker on this machine, and only when no container has the name yet (`docker ps -a --filter name=winterflow-cloudflared`; else skip and say so), start the connector with a made-up token through `StartConnector`, check with `docker inspect` the user, read-only root, dropped capabilities and memory, and that `ss -ltn` shows the metrics port on 127.0.0.1 only; remove it. Record the output in the task report.
 - [ ] **Step 6:** Commit `feat: run cloudflared on the agent and report tunnel hostnames`.
 
 ---
@@ -260,7 +262,8 @@ func (u *UseCase) Publish(ctx, orgID, serverID, appID, hostname string) error //
 func (u *UseCase) Release(ctx, orgID, hostname string) error                  // refused while the last report names its app
 func (u *UseCase) Replace(ctx, orgID, serverID, hostname string, shown []model.DNSRecord) error
 func (u *UseCase) Retry(ctx, orgID, serverID string) error
-func (u *UseCase) OnState(ctx, serverID string, st command.TunnelState)       // event; bounded database work, wakes the worker, starts a stray connector's removal on a goroutine
+type Timing struct { Lease, Renew, MinLeft, Tick, RetryMin, RetryMax, Verify, LookAgain time.Duration } // zero fields keep the spec's values
+func (u *UseCase) OnState(ctx, serverID string, st command.TunnelState)       // event; bounded database work, wakes the worker, on a goroutine starts a stray connector's removal, and acknowledges held ports of a server without a tunnel row (one tunnel.set at a time per server)
 
 // port.TunnelClaims, given to the app usecase (nil: every tunnel hostname is refused)
 CheckTunnel(ctx, serverID, appID string, hostnames []string) error
@@ -272,7 +275,7 @@ type Publication struct { Hostname, AppID, ServerID string; Status PublicationSt
 
 `CheckSave` calls `CheckTunnel` with `TunnelDomainNames()` whenever there is one, drafts included; `DispatchSave` calls `ClaimTunnel` before `Dispatch` and fails the save when it does. A new app's id is already assigned there.
 
-- [ ] **Step 1: Failing tests** (against `cftest` and a real SQLite repo). `TestConnectNamesMissingPermissions` (each of the three alone), `TestConnectSeveralAccounts`, `TestConnectNeedsEncryptionKey`, `TestConnectRefusesTokenThatStrands` (names the domain; the old token stays), `TestConnectionViewHasNoToken` (marshalled JSON), `TestCheckTunnel` (old agent also for a claimed name; no connection; claimed name passes without one; two labels; held by another app, named; still being removed), `TestClaimNormalizesHostname`, `TestSaveClaimsBeforeDispatch`, `TestFailedClaimSendsNothing`, `TestRollbackHostnameIsUnclaimed` then `Publish`, `TestReleaseRefusedWhileReported`, `TestPublicationStatus` (table over the spec's "Live"), `TestStrayConnectorIsRemoved` (and not while it is the current one), `TestOtherOrgIsNotFound`.
+- [ ] **Step 1: Failing tests** (against `cftest` and a real SQLite repo). `TestConnectNamesMissingPermissions` (each of the three alone), `TestConnectSeveralAccounts`, `TestConnectNeedsEncryptionKey`, `TestConnectRefusesTokenThatStrands` (names the domain; the old token stays), `TestConnectionViewHasNoToken` (marshalled JSON), `TestCheckTunnel` (old agent also for a claimed name; no connection; claimed name passes without one; two labels; held by another app, named; still being removed), `TestClaimNormalizesHostname`, `TestSaveClaimsBeforeDispatch`, `TestFailedClaimSendsNothing`, `TestRollbackHostnameIsUnclaimed` then `Publish`, `TestReleaseRefusedWhileReported`, `TestPublicationStatus` (table over the spec's "Live"), `TestHeldPortsAcknowledgedWithoutClaims` (through `OnState` with a fake agent), `TestStrayConnectorIsRemoved` (and not while it is the current one), `TestOtherOrgIsNotFound`.
 - [ ] **Step 2:** `go test ./internal/domain/usecase/cloudflare/ ./internal/domain/usecase/app/` → FAIL. **Step 3:** Implement. **Step 4:** → PASS.
 - [ ] **Step 5:** Commit `feat: connect a Cloudflare account and claim hostnames`.
 
@@ -282,9 +285,9 @@ type Publication struct { Hostname, AppID, ServerID string; Status PublicationSt
 
 **Files:** Create `internal/domain/usecase/cloudflare/worker.go`, `pass.go`, `worker_test.go`, `pass_test.go`.
 
-**Consumes:** Tasks 3, 4, 6. **Produces:** `func (u *UseCase) Run(ctx context.Context)`, `func (u *UseCase) Wake()`, `type Timing struct { Lease, Renew, MinLeft, Tick, RetryMin, RetryMax, Verify, LookAgain time.Duration }` (zero fields keep the spec's values). The loop follows `usecase/rollouts/worker.go`. A pass is the spec's steps 1 to 6 as methods on `type pass struct` holding the lease, the connection, the token and a `write(ctx, func() error) error` that checks the lease first; servers of one organization run one after another.
+**Consumes:** Tasks 3, 4, 6. **Produces:** `func (u *UseCase) Run(ctx context.Context)`, `func (u *UseCase) Wake()`. The loop follows `usecase/rollouts/worker.go`. A pass is the spec's steps 1 to 6 as methods on `type pass struct` holding the lease, the connection, the token and a `write(ctx, func() error) error` that checks the lease first; servers of one organization run one after another.
 
-- [ ] **Step 1: Failing tests** (fake Cloudflare, real SQLite, a fake dispatcher that acts as the agent). `TestPublishEndToEnd` (tunnel, config with the port and a final 404, `tunnel.set` whose token decrypts to the tunnel's, proxied CNAME with our comment); `TestSecondHostnameReusesTunnel`; `TestPortChangeRewritesConfigOnly`; `TestUnpublishOrder` (record, config, ack, claim); `TestLastHostnameRemovesTunnel`; `TestConflictTouchesNothing` (also for a user's CNAME that points at our tunnel); `TestReplaceOnlyWhatWasShown` (then an edit in between: consent dropped, conflict shows the new record); `TestLostCreateAnswerThenUnpublish` (tunnel and record; nothing left at Cloudflare); `TestCrashBetweenSteps` (`OnRequest` cancels the process context at the n-th request, for every n of a publish and of an unpublish; a second worker ends in the same state with no duplicate); `TestPublishDuringRemoval` (a claim renewed at each request of the removal ends live); `TestStaleHolderWritesNothing`; `TestTakeoverReadsBack`; `TestChangedRecordIsLeftAlone`; `TestUnauthorizedStopsWithoutRemoving`; `TestRateLimitWaits`; `TestOneBadHostnameHoldsNothingUp`; `TestDowngradedAgentLosesRoutes` (DNS and claims stay); `TestOfflineAgentPublishesLater`; `TestDisconnect`, `TestForcedDisconnectKeepsClaims`, `TestReconnectWaitsForReport`; `TestRemovedServerIsCleaned`; `TestDailyReadBack`; `TestIdleWorkerCallsNothing`.
+- [ ] **Step 1: Failing tests** (fake Cloudflare, real SQLite, a fake dispatcher that acts as the agent). `TestPublishEndToEnd` (tunnel, config with the port and a final 404, `tunnel.set` whose token decrypts to the tunnel's, proxied CNAME with our comment); `TestSecondHostnameReusesTunnel`; `TestPortChangeRewritesConfigOnly`; `TestUnpublishOrder` (record, config, ack, claim); `TestLastHostnameRemovesTunnel`; `TestConflictTouchesNothing` (also for a user's CNAME that points at our tunnel); `TestReplaceOnlyWhatWasShown` (then an edit in between: consent dropped, conflict shows the new record); `TestLostCreateAnswerThenUnpublish` (tunnel and record; nothing left at Cloudflare); `TestCrashBetweenSteps` (a counter wraps the Cloudflare client, the repository and the dispatcher; the process context is cancelled before, and separately right after, the n-th call, so also between an external success and the write that records it; for every n of a publish and of an unpublish, a new worker on the same database and fake ends in the same state with no duplicate and nothing left over); `TestPublishDuringRemoval` (a claim renewed at each request of the removal ends live); `TestStaleHolderWritesNothing`; `TestTakeoverReadsBack`; `TestChangedRecordIsLeftAlone`; `TestUnauthorizedStopsWithoutRemoving`; `TestRateLimitWaits`; `TestOneBadHostnameHoldsNothingUp`; `TestDowngradedAgentLosesRoutes` (DNS and claims stay); `TestOfflineAgentPublishesLater`; `TestDisconnect`, `TestForcedDisconnectKeepsClaims`, `TestReconnectWaitsForReport`; `TestRemovedServerIsCleaned`; `TestDailyReadBack`; `TestIdleWorkerCallsNothing`.
 - [ ] **Step 2:** `go test ./internal/domain/usecase/cloudflare/` → FAIL. **Step 3:** Implement. **Step 4:** → PASS in under a minute (short `Timing`).
 - [ ] **Step 5:** Commit `feat: reconcile tunnels and DNS records with the claims`.
 
@@ -296,7 +299,7 @@ type Publication struct { Hostname, AppID, ServerID string; Status PublicationSt
 
 The ten routes of the spec's table, with these bodies: `connect {token, account_id}` → `{accounts}` when a choice is needed, else `{}`; `disconnect {force}` → `{left}`; `get-publications` → `{connected, publications, connector: {container, connections, error}}`; `get-connection` → `{connected, state, error, account_name, zones, zones_at, publications, can_connect}` (`can_connect` false without `ENCRYPTION_KEY`).
 
-- [ ] **Step 1: Failing contract tests.** `TestCloudflareConnectAndPublish` (connect, save an app with `via`, the fake agent reports, publications turn `live`, the fake Cloudflare has the record), `TestCloudflareConflictAndReplace`, `TestCloudflareUnpublishAndDisconnect`, `TestCloudflareForbidden` (403 for another organization's server on each server route), `TestCloudflareTemplateInstance` (hosts with `via`), `TestCloudflareTwoWorkers`, `TestMCPListCloudflareDomains`, `TestMCPSaveAppVia`; `probes` entries for every route with input; the parity golden updated.
+- [ ] **Step 1: Failing contract tests.** `TestCloudflareConnectAndPublish` (connect, save an app with `via`, the fake agent reports, publications turn `live`, the fake Cloudflare has the record), `TestCloudflareConflictAndReplace`, `TestCloudflareUnpublishAndDisconnect`, `TestCloudflareForbidden` (403 for another organization's server on each server route), `TestCloudflareTemplateInstance` (hosts with `via`), `TestCloudflareTwoWorkers`, `TestCloudflareServerRemoved`, `TestCloudflareTokenRevoked`, `TestMCPListCloudflareDomains`, `TestMCPSaveAppVia`; `probes` entries for every route with input; the parity golden updated.
 - [ ] **Step 2:** `go test ./internal/app/web/contract/ -run 'Cloudflare|MCP|Parity'` → FAIL. **Step 3:** Implement, `make openapi`. **Step 4:** the same → PASS; then `make test-pg` for this package and the repository only → PASS.
 - [ ] **Step 5:** Commit `feat: Cloudflare routes, events and MCP tool`.
 
@@ -328,9 +331,20 @@ The ten routes of the spec's table, with these bodies: `connect {token, account_
 
 ### Task 11: Installers and documentation
 
-**Files:** Modify `scripts/install.sh`, `install-agent.sh` (remove the container on `--uninstall` and `--reenroll`: `docker rm -f winterflow-cloudflared`, ignored when absent), their tests, `docs/recipes/cloudflare-tunnel.md`, `CLAUDE.md` (a Cloudflare paragraph, the command list, the throttle exception), `.env.example` when Task 3 left anything.
+**Files:** Modify `scripts/install.sh`, `install-agent.sh` (on `--uninstall` and `--reenroll` remove the container `winterflow-cloudflared`, only when it carries the label `dev.winterflow.tunnel`; absent is fine), their tests, `docs/recipes/cloudflare-tunnel.md`, `CLAUDE.md` (a Cloudflare paragraph, the command list, the throttle exception), `.env.example` when Task 3 left anything.
 
 The recipe opens with the built-in way and the token's three permissions, says what it does not cover (32-bit ARM, rootless Docker, redirects, deeper names, tcp), that tunnel traffic skips the ingress throttle and that the Cloudflare account can reach local ports, and holds the checklist to run once with a real account: every item of the spec's "Not verified against the real service".
 
-- [ ] **Step 1:** Failing dry-run assertions in `install_test.sh` and `install_agent_test.sh` for the removal. **Step 2:** run both → FAIL. **Step 3:** Implement and write the docs. **Step 4:** all six script tests, run in parallel → PASS.
+- [ ] **Step 1:** Failing dry-run assertions in `install_test.sh` and `install_agent_test.sh` for the removal and for a container without the label, which stays. **Step 2:** run both → FAIL. **Step 3:** Implement and write the docs. **Step 4:** all six script tests, run in parallel → PASS.
 - [ ] **Step 5:** Commit `docs: publishing through Cloudflare Tunnel`.
+
+---
+
+### Task 12: Browser run against the fake
+
+**Files:** Create `tools/cloudflare-demo/main.go` (serves `cftest.Serve` with two zones, one foreign record and a second one to conflict with; loopback only). The Playwright script itself is throwaway and stays out of the repo.
+
+- [ ] **Step 1:** Build the standalone binary with the SPA; run it from a new folder under `/tmp` with its own data folder, port and `CLOUDFLARE_API_URL` pointing at the demo server. Use a fake `docker` first in `PATH` only for the `cloudflared` container if its real one cannot connect, and say so in the report.
+- [ ] **Step 2:** Script, with screenshots at desktop and phone width: connect with a missing permission, connect, publish a new app, see Publishing and Connecting, a conflict and Replace, unpublish, disconnect. Assert each state's text and that the fake holds the right records after each step; no console errors.
+- [ ] **Step 3:** Stop what was started, delete the folder. Fix what the run finds, each with a unit test.
+- [ ] **Step 4:** Commit `test: fake Cloudflare server for trying the UI`.

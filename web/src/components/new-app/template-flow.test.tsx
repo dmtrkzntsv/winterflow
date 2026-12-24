@@ -771,6 +771,18 @@ describe("TemplateFlow through Cloudflare Tunnel", () => {
     expect(await screen.findByText(message)).toBeInTheDocument();
   });
 
+  it("keeps a typed hostname in sight when the account goes away meanwhile", async () => {
+    ingress.tunnel = true;
+    const user = userEvent.setup();
+    let conn = connection();
+    fakeAPI(routes({ ...cloudflare(), "/api/v1/cloudflare/get-connection": () => conn }));
+    renderFlow();
+    await user.type(await screen.findByRole("textbox", { name: "Name for app:8080" }), "shop");
+    conn = notConnected();
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    expect(await screen.findByText(/No Cloudflare account is connected/)).toBeInTheDocument();
+  });
+
   it("asks for no hostname with ingress off and no account", async () => {
     ingress.tunnel = true;
     const api = fakeAPI(routes(cloudflare(notConnected())));

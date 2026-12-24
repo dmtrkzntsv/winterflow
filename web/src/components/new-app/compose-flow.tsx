@@ -185,7 +185,9 @@ export function ComposeFlow({ serverId }: { serverId: string }) {
 // a Cloudflare account one quiet line.
 function AddressSection({ rows }: { rows: IngressRowsProps }) {
   const cf = useCloudflareAddresses();
-  if (!cf.ingressOn && !(cf.feature && cf.connection?.connected)) {
+  // One already typed is sent, so it stays in sight.
+  const typed = rows.state.config.ingress?.domains.some((d) => d.via !== undefined && d.domain !== "");
+  if (!cf.ingressOn && !typed && !(cf.feature && cf.connection?.connected)) {
     // Not known yet: nothing, rather than a line that goes again.
     if (cf.feature && !cf.connection && !cf.error) return null;
     return <p className="text-sm text-muted-foreground">People reach the app on the port its compose file publishes.</p>;

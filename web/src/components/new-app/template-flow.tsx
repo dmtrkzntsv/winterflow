@@ -58,8 +58,8 @@ type HostInput = { host: string; via?: AddressVia };
 // the variables its compose file declares (required ones first, optional
 // ones under "More options", the compose file's own values shown), give
 // each http port it exposes a hostname when the server has registered
-// domains or a Cloudflare account is connected, turn on the backups it declares with a storage each, then
-// Create app. Secret values are encrypted in the browser for this server.
+// domains or a Cloudflare account is connected, turn on the backups it
+// declares with a storage each, then Create app. Secret values are encrypted in the browser for this server.
 // The version (latest by default) is under "Advanced". initialTemplate is
 // picked to begin with (a template page's Create app).
 export function TemplateFlow({ serverId, initialTemplate = "" }: { serverId: string; initialTemplate?: string }) {
@@ -578,7 +578,9 @@ function HostsSection({
   onRefresh: () => void;
 }) {
   const cf = useCloudflareAddresses();
-  if (registrations.length === 0 && !(cf.feature && cf.connection?.connected)) return null;
+  // One already typed is sent, so it stays in sight.
+  const typed = targets.some((t) => hosts[t.target]?.host);
+  if (registrations.length === 0 && !typed && !(cf.feature && cf.connection?.connected)) return null;
   return (
     <section aria-labelledby="hosts-title" className="space-y-3">
       <h2 id="hosts-title" className="text-[15px] font-semibold">

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useParams } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -414,7 +414,7 @@ describe("ComposeFlow", () => {
 });
 
 describe("ComposeFlow through Cloudflare Tunnel", () => {
-  const start = (features: Record<string, boolean>, conn = connection()) => {
+  const start = (features: Record<string, boolean>, conn: unknown = connection()) => {
     server = { id: "s1", name: "Alpha", features };
     fakeAPI({
       "/api/v1/cloudflare/get-connection": conn,
@@ -446,6 +446,16 @@ describe("ComposeFlow through Cloudflare Tunnel", () => {
     await user.click(screen.getByRole("button", { name: "Create app" }));
     await screen.findByText("app new1");
     expect(sent(saveApp).config).not.toHaveProperty("ingress");
+  });
+
+  it("keeps a typed address in sight when the account goes away meanwhile", async () => {
+    let conn = connection();
+    const { user } = start({ tunnel: true }, () => conn);
+    await screen.findByRole("combobox", { name: "Domain" });
+    await user.type(screen.getAllByRole("textbox", { name: "Name" })[1], "shop");
+    conn = notConnected();
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    expect(await screen.findByText(/No Cloudflare account is connected/)).toBeInTheDocument();
   });
 
   it("starts on ingress when that is on", async () => {

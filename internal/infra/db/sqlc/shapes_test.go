@@ -532,6 +532,8 @@ var (
 	_ = pgsqlgen.RenewCloudflareLeaseParams(sqlitegen.RenewCloudflareLeaseParams{})
 	_ = sqlitegen.SetCloudflareConfigHashParams(pgsqlgen.SetCloudflareConfigHashParams{})
 	_ = pgsqlgen.SetCloudflareConfigHashParams(sqlitegen.SetCloudflareConfigHashParams{})
+	_ = sqlitegen.SetCloudflareClaimedAtParams(pgsqlgen.SetCloudflareClaimedAtParams{})
+	_ = pgsqlgen.SetCloudflareClaimedAtParams(sqlitegen.SetCloudflareClaimedAtParams{})
 	_ = sqlitegen.SetCloudflareConnectionStateParams(pgsqlgen.SetCloudflareConnectionStateParams{})
 	_ = pgsqlgen.SetCloudflareConnectionStateParams(sqlitegen.SetCloudflareConnectionStateParams{})
 	_ = sqlitegen.SetCloudflareHostnamePortParams(pgsqlgen.SetCloudflareHostnamePortParams{})

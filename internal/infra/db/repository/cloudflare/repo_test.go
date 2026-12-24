@@ -131,11 +131,11 @@ func TestConnection(t *testing.T) {
 	if _, err := r.GetConnection(ctx, org1); !errors.Is(err, model.ErrNotFound) {
 		t.Fatalf("no connection: %v", err)
 	}
-	if err := r.SetConnectionState(ctx, org1, model.CloudflareConnUnauthorized, "x"); !errors.Is(err, model.ErrNotFound) {
-		t.Fatalf("state without a connection: %v", err)
+	if ok, err := r.SetConnectionState(ctx, org1, "sealed", model.CloudflareConnUnauthorized, "x"); err != nil || ok {
+		t.Fatalf("state without a connection: %v, %v", ok, err)
 	}
 	connect(t, r, org1)
-	must(t, r.SetConnectionState(ctx, org1, model.CloudflareConnUnauthorized, "refu\x00sed"))
+	setState(t, r, "sealed", model.CloudflareConnUnauthorized, "refu\x00sed")
 	got, err := r.GetConnection(ctx, org1)
 	must(t, err)
 	want := model.CloudflareConnection{OrgID: org1, AccountID: "acc", AccountName: "Example", TokenEncrypted: "sealed",
@@ -149,6 +149,22 @@ func TestConnection(t *testing.T) {
 	must(t, err)
 	if got.AccountID != "acc2" || got.TokenEncrypted != "s2" || got.Error != "" || len(got.Zones) != 0 || !got.ZonesAt.IsZero() {
 		t.Fatalf("replaced = %+v", got)
+	}
+	// What a caller learned with the token before it says nothing about it.
+	for _, token := range []string{"sealed", "", "s\x00"} {
+		if ok, err := r.SetConnectionState(ctx, org1, token, model.CloudflareConnUnauthorized, "refused"); err != nil || ok {
+			t.Fatalf("state with token %q = %v, %v", token, ok, err)
+		}
+	}
+	if got, err = r.GetConnection(ctx, org1); err != nil || got.State != model.CloudflareConnActive || got.Error != "" {
+		t.Fatalf("connected again = %+v, %v", got, err)
+	}
+}
+
+func setState(t *testing.T, r *Repo, token string, state model.CloudflareConnState, errText string) {
+	t.Helper()
+	if ok, err := r.SetConnectionState(dbtest.Ctx(t), org1, token, state, errText); err != nil || !ok {
+		t.Fatalf("SetConnectionState = %v, %v", ok, err)
 	}
 }
 
@@ -310,6 +326,7 @@ func TestReportDropsHostnameOnlyFromItsApp(t *testing.T) {
 	claim(t, r, srv1, appA, blog, t0)
 	claim(t, r, srv1, appB, shop, t0)
 	report(t, r, state(1, 1, app(appA, to(blog, 20001)), app(appB, to(shop, 20002))), t0)
+	must(t, r.EndGrace(dbtest.Ctx(t), srv1, appA, nil))
 	want := tunnel(t, r, srv1).WantRev
 	if !report(t, r, state(1, 2, app(appA)), t0.Add(time.Minute)) {
 		t.Fatal("not changed")
@@ -378,6 +395,86 @@ func TestUnreportedClaimGrace(t *testing.T) {
 				t.Fatalf("claim with a create id = %+v", h)
 			}
 		})
+	}
+}
+
+// A hostname taken out and put back: the first save's report comes after the
+// second save's claim.
+func TestLateReportKeepsReaddedHostname(t *testing.T) {
+	r, _ := open(t)
+	ctx := dbtest.Ctx(t)
+	claim(t, r, srv1, appA, blog, t0)
+	report(t, r, state(1, 1, app(appA, to(blog, 20001))), t0)
+	l := acquire(t, r, srv1, "w", t0)
+	live := claimOf(srv1, appA, blog)
+	live.RecordID, live.State = "r1", model.HostnameActive
+	must(t, r.SetHostname(ctx, l, live))
+
+	now := t0.Add(time.Hour)
+	must(t, r.EndGrace(ctx, srv1, appA, nil)) // the save without it
+	must(t, r.EndGrace(ctx, srv1, appA, []string{"Blog.Example.com"}))
+	claim(t, r, srv1, appA, blog, now) // the save with it
+	want := *host(t, r, srv1, blog)
+	report(t, r, state(1, 2, app(appA)), now.Add(time.Minute))
+	report(t, r, state(1, 3, app(appA, to(blog, 20001))), now.Add(2*time.Minute))
+	if h := host(t, r, srv1, blog); !reflect.DeepEqual(*h, want) || h.Port != 20001 || h.State != model.HostnameActive {
+		t.Fatalf("claim = %+v, want %+v", h, want)
+	}
+	// Left out for longer than a save takes, it is removed.
+	report(t, r, state(1, 4, app(appA)), now.Add(14*time.Minute))
+	if host(t, r, srv1, blog).Removing {
+		t.Fatal("removed within the grace")
+	}
+	report(t, r, state(1, 5, app(appA)), now.Add(16*time.Minute))
+	if !host(t, r, srv1, blog).Removing {
+		t.Fatal("not removed after the grace")
+	}
+}
+
+func TestEndGrace(t *testing.T) {
+	r, _ := open(t)
+	ctx := dbtest.Ctx(t)
+	const other = "other.example.com"
+	claim(t, r, srv1, appA, blog, t0)
+	claim(t, r, srv1, appA, shop, t0)
+	claim(t, r, srv1, appB, other, t0)
+	claim(t, r, srv3, appA, "third.example.com", t0) // the same app id on another server
+	first := state(1, 1, app(appA, to(blog, 20001), to(shop, 20002)), app(appB, to(other, 20003)))
+	report(t, r, first, t0)
+	all := func() []model.CloudflareHostname {
+		list, err := r.ListHostnames(ctx, org1)
+		must(t, err)
+		return list
+	}
+	before, want := all(), tunnel(t, r, srv1).WantRev
+
+	// Another server's app, or no app at all.
+	for _, ids := range [][2]string{{srv2, appA}, {srv3, appB}, {srv1, dbtest.ID(99)}, {"x", appA}, {srv1, "a\x00"}} {
+		must(t, r.EndGrace(ctx, ids[0], ids[1], nil))
+	}
+	if got := all(); !reflect.DeepEqual(got, before) {
+		t.Fatalf("claims = %+v, were %+v", got, before)
+	}
+
+	must(t, r.EndGrace(ctx, srv1, appA, []string{shop}))
+	for i, h := range all() {
+		if h.Hostname == blog {
+			if t0.Sub(h.ClaimedAt) < 24*time.Hour {
+				t.Fatalf("grace not over: %+v", h)
+			}
+			h.ClaimedAt = t0
+		}
+		if !reflect.DeepEqual(h, before[i]) {
+			t.Fatalf("claim = %+v, was %+v", h, before[i])
+		}
+	}
+	if got := tunnel(t, r, srv1).WantRev; got != want {
+		t.Fatalf("want_rev = %d, was %d", got, want)
+	}
+	// The first report without them: only the dropped one goes.
+	report(t, r, state(1, 2, app(appA), app(appB)), t0.Add(time.Minute))
+	if a, b, c := host(t, r, srv1, blog), host(t, r, srv1, shop), host(t, r, srv1, other); !a.Removing || b.Removing || c.Removing {
+		t.Fatalf("claims = %+v, %+v, %+v", a, b, c)
 	}
 }
 
@@ -706,7 +803,7 @@ func TestUnresolvedCreateBlocksDisconnect(t *testing.T) {
 		}
 	}
 	clean(false, "not disconnecting")
-	must(t, r.SetConnectionState(ctx, org1, model.CloudflareConnDisconnecting, ""))
+	setState(t, r, "sealed", model.CloudflareConnDisconnecting, "")
 	must(t, r.SetTunnelIDs(ctx, l, "c1", ""))
 	clean(false, "tunnel create id")
 	must(t, r.SetTunnelIDs(ctx, l, "c1", "t1"))
@@ -1005,13 +1102,13 @@ func TestIDSpelling(t *testing.T) {
 	}
 	want := func() int64 { return tunnel(t, r, srv).WantRev }
 
-	err := r.SaveConnection(ctx, model.CloudflareConnection{OrgID: upOrg, State: model.CloudflareConnActive})
+	err := r.SaveConnection(ctx, model.CloudflareConnection{OrgID: upOrg, TokenEncrypted: "s", State: model.CloudflareConnActive})
 	check("SaveConnection", err == nil, err)
-	must(t, r.SaveConnection(ctx, model.CloudflareConnection{OrgID: org, State: model.CloudflareConnActive}))
+	must(t, r.SaveConnection(ctx, model.CloudflareConnection{OrgID: org, TokenEncrypted: "s", State: model.CloudflareConnActive}))
 	_, err = r.GetConnection(ctx, upOrg)
 	check("GetConnection", err == nil, err)
-	err = r.SetConnectionState(ctx, upOrg, model.CloudflareConnActive, "")
-	check("SetConnectionState", err == nil, err)
+	ok, err := r.SetConnectionState(ctx, upOrg, "s", model.CloudflareConnActive, "")
+	check("SetConnectionState", ok, err)
 	list, err := r.ListHostnames(ctx, upOrg)
 	check("ListHostnames", len(list) == 1, err)
 	list, err = r.ListServerHostnames(ctx, upSrv)
@@ -1028,7 +1125,9 @@ func TestIDSpelling(t *testing.T) {
 	// The report's own app ids too.
 	changed, err := r.ApplyReport(ctx, upOrg, upSrv, state(1, 1, app(upApp, to(blog, 20001))), t0)
 	check("ApplyReport", changed && host(t, r, srv, blog).Port == 20001, err)
-	ok, err := r.SetReplace(ctx, upOrg, blog, []model.DNSRecord{{ID: "x"}})
+	err = r.EndGrace(ctx, upSrv, upApp, nil)
+	check("EndGrace", host(t, r, srv, blog).ClaimedAt.Before(t0), err)
+	ok, err = r.SetReplace(ctx, upOrg, blog, []model.DNSRecord{{ID: "x"}})
 	check("SetReplace", ok, err)
 	l, _, ok, err := r.Acquire(ctx, upSrv, "w", t0, t0.Add(time.Minute))
 	check("Acquire", ok, err)

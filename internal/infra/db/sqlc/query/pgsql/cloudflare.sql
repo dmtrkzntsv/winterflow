@@ -31,7 +31,7 @@ SET account_id = EXCLUDED.account_id,
 -- name: SetCloudflareConnectionState :execrows
 UPDATE cloudflare_connections
 SET state = sqlc.arg(state), error = sqlc.arg(error), updated_at = sqlc.arg(updated_at)
-WHERE org_id = sqlc.arg(org_id);
+WHERE org_id = sqlc.arg(org_id) AND token_encrypted = sqlc.arg(token_encrypted);
 
 -- DeleteCleanCloudflareConnection runs after the org's tunnel rows were
 -- locked, so no worker stores an id between the check and the delete.
@@ -160,6 +160,10 @@ WHERE org_id = sqlc.arg(org_id) AND hostname = sqlc.arg(hostname);
 -- name: MarkCloudflareHostnameRemoving :execrows
 UPDATE cloudflare_hostnames SET removing = TRUE, updated_at = sqlc.arg(updated_at)
 WHERE org_id = sqlc.arg(org_id) AND hostname = sqlc.arg(hostname) AND server_id = sqlc.arg(server_id) AND removing = FALSE;
+
+-- name: SetCloudflareClaimedAt :exec
+UPDATE cloudflare_hostnames SET claimed_at = sqlc.arg(claimed_at), updated_at = sqlc.arg(updated_at)
+WHERE org_id = sqlc.arg(org_id) AND hostname = sqlc.arg(hostname);
 
 -- name: MarkCloudflareAppRemoving :execrows
 UPDATE cloudflare_hostnames SET removing = TRUE, updated_at = sqlc.arg(updated_at)

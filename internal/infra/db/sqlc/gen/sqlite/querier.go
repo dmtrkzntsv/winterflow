@@ -519,6 +519,7 @@ type Querier interface {
 	// an org; an event of another org, or already in that state, is left alone.
 	SetAlertEventArchived(ctx context.Context, arg SetAlertEventArchivedParams) (int64, error)
 	SetAlertEventDeliveries(ctx context.Context, arg SetAlertEventDeliveriesParams) error
+	SetCloudflareClaimedAt(ctx context.Context, arg SetCloudflareClaimedAtParams) error
 	SetCloudflareConfigHash(ctx context.Context, arg SetCloudflareConfigHashParams) (int64, error)
 	SetCloudflareConnectionState(ctx context.Context, arg SetCloudflareConnectionStateParams) (int64, error)
 	SetCloudflareHostnamePort(ctx context.Context, arg SetCloudflareHostnamePortParams) error

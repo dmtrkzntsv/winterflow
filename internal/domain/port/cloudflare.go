@@ -33,9 +33,10 @@ type CloudflareRepository interface {
 	GetConnection(ctx context.Context, orgID string) (model.CloudflareConnection, error)
 	// SaveConnection stores c whole, replacing the org's connection.
 	SaveConnection(ctx context.Context, c model.CloudflareConnection) error
-	// SetConnectionState changes state and error; model.ErrNotFound without a
-	// connection.
-	SetConnectionState(ctx context.Context, orgID string, state model.CloudflareConnState, errText string) error
+	// SetConnectionState changes state and error while the org's connection
+	// still has the token the caller worked with; applied is false, and nothing
+	// changes, when it was replaced meanwhile or there is no connection.
+	SetConnectionState(ctx context.Context, orgID, tokenEncrypted string, state model.CloudflareConnState, errText string) (applied bool, err error)
 	// DeleteConnectionIfClean deletes the org's connection while it is
 	// disconnecting and no tunnel id, record id or unresolved create id is
 	// left; false otherwise (a reconnect meanwhile keeps the new connection).
@@ -55,7 +56,14 @@ type CloudflareRepository interface {
 	// MarkRemoving marks the org's claim; false when there is none or it was
 	// marked already.
 	MarkRemoving(ctx context.Context, orgID, hostname string) (bool, error)
-	// ApplyReport stores an agent's report and updates the server's claims.
+	// EndGrace ends the grace (see ApplyReport) of the app's claims on the
+	// server that are not in keep, so the first report without a hostname the
+	// user took out removes it. Call it before a save is sent, with the save's
+	// tunnel hostnames, and before a rollback, with none.
+	EndGrace(ctx context.Context, serverID, appID string, keep []string) error
+	// ApplyReport stores an agent's report and updates the server's claims. A
+	// claim younger than 15 minutes is in its grace: a report without it may
+	// be older than its save, so it neither marks nor deletes the claim.
 	// An app the report does not name is never evidence of a removal. A
 	// report that is not newer changes nothing. changed says that the worker
 	// or the pages have something new to read.

@@ -293,18 +293,25 @@ only, http only to loopback), which tests point at a fake.
 A stored report updates the claims of that server, in one transaction:
 
 - an app in the report has a claimed hostname: its `port` is set;
-- an app in the report no longer has it: `removing`, unless the claim is newer
-  than 15 minutes and was never reported (its save is still under way);
+- an app in the report no longer has it: `removing`, unless the claim is in its
+  grace, the 15 minutes after its save (`claimed_at`), whether or not it had a
+  port: the save may still be under way, or the report be older than it (a
+  hostname taken out and put back). A save ends the grace of the app's claims it
+  leaves out, and a rollback that of all of them, before the command is sent
+  (`EndGrace`), so an unpublish needs only the first report without the name;
 - an app that is not in the report: nothing changes, however long it lasts.
   Deleting the app through Winterflow marks its claims `removing` in the
   transaction that deletes its row; an app dropped after being missing for 30
-  days (`SyncApps`) does not. A claim older than 15 minutes that never had a
-  port belongs to a save that failed, and is deleted: nothing was made for it;
+  days (`SyncApps`) does not. A claim past its grace that never had a port belongs to
+  a save that failed, and is deleted when nothing was made for it (no create id
+  or record id); one something was made for follows the rules above;
 - a reported tunnel hostname without a claim (a rollback brought it back, or
   another app holds it) is not published. The app page says so, with a
   **Publish** button that makes the claim after the same checks as a save.
 
-Saving the hostname again clears `removing`. A claim whose app is gone from the
+Saving the hostname again clears `removing`. The connection's state is changed
+only while it still has the token the caller worked with, so an answer to an old
+token never marks a renewed connection. A claim whose app is gone from the
 disk without a trace can be released by hand on the settings page.
 
 ### Reconciler

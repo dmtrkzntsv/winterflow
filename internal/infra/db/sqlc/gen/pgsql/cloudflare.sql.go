@@ -729,6 +729,28 @@ func (q *Queries) RenewCloudflareLease(ctx context.Context, arg RenewCloudflareL
 	return result.RowsAffected()
 }
 
+const setCloudflareClaimedAt = `-- name: SetCloudflareClaimedAt :exec
+UPDATE cloudflare_hostnames SET claimed_at = $1, updated_at = $2
+WHERE org_id = $3 AND hostname = $4
+`
+
+type SetCloudflareClaimedAtParams struct {
+	ClaimedAt types.DateTime
+	UpdatedAt types.DateTime
+	OrgID     string
+	Hostname  string
+}
+
+func (q *Queries) SetCloudflareClaimedAt(ctx context.Context, arg SetCloudflareClaimedAtParams) error {
+	_, err := q.db.ExecContext(ctx, setCloudflareClaimedAt,
+		arg.ClaimedAt,
+		arg.UpdatedAt,
+		arg.OrgID,
+		arg.Hostname,
+	)
+	return err
+}
+
 const setCloudflareConfigHash = `-- name: SetCloudflareConfigHash :execrows
 UPDATE cloudflare_tunnels SET config_hash = $1
 WHERE server_id = $2 AND lease_owner = $3 AND lease_gen = $4
@@ -757,14 +779,15 @@ func (q *Queries) SetCloudflareConfigHash(ctx context.Context, arg SetCloudflare
 const setCloudflareConnectionState = `-- name: SetCloudflareConnectionState :execrows
 UPDATE cloudflare_connections
 SET state = $1, error = $2, updated_at = $3
-WHERE org_id = $4
+WHERE org_id = $4 AND token_encrypted = $5
 `
 
 type SetCloudflareConnectionStateParams struct {
-	State     string
-	Error     string
-	UpdatedAt types.DateTime
-	OrgID     string
+	State          string
+	Error          string
+	UpdatedAt      types.DateTime
+	OrgID          string
+	TokenEncrypted string
 }
 
 func (q *Queries) SetCloudflareConnectionState(ctx context.Context, arg SetCloudflareConnectionStateParams) (int64, error) {
@@ -773,6 +796,7 @@ func (q *Queries) SetCloudflareConnectionState(ctx context.Context, arg SetCloud
 		arg.Error,
 		arg.UpdatedAt,
 		arg.OrgID,
+		arg.TokenEncrypted,
 	)
 	if err != nil {
 		return 0, err

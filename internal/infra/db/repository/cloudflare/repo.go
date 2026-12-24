@@ -53,6 +53,7 @@ type (
 	markHostnameRemovingParams   = sqlitegen.MarkCloudflareHostnameRemovingParams
 	markServerRemovingParams     = sqlitegen.MarkCloudflareServerRemovingParams
 	renewLeaseParams             = sqlitegen.RenewCloudflareLeaseParams
+	setClaimedAtParams           = sqlitegen.SetCloudflareClaimedAtParams
 	setConfigHashParams          = sqlitegen.SetCloudflareConfigHashParams
 	setConnectionStateParams     = sqlitegen.SetCloudflareConnectionStateParams
 	setHostnamePortParams        = sqlitegen.SetCloudflareHostnamePortParams
@@ -94,6 +95,7 @@ type querier interface {
 	MarkCloudflareHostnameRemoving(ctx context.Context, db backend.DBTX, p markHostnameRemovingParams) (int64, error)
 	MarkCloudflareServerRemoving(ctx context.Context, db backend.DBTX, p markServerRemovingParams) (int64, error)
 	RenewCloudflareLease(ctx context.Context, db backend.DBTX, p renewLeaseParams) (int64, error)
+	SetCloudflareClaimedAt(ctx context.Context, db backend.DBTX, p setClaimedAtParams) error
 	SetCloudflareConfigHash(ctx context.Context, db backend.DBTX, p setConfigHashParams) (int64, error)
 	SetCloudflareConnectionState(ctx context.Context, db backend.DBTX, p setConnectionStateParams) (int64, error)
 	SetCloudflareHostnamePort(ctx context.Context, db backend.DBTX, p setHostnamePortParams) error
@@ -106,8 +108,8 @@ type querier interface {
 }
 
 const (
-	// claimGrace is how long a claim nobody reported yet is kept: its save
-	// may still be under way.
+	// claimGrace is how long after its save no report takes a claim away: the
+	// save may still be under way, or the report be older than it.
 	claimGrace = 15 * time.Minute
 	// epochSilence is how long a higher epoch must have been silent before a
 	// lower one is taken (the agent lost its file and its clock went back).
@@ -249,19 +251,16 @@ func (r *Repo) SaveConnection(ctx context.Context, c model.CloudflareConnection)
 	return r.q.UpsertCloudflareConnection(ctx, r.tx.Querier(ctx), p)
 }
 
-// SetConnectionState changes the state and the error.
-func (r *Repo) SetConnectionState(ctx context.Context, orgID string, state model.CloudflareConnState, errText string) error {
+// SetConnectionState changes the state and the error of a connection that
+// still has the token tokenEncrypted.
+func (r *Repo) SetConnectionState(ctx context.Context, orgID, tokenEncrypted string, state model.CloudflareConnState, errText string) (bool, error) {
 	orgID, ok := r.id(orgID)
-	if !ok {
-		return model.ErrNotFound
+	if !ok || !validText(tokenEncrypted) {
+		return false, nil
 	}
-	n, err := r.q.SetCloudflareConnectionState(ctx, r.tx.Querier(ctx), setConnectionStateParams{
-		State: string(state), Error: cleanText(errText), UpdatedAt: types.DateTime(r.now()), OrgID: orgID,
-	})
-	if err == nil && n == 0 {
-		return model.ErrNotFound
-	}
-	return err
+	return affected(r.q.SetCloudflareConnectionState(ctx, r.tx.Querier(ctx), setConnectionStateParams{
+		State: string(state), Error: cleanText(errText), UpdatedAt: types.DateTime(r.now()), OrgID: orgID, TokenEncrypted: tokenEncrypted,
+	}))
 }
 
 // DeleteConnectionIfClean deletes a disconnecting connection with nothing
@@ -511,6 +510,44 @@ func (r *Repo) RemoveForServer(ctx context.Context, serverID string) error {
 	})
 }
 
+// EndGrace dates the claims of the app that are not in keep far back. The
+// tunnel row is locked first: a report is applied wholly before or after it.
+func (r *Repo) EndGrace(ctx context.Context, serverID, appID string, keep []string) error {
+	serverID, serverOK := r.id(serverID)
+	appID, appOK := r.id(appID)
+	if !serverOK || !appOK {
+		return nil
+	}
+	kept := make(map[string]bool, len(keep))
+	for _, hostname := range keep {
+		kept[strings.ToLower(hostname)] = true
+	}
+	return r.tx.WithTx(ctx, func(ctx context.Context) error {
+		q := r.tx.Querier(ctx)
+		if _, err := r.q.LockCloudflareTunnel(ctx, q, serverID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil // no claims without a tunnel row
+			}
+			return err
+		}
+		rows, err := r.q.ListServerCloudflareHostnames(ctx, q, serverID)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if row.AppID != appID || kept[row.Hostname] {
+				continue
+			}
+			if err := r.q.SetCloudflareClaimedAt(ctx, q, setClaimedAtParams{
+				ClaimedAt: types.DateTime(time.Unix(0, 0).UTC()), UpdatedAt: types.DateTime(r.now()), OrgID: row.OrgID, Hostname: row.Hostname,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // Reports.
 
 // ApplyReport stores a newer report and updates the server's claims. The
@@ -662,7 +699,7 @@ func (r *Repo) applyClaims(ctx context.Context, serverID string, st command.Tunn
 			err = r.q.SetCloudflareHostnamePort(ctx, q, setHostnamePortParams{
 				Port: &port, UpdatedAt: types.DateTime(r.now()), OrgID: row.OrgID, Hostname: row.Hostname,
 			})
-		case neverReported && now.Sub(row.ClaimedAt.Time()) < claimGrace:
+		case now.Sub(row.ClaimedAt.Time()) < claimGrace:
 			continue
 		case neverReported && row.CreateID == "" && row.RecordID == "":
 			// Its save failed, and nothing was made for it.

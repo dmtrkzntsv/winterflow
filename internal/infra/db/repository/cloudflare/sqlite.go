@@ -131,6 +131,10 @@ func (sqliteQuerier) SetCloudflareConfigHash(ctx context.Context, db backend.DBT
 	return sqlitegen.New(db).SetCloudflareConfigHash(ctx, p)
 }
 
+func (sqliteQuerier) SetCloudflareClaimedAt(ctx context.Context, db backend.DBTX, p setClaimedAtParams) error {
+	return sqlitegen.New(db).SetCloudflareClaimedAt(ctx, p)
+}
+
 func (sqliteQuerier) SetCloudflareConnectionState(ctx context.Context, db backend.DBTX, p setConnectionStateParams) (int64, error) {
 	return sqlitegen.New(db).SetCloudflareConnectionState(ctx, p)
 }

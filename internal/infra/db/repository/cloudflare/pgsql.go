@@ -159,6 +159,10 @@ func (pgsqlQuerier) SetCloudflareConfigHash(ctx context.Context, db backend.DBTX
 	return pgsqlgen.New(db).SetCloudflareConfigHash(ctx, pgsqlgen.SetCloudflareConfigHashParams(p))
 }
 
+func (pgsqlQuerier) SetCloudflareClaimedAt(ctx context.Context, db backend.DBTX, p setClaimedAtParams) error {
+	return pgsqlgen.New(db).SetCloudflareClaimedAt(ctx, pgsqlgen.SetCloudflareClaimedAtParams(p))
+}
+
 func (pgsqlQuerier) SetCloudflareConnectionState(ctx context.Context, db backend.DBTX, p setConnectionStateParams) (int64, error) {
 	return pgsqlgen.New(db).SetCloudflareConnectionState(ctx, pgsqlgen.SetCloudflareConnectionStateParams(p))
 }

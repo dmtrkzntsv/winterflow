@@ -162,6 +162,8 @@ type Repository struct {
 	// heldPorts are the ports a Cloudflare tunnel may still route to, with
 	// the app's name (see SetHeldPorts), under portMu.
 	heldPorts map[int]string
+	// onAppDelete is told of an app before its folder goes (OnAppDelete).
+	onAppDelete func(appID string)
 
 	// conn is the tunnel connector's container in the last docker ps
 	// (connOK: it is known); connGen counts its changes (see

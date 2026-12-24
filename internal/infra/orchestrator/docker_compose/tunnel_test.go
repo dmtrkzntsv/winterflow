@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"winterflow/internal/domain/command"
 )
@@ -284,17 +285,12 @@ func TestReportLeavesOutUnreadableApps(t *testing.T) {
 		"broken ports":    strings.Replace(good, "31000", "99999", 1),
 		"no port yet":     strings.Replace(good, "web:8080/http", "web:8081/http", 1),
 		"another's port":  strings.Replace(good, "31000", "31001", 1),
-		"no config":       "",
 	} {
 		r, _ := portRepo(t)
 		mustSave(t, r, "app-1", tunnelCompose, viaIngress("blog.example.com"))
 		mustSave(t, r, "app-2", tunnelCompose, "")
 		path := filepath.Join(r.appDataDir("app-1"), configRel)
-		if config == "" {
-			if err := os.Remove(path); err != nil {
-				t.Fatal(err)
-			}
-		} else if err := os.WriteFile(path, []byte(config), 0o644); err != nil {
+		if err := os.WriteFile(path, []byte(config), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		apps, complete := r.TunnelApps()
@@ -390,5 +386,51 @@ func TestAllPortsHeld(t *testing.T) {
 	_, err := r.saveWithoutDeploy(exposePayload("app-3", tunnelCompose, `"ports":{"web:8080/http":{"host":31005,"pinned":true}}`))
 	if !errors.Is(err, ErrPortTaken) {
 		t.Fatalf("pin: %v", err)
+	}
+}
+
+// A folder without a configuration is no app.
+func TestReportSkipsFoldersThatAreNoApps(t *testing.T) {
+	r, _ := portRepo(t)
+	mustSave(t, r, "app-1", tunnelCompose, "")
+	if err := os.MkdirAll(r.appDataDir("lost+found"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if apps, complete := r.TunnelApps(); !complete || len(apps) != 1 {
+		t.Fatalf("apps = %+v, complete %v", apps, complete)
+	}
+}
+
+// A delete is announced while the folder is whole, and no report reads the
+// app from there on.
+func TestDeleteIsAnnounced(t *testing.T) {
+	t.Setenv("PATH", t.TempDir()) // no docker
+	r, _ := portRepo(t)
+	mustSave(t, r, "app-1", tunnelCompose, "")
+	calls := 0
+	r.OnAppDelete(func(appID string) {
+		calls++
+		if appID != "app-1" || r.AppGone(appID) {
+			t.Errorf("announced %s, gone %v", appID, r.AppGone(appID))
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+		defer cancel()
+		if unlock, err := r.lockApp(ctx, appID); err == nil {
+			unlock()
+			t.Error("the app can still be read")
+		}
+	})
+	if _, err := r.DeleteApp(context.Background(), "app-1", false, false); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || !r.AppGone("app-1") {
+		t.Fatalf("announced %d times, gone %v", calls, r.AppGone("app-1"))
+	}
+	// Without the apps folder nothing is known to be gone.
+	if err := os.RemoveAll(r.cfg.GetAppsDataDir()); err != nil {
+		t.Fatal(err)
+	}
+	if r.AppGone("app-1") {
+		t.Fatal("gone without an apps folder")
 	}
 }

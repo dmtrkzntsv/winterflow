@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -263,8 +264,9 @@ func (r *Repository) ConnectorState() (id, state string, ok bool) {
 // TunnelApps reads every app's tunnel hostnames with the host ports they
 // lead to, sorted by app id; an app that publishes nothing has no routes. An
 // app whose configuration can't be read whole is left out, and complete is
-// false: a missing app says nothing about it. A hostname whose expose entry
-// has no host port, or one another app holds, counts as that.
+// false: a missing app says nothing about it. A folder without a
+// configuration is no app. A hostname whose expose entry has no host port, or
+// one another app holds, counts as that.
 //
 // Every port returned is held (see SetHeldPorts) in the same step that
 // checks the app still owns it, so none can go to another app before the
@@ -281,6 +283,9 @@ func (r *Repository) TunnelApps() (apps []command.TunnelApp, complete bool) {
 			continue
 		}
 		app, err := r.tunnelApp(e.Name())
+		if errors.Is(err, errNoApp) {
+			continue
+		}
 		if err != nil {
 			r.log.Debug("tunnel: app left out of the report", "app_id", e.Name(), "error", err)
 			complete = false
@@ -290,6 +295,9 @@ func (r *Repository) TunnelApps() (apps []command.TunnelApp, complete bool) {
 	}
 	return apps, complete
 }
+
+// errNoApp: a folder in apps-data without a configuration.
+var errNoApp = errors.New("not an app")
 
 func (r *Repository) tunnelApp(appID string) (command.TunnelApp, error) {
 	app := command.TunnelApp{AppID: appID, Routes: []command.TunnelRoute{}}
@@ -302,6 +310,9 @@ func (r *Repository) tunnelApp(appID string) (command.TunnelApp, error) {
 	}
 	defer unlock()
 	raw, err := os.ReadFile(filepath.Join(r.appDataDir(appID), configRel))
+	if errors.Is(err, fs.ErrNotExist) {
+		return app, errNoApp
+	}
 	if err != nil {
 		return app, err
 	}
@@ -363,6 +374,34 @@ func (r *Repository) tunnelApp(appID string) (command.TunnelApp, error) {
 
 // AppName is the app's name, its id when it can't be read.
 func (r *Repository) AppName(appID string) string { return r.appName(r.appDataDir(appID), appID) }
+
+// OnAppDelete sets what is told of an app right before its folder is removed,
+// with the app's file lock held. Set before commands are served.
+func (r *Repository) OnAppDelete(fn func(appID string)) { r.onAppDelete = fn }
+
+// AppGone reports whether nothing is left of an app: no folder, or one whose
+// configuration a delete removed already. False while apps-data is missing.
+func (r *Repository) AppGone(appID string) bool {
+	if _, err := os.Stat(r.cfg.GetAppsDataDir()); err != nil {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(r.appDataDir(appID), configRel))
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+// removeAppDir removes an app's folder, announced (OnAppDelete) in one step
+// with it, so no report reads the app in between.
+func (r *Repository) removeAppDir(ctx context.Context, appID string) error {
+	unlock, err := r.lockApp(ctx, appID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if r.onAppDelete != nil {
+		r.onAppDelete(appID)
+	}
+	return os.RemoveAll(r.appDataDir(appID))
+}
 
 // SetHeldPorts replaces the ports that may not be given out, each with the
 // name of the app to show: Cloudflare may still route that app's hostname to

@@ -220,7 +220,7 @@ func (r *Repository) DeleteApp(ctx context.Context, appID string, deleteVolumes,
 	if err := removeAppSymlink(r.cfg.GetAppsDir(), appID); err != nil {
 		r.log.Warn("delete: symlink removal failed, continuing", "app_id", appID, "error", err)
 	}
-	if err := os.RemoveAll(r.appDataDir(appID)); err != nil {
+	if err := r.removeAppDir(ctx, appID); err != nil {
 		res.BackupsDeleted = false // nothing of the backups was touched
 		return res, fmt.Errorf("remove app dir: %w", err)
 	}

@@ -11,6 +11,7 @@ import (
 
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
+	"winterflow/internal/domain/port"
 	cf "winterflow/internal/infra/cloudflare"
 	"winterflow/internal/infra/cloudflare/cftest"
 )
@@ -314,11 +315,7 @@ func TestStaleHolderWritesNothing(t *testing.T) {
 		if method == "GET" && whatOf(path) == "record" {
 			// Its process slept for three minutes, and another took over.
 			r.onCloudflare(nil)
-			r.pass(3 * time.Minute)
-			now := r.clock()
-			if _, takeover, ok, err := r.repo.Acquire(r.ctx(), srv1, "other", now, now.Add(time.Minute)); !ok || !takeover || err != nil {
-				t.Errorf("Acquire = %v, %v, %v", takeover, ok, err)
-			}
+			r.steal()
 		}
 	})
 	r.look()
@@ -332,6 +329,93 @@ func TestStaleHolderWritesNothing(t *testing.T) {
 	r.pass(2 * time.Minute)
 	r.settle()
 	r.wantLive(srv1, shop, 20002)
+}
+
+// steal has another worker take srv1 over, as after a pass that slept.
+func (r *rig) steal() {
+	r.t.Helper()
+	r.pass(3 * time.Minute)
+	now := r.clock()
+	if _, takeover, ok, err := r.repo.Acquire(context.Background(), srv1, "other", now, now.Add(time.Minute)); !ok || !takeover || err != nil {
+		r.t.Errorf("Acquire = %v, %v, %v", takeover, ok, err)
+	}
+}
+
+// The server is taken over right before each kind of write to Cloudflare, after
+// the last thing that would have failed by itself.
+func TestLeaseIsCheckedBeforeEachWrite(t *testing.T) {
+	both := []command.TunnelRoute{to(blog, 20001), to(shop, 20002)}
+	for _, tt := range []struct {
+		write, after string // after "": the read before it
+		routes       []command.TunnelRoute
+		from         []command.TunnelRoute
+	}{
+		{write: "create tunnel", after: "SetTunnelIDs", routes: both},
+		{write: "write config", after: "SetConfigHash", from: both[:1], routes: both},
+		{write: "create record", after: "SetHostname", from: both[:1], routes: both},
+		{write: "delete record", from: both, routes: both[:1]},
+		{write: "delete tunnel", after: "stop", from: both[:1]},
+	} {
+		for _, slow := range []bool{false, true} {
+			t.Run(fmt.Sprint(tt.write, " slow ", slow), func(t *testing.T) {
+				r := newRig(t)
+				r.connect()
+				if tt.from != nil {
+					r.save(srv1, appA, tt.from...)
+					r.settle()
+				}
+				r.save(srv1, appA, tt.routes...)
+				r.report()
+				r.take()
+				repo := &hookedRepo{CloudflareRepository: r.deps.Repo}
+				d := r.deps
+				d.Repo, d.Dispatcher = repo, hookedAgents{r, func(req command.TunnelSetRequest) {
+					if req.Remove != "" && tt.after == "stop" {
+						repo.ran("stop")
+					}
+				}}
+				r.start(d)
+				hit := func() {
+					repo.after = nil
+					r.onCloudflare(nil)
+					if !slow {
+						r.steal()
+						return
+					}
+					// The renewal itself takes longer than the lease can spare.
+					repo.after = map[string]func(){"Renew": func() { r.pass(61 * time.Second) }}
+				}
+				if tt.after != "" {
+					repo.after = map[string]func(){tt.after: hit}
+				} else {
+					r.onCloudflare(func(method, path string) {
+						if method == "GET" && whatOf(path) == "record" {
+							hit()
+						}
+					})
+				}
+				r.look()
+				if r.tunnelRow(srv1).LeaseOwner == "" {
+					t.Error("the pass finished")
+				}
+				if did := r.take(); slices.Contains(did, tt.write) {
+					t.Errorf("did %q", did)
+				}
+			})
+		}
+	}
+}
+
+// hookedAgents runs a function after each command.
+type hookedAgents struct {
+	port.CommandDispatcher
+	after func(command.TunnelSetRequest)
+}
+
+func (a hookedAgents) Dispatch(ctx context.Context, in port.DispatchInput) (string, error) {
+	id, err := a.CommandDispatcher.Dispatch(ctx, in)
+	a.after(in.Payload.(command.TunnelSetRequest))
+	return id, err
 }
 
 // abandon is a pass that ended without a word a while ago.
@@ -998,5 +1082,26 @@ func TestConnectorThatNeverRunsIsRetriedLessOften(t *testing.T) {
 	}
 	if want := []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute}; !slices.Equal(waits, want) || len(a.seen()) != n+3 {
 		t.Errorf("waits %v, %d commands", waits, len(a.seen())-n)
+	}
+}
+
+// While Winterflow looks for a record whose create was not answered, the user
+// makes one alike: it has not our create id, so it is theirs.
+func TestRecordLikeALostOneIsTheUsers(t *testing.T) {
+	r := published(t)
+	r.save(srv1, appA, to(blog, 20001), to(shop, 20002))
+	r.cf.Fail("POST /zones", 1, 500)
+	r.round()
+	if h := r.claims(org1)[shop]; h.CreateID == "" || h.RecordID != "" {
+		t.Fatalf("claim %+v", h)
+	}
+	theirs := r.cf.AddRecord("example.com", model.DNSRecord{Type: "CNAME", Name: shop, Proxied: true,
+		Content: r.tunnelRow(srv1).TunnelID + ".cfargotunnel.com", Comment: "Managed by Winterflow (0011223344556677)"})
+	r.settle()
+	r.wantStatus(srv1, shop, StatusConflict)
+	r.save(srv1, appA, to(blog, 20001))
+	r.settle()
+	if _, ok := r.claims(org1)[shop]; ok || !slices.Equal(r.named(shop), []model.DNSRecord{theirs}) {
+		t.Errorf("claim %v, records %+v", ok, r.named(shop))
 	}
 }

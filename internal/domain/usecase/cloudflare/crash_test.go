@@ -40,6 +40,18 @@ func (h *hookedRepo) Finish(ctx context.Context, l port.Lease, rev int64, next *
 	return err
 }
 
+func (h *hookedRepo) Renew(ctx context.Context, l port.Lease, until time.Time) error {
+	err := h.CloudflareRepository.Renew(ctx, l, until)
+	h.ran("Renew")
+	return err
+}
+
+func (h *hookedRepo) SetConfigHash(ctx context.Context, l port.Lease, hash string) error {
+	err := h.CloudflareRepository.SetConfigHash(ctx, l, hash)
+	h.ran("SetConfigHash")
+	return err
+}
+
 func (h *hookedRepo) SetTunnelIDs(ctx context.Context, l port.Lease, createID, tunnelID string) error {
 	err := h.CloudflareRepository.SetTunnelIDs(ctx, l, createID, tunnelID)
 	h.ran("SetTunnelIDs")

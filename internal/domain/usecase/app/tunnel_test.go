@@ -104,7 +104,7 @@ func TestSaveClaimsBeforeDispatch(t *testing.T) {
 		if _, err := saveTunnel(uc, tunnelConfig, draft, nil); err != nil {
 			t.Fatal(err)
 		}
-		f.want(t, "check"+hosts, "grace"+hosts, "claim"+hosts, "send app.save")
+		f.want(t, "check"+hosts, "claim"+hosts, "send app.save")
 	}
 
 	// The last hostname is dropped by a save that has none.
@@ -112,7 +112,7 @@ func TestSaveClaimsBeforeDispatch(t *testing.T) {
 	if _, err := saveTunnel(uc, `{"name":"demo"}`, false, nil); err != nil {
 		t.Fatal(err)
 	}
-	f.want(t, "grace srv-1 app-1 []", "send app.save")
+	f.want(t, "claim srv-1 app-1 []", "send app.save")
 
 	// What a template instance uses claims too, for the id a new app got.
 	checked, err := uc.CheckSave(context.Background(), "srv-1", model.App{Name: "demo"}, command.AppPayload{Config: []byte(tunnelConfig)}, false)
@@ -123,14 +123,13 @@ func TestSaveClaimsBeforeDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	hostsNew := " srv-1 " + checked.AppID() + " [blog.example.com]"
-	f.want(t, "check"+hostsNew, "grace"+hostsNew, "claim"+hostsNew, "send app.save")
+	f.want(t, "check"+hostsNew, "claim"+hostsNew, "send app.save")
 }
 
 func TestFailedClaimSendsNothing(t *testing.T) {
 	refused := model.Rejected("held")
 	for name, set := range map[string]func(f *fakeTunnels){
 		"check": func(f *fakeTunnels) { f.checkErr = refused },
-		"grace": func(f *fakeTunnels) { f.graceErr = refused },
 		"claim": func(f *fakeTunnels) { f.claimErr = refused },
 	} {
 		uc, f := newTunnelUseCase()
@@ -150,7 +149,9 @@ func TestFailedClaimSendsNothing(t *testing.T) {
 
 func TestTunnelHostnameWithoutTunnelsIsRefused(t *testing.T) {
 	uc := newDomainsUseCase(&recordingDispatcher{}, newFakeServerDomains())
-	if _, err := saveTunnel(uc, tunnelConfig, false, nil); !errors.Is(err, model.ErrRejected) {
+	_, err := saveTunnel(uc, tunnelConfig, false, nil)
+	const want = "Publishing through a Cloudflare tunnel is not available on this Winterflow. Publish the address through the server's ingress instead."
+	if !errors.Is(err, model.ErrRejected) || err.Error() != want {
 		t.Fatalf("err = %v", err)
 	}
 	if _, err := saveTunnel(uc, `{"name":"demo"}`, false, nil); err != nil {

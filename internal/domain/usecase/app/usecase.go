@@ -558,10 +558,11 @@ func (uc *UseCase) SaveAppAssigned(ctx context.Context, userID, serverID string,
 	return uc.SaveAppGated(ctx, userID, serverID, app, payload, draft, observe, nil)
 }
 
-// SaveAppGated is SaveAppAssigned with gate, when set, run after every
-// check passed, the tunnel hostnames are claimed, and right before the save is dispatched: its error refuses
-// the save (nothing is sent, appID is ""). A caller whose save carries
-// something to be sent at most once marks it sent there.
+// SaveAppGated is SaveAppAssigned with gate, when set, run after every check
+// passed and the tunnel hostnames were claimed, right before the save is
+// dispatched: its error refuses the save (nothing is sent, appID is ""). A
+// caller whose save carries something to be sent at most once marks it sent
+// there.
 func (uc *UseCase) SaveAppGated(ctx context.Context, userID, serverID string, app model.App, payload command.AppPayload, draft bool,
 	observe Observer, gate func(context.Context) error) (appID, requestID string, err error) {
 	if err := uc.requireUnmanaged(ctx, serverID, app.ID); err != nil {
@@ -708,11 +709,12 @@ func (uc *UseCase) CheckSave(ctx context.Context, serverID string, app model.App
 }
 
 // errNoTunnels refuses a tunnel hostname where nothing can publish it.
-var errNoTunnels = model.Rejected("publishing through a Cloudflare tunnel is not available here")
+var errNoTunnels = model.Rejected("Publishing through a Cloudflare tunnel is not available on this Winterflow. " +
+	"Publish the address through the server's ingress instead.")
 
-// claimTunnel ends the grace of the tunnel hostnames the save leaves out and
-// claims the ones it has. A save without an ingress has none: the agent
-// replaces the app's whole configuration.
+// claimTunnel claims the save's tunnel hostnames and ends the grace of the
+// ones it leaves out. A save without an ingress has none: the agent replaces
+// the app's whole configuration.
 func (uc *UseCase) claimTunnel(ctx context.Context, s CheckedSave) error {
 	if uc.tunnels == nil {
 		return nil // CheckSave let no tunnel hostname through
@@ -720,12 +722,6 @@ func (uc *UseCase) claimTunnel(ctx context.Context, s CheckedSave) error {
 	var hosts []string
 	if s.ing != nil {
 		hosts = s.ing.TunnelDomainNames()
-	}
-	if err := uc.tunnels.EndGraceTunnel(ctx, s.serverID, s.app.ID, hosts); err != nil {
-		return err
-	}
-	if len(hosts) == 0 {
-		return nil
 	}
 	return uc.tunnels.ClaimTunnel(ctx, s.serverID, s.app.ID, hosts)
 }
@@ -739,9 +735,9 @@ func (uc *UseCase) DispatchSave(ctx context.Context, userID string, s CheckedSav
 	return uc.sendSave(ctx, userID, s, observe)
 }
 
-// sendSave dispatches a save whose claims are made. On the agent's confirmation the
-// catalog record and the domain index are updated, then observe (if any)
-// runs.
+// sendSave dispatches a save whose claims are made. On the agent's
+// confirmation the catalog record and the domain index are updated, then
+// observe (if any) runs.
 func (uc *UseCase) sendSave(ctx context.Context, userID string, s CheckedSave, observe Observer) (string, error) {
 	serverID, app, ing := s.serverID, s.app, s.ing
 	in := port.DispatchInput{

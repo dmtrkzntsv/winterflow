@@ -29,11 +29,20 @@ const (
 	// StatusDisconnected: published again once an account is connected.
 	StatusDisconnected PublicationStatus = "disconnected"
 	StatusError        PublicationStatus = "error"
+	// StatusOffline: the server's agent has gone silent (offlineAfter).
+	StatusOffline PublicationStatus = "offline"
 )
 
+// offlineAfter is how old a server's last report may be. It sends one a
+// minute.
+const offlineAfter = 3 * time.Minute
+
+// errTokenGone is what holds a hostname up once Cloudflare refused the token.
+const errTokenGone = "Cloudflare no longer accepts the stored API token. Connect the account again in Settings, Cloudflare."
+
 // Publication is one hostname of an app and its state. Error may come with
-// any status but live: what holds it up. Releasable: the server's last report
-// does not name the app, so Release would take the hostname.
+// any status but live: what holds it up. Releasable: Release would take the
+// hostname.
 type Publication struct {
 	Hostname   string            `json:"hostname"`
 	AppID      string            `json:"app_id"`
@@ -53,9 +62,11 @@ type ConnectorView struct {
 
 // PublicationsView is what a server publishes.
 type PublicationsView struct {
-	Connected    bool          `json:"connected"`
-	Publications []Publication `json:"publications"`
-	Connector    ConnectorView `json:"connector"`
+	Connected bool `json:"connected"`
+	// State is the connection's, "" without one.
+	State        model.CloudflareConnState `json:"state"`
+	Publications []Publication             `json:"publications"`
+	Connector    ConnectorView             `json:"connector"`
 }
 
 // ConnectionView is the org's connection, without its token.
@@ -90,7 +101,7 @@ func (u *UseCase) Connection(ctx context.Context, orgID string) (ConnectionView,
 	if err != nil {
 		return ConnectionView{}, err
 	}
-	tunnels := map[string]model.CloudflareTunnel{}
+	tunnels, now := map[string]model.CloudflareTunnel{}, u.now()
 	for _, h := range claims {
 		t, ok := tunnels[h.ServerID]
 		if !ok {
@@ -99,7 +110,7 @@ func (u *UseCase) Connection(ctx context.Context, orgID string) (ConnectionView,
 			}
 			tunnels[h.ServerID] = t
 		}
-		v.Publications = append(v.Publications, publicationOf(conn, h, t, lastReport(t)))
+		v.Publications = append(v.Publications, publicationOf(conn, h, t, lastReport(t), now))
 	}
 	return v, nil
 }
@@ -123,16 +134,19 @@ func (u *UseCase) Publications(ctx context.Context, orgID, serverID, appID strin
 	if err != nil {
 		return PublicationsView{}, err
 	}
-	st := lastReport(t)
+	st, now := lastReport(t), u.now()
 	v := PublicationsView{Connected: conn != nil, Publications: []Publication{}, Connector: ConnectorView{
 		Container: cmp.Or(st.Container, command.TunnelContainerNone), Connections: st.Connections, Error: command.ExternalText(st.Error),
 	}}
+	if conn != nil {
+		v.State = conn.State
+	}
 	type key struct{ app, hostname string }
 	claimed := map[key]bool{}
 	for _, h := range claims {
 		claimed[key{h.AppID, h.Hostname}] = true
 		if appID == "" || h.AppID == appID {
-			v.Publications = append(v.Publications, publicationOf(conn, h, t, st))
+			v.Publications = append(v.Publications, publicationOf(conn, h, t, st, now))
 		}
 	}
 	for _, a := range st.Apps {
@@ -158,47 +172,81 @@ func (u *UseCase) Publications(ctx context.Context, orgID, serverID, appID strin
 
 // publicationOf is the claim as the pages show it. conn is nil without a
 // connection; st is t's report.
-func publicationOf(conn *model.CloudflareConnection, h model.CloudflareHostname, t model.CloudflareTunnel, st command.TunnelState) Publication {
-	_, reported := reportedApp(st, h.AppID)
+func publicationOf(conn *model.CloudflareConnection, h model.CloudflareHostname, t model.CloudflareTunnel, st command.TunnelState, now time.Time) Publication {
 	p := Publication{
 		Hostname: h.Hostname, AppID: h.AppID, ServerID: h.ServerID, Conflict: []model.DNSRecord{},
-		Releasable: !reported && !h.Removing,
+		Releasable: !h.Removing && releasable(h, st),
 	}
-	p.Status, p.Error = statusOf(conn, h, t, st)
+	p.Status, p.Error = statusOf(conn, h, t, st, now)
 	if p.Status == StatusConflict {
 		p.Conflict = append(p.Conflict, h.Conflict...)
 	}
 	return p
 }
 
-// statusOf is a claim's status and what holds it up. A refused token does not
-// change it: a site that is up stays up.
-func statusOf(conn *model.CloudflareConnection, h model.CloudflareHostname, t model.CloudflareTunnel, st command.TunnelState) (PublicationStatus, string) {
-	connector := connectorError(t, st)
+// statusOf is a claim's status and what holds it up. A site that is up stays
+// live with a refused token; whatever still needs Cloudflare says what to do.
+// offline replaces only what the server itself has to do.
+func statusOf(conn *model.CloudflareConnection, h model.CloudflareHostname, t model.CloudflareTunnel, st command.TunnelState, now time.Time) (PublicationStatus, string) {
+	refused := conn != nil && conn.State == model.CloudflareConnUnauthorized
+	// why is what holds the claim up, the first text that is not empty.
+	why := func(texts ...string) string {
+		if refused {
+			return errTokenGone
+		}
+		return cmp.Or(texts...)
+	}
+	silent := offline(t, now)
 	switch {
 	case h.Removing:
-		return StatusRemoving, cmp.Or(h.Error, t.Error)
+		if !madeRecord(h) {
+			return StatusRemoving, cmp.Or(h.Error, t.Error) // needs nothing of Cloudflare
+		}
+		return StatusRemoving, why(h.Error, t.Error)
 	case conn == nil:
 		return StatusDisconnected, ""
 	case h.State == model.HostnameConflict:
-		return StatusConflict, h.Error
+		return StatusConflict, why(h.Error)
 	case h.State == model.HostnameError:
-		return StatusError, cmp.Or(h.Error, t.Error)
-	case h.Port == 0 || h.State != model.HostnameActive:
-		if conn.State == model.CloudflareConnDisconnecting {
-			return StatusDisconnected, ""
-		}
-		return StatusPublishing, cmp.Or(h.Error, t.Error, connector)
-	case live(h, t, st):
+		return StatusError, why(h.Error, t.Error)
+	case !silent && live(h, t, st):
 		return StatusLive, ""
+	case conn.State == model.CloudflareConnDisconnecting:
+		return StatusDisconnected, ""
 	}
-	return StatusConnecting, cmp.Or(connector, t.Error)
+	connector := connectorError(t, st)
+	recorded := h.State == model.HostnameActive
+	switch {
+	case refused && !recorded:
+		return StatusError, errTokenGone
+	case silent:
+		return StatusOffline, ""
+	case refused && (h.Port == 0 || !runs(t, st)):
+		return StatusError, errTokenGone
+	case h.Port == 0 || !recorded:
+		return StatusPublishing, cmp.Or(h.Error, t.Error, connector)
+	}
+	return StatusConnecting, why(connector, t.Error)
 }
 
-// live: the agent runs the server's tunnel, connected and with the hostname in
-// the configuration it applied.
+// offline: the server's agent, which reports every minute, has gone silent.
+// One that never reported is waited for.
+func offline(t model.CloudflareTunnel, now time.Time) bool {
+	return t.ReportedAt != nil && now.Sub(*t.ReportedAt) > offlineAfter
+}
+
+// runs: the agent has the server's tunnel and its token, so the connector
+// comes up without Cloudflare's API.
+func runs(t model.CloudflareTunnel, st command.TunnelState) bool {
+	return t.TunnelID != "" && st.TunnelID == t.TunnelID &&
+		(st.Container == command.TunnelContainerRunning || st.Container == command.TunnelContainerStarting)
+}
+
+// live: the record leads to the server's tunnel, which the agent runs,
+// connected and with the hostname in the configuration it applied.
 func live(h model.CloudflareHostname, t model.CloudflareTunnel, st command.TunnelState) bool {
-	return t.TunnelID != "" && st.TunnelID == t.TunnelID && st.Container != command.TunnelContainerUnmanaged && st.Connections > 0 &&
+	return h.State == model.HostnameActive && h.Port != 0 && t.TunnelID != "" && st.TunnelID == t.TunnelID &&
+		st.Container != command.TunnelContainerUnmanaged && st.Connections > 0 &&
 		slices.ContainsFunc(st.Serving, func(s string) bool { return normal(s) == h.Hostname })
 }
 

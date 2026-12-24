@@ -100,7 +100,8 @@ func TestZoneFor(t *testing.T) {
 		{ID: "3", Name: "example.org", Status: "active"},
 		{ID: "4", Name: "example.net", Status: "pending"},
 	}
-	const tail = "; Cloudflare's certificate covers only one level"
+	const tail = "; Cloudflare's certificate covers only one level. Choose a name directly below the domain."
+	const add = ". Choose a name on one of the connected domains, or add its domain to the Cloudflare account and refresh the list in Settings, Cloudflare."
 	for host, want := range map[string]struct{ id, reason string }{
 		"example.com":         {id: "1"},
 		"blog.example.com":    {id: "1"},
@@ -110,9 +111,9 @@ func TestZoneFor(t *testing.T) {
 		"a.b.example.org":     {reason: "a.b.example.org is two levels below example.org" + tail},
 		"a.b.c.example.org":   {reason: "a.b.c.example.org is 3 levels below example.org" + tail},
 		"a.b.dev.example.com": {reason: "a.b.dev.example.com is two levels below dev.example.com" + tail},
-		"notexample.com":      {reason: "notexample.com is not on a connected domain"},
-		"blog.example.net":    {reason: "blog.example.net is not on a connected domain"},
-		"com":                 {reason: "com is not on a connected domain"},
+		"notexample.com":      {reason: "notexample.com is not on a connected domain" + add},
+		"blog.example.net":    {reason: "blog.example.net is not on a connected domain" + add},
+		"com":                 {reason: "com is not on a connected domain" + add},
 	} {
 		z, reason := ZoneFor(zones, host)
 		if z.ID != want.id || reason != want.reason {

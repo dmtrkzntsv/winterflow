@@ -39,6 +39,11 @@ func (u *UseCase) OnState(ctx context.Context, serverID string, st command.Tunne
 		return
 	}
 	serverID = info.ServerID
+	before, err := u.tunnel(ctx, serverID)
+	if err != nil {
+		u.d.Log.Error("cloudflare: read a server's tunnel", "error", err, "server_id", serverID)
+		return
+	}
 	changed, err := u.d.Repo.ApplyReport(ctx, info.OrgID, serverID, st, u.now())
 	if err != nil {
 		u.d.Log.Error("cloudflare: store a report", "error", err, "server_id", serverID)
@@ -46,6 +51,8 @@ func (u *UseCase) OnState(ctx context.Context, serverID string, st command.Tunne
 	}
 	if changed {
 		u.changedServer(ctx, info.OrgID, serverID)
+	} else if offline(before, u.now()) {
+		u.notify(ctx, info.OrgID, serverID) // it is back
 	}
 	if err := u.answer(ctx, serverID, st); err != nil {
 		u.d.Log.Error("cloudflare: answer a report", "error", err, "server_id", serverID)
@@ -103,31 +110,39 @@ func (u *UseCase) unused(ctx context.Context, serverID string, t model.Cloudflar
 	}), nil
 }
 
-// nudge is the wait before a server with an unmanaged connector gets another
-// pass.
+// nudge is the wait before a server that needs its tunnel's token again gets
+// another pass.
 type nudge struct {
 	next time.Time
 	wait time.Duration
 }
 
-// nudge has the worker run the server's own tunnel anew when the agent lost
-// its token. Such a report repeats unchanged, so it asks for a pass itself,
-// with a growing wait between two; one that is due already (a failed one
-// waiting for its retry included) is left alone.
+// nudge has the worker send the server's own tunnel anew when the agent lost
+// its token: the connector is unmanaged, or the report names no tunnel though
+// hostnames are published. Such a report repeats unchanged, so it asks for a
+// pass itself, with a growing wait between two; one that is due already (a
+// failed one waiting for its retry included) is left alone.
 func (u *UseCase) nudge(ctx context.Context, serverID string, t model.CloudflareTunnel, st command.TunnelState) error {
+	unmanaged := st.Container == command.TunnelContainerUnmanaged && st.TunnelID == t.TunnelID
 	u.mu.Lock()
-	if st.Container != command.TunnelContainerUnmanaged || st.TunnelID != t.TunnelID {
+	if t.TunnelID == "" || (!unmanaged && st.TunnelID != "") {
 		delete(u.nudges, serverID)
 		u.mu.Unlock()
 		return nil
 	}
 	n, now := u.nudges[serverID], u.now()
+	u.mu.Unlock()
 	if now.Before(n.next) || t.WantRev > t.DoneRev {
-		u.mu.Unlock()
 		return nil
+	}
+	if !unmanaged {
+		if ok, err := u.published(ctx, t); err != nil || !ok {
+			return err
+		}
 	}
 	n.wait = min(max(2*n.wait, u.t.RetryMin), u.t.RetryMax)
 	n.next = now.Add(n.wait)
+	u.mu.Lock()
 	u.nudges[serverID] = n
 	u.mu.Unlock()
 	if err := u.d.Repo.Bump(ctx, serverID); err != nil {
@@ -135,6 +150,17 @@ func (u *UseCase) nudge(ctx context.Context, serverID string, t model.Cloudflare
 	}
 	u.wakeWorker()
 	return nil
+}
+
+// published reports whether the server's tunnel is to run: its connection is
+// in use, and a hostname that stays has a port there.
+func (u *UseCase) published(ctx context.Context, t model.CloudflareTunnel) (bool, error) {
+	conn, err := u.connection(ctx, t.OrgID)
+	if err != nil || conn == nil || conn.State != model.CloudflareConnActive {
+		return false, err
+	}
+	claims, err := u.d.Repo.ListServerHostnames(ctx, t.ServerID)
+	return slices.ContainsFunc(claims, func(h model.CloudflareHostname) bool { return !h.Removing && h.Port != 0 }), err
 }
 
 // send sends one tunnel.set off the caller's goroutine. One at a time per

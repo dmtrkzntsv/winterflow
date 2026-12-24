@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"winterflow/internal/domain/model"
+	"winterflow/internal/domain/port"
 	"winterflow/internal/infra/cloudflare/cftest"
 )
 
@@ -278,6 +279,89 @@ func TestRefreshZonesChangesNothingAfter(t *testing.T) {
 				t.Fatalf("connection = %+v, want %+v", c, next)
 			}
 		})
+	}
+}
+
+func TestRefreshZonesAcceptsTokenAgain(t *testing.T) {
+	e := newEnv(t)
+	e.connect()
+	if _, err := e.repo.SetConnectionState(e.ctx(), org1, e.conn().TokenEncrypted, model.CloudflareConnUnauthorized, "x"); err != nil {
+		t.Fatal(err)
+	}
+	e.must(e.uc.RefreshZones(e.ctx(), org1))
+	if c := e.conn(); c.State != model.CloudflareConnActive || c.Error != "" {
+		t.Fatalf("connection = %+v", c)
+	}
+}
+
+func TestRefreshZonesNoZoneLeft(t *testing.T) {
+	e := newEnv(t)
+	e.connect()
+	other := e.cf.AddAccount("Other")
+	e.cf.AddZoneIn(other, "example.net")
+	e.cf.RemoveZone("example.com")
+	e.cf.RemoveZone("example.org")
+	err := e.uc.RefreshZones(e.ctx(), org1)
+	refusedWith(t, err, "no longer sees a domain", "Example Account", "Give the token access")
+	if strings.Contains(err.Error(), "Choose") || len(e.conn().Zones) != 2 {
+		t.Fatalf("%v; zones %+v", err, e.conn().Zones)
+	}
+}
+
+// noBump is a database that fails right after the connection was stored.
+type noBump struct{ port.CloudflareRepository }
+
+func (noBump) BumpOrg(context.Context, string) error { return errors.New("the database is gone") }
+
+func TestConnectedThoughNobodyWasWoken(t *testing.T) {
+	e := newEnv(t)
+	e.cf.AddZone("example.com")
+	e.deps.Repo = noBump{e.repo}
+	uc := New(e.deps)
+	if _, err := uc.Connect(e.ctx(), org1, e.cf.Token, ""); err != nil {
+		t.Fatalf("Connect = %v", err)
+	}
+	if e.conn().State != model.CloudflareConnActive || len(uc.wake) != 1 || len(e.out.takeEvents()) != 1 {
+		t.Error("not connected, or nobody was told")
+	}
+}
+
+// A pass holds the token, with nothing stored yet.
+func TestDisconnectUnderAPass(t *testing.T) {
+	e := newEnv(t)
+	e.connect()
+	e.must(e.uc.ClaimTunnel(e.ctx(), srv1, appA, []string{blog}))
+	l, _, ok, err := e.repo.Acquire(e.ctx(), srv1, "w", t0, t0.Add(time.Minute))
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	disconnect := func() {
+		t.Helper()
+		if left, err := e.uc.Disconnect(e.ctx(), org1, false); err != nil || left != nil {
+			t.Fatalf("Disconnect = %v, %v", left, err)
+		}
+	}
+	disconnect()
+	if c := e.conn(); c.State != model.CloudflareConnDisconnecting {
+		t.Fatalf("connection = %+v", c)
+	}
+	if err := e.repo.SetTunnelIDs(e.ctx(), l, "c1", ""); !errors.Is(err, port.ErrNotConnected) {
+		t.Fatalf("the pass may go on: %v", err)
+	}
+	// Another account has to wait.
+	other := e.cf.AddAccount("Other")
+	e.cf.AddZoneIn(other, "example.net")
+	if _, err := e.uc.Connect(e.ctx(), org1, e.cf.Token, other); !errors.Is(err, ErrStrands) {
+		t.Fatalf("another account: %v", err)
+	}
+	// The worker crashed: its lease runs out.
+	e.pass(time.Minute)
+	if !e.due(srv1) {
+		t.Fatal("no later pass")
+	}
+	disconnect()
+	if _, err := e.repo.GetConnection(e.ctx(), org1); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("still there: %v", err)
 	}
 }
 

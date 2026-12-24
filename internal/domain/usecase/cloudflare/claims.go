@@ -59,7 +59,7 @@ func (u *UseCase) check(ctx context.Context, orgID, serverID, appID string, host
 		return err
 	}
 	if !ok {
-		return appuc.ErrAgentTooOld
+		return errAgentTooOld
 	}
 	claims, err := u.d.Repo.ListHostnames(ctx, orgID)
 	if err != nil {
@@ -97,7 +97,7 @@ func (u *UseCase) usable(ctx context.Context, orgID string) (*model.CloudflareCo
 	case c.State == model.CloudflareConnDisconnecting:
 		return nil, model.Rejected("The Cloudflare account is being disconnected. Connect it again to publish on its domains.")
 	case c.State != model.CloudflareConnActive:
-		return nil, model.Rejected("Cloudflare no longer accepts the stored API token. Connect the account again in Settings, Cloudflare.")
+		return nil, model.Rejected(errTokenGone)
 	}
 	return c, nil
 }
@@ -112,7 +112,15 @@ func (u *UseCase) heldError(ctx context.Context, h model.CloudflareHostname) err
 		return err
 	}
 	if name == "" {
-		return model.Rejected(h.Hostname + " is still published by an app its server no longer shows. Release it in Settings, Cloudflare first.")
+		return model.Rejected(h.Hostname + " is taken by an app its server does not show. Release it in Settings, Cloudflare first.")
+	}
+	t, err := u.tunnel(ctx, h.ServerID)
+	if err != nil {
+		return err
+	}
+	if neverServed(h, lastReport(t)) {
+		return model.Rejected(fmt.Sprintf("%s is kept for the app %q, whose server has not received it yet. "+
+			"Save that app again, or release the address in Settings, Cloudflare.", h.Hostname, name))
 	}
 	return model.Rejected(fmt.Sprintf("%s is already published by the app %q. Remove it there first.", h.Hostname, name))
 }
@@ -130,11 +138,18 @@ func (u *UseCase) appName(ctx context.Context, h model.CloudflareHostname) (stri
 // errHeld rolls back the claims made beside one that is held.
 var errHeld = errors.New("held")
 
-// ClaimTunnel claims the hostnames for the app, or none of them.
+// ClaimTunnel claims the hostnames, all the app has, and ends the grace of
+// its other claims; when one is held, nothing changes.
 func (u *UseCase) ClaimTunnel(ctx context.Context, serverID, appID string, hostnames []string) error {
 	if len(hostnames) == 0 {
-		return nil
+		return u.EndGraceTunnel(ctx, serverID, appID, nil)
 	}
+	return u.claimAll(ctx, serverID, appID, hostnames, true)
+}
+
+// claimAll claims the hostnames for the app, or none of them. whole: they are
+// all it has, so the grace of its other claims ends.
+func (u *UseCase) claimAll(ctx context.Context, serverID, appID string, hostnames []string, whole bool) error {
 	info, err := u.serverOrg(ctx, serverID)
 	if err != nil {
 		return err
@@ -160,7 +175,11 @@ func (u *UseCase) ClaimTunnel(ctx context.Context, serverID, appID string, hostn
 				return errHeld
 			}
 		}
-		return nil
+		if !whole {
+			return nil
+		}
+		// After the claims, which lock the server's row before the tunnel's.
+		return u.d.Repo.EndGrace(ctx, info.ServerID, appID, names)
 	})
 	if errors.Is(err, errHeld) {
 		return u.heldError(ctx, *holder)
@@ -179,8 +198,8 @@ func (u *UseCase) changedServer(ctx context.Context, orgID, serverID string) {
 }
 
 // EndGraceTunnel ends the grace of the app's claims not in keep. It asks
-// nothing else: every save and rollback comes through here, and where no
-// tunnel was ever used this is one look at a key.
+// nothing else: every save without a tunnel hostname and every rollback comes
+// through here, and where no tunnel was ever used this is one look at a key.
 func (u *UseCase) EndGraceTunnel(ctx context.Context, serverID, appID string, keep []string) error {
 	return u.d.Repo.EndGrace(ctx, serverID, appID, keep)
 }
@@ -215,18 +234,36 @@ func (u *UseCase) Publish(ctx context.Context, orgID, serverID, appID, hostname 
 		return err
 	}
 	hostname = normal(hostname)
-	app, _ := reportedApp(lastReport(t), appID)
-	if appuc.ValidateCheckDomain(hostname) != nil || !slices.ContainsFunc(app.Routes, func(r command.TunnelRoute) bool { return normal(r.Hostname) == hostname }) {
+	if appuc.ValidateCheckDomain(hostname) != nil || !routed(lastReport(t), appID, hostname) {
 		return model.Rejected("The app does not have that Cloudflare address on its server. Add it in the app's settings.")
 	}
 	if err := u.check(ctx, orgID, serverID, appID, []string{hostname}); err != nil {
 		return err
 	}
-	return u.ClaimTunnel(ctx, serverID, appID, []string{hostname})
+	return u.claimAll(ctx, serverID, appID, []string{hostname}, false)
+}
+
+// releasable: the claim's app is not in its server's last report, or the
+// claim never got further than Winterflow.
+func releasable(h model.CloudflareHostname, st command.TunnelState) bool {
+	_, reported := reportedApp(st, h.AppID)
+	return !reported || neverServed(h, st)
+}
+
+// neverServed: the claim's save never reached its server, as far as is known:
+// it has no port, nothing was made for it and the last report does not have it.
+func neverServed(h model.CloudflareHostname, st command.TunnelState) bool {
+	return h.Port == 0 && !madeRecord(h) && !routed(st, h.AppID, h.Hostname)
+}
+
+// routed: the report has the hostname in the app.
+func routed(st command.TunnelState, appID, hostname string) bool {
+	app, _ := reportedApp(st, appID)
+	return slices.ContainsFunc(app.Routes, func(r command.TunnelRoute) bool { return normal(r.Hostname) == hostname })
 }
 
 // Release gives up a hostname whose app is gone from its server without
-// having been deleted through Winterflow.
+// having been deleted through Winterflow, or whose save failed.
 func (u *UseCase) Release(ctx context.Context, orgID, hostname string) error {
 	h, err := u.claim(ctx, orgID, hostname)
 	if err != nil {
@@ -236,7 +273,7 @@ func (u *UseCase) Release(ctx context.Context, orgID, hostname string) error {
 	if err != nil {
 		return err
 	}
-	if _, reported := reportedApp(lastReport(t), h.AppID); reported {
+	if !releasable(h, lastReport(t)) {
 		return model.Rejected("The app that publishes " + h.Hostname + " is still on its server. Remove the address in the app's settings.")
 	}
 	marked, err := u.d.Repo.MarkRemoving(ctx, orgID, h.Hostname)

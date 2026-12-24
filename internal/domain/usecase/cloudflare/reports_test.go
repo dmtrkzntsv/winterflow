@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"winterflow/internal/domain/command"
+	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
 )
 
@@ -88,6 +89,7 @@ func TestHeldPortsLeftToTheWorker(t *testing.T) {
 	})
 	t.Run("tunnel", func(t *testing.T) {
 		e := newEnv(t)
+		e.connect()
 		e.uc.OnState(e.ctx(), srv1, report(1, publishes(appA, to(blog, 20001))))
 		e.made(srv1, "t1")
 		refused(t, e, 20001)
@@ -115,6 +117,7 @@ func running(seq int64, tunnelID, container string) command.TunnelState {
 func TestStrayConnectorIsRemoved(t *testing.T) {
 	for _, container := range []string{command.TunnelContainerRunning, command.TunnelContainerUnmanaged} {
 		e := newEnv(t)
+		e.connect()
 		// Current: left alone.
 		e.uc.OnState(e.ctx(), srv1, report(1, publishes(appA, to(blog, 20001))))
 		e.made(srv1, "t2")
@@ -184,6 +187,7 @@ func TestOneTunnelSetAtATime(t *testing.T) {
 // so does the pass, at a growing distance.
 func TestUnmanagedConnectorAsksForAPass(t *testing.T) {
 	e := newEnv(t)
+	e.connect()
 	e.uc.OnState(e.ctx(), srv1, report(1, publishes(appA, to(blog, 20001))))
 	e.made(srv1, "t1")
 	e.uc.OnState(e.ctx(), srv1, running(2, "t1", command.TunnelContainerRunning))
@@ -243,4 +247,68 @@ func TestUnmanagedConnectorAsksForAPass(t *testing.T) {
 	if got := e.sets(); len(got) != 0 {
 		t.Errorf("sent %+v", got)
 	}
+}
+
+// The agent dropped a token it could not read, and the one sent since was not
+// taken: its reports, all alike, name no tunnel.
+func TestMissingTunnelAsksForAPass(t *testing.T) {
+	setup := func(t *testing.T) *env {
+		e := newEnv(t)
+		e.connect()
+		e.must(e.uc.ClaimTunnel(e.ctx(), srv1, appA, []string{blog}))
+		e.uc.OnState(e.ctx(), srv1, report(1, publishes(appA, to(blog, 20001))))
+		e.made(srv1, "t1", model.CloudflareHostname{Hostname: blog, CreateID: "c1", RecordID: "r1", State: model.HostnameActive})
+		e.uc.OnState(e.ctx(), srv1, running(2, "t1", command.TunnelContainerRunning))
+		return e
+	}
+	// asked are the minutes at which a report made the server due.
+	asked := func(e *env) (due []int) {
+		for minute := range 16 {
+			e.uc.OnState(e.ctx(), srv1, running(int64(minute+3), "", command.TunnelContainerNone))
+			if e.due(srv1) {
+				if !e.woken() {
+					e.t.Error("the worker was not woken")
+				}
+				due = append(due, minute)
+				e.worker(srv1, nil)
+			}
+			e.pass(time.Minute)
+		}
+		return due
+	}
+
+	t.Run("published", func(t *testing.T) {
+		// The change itself, then after 0 s, 30 s, 1, 2, 4 and 8 minutes.
+		if got, want := asked(setup(t)), []int{0, 1, 2, 3, 5, 9}; !reflect.DeepEqual(got, want) {
+			t.Errorf("passes at %v, want %v", got, want)
+		}
+	})
+	for name, change := range map[string]func(e *env) error{
+		"being removed": func(e *env) error {
+			_, err := e.repo.MarkRemoving(e.ctx(), org1, blog)
+			return err
+		},
+		"disconnecting": func(e *env) error {
+			_, err := e.uc.Disconnect(e.ctx(), org1, false)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := setup(t)
+			e.must(change(e))
+			if got := asked(e); !reflect.DeepEqual(got, []int{0}) { // the change itself
+				t.Errorf("passes at %v", got)
+			}
+		})
+	}
+	t.Run("nothing published", func(t *testing.T) {
+		e := newEnv(t)
+		e.connect()
+		e.uc.OnState(e.ctx(), srv1, report(1, publishes(appA, to(blog, 20001))))
+		e.made(srv1, "t1")
+		e.uc.OnState(e.ctx(), srv1, running(2, "t1", command.TunnelContainerRunning))
+		if got := asked(e); !reflect.DeepEqual(got, []int{0}) {
+			t.Errorf("passes at %v", got)
+		}
+	})
 }

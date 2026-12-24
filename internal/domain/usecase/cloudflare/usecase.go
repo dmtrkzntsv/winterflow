@@ -18,6 +18,7 @@ import (
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
+	appuc "winterflow/internal/domain/usecase/app"
 	cf "winterflow/internal/infra/cloudflare"
 	"winterflow/pkg/logger"
 	"winterflow/pkg/secretbox"
@@ -141,7 +142,7 @@ type UseCase struct {
 	mu sync.Mutex
 	// sending are the servers a tunnel.set of OnState is under way for.
 	sending map[string]bool
-	// nudges are the servers with an unmanaged connector.
+	// nudges are the servers whose agent lost the tunnel's token.
 	nudges map[string]nudge
 }
 
@@ -181,6 +182,8 @@ var (
 	// ErrStrands: the new token could not remove what the old one made; the
 	// text names it.
 	ErrStrands = model.Rejected("With this token Winterflow could no longer remove what it made at Cloudflare.")
+
+	errAgentTooOld = &refusal{appuc.ErrAgentTooOld, "The server's agent is too old to publish through Cloudflare. Update the agent, then try again."}
 
 	errNoKey        = model.Rejected("Connecting Cloudflare needs an encryption key: set ENCRYPTION_KEY and restart Winterflow.")
 	errNoToken      = model.Rejected("Enter the Cloudflare API token as Cloudflare showed it.")
@@ -264,7 +267,11 @@ func (u *UseCase) Connect(ctx context.Context, orgID, token, accountID string) (
 	}); err != nil {
 		return ConnectResult{}, err
 	}
-	return ConnectResult{}, u.changedOrg(ctx, orgID)
+	if err := u.changedOrg(ctx, orgID); err != nil {
+		// The account is connected: asking for the token again would not help.
+		u.d.Log.Error("cloudflare: have the tunnels looked at after connecting", "error", err, "org_id", orgID)
+	}
+	return ConnectResult{}, nil
 }
 
 // changedOrg has every tunnel of the org looked at again and tells its pages.
@@ -430,7 +437,8 @@ func (u *UseCase) openToken(c model.CloudflareConnection) (string, error) {
 	return token, nil
 }
 
-// RefreshZones reads the account's domains again.
+// RefreshZones reads the account's domains again. It also shows that the
+// token works: a connection that was refused is active again.
 func (u *UseCase) RefreshZones(ctx context.Context, orgID string) error {
 	c, err := u.connection(ctx, orgID)
 	if err != nil {
@@ -456,7 +464,8 @@ func (u *UseCase) RefreshZones(ctx context.Context, orgID string) error {
 	}
 	mine := zonesOf(zones, c.AccountID)
 	if len(mine) == 0 {
-		return ErrChooseAccount
+		return &refusal{ErrTokenPermissions, "The Cloudflare API token no longer sees a domain in the connected account (" + c.AccountName +
+			"). Give the token access to the account's domains at Cloudflare, or connect again with another token."}
 	}
 	applied, err := u.d.Repo.SetZones(ctx, orgID, c.TokenEncrypted, mine, u.now())
 	if err != nil {
@@ -503,7 +512,8 @@ func (u *UseCase) Disconnect(ctx context.Context, orgID string, force bool) (lef
 	if !applied {
 		return nil, errChanged
 	}
-	// Where nothing was made no server has work, so no pass would do this.
+	// Where nothing was made no server has work, so no pass would do this. A
+	// pass under way keeps the connection; it, or the one after it, deletes it.
 	if _, err := u.d.Repo.DeleteConnectionIfClean(ctx, orgID); err != nil {
 		return nil, err
 	}

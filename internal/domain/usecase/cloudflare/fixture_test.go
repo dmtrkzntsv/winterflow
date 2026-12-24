@@ -126,6 +126,7 @@ func newEnv(t *testing.T) *env {
 	var err error
 	e.repo, err = cfrepo.New(d.Tx, d.Driver, dbtest.Log)
 	e.must(err)
+	e.repo.SetNow(e.clock)
 	apps, err := apprepo.New(d.Tx, d.Driver, dbtest.Log)
 	e.must(err)
 	servers, err := sharedvar.New(d.Tx, d.Driver, dbtest.Log)

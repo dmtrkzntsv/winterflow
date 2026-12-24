@@ -148,8 +148,10 @@ type TunnelClaims interface {
 	// CheckTunnel says whether the app may publish the hostnames through the
 	// server's tunnel (model.Rejected when not). It changes nothing.
 	CheckTunnel(ctx context.Context, serverID, appID string, hostnames []string) error
-	// ClaimTunnel claims them for the app, all or none.
+	// ClaimTunnel claims them for the app and ends the grace of its other
+	// claims, as one step: they are all the hostnames the save has, maybe
+	// none. When one is refused nothing changes.
 	ClaimTunnel(ctx context.Context, serverID, appID string, hostnames []string) error
-	// EndGraceTunnel is CloudflareRepository.EndGrace.
+	// EndGraceTunnel is CloudflareRepository.EndGrace, for a rollback.
 	EndGraceTunnel(ctx context.Context, serverID, appID string, keep []string) error
 }

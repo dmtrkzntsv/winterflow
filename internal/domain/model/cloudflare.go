@@ -143,13 +143,14 @@ func ZoneFor(zones []CloudflareZone, hostname string) (z CloudflareZone, reason 
 	}
 	switch {
 	case z.Name == "":
-		return z, hostname + " is not on a connected domain"
+		return z, hostname + " is not on a connected domain. Choose a name on one of the connected domains, " +
+			"or add its domain to the Cloudflare account and refresh the list in Settings, Cloudflare."
 	case levels > 1:
 		count := "two"
 		if levels > 2 {
 			count = strconv.Itoa(levels)
 		}
-		return CloudflareZone{}, fmt.Sprintf("%s is %s levels below %s; Cloudflare's certificate covers only one level",
+		return CloudflareZone{}, fmt.Sprintf("%s is %s levels below %s; Cloudflare's certificate covers only one level. Choose a name directly below the domain.",
 			hostname, count, strings.ToLower(z.Name))
 	}
 	return z, ""

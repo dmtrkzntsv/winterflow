@@ -19,7 +19,7 @@ func TestCheckTunnel(t *testing.T) {
 	zoneID := e.connect()
 	e.must(check(blog, "example.org", "BLOG.example.com"))
 	refusedWith(t, check("a.b.example.com"), "two levels")
-	refusedWith(t, check(blog, "blog.example.net"), "blog.example.net is not on a connected domain")
+	refusedWith(t, check(blog, "blog.example.net"), "blog.example.net is not on a connected domain. ")
 	if len(e.claims(org1)) != 0 {
 		t.Fatal("a check claimed something")
 	}
@@ -38,9 +38,11 @@ func TestCheckTunnel(t *testing.T) {
 
 	e.features.off = true
 	for _, hostname := range []string{blog, shop} {
-		if err := check(hostname); !errors.Is(err, appuc.ErrAgentTooOld) {
+		err := check(hostname)
+		if !errors.Is(err, appuc.ErrAgentTooOld) {
 			t.Errorf("an old agent, %s: %v", hostname, err)
 		}
+		refusedWith(t, err, "The server's agent is too old to publish through Cloudflare. Update the agent, then try again.")
 	}
 	e.features.off = false
 
@@ -78,7 +80,7 @@ func TestHeldNeverNamesAnotherOrgsApp(t *testing.T) {
 		e.uc.CheckTunnel(e.ctx(), srv1, appA, []string{blog}),
 		e.uc.ClaimTunnel(e.ctx(), srv1, appA, []string{blog}),
 	} {
-		refusedWith(t, err, "no longer shows")
+		refusedWith(t, err, "does not show", "Release it")
 		if strings.Contains(err.Error(), "Secret") {
 			t.Errorf("%q names another organization's app", err)
 		}
@@ -150,7 +152,7 @@ func TestCheckHostname(t *testing.T) {
 		}
 	}
 	e.features.off = true
-	if ok, reason, err := e.uc.CheckHostname(e.ctx(), org1, srv1, "", blog); ok || reason != appuc.ErrAgentTooOld.Error() || err != nil {
+	if ok, reason, err := e.uc.CheckHostname(e.ctx(), org1, srv1, "", blog); ok || !strings.Contains(reason, "Update the agent") || err != nil {
 		t.Errorf("old agent = %v, %q, %v", ok, reason, err)
 	}
 }
@@ -206,6 +208,76 @@ func TestReleaseRefusedWhileReported(t *testing.T) {
 	e.must(e.uc.Release(e.ctx(), org1, blog)) // again
 	if err := e.uc.Release(e.ctx(), org1, shop); !errors.Is(err, model.ErrNotFound) {
 		t.Fatalf("no claim: %v", err)
+	}
+}
+
+// A save that never reached its server holds the hostname without anything
+// having been published.
+func TestReleaseOfFailedSave(t *testing.T) {
+	e := newEnv(t)
+	e.connect()
+	e.must(e.uc.ClaimTunnel(e.ctx(), srv1, appA, []string{blog, shop}))
+	e.uc.OnState(e.ctx(), srv1, report(1, publishes(appA, to(shop, 0)))) // the app is there, without blog
+	err := e.uc.CheckTunnel(e.ctx(), srv3, appB, []string{blog})
+	refusedWith(t, err, `"Blog"`, "has not received", "Save that app again", "release")
+	refusedWith(t, e.uc.CheckTunnel(e.ctx(), srv3, appB, []string{shop}), "already published")
+
+	v, err := e.uc.Publications(e.ctx(), org1, srv1, "")
+	e.must(err)
+	if len(v.Publications) != 2 || !v.Publications[0].Releasable || v.Publications[1].Releasable {
+		t.Fatalf("publications = %+v", v.Publications)
+	}
+	refusedWith(t, e.uc.Release(e.ctx(), org1, shop), "still on its server") // reported
+	e.must(e.uc.Release(e.ctx(), org1, blog))
+	if !e.claims(org1)[blog].Removing {
+		t.Fatal("not released")
+	}
+
+	// Once something was made for it, or it had a port, the app has it.
+	e.must(e.uc.ClaimTunnel(e.ctx(), srv1, appA, []string{blog}))
+	e.made(srv1, "", model.CloudflareHostname{Hostname: blog, CreateID: "c1", State: model.HostnamePending})
+	refusedWith(t, e.uc.Release(e.ctx(), org1, blog), "still on its server")
+	e.made(srv1, "", model.CloudflareHostname{Hostname: blog, State: model.HostnamePending})
+	e.uc.OnState(e.ctx(), srv1, report(2, publishes(appA, to(blog, 20001))))
+	e.uc.OnState(e.ctx(), srv1, report(3, publishes(appA))) // in its grace: the port stays
+	refusedWith(t, e.uc.Release(e.ctx(), org1, blog), "still on its server")
+}
+
+// A save's claims and the end of the dropped names' grace are one step.
+func TestRefusedClaimEndsNoGrace(t *testing.T) {
+	e := newEnv(t)
+	e.must(e.uc.ClaimTunnel(e.ctx(), srv3, appB, []string{shop}))
+	e.must(e.uc.ClaimTunnel(e.ctx(), srv1, appA, []string{blog}))
+	e.uc.OnState(e.ctx(), srv1, report(1, publishes(appA, to(blog, 20001))))
+	refusedWith(t, e.uc.ClaimTunnel(e.ctx(), srv1, appA, []string{shop}), `"Shop"`) // blog left out
+	e.uc.OnState(e.ctx(), srv1, report(2, publishes(appA)))
+	if e.claims(org1)[blog].Removing {
+		t.Fatal("the refused save ended the grace")
+	}
+	e.must(e.uc.ClaimTunnel(e.ctx(), srv1, appA, []string{"new.example.com"}))
+	e.uc.OnState(e.ctx(), srv1, report(3, publishes(appA, to("new.example.com", 20002))))
+	if !e.claims(org1)[blog].Removing {
+		t.Fatal("the save did not end the grace")
+	}
+	// So does one without any.
+	e.must(e.uc.ClaimTunnel(e.ctx(), srv1, appA, nil))
+	e.uc.OnState(e.ctx(), srv1, report(4, publishes(appA)))
+	if !e.claims(org1)["new.example.com"].Removing {
+		t.Fatal("a save without hostnames did not end the grace")
+	}
+}
+
+// Publish adds one hostname: it says nothing about the app's others.
+func TestPublishKeepsOthersGrace(t *testing.T) {
+	e := newEnv(t)
+	e.connect()
+	e.uc.OnState(e.ctx(), srv1, report(1, publishes(appA, to(blog, 20001))))
+	e.must(e.uc.ClaimTunnel(e.ctx(), srv1, appA, []string{shop}))
+	e.must(e.uc.Publish(e.ctx(), org1, srv1, appA, blog))
+	e.made(srv1, "", model.CloudflareHostname{Hostname: shop, CreateID: "c1", State: model.HostnamePending})
+	e.uc.OnState(e.ctx(), srv1, report(2, publishes(appA, to(blog, 20001))))
+	if e.claims(org1)[shop].Removing {
+		t.Fatal("publishing one hostname ended the grace of another")
 	}
 }
 

@@ -412,7 +412,6 @@ export default function SettingsCloudflarePage() {
                 <ConnectForm
                   submitLabel="Connect"
                   onConnected={async () => {
-                    setLeft([]);
                     await reload();
                     focusPage();
                   }}

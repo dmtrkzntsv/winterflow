@@ -11,6 +11,7 @@ import {
 import {
   CLOUDFLARE_FAST_MS,
   CLOUDFLARE_SLOW_MS,
+  checkHostname,
   connectAccount,
   disconnectAccount,
   publicationInfo,
@@ -69,6 +70,7 @@ describe("Cloudflare calls", () => {
       "/api/v1/cloudflare/publish-hostname": null,
       "/api/v1/cloudflare/release-hostname": null,
       "/api/v1/cloudflare/retry": null,
+      "/api/v1/cloudflare/check-hostname": { usable: false, reason: "In use." },
     });
     expect(await connectAccount("made-up-token")).toEqual([]);
     await connectAccount("made-up-token", "acc-2");
@@ -91,6 +93,8 @@ describe("Cloudflare calls", () => {
     ]);
     expect(api.posted("/api/v1/cloudflare/release-hostname")).toEqual([{ hostname: "blog.example.com" }]);
     expect(api.posted("/api/v1/cloudflare/retry")).toEqual([{ server_id: "s1" }]);
+    expect(await checkHostname("s1", "blog.example.com", "a1")).toEqual({ usable: false, reason: "In use." });
+    expect(api.calls.at(-1)?.query).toBe("?server_id=s1&hostname=blog.example.com&app_id=a1");
     // The token is only ever in the body.
     expect(api.calls.every((c) => !c.query.includes("made-up-token") && !c.path.includes("made-up-token"))).toBe(true);
   });

@@ -109,6 +109,19 @@ export function getPublications(serverId: string, appId?: string, signal?: Abort
   return api.call<PublicationsAnswer>(`${base}/get-publications?${q}`, { signal });
 }
 
+// checkHostname says whether an app (none: a new one) could publish an
+// address, or why not. A DNS record in the way shows only after the save.
+export function checkHostname(
+  serverId: string,
+  hostname: string,
+  appId?: string,
+  signal?: AbortSignal,
+): Promise<{ usable: boolean; reason: string }> {
+  const q = new URLSearchParams({ server_id: serverId, hostname });
+  if (appId) q.set("app_id", appId);
+  return api.call(`${base}/check-hostname?${q}`, { signal });
+}
+
 // connectAccount connects the account of an API token, or answers the
 // accounts to choose from (nothing is stored then: call it again with the
 // token and one of them). An empty answer means it is connected.

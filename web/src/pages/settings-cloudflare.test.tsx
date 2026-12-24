@@ -291,6 +291,10 @@ describe("Cloudflare settings, connected", () => {
         answer = notConnected();
         return { left };
       },
+      [apiPath("connect")]: () => {
+        answer = connection();
+        return {};
+      },
     });
     expect(await screen.findByText("Cloudflare does not accept this API token.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Disconnect" }));
@@ -301,8 +305,11 @@ describe("Cloudflare settings, connected", () => {
     const list = await screen.findByRole("list", { name: "Left at Cloudflare" });
     expect(within(list).getAllByRole("listitem").map((li) => li.textContent)).toEqual(left);
     expect(api.posted(apiPath("disconnect"))).toEqual([{ force: true }]);
-    // It stays although the account is gone, until dismissed.
-    expect(await tokenField()).toBeInTheDocument();
+    // It stays although the account is gone, and after connecting again,
+    // until dismissed.
+    await user.type(await tokenField(), `${TOKEN}{Enter}`);
+    expect(await screen.findByRole("list", { name: "Domains" })).toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "Left at Cloudflare" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(screen.queryByRole("list", { name: "Left at Cloudflare" })).not.toBeInTheDocument();
   });

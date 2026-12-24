@@ -351,6 +351,29 @@ STUB
         rm -rf "$r"
     done
 
+    # Docker makes a folder of a bind source that is missing: an empty one goes,
+    # and nothing that can't be removed stops the enrollment.
+    for case in empty full; do
+        r="$(mktemp -d)"
+        run_install "$r" 0 "$good"
+        tun="$r/var/lib/winterflow/tunnel"
+        mkdir -p "$tun/token"
+        echo secret > "$tun/.token-123"; echo '{}' > "$tun/tunnel.json"
+        [ "$case" = empty ] || echo x > "$tun/token/file"
+        run_install "$r" 0 "$good" --reenroll
+        [ "$RUN_STATUS" -eq 0 ] && pass "reenroll (token is a folder, $case): succeeds" || fail "reenroll (token is a folder, $case): succeeds" "status $RUN_STATUS: $RUN_OUT"
+        left="$(ls -A "$tun" | tr '\n' ' ')"
+        if [ "$case" = empty ]; then
+            want="tunnel.json "
+            assert_not_contains "reenroll (token is a folder, $case): no warning" "$RUN_OUT" "could not remove"
+        else
+            want="token tunnel.json "
+            assert_contains "reenroll (token is a folder, $case): warns" "$RUN_OUT" "could not remove $tun/token"
+        fi
+        [ "$left" = "$want" ] && pass "reenroll (token is a folder, $case): tunnel folder" || fail "reenroll (token is a folder, $case): tunnel folder" "want '$want' got '$left'"
+        rm -rf "$r"
+    done
+
     # --uninstall and --purge remove the connector after the unit stopped; a
     # container of that name that isn't ours stays.
     for flag in --uninstall --purge; do

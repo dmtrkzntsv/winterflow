@@ -702,7 +702,8 @@ set_aside_enrollment() {
     # override the new enrollment's HUB_HOST/HUB_PORT) and drop the
     # enrollment lines from agent.env (a copy of the old file is kept beside
     # it, root-only), so the enrollment below runs as on a fresh machine.
-    # Every step is checked: callers run it in a condition.
+    # Every step but the tunnel's leftovers is checked: callers run it in a
+    # condition.
     local ts f
     ts="$(date -u +%Y%m%dT%H%M%SZ)" || return 1
     log "Re-enrolling: stopping ${SERVICE_NAME}; the old enrollment is kept as *.old-${ts}"
@@ -710,7 +711,13 @@ set_aside_enrollment() {
     # The new enrollment is another server: the old one's connector goes, and
     # then the plain tunnel token it reads. tunnel.json stays (held ports).
     if remove_connector && [ ! -L "${DATA_DIR}/tunnel" ]; then
-        rm -f "${DATA_DIR}/tunnel/token" "${DATA_DIR}/tunnel/".token-* || return 1
+        for f in "${DATA_DIR}/tunnel/token" "${DATA_DIR}/tunnel/".token-*; do
+            [ -e "$f" ] || [ -L "$f" ] || continue
+            # Docker makes a folder of a token file that is missing. What is
+            # left is no reason to stop.
+            rm -f "$f" 2>/dev/null || rmdir "$f" 2>/dev/null \
+                || warn "could not remove ${f}, a leftover of the old tunnel; remove it by hand"
+        done
     fi
     for f in agent.crt agent.key ca.crt; do
         if [ -e "${CERT_DIR}/${f}" ]; then

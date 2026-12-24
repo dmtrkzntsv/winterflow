@@ -622,6 +622,9 @@ func TestReportWakesWorker(t *testing.T) {
 		t.Fatal("a restart without held ports woke the worker")
 	}
 	seq = 1
+	// Taken out by hand and put back within the claim's grace.
+	step("without its hostname", 0, func(s *command.TunnelState) { s.Apps = []command.TunnelApp{app(appA)} })
+	step("with it again, same port", 1, func(s *command.TunnelState) { s.Apps = []command.TunnelApp{app(appA, to(blog, 20001))} })
 	step("unclaimed hostname", 0, func(s *command.TunnelState) { s.Apps = append(s.Apps, app(appB, to(shop, 20002))) })
 }
 

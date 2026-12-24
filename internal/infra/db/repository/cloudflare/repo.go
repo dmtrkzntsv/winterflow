@@ -681,11 +681,16 @@ func (r *Repo) ApplyReport(ctx context.Context, orgID, serverID string, st comma
 		if err != nil {
 			return err
 		}
-		claims, err := r.applyClaims(ctx, serverID, cur, now)
+		var prev command.TunnelState
+		if row.Report != "" {
+			// Our own text; one that does not read counts as no report.
+			_ = json.Unmarshal([]byte(row.Report), &prev)
+		}
+		claims, err := r.applyClaims(ctx, serverID, prev, cur, now)
 		if err != nil {
 			return err
 		}
-		if claims || needsPass(row, st.Epoch, cur) {
+		if claims || needsPass(row, st.Epoch, prev, cur) {
 			changed = true
 			return r.q.BumpCloudflareTunnel(ctx, q, serverID)
 		}
@@ -733,12 +738,7 @@ func canonical(st command.TunnelState) (string, command.TunnelState, error) {
 // the agent no longer runs the server's tunnel, or holds ports that wait for an
 // acknowledgement: other ones than it said before, or the same ones since a
 // restart (a new epoch), which loses an acknowledgement.
-func needsPass(row tunnelRow, epoch int64, cur command.TunnelState) bool {
-	var prev command.TunnelState
-	if row.Report != "" {
-		// Our own text; one that does not read counts as no report.
-		_ = json.Unmarshal([]byte(row.Report), &prev)
-	}
+func needsPass(row tunnelRow, epoch int64, prev, cur command.TunnelState) bool {
 	if len(cur.Held) > 0 && (epoch != row.Epoch || !slices.Equal(cur.Held, prev.Held)) {
 		return true
 	}
@@ -747,22 +747,15 @@ func needsPass(row tunnelRow, epoch int64, cur command.TunnelState) bool {
 
 // applyClaims updates the claims of a server whose tunnel row the caller
 // locked. A claim being removed stays so, whatever is reported: only a save
-// takes it back.
-func (r *Repo) applyClaims(ctx context.Context, serverID string, st command.TunnelState, now time.Time) (changed bool, err error) {
+// takes it back. A hostname its app has again since prev, the report before,
+// is a change even with the port it had: it was not routed meanwhile.
+func (r *Repo) applyClaims(ctx context.Context, serverID string, prev, st command.TunnelState, now time.Time) (changed bool, err error) {
 	q := r.tx.Querier(ctx)
 	rows, err := r.q.ListServerCloudflareHostnames(ctx, q, serverID)
 	if err != nil {
 		return false, err
 	}
-	routes := make(map[string]map[string]int, len(st.Apps)) // app id -> hostname -> port
-	for _, a := range st.Apps {
-		if routes[a.AppID] == nil {
-			routes[a.AppID] = make(map[string]int, len(a.Routes))
-		}
-		for _, route := range a.Routes {
-			routes[a.AppID][strings.ToLower(route.Hostname)] = route.Port
-		}
-	}
+	routes, before := routesOf(st), routesOf(prev)
 	for _, row := range rows {
 		if row.Removing {
 			continue
@@ -772,7 +765,13 @@ func (r *Repo) applyClaims(ctx context.Context, serverID string, st command.Tunn
 		neverReported := row.Port == nil
 		switch {
 		case reported:
-			if p < 1 || p > 65535 || (row.Port != nil && *row.Port == int64(p)) {
+			if p < 1 || p > 65535 {
+				continue
+			}
+			if row.Port != nil && *row.Port == int64(p) {
+				was, known := before[row.AppID]
+				_, named := was[row.Hostname]
+				changed = changed || (known && !named)
 				continue
 			}
 			port := int64(p)
@@ -797,6 +796,20 @@ func (r *Repo) applyClaims(ctx context.Context, serverID string, st command.Tunn
 		changed = true
 	}
 	return changed, nil
+}
+
+// routesOf maps the report's app ids to their hostnames' ports.
+func routesOf(st command.TunnelState) map[string]map[string]int {
+	routes := make(map[string]map[string]int, len(st.Apps))
+	for _, a := range st.Apps {
+		if routes[a.AppID] == nil {
+			routes[a.AppID] = make(map[string]int, len(a.Routes))
+		}
+		for _, route := range a.Routes {
+			routes[a.AppID][strings.ToLower(route.Hostname)] = route.Port
+		}
+	}
+	return routes
 }
 
 // Tunnels and leases.

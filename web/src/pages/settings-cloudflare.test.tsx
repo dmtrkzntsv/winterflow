@@ -506,6 +506,18 @@ describe("Cloudflare settings, connected", () => {
     expect(within(await screen.findByRole("alertdialog")).queryByRole("button", { name: "Disconnect anyway" })).not.toBeInTheDocument();
   });
 
+  it("stays open when Winterflow reads the domains again by itself", async () => {
+    const { emit, user } = renderPage({ [apiPath("disconnect")]: new Error("Or disconnect anyway.") });
+    await user.click(await screen.findByRole("button", { name: "Disconnect" }));
+    const dialog = await screen.findByRole("alertdialog");
+    answer = connection({ account_name: "Read again", zones_at: "2026-12-24T08:30:00Z" });
+    emit({ type: "cloudflare", ref: "" });
+    expect(await screen.findByText("Read again")).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Disconnect" }));
+    expect(await within(dialog).findByRole("button", { name: "Disconnect anyway" })).toBeInTheDocument();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
   it("reports a refused disconnect and stays open", async () => {
     const { user } = renderPage({ [apiPath("disconnect")]: new Error("The Cloudflare connection was changed meanwhile.") });
     await user.click(await screen.findByRole("button", { name: "Disconnect" }));

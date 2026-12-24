@@ -7775,6 +7775,8 @@ components:
           type: string
         ssl:
           type: boolean
+        via:
+          type: string
       required:
       - domain
       - ssl
@@ -9931,6 +9933,8 @@ components:
           type: boolean
         upstream_port:
           type: integer
+        via:
+          type: string
       required:
       - domain
       - ssl
@@ -9945,6 +9949,8 @@ components:
           type: boolean
         upstream_port:
           type: integer
+        via:
+          type: string
       type: object
     IngressInput:
       properties:
@@ -10113,6 +10119,8 @@ components:
           type: string
         host:
           type: string
+        via:
+          type: string
       required:
       - host
       - expose
@@ -10122,6 +10130,8 @@ components:
         expose:
           type: string
         host:
+          type: string
+        via:
           type: string
       type: object
     InstanceKeyRequest:

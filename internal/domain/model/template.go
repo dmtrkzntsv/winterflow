@@ -154,4 +154,6 @@ type BackupChoice struct {
 type InstanceHost struct {
 	Host   string `json:"host"`
 	Expose string `json:"expose"`
+	// Via as on IngressDomain: "" or ViaCloudflare.
+	Via string `json:"via,omitempty"`
 }

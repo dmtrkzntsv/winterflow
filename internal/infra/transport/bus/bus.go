@@ -73,6 +73,10 @@ const (
 	// runs, on every change and once a minute (payload:
 	// command.AgentSettingsEvent).
 	EventAgentSettings EventKind = "agent.settings"
+	// EventTunnelState reports what the server's apps want published through
+	// Cloudflare and what the connector runs (payload: command.TunnelState),
+	// on every change and once a minute.
+	EventTunnelState EventKind = "tunnel.state"
 )
 
 // EventMessage is the events-queue payload: an unsolicited event from a server's

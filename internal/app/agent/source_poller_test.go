@@ -96,9 +96,14 @@ func TestAfterSourceUpdateReloadsBackupsAndIngress(t *testing.T) {
 	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
 	ing := &fakeIngress{warnings: []string{"a warning"}}
 	backups := 0
-	AfterSourceUpdate(context.Background(), func() { backups++ }, ing, log)()
+	tun := newTunnelFixture(t)
+	tun.tick(true)
+	AfterSourceUpdate(context.Background(), func() { backups++ }, ing, tun.svc, log)()
+	if tun.tick(false); tun.docker.reads != 2 {
+		t.Fatalf("the apps' tunnel hostnames were read %d times", tun.docker.reads)
+	}
 	if backups != 1 || ing.reloads != 1 {
 		t.Fatalf("backups %d, ingress reloads %d", backups, ing.reloads)
 	}
-	AfterSourceUpdate(context.Background(), nil, nil, log)() // nothing wired: no panic
+	AfterSourceUpdate(context.Background(), nil, nil, nil, log)() // nothing wired: no panic
 }

@@ -1,0 +1,1044 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"winterflow/internal/domain/command"
+	"winterflow/internal/infra/agentsettings"
+	dockercompose "winterflow/internal/infra/orchestrator/docker_compose"
+	"winterflow/internal/infra/transport/bus"
+	"winterflow/pkg/logger"
+)
+
+const testToken = "c2VjcmV0LXR1bm5lbC10b2tlbg=="
+
+// fakeTunnelDocker stands in for the orchestrator.
+type fakeTunnelDocker struct {
+	mu         sync.Mutex
+	apps       []command.TunnelApp
+	incomplete bool
+	reads      int
+	held       map[int]string
+
+	label, state string // the container ("" state: none)
+	unknown      bool   // the last docker ps failed
+	foreign      bool
+	startErr     error
+	resumeErr    error
+	gate         chan struct{} // while set, StartConnector blocks
+	entered      chan struct{}
+	starts       []dockercompose.ConnectorSpec
+	tokens       []string // the token file at each start
+	resumes      int
+	removes      []string
+}
+
+func (f *fakeTunnelDocker) TunnelApps() ([]command.TunnelApp, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reads++
+	return slices.Clone(f.apps), !f.incomplete
+}
+
+func (f *fakeTunnelDocker) AppName(id string) string { return "name of " + id }
+
+func (f *fakeTunnelDocker) SetHeldPorts(p map[int]string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.held = maps.Clone(p)
+}
+
+func (f *fakeTunnelDocker) heldPorts() []int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Sorted(maps.Keys(f.held))
+}
+
+func (f *fakeTunnelDocker) ConnectorState() (string, string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.unknown {
+		return "", "", false
+	}
+	if f.foreign {
+		return "", "", true
+	}
+	return f.label, f.state, true
+}
+
+func (f *fakeTunnelDocker) StartConnector(ctx context.Context, s dockercompose.ConnectorSpec) error {
+	f.mu.Lock()
+	f.starts = append(f.starts, s)
+	raw, _ := os.ReadFile(s.TokenFile)
+	f.tokens = append(f.tokens, string(raw))
+	gate, entered := f.gate, f.entered
+	f.mu.Unlock()
+	if gate != nil {
+		entered <- struct{}{}
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.foreign {
+		return dockercompose.ErrForeignContainer
+	}
+	if f.startErr != nil {
+		return f.startErr
+	}
+	f.label, f.state = s.TunnelID, "running"
+	return nil
+}
+
+func (f *fakeTunnelDocker) ResumeConnector(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.resumes++
+	if f.resumeErr != nil {
+		return f.resumeErr
+	}
+	f.state = "running"
+	return nil
+}
+
+func (f *fakeTunnelDocker) RemoveConnector(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.removes = append(f.removes, id)
+	if f.foreign {
+		return dockercompose.ErrForeignContainer
+	}
+	if f.label == id {
+		f.label, f.state = "", ""
+	}
+	return nil
+}
+
+func (f *fakeTunnelDocker) set(fn func(*fakeTunnelDocker)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn(f)
+}
+
+// fakeMetrics is cloudflared's metrics address.
+type fakeMetrics struct {
+	mu            sync.Mutex
+	ready, config string
+	readyStatus   int
+	port          int
+}
+
+func (m *fakeMetrics) set(ready, config string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ready, m.config = ready, config
+}
+
+func appliedJSON(version int, routes ...command.TunnelRoute) string {
+	var rules []string
+	for _, r := range routes {
+		rules = append(rules, fmt.Sprintf(`{"hostname":%q,"path":null,"service":"http://127.0.0.1:%d","Handlers":null}`, r.Hostname, r.Port))
+	}
+	rules = append(rules, `{"hostname":"","service":"http_status:404"}`)
+	return fmt.Sprintf(`{"version":%d,"config":{"ingress":[%s],"warp-routing":{"enabled":false},"originRequest":{}}}`, version, strings.Join(rules, ","))
+}
+
+func readyJSON(n int) string {
+	return fmt.Sprintf(`{"status":200,"readyConnections":%d,"connectorId":"0b7e"}`, n)
+}
+
+func newMetrics(t *testing.T) *fakeMetrics {
+	t.Helper()
+	m := &fakeMetrics{ready: readyJSON(4), config: appliedJSON(1), readyStatus: 200}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		switch r.URL.Path {
+		case "/ready":
+			w.WriteHeader(m.readyStatus)
+			_, _ = w.Write([]byte(m.ready))
+		case "/config":
+			_, _ = w.Write([]byte(m.config))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	u, _ := url.Parse(srv.URL)
+	m.port, _ = strconv.Atoi(u.Port())
+	return m
+}
+
+type tunnelFixture struct {
+	t       *testing.T
+	dir     string
+	docker  *fakeTunnelDocker
+	metrics *fakeMetrics
+	board   *agentsettings.Board
+	logs    *bytes.Buffer
+	now     time.Time
+	svc     *TunnelService
+	events  []command.TunnelState
+	raw     bytes.Buffer
+	sinkErr error
+}
+
+func newTunnelFixture(t *testing.T) *tunnelFixture {
+	t.Helper()
+	f := &tunnelFixture{t: t, dir: filepath.Join(t.TempDir(), "tunnel"), docker: &fakeTunnelDocker{},
+		metrics: newMetrics(t), logs: &bytes.Buffer{}, now: time.UnixMilli(1_800_000_000_000)}
+	f.restart()
+	return f
+}
+
+// restart is an agent start on the same data folder.
+func (f *tunnelFixture) restart() {
+	log := &logger.Logger{Logger: slog.New(slog.NewTextHandler(f.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))}
+	f.board = agentsettings.NewBoard(log)
+	f.svc = NewTunnelService(TunnelDeps{
+		Dir: f.dir, Docker: f.docker, Board: f.board, Log: log,
+		Decrypt: func(s string) (string, error) {
+			if tok, ok := strings.CutPrefix(s, "enc:"); ok {
+				return tok, nil
+			}
+			return "", errors.New("bad ciphertext " + s)
+		},
+		Now: func() time.Time { return f.now },
+	})
+	f.svc.freePort = func() (int, error) { return f.metrics.port, nil }
+}
+
+func (f *tunnelFixture) sink(kind bus.EventKind, payload []byte) error {
+	if kind != bus.EventTunnelState {
+		f.t.Errorf("event kind %s", kind)
+	}
+	f.raw.Write(payload)
+	var st command.TunnelState
+	if err := json.Unmarshal(payload, &st); err != nil {
+		f.t.Fatal(err)
+	}
+	f.events = append(f.events, st)
+	return f.sinkErr
+}
+
+// tick runs one round of the report loop, a repair it decided on included,
+// and answers the last event sent.
+func (f *tunnelFixture) tick(always bool) command.TunnelState {
+	f.t.Helper()
+	if fix := f.svc.pass(context.Background(), f.sink, always); fix != nil {
+		fix()
+	}
+	if len(f.events) == 0 {
+		return command.TunnelState{}
+	}
+	return f.events[len(f.events)-1]
+}
+
+func (f *tunnelFixture) set(in command.TunnelSetRequest) {
+	f.t.Helper()
+	if err := f.svc.Set(context.Background(), in); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *tunnelFixture) ack(st command.TunnelState) {
+	f.t.Helper()
+	f.set(command.TunnelSetRequest{Ack: command.TunnelAck{Epoch: st.Epoch, Seq: st.Seq}})
+}
+
+// publish sets the apps' routes and tells the service.
+func (f *tunnelFixture) publish(apps ...command.TunnelApp) {
+	f.docker.set(func(d *fakeTunnelDocker) { d.apps = apps })
+	f.svc.Changed()
+}
+
+func (f *tunnelFixture) wantHeld(what string, reported []int, held ...int) {
+	f.t.Helper()
+	st := f.tick(true)
+	if !slices.Equal(st.Held, reported) || !slices.Equal(f.docker.heldPorts(), held) {
+		f.t.Fatalf("%s: reported held %v, ports kept %v; want %v and %v", what, st.Held, f.docker.heldPorts(), reported, held)
+	}
+}
+
+func (f *tunnelFixture) problem(id string) string {
+	for _, p := range f.board.List() {
+		if p.ID == id {
+			if p.Section != "tunnel" || p.Severity != command.SeverityError {
+				f.t.Errorf("problem %+v", p)
+			}
+			return p.Message
+		}
+	}
+	return ""
+}
+
+func appWith(id string, routes ...command.TunnelRoute) command.TunnelApp {
+	return command.TunnelApp{AppID: id, Routes: routes}
+}
+
+var (
+	blog   = command.TunnelRoute{Hostname: "blog.example.com", Port: 20013}
+	run1   = command.TunnelSetRequest{TunnelID: "t-1", Token: "enc:" + testToken}
+	noHeld = []int{}
+)
+
+func TestTunnelReport(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.publish(appWith("a", blog), appWith("b"))
+	st := f.tick(true)
+	if len(st.Apps) != 2 || st.Apps[0].Routes[0] != blog || st.Container != command.TunnelContainerNone || st.Seq != 1 {
+		t.Fatalf("state = %+v", st)
+	}
+	if !bytes.Contains(f.raw.Bytes(), []byte(`"held":[]`)) || !bytes.Contains(f.raw.Bytes(), []byte(`"serving":[]`)) {
+		t.Fatalf("event = %s", f.raw.Bytes())
+	}
+	f.tick(false)
+	if len(f.events) != 1 {
+		t.Fatal("an unchanged state was sent again")
+	}
+	f.tick(true)
+	if len(f.events) != 2 || f.events[1].Seq != 2 || f.docker.reads != 1 {
+		t.Fatalf("events %d, apps read %d times", len(f.events), f.docker.reads)
+	}
+	f.set(run1)
+	f.metrics.set(readyJSON(4), appliedJSON(3, blog))
+	st = f.tick(false)
+	if st.TunnelID != "t-1" || st.Container != command.TunnelContainerRunning || st.Connections != 4 ||
+		!slices.Equal(st.Serving, []string{"blog.example.com"}) || st.Error != "" {
+		t.Fatalf("state = %+v", st)
+	}
+	// Before the first configuration arrives nothing is served.
+	for _, v := range []int{-1, 0} {
+		f.metrics.set(readyJSON(0), appliedJSON(v))
+		if st = f.tick(true); len(st.Serving) != 0 || st.Connections != 0 {
+			t.Fatalf("version %d: %+v", v, st)
+		}
+	}
+}
+
+func TestTunnelReportIsSentAgainAfterAFailure(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.sinkErr = errors.New("no stream")
+	f.tick(true)
+	f.sinkErr = nil
+	f.tick(false)
+	if len(f.events) != 2 || f.events[1].Seq != 2 {
+		t.Fatalf("events = %+v", f.events)
+	}
+}
+
+// Apps left out are read again each minute, without a change.
+func TestUnreadableAppsAreReadAgain(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.docker.incomplete = true
+	f.tick(true)
+	f.docker.set(func(d *fakeTunnelDocker) { d.incomplete = false; d.apps = []command.TunnelApp{appWith("a", blog)} })
+	if st := f.tick(true); len(st.Apps) != 1 {
+		t.Fatalf("state = %+v", st)
+	}
+}
+
+func TestEpochGrows(t *testing.T) {
+	f := newTunnelFixture(t)
+	first := f.tick(true).Epoch
+	if first != f.now.UnixMilli() {
+		t.Fatalf("epoch = %d", first)
+	}
+	f.now = f.now.Add(-time.Hour) // the clock is set back
+	f.restart()
+	if got := f.tick(true).Epoch; got != first+1 {
+		t.Fatalf("epoch after a clock change = %d, want %d", got, first+1)
+	}
+	f.now = f.now.Add(2 * time.Hour)
+	if err := os.Remove(filepath.Join(f.dir, tunnelFileName)); err != nil {
+		t.Fatal(err)
+	}
+	f.restart()
+	if got := f.tick(true).Epoch; got != f.now.UnixMilli() {
+		t.Fatalf("epoch after a lost file = %d", got)
+	}
+}
+
+// Every reported port is on disk before its report goes out.
+func TestPortsAreWrittenBeforeTheReport(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.publish(appWith("a", blog))
+	seen := false
+	f.svc.pass(context.Background(), func(bus.EventKind, []byte) error {
+		raw, _ := os.ReadFile(filepath.Join(f.dir, tunnelFileName))
+		seen = strings.Contains(string(raw), "20013")
+		return nil
+	}, true)
+	if !seen || !slices.Equal(f.docker.heldPorts(), []int{20013}) {
+		t.Fatalf("on disk %v, held %v", seen, f.docker.heldPorts())
+	}
+	if os.Getuid() == 0 {
+		return // root writes anywhere
+	}
+	f = newTunnelFixture(t)
+	f.publish(appWith("a", blog))
+	if err := os.MkdirAll(f.dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(f.dir, 0o700) })
+	f.tick(true)
+	if len(f.events) != 0 || f.problem("tunnel.start") == "" {
+		t.Fatalf("events %+v, problem %q", f.events, f.problem("tunnel.start"))
+	}
+}
+
+func TestUnclaimedHostnameHoldIsReleased(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.publish(appWith("a", blog))
+	f.tick(true)
+	f.publish(appWith("a"))
+	f.wantHeld("freed", []int{20013}, 20013)
+	f.wantHeld("no ack yet", []int{20013}, 20013)
+	f.ack(f.events[1])
+	f.wantHeld("acknowledged", noHeld)
+}
+
+func TestLateAckReleasesNothing(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.publish(appWith("a", blog))
+	with := f.tick(true)
+	f.publish(appWith("a"))
+	without := f.tick(true)
+	f.ack(with)
+	f.wantHeld("ack of a report with it", []int{20013}, 20013)
+	// Acks of reports this agent has not made count for nothing.
+	f.ack(command.TunnelState{Epoch: without.Epoch, Seq: without.Seq + 100})
+	f.ack(command.TunnelState{Epoch: without.Epoch + 1, Seq: 1})
+	f.wantHeld("ack of no report", []int{20013}, 20013)
+	// Published again and freed again: the old report's ack is too old.
+	f.publish(appWith("a", blog))
+	f.tick(true)
+	f.publish(appWith("a"))
+	f.tick(true)
+	f.ack(without)
+	f.wantHeld("ack from before", []int{20013}, 20013)
+	f.ack(f.events[len(f.events)-1])
+	f.ack(with) // a late one changes nothing
+	f.wantHeld("acknowledged", noHeld)
+}
+
+// An app missing from a report still has its hostname at Cloudflare.
+func TestAbsentAppKeepsItsPort(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.publish(appWith("a", blog))
+	f.tick(true)
+	f.docker.incomplete = true
+	f.publish() // apps-data unmounted
+	f.wantHeld("unread", noHeld, 20013)
+	f.ack(f.tick(true))
+	f.wantHeld("unread, acknowledged", noHeld, 20013)
+
+	// Read without it, then unreadable again: that ack is not about it.
+	f.publish(appWith("a"))
+	f.wantHeld("read", []int{20013}, 20013)
+	f.publish()
+	f.ack(f.tick(true))
+	f.wantHeld("unread again", noHeld, 20013)
+	f.publish(appWith("a"))
+	st := f.tick(true)
+	f.wantHeld("read again", []int{20013}, 20013)
+	f.ack(st)
+	f.wantHeld("acknowledged", noHeld)
+}
+
+// A deleted app is gone for certain, unlike one that is only missing.
+func TestDeletedAppsPortIsReleased(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.publish(appWith("a", blog))
+	f.tick(true)
+	f.docker.set(func(d *fakeTunnelDocker) { d.apps = nil })
+	f.svc.Forget("a")
+	f.restart() // it is on disk
+	f.wantHeld("deleted", []int{20013}, 20013)
+	f.ack(f.tick(true))
+	f.wantHeld("acknowledged", noHeld)
+}
+
+func TestReleaseNeedsAppliedConfig(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.publish(appWith("a", blog))
+	f.set(run1)
+	f.metrics.set(readyJSON(4), appliedJSON(3, blog))
+	f.tick(true)
+	f.publish(appWith("a"))
+	f.ack(f.tick(true))
+	for name, config := range map[string]string{
+		"still routed":          appliedJSON(3, blog),
+		"routed to another way": appliedJSON(3, command.TunnelRoute{Hostname: "x.example.com", Port: 20013}),
+		"nothing applied":       appliedJSON(0),
+		"not applied yet":       appliedJSON(-1),
+		"no version":            `{"config":{"ingress":[{"service":"http_status:404"}]}}`,
+		"no rules":              `{"version":4,"config":{}}`,
+		"HTML":                  `<html>`,
+		"unknown service":       `{"version":4,"config":{"ingress":[{"hostname":"x.example.com","service":"bastion"},{"service":"http_status:404"}]}}`,
+	} {
+		f.metrics.set(readyJSON(4), config)
+		f.wantHeld(name, []int{20013}, 20013)
+	}
+	f.metrics.set(readyJSON(4), appliedJSON(4))
+	f.docker.set(func(d *fakeTunnelDocker) { d.unknown = true })
+	f.wantHeld("docker ps failed", []int{20013}, 20013)
+	f.docker.set(func(d *fakeTunnelDocker) { d.unknown, d.label = false, "t-0" })
+	f.svc.pass(context.Background(), f.sink, true) // another tunnel's connector
+	if !slices.Equal(f.docker.heldPorts(), []int{20013}) {
+		t.Fatal("another tunnel's configuration released the port")
+	}
+	f.docker.set(func(d *fakeTunnelDocker) { d.label = "t-1" })
+	f = f.again()
+	f.wantHeld("applied", noHeld)
+}
+
+// again drops a repair the last pass decided on.
+func (f *tunnelFixture) again() *tunnelFixture {
+	f.t.Helper()
+	last := f.events[len(f.events)-1]
+	f.restart()
+	st := f.tick(true)
+	if st.Epoch <= last.Epoch {
+		f.t.Fatal("epoch did not grow")
+	}
+	f.ack(st)
+	return f
+}
+
+func TestReleaseWithoutAContainer(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.publish(appWith("a", blog))
+	f.set(run1)
+	f.metrics.set(readyJSON(4), appliedJSON(3, blog))
+	f.tick(true)
+	f.publish(appWith("a"))
+	f.ack(f.tick(true))
+	f.set(command.TunnelSetRequest{Remove: "t-1"})
+	f.wantHeld("connector removed", noHeld)
+}
+
+func TestHeldPortsSurviveRestart(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.publish(appWith("a", blog))
+	f.tick(true)
+	f.docker.held = nil
+	f.restart()
+	if got := f.docker.held; !reflect.DeepEqual(got, map[int]string{20013: "name of a"}) {
+		t.Fatalf("held before the first report: %v", got)
+	}
+	f.publish(appWith("a"))
+	st := f.tick(true)
+	f.restart()
+	f.wantHeld("restarted", []int{20013}, 20013)
+	f.ack(st) // made by the previous run, after the app dropped it
+	f.wantHeld("acknowledged", noHeld)
+}
+
+// With the file unreadable nobody knows which ports are held: all are,
+// until the API and the connector have settled.
+func TestUnreadableStateHoldsEveryPort(t *testing.T) {
+	for name, spoil := range map[string]func(dir string) error{
+		"broken":                  func(dir string) error { return os.WriteFile(filepath.Join(dir, tunnelFileName), []byte("{"), 0o600) },
+		"lost, with a token left": func(dir string) error { return os.Remove(filepath.Join(dir, tunnelFileName)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newTunnelFixture(t)
+			f.set(run1)
+			f.publish(appWith("a", blog))
+			f.tick(true)
+			if err := spoil(f.dir); err != nil {
+				t.Fatal(err)
+			}
+			f.restart()
+			if !slices.Equal(f.docker.heldPorts(), []int{dockercompose.AllPorts}) {
+				t.Fatalf("held = %v", f.docker.heldPorts())
+			}
+			f.docker.incomplete = true
+			f.ack(f.tick(true))
+			f.restart() // it is written down
+			f.ack(f.tick(true))
+			f.wantHeld("an app is unread", noHeld, 0, 20013)
+			f.docker.incomplete = false
+			f.svc.Changed()
+			st := f.tick(true)
+			f.docker.set(func(d *fakeTunnelDocker) { d.label, d.state = "", "" })
+			f.wantHeld("not acknowledged", []int{0}, 0, 20013)
+			f.ack(st)
+			f.wantHeld("settled", noHeld, 20013)
+		})
+	}
+}
+
+func TestSetRunsTheTunnel(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.set(run1)
+	if len(f.docker.starts) != 1 {
+		t.Fatal("not started")
+	}
+	want := dockercompose.ConnectorSpec{TunnelID: "t-1", TokenFile: filepath.Join(f.dir, "token"),
+		UID: os.Getuid(), GID: os.Getgid(), MetricsPort: f.metrics.port}
+	if os.Getuid() != 0 && f.docker.starts[0] != want {
+		t.Fatalf("spec = %+v", f.docker.starts[0])
+	}
+	if f.docker.tokens[0] != testToken {
+		t.Fatalf("token file = %q", f.docker.tokens[0])
+	}
+	for _, name := range []string{"token", tunnelFileName} {
+		info, err := os.Stat(filepath.Join(f.dir, name))
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("%s: %v %v", name, info, err)
+		}
+	}
+	if info, _ := os.Stat(f.dir); info.Mode().Perm() != 0o700 {
+		t.Fatalf("folder mode %v", info.Mode())
+	}
+	f.tick(true)
+	f.set(run1) // a repeat of what runs well
+	if len(f.docker.starts) != 1 {
+		t.Fatal("a healthy connector was restarted")
+	}
+	f.set(command.TunnelSetRequest{TunnelID: "t-1", Token: "enc:bmV3"})
+	if len(f.docker.starts) != 2 || f.docker.tokens[1] != "bmV3" {
+		t.Fatalf("a new token: %d starts, %q", len(f.docker.starts), f.docker.tokens)
+	}
+}
+
+func TestSetRefusesBadInput(t *testing.T) {
+	f := newTunnelFixture(t)
+	for name, in := range map[string]command.TunnelSetRequest{
+		"no token":     {TunnelID: "t-1"},
+		"no id":        {Token: "enc:" + testToken},
+		"bad id":       {TunnelID: "a,b", Token: "enc:" + testToken},
+		"bad remove":   {Remove: "../x"},
+		"plain token":  {TunnelID: "t-1", Token: testToken},
+		"empty token":  {TunnelID: "t-1", Token: "enc:"},
+		"broken token": {TunnelID: "t-1", Token: "enc:a\nb"},
+	} {
+		if err := f.svc.Set(context.Background(), in); err == nil {
+			t.Errorf("%s accepted", name)
+		} else if strings.Contains(err.Error(), testToken) {
+			t.Errorf("%s: the error has the token: %v", name, err)
+		}
+	}
+	if len(f.docker.starts) != 0 {
+		t.Fatal("started")
+	}
+}
+
+// The token is in its file only.
+func TestTokenStaysInItsFile(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.docker.startErr = errors.New("exit status 125: docker: no space left on device")
+	err := f.svc.Set(context.Background(), run1)
+	if err == nil {
+		t.Fatal("no error")
+	}
+	f.tick(true)
+	state, _ := os.ReadFile(filepath.Join(f.dir, tunnelFileName))
+	for name, text := range map[string]string{
+		"error": err.Error(), "event": f.raw.String(), "log": f.logs.String(), "problem": f.problem("tunnel.start"),
+		"spec": fmt.Sprintf("%+v", f.docker.starts),
+	} {
+		if text == "" || strings.Contains(text, testToken) {
+			t.Errorf("%s: %q", name, text)
+		}
+	}
+	if !strings.Contains(string(state), "enc:"+testToken) || strings.Count(string(state), testToken) != 1 {
+		t.Errorf("tunnel.json: %s", state)
+	}
+}
+
+func TestRemoveOnlyItsTunnel(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.set(run1)
+	f.set(command.TunnelSetRequest{Remove: "t-0"}) // a late removal
+	if f.docker.state != "running" {
+		t.Fatal("a newer tunnel was stopped")
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, "token")); err != nil {
+		t.Fatal(err)
+	}
+	if st := f.tick(true); st.TunnelID != "t-1" {
+		t.Fatalf("state = %+v", st)
+	}
+}
+
+func TestRemoveDeletesBothFiles(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.set(run1)
+	f.tick(true)
+	f.set(command.TunnelSetRequest{Remove: "t-1"})
+	for _, name := range []string{"token", tunnelFileName} {
+		if _, err := os.Stat(filepath.Join(f.dir, name)); !os.IsNotExist(err) {
+			t.Errorf("%s is still there: %v", name, err)
+		}
+	}
+	if st := f.tick(true); st.TunnelID != "" || st.Container != command.TunnelContainerNone || f.docker.state != "" {
+		t.Fatalf("state = %+v", st)
+	}
+	f.now = f.now.Add(time.Hour)
+	f.tick(true)
+	if len(f.docker.starts) != 1 {
+		t.Fatal("the removed connector was started again")
+	}
+}
+
+// While ports are held, tunnel.json stays, without the tunnel.
+func TestRemoveKeepsHeldPorts(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.publish(appWith("a", blog))
+	f.set(run1)
+	f.tick(true)
+	f.set(command.TunnelSetRequest{Remove: "t-1"})
+	raw, err := os.ReadFile(filepath.Join(f.dir, tunnelFileName))
+	if err != nil || strings.Contains(string(raw), "t-1") || strings.Contains(string(raw), testToken) || !strings.Contains(string(raw), "20013") {
+		t.Fatalf("tunnel.json: %s %v", raw, err)
+	}
+}
+
+// A connector whose files are gone is named, so the API can have it removed.
+func TestStrayConnectorIsNamedAndRemoved(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.docker.label, f.docker.state = "t-9", "running"
+	if st := f.tick(true); st.TunnelID != "t-9" || st.Container != command.TunnelContainerRunning {
+		t.Fatalf("state = %+v", st)
+	}
+	if len(f.docker.starts) != 0 || f.docker.resumes != 0 {
+		t.Fatal("touched")
+	}
+	f.set(command.TunnelSetRequest{Remove: "t-9"})
+	if f.docker.state != "" {
+		t.Fatal("not removed")
+	}
+}
+
+// A foreign container doesn't block a removal: there is nothing of ours.
+func TestRemoveBesideAForeignContainer(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.docker.foreign = true
+	if err := f.svc.Set(context.Background(), run1); err == nil || !strings.Contains(f.problem("tunnel.start"), "did not create") {
+		t.Fatalf("err %v, problem %q", err, f.problem("tunnel.start"))
+	}
+	f.set(command.TunnelSetRequest{Remove: "t-1"})
+	if f.problem("tunnel.start") != "" {
+		t.Fatal("the problem stayed")
+	}
+}
+
+func TestStoppedContainerIsStarted(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.set(run1)
+	f.tick(true)
+	f.docker.state = "exited"
+	f.docker.resumeErr = errors.New("mount failed")
+	f.tick(true)
+	if f.docker.resumes != 1 || len(f.docker.starts) != 1 {
+		t.Fatalf("resumed %d, started %d", f.docker.resumes, len(f.docker.starts))
+	}
+	// One that can't be started is made again, after a while.
+	f.now = f.now.Add(29 * time.Second)
+	f.tick(true)
+	if len(f.docker.starts) != 1 {
+		t.Fatal("too early")
+	}
+	f.now = f.now.Add(time.Second)
+	f.tick(true)
+	if f.docker.resumes != 1 || len(f.docker.starts) != 2 {
+		t.Fatalf("resumed %d, started %d", f.docker.resumes, len(f.docker.starts))
+	}
+	f.tick(true)
+	if f.problem("tunnel.start") != "" {
+		t.Fatal("the problem stayed")
+	}
+	f.docker.set(func(d *fakeTunnelDocker) { d.label, d.state = "", "" })
+	f.tick(true)
+	if len(f.docker.starts) != 3 {
+		t.Fatal("a missing container was not made")
+	}
+	f.docker.set(func(d *fakeTunnelDocker) { d.unknown, d.label, d.state = true, "", "" })
+	f.now = f.now.Add(time.Hour)
+	f.tick(true)
+	if len(f.docker.starts) != 3 {
+		t.Fatal("started without knowing whether it runs")
+	}
+}
+
+func TestFailedStartBacksOff(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.docker.startErr = errors.New("pull failed: https://registry.example.com/x")
+	if err := f.svc.Set(context.Background(), run1); err == nil {
+		t.Fatal("no error")
+	}
+	st := f.tick(true)
+	if st.Container != command.TunnelContainerFailed || !strings.Contains(st.Error, "pull failed") ||
+		strings.Contains(st.Error, "https") || f.problem("tunnel.start") != st.Error {
+		t.Fatalf("state = %+v, problem %q", st, f.problem("tunnel.start"))
+	}
+	waits := func(want ...time.Duration) {
+		t.Helper()
+		for _, w := range want {
+			n := len(f.docker.starts)
+			f.now = f.now.Add(w - time.Second)
+			f.tick(true)
+			if len(f.docker.starts) != n {
+				t.Fatalf("retried before %s", w)
+			}
+			f.now = f.now.Add(time.Second)
+			f.tick(true)
+			if len(f.docker.starts) != n+1 {
+				t.Fatalf("not retried after %s", w)
+			}
+		}
+	}
+	waits(30*time.Second, time.Minute, 2*time.Minute, 4*time.Minute, 8*time.Minute, 10*time.Minute, 10*time.Minute)
+	n := len(f.docker.starts)
+	_ = f.svc.Set(context.Background(), run1)
+	if len(f.docker.starts) != n+1 {
+		t.Fatal("Set waited")
+	}
+	waits(30 * time.Second)
+}
+
+// A container that keeps restarting backs off too, though each docker run
+// succeeds.
+func TestCrashLoopBacksOff(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.set(run1)
+	f.metrics.set("", "")
+	f.docker.state = "restarting"
+	f.tick(true)
+	if len(f.docker.starts) != 1 {
+		t.Fatal("too early")
+	}
+	for i, w := range []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute} {
+		f.now = f.now.Add(w)
+		f.tick(true)
+		f.docker.state = "restarting"
+		f.tick(true)
+		if len(f.docker.starts) != i+2 || !strings.Contains(f.problem("tunnel.start"), "keeps stopping") {
+			t.Fatalf("after %s: %d starts, problem %q", w, len(f.docker.starts), f.problem("tunnel.start"))
+		}
+	}
+}
+
+func TestNewImagePinReplacesContainer(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.set(run1)
+	f.tick(true)
+	path := filepath.Join(f.dir, tunnelFileName)
+	raw, _ := os.ReadFile(path)
+	old := strings.Replace(string(raw), dockercompose.ConnectorImage, "cloudflare/cloudflared:2020.1.1@sha256:00", 1)
+	if old == string(raw) {
+		t.Fatalf("no image in %s", raw)
+	}
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.restart()
+	f.docker.startErr = errors.New("no route to host") // the old one runs on
+	f.tick(true)
+	if len(f.docker.starts) != 2 {
+		t.Fatal("not replaced")
+	}
+	if st := f.tick(true); st.Connections != 4 {
+		t.Fatalf("the old connector is not read any more: %+v", st)
+	}
+	f.docker.startErr = nil
+	f.now = f.now.Add(30 * time.Second)
+	f.tick(true)
+	f.now = f.now.Add(time.Hour)
+	f.tick(true)
+	if len(f.docker.starts) != 3 {
+		t.Fatalf("%d starts", len(f.docker.starts))
+	}
+}
+
+func TestNoConnectionProblemAfterTwoMinutes(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.set(run1)
+	f.metrics.mu.Lock()
+	f.metrics.readyStatus = 503
+	f.metrics.mu.Unlock()
+	f.metrics.set(readyJSON(0), appliedJSON(-1))
+	f.tick(true)
+	f.now = f.now.Add(2*time.Minute - time.Second)
+	if st := f.tick(true); f.problem("tunnel.connection") != "" || st.Error != "" {
+		t.Fatal("too early")
+	}
+	f.now = f.now.Add(time.Second)
+	st := f.tick(true)
+	if p := f.problem("tunnel.connection"); !strings.Contains(p, "port 7844 (TCP and UDP)") || st.Error != p || st.Container != command.TunnelContainerRunning {
+		t.Fatalf("problem %q, state %+v", p, st)
+	}
+	f.metrics.set(readyJSON(1), appliedJSON(1))
+	if st := f.tick(true); f.problem("tunnel.connection") != "" || st.Error != "" || st.Connections != 1 {
+		t.Fatalf("state %+v", st)
+	}
+}
+
+func TestMetricsAnswerIsNotTrusted(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.set(run1)
+	for name, body := range map[string]string{
+		"HTML":     "<html>503</html>",
+		"2 MiB":    `{"readyConnections":4,"version":2,"config":{"ingress":[{"service":"http_status:404"}]},"x":"` + strings.Repeat("a", 2<<20) + `"}`,
+		"negative": `{"status":200,"readyConnections":-4}`,
+		"null":     `null`,
+		"a list":   `[]`,
+		"empty":    ``,
+	} {
+		f.metrics.set(body, body)
+		if st := f.tick(true); st.Connections != 0 || len(st.Serving) != 0 {
+			t.Errorf("%s: %+v", name, st)
+		}
+	}
+	// A listener that never answers.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	f.metrics.port = l.Addr().(*net.TCPAddr).Port
+	f.set(command.TunnelSetRequest{TunnelID: "t-1", Token: "enc:bmV3"})
+	f.svc.probeWait = 50 * time.Millisecond
+	start := time.Now()
+	if st := f.tick(true); st.Connections != 0 || time.Since(start) > 2*time.Second {
+		t.Fatalf("%+v after %s", st, time.Since(start))
+	}
+}
+
+// A long pull holds up neither the reports nor a deploy's Changed, and a
+// report made meanwhile releases nothing.
+func TestSetDoesNotBlockReports(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.publish(appWith("a", blog))
+	f.tick(true)
+	f.docker.gate, f.docker.entered = make(chan struct{}), make(chan struct{}, 1)
+	done := make(chan error, 1)
+	go func() { done <- f.svc.Set(context.Background(), run1) }()
+	<-f.docker.entered
+	f.publish(appWith("a"))
+	st := f.tick(true)
+	if st.Container != command.TunnelContainerStarting || !slices.Equal(st.Held, []int{20013}) {
+		t.Fatalf("state = %+v", st)
+	}
+	f.ack(st)
+	f.wantHeld("a container is being started", []int{20013}, 20013)
+	// A second Set waits for the first, no longer than its context.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := f.svc.Set(ctx, run1); err == nil {
+		t.Fatal("two at once")
+	}
+	close(f.docker.gate)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTunnelRun(t *testing.T) {
+	f := newTunnelFixture(t)
+	f.svc.now = time.Now
+	got := make(chan command.TunnelState, 16)
+	ctx, cancel := context.WithCancel(context.Background())
+	ended := make(chan struct{})
+	go func() {
+		f.svc.Run(ctx, func(_ bus.EventKind, p []byte) error {
+			var st command.TunnelState
+			_ = json.Unmarshal(p, &st)
+			got <- st
+			return nil
+		})
+		close(ended)
+	}()
+	next := func() command.TunnelState {
+		t.Helper()
+		select {
+		case st := <-got:
+			return st
+		case <-time.After(5 * time.Second):
+			t.Fatal("no event")
+			return command.TunnelState{}
+		}
+	}
+	next()
+	f.publish(appWith("a", blog))
+	if st := next(); len(st.Apps) != 1 {
+		t.Fatalf("state = %+v", st)
+	}
+	cancel()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not end")
+	}
+}
+
+func TestFeatureByArch(t *testing.T) {
+	for arch, want := range map[string]bool{"amd64": true, "arm64": true, "arm": false, "386": false, "": false} {
+		if TunnelSupported(arch) != want || featuresOn(arch, false)[command.FeatureTunnel] != want {
+			t.Errorf("%s: %v", arch, !want)
+		}
+	}
+}
+
+func TestDispatchTunnelSet(t *testing.T) {
+	d := newTestDispatcher(t)
+	resp := dispatchJSON(t, d, command.TypeTunnelSet, command.TunnelSetRequest{})
+	if !strings.Contains(resp.Base.Detail, errNoTunnel.Error()) {
+		t.Fatalf("without a service: %+v", resp.Base)
+	}
+	f := newTunnelFixture(t)
+	d.SetTunnel(f.svc)
+	if resp := dispatchJSON(t, d, command.TypeTunnelSet, run1); string(resp.Payload) != "{}" || len(f.docker.starts) != 1 {
+		t.Fatalf("tunnel.set: %+v %s", resp.Base, resp.Payload)
+	}
+}
+
+// Whatever a command changed on disk is reported, its failure included.
+func TestCommandsReportTunnelChanges(t *testing.T) {
+	t.Setenv("PATH", t.TempDir()) // no docker: every deploy fails
+	d := newTestDispatcher(t)
+	f := newTunnelFixture(t)
+	d.SetTunnel(f.svc)
+	for typ, req := range map[command.Type]any{
+		command.TypeAppSave:      command.SaveAppRequest{App: command.AppPayload{AppID: "app-1", Config: []byte(`{"name":"x"}`)}},
+		command.TypeAppControl:   command.ControlAppRequest{AppID: "app-1", Action: command.ControlUpdate},
+		command.TypeAppRename:    command.RenameAppRequest{AppID: "app-1", Name: "y"},
+		command.TypeAppRollback:  command.RollbackAppRequest{AppID: "app-1", Hash: "0123456789012345678901234567890123456789"},
+		command.TypeAppDelete:    command.DeleteAppRequest{AppID: "app-1"},
+		command.TypeDomainDelete: command.DeleteDomainRequest{Name: "example.com"},
+	} {
+		if typ == command.TypeDomainDelete {
+			d.ingress = &fakeIngress{}
+		}
+		f.tick(false)
+		reads := f.docker.reads
+		dispatchJSON(t, d, typ, req)
+		f.tick(false)
+		if f.docker.reads != reads+1 {
+			t.Errorf("%s: apps read %d times", typ, f.docker.reads-reads)
+		}
+	}
+}

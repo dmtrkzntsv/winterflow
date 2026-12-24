@@ -19,6 +19,7 @@
 //	storages/{name}.json         -- registered storages (0600, secret encrypted)
 //	backups/state.json           -- the backup scheduler's state
 //	backups/tmp/                 -- restore downloads (removed after each restore)
+//	tunnel/tunnel.json, token    -- the Cloudflare tunnel's state and token (0600)
 //	exec/{appID}/                -- app command runs: records and output (0600)
 //	settings.json                -- the agent's settings
 //	settings.last-good.json      -- the last of them that read clean
@@ -158,6 +159,21 @@ type Repository struct {
 	portMu    sync.Mutex
 	portIndex map[int]portOwner
 	probePort func(bind string, port int, protocol string) error
+	// heldPorts are the ports a Cloudflare tunnel may still route to, with
+	// the app's name (see SetHeldPorts), under portMu.
+	heldPorts map[int]string
+
+	// conn is the tunnel connector's container in the last docker ps
+	// (connOK: it is known); connGen counts its changes (see
+	// setConnector). rootless is what docker info said, once. All under
+	// connMu, a leaf lock. connectorDocker runs one docker command and
+	// answers its stdout (replaced in tests).
+	connMu                  sync.Mutex
+	conn                    dockerPS
+	connOK                  bool
+	connGen                 int
+	rootless, rootlessKnown bool
+	connectorDocker         func(ctx context.Context, args ...string) ([]byte, error)
 
 	// hostStat stats a bind source on the host (replaced in tests).
 	hostStat func(path string) (fs.FileInfo, error)
@@ -221,11 +237,14 @@ func NewRepository(cfg *config.ServerConfig, log *logger.Logger) *Repository {
 		runHelper:        runDockerHelper,
 		runRestoreHelper: runDockerRestoreHelper,
 		docker:           dockerCombined,
-		helperBinary:     agentExecutable,
-		now:              time.Now,
-		restoreWait:      restoreWaitForDelete,
-		diskFree:         statfsFree,
-		settings:         agentsettings.New(cfg.GetAgentDataDir()),
+		connectorDocker: func(ctx context.Context, args ...string) ([]byte, error) {
+			return execOutput(ctx, "docker", args...)
+		},
+		helperBinary: agentExecutable,
+		now:          time.Now,
+		restoreWait:  restoreWaitForDelete,
+		diskFree:     statfsFree,
+		settings:     agentsettings.New(cfg.GetAgentDataDir()),
 	}
 	r.runningProjects = r.composeProjectsUp
 	r.redeploy = r.deploy

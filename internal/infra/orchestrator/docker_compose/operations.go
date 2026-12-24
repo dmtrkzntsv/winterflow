@@ -820,22 +820,35 @@ func (r *Repository) composePull(ctx context.Context, appID string) error {
 	return r.composeRun(ctx, appID, "pull")
 }
 
-// dockerPSByProject lists every compose-managed container on the host in one
-// `docker ps` exec and groups them by compose project name.
+// dockerPSByProject lists every container on the host in one `docker ps`
+// exec and groups the compose-managed ones by compose project name. The
+// tunnel connector, which has no project, is remembered on the way
+// (ConnectorState), so the list is not filtered.
 func (r *Repository) dockerPSByProject(ctx context.Context) (map[string][]composePS, error) {
-	return r.dockerPSLabel(ctx, composeProjectLabel)
-}
-
-// dockerPSLabel is dockerPSByProject restricted to containers matching a
-// `--filter label=` expression ("key" or "key=value").
-func (r *Repository) dockerPSLabel(ctx context.Context, label string) (map[string][]composePS, error) {
-	cmd := exec.CommandContext(ctx, "docker", "ps", "--all", "--no-trunc",
-		"--filter", "label="+label, "--format", "json")
-	out, err := cmd.Output()
+	gen := r.connectorGen()
+	out, err := dockerPSAll(ctx)
+	r.noteConnector(gen, out, err)
 	if err != nil {
 		return nil, err
 	}
 	return parseDockerPS(out)
+}
+
+// dockerPSLabel is dockerPSByProject restricted to containers matching a
+// `--filter label=` expression ("key" or "key=value"). It says nothing about
+// the connector.
+func (r *Repository) dockerPSLabel(ctx context.Context, label string) (map[string][]composePS, error) {
+	out, err := dockerPSAll(ctx, "--filter", "label="+label)
+	if err != nil {
+		return nil, err
+	}
+	return parseDockerPS(out)
+}
+
+// dockerPSAll is `docker ps --all` as NDJSON, with extra arguments.
+func dockerPSAll(ctx context.Context, extra ...string) ([]byte, error) {
+	args := append([]string{"ps", "--all", "--no-trunc", "--format", "json"}, extra...)
+	return exec.CommandContext(ctx, "docker", args...).Output()
 }
 
 // projectName derives a stable docker compose project name from an app id.

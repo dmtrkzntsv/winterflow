@@ -337,12 +337,25 @@ func (p *pass) fail(ctx context.Context, err error) {
 	p.text = cmp.Or(p.text, reads(ctx, err))
 }
 
-// reads is err as the user reads it.
+// triesAgain ends the text of a failure that waits for nobody.
+const triesAgain = " Winterflow tries again."
+
+// reads is err as the user reads it on a page, some time after it happened.
 func reads(ctx context.Context, err error) string {
 	if errors.Is(err, model.ErrRejected) {
 		return err.Error()
 	}
-	return callError(ctx, err).Error()
+	if ctx.Err() != nil {
+		return ctx.Err().Error()
+	}
+	var limited cf.RateLimited
+	switch {
+	case errors.Is(err, cf.ErrUnauthorized):
+		return errStoredRefused.Error()
+	case errors.As(err, &limited):
+		return "Cloudflare is limiting requests. Winterflow tries again in " + inWords(limited.RetryAfter) + "."
+	}
+	return failure(err) + triesAgain
 }
 
 func (p *pass) disconnecting() bool {
@@ -763,7 +776,7 @@ func (p *pass) command(ctx context.Context, req command.TunnelSetRequest) error 
 		return abandoned{ctx.Err()}
 	}
 	if err != nil {
-		return model.Rejected("The server's agent could not be told: " + command.ExternalText(err.Error()))
+		return model.Rejected(err.Error() + triesAgain)
 	}
 	return nil
 }
@@ -1218,7 +1231,7 @@ func (p *pass) end(ctx context.Context, err error) {
 	case errors.Is(err, cf.ErrUnauthorized) && !p.disconnecting():
 		// Nothing is done until the user connects again, which raises
 		// want_rev; it is raised already when the token was replaced meanwhile.
-		applied, serr := p.u.d.Repo.SetConnectionState(ctx, org, p.conn.TokenEncrypted, model.CloudflareConnUnauthorized, errTokenRefused.Error())
+		applied, serr := p.u.d.Repo.SetConnectionState(ctx, org, p.conn.TokenEncrypted, model.CloudflareConnUnauthorized, errStoredRefused.Error())
 		if serr != nil {
 			log.Warn("cloudflare: note a refused token", "error", serr, "org_id", org)
 			return // the next pass finds out again

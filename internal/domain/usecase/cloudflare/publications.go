@@ -38,7 +38,7 @@ const (
 const offlineAfter = 3 * time.Minute
 
 // errTokenGone is what holds a hostname up once Cloudflare refused the token.
-const errTokenGone = "Cloudflare no longer accepts the stored API token. Connect the account again in Settings, Cloudflare."
+const errTokenGone = "Cloudflare no longer accepts the stored API token. Replace the token in Settings, Cloudflare."
 
 // Publication is one hostname of an app and its state. Error may come with
 // any status but live: what holds it up. Releasable: Release would take the

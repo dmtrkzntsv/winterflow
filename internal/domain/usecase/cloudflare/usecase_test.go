@@ -82,7 +82,7 @@ func TestConnectRefusals(t *testing.T) {
 	e.cf.RateLimit(1, 90*time.Second)
 	refusedWith(t, connect(e.cf.Token), "limiting", "2 minutes")
 	e.cf.Fail("dns_records", 1, http.StatusInternalServerError)
-	refusedWith(t, connect(e.cf.Token), "could not be asked")
+	refusedWith(t, connect(e.cf.Token), "The request to Cloudflare failed")
 	ctx, cancel := context.WithCancel(e.ctx())
 	cancel()
 	if _, err := e.uc.Connect(ctx, org1, e.cf.Token, ""); !errors.Is(err, context.Canceled) {
@@ -298,7 +298,7 @@ func TestRefreshZones(t *testing.T) {
 		t.Fatalf("forbidden: %v", err)
 	}
 	e.cf.RevokeAs(http.StatusForbidden, 9109)
-	refusedWith(t, e.uc.RefreshZones(e.ctx(), org1), "does not accept")
+	refusedWith(t, e.uc.RefreshZones(e.ctx(), org1), "no longer accepts the stored API token")
 	if c := e.conn(); c.State != model.CloudflareConnUnauthorized || c.Error == "" || len(c.Zones) != 3 {
 		t.Fatalf("connection = %+v", c)
 	}

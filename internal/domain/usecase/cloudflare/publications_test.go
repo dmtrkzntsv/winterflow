@@ -127,7 +127,7 @@ func TestPublicationStatus(t *testing.T) {
 			t.Errorf("%s: %s %q, want %s %q", tc.name, status, text, tc.status, tc.text)
 		}
 	}
-	refusedWith(t, model.Rejected(errTokenGone), "Connect the account again in Settings, Cloudflare")
+	refusedWith(t, model.Rejected(errTokenGone), "Replace the token in Settings, Cloudflare")
 }
 
 // A server that went silent stops reading live, and its pages hear of it when

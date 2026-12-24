@@ -41,15 +41,17 @@ const (
 	catchAllService = "http_status:404"
 )
 
+// The errors' texts are details that finish a sentence of the caller's, such
+// as "The request to Cloudflare failed: ...", so they don't name Cloudflare.
 var (
 	// ErrUnauthorized: Cloudflare does not accept the token.
-	ErrUnauthorized = errors.New("cloudflare does not accept the API token")
+	ErrUnauthorized = errors.New("the API token is not accepted")
 	// ErrForbidden: the token lacks a permission.
-	ErrForbidden = errors.New("the Cloudflare API token is not allowed to do this")
+	ErrForbidden = errors.New("the API token is not allowed to do this")
 	// ErrNotFound: no such tunnel or record.
-	ErrNotFound = errors.New("not found at cloudflare")
+	ErrNotFound = errors.New("not found")
 	// ErrConflict: a record is in the way.
-	ErrConflict = errors.New("cloudflare already has a record with that name")
+	ErrConflict = errors.New("a DNS record with that name already exists")
 )
 
 // conflictCodes are Cloudflare's "a record already exists" errors.
@@ -63,17 +65,40 @@ var tokenCodes = []int{1000, 6003, 9109}
 type RateLimited struct{ RetryAfter time.Duration }
 
 func (e RateLimited) Error() string {
-	return "cloudflare is limiting requests; retry in " + e.RetryAfter.String()
+	return "Cloudflare is limiting requests; retry in " + e.RetryAfter.String()
 }
 
 // Uncertain is a change whose outcome is unknown: it may have been made.
 type Uncertain struct{ Err error }
 
 func (e Uncertain) Error() string {
-	return "the change at cloudflare may or may not have been made: " + e.Err.Error()
+	return "Cloudflare didn't confirm the change: " + e.Err.Error()
 }
 
 func (e Uncertain) Unwrap() error { return e.Err }
+
+// Unreachable is a request that got no whole answer. Text says why, without
+// the request's address.
+type Unreachable struct {
+	Text string
+	Err  error
+}
+
+func (e Unreachable) Error() string { return e.Text }
+func (e Unreachable) Unwrap() error { return e.Err }
+
+func unreachable(err error, token string) error {
+	why := err
+	if u := (*url.Error)(nil); errors.As(err, &u) {
+		why = u.Err
+	}
+	text := redact(why.Error(), token)
+	var timeout net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout()) {
+		text = "it did not answer in time"
+	}
+	return Unreachable{Text: text, Err: scrubError(err, token)}
+}
 
 // Zone is a domain the token sees, with the account it belongs to.
 type Zone struct {
@@ -158,7 +183,7 @@ func (c *Client) FindTunnel(ctx context.Context, token, account, name string) (s
 	tunnels, err := list[tunnel](ctx, c, token, path, url.Values{"name": {name}, "is_deleted": {"false"}}, 100)
 	if errors.Is(err, ErrNotFound) {
 		// The account's tunnels were not listed: that says nothing about this one.
-		return "", fmt.Errorf("cloudflare could not list the account's tunnels: %s", err)
+		return "", fmt.Errorf("the account's tunnels could not be listed: %s", err)
 	}
 	if err != nil {
 		return "", err
@@ -194,7 +219,7 @@ func (c *Client) CreateTunnel(ctx context.Context, token, account, name string) 
 		return "", err
 	}
 	if out.ID == "" {
-		return "", Uncertain{errors.New("cloudflare answered no tunnel id")}
+		return "", Uncertain{errors.New("the answer has no tunnel id")}
 	}
 	return out.ID, nil
 }
@@ -210,7 +235,7 @@ func (c *Client) TunnelToken(ctx context.Context, token, account, id string) (st
 		return "", err
 	}
 	if out == "" {
-		return "", errors.New("cloudflare answered no tunnel token")
+		return "", errors.New("the answer has no tunnel token")
 	}
 	return out, nil
 }
@@ -303,7 +328,7 @@ func (c *Client) CreateRecord(ctx context.Context, token, zone string, r model.D
 		return model.DNSRecord{}, err
 	}
 	if out.ID == "" {
-		return model.DNSRecord{}, Uncertain{errors.New("cloudflare answered no record id")}
+		return model.DNSRecord{}, Uncertain{errors.New("the answer has no record id")}
 	}
 	return out, nil
 }
@@ -331,7 +356,7 @@ func (c *Client) ReplaceRecords(ctx context.Context, token, zone string, deleteI
 		return model.DNSRecord{}, err
 	}
 	if len(out.Posts) != 1 || out.Posts[0].ID == "" {
-		return model.DNSRecord{}, Uncertain{errors.New("cloudflare answered no record id")}
+		return model.DNSRecord{}, Uncertain{errors.New("the answer has no record id")}
 	}
 	return out.Posts[0], nil
 }
@@ -359,7 +384,7 @@ func apiPath(segments ...string) (string, error) {
 	var b strings.Builder
 	for _, s := range segments {
 		if s == "" || s == "." || s == ".." {
-			return "", errors.New("cloudflare: empty or invalid id")
+			return "", errors.New("an id is empty or invalid")
 		}
 		b.WriteByte('/')
 		b.WriteString(url.PathEscape(s))
@@ -387,7 +412,7 @@ func list[T any](ctx context.Context, c *Client, token, path string, query url.V
 			return all, nil
 		}
 	}
-	return nil, errors.New("cloudflare: the listing has too many pages")
+	return nil, errors.New("the listing has too many pages")
 }
 
 type apiError struct {
@@ -443,26 +468,28 @@ func (c *Client) do(ctx context.Context, token, method, path string, query url.V
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return 0, unknown(fmt.Errorf("cloudflare: %w", scrubError(err, token)))
+		return 0, unknown(unreachable(err, token))
 	}
 	defer resp.Body.Close()
 	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes+1))
-	if readErr == nil && len(raw) > maxAnswerBytes {
-		readErr = fmt.Errorf("answer larger than %d bytes", maxAnswerBytes)
+	if readErr != nil {
+		readErr = unreachable(readErr, token)
+	} else if len(raw) > maxAnswerBytes {
+		readErr = fmt.Errorf("the answer is larger than %d bytes", maxAnswerBytes)
 	}
 	var env envelope
 	if readErr == nil && json.Unmarshal(raw, &env) != nil {
 		// The body is not quoted: it could hold anything.
-		env, readErr = envelope{}, errors.New("answer is not JSON")
+		env, readErr = envelope{}, errors.New("the answer is not JSON")
 	}
 	ok := resp.StatusCode >= 200 && resp.StatusCode < 300
 	if ok && readErr != nil {
-		return 0, unknown(fmt.Errorf("cloudflare: %w", scrubError(readErr, token)))
+		return 0, unknown(readErr)
 	}
 	if ok && env.Success {
 		if out != nil {
 			if err := json.Unmarshal(env.Result, out); err != nil {
-				return 0, unknown(errors.New("cloudflare: unexpected result"))
+				return 0, unknown(errors.New("the result is not what was expected"))
 			}
 		}
 		return env.ResultInfo.TotalPages, nil
@@ -470,7 +497,7 @@ func (c *Client) do(ctx context.Context, token, method, path string, query url.V
 	// A success status that says neither "done" nor why not tells nothing
 	// about a change.
 	if ok && len(env.Errors) == 0 {
-		return 0, unknown(errors.New("cloudflare: the answer does not say it succeeded"))
+		return 0, unknown(errors.New("the answer does not say it succeeded"))
 	}
 	return 0, refusal(resp, env, token, unknown)
 }
@@ -517,9 +544,9 @@ func refusal(resp *http.Response, env envelope, token string, unknown func(error
 	if resp.StatusCode < 500 && has(conflictCodes) {
 		return with(ErrConflict)
 	}
-	err := fmt.Errorf("cloudflare answered HTTP %d", resp.StatusCode)
+	err := fmt.Errorf("HTTP %d", resp.StatusCode)
 	if msg != "" {
-		err = fmt.Errorf("cloudflare: %s (HTTP %d)", msg, resp.StatusCode)
+		err = fmt.Errorf("%s (HTTP %d)", strings.TrimRight(msg, ". "), resp.StatusCode)
 	}
 	if resp.StatusCode >= 500 {
 		return unknown(err)

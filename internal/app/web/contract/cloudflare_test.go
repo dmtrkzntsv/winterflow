@@ -799,7 +799,7 @@ func TestCloudflareTokenRevoked(t *testing.T) {
 	// What is up stays up; nothing new is taken.
 	ce.waitStatus(t, "blog.example.com", cloudflare.StatusLive)
 	r := ce.owner.do(t, saveVia(ce.sid, app, "Blog", "blog.example.com", "new.example.com")).expect(t, http.StatusBadRequest)
-	if !strings.Contains(string(r.Body), "Connect the account again") {
+	if !strings.Contains(string(r.Body), "Replace the token in Settings, Cloudflare.") {
 		t.Fatalf("save = %s", r.Body)
 	}
 	r = answer(t, ce.owner.post(t, "/api/v1/cloudflare/disconnect", hcloudflare.DisconnectRequest{}).expect(t, http.StatusBadRequest), nil)
@@ -883,7 +883,7 @@ func TestMCPListCloudflareDomains(t *testing.T) {
 	}
 	ce.cf.Revoke()
 	answer(t, ce.owner.post(t, "/api/v1/cloudflare/refresh-domains", nil).expect(t, http.StatusBadRequest), nil)
-	if v := list(agent); v.State != "unauthorized" || !strings.Contains(v.Hint, "connects the Cloudflare account again") {
+	if v := list(agent); v.State != "unauthorized" || !strings.Contains(v.Hint, "replaces the API token") {
 		t.Fatalf("refused token = %+v", v)
 	}
 	stranger, _ := ce.foreignClient(t)

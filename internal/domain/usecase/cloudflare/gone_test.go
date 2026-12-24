@@ -502,7 +502,7 @@ func TestRecordsChangedMeanwhileSaysSo(t *testing.T) {
 		}
 	})
 	r.look()
-	if h := r.claims(org1)[shop]; !strings.Contains(h.Error, "changed") || strings.Contains(h.Error, "could not be asked") {
+	if h := r.claims(org1)[shop]; !strings.Contains(h.Error, "changed") || strings.Contains(h.Error, "Cloudflare failed") {
 		t.Errorf("after %d reads: claim %+v", reads, h)
 	}
 	r.settle()

@@ -75,6 +75,8 @@ func (t *tools) listCloudflareDomains(ctx context.Context, _ noInput) *sdk.CallT
 		out.Hint = "No Cloudflare account is connected, and none can be until ENCRYPTION_KEY is set on the Winterflow server."
 	case !conn.Connected:
 		out.Hint = "No Cloudflare account is connected. The user can connect one in Settings, Cloudflare."
+	case conn.State == model.CloudflareConnUnauthorized:
+		out.Hint = "Nothing new can be published until the user replaces the API token in Settings, Cloudflare."
 	case conn.State != model.CloudflareConnActive:
 		out.Hint = "Nothing new can be published until the user connects the Cloudflare account again in Settings, Cloudflare."
 	}

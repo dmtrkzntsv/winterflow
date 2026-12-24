@@ -197,17 +197,19 @@ var (
 	errNoKey        = model.Rejected("Connecting Cloudflare needs an encryption key: set ENCRYPTION_KEY and restart Winterflow.")
 	errNoToken      = model.Rejected("Enter the Cloudflare API token as Cloudflare showed it.")
 	errTokenRefused = model.Rejected("Cloudflare does not accept this API token. Check that it was copied whole and has not expired.")
-	errTokenLost    = model.Rejected("The stored Cloudflare API token can't be read (was ENCRYPTION_KEY changed?). Connect the account again with a token.")
-	errNotConnected = model.Rejected("No Cloudflare account is connected. Connect one in Settings, Cloudflare.")
-	errChanged      = model.Rejected("The Cloudflare connection was changed meanwhile. Reload the page and try again.")
+	// errStoredRefused is errTokenRefused for the token of the connection.
+	errStoredRefused = &refusal{errTokenRefused, "Cloudflare no longer accepts the stored API token. It may have expired or been revoked."}
+	errTokenLost     = model.Rejected("The stored Cloudflare API token can't be read, since ENCRYPTION_KEY is missing or was changed. Set the old key again, or replace the token in Settings, Cloudflare.")
+	errNotConnected  = model.Rejected("No Cloudflare account is connected. Connect one in Settings, Cloudflare.")
+	errChanged       = model.Rejected("The Cloudflare connection was changed meanwhile. Reload the page and try again.")
 
 	// Why a plain disconnect is refused. The settings page offers a forced one
 	// by the words "disconnect anyway" (cannotCleanUp in
 	// web/src/lib/cloudflare.ts): keep them in both.
 	errCannotClean = model.Rejected("Cloudflare no longer accepts the stored API token, so what Winterflow made there can't be removed. " +
-		"Connect again with a new token first, or disconnect anyway and remove it by hand.")
+		"Replace the token first, or disconnect anyway and remove it by hand.")
 	errCannotRead = model.Rejected("The stored Cloudflare API token can't be read, since ENCRYPTION_KEY is missing or was changed, so what Winterflow made at Cloudflare can't be removed. " +
-		"Set the old key again or connect again with a new token first, or disconnect anyway and remove it by hand.")
+		"Set the old key again or replace the token first, or disconnect anyway and remove it by hand.")
 )
 
 // The permissions a token needs, as Cloudflare's token page names them.
@@ -218,8 +220,12 @@ const (
 )
 
 func missing(perms ...string) error {
+	them := "it"
+	if len(perms) > 1 {
+		them = "them"
+	}
 	return &refusal{ErrTokenPermissions, "The Cloudflare API token is missing: " + strings.Join(perms, "; ") +
-		". Add it to the token at Cloudflare and try again."}
+		". Add " + them + " to the token at Cloudflare and try again."}
 }
 
 // maxAPIToken bounds a token; Cloudflare's have 40 to 60 characters.
@@ -340,7 +346,8 @@ func (u *UseCase) probe(ctx context.Context, token, accountID string, zone model
 	return nil
 }
 
-// callError is a failed call's error as the user reads it.
+// callError is a failed call's error as the user who made it reads it; see
+// reads for a call of the worker.
 func callError(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -352,7 +359,21 @@ func callError(ctx context.Context, err error) error {
 	case errors.As(err, &limited):
 		return model.Rejected("Cloudflare is limiting requests. Try again in " + inWords(limited.RetryAfter) + ".")
 	}
-	return model.Rejected("Cloudflare could not be asked: " + command.ExternalText(err.Error()))
+	return model.Rejected(failure(err))
+}
+
+// failure is one sentence about a call that failed for no reason the user can
+// do something about.
+func failure(err error) string {
+	var uncertain cf.Uncertain
+	var unreachable cf.Unreachable
+	switch {
+	case errors.As(err, &uncertain):
+		return command.ExternalSentence("Cloudflare didn't confirm the change", uncertain.Err.Error())
+	case errors.As(err, &unreachable):
+		return command.ExternalSentence("Cloudflare could not be reached", unreachable.Text)
+	}
+	return command.ExternalSentence("The request to Cloudflare failed", err.Error())
 }
 
 // inWords is a wait as the user reads it: seconds below a minute, else whole
@@ -491,7 +512,8 @@ func (u *UseCase) RefreshZones(ctx context.Context, orgID string) error {
 	}
 	zones, err := u.listZones(ctx, token)
 	if errors.Is(err, errTokenRefused) {
-		if applied, serr := u.d.Repo.SetConnectionState(ctx, orgID, c.TokenEncrypted, model.CloudflareConnUnauthorized, errTokenRefused.Error()); serr != nil {
+		err = errStoredRefused
+		if applied, serr := u.d.Repo.SetConnectionState(ctx, orgID, c.TokenEncrypted, model.CloudflareConnUnauthorized, err.Error()); serr != nil {
 			return serr
 		} else if applied {
 			u.notify(ctx, orgID, "")
@@ -503,7 +525,7 @@ func (u *UseCase) RefreshZones(ctx context.Context, orgID string) error {
 	mine := zonesOf(zones, c.AccountID)
 	if len(mine) == 0 {
 		return &refusal{ErrTokenPermissions, "The Cloudflare API token no longer sees a domain in the connected account (" + c.AccountName +
-			"). Give the token access to the account's domains at Cloudflare, or connect again with another token."}
+			"). Give the token access to the account's domains at Cloudflare, or replace the token."}
 	}
 	applied, err := u.d.Repo.SetZones(ctx, orgID, c.TokenEncrypted, mine, u.now())
 	if err != nil {

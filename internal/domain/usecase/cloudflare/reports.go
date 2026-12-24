@@ -6,10 +6,13 @@ import (
 	"errors"
 	"slices"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
+	"winterflow/internal/infra/transport/bus"
 )
 
 // stateTimeout bounds the database work of one report: it runs on the
@@ -195,7 +198,7 @@ func (u *UseCase) send(ctx context.Context, serverID string, req command.TunnelS
 }
 
 // tunnelSet sends tunnel.set and waits for its outcome, at most
-// command.TunnelSetWait.
+// command.TunnelSetWait. Its error is a sentence.
 func (u *UseCase) tunnelSet(ctx context.Context, serverID string, req command.TunnelSetRequest) error {
 	ctx, cancel := context.WithTimeout(ctx, command.TunnelSetWait)
 	defer cancel()
@@ -203,13 +206,31 @@ func (u *UseCase) tunnelSet(ctx context.Context, serverID string, req command.Tu
 	if _, err := u.d.Dispatcher.Dispatch(ctx, port.DispatchInput{
 		AgentID: serverID, Type: command.TypeTunnelSet, Payload: req, OnResult: onResult, Wait: command.TunnelSetWait,
 	}); err != nil {
-		return err
+		return errors.New(command.ExternalSentence("The server's agent could not be reached", err.Error()))
 	}
 	res, ok := port.AwaitResult(ctx, results, command.TunnelSetWait)
 	if !ok {
-		return errors.New("the server's agent did not answer in time")
+		return errors.New("The server's agent did not answer in time.")
 	}
-	return res.Err()
+	return agentError(res)
+}
+
+// agentError is a failed result as one sentence: the agent's own when it
+// answered one (see TunnelService.outcome), else what it says after ours.
+func agentError(res port.CommandResult) error {
+	err := res.Err()
+	if err == nil {
+		return nil
+	}
+	text := err.Error()
+	if text == bus.ErrDeliveryFailed {
+		return errors.New("The server's agent could not be reached.")
+	}
+	lead := "The server's agent could not set up the tunnel"
+	if r, _ := utf8.DecodeRuneInString(text); unicode.IsUpper(r) {
+		lead = ""
+	}
+	return errors.New(command.ExternalSentence(lead, text))
 }
 
 // lastReport is the server's last report, an empty one when there is none.

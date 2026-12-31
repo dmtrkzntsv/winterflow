@@ -309,6 +309,23 @@ func TestSQLiteTimestampsAreDateTimeText(t *testing.T) {
 			}
 		}
 	}
+	if err := tunnels.SaveFlow(ctx, model.CloudflareOAuthFlow{StateHash: "s", FlowHash: "f", OrgID: orgID, UserID: admin.ID, Verifier: "v", ExpiresAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"linked", "unused"} {
+		if err := tunnels.AddGrant(ctx, model.CloudflareGrant{ID: id, OrgID: orgID, UserID: admin.ID, AccessEncrypted: "a", RefreshEncrypted: "r", ExpiresAt: at, CreatedAt: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ok, err := tunnels.ConnectGrant(ctx, model.CloudflareConnection{OrgID: orgID, State: model.CloudflareConnActive, GrantID: "linked", ZonesAt: at}, admin.ID, at, at.Add(-time.Minute)); err != nil || !ok {
+		t.Fatalf("connect grant: %v, %v", ok, err)
+	}
+	if ok, err := tunnels.LeaseGrant(ctx, "linked", 1, "w", at, at.Add(time.Minute)); err != nil || !ok {
+		t.Fatalf("lease grant: %v, %v", ok, err)
+	}
+	if err := tunnels.EndGrants(ctx, at.Add(time.Hour), at.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 
 	// The OAuth tables have no repository yet: write through the generated
 	// queries, which bind types.DateTime like every repository. (Replace

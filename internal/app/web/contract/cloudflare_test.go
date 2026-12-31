@@ -1078,6 +1078,12 @@ func TestCloudflareOAuthCallback(t *testing.T) {
 	if n := ce.cf.Grants(); n != 0 {
 		t.Errorf("%d grants at Cloudflare", n)
 	}
+	// Of two sign-ins in one browser the later one works.
+	first, second := ce.startOAuth(t, ce.owner, true), ce.startOAuth(t, ce.owner, true)
+	wants("the first of two", ce.callback(t, ce.owner, first), "expired")
+	if loc := ce.callback(t, ce.owner, second); loc.Query().Get("grant") == "" {
+		t.Errorf("the second of two: %s", loc)
+	}
 	grant := ce.allow(t, ce.owner, true).Query().Get("grant")
 	answer(t, member.do(t, connectOAuthCall(grant, "")).expect(t, http.StatusBadRequest), nil)
 	if ce.connection(t, ce.owner).Connected {

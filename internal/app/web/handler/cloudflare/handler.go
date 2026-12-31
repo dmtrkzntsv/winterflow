@@ -186,10 +186,13 @@ func (h *Handler) Callback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	grant, code := h.uc.FinishOAuth(r.Context(), in)
-	h.setFlow(w, "", -1)
 	back := url.Values{"grant": {grant}}
 	if code != "" {
+		// The cookie may be that of a later sign-in in another tab: it stays,
+		// and ends by itself.
 		back = url.Values{"cloudflare_error": {code}}
+	} else {
+		h.setFlow(w, "", -1)
 	}
 	// The address holds Cloudflare's code: keep it out of caches and Referer.
 	w.Header().Set("Cache-Control", "no-store")

@@ -672,9 +672,11 @@ func TestOAuthTexts(t *testing.T) {
 	e := newEnv(t)
 	e.connectOAuth()
 	e.cf.Permit(cftest.PermZoneRead, false)
+	_, missing := e.uc.ConnectOAuth(e.ctx(), org1, user1, e.allow(), "")
+	refusedWith(t, missing, "Winterflow's access to Cloudflare")
 	err := e.uc.RefreshZones(e.ctx(), org1)
-	refusedWith(t, err, "Winterflow's access")
-	for _, text := range []string{err.Error(), errAccessGone, errAccessEnded.Error(), errAccessNotClean.Error(), errAccessNotRead.Error()} {
+	refusedWith(t, err, "no longer accepts Winterflow's access")
+	for _, text := range []string{missing.Error(), err.Error(), errAccessGone, errAccessEnded.Error(), errAccessNotClean.Error(), errAccessNotRead.Error()} {
 		if strings.Contains(text, "API token") {
 			t.Errorf("speaks of a token: %s", text)
 		}

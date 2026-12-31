@@ -107,8 +107,10 @@ type pass struct {
 	st     command.TunnelState
 	claims []model.CloudflareHostname
 	conn   *model.CloudflareConnection
-	// token is "" when Cloudflare can't be asked.
+	// token is "" when Cloudflare can't be asked; gen is its generation (see
+	// bearer).
 	token string
+	gen   int64
 	// gone: the server was deleted. knows: its agent knows tunnels.
 	gone, knows bool
 	// verify: read back what the database says is there.
@@ -211,7 +213,9 @@ func (p *pass) write(ctx context.Context, perm string, call func() error) error 
 
 // ask is a call to Cloudflare that takes the permission perm. When Cloudflare
 // refuses it, the zones, which every token reads, tell a token that is no good
-// from one that may not do this: the codes alone don't.
+// from one that may not do this: the codes alone don't. The access of a grant
+// ends after a while, maybe during this pass: call is made again when it was
+// renewed, so it has to read p.token itself.
 func (p *pass) ask(ctx context.Context, perm string, call func() error) error {
 	err := call()
 	if err != nil && ctx.Err() != nil {
@@ -220,10 +224,26 @@ func (p *pass) ask(ctx context.Context, perm string, call func() error) error {
 	if !errors.Is(err, cf.ErrForbidden) && !errors.Is(err, cf.ErrUnauthorized) {
 		return err
 	}
+	gen := p.gen
+	if gen != 0 {
+		p.zones = nil // what the token before could read says nothing about this one
+	}
 	if err := p.readZones(ctx); err != nil {
 		return err
 	}
-	return missing(perm)
+	if p.gen != gen {
+		if err := p.renew(ctx); err != nil {
+			return err
+		}
+		err := call()
+		if err != nil && ctx.Err() != nil {
+			return abandoned{ctx.Err()}
+		}
+		if !errors.Is(err, cf.ErrForbidden) && !errors.Is(err, cf.ErrUnauthorized) {
+			return err
+		}
+	}
+	return missing(p.gen != 0, perm)
 }
 
 // readZones reads the domains anew, once in a pass, and stores them when they
@@ -232,11 +252,25 @@ func (p *pass) readZones(ctx context.Context) error {
 	if p.zones != nil {
 		return nil
 	}
+	refused := func(err error) bool { return errors.Is(err, cf.ErrUnauthorized) || errors.Is(err, cf.ErrForbidden) }
 	zones, err := p.u.d.API.Zones(ctx, p.token)
+	if p.gen != 0 && refused(err) && ctx.Err() == nil {
+		token, gen, berr := p.u.bearer(ctx, *p.conn, p.gen)
+		if berr != nil {
+			if ctx.Err() != nil {
+				return abandoned{ctx.Err()}
+			}
+			return berr
+		}
+		p.token, p.gen = token, gen
+		zones, err = p.u.d.API.Zones(ctx, p.token)
+	}
 	switch {
 	case ctx.Err() != nil:
 		return abandoned{ctx.Err()}
-	case errors.Is(err, cf.ErrUnauthorized), errors.Is(err, cf.ErrForbidden):
+	case refused(err) && p.gen != 0:
+		return errAccessEnded
+	case refused(err):
 		return cf.ErrUnauthorized
 	case err != nil:
 		return err
@@ -244,8 +278,7 @@ func (p *pass) readZones(ctx context.Context) error {
 	mine := zonesOf(zones, p.conn.AccountID)
 	if len(mine) == 0 {
 		// The token may have lost sight of them: that says nothing about any.
-		return &refusal{ErrTokenPermissions, "The Cloudflare API token no longer sees a domain in the connected account (" + p.conn.AccountName +
-			"). Give the token access to the account's domains at Cloudflare."}
+		return lostSight(p.conn)
 	}
 	if !slices.Equal(mine, p.conn.Zones) {
 		applied, err := p.u.d.Repo.SetZones(ctx, p.t.OrgID, p.conn.TokenEncrypted, mine, p.u.now())
@@ -293,7 +326,14 @@ func (p *pass) load(ctx context.Context) error {
 		p.verify = true
 	}
 	if p.conn != nil && p.conn.State != model.CloudflareConnUnauthorized {
-		if p.token, err = p.u.openToken(*p.conn); err != nil {
+		p.token, p.gen, err = p.u.bearer(ctx, *p.conn, 0)
+		if err != nil && ctx.Err() != nil {
+			return abandoned{ctx.Err()}
+		}
+		if ends(err) {
+			return err
+		}
+		if err != nil {
 			p.fail(ctx, err)
 		}
 	}
@@ -1231,7 +1271,7 @@ func (p *pass) end(ctx context.Context, err error) {
 	case errors.Is(err, cf.ErrUnauthorized) && !p.disconnecting():
 		// Nothing is done until the user connects again, which raises
 		// want_rev; it is raised already when the token was replaced meanwhile.
-		applied, serr := p.u.d.Repo.SetConnectionState(ctx, org, p.conn.TokenEncrypted, model.CloudflareConnUnauthorized, errStoredRefused.Error())
+		applied, serr := p.u.d.Repo.SetConnectionState(ctx, org, p.conn.TokenEncrypted, model.CloudflareConnUnauthorized, refusedText(p.conn).Error())
 		if serr != nil {
 			log.Warn("cloudflare: note a refused token", "error", serr, "org_id", org)
 			return // the next pass finds out again

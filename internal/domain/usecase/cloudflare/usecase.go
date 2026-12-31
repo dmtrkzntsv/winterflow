@@ -119,11 +119,14 @@ type TxRunner interface {
 // Deps wires the usecase. With zero Deps (route documentation) it is never
 // called.
 type Deps struct {
-	Repo port.CloudflareRepository
+	Repo   port.CloudflareRepository
+	Grants port.CloudflareGrants
 	// Tx makes the claims of one save all or nothing.
 	Tx  TxRunner
 	API API
-	// Box seals the API tokens; nil without ENCRYPTION_KEY, and nothing can
+	// OAuth is nil where people connect with an API token only.
+	OAuth OAuth
+	// Box seals the API tokens and the grants' tokens; nil without ENCRYPTION_KEY, and nothing can
 	// be connected then.
 	Box           *secretbox.Box
 	Servers       Servers
@@ -219,15 +222,6 @@ const (
 	permDNSEdit    = "Zone: DNS, Edit"
 )
 
-func missing(perms ...string) error {
-	them := "it"
-	if len(perms) > 1 {
-		them = "them"
-	}
-	return &refusal{ErrTokenPermissions, "The Cloudflare API token is missing: " + strings.Join(perms, "; ") +
-		". Add " + them + " to the token at Cloudflare and try again."}
-}
-
 // maxAPIToken bounds a token; Cloudflare's have 40 to 60 characters.
 const maxAPIToken = 1024
 
@@ -256,7 +250,18 @@ func (u *UseCase) Connect(ctx context.Context, orgID, token, accountID string) (
 	if token == "" || len(token) > maxAPIToken || strings.ContainsFunc(token, func(r rune) bool { return r <= ' ' || r > '~' }) {
 		return ConnectResult{}, errNoToken
 	}
-	zones, err := u.listZones(ctx, token)
+	return u.connect(ctx, orgID, token, accountID, false, func(c model.CloudflareConnection) (err error) {
+		if c.TokenEncrypted, err = u.d.Box.Seal(token); err != nil {
+			return err
+		}
+		return u.d.Repo.SaveConnection(ctx, c)
+	})
+}
+
+// connect checks what the token, a grant's when oauth, sees and may do, and
+// has the connection saved.
+func (u *UseCase) connect(ctx context.Context, orgID, token, accountID string, oauth bool, save func(model.CloudflareConnection) error) (ConnectResult, error) {
+	zones, err := u.listZones(ctx, token, oauth)
 	if err != nil {
 		return ConnectResult{}, err
 	}
@@ -267,23 +272,22 @@ func (u *UseCase) Connect(ctx context.Context, orgID, token, accountID string) (
 	i := 0
 	if accountID != "" {
 		if i = slices.IndexFunc(accounts, func(a Account) bool { return a.ID == accountID }); i < 0 {
+			if oauth {
+				return ConnectResult{}, errOtherAccount
+			}
 			return ConnectResult{}, ErrChooseAccount
 		}
 	}
 	account := accounts[i]
 	mine := zonesOf(zones, account.ID)
-	if err := u.probe(ctx, token, account.ID, mine[0]); err != nil {
+	if err := u.probe(ctx, token, account.ID, mine[0], oauth); err != nil {
 		return ConnectResult{}, err
 	}
-	if err := u.checkStrands(ctx, orgID, account, mine); err != nil {
+	if err := u.checkStrands(ctx, orgID, account, mine, oauth); err != nil {
 		return ConnectResult{}, err
 	}
-	sealed, err := u.d.Box.Seal(token)
-	if err != nil {
-		return ConnectResult{}, err
-	}
-	if err := u.d.Repo.SaveConnection(ctx, model.CloudflareConnection{
-		OrgID: orgID, AccountID: account.ID, AccountName: account.Name, TokenEncrypted: sealed,
+	if err := save(model.CloudflareConnection{
+		OrgID: orgID, AccountID: account.ID, AccountName: account.Name,
 		State: model.CloudflareConnActive, Zones: mine, ZonesAt: u.now(),
 	}); err != nil {
 		return ConnectResult{}, err
@@ -304,13 +308,15 @@ func (u *UseCase) changedOrg(ctx context.Context, orgID string) error {
 }
 
 // listZones lists what the token sees, at least one zone.
-func (u *UseCase) listZones(ctx context.Context, token string) ([]cf.Zone, error) {
+func (u *UseCase) listZones(ctx context.Context, token string, oauth bool) ([]cf.Zone, error) {
 	zones, err := u.d.API.Zones(ctx, token)
 	switch {
 	case errors.Is(err, cf.ErrForbidden):
-		return nil, missing(permZoneRead)
+		return nil, missing(oauth, permZoneRead)
 	case err != nil:
-		return nil, callError(ctx, err)
+		return nil, askError(ctx, err, oauth)
+	case len(zones) == 0 && oauth:
+		return nil, &refusal{ErrTokenPermissions, "The Cloudflare account has no domain, or Winterflow was not allowed to see it. Add a domain at Cloudflare, or connect again and choose the account that has it."}
 	case len(zones) == 0:
 		// Which of the two it is, Cloudflare does not say.
 		return nil, &refusal{ErrTokenPermissions, "The Cloudflare API token sees no domain. Give it the permission " + permZoneRead +
@@ -321,7 +327,7 @@ func (u *UseCase) listZones(ctx context.Context, token string) ([]cf.Zone, error
 
 // probe reads what the token needs to change: whether it may change it shows
 // only at the first publish.
-func (u *UseCase) probe(ctx context.Context, token, accountID string, zone model.CloudflareZone) error {
+func (u *UseCase) probe(ctx context.Context, token, accountID string, zone model.CloudflareZone, oauth bool) error {
 	tunnels := u.d.API.TunnelsReadable(ctx, token, accountID)
 	_, records := u.d.API.Records(ctx, token, zone.ID, zone.Name)
 	var perms []string
@@ -338,12 +344,20 @@ func (u *UseCase) probe(ctx context.Context, token, accountID string, zone model
 		}
 	}
 	if len(perms) > 0 {
-		return missing(perms...)
+		return missing(oauth, perms...)
 	}
 	if failed != nil {
-		return callError(ctx, failed)
+		return askError(ctx, failed, oauth)
 	}
 	return nil
+}
+
+// askError is callError for a call with the token of a grant when oauth.
+func askError(ctx context.Context, err error, oauth bool) error {
+	if oauth && ctx.Err() == nil && errors.Is(err, cf.ErrUnauthorized) {
+		return errAccessEnded
+	}
+	return callError(ctx, err)
 }
 
 // callError is a failed call's error as the user who made it reads it; see
@@ -353,7 +367,10 @@ func callError(ctx context.Context, err error) error {
 		return ctx.Err()
 	}
 	var limited cf.RateLimited
+	var gone abandoned
 	switch {
+	case errors.Is(err, model.ErrRejected), errors.As(err, &gone):
+		return err // says it itself, or is the database's
 	case errors.Is(err, cf.ErrUnauthorized):
 		return errTokenRefused
 	case errors.As(err, &limited):
@@ -421,13 +438,17 @@ func zonesOf(zones []cf.Zone, accountID string) []model.CloudflareZone {
 // or with a token that does not see every domain Winterflow has records in. A
 // domain that was removed and added again has another id: the pass moves the
 // records.
-func (u *UseCase) checkStrands(ctx context.Context, orgID string, account Account, zones []model.CloudflareZone) error {
+func (u *UseCase) checkStrands(ctx context.Context, orgID string, account Account, zones []model.CloudflareZone, oauth bool) error {
 	old, err := u.d.Repo.GetConnection(ctx, orgID)
 	if errors.Is(err, model.ErrNotFound) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if old.AccountID != account.ID && oauth {
+		return &refusal{ErrStrands, "You chose another Cloudflare account (" + account.Name + ") than the connected one (" + old.AccountName +
+			"). Disconnect that one first, so what Winterflow made there is removed, or connect again and choose it."}
 	}
 	if old.AccountID != account.ID {
 		return &refusal{ErrStrands, "The token belongs to another Cloudflare account than the connected one (" + old.AccountName +
@@ -458,6 +479,10 @@ func (u *UseCase) checkStrands(ctx context.Context, orgID string, account Accoun
 			lost = append(lost, name)
 		}
 	}
+	if len(lost) > 0 && oauth {
+		return &refusal{ErrStrands, "With this access Winterflow does not see " + strings.Join(lost, ", ") +
+			", where it has DNS records it could then no longer remove. Connect again and allow access to every domain in use."}
+	}
 	if len(lost) > 0 {
 		return &refusal{ErrStrands, "The token does not see " + strings.Join(lost, ", ") +
 			", where Winterflow has DNS records it could then no longer remove. Give the token access to every domain in use."}
@@ -484,14 +509,19 @@ func (u *UseCase) connection(ctx context.Context, orgID string) (*model.Cloudfla
 	return &c, nil
 }
 
-// openToken is the connection's API token.
+// openToken is the connection's API token, or the id of its grant: whether it
+// can be read never depends on Cloudflare. Calls are made with bearer.
 func (u *UseCase) openToken(c model.CloudflareConnection) (string, error) {
+	lost := errTokenLost
+	if c.GrantID != "" {
+		lost = errAccessLost
+	}
 	if u.d.Box == nil {
-		return "", errTokenLost
+		return "", lost
 	}
 	token, err := u.d.Box.Open(c.TokenEncrypted)
 	if err != nil {
-		return "", errTokenLost
+		return "", lost
 	}
 	return token, nil
 }
@@ -506,13 +536,23 @@ func (u *UseCase) RefreshZones(ctx context.Context, orgID string) error {
 	if c == nil {
 		return errNotConnected
 	}
-	token, err := u.openToken(*c)
-	if err != nil {
-		return err
+	oauth := c.GrantID != ""
+	var zones []cf.Zone
+	token, gen, err := u.bearer(ctx, *c, 0)
+	if err == nil {
+		zones, err = u.listZones(ctx, token, oauth)
+		if oauth && errors.Is(err, errTokenRefused) {
+			// Maybe only the access token ended.
+			if token, _, err = u.bearer(ctx, *c, gen); err == nil {
+				zones, err = u.listZones(ctx, token, oauth)
+			}
+		}
 	}
-	zones, err := u.listZones(ctx, token)
+	if err != nil {
+		err = callError(ctx, err)
+	}
 	if errors.Is(err, errTokenRefused) {
-		err = errStoredRefused
+		err = refusedText(c)
 		if applied, serr := u.d.Repo.SetConnectionState(ctx, orgID, c.TokenEncrypted, model.CloudflareConnUnauthorized, err.Error()); serr != nil {
 			return serr
 		} else if applied {
@@ -524,8 +564,7 @@ func (u *UseCase) RefreshZones(ctx context.Context, orgID string) error {
 	}
 	mine := zonesOf(zones, c.AccountID)
 	if len(mine) == 0 {
-		return &refusal{ErrTokenPermissions, "The Cloudflare API token no longer sees a domain in the connected account (" + c.AccountName +
-			"). Give the token access to the account's domains at Cloudflare, or replace the token."}
+		return lostSight(c)
 	}
 	applied, err := u.d.Repo.SetZones(ctx, orgID, c.TokenEncrypted, mine, u.now())
 	if err != nil {
@@ -565,10 +604,15 @@ func (u *UseCase) Disconnect(ctx context.Context, orgID string, force bool) (lef
 		if err != nil {
 			return nil, err
 		}
-		if made && unreadable != nil {
+		switch oauth := c.GrantID != ""; {
+		case !made:
+		case unreadable != nil && oauth:
+			return nil, errAccessNotRead
+		case unreadable != nil:
 			return nil, errCannotRead
-		}
-		if made {
+		case oauth:
+			return nil, errAccessNotClean
+		default:
 			return nil, errCannotClean
 		}
 	}

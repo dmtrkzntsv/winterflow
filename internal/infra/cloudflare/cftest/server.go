@@ -1,5 +1,5 @@
-// Package cftest is an in-memory Cloudflare API for tests and the demo: the
-// calls internal/infra/cloudflare makes, the refusals the real API is
+// Package cftest is an in-memory Cloudflare API, with its authorization
+// server, for tests and the demo: the calls internal/infra/cloudflare makes, the refusals the real API is
 // documented to make, and injectable failures. It is safe for concurrent use.
 package cftest
 
@@ -100,6 +100,7 @@ type Server struct {
 	onRequest  func(method, path string)
 	// noConfig: see UnconfiguredNotFound.
 	noConfig bool
+	oauth    oauth
 }
 
 // New serves a fake with one account on a loopback port until the test ends.
@@ -132,7 +133,8 @@ func listen(addr string, fail func(string, ...any)) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{Token: "cftest-token", fail: fail, denied: map[string]bool{}, url: "http://" + ln.Addr().String() + prefix}
+	s := &Server{Token: "cftest-token", fail: fail, denied: map[string]bool{}, url: "http://" + ln.Addr().String() + prefix,
+		oauth: oauth{codes: map[string]oauthCode{}, life: time.Hour}}
 	s.AccountID = s.AddAccount("Example Account")
 	s.server = &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = s.server.Serve(ln) }()
@@ -429,6 +431,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	defer s.wg.Done()
 
+	if strings.HasPrefix(r.URL.Path, "/oauth2/") {
+		if hook != nil {
+			hook(r.Method, r.URL.Path)
+		}
+		if !s.serveOAuth(w, r) {
+			s.fail("cftest: unknown route %s %s", r.Method, r.URL.EscapedPath())
+			http.NotFound(w, r)
+		}
+		return
+	}
 	path, under := strings.CutPrefix(r.URL.EscapedPath(), prefix)
 	if hook != nil {
 		hook(r.Method, path)
@@ -451,10 +463,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	var a answer
 	drop := false
+	byGrant := s.grantOf(r.Header.Get("Authorization")) != nil
 	switch {
-	case s.revoked != nil:
+	case s.revoked != nil && !byGrant:
 		a = *s.revoked
-	case r.Header.Get("Authorization") != "Bearer "+s.Token:
+	case r.Header.Get("Authorization") != "Bearer "+s.Token && !byGrant:
 		a = refused(http.StatusUnauthorized, 1000, "Invalid API Token")
 	case s.limited > 0:
 		s.limited--

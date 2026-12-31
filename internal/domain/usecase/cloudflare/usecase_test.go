@@ -277,7 +277,7 @@ func TestConnectionViewHasNoToken(t *testing.T) {
 	}
 	empty, err := e.uc.Connection(e.ctx(), org2)
 	e.must(err)
-	if got, want := asJSON(t, empty), `{"connected":false,"state":"","error":"","account_name":"","zones":[],"zones_at":null,"publications":[],"can_connect":true}`; got != want {
+	if got, want := asJSON(t, empty), `{"connected":false,"state":"","error":"","account_name":"","zones":[],"zones_at":null,"publications":[],"can_connect":true,"auth":"","can_oauth":true}`; got != want {
 		t.Errorf("no connection = %s", got)
 	}
 }

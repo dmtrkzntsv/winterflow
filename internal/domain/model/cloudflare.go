@@ -41,12 +41,49 @@ type CloudflareConnection struct {
 	OrgID       string
 	AccountID   string
 	AccountName string
-	// TokenEncrypted is the sealed API token; it is never returned or logged.
+	// TokenEncrypted is the sealed API token, or the sealed GrantID; it is
+	// never returned or logged. It names the connection too: another one, even
+	// with the same token, is sealed differently.
 	TokenEncrypted string
-	State          CloudflareConnState
-	Zones          []CloudflareZone
-	ZonesAt        time.Time
-	Error          string
+	// GrantID is the CloudflareGrant the connection works with; "" for an API
+	// token.
+	GrantID string
+	State   CloudflareConnState
+	Zones   []CloudflareZone
+	ZonesAt time.Time
+	Error   string
+}
+
+// CloudflareOAuthFlow is a person on the way to Cloudflare to allow access.
+type CloudflareOAuthFlow struct {
+	// StateHash and FlowHash are the hashes of the state in the address and of
+	// the cookie in the browser.
+	StateHash string
+	FlowHash  string
+	OrgID     string
+	UserID    string
+	Verifier  string
+	ExpiresAt time.Time
+}
+
+// CloudflareGrant is the access a person allowed at Cloudflare. Its tokens are
+// sealed and never returned or logged.
+type CloudflareGrant struct {
+	ID               string
+	OrgID            string
+	UserID           string
+	AccessEncrypted  string
+	RefreshEncrypted string
+	// ExpiresAt is the access token's end.
+	ExpiresAt time.Time
+	// Gen is raised by each renewal of the tokens.
+	Gen       int64
+	CreatedAt time.Time
+	// LinkedAt is when a connection took the grant, once and for good.
+	LinkedAt *time.Time
+	// RevokingAt is set once the grant is to be revoked: nobody links or
+	// renews it any more.
+	RevokingAt *time.Time
 }
 
 // CloudflareTunnel is a server's tunnel and the reconciler's state for it.

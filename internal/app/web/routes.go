@@ -296,6 +296,7 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 	}
 	cloudflareAPI := hcloudflare.NewHandler(&hcloudflare.Deps{
 		Logger: d.Log, Users: d.UserService, Servers: d.ServerRepository, Cloudflare: publishing,
+		Auth: sessionAuth, SecureCookies: d.Cfg != nil && d.Cfg.GetSecureCookies(),
 	})
 	rolloutsAPI := hrollouts.NewHandler(&hrollouts.Deps{Logger: d.Log, Users: d.UserService, Rollouts: rollouts})
 	// Typed nils must not become non-nil interfaces: the spec-only route

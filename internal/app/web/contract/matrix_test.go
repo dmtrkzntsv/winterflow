@@ -265,6 +265,8 @@ var probes = map[string]probe{
 
 	// Nothing is connected there, and the calls to Cloudflare go nowhere.
 	"POST /api/v1/cloudflare/connect":          {malformed: fromIP("203.0.113.9", bad("POST", "/api/v1/cloudflare/connect"))},
+	"GET /auth/cloudflare/callback":            {malformed: fromIP("203.0.113.9", bad("GET", "/auth/cloudflare/callback"))},
+	"POST /api/v1/cloudflare/connect-oauth":    {malformed: fromIP("203.0.113.9", bad("POST", "/api/v1/cloudflare/connect-oauth"))},
 	"POST /api/v1/cloudflare/disconnect":       {malformed: bad("POST", "/api/v1/cloudflare/disconnect")},
 	"POST /api/v1/cloudflare/release-hostname": {malformed: bad("POST", "/api/v1/cloudflare/release-hostname")},
 	"GET /api/v1/cloudflare/check-hostname": {valid: func(s string) call {

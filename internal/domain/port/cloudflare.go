@@ -153,6 +153,45 @@ type CloudflareRepository interface {
 	DeleteTunnel(ctx context.Context, l Lease, wantRev int64) (bool, error)
 }
 
+// CloudflareGrants persists the sign-ins under way at Cloudflare and what
+// they gave (*repository/cloudflare.Repo).
+type CloudflareGrants interface {
+	SaveFlow(ctx context.Context, f model.CloudflareOAuthFlow) error
+	// TakeFlow answers the flow and deletes it; model.ErrNotFound when there
+	// is none (any more). It may have expired.
+	TakeFlow(ctx context.Context, stateHash string) (model.CloudflareOAuthFlow, error)
+	DeleteExpiredFlows(ctx context.Context, now time.Time) error
+
+	// AddGrant stores a new grant that no connection has.
+	AddGrant(ctx context.Context, g model.CloudflareGrant) error
+	// GetGrant answers model.ErrNotFound without one.
+	GetGrant(ctx context.Context, id string) (model.CloudflareGrant, error)
+	// ConnectGrant stores c, as SaveConnection does, with the grant c.GrantID.
+	// linked is false, and nothing changes, unless the grant is userID's and
+	// of c's organization, was made after since, and was never linked.
+	ConnectGrant(ctx context.Context, c model.CloudflareConnection, userID string, now, since time.Time) (linked bool, err error)
+
+	// LeaseGrant lets owner renew the grant's tokens until until. It is
+	// refused while somebody else may, when gen is not the grant's any more
+	// and when the grant is being revoked.
+	LeaseGrant(ctx context.Context, id string, gen int64, owner string, now, until time.Time) (bool, error)
+	// ReleaseGrant ends owner's lease after a renewal that failed.
+	ReleaseGrant(ctx context.Context, id, owner string) error
+	// RenewGrant stores the new tokens of the grant while its generation is
+	// still gen, and raises it. It asks for no lease: a late answer holds the
+	// only refresh token that works.
+	RenewGrant(ctx context.Context, id string, gen int64, accessEncrypted, refreshEncrypted string, expiresAt time.Time) (bool, error)
+
+	// EndGrants marks for revoking the grants made until before and never
+	// linked, and those linked until before that no connection has; none that
+	// is being renewed.
+	EndGrants(ctx context.Context, now, before time.Time) error
+	// RevokingGrants are some of the marked ones, the oldest first.
+	RevokingGrants(ctx context.Context) ([]model.CloudflareGrant, error)
+	// DeleteGrant deletes the grant while its generation is still gen.
+	DeleteGrant(ctx context.Context, id string, gen int64) (bool, error)
+}
+
 // TunnelClaims is what saving an app needs of the Cloudflare tunnel
 // (*usecase/cloudflare.UseCase). It uses the database only: a save never waits
 // for Cloudflare. Hostnames come lower-cased.

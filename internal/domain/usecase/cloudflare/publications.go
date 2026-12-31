@@ -69,6 +69,14 @@ type PublicationsView struct {
 	Connector    ConnectorView             `json:"connector"`
 }
 
+// ConnectionAuth is how an account is connected.
+type ConnectionAuth string
+
+const (
+	AuthToken ConnectionAuth = "token"
+	AuthOAuth ConnectionAuth = "oauth"
+)
+
 // ConnectionView is the org's connection, without its token.
 type ConnectionView struct {
 	Connected   bool                      `json:"connected"`
@@ -81,17 +89,25 @@ type ConnectionView struct {
 	Publications []Publication `json:"publications"`
 	// CanConnect is false without ENCRYPTION_KEY.
 	CanConnect bool `json:"can_connect"`
+	// Auth is how the account is connected, "" without a connection.
+	Auth ConnectionAuth `json:"auth"`
+	// CanOAuth: a person can connect by allowing access at Cloudflare.
+	CanOAuth bool `json:"can_oauth"`
 }
 
 // Connection is the org's connection and everything published on it.
 func (u *UseCase) Connection(ctx context.Context, orgID string) (ConnectionView, error) {
-	v := ConnectionView{Zones: []model.CloudflareZone{}, Publications: []Publication{}, CanConnect: u.d.Box != nil}
+	v := ConnectionView{Zones: []model.CloudflareZone{}, Publications: []Publication{}, CanConnect: u.d.Box != nil, CanOAuth: u.canOAuth()}
 	conn, err := u.connection(ctx, orgID)
 	if err != nil {
 		return ConnectionView{}, err
 	}
 	if conn != nil {
 		v.Connected, v.State, v.Error, v.AccountName = true, conn.State, conn.Error, conn.AccountName
+		v.Auth = AuthToken
+		if conn.GrantID != "" {
+			v.Auth = AuthOAuth
+		}
 		v.Zones = append(v.Zones, conn.Zones...)
 		if !conn.ZonesAt.IsZero() {
 			v.ZonesAt = &conn.ZonesAt
@@ -218,7 +234,7 @@ func statusOf(conn *model.CloudflareConnection, h model.CloudflareHostname, t mo
 	// why is what holds the claim up, the first text that is not empty.
 	why := func(texts ...string) string {
 		if refused {
-			return errTokenGone
+			return connectAgain(conn)
 		}
 		return cmp.Or(texts...)
 	}
@@ -247,11 +263,11 @@ func statusOf(conn *model.CloudflareConnection, h model.CloudflareHostname, t mo
 	recorded := h.State == model.HostnameActive
 	switch {
 	case refused && !recorded:
-		return StatusError, errTokenGone
+		return StatusError, connectAgain(conn)
 	case silent:
 		return StatusOffline, ""
 	case refused && (h.Port == 0 || !runs(t, st)):
-		return StatusError, errTokenGone
+		return StatusError, connectAgain(conn)
 	case h.Port == 0 || !recorded:
 		return StatusPublishing, cmp.Or(h.Error, t.Error, connector)
 	}

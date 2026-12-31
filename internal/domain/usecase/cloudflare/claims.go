@@ -97,7 +97,7 @@ func (u *UseCase) usable(ctx context.Context, orgID string) (*model.CloudflareCo
 	case c.State == model.CloudflareConnDisconnecting:
 		return nil, model.Rejected("The Cloudflare account is being disconnected. Connect it again to publish on its domains.")
 	case c.State != model.CloudflareConnActive:
-		return nil, model.Rejected(errTokenGone)
+		return nil, model.Rejected(connectAgain(c))
 	}
 	return c, nil
 }

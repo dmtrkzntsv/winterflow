@@ -1,7 +1,7 @@
 // Package cloudflare is the client of the Cloudflare API calls publishing
 // through a tunnel needs: zones, tunnels, their configuration and DNS
-// records. Every call takes the organization's API token, which appears in
-// no error; nothing here logs. Requests are bounded in time and size and
+// records. Every call takes the organization's API token or access token, which
+// appears in no error; nothing here logs. Requests are bounded in time and size and
 // follow no redirect. Only https is used, except to a loopback host (tests,
 // cftest).
 package cloudflare
@@ -123,26 +123,37 @@ func Refusing(err error) *Client { return &Client{refusal: err} }
 
 // New makes the client of the API at baseURL.
 func New(baseURL string) (*Client, error) {
-	u, err := url.Parse(baseURL)
+	base, err := parseBase(baseURL)
 	if err != nil {
-		return nil, errors.New("cloudflare API URL: not a URL")
+		return nil, fmt.Errorf("cloudflare API URL: %w", err)
+	}
+	return &Client{base: base, http: httpClient()}, nil
+}
+
+// parseBase checks an address credentials are sent to: https, or http to a
+// loopback host. A trailing slash is dropped.
+func parseBase(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", errors.New("not a URL")
 	}
 	ip := net.ParseIP(u.Hostname())
 	loopback := strings.EqualFold(u.Hostname(), "localhost") || (ip != nil && ip.IsLoopback())
 	switch {
 	case u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "":
-		return nil, errors.New("cloudflare API URL: want https://host/path")
+		return "", errors.New("want https://host/path")
 	case u.Scheme != "https" && (u.Scheme != "http" || !loopback):
-		return nil, errors.New("cloudflare API URL: https only (http only to a loopback host)")
+		return "", errors.New("https only (http only to a loopback host)")
 	}
-	return &Client{
-		base: strings.TrimRight(u.String(), "/"),
-		http: &http.Client{
-			Transport: http.DefaultTransport.(*http.Transport).Clone(),
-			// A redirect is an answer like any other: never followed.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
-	}, nil
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
+func httpClient() *http.Client {
+	return &http.Client{
+		Transport: http.DefaultTransport.(*http.Transport).Clone(),
+		// A redirect is an answer like any other: never followed.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 }
 
 // Zones lists every zone the token sees.

@@ -92,10 +92,12 @@ type Querier interface {
 	// that has not run out may be a pass about to make something.
 	DeleteCleanCloudflareConnection(ctx context.Context, arg DeleteCleanCloudflareConnectionParams) (int64, error)
 	DeleteCloudflareConnection(ctx context.Context, orgID string) error
+	DeleteCloudflareGrant(ctx context.Context, arg DeleteCloudflareGrantParams) (int64, error)
 	DeleteCloudflareHostname(ctx context.Context, arg DeleteCloudflareHostnameParams) error
 	DeleteCloudflareTunnel(ctx context.Context, arg DeleteCloudflareTunnelParams) (int64, error)
 	DeleteDeadAccessTokens(ctx context.Context, arg DeleteDeadAccessTokensParams) (int64, error)
 	DeleteDeadOAuthGrants(ctx context.Context, arg DeleteDeadOAuthGrantsParams) (int64, error)
+	DeleteExpiredCloudflareOAuthFlows(ctx context.Context, now types.DateTime) error
 	DeleteExpiredOAuthLoginStates(ctx context.Context, expiresAt types.DateTime) (int64, error)
 	DeleteIdentityByUserProvider(ctx context.Context, arg DeleteIdentityByUserProviderParams) (int64, error)
 	DeleteMetricSamplesBefore(ctx context.Context, arg DeleteMetricSamplesBeforeParams) (int64, error)
@@ -176,6 +178,7 @@ type Querier interface {
 	GetAppServer(ctx context.Context, appID string) (string, error)
 	GetCapability(ctx context.Context, arg GetCapabilityParams) (string, error)
 	GetCloudflareConnection(ctx context.Context, orgID string) (CloudflareConnection, error)
+	GetCloudflareGrant(ctx context.Context, grantID string) (CloudflareGrant, error)
 	GetCloudflareHostname(ctx context.Context, arg GetCloudflareHostnameParams) (CloudflareHostname, error)
 	GetCloudflareTunnel(ctx context.Context, serverID string) (CloudflareTunnel, error)
 	GetCommandResult(ctx context.Context, arg GetCommandResultParams) (CommandResult, error)
@@ -238,6 +241,9 @@ type Querier interface {
 	InsertAlertRule(ctx context.Context, arg InsertAlertRuleParams) error
 	InsertAppDomain(ctx context.Context, arg InsertAppDomainParams) error
 	InsertCertificate(ctx context.Context, arg InsertCertificateParams) error
+	InsertCloudflareGrant(ctx context.Context, arg InsertCloudflareGrantParams) error
+	// Connecting with OAuth: the sign-ins under way and the grants.
+	InsertCloudflareOAuthFlow(ctx context.Context, arg InsertCloudflareOAuthFlowParams) error
 	InsertCloudflareTunnel(ctx context.Context, arg InsertCloudflareTunnelParams) error
 	// Results of MCP-dispatched commands.
 	InsertCommandResult(ctx context.Context, arg InsertCommandResultParams) error
@@ -290,6 +296,9 @@ type Querier interface {
 	InsertTemplateRevision(ctx context.Context, arg InsertTemplateRevisionParams) error
 	InsertUser(ctx context.Context, arg InsertUserParams) error
 	IsOrganizationMember(ctx context.Context, arg IsOrganizationMemberParams) (bool, error)
+	LeaseCloudflareGrant(ctx context.Context, arg LeaseCloudflareGrantParams) (int64, error)
+	// LinkCloudflareGrant takes a grant for a connection, once and for good.
+	LinkCloudflareGrant(ctx context.Context, arg LinkCloudflareGrantParams) (int64, error)
 	ListAccessTokensByUser(ctx context.Context, arg ListAccessTokensByUserParams) ([]AccessToken, error)
 	ListActiveHubCertificates(ctx context.Context) ([]string, error)
 	ListAlertDirectoryApps(ctx context.Context) ([]ListAlertDirectoryAppsRow, error)
@@ -369,6 +378,7 @@ type Querier interface {
 	// literal is alert repository's EventsPerOrg (sqlc cannot bind a HAVING
 	// parameter); keep them in step.
 	ListOversizedAlertOrganizations(ctx context.Context) ([]string, error)
+	ListRevokingCloudflareGrants(ctx context.Context) ([]CloudflareGrant, error)
 	// The active rollout first, then the ended ones newest first.
 	ListRolloutsForScope(ctx context.Context, arg ListRolloutsForScopeParams) ([]Rollout, error)
 	ListRolloutsOfKind(ctx context.Context, arg ListRolloutsOfKindParams) ([]Rollout, error)
@@ -455,6 +465,9 @@ type Querier interface {
 	MarkAlertDefaultsSeeded(ctx context.Context, organizationID string) (int64, error)
 	MarkAppMissing(ctx context.Context, arg MarkAppMissingParams) error
 	MarkCloudflareAppRemoving(ctx context.Context, arg MarkCloudflareAppRemovingParams) (int64, error)
+	// MarkCloudflareGrantsRevoking ends the grants nobody linked in time and
+	// those whose connection is gone, but none that is being renewed.
+	MarkCloudflareGrantsRevoking(ctx context.Context, arg MarkCloudflareGrantsRevokingParams) error
 	MarkCloudflareHostnameRemoving(ctx context.Context, arg MarkCloudflareHostnameRemovingParams) (int64, error)
 	MarkCloudflareServerRemoving(ctx context.Context, arg MarkCloudflareServerRemovingParams) (int64, error)
 	MarkCommandRunLost(ctx context.Context, arg MarkCommandRunLostParams) (int64, error)
@@ -484,6 +497,7 @@ type Querier interface {
 	// Moves a legacy row (Google accounts linked by the previous auth library
 	// were keyed by the SHA-1 of the subject) to the subject itself.
 	RekeyIdentity(ctx context.Context, arg RekeyIdentityParams) (int64, error)
+	ReleaseCloudflareGrant(ctx context.Context, arg ReleaseCloudflareGrantParams) error
 	// Gives the lease back: lease_until NULL (a graceful shutdown) is claimable
 	// at once; a time parks a rollout that waits on a server until the next poll
 	// is due, so the claimable list (LIMIT) does not fill with waiting ones.
@@ -492,6 +506,9 @@ type Querier interface {
 	// request's ciphertexts may have reached the agent.
 	ReleaseSecretRequest(ctx context.Context, arg ReleaseSecretRequestParams) (int64, error)
 	RenameApp(ctx context.Context, arg RenameAppParams) error
+	// RenewCloudflareGrant asks for the generation, not for the lease: a late
+	// answer still holds the only refresh token that works.
+	RenewCloudflareGrant(ctx context.Context, arg RenewCloudflareGrantParams) (int64, error)
 	RenewCloudflareLease(ctx context.Context, arg RenewCloudflareLeaseParams) (int64, error)
 	RenewRolloutLease(ctx context.Context, arg RenewRolloutLeaseParams) (int64, error)
 	ReplaceEnrollmentCode(ctx context.Context, arg ReplaceEnrollmentCodeParams) (int64, error)
@@ -557,6 +574,8 @@ type Querier interface {
 	StopUnleasedRollout(ctx context.Context, arg StopUnleasedRolloutParams) (int64, error)
 	StoreCloudflareReport(ctx context.Context, arg StoreCloudflareReportParams) error
 	SubmitSecretRequest(ctx context.Context, arg SubmitSecretRequestParams) (int64, error)
+	// TakeCloudflareOAuthFlow consumes a flow: of two callbacks one gets it.
+	TakeCloudflareOAuthFlow(ctx context.Context, stateHash string) (CloudflareOauthFlow, error)
 	// The sliding-expiry touch never writes revoked_at and never touches a revoked
 	// row, so a request that read the row before a revoke cannot undo it.
 	TouchAccessToken(ctx context.Context, arg TouchAccessTokenParams) (int64, error)

@@ -3,12 +3,19 @@
 // organization; one that takes a server_id also verifies that the
 // organization owns the server. The API token comes in with connect and is
 // never answered, logged or part of an error.
+//
+// The callback of a sign-in at Cloudflare sits outside the auth middleware: it
+// is a top-level navigation from another site. The stored state, the flow
+// cookie and the session cookie, which must all belong together, protect it.
 package cloudflare
 
 import (
 	"context"
 	"net/http"
+	"net/url"
+	"time"
 
+	"winterflow/internal/app/web/middleware/authn"
 	webutil "winterflow/internal/app/web/util"
 	"winterflow/internal/domain/model"
 	uc "winterflow/internal/domain/usecase/cloudflare"
@@ -17,6 +24,9 @@ import (
 
 // Publishing is what the routes call (*uc.UseCase).
 type Publishing interface {
+	StartOAuth(ctx context.Context, orgID, userID string) (uc.OAuthStart, error)
+	FinishOAuth(ctx context.Context, in uc.OAuthReturn) (grantID, code string)
+	ConnectOAuth(ctx context.Context, orgID, userID, grantID, accountID string) (uc.ConnectResult, error)
 	Connect(ctx context.Context, orgID, token, accountID string) (uc.ConnectResult, error)
 	RefreshZones(ctx context.Context, orgID string) error
 	Disconnect(ctx context.Context, orgID string, force bool) (left []string, err error)
@@ -44,6 +54,9 @@ type Deps struct {
 	Users      webutil.OrgResolver
 	Servers    Servers
 	Cloudflare Publishing
+	// Auth resolves the session cookie of the callback.
+	Auth          authn.Authenticator
+	SecureCookies bool
 }
 
 type Handler struct {
@@ -51,10 +64,12 @@ type Handler struct {
 	users   webutil.OrgResolver
 	servers Servers
 	log     *logger.Logger
+	auth    authn.Authenticator
+	secure  bool
 }
 
 func NewHandler(d *Deps) *Handler {
-	return &Handler{uc: d.Cloudflare, users: d.Users, servers: d.Servers, log: d.Logger}
+	return &Handler{uc: d.Cloudflare, users: d.Users, servers: d.Servers, log: d.Logger, auth: d.Auth, secure: d.SecureCookies}
 }
 
 // callerOrg is the caller's organization, writing 401/400 itself.
@@ -119,6 +134,79 @@ func (h *Handler) Connect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := h.uc.Connect(r.Context(), orgID, req.Token, req.AccountID)
+	h.answer(w, res, err, "connect the Cloudflare account")
+}
+
+const (
+	// flowCookie keeps the secret of the sign-in this browser started.
+	flowCookie = "wf_cloudflare_flow"
+	// callbackPath is also in the redirect URL bootstrap gives the client.
+	callbackPath = "/auth/cloudflare/callback"
+	// settingsPath is the page a sign-in comes back to.
+	settingsPath = "/settings/cloudflare"
+)
+
+func (h *Handler) setFlow(w http.ResponseWriter, value string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{
+		Name: flowCookie, Value: value, Path: callbackPath, MaxAge: maxAge,
+		HttpOnly: true, Secure: h.secure, SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func (h *Handler) StartOAuth(w http.ResponseWriter, r *http.Request) {
+	userID, orgID, ok := webutil.CallerOrg(w, r, h.users, h.log)
+	if !ok {
+		return
+	}
+	start, err := h.uc.StartOAuth(r.Context(), orgID, userID)
+	if err == nil {
+		h.setFlow(w, start.Flow, int(uc.FlowTTL/time.Second))
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	h.answer(w, StartOAuthResponse{URL: start.URL}, err, "start connecting with Cloudflare")
+}
+
+// Callback takes the browser back from Cloudflare and sends it on to the
+// settings page, with the grant to connect or the code of what went wrong.
+func (h *Handler) Callback(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	if !required(w, "state", q.Get("state")) {
+		return
+	}
+	in := uc.OAuthReturn{State: q.Get("state"), Code: q.Get("code"), Error: q.Get("error")}
+	if c, err := r.Cookie(flowCookie); err == nil {
+		in.Flow = c.Value
+	}
+	if userID, ok := authn.SessionUser(r, h.auth); ok {
+		// Without an organization the sign-in is nobody's, and refused.
+		if orgID, err := h.users.PrimaryOrganizationID(r.Context(), userID); err != nil {
+			h.log.Warn("cloudflare callback: resolve the organization", "error", err)
+		} else {
+			in.UserID, in.OrgID = userID, orgID
+		}
+	}
+	grant, code := h.uc.FinishOAuth(r.Context(), in)
+	h.setFlow(w, "", -1)
+	back := url.Values{"grant": {grant}}
+	if code != "" {
+		back = url.Values{"cloudflare_error": {code}}
+	}
+	// The address holds Cloudflare's code: keep it out of caches and Referer.
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	http.Redirect(w, r, settingsPath+"?"+back.Encode(), http.StatusFound)
+}
+
+func (h *Handler) ConnectOAuth(w http.ResponseWriter, r *http.Request) {
+	userID, orgID, ok := webutil.CallerOrg(w, r, h.users, h.log)
+	if !ok {
+		return
+	}
+	req, ok := webutil.DecodeBody[ConnectOAuthRequest](w, r)
+	if !ok || !required(w, "grant_id", req.GrantID) {
+		return
+	}
+	res, err := h.uc.ConnectOAuth(r.Context(), orgID, userID, req.GrantID, req.AccountID)
 	h.answer(w, res, err, "connect the Cloudflare account")
 }
 

@@ -5,6 +5,7 @@ import (
 
 	"winterflow/internal/infra/db/backend"
 	sqlitegen "winterflow/internal/infra/db/sqlc/gen/sqlite"
+	"winterflow/internal/infra/db/types"
 )
 
 type sqliteQuerier struct{}
@@ -181,4 +182,52 @@ func (sqliteQuerier) TouchCloudflareReport(ctx context.Context, db backend.DBTX,
 
 func (sqliteQuerier) UpsertCloudflareConnection(ctx context.Context, db backend.DBTX, p upsertConnectionParams) error {
 	return sqlitegen.New(db).UpsertCloudflareConnection(ctx, p)
+}
+
+func (sqliteQuerier) DeleteCloudflareGrant(ctx context.Context, db backend.DBTX, p deleteGrantParams) (int64, error) {
+	return sqlitegen.New(db).DeleteCloudflareGrant(ctx, p)
+}
+
+func (sqliteQuerier) DeleteExpiredCloudflareOAuthFlows(ctx context.Context, db backend.DBTX, now types.DateTime) error {
+	return sqlitegen.New(db).DeleteExpiredCloudflareOAuthFlows(ctx, now)
+}
+
+func (sqliteQuerier) GetCloudflareGrant(ctx context.Context, db backend.DBTX, id string) (grantRow, error) {
+	return sqlitegen.New(db).GetCloudflareGrant(ctx, id)
+}
+
+func (sqliteQuerier) InsertCloudflareGrant(ctx context.Context, db backend.DBTX, p insertGrantParams) error {
+	return sqlitegen.New(db).InsertCloudflareGrant(ctx, p)
+}
+
+func (sqliteQuerier) InsertCloudflareOAuthFlow(ctx context.Context, db backend.DBTX, p insertFlowParams) error {
+	return sqlitegen.New(db).InsertCloudflareOAuthFlow(ctx, p)
+}
+
+func (sqliteQuerier) LeaseCloudflareGrant(ctx context.Context, db backend.DBTX, p leaseGrantParams) (int64, error) {
+	return sqlitegen.New(db).LeaseCloudflareGrant(ctx, p)
+}
+
+func (sqliteQuerier) LinkCloudflareGrant(ctx context.Context, db backend.DBTX, p linkGrantParams) (int64, error) {
+	return sqlitegen.New(db).LinkCloudflareGrant(ctx, p)
+}
+
+func (sqliteQuerier) ListRevokingCloudflareGrants(ctx context.Context, db backend.DBTX) ([]grantRow, error) {
+	return sqlitegen.New(db).ListRevokingCloudflareGrants(ctx)
+}
+
+func (sqliteQuerier) MarkCloudflareGrantsRevoking(ctx context.Context, db backend.DBTX, p markGrantsRevokingParams) error {
+	return sqlitegen.New(db).MarkCloudflareGrantsRevoking(ctx, p)
+}
+
+func (sqliteQuerier) ReleaseCloudflareGrant(ctx context.Context, db backend.DBTX, p releaseGrantParams) error {
+	return sqlitegen.New(db).ReleaseCloudflareGrant(ctx, p)
+}
+
+func (sqliteQuerier) RenewCloudflareGrant(ctx context.Context, db backend.DBTX, p renewGrantParams) (int64, error) {
+	return sqlitegen.New(db).RenewCloudflareGrant(ctx, p)
+}
+
+func (sqliteQuerier) TakeCloudflareOAuthFlow(ctx context.Context, db backend.DBTX, stateHash string) (flowRow, error) {
+	return sqlitegen.New(db).TakeCloudflareOAuthFlow(ctx, stateHash)
 }

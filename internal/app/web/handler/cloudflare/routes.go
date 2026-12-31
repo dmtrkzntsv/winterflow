@@ -14,6 +14,24 @@ type ConnectRequest struct {
 	AccountID string `json:"account_id,omitempty" description:"One of the accounts an earlier call answered, when the token sees several."`
 }
 
+// StartOAuthResponse is where to send the browser.
+type StartOAuthResponse struct {
+	URL string `json:"url"`
+}
+
+// OAuthCallbackQuery is the query of GET /auth/cloudflare/callback.
+type OAuthCallbackQuery struct {
+	State string `query:"state" required:"true"`
+	Code  string `query:"code"`
+	Error string `query:"error"`
+}
+
+// ConnectOAuthRequest is the body of POST /api/v1/cloudflare/connect-oauth.
+type ConnectOAuthRequest struct {
+	GrantID   string `json:"grant_id" required:"true" description:"The grant the callback came back with. It connects once, within 15 minutes, and only for the user who allowed it."`
+	AccountID string `json:"account_id,omitempty" description:"One of the accounts an earlier call answered, when several were allowed."`
+}
+
 // DisconnectRequest is the body of POST /api/v1/cloudflare/disconnect.
 type DisconnectRequest struct {
 	Force bool `json:"force,omitempty" description:"Forget the account without removing anything at Cloudflare."`
@@ -78,8 +96,9 @@ func (h *Handler) Routes(g api.Guards) []api.Route {
 		{
 			Method: http.MethodGet, Path: "/api/v1/cloudflare/get-connection", Handler: h.GetConnection, Auth: api.User,
 			Summary: "The organization's Cloudflare account, its domains and every published hostname", Tag: "cloudflare",
-			Description: "Read from the database. Never holds the API token. `can_connect` is false without `ENCRYPTION_KEY`.",
-			Response:    uc.ConnectionView{}, Errors: bad,
+			Description: "Read from the database. Never holds the API token. `can_connect` is false without `ENCRYPTION_KEY`; " +
+				"`can_oauth` is true where start-oauth works. `auth` is how the account is connected, empty without one.",
+			Response: uc.ConnectionView{}, Errors: bad,
 		},
 		{
 			Method: http.MethodPost, Path: "/api/v1/cloudflare/connect", Handler: h.Connect, Auth: api.User,
@@ -88,6 +107,29 @@ func (h *Handler) Routes(g api.Guards) []api.Route {
 			Description: "Checks the token at Cloudflare first. When it sees several accounts nothing is stored: `accounts` " +
 				"lists them, and the call is repeated with `account_id`. Otherwise the answer is empty and the account is connected.",
 			Request: ConnectRequest{}, Response: uc.ConnectResult{}, Errors: []int{http.StatusBadRequest, http.StatusTooManyRequests},
+		},
+		{
+			Method: http.MethodPost, Path: "/api/v1/cloudflare/start-oauth", Handler: h.StartOAuth, Auth: api.User,
+			Middleware: []api.Middleware{g.AuthLimit},
+			Summary:    "Start connecting a Cloudflare account by allowing access there", Tag: "cloudflare",
+			Description: "Answers the address at Cloudflare to send the browser to and sets the `wf_cloudflare_flow` cookie the " +
+				"callback checks. Refused where the operator set up no OAuth client.",
+			Response: StartOAuthResponse{}, Errors: []int{http.StatusBadRequest, http.StatusTooManyRequests},
+		},
+		{
+			Method: http.MethodGet, Path: callbackPath, Handler: h.Callback, Auth: api.Public,
+			Middleware: []api.Middleware{g.AuthLimit}, Redirect: http.StatusFound,
+			Summary: "Cloudflare's answer: redirects to the settings page", Tag: "cloudflare",
+			Description: "Needs the session of the user who started. Redirects to `/settings/cloudflare?grant=<id>` (see connect-oauth), or " +
+				"with `?cloudflare_error=` `denied`, `expired`, `failed` or `no_refresh`.",
+			Query: OAuthCallbackQuery{}, Errors: []int{http.StatusBadRequest, http.StatusTooManyRequests},
+		},
+		{
+			Method: http.MethodPost, Path: "/api/v1/cloudflare/connect-oauth", Handler: h.ConnectOAuth, Auth: api.User,
+			Middleware: []api.Middleware{g.AuthLimit},
+			Summary:    "Connect the Cloudflare account a person allowed access to", Tag: "cloudflare",
+			Description: "The checks and the answers of connect.",
+			Request:     ConnectOAuthRequest{}, Response: uc.ConnectResult{}, Errors: []int{http.StatusBadRequest, http.StatusTooManyRequests},
 		},
 		{
 			Method: http.MethodPost, Path: "/api/v1/cloudflare/refresh-domains", Handler: h.RefreshDomains, Auth: api.User,

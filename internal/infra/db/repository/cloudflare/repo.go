@@ -68,6 +68,8 @@ type (
 )
 
 type querier interface {
+	grantQuerier
+
 	AcquireCloudflareLease(ctx context.Context, db backend.DBTX, p acquireLeaseParams) error
 	BumpCloudflareTunnel(ctx context.Context, db backend.DBTX, serverID string) error
 	ClaimCloudflareHostname(ctx context.Context, db backend.DBTX, p claimHostnameParams) (int64, error)
@@ -233,7 +235,7 @@ func (r *Repo) GetConnection(ctx context.Context, orgID string) (model.Cloudflar
 		return model.CloudflareConnection{}, notFound(err)
 	}
 	c := model.CloudflareConnection{
-		OrgID: row.OrgID, AccountID: row.AccountID, AccountName: row.AccountName, TokenEncrypted: row.TokenEncrypted,
+		OrgID: row.OrgID, AccountID: row.AccountID, AccountName: row.AccountName, TokenEncrypted: row.TokenEncrypted, GrantID: row.GrantID,
 		State: model.CloudflareConnState(row.State), Error: row.Error,
 	}
 	if row.ZonesAt != nil {
@@ -258,7 +260,7 @@ func (r *Repo) SaveConnection(ctx context.Context, c model.CloudflareConnection)
 	now := types.DateTime(r.now())
 	p := upsertConnectionParams{
 		OrgID: orgID, AccountID: cleanText(c.AccountID), AccountName: cleanText(c.AccountName), TokenEncrypted: c.TokenEncrypted,
-		State: string(c.State), Zones: zones, Error: cleanText(c.Error), CreatedAt: now, UpdatedAt: now,
+		State: string(c.State), Zones: zones, Error: cleanText(c.Error), GrantID: c.GrantID, CreatedAt: now, UpdatedAt: now,
 	}
 	if !c.ZonesAt.IsZero() {
 		p.ZonesAt = at(c.ZonesAt)

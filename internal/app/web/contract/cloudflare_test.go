@@ -74,7 +74,11 @@ func newCFEnvTiming(t *testing.T, timing cloudflare.Timing) *cfEnv {
 	fake := cftest.New(t) // before the env: its worker stops first
 	fake.AddZone("example.com")
 	fake.AddZone("example.org")
-	e := newEnv(t, bootstrap.WithCloudflare(fake.URL(), timing))
+	oauth, err := cfclient.NewOAuth(fake.OAuthURL(), cftest.OAuthClientID, cftest.OAuthClientSecret, "http://localhost:3000/auth/cloudflare/callback")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := newEnv(t, bootstrap.WithCloudflare(fake.URL(), timing), bootstrap.WithCloudflareOAuth(oauth))
 	ce := &cfEnv{env: e, cf: fake, owner: e.claim(t)}
 	ce.sid = ce.owner.serverID(t)
 	ta := &tunnelAgent{e: e, cf: fake, sid: ce.sid, keyDir: t.TempDir(), port: 20000,
@@ -269,8 +273,10 @@ func (ce *cfEnv) checkSecrets(t *testing.T) {
 
 func noCFToken(t *testing.T, where string, raw []byte) {
 	t.Helper()
-	if strings.Contains(string(raw), "cftest-token") {
-		t.Errorf("%s carries the API token: %s", where, raw)
+	for _, secret := range []string{"cftest-token", "cftest-access", "cftest-refresh", cftest.OAuthClientSecret} {
+		if strings.Contains(string(raw), secret) {
+			t.Errorf("%s carries %s: %s", where, secret, raw)
+		}
 	}
 }
 
@@ -992,4 +998,100 @@ func TestMCPSaveAppViaRefused(t *testing.T) {
 		t.Fatalf("retry with via = %s", text)
 	}
 	ce.waitStatus(t, "blog.example.com", cloudflare.StatusLive)
+}
+
+// allow is a sign-in at Cloudflare in the browser c: the address the callback
+// sends it to.
+func (ce *cfEnv) allow(t *testing.T, c *client, allow bool) *url.URL {
+	t.Helper()
+	return ce.callback(t, c, ce.startOAuth(t, c, allow))
+}
+
+func (ce *cfEnv) startOAuth(t *testing.T, c *client, allow bool) url.Values {
+	t.Helper()
+	var start hcloudflare.StartOAuthResponse
+	r := answer(t, c.do(t, fromIP("203.0.113.7", call{Method: http.MethodPost, Path: "/api/v1/cloudflare/start-oauth"})).expect(t, http.StatusOK), &start)
+	if cookie := r.Header.Get("Set-Cookie"); !strings.HasPrefix(cookie, "wf_cloudflare_flow=") || !strings.Contains(cookie, "HttpOnly") ||
+		!strings.Contains(cookie, "SameSite=Lax") || !strings.Contains(cookie, "Path=/auth/cloudflare/callback") {
+		t.Errorf("cookie = %s", cookie)
+	}
+	q, err := ce.cf.Allow(start.URL, allow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return q
+}
+
+func (ce *cfEnv) callback(t *testing.T, c *client, q url.Values) *url.URL {
+	t.Helper()
+	r := c.do(t, fromIP("203.0.113.7", get("/auth/cloudflare/callback", q))).expect(t, http.StatusFound)
+	noCFToken(t, "the callback's answer", r.Body)
+	loc, err := url.Parse(r.Header.Get("Location"))
+	if err != nil || loc.IsAbs() || loc.Host != "" || loc.Path != "/settings/cloudflare" {
+		t.Fatalf("Location = %v, %v", loc, err)
+	}
+	if r.Header.Get("Referrer-Policy") != "no-referrer" || r.Header.Get("Cache-Control") != "no-store" {
+		t.Errorf("headers = %v", r.Header)
+	}
+	return loc
+}
+
+func connectOAuthCall(grant, account string) call {
+	return fromIP("203.0.113.7", post("/api/v1/cloudflare/connect-oauth", hcloudflare.ConnectOAuthRequest{GrantID: grant, AccountID: account}))
+}
+
+// TestCloudflareOAuth: allowing access at Cloudflare connects the account, and
+// an app is published with it.
+func TestCloudflareOAuth(t *testing.T) {
+	t.Parallel()
+	ce := newCFEnv(t)
+	if v := ce.connection(t, ce.owner); v.Connected || !v.CanOAuth || v.Auth != "" {
+		t.Fatalf("before = %+v", v)
+	}
+	grant := ce.allow(t, ce.owner, true).Query().Get("grant")
+	answer(t, ce.owner.do(t, connectOAuthCall(grant, "")).expect(t, http.StatusOK), nil)
+	if v := ce.connection(t, ce.owner); !v.Connected || v.Auth != cloudflare.AuthOAuth || len(v.Zones) != 2 {
+		t.Fatalf("connected = %+v", v)
+	}
+	ce.owner.succeed(t, saveVia(ce.sid, "", "Blog", "blog.example.com"), nil)
+	ce.ta.report(t)
+	ce.waitStatus(t, "blog.example.com", cloudflare.StatusLive)
+	answer(t, ce.owner.do(t, connectOAuthCall(grant, "")).expect(t, http.StatusBadRequest), nil)
+}
+
+// TestCloudflareOAuthCallback: only the browser and the user that started can
+// finish, and what goes wrong comes back as a code.
+func TestCloudflareOAuthCallback(t *testing.T) {
+	t.Parallel()
+	ce := newCFEnv(t)
+	wants := func(what string, loc *url.URL, code string) {
+		t.Helper()
+		if loc.RawQuery != "cloudflare_error="+code {
+			t.Errorf("%s: %s, want %s", what, loc, code)
+		}
+	}
+	wants("denied", ce.allow(t, ce.owner, false), "denied")
+	wants("signed out", ce.callback(t, ce.anon(), ce.startOAuth(t, ce.owner, true)), "expired")
+	member := ce.owner.member(t)
+	ce.startOAuth(t, member, true) // has a flow cookie of its own
+	wants("another member", ce.callback(t, member, ce.startOAuth(t, ce.owner, true)), "expired")
+	if n := ce.cf.Grants(); n != 0 {
+		t.Errorf("%d grants at Cloudflare", n)
+	}
+	grant := ce.allow(t, ce.owner, true).Query().Get("grant")
+	answer(t, member.do(t, connectOAuthCall(grant, "")).expect(t, http.StatusBadRequest), nil)
+	if ce.connection(t, ce.owner).Connected {
+		t.Error("another member connected with the grant")
+	}
+}
+
+// TestCloudflareOAuthOff: without a client only tokens connect.
+func TestCloudflareOAuthOff(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	owner := e.claim(t)
+	r := answer(t, owner.do(t, call{Method: http.MethodPost, Path: "/api/v1/cloudflare/start-oauth"}).expect(t, http.StatusBadRequest), nil)
+	if !strings.Contains(string(r.Body), "Use an API token instead") || r.Header.Get("Set-Cookie") != "" {
+		t.Errorf("start = %s", r.Body)
+	}
 }

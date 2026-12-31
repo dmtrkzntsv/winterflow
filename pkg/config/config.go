@@ -248,6 +248,27 @@ func (c *ServerConfig) GetCloudflareAPIURL() string {
 	return DefaultCloudflareAPIURL
 }
 
+// DefaultCloudflareOAuthURL is Cloudflare's authorization server.
+const DefaultCloudflareOAuthURL = "https://dash.cloudflare.com"
+
+// CloudflareOAuth is the OAuth client people connect Cloudflare with.
+type CloudflareOAuth struct{ URL, ClientID, ClientSecret string }
+
+// GetCloudflareOAuth is CLOUDFLARE_OAUTH_CLIENT_ID, CLOUDFLARE_OAUTH_CLIENT_SECRET
+// and CLOUDFLARE_OAUTH_URL (default DefaultCloudflareOAuthURL). Without the
+// first two people connect with an API token only.
+func (c *ServerConfig) GetCloudflareOAuth() CloudflareOAuth {
+	o := CloudflareOAuth{
+		URL:          strings.TrimSpace(os.Getenv("CLOUDFLARE_OAUTH_URL")),
+		ClientID:     strings.TrimSpace(os.Getenv("CLOUDFLARE_OAUTH_CLIENT_ID")),
+		ClientSecret: strings.TrimSpace(os.Getenv("CLOUDFLARE_OAUTH_CLIENT_SECRET")),
+	}
+	if o.URL == "" {
+		o.URL = DefaultCloudflareOAuthURL
+	}
+	return o
+}
+
 func (c *ServerConfig) GetRedisCredentials() (addr, pass string, db int) {
 	addr, pass = os.Getenv("REDIS_ADDR"), os.Getenv("REDIS_PASSWORD")
 	db, err := strconv.Atoi(os.Getenv("REDIS_DB"))

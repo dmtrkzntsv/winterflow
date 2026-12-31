@@ -34,6 +34,42 @@ func WithCloudflare(url string, t cloudflare.Timing) CoreOption {
 	return func(o *coreOptions) { o.cloudflareURL, o.cloudflareTiming = url, t }
 }
 
+// WithCloudflareOAuth has people connect through the authorization server o
+// talks to (a fake one).
+func WithCloudflareOAuth(o *cf.OAuth) CoreOption {
+	return func(opts *coreOptions) { opts.cloudflareOAuth = o }
+}
+
+// cloudflareCallback is the path registered as the OAuth client's redirect.
+const cloudflareCallback = "/auth/cloudflare/callback"
+
+// newCloudflareOAuth is the operator's OAuth client, nil when people connect
+// with an API token only. A client that can't be used is an error in the log.
+func newCloudflareOAuth(o coreOptions, cfg *config.ServerConfig, log *logger.Logger) *cf.OAuth {
+	if o.cloudflareOAuth != nil {
+		return o.cloudflareOAuth
+	}
+	c := cfg.GetCloudflareOAuth()
+	if c.ClientID == "" && c.ClientSecret == "" {
+		return nil
+	}
+	if c.ClientID == "" || c.ClientSecret == "" {
+		log.Error("connecting with Cloudflare is off: CLOUDFLARE_OAUTH_CLIENT_ID and CLOUDFLARE_OAUTH_CLIENT_SECRET are both needed")
+		return nil
+	}
+	origin, ok := cfg.GetPublicOrigin()
+	if !ok {
+		log.Error("connecting with Cloudflare is off: WEB_URL must be an https origin (or http on localhost) for the redirect", "web_url", cfg.GetWebURL())
+		return nil
+	}
+	client, err := cf.NewOAuth(c.URL, c.ClientID, c.ClientSecret, origin+cloudflareCallback)
+	if err != nil {
+		log.Error("connecting with Cloudflare is off: CLOUDFLARE_OAUTH_URL is not usable", "error", err)
+		return nil
+	}
+	return client
+}
+
 // newCloudflare builds the usecase the routes, the app saves, the events sink
 // and the worker share. Without ENCRYPTION_KEY no account can be connected.
 // With an unusable CLOUDFLARE_API_URL every call to Cloudflare is refused:
@@ -53,8 +89,12 @@ func newCloudflare(r repos, conn *db.DB, d port.CommandDispatcher, nm port.Notif
 		log.Warn("Cloudflare accounts cannot be connected: no cipher for the API token from ENCRYPTION_KEY", "error", err)
 		box = nil
 	}
+	var oauth cloudflare.OAuth // never a typed nil
+	if c := newCloudflareOAuth(o, cfg, log); c != nil {
+		oauth = c
+	}
 	return cloudflare.New(cloudflare.Deps{
-		Repo: r.cloudflare, Tx: conn.Tx, API: client, Box: box, Servers: r.sharedVar, Features: r.server, Apps: r.app, Domains: r.appDomain,
+		Repo: r.cloudflare, Grants: r.cloudflare, OAuth: oauth, Tx: conn.Tx, API: client, Box: box, Servers: r.sharedVar, Features: r.server, Apps: r.app, Domains: r.appDomain,
 		Dispatcher: d, Notifications: nm, Members: r.server, Log: log, Timing: o.cloudflareTiming,
 	})
 }

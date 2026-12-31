@@ -53,8 +53,9 @@ http only on loopback) exists for a fake.
 - `cloudflare_oauth_flows`: `state_hash` (key), `flow_hash`, `org_id`,
   `user_id`, `verifier`, `expires_at`. Single use, 10 minutes.
 - `cloudflare_grants`: `grant_id` (key, random), `org_id`, `user_id`,
-  `access_encrypted`, `refresh_encrypted`, `expires_at`, `created_at`,
-  `renew_owner`, `renew_until`, `revoking_at`. No cascade from organizations'
+  `access_encrypted`, `refresh_encrypted`, `expires_at`, `gen` (raised by each
+  renewal), `created_at`, `linked_at` (set once, never cleared), `renew_owner`,
+  `renew_until`, `revoking_at`. No cascade from organizations'
   users: a grant outlives the person who made it.
 - `cloudflare_connections.grant_id` (`''` for an API token). For a grant,
   `token_encrypted` is the sealed grant id: it never changes while the
@@ -76,7 +77,8 @@ http only on loopback) exists for a fake.
    `{grant_id, account_id?}`, which runs the checks of `connect` (zones,
    account choice, permissions, `checkStrands`) with the grant's token and the
    same answers. A grant is usable only by its user and organization, only
-   while no connection has it, for 15 minutes. Linking it and saving the
+   while it was never linked, for 15 minutes: a repeated or late request can
+   not bring a disconnected or replaced one back. Linking it and saving the
    connection are one transaction.
 
 ## Renewal
@@ -85,28 +87,38 @@ http only on loopback) exists for a fake.
 grant's access token with at least 10 minutes left, renewed otherwise.
 
 - One renewal at a time per grant over all API processes: a 1-minute lease
-  (`renew_owner`, `renew_until`) taken in one statement; others wait for the
-  row to change, at most 20 s. No transaction is held during the request
-  (15 s limit).
+  (`renew_owner`, `renew_until`) taken in one statement, never on a grant that
+  is `revoking`; others wait for `gen` to change, at most 20 s. No transaction
+  is held during the request (15 s limit).
 - The answer is stored under a context of its own (not cancelled with the
-  pass), naming the owner: losing a new refresh token loses the connection.
-  An answer without a refresh token keeps the old one.
-- `invalid_grant`: the connection becomes `unauthorized`, as with a refused
-  token. Every other failure (network, 5xx, 429, `invalid_client`) is retried
-  with the usual backoff and changes no state.
-- A pass whose access token Cloudflare refuses although it has time left
-  renews once and looks again before it calls the connection unauthorized.
+  pass) while `gen` is still the one it was asked with, whoever has the lease
+  by then: losing a new refresh token loses the connection. An answer without
+  a refresh token keeps the old one.
+- `invalid_grant`: if `gen` moved meanwhile, the newer tokens are used; else
+  the connection becomes `unauthorized`, as with a refused token. Every other
+  failure (network, 5xx, 429, `invalid_client`) is retried with the usual
+  backoff and changes no state.
+- A call refused as unauthorized is tried once more with newer tokens: those
+  of a newer `gen`, or a forced renewal while `gen` is the one it used. Only a
+  second refusal counts. This holds for a pass, whose cached domains are read
+  anew then, and for refreshing the domains.
+- `Disconnect` never renews: whether a forced one is allowed depends on the
+  connection's state and on the key, not on Cloudflare being reachable. One
+  under way whose access is refused shows the error, as with a token, and can
+  be forced or connected again.
 - An answer that is lost after Cloudflare used the refresh token up ends the
   connection at the next renewal. Live addresses stay live; the person
   connects again. Accepted.
 
 ## Ending a grant
 
-A grant no connection has (never finished, replaced, disconnected) is swept by
-the worker, 15 minutes after it was made: marked `revoking`, which nobody can
-link any more, revoked at Cloudflare, deleted. A failed revocation is retried
-at each tick for a day, then dropped with a log line. The disconnect's cleanup
-needs the grant first, which holds by itself: the connection goes last.
+The worker's sweep marks a grant `revoking` when it was never linked within 15
+minutes, or was linked over 15 minutes ago and no connection has it (replaced,
+disconnected), and no renewal is under way. From then on nobody links or renews
+it. It is revoked at Cloudflare with its latest refresh token and deleted while
+`gen` is still the one revoked (a late renewal's tokens are revoked next). A
+failed revocation is retried at each tick for a day, then dropped with a log
+line. The same sweep deletes expired flows.
 
 ## Pages
 

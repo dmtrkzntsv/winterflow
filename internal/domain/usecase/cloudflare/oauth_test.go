@@ -683,6 +683,22 @@ func TestOAuthTexts(t *testing.T) {
 	}
 }
 
+func TestTokensAreDroppedLate(t *testing.T) {
+	e := newEnv(t)
+	e.connectOAuth()
+	if n := e.cf.Grants(); n != 1 {
+		t.Fatalf("%d grants", n)
+	}
+	refresh, err := e.uc.d.Box.Open(e.grant(e.conn().GrantID).RefreshEncrypted)
+	e.must(err)
+	ctx, cancel := context.WithCancel(e.ctx())
+	cancel()
+	e.uc.dropTokens(ctx, cf.Tokens{Refresh: refresh})
+	if n := e.cf.Grants(); n != 0 {
+		t.Errorf("%d grants left", n)
+	}
+}
+
 func TestAuthorizeURL(t *testing.T) {
 	e := newEnv(t)
 	a, err := e.uc.StartOAuth(e.ctx(), org1, user1)

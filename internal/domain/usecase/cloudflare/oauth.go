@@ -184,8 +184,11 @@ func (u *UseCase) sealTokens(t cf.Tokens) (access, refresh string, err error) {
 	return access, refresh, err
 }
 
-// dropTokens revokes tokens that are stored nowhere, if it can.
+// dropTokens revokes tokens that are stored nowhere, if it can: also when the
+// caller's time is up, which may be why they are not stored.
 func (u *UseCase) dropTokens(ctx context.Context, t cf.Tokens) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshBound)
+	defer cancel()
 	token := t.Refresh
 	if token == "" {
 		token = t.Access

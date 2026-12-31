@@ -3,6 +3,7 @@ package cloudflare
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -433,6 +434,23 @@ func TestAccessEndedAtCloudflare(t *testing.T) {
 	}
 }
 
+// A dead access may be answered with a plain 403: a refresh renews it, and
+// ends the connection when that changes nothing.
+func TestRefreshTakesForbiddenAsRefused(t *testing.T) {
+	r := newRig(t)
+	r.connectOAuth()
+	r.cf.FailAs("GET /zones", 1, http.StatusForbidden, 10000)
+	r.must(r.uc.RefreshZones(r.ctx(), org1))
+	if g := r.grant(r.conn().GrantID); g.Gen != 2 {
+		t.Errorf("generation %d, want a renewal", g.Gen)
+	}
+	r.cf.FailAs("GET /zones", 2, http.StatusForbidden, 10000)
+	refusedWith(t, r.uc.RefreshZones(r.ctx(), org1), "no longer accepts Winterflow's access")
+	if c := r.conn(); c.State != model.CloudflareConnUnauthorized {
+		t.Errorf("connection = %+v", c)
+	}
+}
+
 // Cloudflare out of order is not the end of the grant.
 func TestRenewalFailsForNow(t *testing.T) {
 	e := newEnv(t)
@@ -655,7 +673,7 @@ func TestOAuthTexts(t *testing.T) {
 	e.connectOAuth()
 	e.cf.Permit(cftest.PermZoneRead, false)
 	err := e.uc.RefreshZones(e.ctx(), org1)
-	refusedWith(t, err, "Winterflow's access to Cloudflare")
+	refusedWith(t, err, "Winterflow's access")
 	for _, text := range []string{err.Error(), errAccessGone, errAccessEnded.Error(), errAccessNotClean.Error(), errAccessNotRead.Error()} {
 		if strings.Contains(text, "API token") {
 			t.Errorf("speaks of a token: %s", text)

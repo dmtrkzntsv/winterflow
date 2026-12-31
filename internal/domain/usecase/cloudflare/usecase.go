@@ -307,12 +307,14 @@ func (u *UseCase) changedOrg(ctx context.Context, orgID string) error {
 	return err
 }
 
-// listZones lists what the token sees, at least one zone.
+// listZones lists what the token sees, at least one zone. A 403 is also
+// cf.ErrForbidden: from a stored access it may mean that it ended.
 func (u *UseCase) listZones(ctx context.Context, token string, oauth bool) ([]cf.Zone, error) {
 	zones, err := u.d.API.Zones(ctx, token)
 	switch {
 	case errors.Is(err, cf.ErrForbidden):
-		return nil, missing(oauth, permZoneRead)
+		m := missing(oauth, permZoneRead)
+		return nil, &refusal{errors.Join(m, cf.ErrForbidden), m.Error()}
 	case err != nil:
 		return nil, askError(ctx, err, oauth)
 	case len(zones) == 0 && oauth:
@@ -537,11 +539,15 @@ func (u *UseCase) RefreshZones(ctx context.Context, orgID string) error {
 		return errNotConnected
 	}
 	oauth := c.GrantID != ""
+	// As in a pass, a 403 counts as refused for an access.
+	refused := func(err error) bool {
+		return errors.Is(err, errTokenRefused) || oauth && errors.Is(err, cf.ErrForbidden)
+	}
 	var zones []cf.Zone
 	token, gen, err := u.bearer(ctx, *c, 0)
 	if err == nil {
 		zones, err = u.listZones(ctx, token, oauth)
-		if oauth && errors.Is(err, errTokenRefused) {
+		if oauth && refused(err) {
 			// Maybe only the access token ended.
 			if token, _, err = u.bearer(ctx, *c, gen); err == nil {
 				zones, err = u.listZones(ctx, token, oauth)
@@ -551,7 +557,7 @@ func (u *UseCase) RefreshZones(ctx context.Context, orgID string) error {
 	if err != nil {
 		err = callError(ctx, err)
 	}
-	if errors.Is(err, errTokenRefused) {
+	if refused(err) {
 		err = refusedText(c)
 		if applied, serr := u.d.Repo.SetConnectionState(ctx, orgID, c.TokenEncrypted, model.CloudflareConnUnauthorized, err.Error()); serr != nil {
 			return serr

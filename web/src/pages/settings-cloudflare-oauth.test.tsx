@@ -85,9 +85,19 @@ describe("connecting with Cloudflare", () => {
   it("still takes an API token", async () => {
     const { user } = renderPage();
     await user.click(await screen.findByRole("button", { name: "Use an API token instead" }));
-    expect(screen.getByLabelText("API token")).toBeInTheDocument();
+    expect(screen.getByLabelText("API token")).toHaveFocus();
     await user.click(screen.getByRole("button", { name: "Connect with Cloudflare instead" }));
     expect(screen.queryByLabelText("API token")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Connect with Cloudflare" })).toHaveFocus();
+  });
+
+  it("keeps the token form while the token is checked", async () => {
+    const { api, user } = renderPage();
+    await user.click(await screen.findByRole("button", { name: "Use an API token instead" }));
+    await user.type(screen.getByLabelText("API token"), "a-token");
+    api.fetchMock.mockImplementationOnce(() => new Promise(() => {}));
+    await user.click(screen.getByRole("button", { name: "Connect" }));
+    expect(await screen.findByRole("button", { name: "Connect with Cloudflare instead" })).toBeDisabled();
   });
 
   it("offers only the token where it is not set up", async () => {
@@ -174,11 +184,27 @@ describe("connected with Cloudflare", () => {
     answer = connection({ auth: "oauth", can_oauth: true });
   });
 
+  it("stays open while Cloudflare is being opened", async () => {
+    answer = connection({ auth: "oauth", can_oauth: true });
+    const { api, user } = renderPage();
+    await user.click(await screen.findByRole("button", { name: "Connect again" }));
+    api.fetchMock.mockImplementationOnce(() => new Promise(() => {}));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Connect with Cloudflare" }));
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("names the button there is when a token is refused", async () => {
+    answer = connection({ can_oauth: true, state: "unauthorized" });
+    renderPage();
+    expect(await screen.findByText(/Connect again to change anything/)).toBeInTheDocument();
+  });
+
   it("connects again in a dialog", async () => {
     const { user } = renderPage("", { [START]: { url: "https://dash.example.com/" } });
     await user.click(await screen.findByRole("button", { name: "Connect again" }));
     const dialog = await screen.findByRole("dialog", { name: "Connect again" });
-    expect(dialog).toHaveTextContent("Choose Example Account again.");
+    expect(dialog).toHaveTextContent("Use Example Account again.");
     await user.click(within(dialog).getByRole("button", { name: "Connect with Cloudflare" }));
     await waitFor(() => expect(leaveTo).toHaveBeenCalled());
   });

@@ -52,9 +52,11 @@ export function useCloudflareReturn(onConnected: () => void | Promise<void>): Cl
         setState({ phase: "choosing", accounts, error: "" });
         return;
       }
-      setState({ phase: "", accounts: [], error: "" });
       toast.success("Cloudflare connected");
+      // Still "checking" while the page reads the connection again: it must
+      // not offer to connect meanwhile.
       await onConnected();
+      setState({ phase: "", accounts: [], error: "" });
     } catch (e) {
       const error = e instanceof Error && e.message ? e.message : "Couldn't connect. Try again.";
       setState((s) => ({ ...s, phase: s.accounts.length > 0 ? "choosing" : "", error }));

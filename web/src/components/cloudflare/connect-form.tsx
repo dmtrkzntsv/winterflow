@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ExternalLink, Info } from "lucide-react";
 import { toast } from "sonner";
 
@@ -33,15 +33,16 @@ export type ConnectFormProps = {
   // onConnected runs once the account is connected and the token is cleared.
   onConnected: () => void | Promise<void>;
   onCancel?: () => void;
-  // onBusyChange says when the token is being checked: a dialog around the
-  // form must not close meanwhile.
+  // onBusyChange says when the token is being checked, or Cloudflare being
+  // opened: a dialog around the form must not close meanwhile.
   onBusyChange?: (busy: boolean) => void;
 };
 
 // ConnectForm takes a Cloudflare API token: how to make one, the token
 // field and, when the token sees several accounts, which one to connect.
 // The token lives in this component's state only, until it is accepted.
-export function ConnectForm({ submitLabel, onConnected, onCancel, onBusyChange }: ConnectFormProps) {
+// focus moves the focus to the field when the form appears.
+export function ConnectForm({ submitLabel, onConnected, onCancel, onBusyChange, focus }: ConnectFormProps & { focus?: boolean }) {
   const id = useId();
   const tokenId = `${id}-token`;
   const [token, setToken] = useState("");
@@ -51,6 +52,9 @@ export function ConnectForm({ submitLabel, onConnected, onCancel, onBusyChange }
   const [busy, setBusy] = useState(false);
   const tokenField = useRef<HTMLInputElement>(null);
   const choosing = accounts.length > 0;
+  useEffect(() => {
+    if (focus) tokenField.current?.focus();
+  }, [focus]);
 
   // useAnother goes back to the token field.
   const useAnother = () => {

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ExternalLink } from "lucide-react";
 
 import { AccountChoice } from "@/components/cloudflare/account-choice";
@@ -15,6 +15,10 @@ import { leaveTo } from "@/lib/leave";
 // token. back is a sign-in the page was opened with: it is finished here.
 export function ConnectAccount({ oauth, back, ...form }: ConnectFormProps & { oauth: boolean; back: CloudflareReturn }) {
   const [byToken, setByToken] = useState(false);
+  const [busy, setBusy] = useState(false);
+  // moved: the button that had the focus made way for another form.
+  const [moved, setMoved] = useState(false);
+  const { onBusyChange } = form;
   if (back.phase === "back" || (back.phase === "checking" && back.accounts.length === 0)) {
     return (
       <p className="flex items-center gap-2 text-sm">
@@ -23,14 +27,31 @@ export function ConnectAccount({ oauth, back, ...form }: ConnectFormProps & { oa
       </p>
     );
   }
-  if (back.phase !== "") return <ChooseAccount back={back} />;
+  if (back.phase !== "") {
+    return (
+      <ChooseAccount
+        back={back}
+        onAgain={() => {
+          setMoved(true);
+          back.clear();
+        }}
+      />
+    );
+  }
   if (!oauth || byToken) {
     return (
       <div className="space-y-5">
         {!oauth && back.error ? <InlineError icon>{back.error}</InlineError> : null}
-        <ConnectForm {...form} />
+        <ConnectForm
+          {...form}
+          focus={moved}
+          onBusyChange={(b) => {
+            setBusy(b);
+            onBusyChange?.(b);
+          }}
+        />
         {oauth ? (
-          <Button type="button" variant="link" className="h-auto p-0" onClick={() => setByToken(false)}>
+          <Button type="button" variant="link" className="h-auto p-0" disabled={busy} onClick={() => setByToken(false)}>
             Connect with Cloudflare instead
           </Button>
         ) : null}
@@ -42,29 +63,42 @@ export function ConnectAccount({ oauth, back, ...form }: ConnectFormProps & { oa
       error={back.error}
       onToken={() => {
         back.clear();
+        setMoved(true);
         setByToken(true);
       }}
       onCancel={form.onCancel}
+      onBusyChange={onBusyChange}
+      focus={moved}
     />
   );
 }
 
-function ChooseAccount({ back }: { back: CloudflareReturn }) {
+function ChooseAccount({ back, onAgain }: { back: CloudflareReturn; onAgain: () => void }) {
   const [accountId, setAccountId] = useState("");
+  // tried is the account back.error is about.
+  const [tried, setTried] = useState("");
   const busy = back.phase === "checking";
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (accountId) void back.connect(accountId);
+    if (!accountId) return;
+    setTried(accountId);
+    void back.connect(accountId);
   };
   return (
     <form onSubmit={submit} className="space-y-5" noValidate>
-      <AccountChoice accounts={back.accounts} value={accountId} onChange={setAccountId} error={back.error} disabled={busy} />
+      <AccountChoice
+        accounts={back.accounts}
+        value={accountId}
+        onChange={setAccountId}
+        error={accountId === tried ? back.error : ""}
+        disabled={busy}
+      />
       <div className="flex flex-wrap gap-2">
         <Button type="submit" disabled={busy || !accountId}>
           {busy ? <Spinner className="size-4" aria-hidden /> : null}
           {busy ? "Checking the account…" : "Connect"}
         </Button>
-        <Button type="button" variant="outline" disabled={busy} onClick={back.clear}>
+        <Button type="button" variant="outline" disabled={busy} onClick={onAgain}>
           Start again
         </Button>
       </div>
@@ -72,7 +106,13 @@ function ChooseAccount({ back }: { back: CloudflareReturn }) {
   );
 }
 
-function SignIn({ error: before, onToken, onCancel }: { error: string; onToken: () => void; onCancel?: () => void }) {
+type SignInProps = Pick<ConnectFormProps, "onCancel" | "onBusyChange"> & { error: string; onToken: () => void; focus: boolean };
+
+function SignIn({ error: before, onToken, onCancel, onBusyChange, focus }: SignInProps) {
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (focus) button.current?.focus();
+  }, [focus]);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState("");
   const error = failed || before;
@@ -89,12 +129,15 @@ function SignIn({ error: before, onToken, onCancel }: { error: string; onToken: 
 
   const go = async () => {
     setBusy(true);
+    onBusyChange?.(true);
     setFailed("");
     try {
       leaveTo(await startSignIn());
     } catch (e) {
       setFailed(e instanceof Error && e.message ? e.message : "Couldn't open Cloudflare. Try again.");
       setBusy(false);
+    } finally {
+      onBusyChange?.(false);
     }
   };
 
@@ -107,7 +150,7 @@ function SignIn({ error: before, onToken, onCancel }: { error: string; onToken: 
       </p>
       {error && !busy ? <InlineError icon>{error}</InlineError> : null}
       <div className="flex flex-wrap gap-2">
-        <Button type="button" disabled={busy} onClick={() => void go()}>
+        <Button ref={button} type="button" disabled={busy} onClick={() => void go()}>
           {busy ? <Spinner className="size-4" aria-hidden /> : <ExternalLink className="size-4" aria-hidden />}
           {busy ? "Opening Cloudflare…" : "Connect with Cloudflare"}
         </Button>

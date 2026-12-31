@@ -166,10 +166,10 @@ export function returnError(code: string): string {
 }
 
 // accessWords are the words for how the account is connected.
-export function accessWords(c: Pick<CloudflareConnection, "auth">) {
+export function accessWords(c: Pick<CloudflareConnection, "auth"> & { can_oauth?: boolean }) {
   return c.auth === "oauth"
     ? { refused: "Cloudflare no longer accepts Winterflow's access.", renew: "Connect again", stored: "access to Cloudflare" }
-    : { refused: "Cloudflare no longer accepts the token.", renew: "Replace the token", stored: "Cloudflare token" };
+    : { refused: "Cloudflare no longer accepts the token.", renew: c.can_oauth ? "Connect again" : "Replace the token", stored: "Cloudflare token" };
 }
 
 export async function refreshDomains(): Promise<void> {

@@ -532,7 +532,8 @@ export default function SettingsCloudflarePage() {
               ) : c.state === "disconnecting" ? (
                 <p className="text-muted-foreground">
                   {/tries again/.test(c.error) ? null : "Winterflow keeps trying. "}
-                  {c.auth === "oauth" ? "If Winterflow's access no longer works, connect again" : "If the token no longer works, replace it"}: that
+                  {c.auth === "oauth" ? "If Winterflow's access" : "If the token"} no longer works,{" "}
+                  {byToken ? "replace it" : "connect again"}: that
                   also stops the disconnect, so disconnect again afterwards.
                 </p>
               ) : null}
@@ -622,7 +623,7 @@ export default function SettingsCloudflarePage() {
         description={
           byToken
             ? `The new token must be for ${accountName} and see every domain in use.`
-            : `Choose ${accountName} again. Winterflow has to see every domain in use.`
+            : `Use ${accountName} again. Winterflow has to see every domain in use.`
         }
         onCloseAutoFocus={closed}
       >

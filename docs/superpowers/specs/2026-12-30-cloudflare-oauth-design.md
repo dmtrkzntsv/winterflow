@@ -134,7 +134,7 @@ line. The same sweep deletes expired flows.
 ## Security
 
 Tokens and the client secret are in no answer, error or log line; tokens are
-sealed under their own purpose. The state, cookie and session checks stop an
+sealed with the same key as the API tokens. The state, cookie and session checks stop an
 attacker from attaching their Cloudflare account to somebody's organization or
 the reverse. The API client is unchanged, so requests still go only to the
 configured API address.

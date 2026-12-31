@@ -23,6 +23,10 @@ of it when nothing uses it any more.
 
 ### 1. Create an API token
 
+Skip this step if the Cloudflare settings page shows **Connect with
+Cloudflare**: you allow access at Cloudflare instead of making a token. The
+button is there where the operator [set it up](#connect-with-cloudflare-instead-of-a-token).
+
 In Cloudflare: **My Profile → API Tokens → Create Token → Create Custom
 Token**. Give it these three permissions:
 
@@ -38,15 +42,16 @@ it: Winterflow can't remove their DNS records without access.
 
 ### 2. Connect the account
 
-In Winterflow: **Settings → Organization → Cloudflare**, paste the token and
-press **Connect**. If the token sees several accounts, pick one. If a
+In Winterflow: **Settings → Organization → Cloudflare**. Press **Connect with
+Cloudflare**, choose the account that has your domains and allow access. Or
+paste the token and press **Connect**. If the token or the access sees several accounts, pick one. If a
 permission is missing, the message names it. A missing Edit permission may only
 show when you publish the first address. If Cloudflare later refuses the token,
-the page says so: live addresses stay live, and **Replace token** lets you go
-on.
+the page says so: live addresses stay live, and **Replace token** (or
+**Connect again**) lets you go on.
 
-Winterflow stores the token encrypted and never sends it to your app servers. It needs
-`ENCRYPTION_KEY` to be set; the installers set it.
+Winterflow stores the token, or the access, encrypted and never sends it to
+your app servers. It needs `ENCRYPTION_KEY` to be set; the installers set it.
 
 ### 3. Publish an app
 
@@ -127,6 +132,54 @@ Tunnels you made by hand keep working; Winterflow does not touch them.
 - Winterflow checks the records again right before it replaces them. A record
   edited at Cloudflare in the moment between that check and the replacement is
   replaced.
+
+- With **Connect with Cloudflare**, the access is renewed about every hour. If
+  Cloudflare's answer to a renewal gets lost on the way, the access may end;
+  live addresses stay live, and the page asks you to connect again.
+
+### Connect with Cloudflare instead of a token
+
+For the operator of a Winterflow that has a public address, such as a hosted
+one. You register one OAuth client in your own Cloudflare account; your users
+then allow access with a click.
+
+1. In Cloudflare, open **Manage Account → OAuth clients** and create a client:
+
+   | Setting               | Value |
+   | --------------------- | ----- |
+   | Redirect URL          | `WEB_URL` followed by `/auth/cloudflare/callback`, for example `https://winterflow.example.com/auth/cloudflare/callback` |
+   | Client authentication | Client Secret Basic |
+   | Grant types           | Authorization Code and Refresh Token |
+   | Scopes                | `argotunnel.read`, `argotunnel.write`, `dns.read`, `dns.write`, `zone.read`, `offline_access` |
+
+2. Set both values for the API (for a standalone Winterflow, for its one
+   process) and restart it:
+
+   ```sh
+   CLOUDFLARE_OAUTH_CLIENT_ID=...
+   CLOUDFLARE_OAUTH_CLIENT_SECRET=...
+   ```
+
+   `install-control-plane.sh` writes the API's environment file anew on every
+   run. Keep these two in a file of their own, readable by root only, and add
+   it with `systemctl edit winterflow-api`:
+
+   ```ini
+   [Service]
+   EnvironmentFile=/etc/winterflow/cloudflare-oauth.env
+   ```
+
+   `WEB_URL` must be an https address without a path. If something is missing,
+   the button does not appear and the log says why.
+
+A new client is private: only members of the Cloudflare account that owns it
+can use it. To open it to everybody, make it public at Cloudflare. That needs a
+name, a logo, a website and a DNS record that proves the domain is yours, and
+cannot be taken back.
+
+Keep the client for as long as somebody is connected through it. Without it the
+access can't be renewed, and publishing stops within about an hour. API tokens
+keep working beside it.
 
 ### What to know about security
 
@@ -291,6 +344,27 @@ Run `unset CF_TOKEN` when you are done.
     ```sh
     cf -i "$API/zones/id-of-the-other-domain/dns_records"
     ```
+
+These need an OAuth client as described
+[above](#connect-with-cloudflare-instead-of-a-token):
+
+16. **Scopes.** Cloudflare's consent page opens and lists tunnels, DNS and
+    zones. If it reports an unknown scope, compare the names with the client's
+    list at Cloudflare; the tunnel ones may be called `cloudflare-tunnel.*`.
+17. **Connect.** After **Allow** the settings page shows the account and its
+    domains. After **Deny** it says that nothing was connected.
+18. **Publish**, as in item 3, with this connection.
+19. **Renewal.** Leave it for more than an hour, then press **Refresh** under
+    Domains, twice in a row. Both work. Do it again after a day.
+20. **Connect again.** Press **Connect again** and allow the same account. Wait
+    20 minutes, in which Winterflow revokes the access it had before, then press
+    **Refresh**. If the page now says that Cloudflare no longer accepts the
+    access, revoking the old one also ends the new one: report it.
+21. **Access removed.** Remove Winterflow's access in your Cloudflare profile,
+    then press **Refresh**. The page asks you to connect again; live addresses
+    stay live.
+22. **Disconnect.** Nothing of Winterflow's remains, and after 20 minutes the
+    access is gone from your Cloudflare profile.
 
 ## By hand
 

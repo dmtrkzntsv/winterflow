@@ -13,7 +13,7 @@ import type { StatusInfo } from "@/lib/status";
 export type CloudflareZone = { id: string; name: string; status: string };
 
 // ConnectionState: "" without a connection; "unauthorized" when Cloudflare
-// refused the token; "disconnecting" while what Winterflow made there is
+// refused the token or the access; "disconnecting" while what Winterflow made there is
 // being removed.
 export type ConnectionState = "" | "active" | "unauthorized" | "disconnecting";
 
@@ -64,6 +64,10 @@ export type CloudflareConnection = {
   publications: Publication[];
   // false without ENCRYPTION_KEY.
   can_connect: boolean;
+  // How the account is connected, "" without a connection.
+  auth: "" | "token" | "oauth";
+  // A person can connect by allowing access at Cloudflare.
+  can_oauth: boolean;
 };
 
 export type PublicationsAnswer = {
@@ -131,6 +135,41 @@ export async function connectAccount(token: string, accountId?: string): Promise
     ...(accountId ? { account_id: accountId } : {}),
   });
   return out?.accounts ?? [];
+}
+
+// startSignIn begins allowing access at Cloudflare and answers the address to
+// open there. It comes back to the settings page with a grant or an error.
+export async function startSignIn(): Promise<string> {
+  return (await post<{ url: string }>("start-oauth")).url;
+}
+
+// connectGrant is connectAccount for the grant a sign-in came back with.
+export async function connectGrant(grantId: string, accountId?: string): Promise<CloudflareAccount[]> {
+  const out = await post<{ accounts?: CloudflareAccount[] } | null>("connect-oauth", {
+    grant_id: grantId,
+    ...(accountId ? { account_id: accountId } : {}),
+  });
+  return out?.accounts ?? [];
+}
+
+// returnError says what a sign-in's error code means.
+export function returnError(code: string): string {
+  switch (code) {
+    case "denied":
+      return "Access wasn't allowed at Cloudflare, so nothing was connected.";
+    case "expired":
+      return "This sign-in took too long, or you started it in another browser or as another user. Try again.";
+    case "no_refresh":
+      return "Connecting with Cloudflare isn't fully set up here: the access would end after a short time. Use an API token instead, or ask whoever runs this Winterflow to allow refresh tokens for its OAuth client.";
+  }
+  return "Cloudflare didn't complete the sign-in. Try again in a moment.";
+}
+
+// accessWords are the words for how the account is connected.
+export function accessWords(c: Pick<CloudflareConnection, "auth">) {
+  return c.auth === "oauth"
+    ? { refused: "Cloudflare no longer accepts Winterflow's access.", renew: "Connect again", stored: "access to Cloudflare" }
+    : { refused: "Cloudflare no longer accepts the token.", renew: "Replace the token", stored: "Cloudflare token" };
 }
 
 export async function refreshDomains(): Promise<void> {

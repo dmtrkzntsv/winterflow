@@ -248,7 +248,7 @@ func (c *sourceCheckout) plan() error {
 		default:
 			same, err := c.holds(name, info, entry)
 			if err == nil && same {
-				if entry.Mode.IsFile() && (info.Mode().Perm()&0o100 != 0) != (entry.Mode == filemode.Executable) {
+				if info.Mode().IsRegular() && (info.Mode().Perm()&0o100 != 0) != (entry.Mode == filemode.Executable) {
 					c.write = append(c.write, sourceWrite{name, true})
 				}
 				continue

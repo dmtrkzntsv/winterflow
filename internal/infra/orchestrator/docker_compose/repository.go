@@ -220,7 +220,8 @@ type versionEntry struct {
 	count int
 }
 
-// sourceEntry is a cached source lock, valid while HEAD is unchanged.
+// sourceEntry is a cached source lock (sha "" for none), valid while HEAD is
+// unchanged.
 type sourceEntry struct{ head, sha string }
 
 func NewRepository(cfg *config.ServerConfig, log *logger.Logger) *Repository {

@@ -228,14 +228,15 @@ func (r *Repository) committedSource(appID, dir string) string {
 		r.versionMu.Lock()
 		e, ok := r.sourceCache[appID]
 		r.versionMu.Unlock()
-		if ok && e.head == head {
-			return e.sha
-		}
-		if lock, ok := gitSourceLock(dir, head); ok {
+		if !ok || e.head != head {
+			lock, _ := gitSourceLock(dir, head)
+			e = sourceEntry{head: head, sha: lock.SHA}
 			r.versionMu.Lock()
-			r.sourceCache[appID] = sourceEntry{head: head, sha: lock.SHA}
+			r.sourceCache[appID] = e
 			r.versionMu.Unlock()
-			return lock.SHA
+		}
+		if e.sha != "" {
+			return e.sha
 		}
 	}
 	lock, _ := readSourceLock(dir)

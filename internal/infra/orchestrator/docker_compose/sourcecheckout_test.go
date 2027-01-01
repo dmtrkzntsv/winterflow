@@ -408,7 +408,19 @@ func TestSourceUpdateModesAndSubmodules(t *testing.T) {
 		}
 	}
 	step(filemode.Executable, 0o100)
+	before, _ := os.Lstat(filepath.Join(src, "link"))
 	step(filemode.Regular, 0)
+	// The same commit again after a cut: what is right is not written again.
+	lock, _ := readSourceLock(filepath.Dir(src))
+	if err := writeCheckoutMark(src, checkoutMark{Base: lock.SHA, Tries: []string{lock.SHA}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.refreshSourceWithoutDeploy("git-app"); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := os.Lstat(filepath.Join(src, "link")); !os.SameFile(before, after) {
+		t.Error("the link was written again")
+	}
 	// The index is the commit's: git sees no change in the files.
 	clone, err := git.PlainOpen(src)
 	if err != nil {
@@ -886,7 +898,7 @@ func TestSourceMovesAtRandom(t *testing.T) {
 		if err := repo.Storer.SetReference(plumbing.NewHashReference(plumbing.HEAD, commit(nil))); err != nil {
 			t.Fatal(err)
 		}
-		own := map[string]string{} // the files that are only the app's
+		own := map[string]string{} // the files that are, or may be, only the app's
 		var log []string
 		for step := range 12 {
 			for _, name := range slices.Sorted(maps.Keys(own)) { // which the user moves away
@@ -912,7 +924,8 @@ func TestSourceMovesAtRandom(t *testing.T) {
 					continue
 				}
 				log = append(log, "app writes "+name)
-				if !slices.ContainsFunc(commits, func(files map[string]string) bool { _, ok := files[name]; return ok }) {
+				// Where one commit has no such file, the app may have made it.
+				if slices.ContainsFunc(commits, func(files map[string]string) bool { _, ok := files[name]; return !ok }) {
 					own[name] = content
 				}
 			}

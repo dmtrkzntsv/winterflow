@@ -185,20 +185,21 @@ func TestConnectedNeverClaimable(t *testing.T) {
 			before := users()
 			app := http.Header{authn.CSRFHeader: {"1"}, "Content-Type": {"application/json"}}
 			account := `{"name":"Eve","email":"eve@example.com","password":"correct horse battery"}`
+			// The only routes that answer without a session.
+			open := map[string]bool{"/_/health": true, "/api/v1/auth/state": true}
 			for _, rt := range APIRoutes() {
 				claims := rt.Path == "/api/v1/auth/register" || rt.Path == "/api/v1/auth/login" ||
 					strings.HasPrefix(rt.Path, "/auth/") || strings.HasPrefix(rt.Path, "/oauth/") ||
 					strings.HasPrefix(rt.Path, "/.well-known/") || strings.HasPrefix(rt.Path, "/api/v1/authserver/") || rt.Path == "/mcp"
 				for _, path := range []string{strings.ReplaceAll(rt.Path, "{provider}", "google"), strings.ReplaceAll(rt.Path, "{provider}", "github")} {
-					if rt.Path == "/api/v1/sse" {
-						continue // behind the session, as below; it would not end
-					}
 					rec := c.do(rt.Method, path, account, app)
 					switch {
 					case claims && rec.Code != http.StatusNotFound:
 						t.Errorf("%s %s = %d, want 404", rt.Method, path, rec.Code)
-					case rec.Code < 400 && rt.Path != "/_/health" && rt.Path != "/api/v1/auth/state":
-						t.Errorf("%s %s = %d without signing in", rt.Method, path, rec.Code)
+					case onConsole(rt) && !open[rt.Path] && rec.Code != http.StatusUnauthorized:
+						t.Errorf("%s %s = %d without signing in, want 401", rt.Method, path, rec.Code)
+					case !onConsole(rt) && rec.Code != http.StatusNotFound:
+						t.Errorf("%s %s = %d, want 404", rt.Method, path, rec.Code)
 					}
 					if len(rec.Result().Cookies()) != 0 {
 						t.Errorf("%s %s set a cookie", rt.Method, path)

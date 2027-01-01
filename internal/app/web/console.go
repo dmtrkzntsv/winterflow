@@ -22,8 +22,9 @@ import (
 const inCloud = "This is managed in Winterflow cloud."
 
 // The routes of a connected server's local API. Whatever is not named here is
-// off, so a new route is too until somebody decides that the agent owns what it
-// changes.
+// off. A new route of a group in consoleTags is on by itself, so the golden file
+// of TestConsoleRoutes is where somebody has to decide whether the agent owns
+// what it changes.
 var (
 	// consoleTags are the groups the agent owns as a whole.
 	consoleTags = map[string]bool{

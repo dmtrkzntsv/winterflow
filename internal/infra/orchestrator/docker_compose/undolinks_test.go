@@ -1,6 +1,7 @@
 package dockercompose
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -358,8 +359,19 @@ func TestFetchGoesToTheAddressOfTheApp(t *testing.T) {
 // An absolute link leads to the same place after a rollback, whether it
 // changed since or not: go-git keeps it as a path from the app's folder.
 func TestRollbackKeepsAbsoluteLinks(t *testing.T) {
-	r := newTestRepo(t)
-	dir := r.appDataDir("git-app")
+	t.Run("absolute data folder", func(t *testing.T) { rollbackKeepsAbsoluteLinks(t, newTestRepo(t)) })
+	t.Run("relative data folder", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		rollbackKeepsAbsoluteLinks(t, newTestRepoIn(t, "data"))
+	})
+}
+
+func rollbackKeepsAbsoluteLinks(t *testing.T, r *Repository) {
+	t.Helper()
+	dir, err := filepath.Abs(r.appDataDir("git-app"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	p := plainPayload(map[string]string{"compose.yml": plainCompose})
 	if _, err := r.saveWithoutDeploy(p); err != nil {
 		t.Fatal(err)
@@ -535,4 +547,89 @@ func TestRefusedSourceHasNothingToPutBack(t *testing.T) {
 			t.Errorf("err = %v", err)
 		}
 	})
+}
+
+// A save writes through an absolute link inside the folder also when the data
+// folder is given as a relative path.
+func TestSaveThroughAnAbsoluteLinkInARelativeDataFolder(t *testing.T) {
+	t.Chdir(t.TempDir())
+	r := newTestRepoIn(t, "data")
+	files := map[string]string{"compose.yml": plainCompose, "run.sh": "one"}
+	if _, err := r.saveWithoutDeploy(plainPayload(files)); err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := filepath.Abs(r.appDataDir("git-app"))
+	writeFileT(t, dir, "real/run", "one")
+	swap(t, filepath.Join(dir, "run.sh"), filepath.Join(dir, "real/run"))
+	files["run.sh"] = "two"
+	if _, err := r.saveWithoutDeploy(plainPayload(files)); err != nil {
+		t.Fatal(err)
+	}
+	wantIn(t, dir, map[string]string{"real/run": "two"})
+}
+
+// A name that the app makes one of another file of the save, before or after
+// that one is written, comes back as the app left it.
+func TestUndoOfANameThatMoved(t *testing.T) {
+	for _, hard := range []bool{false, true} {
+		for _, after := range []bool{false, true} {
+			r, dir, _ := liveApp(t)
+			a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+			writeFileT(t, dir, "a", "a's")
+			writeFileT(t, dir, "real", "b's")
+			swap(t, b, "real")
+			undo, err := r.newSaveUndo("git-app", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := undo.keep("a", "b"); err != nil {
+				t.Fatal(err)
+			}
+			write := func(rel string) {
+				if err := undo.write(rel, 0o644, strings.NewReader("save's "+rel)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			move := func() {
+				swap(t, b, "a")
+				if hard {
+					if err := errors.Join(os.Remove(b), os.Link(a, b)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if !after {
+				move()
+			}
+			write("a")
+			if after {
+				move()
+			}
+			write("b")
+			if err := undo.restore(); err != nil {
+				t.Errorf("hard %v, after %v: %v", hard, after, err)
+			}
+			wantIn(t, dir, map[string]string{"a": "a's", "b": "a's", "real": "b's", undoDirRel: ""})
+		}
+	}
+}
+
+// What the app puts in the place of a file that the save removed is the app's,
+// also when the save writes it by another name.
+func TestUndoOfANameOfARemovedFile(t *testing.T) {
+	r, dir, _ := liveApp(t)
+	writeFileT(t, dir, "a", "a's")
+	swap(t, filepath.Join(dir, "b"), "a")
+	undo, err := r.newSaveUndo("git-app", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(undo.keep("b"), undo.remove("a")); err != nil {
+		t.Fatal(err)
+	}
+	writeFileT(t, dir, "a", "new")
+	if err := undo.writing("b"); err != nil {
+		t.Fatal(err)
+	}
+	wantIn(t, dir, map[string]string{undo.find("b").copy: "new"})
 }

@@ -70,8 +70,13 @@ type keptFile struct {
 // source/. The caller holds the app's file lock.
 func (r *Repository) newSaveUndo(appID string, created bool) (*saveUndo, error) {
 	u := &saveUndo{dir: r.appDataDir(appID), created: created}
-	var err error
-	if u.root, err = os.OpenRoot(u.dir); err != nil {
+	// Absolute, as links are compared with it, and the data folder may not be.
+	dir, err := filepath.Abs(u.dir)
+	if err == nil {
+		u.dir = dir
+		u.root, err = os.OpenRoot(dir)
+	}
+	if err != nil {
 		if !created {
 			u = nil
 		}
@@ -179,14 +184,16 @@ func (u *saveUndo) writing(rel string) error {
 		return err
 	}
 	// Another name of the same file, by a link or a hard link, is written with
-	// it: what it has after this is not the app's any more.
+	// it: what it has after this is not the app's any more. Only those seen as
+	// such are looked at again, as a save can have many files; one that became
+	// another name since is found when its turn comes (refresh).
 	for _, other := range u.files {
-		if other == k || other.touched {
+		if other == k || other.touched || !k.sameAs(other.path, other.info) {
 			continue
 		}
 		if ok, err := u.refresh(other); err != nil {
 			return err
-		} else if ok && (other.path == k.path || !k.moved && k.info != nil && other.info != nil && os.SameFile(k.info, other.info)) {
+		} else if ok && k.sameAs(other.path, other.info) {
 			other.touched = true
 		}
 	}
@@ -199,8 +206,14 @@ func (u *saveUndo) writing(rel string) error {
 	return nil
 }
 
+// sameAs reports whether writing k writes the file info at path too.
+func (k *keptFile) sameAs(path string, info fs.FileInfo) bool {
+	return path == k.path || info != nil && (!k.moved && !k.gone && k.info != nil && os.SameFile(info, k.info) || k.made != nil && os.SameFile(info, k.made))
+}
+
 // refresh copies the file again if the app changed it since. It is not ok when
-// there is a folder now.
+// there is a folder now, or a file that the save wrote by another name: the
+// copy of that one is the app's.
 func (u *saveUndo) refresh(k *keptFile) (ok bool, err error) {
 	path, err := inFolder(u.dir, k.rel)
 	if err != nil {
@@ -209,6 +222,13 @@ func (u *saveUndo) refresh(k *keptFile) (ok bool, err error) {
 	now, _ := u.root.Lstat(path)
 	if path == k.path && (now == nil) == (k.info == nil) && (now == nil || sameFile(now, k.info)) {
 		return true, nil
+	}
+	for _, other := range u.files {
+		// What is there after the save removed a file is the app's.
+		if other.touched && (!other.gone || other.made != nil) && other.sameAs(path, now) {
+			k.path = path
+			return false, nil
+		}
 	}
 	fresh, err := u.copyOf(k.rel)
 	if err != nil || fresh == nil {

@@ -763,6 +763,10 @@ func TestAddPassword(t *testing.T) {
 		"github", "gh-1", ida.ID, "shared@example.test")
 	dbtest.Exec(t, d, dbtest.Rebind(d.Driver, `INSERT INTO user_connected_accounts (provider, external_id, user_id, email) VALUES (?, ?, ?, ?)`),
 		"github", "gh-2", bo.ID, "shared@example.test")
+	// Bo linked a Cloudflare account carrying Ida's address, which
+	// Cloudflare never says is verified: it must not stop Ida below.
+	dbtest.Exec(t, d, dbtest.Rebind(d.Driver, `INSERT INTO user_connected_accounts (provider, external_id, user_id, email) VALUES (?, ?, ?, ?)`),
+		model.ProviderCloudflare, "cf-1", bo.ID, "ida@example.test")
 
 	for _, c := range []struct {
 		user, email string
@@ -772,6 +776,7 @@ func TestAddPassword(t *testing.T) {
 		{ida.ID, "nobody@example.test", model.ErrNotIdentityEmail},
 		{ida.ID, "pat@example.test", model.ErrEmailTaken},
 		{ida.ID, "shared@example.test", model.ErrEmailTaken},
+		{bo.ID, "ida@example.test", model.ErrEmailTaken},
 	} {
 		if err := r.AddPassword(ctx, c.user, c.email, "new-password"); !errors.Is(err, c.want) {
 			t.Errorf("AddPassword(%s) = %v, want %v", c.email, err, c.want)

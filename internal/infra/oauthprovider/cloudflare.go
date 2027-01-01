@@ -64,10 +64,11 @@ func NewCloudflareClientAt(ep CloudflareEndpoints, clientID, clientSecret string
 func (c *CloudflareClient) UsesPKCE() bool { return true }
 
 // TrustsEmail: Cloudflare does not say whether an address is verified, so
-// requiring it would refuse everybody. An address decides nothing here: an
-// identity is found by its subject, one that an account already uses is
-// refused, and a new account needs open registration, where a password
-// account can name any address too.
+// requiring it would refuse everybody. An address never opens an account: an
+// identity is found by its subject, and signing up with an address in use is
+// refused. An unverified one can hold an address nobody uses here yet, as an
+// account made for a member can too; it never keeps an account from setting
+// a first password for its own address (EmailTakenByOther leaves it out).
 func (c *CloudflareClient) TrustsEmail() bool { return true }
 
 // IssuerURL is recorded on Cloudflare identities.

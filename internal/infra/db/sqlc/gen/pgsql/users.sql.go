@@ -54,7 +54,7 @@ SELECT EXISTS (
     SELECT 1 FROM user_credentials c WHERE lower(c.email) = $1::text
     UNION ALL
     SELECT 1 FROM user_connected_accounts a
-    WHERE a.provider <> 'local' AND lower(a.email) = $1::text AND a.user_id <> $2
+    WHERE a.provider NOT IN ('local', 'cloudflare') AND lower(a.email) = $1::text AND a.user_id <> $2
 )
 `
 
@@ -65,7 +65,8 @@ type EmailTakenByOtherParams struct {
 
 // EmailTaken for a user adding a password: a password account's email, or
 // the email another user's linked sign-in provider vouched for (the user's
-// own identities do not count).
+// own identities do not count, nor do Cloudflare's: it never says whether an
+// address is verified, so one must not keep the address's owner out).
 func (q *Queries) EmailTakenByOther(ctx context.Context, arg EmailTakenByOtherParams) (bool, error) {
 	row := q.db.QueryRowContext(ctx, emailTakenByOther, arg.Email, arg.UserID)
 	var exists bool

@@ -63,6 +63,7 @@ export function connectedAppWhere(a: ConnectedApp): string {
 const PROVIDER_NAMES: Record<string, string> = {
   google: "Google",
   github: "GitHub",
+  cloudflare: "Cloudflare",
   apple: "Apple",
   oidc: "Single sign-on",
 };

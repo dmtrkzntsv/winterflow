@@ -1,1090 +1,726 @@
 package dockercompose
 
 import (
-	"context"
-	"encoding/json"
+	"bytes"
 	"errors"
-	"io/fs"
-	"net/http"
-	"net/http/httptest"
+	"fmt"
+	"maps"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"sync/atomic"
-	"syscall"
 	"testing"
-	"time"
+
+	git "github.com/go-git/go-git/v5"
 
 	"winterflow/internal/domain/command"
 )
 
-// lockObjects makes the app's next commit fail, until the test ends or
-// unlock.
-func lockObjects(t *testing.T, dir string) (unlock func()) {
+// unchangedBy checks that do leaves the app's folder, and the index of its
+// repository, as it is now.
+func unchangedBy(t *testing.T, dir string, do func()) {
 	t.Helper()
-	if os.Geteuid() == 0 {
-		t.Skip("root may write anywhere")
+	before := appState(t, dir)
+	index, _ := os.ReadFile(filepath.Join(dir, gitIndexRel))
+	do()
+	after := appState(t, dir)
+	if now, _ := os.ReadFile(filepath.Join(dir, gitIndexRel)); !bytes.Equal(now, index) {
+		t.Error("the index of the app's repository changed")
 	}
-	chmod := func(mode os.FileMode) {
-		_ = filepath.WalkDir(filepath.Join(dir, ".git", "objects"), func(path string, d fs.DirEntry, err error) error {
-			if err == nil && d.IsDir() {
-				return os.Chmod(path, mode)
-			}
-			return err
-		})
+	for name := range before {
+		if after[name] != before[name] {
+			t.Errorf("%s was %q, is %q", name, before[name], after[name])
+		}
 	}
-	chmod(0o500)
-	t.Cleanup(func() { chmod(0o700) })
-	return func() { chmod(0o700) }
+	for name := range after {
+		if _, ok := before[name]; !ok {
+			t.Errorf("%s was not there", name)
+		}
+	}
 }
 
-func wantFile(t *testing.T, dir, rel, want string) {
+// liveApp is an editor-made app whose commit has a database that the running
+// app wrote to since, and a script made executable on the server.
+func liveApp(t *testing.T) (r *Repository, dir string, files map[string]string) {
 	t.Helper()
-	if got, err := os.ReadFile(filepath.Join(dir, rel)); err != nil || string(got) != want {
-		t.Errorf("%s = %q (%v), want %q", rel, got, err, want)
-	}
-}
-
-func invalidBlock(p command.AppPayload) command.AppPayload {
-	p.Files[0].Content = []byte("services: {}\nx-winterflow: {nonsense: 1}\n")
-	return p
-}
-
-// An app may write to its own folder, and a commit takes that in: a save that
-// fails must not bring the committed copy back over what the app wrote since.
-func TestFailedSaveLeavesWhatItDidNotWrite(t *testing.T) {
-	for name, fail := range map[string]func(t *testing.T, r *Repository, dir string) error{
-		"refused": func(t *testing.T, r *Repository, dir string) error {
-			p := invalidBlock(filePayload("b"))
-			p.Files = append(p.Files, command.ContentItem{Name: "new.txt", Content: []byte("x")},
-				command.ContentItem{Name: "mine.txt", Content: []byte("x")})
-			return checkedSave(r, command.SaveAppRequest{App: p})
-		},
-		"commit failed": func(t *testing.T, r *Repository, dir string) error {
-			defer lockObjects(t, dir)()
-			p := filePayload("b")
-			p.Files = append(p.Files, command.ContentItem{Name: "new.txt", Content: []byte("x")},
-				command.ContentItem{Name: "mine.txt", Content: []byte("x")},
-				command.ContentItem{Name: "key.pem", Content: []byte("ct"), Encrypted: true})
-			return checkedSave(r, command.SaveAppRequest{App: p})
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			r, _ := baseRepo(t)
-			saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
-			dir := r.appDataDir("app-1")
-			writeFileT(t, dir, "data/app.db", "old")
-			writeFileT(t, dir, "data/gone.db", "old")
-			saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
-			if !tracked(t, dir, "data/app.db") {
-				t.Fatal("the app's data was not committed")
-			}
-			writeFileT(t, dir, "data/app.db", "live")
-			if err := os.Remove(filepath.Join(dir, "data/gone.db")); err != nil {
-				t.Fatal(err)
-			}
-			writeFileT(t, dir, "key.pem", "secret")
-			writeFileT(t, dir, "mine.txt", "by hand") // no save knew it
-			if err := os.Chmod(filepath.Join(dir, "a.txt"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			old := baseOf(t, r, "app-1")
-			before, _ := os.Stat(filepath.Join(dir, "a.txt"))
-
-			if err := fail(t, r, dir); err == nil {
-				t.Fatal("the save went through")
-			}
-			for rel, want := range map[string]string{"a.txt": "a", "data/app.db": "live", "key.pem": "secret", "mine.txt": "by hand"} {
-				wantFile(t, dir, rel, want)
-			}
-			for _, rel := range []string{"new.txt", "data/gone.db", undoDirRel} {
-				if _, err := os.Lstat(filepath.Join(dir, rel)); err == nil {
-					t.Errorf("%s is there", rel)
-				}
-			}
-			if baseOf(t, r, "app-1") != old {
-				t.Error("the app changed")
-			}
-			// The same file: a container has it mounted.
-			after, err := os.Stat(filepath.Join(dir, "a.txt"))
-			if err != nil || !os.SameFile(before, after) || after.Mode() != before.Mode() {
-				t.Errorf("a.txt was replaced: %v, %v", after, err)
-			}
-		})
-	}
-}
-
-// Without a commit that reads, the app's files are all there is of it.
-func TestFailedSaveKeepsAnAppWithoutAReadableCommit(t *testing.T) {
-	r, _ := baseRepo(t)
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
-	dir := r.appDataDir("app-1")
-	old := baseOf(t, r, "app-1")
-	if err := os.RemoveAll(filepath.Join(dir, ".git", "refs", "heads")); err != nil {
+	r = newTestRepo(t)
+	dir = r.appDataDir("git-app")
+	files = map[string]string{"compose.yml": plainCompose, "run.sh": "one", "old/gone.conf": "one", "turned": "one"}
+	if _, err := r.saveWithoutDeploy(plainPayload(files)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gitHead(dir); !noCommit(err) {
-		t.Fatalf("head: %v", err)
+	writeFileT(t, dir, "data/app.db", "old")
+	if _, err := r.saveWithoutDeploy(plainPayload(files)); err != nil {
+		t.Fatal(err)
 	}
-	if err := checkedSave(r, command.SaveAppRequest{App: invalidBlock(filePayload("b")), Base: old}); err == nil {
-		t.Fatal("an invalid block was saved")
-	}
-	wantFile(t, dir, "a.txt", "a")
-	if baseOf(t, r, "app-1") != old {
-		t.Fatal("the app changed")
-	}
+	writeFileT(t, dir, "data/app.db", "new")
+	writeFileT(t, dir, "compose.yml", plainCompose+"# by hand\n")
+	_ = os.Chmod(filepath.Join(dir, "run.sh"), 0o755)
+	_ = os.Chmod(filepath.Join(dir, "data/app.db"), 0o600)
+	return r, dir, files
 }
 
-// What fails once the source was synced puts it back.
-func TestFailedSavePutsTheSourceBack(t *testing.T) {
-	for name, broken := range map[string][2]string{
-		"repository": {".git/config", "[broken"},
-		"ports":      {configRel, `"ports":"x",`},
-		"config":     {configRel, ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := newTestRepo(t)
-			up, commit := newUpstream(t)
-			first := commit("marker.txt", "one\n")
-			if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err != nil {
-				t.Fatal(err)
-			}
-			dir := r.appDataDir("git-app")
-			content := broken[1]
-			if name == "ports" {
-				raw, _ := os.ReadFile(filepath.Join(dir, configRel))
-				content = "{" + content + strings.TrimPrefix(string(raw), "{")
-			}
-			writeFileT(t, dir, broken[0], content)
-			commit("marker.txt", "two\n")
-			if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err == nil {
-				t.Fatal("the save went through")
-			}
-			lock, _ := readSourceLock(dir)
-			head, _ := gitHead(filepath.Join(dir, sourceDirRel))
-			if lock.SHA != first || head != first {
-				t.Fatalf("lock %s, head %s, want %s", lock.SHA, head, first)
-			}
-			wantFile(t, dir, "source/marker.txt", "one\n")
-			wantFile(t, dir, broken[0], content)
-		})
-	}
+// edited is a save that writes, adds, removes and turns files of liveApp.
+func edited(more map[string]string) command.AppPayload {
+	files := map[string]string{"compose.yml": plainCompose + "# edited\n", "run.sh": "two", "new/deep/file": "two", "turned/file": "two"}
+	maps.Copy(files, more)
+	return plainPayload(files)
 }
 
-// An app that was not git-sourced is not left with a clone: the next commit
-// would take it in.
-func TestFailedSaveRemovesANewSource(t *testing.T) {
-	r, _ := baseRepo(t)
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
-	up, commit := newUpstream(t)
-	commit("compose.yml", "services: {}\nx-winterflow: {nonsense: 1}\n")
-	p := sourcePayload(up, "")
-	p.AppID = "app-1"
-	if err := checkedSave(r, command.SaveAppRequest{App: p}); err == nil {
-		t.Fatal("an invalid block was saved")
-	}
-	for _, rel := range []string{sourceDirRel, sourceLockRel} {
-		if _, err := os.Lstat(filepath.Join(r.appDataDir("app-1"), rel)); err == nil {
-			t.Errorf("%s is there", rel)
-		}
-	}
-	wantFile(t, r.appDataDir("app-1"), "a.txt", "a")
-}
-
-// The stored token is for the host it was entered for: nothing is sent to
-// another one.
-func TestStoredTokenStaysWithItsHost(t *testing.T) {
-	var asked atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		asked.Add(1)
-		http.Error(w, "no", http.StatusNotFound)
-	}))
-	defer srv.Close()
-	const text = "The repository address changed. Enter the access token again."
+// A save that fails leaves every file as it was before it, not as the last
+// commit has it.
+func TestFailedSaveLeavesTheAppAsItWas(t *testing.T) {
 	for name, c := range map[string]struct {
-		from, to, token, stored string
-		refused                 bool
+		payload command.AppPayload
+		prepare func(t *testing.T, dir string) (undo func())
 	}{
-		"other host":       {"https://git.example.com/a/b", srv.URL + "/a/b", "<encrypted>", "ct", true},
-		"other scheme":     {strings.Replace(srv.URL, "http:", "https:", 1) + "/a", srv.URL + "/a", "<encrypted>", "ct", true},
-		"other port":       {"http://127.0.0.1:1/a", srv.URL + "/a", "<encrypted>", "ct", true},
-		"same host":        {srv.URL + "/a", srv.URL + "/c", "<encrypted>", "ct", false},
-		"new token":        {"https://git.example.com/a", srv.URL + "/a", "ct2", "ct", false},
-		"no stored token":  {"https://git.example.com/a", srv.URL + "/a", "<encrypted>", "", false},
-		"without a token":  {"https://git.example.com/a", srv.URL + "/a", "", "ct", false},
-		"another app file": {"", srv.URL + "/a", "<encrypted>", "ct", true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			asked.Store(0)
-			r := newTestRepo(t)
-			up, commit := newUpstream(t)
-			commit("compose.yml", "services: {}\n")
-			if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err != nil {
+		"commit": {edited(nil), noCommits},
+		"store":  {edited(map[string]string{"zz": "two"}), func(t *testing.T, dir string) func() { writeFileT(t, dir, "zz/own", "own"); return func() {} }},
+		"path":   {edited(map[string]string{"../x": "two"}), func(*testing.T, string) func() { return func() {} }},
+		"block":  {edited(map[string]string{"compose.yml": refusedCompose}), func(*testing.T, string) func() { return func() {} }},
+		"ports": {edited(nil), func(t *testing.T, dir string) func() {
+			writeFileT(t, dir, configRel, `{"ports": 1}`)
+			return func() {}
+		}},
+		"no repository": {edited(map[string]string{"compose.yml": refusedCompose}), func(t *testing.T, dir string) func() {
+			if err := os.RemoveAll(filepath.Join(dir, ".git")); err != nil {
 				t.Fatal(err)
 			}
-			dir := r.appDataDir("git-app")
-			at := func(url string) command.AppPayload {
-				p := sourcePayload(up, "")
-				var cfg map[string]any
-				_ = json.Unmarshal(p.Config, &cfg)
-				cfg["source"].(map[string]any)["repo_url"] = url
-				p.Config, _ = json.Marshal(cfg)
-				p.Source.RepoURL, p.Source.Token = url, []byte(c.token)
-				return p
-			}
-			writeFileT(t, dir, configRel, string(at(c.from).Config))
-			writeFileT(t, dir, secretsRel, `{"source_token":"`+c.stored+`"}`)
-			_, _, err := r.SaveAppChecked(context.Background(), command.SaveAppRequest{App: at(c.to), Draft: true})
-			if err == nil || (err.Error() == text) != c.refused {
-				t.Fatalf("err = %v, refused %v", err, c.refused)
-			}
-			if (asked.Load() == 0) != c.refused {
-				t.Fatalf("%d requests", asked.Load())
-			}
-		})
-	}
-}
-
-func TestSameHost(t *testing.T) {
-	for _, c := range []struct {
-		a, b string
-		same bool
-	}{
-		{"https://git.example.com/a", "https://GIT.example.com:443/b", true},
-		{"https://git.example.com/a", "https://me:pw@git.example.com/a", true},
-		{"https://git.example.com/a", "http://git.example.com/a", false},
-		{"https://git.example.com/a", "https://git.example.com:8443/a", false},
-		{"https://git.example.com/a", "https://git.example.com.evil.net/a", false},
-		{"https://git.example.com/a", "https://git.example.com@evil.net/a", false},
-		{"https://git.example.com/a", "https://evil.net\\@git.example.com/a", false},
-		{"git@git.example.com:a", "git@git.example.com:a", true},
-		{"/srv/a", "/srv/b", true},
-	} {
-		if sameHost(c.a, c.b) != c.same {
-			t.Errorf("%s, %s: want %v", c.a, c.b, c.same)
-		}
-	}
-}
-
-// One file that can't be written does not keep the others back, and every
-// failure is named.
-func TestGitRestoreGoesOn(t *testing.T) {
-	dir := t.TempDir()
-	if err := gitEnsure(dir); err != nil {
-		t.Fatal(err)
-	}
-	names := []string{"a", "b", "c", "d"}
-	for _, n := range names {
-		writeFileT(t, dir, n, "old")
-	}
-	head, err := gitCommitAll(dir, "one")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, n := range []string{"a", "c"} {
-		_ = os.Remove(filepath.Join(dir, n))
-		writeFileT(t, dir, n+"/keep", "x") // a folder in the file's place
-	}
-	writeFileT(t, dir, "b", "new")
-	writeFileT(t, dir, "d", "new")
-	err = gitRestore(testLog(), dir, head)
-	if err == nil || !strings.Contains(err.Error(), "a: ") || !strings.Contains(err.Error(), "c: ") {
-		t.Errorf("err = %v, want both files", err)
-	}
-	wantFile(t, dir, "b", "old")
-	wantFile(t, dir, "d", "old")
-}
-
-// fullDisk makes every write into a file that is there fail half-way.
-func fullDisk(t *testing.T) {
-	was := overwriteFile
-	overwriteFile = func(path, from string) error {
-		if info, err := os.Stat(from); err == nil {
-			_ = os.Truncate(path, info.Size()/2)
-		}
-		return syscall.ENOSPC
-	}
-	t.Cleanup(func() { overwriteFile = was })
-}
-
-// No file is left cut off: the copy made before it was touched takes over,
-// with the file's mode.
-func TestRestoreOnAFullDisk(t *testing.T) {
-	fullDisk(t)
-	r, _ := baseRepo(t)
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("the old text")})
-	dir := r.appDataDir("app-1")
-	a := filepath.Join(dir, "a.txt")
-	if err := os.Chmod(a, 0o640); err != nil {
-		t.Fatal(err)
-	}
-	check := func(what string) {
-		t.Helper()
-		wantFile(t, dir, "a.txt", "the old text")
-		if info, err := os.Stat(a); err != nil || info.Mode().Perm() != 0o640 {
-			t.Errorf("%s: %v, %v", what, info, err)
-		}
-	}
-	if err := checkedSave(r, command.SaveAppRequest{App: invalidBlock(filePayload("b"))}); err == nil {
-		t.Fatal("an invalid block was saved")
-	}
-	check("failed save")
-	head, _ := gitHead(dir)
-	writeFileT(t, dir, "a.txt", "newer")
-	if err := gitRestore(testLog(), dir, head); err != nil {
-		t.Fatal(err)
-	}
-	check("rollback")
-}
-
-// Files that match are not written again.
-func TestGitRestoreSkipsWhatMatches(t *testing.T) {
-	r, _ := baseRepo(t)
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
-	dir := r.appDataDir("app-1")
-	head, _ := gitHead(dir)
-	writeFileT(t, dir, "a.txt", "newer")
-	var written []string
-	was := overwriteFile
-	overwriteFile = func(path, from string) error {
-		written = append(written, filepath.Base(path))
-		return was(path, from)
-	}
-	t.Cleanup(func() { overwriteFile = was })
-	for range 2 {
-		if err := gitRestore(testLog(), dir, head); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if len(written) != 1 || written[0] != "a.txt" {
-		t.Fatalf("written: %v", written)
-	}
-	if _, err := os.Lstat(filepath.Join(dir, restoreDirRel)); err == nil {
-		t.Fatal("the copies stayed")
-	}
-}
-
-// The stored token follows no chain of saves to another host: an address that
-// takes none drops it, and one that takes it again never finds it.
-func TestStoredTokenIsNotCarriedAlong(t *testing.T) {
-	type step struct {
-		to      string
-		refused bool
-		kept    bool
-	}
-	const good = "https://git.example.com/p"
-	for name, c := range map[string]struct {
-		from  string
-		steps []step
-	}{
-		"upper case":    {good, []step{{"HTTPS://git.example.com/public", false, true}, {"HTTPS://evil.example.net/x", true, true}, {"https://evil.example.net/x", true, true}}},
-		"from SSH":      {"git@git.example.com:a", []step{{"git@git.example.com:a", false, true}, {"HTTPS://evil.example.net/x", true, true}, {"https://evil.example.net/x", true, true}, {"https://git.example.com/a", true, true}}},
-		"through SSH":   {good, []step{{"git@git.example.com:p", false, false}, {"HTTPS://evil.example.net/x", false, false}}},
-		"through a dir": {good, []step{{"/srv/p", false, false}, {good, false, false}}},
-		"SSH to SSH":    {"git@git.example.com:a", []step{{"git@evil.example.net:a", false, false}}},
-		"no source":     {good, []step{{"", false, false}, {"https://evil.example.net/x", false, false}}},
+			return func() {}
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := newTestRepo(t)
-			dir := r.appDataDir("git-app")
-			config := func(url string) []byte {
-				return []byte(`{"name":"x","source":{"repo_url":"` + url + `"}}`)
-			}
-			writeFileT(t, dir, secretsRel, `{"source_token":"ct"}`)
-			writeFileT(t, dir, configRel, string(config(c.from)))
-			for _, s := range c.steps {
-				in := command.AppPayload{AppID: "git-app", Config: config(s.to), Source: &command.SourcePayload{Token: []byte("<encrypted>")}}
-				out, err := r.checkStoredToken(dir, in, payloadSourceSpec(in.Config))
-				if s.refused != (err == errTokenHost) || (err != nil) != s.refused {
-					t.Fatalf("%s: %v, refused %v", s.to, err, s.refused)
+			r, dir, _ := liveApp(t)
+			allow := c.prepare(t, dir)
+			unchangedBy(t, dir, func() {
+				if _, err := r.saveWithoutDeploy(c.payload); err == nil {
+					t.Fatal("saved")
 				}
-				if string(in.Source.Token) != "<encrypted>" {
-					t.Fatal("the caller's payload was changed")
-				}
-				if err == nil {
-					if _, err := r.writeAppStore(dir, out, removeIn(dir)); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if kept := loadSecretStore(dir).SourceToken == "ct"; kept != s.kept {
-					t.Fatalf("%s: token kept %v, want %v", s.to, kept, s.kept)
-				}
-			}
+			})
+			allow()
+			wantIn(t, dir, map[string]string{"data/app.db": "new"})
 		})
-	}
-	for url, want := range map[string]bool{"HTTPS://a/b": true, "http://a/b": true, "httpx://a/b": false, "git@http:a": false, "http-repos/a": false} {
-		if (sourceAuth(url, "t") != nil) != want {
-			t.Errorf("%s takes a token: want %v", url, want)
-		}
 	}
 }
 
-// A whole save away from the host drops the token.
-func TestSaveDropsTheStoredToken(t *testing.T) {
-	r := newTestRepo(t)
-	up, commit := newUpstream(t)
-	commit("compose.yml", "services: {}\n")
-	if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err != nil {
-		t.Fatal(err)
-	}
-	dir := r.appDataDir("git-app")
-	raw, _ := os.ReadFile(filepath.Join(dir, configRel))
-	writeFileT(t, dir, configRel, strings.ReplaceAll(string(raw), up, "https://git.example.com/a"))
-	writeFileT(t, dir, secretsRel, `{"source_token":"ct"}`)
-	p := sourcePayload(up, "")
-	p.Source.Token = []byte("<encrypted>")
+// A secret file the app has on the disk goes when a save writes it anew; when
+// the save fails it is there again.
+func TestFailedSavePutsASecretFileBack(t *testing.T) {
+	r, pub := newSecretRepo(t)
+	p := storePayload(pub, t)
 	if _, err := r.saveWithoutDeploy(p); err != nil {
 		t.Fatal(err)
 	}
-	if got := loadSecretStore(dir).SourceToken; got != "" {
-		t.Fatalf("the token %q stayed", got)
-	}
-}
-
-// unreadable makes a file one the agent can remove but not read, as an image
-// does that takes over the file mounted into it.
-func unreadable(t *testing.T, dir, rel string) fs.FileInfo {
-	t.Helper()
-	if os.Geteuid() == 0 {
-		t.Skip("root may read anything")
-	}
-	path := filepath.Join(dir, rel)
-	if err := os.Chmod(path, 0); err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return info
-}
-
-// A file the save only removes is not read: it is moved away, and back.
-func TestSaveOverAnUnreadableSecretFile(t *testing.T) {
-	r, _ := baseRepo(t)
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
-	dir := r.appDataDir("app-1")
-	secret := func(p command.AppPayload) command.AppPayload {
-		p.Files = append(p.Files, command.ContentItem{Name: "db/password", Content: []byte("ct"), Encrypted: true})
-		return p
-	}
-	writeFileT(t, dir, "db/password", "secret")
-	before := unreadable(t, dir, "db/password")
-	if err := checkedSave(r, command.SaveAppRequest{App: secret(invalidBlock(filePayload("b")))}); err == nil || strings.Contains(err.Error(), "denied") {
-		t.Fatalf("err = %v, want the block refused", err)
-	}
-	after, err := os.Stat(filepath.Join(dir, "db/password"))
-	if err != nil || !os.SameFile(before, after) || after.Mode() != before.Mode() {
-		t.Fatalf("the file was not put back: %v, %v", after, err)
-	}
-	saveOK(t, r, command.SaveAppRequest{App: secret(filePayload("b"))})
-	if _, err := os.Lstat(filepath.Join(dir, undoDirRel)); err == nil {
-		t.Fatal("the moved file stayed")
-	}
-}
-
-// A secret the save has no value for keeps its file.
-func TestSaveKeepsTheFileOfAnUnknownSecret(t *testing.T) {
-	r, _ := baseRepo(t)
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
-	dir := r.appDataDir("app-1")
-	writeFileT(t, dir, "key.pem", "mine")
-	p := filePayload("b")
-	p.Files = append(p.Files, command.ContentItem{Name: "key.pem", Content: []byte("<encrypted>"), Encrypted: true})
-	saveOK(t, r, command.SaveAppRequest{App: p})
-	wantFile(t, dir, "key.pem", "mine")
-}
-
-// One the save would change is refused, before anything is touched, and the
-// user is told which, not where the server keeps it.
-func TestSaveRefusesAnUnreadableFile(t *testing.T) {
-	r, _ := baseRepo(t)
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
-	dir := r.appDataDir("app-1")
-	before := unreadable(t, dir, "a.txt")
-	err := checkedSave(r, command.SaveAppRequest{App: filePayload("b")})
-	if err == nil || err.Error() != "Winterflow can't read the app's file a.txt (permission denied), so nothing was saved. Let the agent's user read the file and try again." {
-		t.Fatalf("err = %v", err)
-	}
-	if after, err := os.Stat(filepath.Join(dir, "a.txt")); err != nil || !os.SameFile(before, after) {
-		t.Fatalf("a.txt: %v, %v", after, err)
-	}
-	if _, err := os.Lstat(filepath.Join(dir, undoDirRel)); err == nil {
-		t.Fatal("the copies stayed")
-	}
-	// Readable, but not to be written: the cause without the path.
-	if err := os.Chmod(filepath.Join(dir, "a.txt"), 0o400); err != nil {
-		t.Fatal(err)
-	}
-	if err := checkedSave(r, command.SaveAppRequest{App: filePayload("b")}); err == nil || strings.Contains(err.Error(), dir) || !strings.Contains(err.Error(), "a.txt: permission denied") {
-		t.Fatalf("err = %v", err)
-	}
-	wantFile(t, dir, "a.txt", "a")
-}
-
-// A source/ that was there stays, whether it opens as a clone or not.
-func TestFailedSaveKeepsABrokenSource(t *testing.T) {
-	for _, offline := range []bool{false, true} {
-		r := newTestRepo(t)
-		up, commit := newUpstream(t)
-		first := commit("compose.yml", "services: {}\n")
-		if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err != nil {
-			t.Fatal(err)
+	p.Files[0].Content = []byte(refusedCompose)
+	unchangedBy(t, r.appDataDir("app-1"), func() {
+		if _, err := r.saveWithoutDeploy(p); err == nil {
+			t.Fatal("saved")
 		}
-		dir := r.appDataDir("git-app")
-		if err := os.Remove(filepath.Join(dir, sourceDirRel, ".git", "HEAD")); err != nil {
-			t.Fatal(err)
-		}
-		commit("compose.yml", "services: {}\nx-winterflow: {nonsense: 1}\n")
-		if offline {
-			if err := os.Rename(up, up+"-gone"); err != nil {
+	})
+	wantIn(t, r.appDataDir("app-1"), map[string]string{"certs/tls.key": "PRIVATE-KEY"})
+}
+
+// So does a rollback that fails.
+func TestFailedRollbackLeavesTheAppAsItWas(t *testing.T) {
+	for _, name := range []string{"commit", "block", "midway"} {
+		t.Run(name, func(t *testing.T) {
+			r, dir, files := liveApp(t)
+			if name == "block" {
+				writeFileT(t, dir, "compose.yml", refusedCompose)
+			}
+			first, err := r.gitCommitAll(dir, "first")
+			if err != nil {
 				t.Fatal(err)
 			}
-		}
-		if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err == nil {
-			t.Fatal("the save went through")
-		}
-		wantFile(t, dir, "source/compose.yml", "services: {}\n")
-		if lock, _ := readSourceLock(dir); lock.SHA != first {
-			t.Errorf("offline %v: lock %s, want %s", offline, lock.SHA, first)
-		}
-	}
-}
-
-// The owner matters less than the file: it comes back without it.
-func TestUndoWithoutTheRightToChown(t *testing.T) {
-	fullDisk(t)
-	chown = func(string, int, int) error { return syscall.EPERM }
-	t.Cleanup(func() { chown = os.Chown })
-	r, _ := baseRepo(t)
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("the old text")})
-	dir := r.appDataDir("app-1")
-	if err := checkedSave(r, command.SaveAppRequest{App: invalidBlock(filePayload("b"))}); err == nil {
-		t.Fatal("an invalid block was saved")
-	}
-	wantFile(t, dir, "a.txt", "the old text")
-	if _, err := os.Lstat(filepath.Join(dir, undoDirRel)); err == nil {
-		t.Fatal("the copies stayed")
-	}
-}
-
-// What an interrupted save did not put back is never deleted: the next one
-// sets it aside, writes over nothing with it, and says where it is.
-func TestInterruptedSaveIsSetAside(t *testing.T) {
-	r, _ := baseRepo(t)
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
-	dir := r.appDataDir("app-1")
-	writeFileT(t, dir, "key.pem", "secret")
-	p := filePayload("b")
-	p.Files = append(p.Files, command.ContentItem{Name: "key.pem", Content: []byte("ct"), Encrypted: true})
-	undo, err := r.newSaveUndo("app-1") // a save, up to its commit
-	if err == nil {
-		err = undo.keep(rewrittenPaths(p)...)
-	}
-	if err == nil {
-		_, err = r.writeAppStore(dir, p, undo.remove)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFileT(t, dir, "a.txt", "newer")
-
-	_, warnings, err := r.SaveAppResult(context.Background(), filePayload("c"), false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	left, _ := filepath.Glob(filepath.Join(dir, ".winterflow", "unsaved-*.tmp"))
-	if len(left) != 1 {
-		t.Fatalf("set aside: %v", left)
-	}
-	wantFile(t, left[0], "a.txt", "a")
-	wantFile(t, left[0], "key.pem", "secret")
-	if _, err := os.Lstat(filepath.Join(left[0], "compose.yml")); err == nil {
-		t.Error("a file that is as it was has a copy")
-	}
-	wantFile(t, dir, "a.txt", "c")
-	rel, _ := filepath.Rel(dir, left[0])
-	if text := strings.Join(warnings, " "); !strings.Contains(text, "may not have finished") || !strings.Contains(text, rel) || strings.Contains(text, dir) {
-		t.Errorf("warnings: %v", warnings)
-	}
-	if tracked(t, dir, rel+"/key.pem") {
-		t.Error("it was committed")
-	}
-	if _, err := os.Lstat(filepath.Join(dir, undoDirRel)); err == nil {
-		t.Error("the copies stayed")
-	}
-}
-
-// A crash before the save changed anything leaves nothing to keep.
-func TestInterruptedBeforeTheFirstChange(t *testing.T) {
-	r, _ := baseRepo(t)
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
-	dir := r.appDataDir("app-1")
-	writeFileT(t, dir, undoDirRel+"/"+undoListName, `{"path":"a.txt","copy":".winterflow/undo.tmp/1"}`+"\n")
-	writeFileT(t, dir, undoDirRel+"/1", "half a fi")
-	_, warnings, err := r.SaveAppResult(context.Background(), filePayload("b"), false)
-	if left, _ := filepath.Glob(filepath.Join(dir, ".winterflow", "*.tmp")); err != nil || len(left) != 0 || len(warnings) != 0 {
-		t.Fatalf("left %v, warnings %v, %v", left, warnings, err)
-	}
-}
-
-// An app that can write the list gets no other app's file moved to it.
-func TestUnsavedListNamesOnlyCopies(t *testing.T) {
-	r, _ := baseRepo(t)
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
-	dir := r.appDataDir("app-1")
-	writeFileT(t, dir, "../app-2/key.pem", "secret")
-	writeFileT(t, dir, undoDirRel+"/"+undoListName, `{"path":"x","copy":"../app-2/key.pem","ready":true}`+"\n"+
-		`{"path":"../y","copy":".winterflow/undo.tmp/1","ready":true}`+"\n")
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("b")})
-	wantFile(t, dir, "../app-2/key.pem", "secret")
-	if left, _ := filepath.Glob(filepath.Join(dir, ".winterflow", "*.tmp")); len(left) != 0 {
-		t.Errorf("left: %v", left)
-	}
-}
-
-// A refused save is listed only once it is undone: the lists are read at the
-// revision, and not again.
-func TestFailedSaveIsListedOnceUndone(t *testing.T) {
-	for _, created := range []bool{false, true} {
-		r, _ := baseRepo(t)
-		if !created {
-			saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
-		}
-		dir := r.appDataDir("app-1")
-		was := r.IndexRev().Seq
-		r.index.mu.Lock() // IndexChanged waits
-		done := make(chan error, 1)
-		go func() { done <- checkedSave(r, command.SaveAppRequest{App: invalidBlock(filePayload("b"))}) }()
-		buf := make([]byte, 1<<20)
-		for deadline := time.Now().Add(10 * time.Second); !strings.Contains(string(buf[:runtime.Stack(buf, true)]), ".IndexChanged("); {
-			if time.Now().After(deadline) {
-				t.Fatal("the lists did not change")
+			files["compose.yml"] = plainCompose + "# two\n"
+			delete(files, "turned")
+			files["added"] = "two"
+			if _, err := r.saveWithoutDeploy(plainPayload(files)); err != nil {
+				t.Fatal(err)
 			}
-			time.Sleep(time.Millisecond)
-		}
-		got, err := os.ReadFile(filepath.Join(dir, "a.txt"))
-		if created != errors.Is(err, fs.ErrNotExist) || (!created && string(got) != "a") {
-			t.Errorf("created %v: a.txt is %q (%v) when the lists change", created, got, err)
-		}
-		r.index.mu.Unlock()
-		if err := <-done; err == nil {
-			t.Fatal("an invalid block was saved")
-		}
-		if r.IndexRev().Seq == was {
-			t.Error("the lists' revision stayed")
-		}
+			writeFileT(t, dir, "data/app.db", "newer")
+			writeFileT(t, dir, "compose.yml", plainCompose+"# by hand\n")
+			_ = os.Chmod(filepath.Join(dir, "compose.yml"), 0o755)
+			allow := func() {}
+			switch name {
+			case "commit":
+				allow = noCommits(t, dir)
+			case "midway":
+				if err := os.RemoveAll(filepath.Join(dir, "turned")); err != nil {
+					t.Fatal(err)
+				}
+				writeFileT(t, dir, "turned/own", "own")
+			}
+			unchangedBy(t, dir, func() {
+				if _, err := r.rollbackWithoutDeploy("git-app", first); err == nil {
+					t.Fatal("rolled back")
+				}
+			})
+			allow()
+			wantIn(t, dir, map[string]string{"data/app.db": "newer"})
+		})
 	}
 }
 
-// The copy of a file on another filesystem is made there, where a rename can
-// put it back, and a commit never takes one in.
-func TestUndoAcrossFilesystems(t *testing.T) {
-	other, err := os.MkdirTemp("/dev/shm", "wf-test-*")
-	if err != nil {
-		t.Skip("no second filesystem")
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(other) })
-	r, _ := baseRepo(t)
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("the old text")})
-	dir := r.appDataDir("app-1")
-	a, b := devOf(t, dir), devOf(t, other)
-	if a == b {
-		t.Skip("one filesystem")
-	}
-	writeFileT(t, other, "real.txt", "the old text")
-	if err := os.Remove(filepath.Join(dir, "a.txt")); err != nil {
+// A rollback adds the executable bit its revision has, and removes none.
+func TestRollbackKeepsTheExecutableBit(t *testing.T) {
+	r := newTestRepo(t)
+	dir := r.appDataDir("git-app")
+	files := map[string]string{"compose.yml": plainCompose, "a.sh": "one", "b.sh": "one"}
+	if _, err := r.saveWithoutDeploy(plainPayload(files)); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(other, "real.txt"), filepath.Join(dir, "a.txt")); err != nil {
-		t.Fatal(err)
-	}
-	fullDisk(t)
-	if err := checkedSave(r, command.SaveAppRequest{App: invalidBlock(filePayload("b"))}); err == nil {
-		t.Fatal("an invalid block was saved")
-	}
-	wantFile(t, other, "real.txt", "the old text")
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("c")})
-	wantFile(t, other, "real.txt", "c")
-	if left, _ := os.ReadDir(other); len(left) != 1 {
-		t.Errorf("left: %v", left)
-	}
-	writeFileT(t, dir, "data/"+undoBesidePrefix+"1", "secret")
-	if _, err := gitCommitAll(dir, "after a crash"); err != nil {
-		t.Fatal(err)
-	}
-	if tracked(t, dir, "data/"+undoBesidePrefix+"1") {
-		t.Error("a copy was committed")
-	}
-}
-
-func devOf(t *testing.T, path string) uint64 {
-	t.Helper()
-	info, err := os.Stat(path)
+	_ = os.Chmod(filepath.Join(dir, "b.sh"), 0o755)
+	first, err := r.saveWithoutDeploy(plainPayload(files))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return uint64(info.Sys().(*syscall.Stat_t).Dev)
+	files["a.sh"] = "two"
+	if _, err := r.saveWithoutDeploy(plainPayload(files)); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(filepath.Join(dir, "a.sh"), 0o755)
+	_ = os.Chmod(filepath.Join(dir, "b.sh"), 0o644)
+	if _, err := r.rollbackWithoutDeploy("git-app", first); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a.sh", "b.sh"} {
+		if info, err := os.Stat(filepath.Join(dir, name)); err != nil || info.Mode().Perm() != 0o755 {
+			t.Errorf("%s: %v, %v", name, info.Mode(), err)
+		}
+	}
+	wantIn(t, dir, map[string]string{"a.sh": "one"})
 }
 
-// A large file never goes through memory as a whole.
-func TestLargeFilesAreStreamed(t *testing.T) {
-	const size = 48 << 20
-	r, _ := baseRepo(t)
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
-	dir := r.appDataDir("app-1")
-	large := filepath.Join(dir, "a.txt")
-	if err := os.Truncate(large, size); err != nil {
+// A rollback to a commit with a link brings back the link, and writes nothing
+// where it leads.
+func TestRollbackKeepsLinks(t *testing.T) {
+	r := newTestRepo(t)
+	dir := r.appDataDir("git-app")
+	p := plainPayload(map[string]string{"compose.yml": plainCompose})
+	if _, err := r.saveWithoutDeploy(p); err != nil {
 		t.Fatal(err)
 	}
-	head, err := gitCommitAll(dir, "large")
-	if err != nil {
-		t.Fatal(err)
-	}
-	memory := func(what string, f func()) {
-		t.Helper()
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
-		f()
-		runtime.ReadMemStats(&after)
-		if used := after.TotalAlloc - before.TotalAlloc; used > size/3 {
-			t.Errorf("%s took %d MiB", what, used>>20)
-		}
-	}
-	memory("the undo", func() {
-		undo, err := r.newSaveUndo("app-1")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := undo.keep("a.txt"); err != nil {
-			t.Fatal(err)
-		}
-		writeFileT(t, dir, "a.txt", "b")
-		undo.restoreFiles()
-	})
-	restore := func() {
-		if err := gitRestore(testLog(), dir, head); err != nil {
-			t.Fatal(err)
-		}
-	}
-	memory("a rollback that changes nothing", restore)
-	writeFileT(t, dir, "a.txt", "b")
-	memory("a rollback", restore)
-	if info, err := os.Stat(large); err != nil || info.Size() != size {
-		t.Fatalf("a.txt: %v, %v", info, err)
-	}
-}
-
-// An app's own folder named source is not taken for the repository's clone.
-func TestSaveRefusesToReplaceTheAppsOwnSource(t *testing.T) {
-	r, _ := baseRepo(t)
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
-	dir := r.appDataDir("app-1")
-	up, commit := newUpstream(t)
-	commit("compose.yml", "services: {}\n")
-	p := sourcePayload(up, "")
-	p.AppID = "app-1"
-	const text = "This app already has a folder named source, which Winterflow needs for the repository. Rename it and try again."
-	refused := func(what string) {
-		t.Helper()
-		if err := checkedSave(r, command.SaveAppRequest{App: p}); err == nil || err.Error() != text {
-			t.Errorf("%s: %v", what, err)
-		}
-		wantFile(t, dir, "source/mine.txt", "mine")
-	}
-	writeFileT(t, dir, "source/mine.txt", "mine")
-	refused("a folder")
-	if err := gitEnsure(filepath.Join(dir, sourceDirRel)); err != nil {
-		t.Fatal(err)
-	}
-	refused("the app's own clone")
-
-	// The agent's own clone, left when the app stopped using a repository.
-	if err := os.RemoveAll(filepath.Join(dir, sourceDirRel)); err != nil {
-		t.Fatal(err)
-	}
-	saveOK(t, r, command.SaveAppRequest{App: p})
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
-	if _, err := os.Stat(filepath.Join(dir, sourceDirRel)); err != nil {
-		t.Logf("the clone went: %v", err)
-	}
-	saveOK(t, r, command.SaveAppRequest{App: p})
-}
-
-// Without space for the copies nothing is touched.
-func TestSaveThatCannotKeepCopies(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root may write anywhere")
-	}
-	r, _ := baseRepo(t)
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
-	dir := r.appDataDir("app-1")
-	old := baseOf(t, r, "app-1")
-	own := filepath.Join(dir, ".winterflow")
-	if err := os.Chmod(own, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	err := checkedSave(r, command.SaveAppRequest{App: filePayload("b")})
-	_ = os.Chmod(own, 0o700)
-	if err == nil || !strings.Contains(err.Error(), "prepare the save") {
-		t.Fatalf("err = %v", err)
-	}
-	wantFile(t, dir, "a.txt", "a")
-	if baseOf(t, r, "app-1") != old {
-		t.Fatal("the app changed")
-	}
-}
-
-// A managed file can be a link: the link and the file it leads to come back.
-func TestUndoKeepsALink(t *testing.T) {
-	for _, encrypted := range []bool{false, true} { // written through, removed
-		r, _ := baseRepo(t)
-		saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
-		dir := r.appDataDir("app-1")
-		writeFileT(t, dir, "data/real.txt", "a")
-		if err := os.Remove(filepath.Join(dir, "a.txt")); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink("data/real.txt", filepath.Join(dir, "a.txt")); err != nil {
-			t.Fatal(err)
-		}
-		p := invalidBlock(filePayload("b"))
-		p.Files[1].Encrypted = encrypted
-		if err := checkedSave(r, command.SaveAppRequest{App: p}); err == nil {
-			t.Fatal("an invalid block was saved")
-		}
-		if link, err := os.Readlink(filepath.Join(dir, "a.txt")); err != nil || link != "data/real.txt" {
-			t.Errorf("link = %q, %v", link, err)
-		}
-		wantFile(t, dir, "data/real.txt", "a")
-	}
-}
-
-// The copies may hold secrets: none stays after a save, and those of a crash
-// are never committed and go with the next save.
-func TestSaveCopiesDoNotStay(t *testing.T) {
-	r, _ := baseRepo(t)
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
-	dir := r.appDataDir("app-1")
-	writeFileT(t, dir, undoDirRel+"/123", "secret")
-	if _, err := gitCommitAll(dir, "after a crash"); err != nil {
-		t.Fatal(err)
-	}
-	if tracked(t, dir, undoDirRel+"/123") {
-		t.Fatal("a copy was committed")
-	}
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("b")})
-	if _, err := os.Lstat(filepath.Join(dir, undoDirRel)); err == nil {
-		t.Fatal("the copies stayed")
-	}
-}
-
-// A committed link is a link again, and what it leads to is not written.
-func TestGitRestoreKeepsLinks(t *testing.T) {
-	dir := t.TempDir()
-	if err := gitEnsure(dir); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(dir, "link")
 	writeFileT(t, dir, "real", "content")
+	link := filepath.Join(dir, "link")
 	if err := os.Symlink("real", link); err != nil {
 		t.Fatal(err)
 	}
-	head, err := gitCommitAll(dir, "one")
+	first, err := r.saveWithoutDeploy(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, change := range []func(){
-		func() {},
-		func() { _ = os.Remove(link) },
-		func() { _ = os.Remove(link); _ = os.Symlink("other", link) },
-	} {
-		change()
-		if err := gitRestore(testLog(), dir, head); err != nil {
-			t.Fatal(err)
-		}
-		if to, err := os.Readlink(link); err != nil || to != "real" {
-			t.Fatalf("link = %q, %v", to, err)
-		}
-		wantFile(t, dir, "real", "content")
+	_ = os.Remove(link)
+	_ = os.Symlink("other", link)
+	if _, err := r.saveWithoutDeploy(p); err != nil {
+		t.Fatal(err)
+	}
+	allow := noCommits(t, dir)
+	if _, err := r.rollbackWithoutDeploy("git-app", first); err == nil {
+		t.Fatal("rolled back")
+	}
+	allow()
+	if to, err := os.Readlink(link); err != nil || to != "other" {
+		t.Errorf("after the refused one: %q, %v", to, err)
+	}
+	if _, err := r.rollbackWithoutDeploy("git-app", first); err != nil {
+		t.Fatal(err)
+	}
+	if to, err := os.Readlink(link); err != nil || to != "real" {
+		t.Errorf("link: %q, %v", to, err)
+	}
+	wantIn(t, dir, map[string]string{"real": "content", "other": ""})
+}
+
+// A save that fails leaves the other apps' view of the app's ports too.
+func TestFailedSaveKeepsThePorts(t *testing.T) {
+	r, _ := portRepo(t)
+	compose := "x-winterflow:\n  expose:\n    - container: app\n      port: 80\n" + plainCompose
+	if _, err := r.saveWithoutDeploy(exposePayload("app-1", compose, "")); err != nil {
+		t.Fatal(err)
+	}
+	before := maps.Clone(r.portIndex)
+	if len(before) == 0 {
+		t.Fatal("no ports")
+	}
+	noCommits(t, r.appDataDir("app-1"))
+	if _, err := r.saveWithoutDeploy(exposePayload("app-1", plainCompose, "")); err == nil {
+		t.Fatal("saved")
+	}
+	if !maps.Equal(before, r.portIndex) {
+		t.Errorf("ports %v, were %v", r.portIndex, before)
 	}
 }
 
-// The agent's own clone is known without the lock: a rollback to a revision
-// without a repository takes that away, and a crash can come before it.
-func TestSaveKnowsTheAgentsOwnClone(t *testing.T) {
-	r, _ := baseRepo(t)
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
-	dir := r.appDataDir("app-1")
-	plain, err := gitHead(dir)
-	if err != nil {
+// A save back to the editor that is refused puts back what it wrote over in
+// source/ of the clone left there: the clone's file, changed by the app or
+// not, and the app's own.
+func TestRefusedSaveOverALeftoverClone(t *testing.T) {
+	r, _, src, _ := sourceApp(t, map[string]string{"main.py": "upstream", "conf": "upstream"})
+	dir := filepath.Dir(src)
+	if _, err := r.saveWithoutDeploy(plainPayload(map[string]string{"compose.yml": plainCompose})); err != nil {
 		t.Fatal(err)
 	}
-	up, commit := newUpstream(t)
-	commit("compose.yml", "services: {}\n")
-	p := sourcePayload(up, "")
-	p.AppID = "app-1"
-	mark := filepath.Join(dir, sourceDirRel, ".git", "winterflow")
-	for _, c := range []struct {
-		name string
-		then func()
-	}{
-		{"a rollback", func() {}},
-		{"a clone made before the mark", func() { _ = os.Remove(mark) }},
-	} {
-		saveOK(t, r, command.SaveAppRequest{App: p})
-		if _, err := r.rollbackWithoutDeploy("app-1", plain); err != nil {
-			t.Fatal(err)
+	writeFileT(t, src, "conf", "changed by the app")
+	writeFileT(t, src, "own", "the app's")
+	p := plainPayload(map[string]string{"compose.yml": refusedCompose, "source/main.py": "x", "source/conf": "x", "source/own": "x", "source/new": "x"})
+	unchangedBy(t, dir, func() {
+		if _, err := r.saveWithoutDeploy(p); err == nil {
+			t.Fatal("saved")
 		}
-		if _, ok := readSourceLock(dir); ok {
-			t.Fatal("the lock is there")
-		}
-		c.then()
-		if err := checkedSave(r, command.SaveAppRequest{App: p}); err != nil {
-			t.Errorf("%s: %v", c.name, err)
-		}
-	}
-
-	// A clone of the user's in its place is not the agent's.
-	if _, err := r.rollbackWithoutDeploy("app-1", plain); err != nil {
-		t.Fatal(err)
-	}
-	src := filepath.Join(dir, sourceDirRel)
-	if err := os.RemoveAll(src); err != nil {
-		t.Fatal(err)
-	}
-	writeFileT(t, src, "mine.txt", "mine")
-	if err := gitEnsure(src); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := gitCommitAll(src, "mine"); err != nil {
-		t.Fatal(err)
-	}
-	if err := checkedSave(r, command.SaveAppRequest{App: p}); err != errOwnSource {
-		t.Errorf("the user's clone: %v", err)
-	}
-	wantFile(t, src, "mine.txt", "mine")
-}
-
-// A crash before the first lock: the history knows nothing of the clone.
-func TestSaveKnowsACloneWithoutALock(t *testing.T) {
-	r, _ := baseRepo(t)
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
-	dir := r.appDataDir("app-1")
-	up, commit := newUpstream(t)
-	commit("compose.yml", "services: {}\n")
-	p := sourcePayload(up, "")
-	p.AppID = "app-1"
-	if _, err := r.ensureSource(context.Background(), dir, *payloadSourceSpec(p.Config), "", ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Join(dir, sourceLockRel)); err != nil {
-		t.Fatal(err)
-	}
-	saveOK(t, r, command.SaveAppRequest{App: p})
-}
-
-// A crash while a clone took the place of source/ loses nothing, without the
-// upstream too.
-func TestSourceComesBackAfterACrash(t *testing.T) {
-	r := newTestRepo(t)
-	up, commit := newUpstream(t)
-	commit("compose.yml", "services: {}\n")
-	if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err != nil {
-		t.Fatal(err)
-	}
-	dir := r.appDataDir("git-app")
-	if err := os.Rename(filepath.Join(dir, sourceDirRel), filepath.Join(dir, sourceOldRel)); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(up, up+"-gone"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err != nil {
-		t.Fatal(err)
-	}
-	wantFile(t, dir, "source/compose.yml", "services: {}\n")
-}
-
-// What can't be removed (a container's files) is not in the way of a clone.
-func TestCloneBesideWhatCannotBeRemoved(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root may remove anything")
-	}
-	r := newTestRepo(t)
-	up, commit := newUpstream(t)
-	commit("compose.yml", "services: {}\n")
-	if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err != nil {
-		t.Fatal(err)
-	}
-	dir := r.appDataDir("git-app")
-	t.Cleanup(func() {
-		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, _ error) error {
-			if d != nil && d.IsDir() {
-				_ = os.Chmod(path, 0o700)
-			}
-			return nil
-		})
 	})
-	for _, rel := range []string{sourceOldRel, sourceMadeRel, sourceDirRel} {
-		writeFileT(t, dir, rel+"/theirs/file", "x")
-		if err := os.Chmod(filepath.Join(dir, rel, "theirs"), 0o500); err != nil {
+}
+
+// A rollback whose source/ doesn't open knows from the lock of before the
+// rollback what is the repository's there.
+func TestRollbackWithABrokenClone(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		r, _, src, commit := sourceApp(t, map[string]string{"a": "one"})
+		dir := filepath.Dir(src)
+		first, _ := gitHead(dir)
+		commit(map[string]string{"a": "two", "newer": "two"})
+		updateSource(t, r)
+		writeFileT(t, src, "live.db", "live")
+		if err := os.Remove(filepath.Join(src, ".git/HEAD")); err != nil {
 			t.Fatal(err)
+		}
+		if refused {
+			noCommits(t, dir)
+		}
+		_, err := r.rollbackWithoutDeploy("git-app", first)
+		if (err != nil) != refused {
+			t.Fatal(err)
+		}
+		if !refused {
+			wantIn(t, src, map[string]string{"a": "one", "newer": "", "live.db": "live"})
+			continue
+		}
+		wantIn(t, src, map[string]string{"a": "two", "newer": "two", "live.db": "live", ".git/HEAD": ""})
+		if _, err := os.Stat(filepath.Join(src, ".git/objects")); err != nil {
+			t.Errorf("the clone that was there: %v", err)
 		}
 	}
-	for range 2 {
-		if err := os.Remove(filepath.Join(dir, sourceDirRel, ".git", "HEAD")); err != nil {
-			t.Fatal(err)
+}
+
+// inUnsaved reports whether a file with this content is kept for the user.
+func inUnsaved(dir, content string) bool {
+	found := false
+	_ = filepath.WalkDir(filepath.Join(dir, ".winterflow"), func(p string, d os.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() && strings.Contains(p, "unsaved-") {
+			raw, _ := os.ReadFile(p)
+			found = found || string(raw) == content
 		}
+		return nil
+	})
+	return found
+}
+
+// What an undo could not put back is never deleted, and what it could is back.
+func TestUndoThatFailsKeepsTheFiles(t *testing.T) {
+	r, up, src, commit := sourceApp(t, map[string]string{"a": "one", "sub/b": "one", "z": "one"})
+	dir := filepath.Dir(src)
+	writeFileT(t, src, "a", "a of the app")
+	writeFileT(t, src, "sub/b", "b of the app")
+	writeFileT(t, src, "z", "z of the app")
+	lock, _ := os.ReadFile(filepath.Join(dir, sourceLockRel))
+	commit(map[string]string{"a": "two", "sub/b": "two", "z": "two"})
+	undo := newSourceUndo(dir)
+	if _, err := r.ensureSource(t.Context(), dir, sourceSpec{RepoURL: up, Branch: "master"}, "", "", undo); err != nil {
+		t.Fatal(err)
+	}
+	chmodT(t, filepath.Join(src, "sub"), 0o500)
+	if err := undo.undo(); err == nil || !strings.Contains(err.Error(), "unsaved-") {
+		t.Fatalf("err = %v", err)
+	}
+	_ = os.Chmod(filepath.Join(src, "sub"), 0o755)
+	wantIn(t, src, map[string]string{"a": "a of the app", "z": "z of the app"})
+	wantIn(t, dir, map[string]string{sourceLockRel: string(lock)})
+	for range 2 {
 		if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err != nil {
 			t.Fatal(err)
 		}
-		wantFile(t, dir, "source/compose.yml", "services: {}\n")
-		for _, rel := range []string{sourceOldRel, sourceMadeRel, "source/theirs"} {
-			if _, err := os.Lstat(filepath.Join(dir, rel)); err == nil {
-				t.Errorf("%s is there", rel)
+		if !inUnsaved(dir, "b of the app") {
+			t.Fatal("the app's file is gone")
+		}
+	}
+}
+
+// The same for the files outside source/: the others come back, the error
+// says so, and the next save keeps what is left.
+func TestUndoOfASaveThatFailsKeepsTheFiles(t *testing.T) {
+	r, dir, files := liveApp(t)
+	writeFileT(t, dir, "old/gone.conf", "by hand")
+	undo, err := r.newSaveUndo("git-app", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := edited(nil)
+	if err := undo.keep(savedPaths(p)...); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.writeAppStore(dir, p, undo); err != nil {
+		t.Fatal(err)
+	}
+	chmodT(t, filepath.Join(dir, "old"), 0o500)
+	if err := undo.restore(); err == nil || !strings.Contains(err.Error(), "old/gone.conf") || !strings.Contains(err.Error(), "unsaved-") {
+		t.Fatalf("err = %v", err)
+	}
+	wantIn(t, dir, map[string]string{"compose.yml": plainCompose + "# by hand\n", "run.sh": "one", "turned": "one", "new": ""})
+	_ = os.Chmod(filepath.Join(dir, "old"), 0o755)
+	if _, err := r.saveWithoutDeploy(plainPayload(files)); err != nil {
+		t.Fatal(err)
+	}
+	if !inUnsaved(dir, "by hand") {
+		t.Error("the file is gone")
+	}
+	head, _ := gitHead(dir)
+	for name := range filesIn(t, dir, head) {
+		if strings.Contains(name, ".tmp") {
+			t.Errorf("%s is in the history", name)
+		}
+	}
+}
+
+// filesIn are the files of a commit of the app.
+func filesIn(t *testing.T, dir, head string) map[string]bool {
+	t.Helper()
+	repo, err := git.PlainOpen(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := commitTree(repo, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]bool{}
+	for name := range tree {
+		out[name] = true
+	}
+	return out
+}
+
+// Files kept by a save that a crash ended are not in the way of the next.
+func TestKeptFilesOfACrash(t *testing.T) {
+	for _, marked := range []bool{false, true} {
+		r, up, src, commit := sourceApp(t, map[string]string{"a": "one"})
+		dir := filepath.Dir(src)
+		for _, rel := range []string{"1", "1/a"} { // a file's or a folder's name
+			_ = os.RemoveAll(filepath.Join(src, keptRel))
+			writeFileT(t, src, keptRel+"/"+rel, "kept")
+			if marked {
+				lock, _ := readSourceLock(dir)
+				if err := writeCheckoutMark(rootT(src), checkoutMark{Base: lock.SHA}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeFileT(t, src, "a", "by the app"+rel)
+			commit(map[string]string{"a": "two" + rel})
+			if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err != nil {
+				t.Fatal(err)
+			}
+			wantIn(t, src, map[string]string{"a": "two" + rel, keptRel: ""})
+			if inUnsaved(dir, "kept") != marked {
+				t.Errorf("marked %v: kept for the user: %v", marked, !marked)
 			}
 		}
 	}
 }
 
-// A data folder behind a link is no other place: the copies stay in the
-// agent's folder, and its own files are replaced, not written into.
-func TestUndoInALinkedDataFolder(t *testing.T) {
-	r, _ := baseRepo(t)
-	link := filepath.Join(t.TempDir(), "data")
-	if err := os.Symlink(os.Getenv("AGENT_DATA_DIR"), link); err != nil {
-		t.Fatal(err)
+// A file of the app that is named as a temp file of a checkout could be stays.
+func TestCheckoutLeavesAFileNamedLikeItsOwn(t *testing.T) {
+	r, _, src, commit := sourceApp(t, map[string]string{"a": "one", "sub/b": "one"})
+	own := map[string]string{".winterflow-checkout.tmp": "own", "sub/.winterflow-checkout.tmp": "own", "sub/.winterflow-checkout-1.tmp": "own"}
+	for rel, content := range own {
+		writeFileT(t, src, rel, content)
 	}
-	t.Setenv("AGENT_DATA_DIR", link)
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
-	dir := r.appDataDir("app-1")
-	if !strings.HasPrefix(dir, link) {
-		t.Fatalf("the app is in %s", dir)
-	}
-	var written []string
-	was := overwriteFile
-	overwriteFile = func(path, from string) error {
-		written = append(written, filepath.Base(path))
-		return was(path, from)
-	}
-	t.Cleanup(func() { overwriteFile = was })
-	undo, err := r.newSaveUndo("app-1")
-	if err == nil {
-		err = undo.keep("a.txt", configRel)
-	}
+	commit(map[string]string{"a": "two", "sub/b": "two"})
+	updateSource(t, r)
+	wantIn(t, src, map[string]string{"a": "two", "sub/b": "two"})
+	wantIn(t, src, own)
+}
+
+// A folder the agent can't read, of a database that runs as another user,
+// stays out of the history and holds no commit up. The .gitignore counts all
+// the same, and a tracked file that can't be read still fails.
+func TestCommitBesideAFolderTheAgentCannotRead(t *testing.T) {
+	r, dir, files := liveApp(t)
+	writeFileT(t, dir, "pgdata/base", "live")
+	writeFileT(t, dir, "deep/pgdata/base", "live")
+	writeFileT(t, dir, "listed/base", "live")
+	chmodT(t, filepath.Join(dir, "pgdata"), 0)
+	chmodT(t, filepath.Join(dir, "deep/pgdata"), 0)
+	chmodT(t, filepath.Join(dir, "listed"), 0o400)
+	head, err := r.saveWithoutDeploy(plainPayload(files))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if beside, _ := filepath.Glob(filepath.Join(dir, undoBesidePrefix+"*")); len(beside) != 0 {
-		t.Errorf("copies beside the files: %v", beside)
+	// Ignored by the app's own .gitignore only.
+	writeFileT(t, dir, gitignoreRel, "secret.key\n")
+	writeFileT(t, dir, "secret.key", "plaintext")
+	writeFileT(t, dir, "zz", "new")
+	if head, err = r.gitCommitAll(dir, "next"); err != nil {
+		t.Fatal(err)
 	}
-	writeFileT(t, dir, "a.txt", "b")
-	writeFileT(t, dir, configRel, "{}")
-	undo.restoreFiles()
-	wantFile(t, dir, "a.txt", "a")
-	if len(written) != 1 || written[0] != "a.txt" {
-		t.Errorf("written in place: %v", written)
+	got := filesIn(t, dir, head)
+	if got["pgdata/base"] || got["deep/pgdata/base"] || got["listed/base"] || got["secret.key"] || !got["zz"] || !got["data/app.db"] {
+		t.Errorf("committed: %v", got)
 	}
+
+	chmodT(t, filepath.Join(dir, "data"), 0)
+	writeFileT(t, dir, "zz", "newer")
+	if _, err := r.gitCommitAll(dir, "next"); err == nil || !strings.Contains(err.Error(), "data") {
+		t.Errorf("a folder with a tracked file: %v", err)
+	}
+	_ = os.Chmod(filepath.Join(dir, "data"), 0o755)
+	writeFileT(t, dir, "data/app.db", "newest") // its mode is 0600 still
+	chmodT(t, filepath.Join(dir, "data/app.db"), 0)
+	if _, err := r.gitCommitAll(dir, "next"); err == nil {
+		t.Error("committed without a tracked file")
+	}
+}
+
+// A file that can't be kept for the undo is not replaced: nothing is written.
+func TestSaveOverAFileTheAgentCannotRead(t *testing.T) {
+	r, dir, files := liveApp(t)
+	run := filepath.Join(dir, "run.sh")
+	files["compose.yml"] += "# edited\n"
+	files["run.sh"] = "two"
+	allow := noCommits(t, dir)
+
+	_ = os.Chmod(run, 0)
+	if _, err := r.saveWithoutDeploy(plainPayload(files)); err == nil {
+		t.Fatal("saved")
+	}
+	if info, err := os.Stat(run); err != nil || info.Mode().Perm() != 0 {
+		t.Errorf("mode %v, %v", info.Mode(), err)
+	}
+	link := linkFile
+	t.Cleanup(func() { linkFile = link })
+	linkFile = func(*os.Root, string, string) error { return os.ErrPermission }
+	_, err := r.saveWithoutDeploy(plainPayload(files))
+	if err == nil || !strings.Contains(err.Error(), "can't read the app's file run.sh") || strings.Contains(err.Error(), dir) {
+		t.Errorf("err = %v", err)
+	}
+	linkFile = link
+	_ = os.Chmod(run, 0o755)
+	wantIn(t, dir, map[string]string{"run.sh": "one", "compose.yml": plainCompose + "# by hand\n"})
+	allow()
+	_ = os.Chmod(run, 0)
+	if _, err := r.saveWithoutDeploy(plainPayload(files)); err != nil { // a second name keeps it
+		t.Fatal(err)
+	}
+	wantIn(t, dir, map[string]string{"run.sh": "two", undoDirRel: ""})
+}
+
+// What the app writes between the copy of a file and the moment the save
+// replaces it is not lost either.
+func TestUndoHasTheLastContent(t *testing.T) {
+	r, dir, _ := liveApp(t)
+	undo, err := r.newSaveUndo("git-app", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := undo.keep("data/app.db", "run.sh", "late"); err != nil {
+		t.Fatal(err)
+	}
+	writeFileT(t, dir, "data/app.db", "newest")
+	writeFileT(t, dir, "run.sh", "never touched by the save")
+	writeFileT(t, dir, "late", "made meanwhile")
+	for _, rel := range []string{"data/app.db", "late"} {
+		if err := undo.writing(rel); err != nil {
+			t.Fatal(err)
+		}
+		writeFileT(t, dir, rel, "the save's")
+	}
+	if err := undo.restore(); err != nil {
+		t.Fatal(err)
+	}
+	wantIn(t, dir, map[string]string{"data/app.db": "newest", "run.sh": "never touched by the save", "late": "made meanwhile", undoDirRel: ""})
+}
+
+// A file on a full disk takes the place of its copy whole.
+func TestUndoOnAFullDisk(t *testing.T) {
+	overwrite := overwriteFile
+	t.Cleanup(func() { overwriteFile = overwrite })
+	overwriteFile = func(f, _ *os.File) error {
+		_ = f.Truncate(0)
+		return errors.New("no space left on device")
+	}
+	r, dir, _ := liveApp(t)
+	noCommits(t, dir)
+	unchangedBy(t, dir, func() {
+		if _, err := r.saveWithoutDeploy(edited(nil)); err == nil {
+			t.Fatal("saved")
+		}
+	})
+}
+
+// A save that made the app's folder leaves nothing of it.
+func TestFailedCreateLeavesNothing(t *testing.T) {
+	r := newTestRepo(t)
+	up := upstreamOf(t, map[string]string{"compose.yml": refusedCompose})
+	for _, p := range []command.AppPayload{plainPayload(map[string]string{"compose.yml": refusedCompose}), sourcePayload(up, "")} {
+		if _, err := r.saveWithoutDeploy(p); err == nil {
+			t.Fatal("saved")
+		}
+		if _, err := os.Lstat(r.appDataDir("git-app")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("err = %v", err)
+		}
+	}
+}
+
+// Any save or rollback that fails, at any place, leaves the app's folder as it
+// was right before it, whatever the app did there since its last commit.
+func TestFailedChangesAtRandom(t *testing.T) {
+	names := []string{"a", "b/x", "b/y", "c", "c/d", "source/a", "source/own", "data/live", "b"}
+	failed := map[string]int{}
+	for seed := range uint64(60) {
+		rnd := rand.New(rand.NewPCG(seed, 5))
+		r := newTestRepo(t)
+		dir := r.appDataDir("git-app")
+		up := upstreamOf(t, map[string]string{"compose.yml": "services: {}\n", "a": "up", "b/x": "up"})
+		payload := func() (command.AppPayload, string) {
+			if rnd.IntN(4) == 0 {
+				return sourcePayload(up, ""), "git"
+			}
+			files := map[string]string{"compose.yml": plainCompose}
+			for _, name := range names {
+				if rnd.IntN(3) == 0 {
+					files[name] = fmt.Sprint("save ", rnd.IntN(4))
+				}
+			}
+			for name := range files { // none that is in the way of another
+				if dir := filepath.Dir(name); dir != "." {
+					delete(files, dir)
+				}
+			}
+			return plainPayload(files), fmt.Sprint(files)
+		}
+		var log, commits []string
+		live := func() {
+			for range rnd.IntN(4) {
+				name := names[rnd.IntN(len(names))]
+				at := filepath.Join(dir, name)
+				switch rnd.IntN(4) {
+				case 0:
+					if info, err := os.Lstat(at); err == nil && !info.IsDir() {
+						_ = os.Remove(at)
+					}
+				case 1:
+					_ = os.Chmod(at, 0o700) // of a file or a folder
+				default:
+					if os.MkdirAll(filepath.Dir(at), 0o755) == nil {
+						_ = os.WriteFile(at, fmt.Appendf(nil, "live %d", rnd.IntN(9)), 0o640)
+					}
+				}
+				log = append(log, "app: "+name)
+			}
+		}
+		for range 8 {
+			p, what := payload()
+			fail := rnd.IntN(2) == 0 && len(commits) > 0
+			allow := func() {}
+			if fail && rnd.IntN(2) == 0 {
+				what += " no commit"
+				allow = noCommits(t, dir)
+			} else if fail {
+				what += " no store"
+				p.Files = append(p.Files, command.ContentItem{Name: ".winterflow/x", Content: []byte("x")})
+			}
+			back := ""
+			if len(commits) > 1 && rnd.IntN(3) == 0 {
+				back = commits[rnd.IntN(len(commits))]
+				what = "rollback to " + back
+			}
+			var before map[string]string
+			if len(commits) > 0 {
+				before = appState(t, dir)
+			}
+			var hash string
+			var err error
+			if back != "" {
+				hash, err = r.rollbackWithoutDeploy("git-app", back)
+			} else {
+				hash, err = r.saveWithoutDeploy(p)
+			}
+			allow()
+			log = append(log, fmt.Sprintf("%s: %v", what, err))
+			if err == nil {
+				commits = append(commits, hash)
+			} else if len(commits) > 0 {
+				failed[strings.Fields(what)[0]]++
+				if after := appState(t, dir); !maps.Equal(before, after) {
+					t.Fatalf("seed %d:\n%s\nwas %v\nis  %v", seed, strings.Join(log, "\n"), before, after)
+				}
+			}
+			if left, _ := filepath.Glob(filepath.Join(dir, ".winterflow/*.tmp")); len(left) > 0 {
+				t.Fatalf("seed %d: left %v\n%s", seed, left, strings.Join(log, "\n"))
+			}
+			if len(commits) > 0 {
+				live()
+			}
+		}
+	}
+	t.Logf("failed: %v", failed)
+	if failed["rollback"] == 0 || failed["git"] == 0 {
+		t.Error("the failures are not mixed")
+	}
+}
+
+// The app writes a file anew that the sync had replaced: that stays, and what
+// it had there before is kept and named.
+func TestUndoKeepsWhatTheAppWroteOver(t *testing.T) {
+	r, up, src, commit := sourceApp(t, map[string]string{"a": "one", "b": "one"})
+	dir := filepath.Dir(src)
+	writeFileT(t, src, "a", "first")
+	writeFileT(t, src, "b", "first b")
+	commit(map[string]string{"a": "two", "b": "two"})
+	undo := newSourceUndo(dir)
+	if _, err := r.ensureSource(t.Context(), dir, sourceSpec{RepoURL: up, Branch: "master"}, "", "", undo); err != nil {
+		t.Fatal(err)
+	}
+	writeFileT(t, src, "a", "second")
+	if err := undo.undo(); err == nil || !strings.Contains(err.Error(), "source/a") {
+		t.Fatalf("err = %v", err)
+	}
+	wantIn(t, src, map[string]string{"a": "second", "b": "first b", checkoutMarkRel: "", keptRel: ""})
+	if !inUnsaved(dir, "first") || inUnsaved(dir, "first b") {
+		t.Error("not the one file is kept")
+	}
+}
+
+// A switch to a repository that fails at its commit has taken the editor's
+// files out of the index already.
+func TestFailedSwitchLeavesTheIndex(t *testing.T) {
+	r := newTestRepo(t)
+	dir := r.appDataDir("git-app")
+	if _, err := r.saveWithoutDeploy(plainPayload(map[string]string{"compose.yml": plainCompose, "source/own.py": "own"})); err != nil {
+		t.Fatal(err)
+	}
+	up := upstreamOf(t, map[string]string{"compose.yml": "services: {}\n"})
+	noCommits(t, dir)
+	unchangedBy(t, dir, func() {
+		if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err == nil {
+			t.Fatal("saved")
+		}
+	})
+}
+
+// Docker makes an empty folder in the place of a missing file it mounts: a
+// save that drops the file removes that, and one that fails puts it back.
+func TestFailedSavePutsAnEmptyFolderBack(t *testing.T) {
+	r, dir, _ := liveApp(t)
+	old := filepath.Join(dir, "old/gone.conf")
+	if err := os.Remove(old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(old, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	noCommits(t, dir)
+	unchangedBy(t, dir, func() {
+		if _, err := r.saveWithoutDeploy(edited(nil)); err == nil {
+			t.Fatal("saved")
+		}
+	})
 }

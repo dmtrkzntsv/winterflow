@@ -490,7 +490,7 @@ func (r *Repository) RenameAppChecked(ctx context.Context, appID, newName, base 
 		return "", fmt.Errorf("write config: %w", err)
 	}
 	defer r.IndexChanged() // the new name stays if the commit fails
-	hash, err := gitCommitAll(dir, "rename to "+newName)
+	hash, err := r.gitCommitAll(dir, "rename to "+newName)
 	if err != nil {
 		return "", fmt.Errorf("commit rename: %w", err)
 	}

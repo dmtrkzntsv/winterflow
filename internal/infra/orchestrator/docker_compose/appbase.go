@@ -229,7 +229,7 @@ func (r *Repository) recordSave(dir string, in command.SaveAppRequest) {
 	base, err := r.appBase(dir)
 	if err == nil {
 		raw, _ := json.Marshal(lastSave{SaveID: in.SaveID, Digest: base, After: in.After})
-		err = fsutil.WriteFile(filepath.Join(dir, lastSaveRel), raw, 0o600)
+		err = writeOwn(dir, lastSaveRel, raw, 0o600)
 	}
 	if err != nil {
 		r.log.Warn("the save could not be recorded", "app_id", in.App.AppID, "error", err)
@@ -245,13 +245,26 @@ func (r *Repository) requireBase(appID string) error {
 	if _, err := os.Stat(path); err == nil {
 		return nil
 	}
-	// Only this folder is made: an app that is gone stays gone.
-	if err := os.Mkdir(filepath.Dir(path), 0o755); err == nil {
-		fsutil.SyncDir(r.appDataDir(appID))
-	} else if !errors.Is(err, fs.ErrExist) {
+	if err := writeOwn(r.appDataDir(appID), baseRequiredRel, nil, 0o644); err != nil {
 		return fmt.Errorf("mark the app as changed on the server: %w", err)
 	}
-	return fsutil.WriteFile(path, nil, 0o644)
+	return nil
+}
+
+// writeOwn replaces one of the agent's files in .winterflow/ of the app in
+// dir, which is made: an app that is gone stays gone.
+func writeOwn(dir, rel string, data []byte, perm fs.FileMode) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := root.Mkdir(filepath.Dir(rel), 0o755); err == nil {
+		fsutil.SyncDir(dir)
+	} else if !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	return replaceFile(root, rel, data, perm)
 }
 
 func (r *Repository) deletedAppsPath() string {

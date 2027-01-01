@@ -148,7 +148,7 @@ func TestGitRestoreBringsBackOldTree(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := gitRestore(testLog(), dir, h1); err != nil {
+	if err := gitRestore(dir, h1, noUndo(dir)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -184,7 +184,7 @@ func TestGitRestoreUnknownHashErrors(t *testing.T) {
 	_ = gitEnsure(dir)
 	writeFileT(t, dir, "f", "1")
 	_, _ = gitCommitAll(dir, "one")
-	if err := gitRestore(testLog(), dir, "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"); err == nil {
+	if err := gitRestore(dir, "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef", noUndo(dir)); err == nil {
 		t.Fatal("expected error for unknown hash")
 	}
 }

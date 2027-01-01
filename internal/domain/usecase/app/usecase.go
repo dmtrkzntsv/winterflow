@@ -579,6 +579,7 @@ func (uc *UseCase) SaveAppGated(ctx context.Context, userID, serverID string, ap
 	}
 	if gate != nil {
 		if err := gate(ctx); err != nil {
+			uc.endCreateGrace(checked)
 			return "", "", err
 		}
 	}
@@ -776,7 +777,11 @@ func (uc *UseCase) sendSave(ctx context.Context, userID string, s CheckedSave, o
 		},
 	}
 	Observe(&in, observe)
-	return uc.dispatcher.Dispatch(ctx, in)
+	requestID, err := uc.dispatcher.Dispatch(ctx, in)
+	if err != nil {
+		uc.endCreateGrace(s) // no result will come
+	}
+	return requestID, err
 }
 
 // createFailed ends the grace of a new app's tunnel claims once its agent
@@ -785,7 +790,17 @@ func (uc *UseCase) sendSave(ctx context.Context, userID string, s CheckedSave, o
 // that was saved and only failed to start keeps them, since its server's next
 // report names it.
 func (uc *UseCase) createFailed(s CheckedSave, res port.CommandResult) {
-	if !s.isNew || uc.tunnels == nil || s.ing == nil || len(s.ing.TunnelDomainNames()) == 0 || res.Error == bus.ErrDeliveryFailed {
+	if res.Error != bus.ErrDeliveryFailed {
+		uc.endCreateGrace(s)
+	}
+}
+
+// endCreateGrace ends the grace of a new app's tunnel claims when its create
+// failed or was never sent: a retry is another app, which the claims would
+// keep off its own address. Nothing to do for an edit. The server's next
+// report still keeps the claims of an app that is there after all.
+func (uc *UseCase) endCreateGrace(s CheckedSave) {
+	if !s.isNew || uc.tunnels == nil || s.ing == nil || len(s.ing.TunnelDomainNames()) == 0 {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

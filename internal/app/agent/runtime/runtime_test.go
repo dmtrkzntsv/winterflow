@@ -1,0 +1,211 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	goruntime "runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	appagent "winterflow/internal/app/agent"
+	"winterflow/internal/domain/command"
+	"winterflow/internal/infra/transport/bus"
+	"winterflow/internal/infra/transport/grpc/proto"
+	"winterflow/pkg/cert"
+	"winterflow/pkg/config"
+	"winterflow/pkg/crypto"
+	"winterflow/pkg/logger"
+)
+
+// sentEvents is a sink that keeps the kinds it was given.
+type sentEvents struct {
+	mu    sync.Mutex
+	kinds map[bus.EventKind]int
+}
+
+func (s *sentEvents) sink(kind bus.EventKind, _ []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.kinds == nil {
+		s.kinds = map[bus.EventKind]int{}
+	}
+	s.kinds[kind]++
+	return nil
+}
+
+func (s *sentEvents) count(kind bus.EventKind) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.kinds[kind]
+}
+
+// waitFor waits until an event of the kind was sent.
+func (s *sentEvents) waitFor(t *testing.T, kind bus.EventKind) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); s.count(kind) == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("no %s event", kind)
+		}
+	}
+}
+
+// removeAtEnd removes dir, a folder the agent writes in, after the test. The
+// agent's goroutines end by themselves shortly after the test's stop, and
+// one may still write, or make the folder again, while it is removed: it is
+// removed until it stays away for 50 ms. Call it after the last t.Setenv, so
+// that the real environment is back only once they have ended.
+func removeAtEnd(t *testing.T, dir string) {
+	t.Helper()
+	t.Cleanup(func() {
+		for gone, tries := 0, 0; gone < 5; tries++ {
+			if tries == 200 {
+				t.Errorf("%s can't be removed", dir)
+				return
+			}
+			if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+				gone++
+			} else {
+				gone = 0
+				_ = os.RemoveAll(dir)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+}
+
+// newTestRuntime is a runtime on an empty data folder, with a docker that
+// always fails and a Docker socket that does not exist.
+func newTestRuntime(t *testing.T) (*Runtime, *config.ServerConfig, *sentEvents, context.Context) {
+	t.Helper()
+	bin, certs := t.TempDir(), t.TempDir()
+	data, err := os.MkdirTemp("", "winterflow-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("DOCKER_HOST", "unix://"+filepath.Join(bin, "none.sock"))
+	t.Setenv("AGENT_DATA_DIR", data)
+	t.Setenv("HUB_CERT_DIR", certs)
+	// Tests wait for a metrics sample, whatever the environment says.
+	t.Setenv("METRICS_ENABLED", "true")
+	t.Setenv("INGRESS_ENABLED", "")
+	_ = os.Unsetenv("INGRESS_ENABLED")
+	removeAtEnd(t, data)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	cfg := config.NewServerConfig("standalone")
+	sent := &sentEvents{}
+	return New(ctx, cfg, sent.sink, logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error"})), cfg, sent, ctx
+}
+
+func dispatch(ctx context.Context, rt *Runtime, typ command.Type, payload string) *proto.ResponseEnvelope {
+	return rt.Dispatcher.Dispatch(ctx, &proto.RequestEnvelope{
+		Base: &proto.BaseMessage{AgentId: "srv-1"}, Type: string(typ), Payload: []byte(payload),
+	})
+}
+
+// Commands are served as soon as New returns, before Run.
+func TestNewServesSettings(t *testing.T) {
+	rt, _, _, ctx := newTestRuntime(t)
+	resp := dispatch(ctx, rt, command.TypeSettingsGet, `{}`)
+	if resp.Base.ResponseCode != proto.ResponseCode_RESPONSE_CODE_SUCCESS {
+		t.Fatalf("settings.get = %v %s", resp.Base.ResponseCode, resp.Base.Detail)
+	}
+	var got command.SettingsResponse
+	if err := json.Unmarshal(resp.Payload, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Rev == "" || got.Ingress == nil || got.Ingress.Running {
+		t.Fatalf("settings = %+v", got)
+	}
+}
+
+// Each part the dispatcher takes separately is wired: without one its
+// commands answer "... not available on this agent", or for app commands
+// that they "cannot run on this server".
+func TestNewWiresEveryCommand(t *testing.T) {
+	rt, _, _, ctx := newTestRuntime(t)
+	for typ, payload := range map[command.Type]string{
+		command.TypeVarsReload:   `{}`,
+		command.TypeProcessList:  `{}`,
+		command.TypeBackupRun:    `{"app_id":"app-1","backup":"db"}`,
+		command.TypeExecList:     `{"app_id":"app-1"}`,
+		command.TypeTunnelSet:    `{}`,
+		command.TypeDomainCreate: `{"name":"a.example.com","tls":"auto"}`,
+	} {
+		if typ == command.TypeTunnelSet && !appagent.TunnelSupported(goruntime.GOARCH) {
+			continue
+		}
+		d := dispatch(ctx, rt, typ, payload).Base.Detail
+		for _, unwired := range []string{"not available on this", "cannot run on this server", "unsupported command"} {
+			if strings.Contains(d, unwired) {
+				t.Errorf("%s = %q", typ, d)
+			}
+		}
+	}
+}
+
+func TestRunSendsSettingsEvent(t *testing.T) {
+	rt, _, sent, ctx := newTestRuntime(t)
+	// The monitor runs from New on: once its sample is here, an
+	// agent.settings event sent by New would be too.
+	sent.waitFor(t, bus.EventServerMetrics)
+	if n := sent.count(bus.EventAgentSettings); n != 0 {
+		t.Fatalf("%d agent.settings events before Run", n)
+	}
+	rt.Run(ctx)
+	sent.waitFor(t, bus.EventAgentSettings)
+}
+
+func TestCapabilitiesPublicKey(t *testing.T) {
+	rt, cfg, _, _ := newTestRuntime(t)
+	if point, ok := rt.Capabilities()["public_key"]; ok {
+		t.Fatalf("public_key = %q without an identity", point)
+	}
+	// A new standalone makes its identity only after the runtime.
+	if _, _, err := cert.EnsureAgentIdentity(cfg.GetHubCertDir(), "srv-1"); err != nil {
+		t.Fatal(err)
+	}
+	want, err := crypto.PublicKeyPointFromCertPath(cfg.GetAgentCertPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rt.Capabilities()["public_key"]; got != want {
+		t.Fatalf("public_key = %q, want the certificate's %q", got, want)
+	}
+
+	if err := os.Remove(cfg.GetAgentCertPath()); err != nil {
+		t.Fatal(err)
+	}
+	caps := rt.Capabilities()
+	if caps["public_key"] != want {
+		t.Fatalf("public_key without the certificate = %q, want %q", caps["public_key"], want)
+	}
+	if caps["go_version"] != goruntime.Version() || caps["os"] != goruntime.GOOS {
+		t.Fatalf("capabilities = %v", caps)
+	}
+	sealed, err := crypto.Encrypt(caps["public_key"], "hunter2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := crypto.DecryptWithPrivateKey(cfg.GetAgentKeyPath(), sealed); err != nil || got != "hunter2" {
+		t.Fatalf("decrypted = %q, %v", got, err)
+	}
+}
+
+func TestFeatures(t *testing.T) {
+	rt, _, _, _ := newTestRuntime(t)
+	f := rt.Features()
+	if f["ingress"] || !f[command.FeatureExec] || !f[command.FeatureSettingsServer] {
+		t.Fatalf("features = %v", f)
+	}
+}

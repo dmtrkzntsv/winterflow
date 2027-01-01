@@ -116,6 +116,9 @@ assert_contains "pinned: api env keeps ENCRYPTION_KEY" "$api_ver" "ENCRYPTION_KE
 assert_contains "pinned: api env gets the compat JWT_SECRET" "$api_ver" "$(printf '%s\nJWT_SECRET=<generated>' "$compat_comment")"
 assert_not_contains "pinned: hub env never gets JWT_SECRET" "$(section "$out_ver" /etc/winterflow/control-plane-hub.env)" "JWT_SECRET"
 assert_not_contains "pinned: state file has no JWT_SECRET" "$(section "$out_ver" /etc/winterflow/control-plane.env)" "JWT_SECRET"
+# The web port's names follow the downloaded API, which a dry run has not.
+assert_not_contains "pinned dry run: no old port name" "$api_ver" "API_PORT"
+assert_not_contains "pinned: state file has the new name only" "$(section "$out_ver" /etc/winterflow/control-plane.env)" "API_PORT"
 assert_not_contains "unpinned: api env has no compat line" "$(section "$(dry)" /etc/winterflow/control-plane-api.env)" "$compat_comment"
 assert_contains "checksums verified in the script" "$src" "sha256sum -c"
 
@@ -132,8 +135,11 @@ hub_unit="$(section "$out" /etc/systemd/system/winterflow-hub.service)"
 
 assert_contains "units_and_env: api postgres" "$api_env" "DATABASE_URL=postgres://winterflow:"
 assert_contains "units_and_env: api postgres db" "$api_env" "@127.0.0.1:5432/winterflow"
-assert_contains "units_and_env: api port" "$api_env" "API_PORT=8090"
-assert_contains "units_and_env: api listens on loopback only" "$api_env" "API_LISTEN_ADDR=127.0.0.1"
+assert_contains "units_and_env: api port" "$api_env" "WEB_PORT=8090"
+assert_contains "units_and_env: api listens on loopback only" "$api_env" "WEB_LISTEN_ADDR=127.0.0.1"
+assert_contains "units_and_env: state file port" "$(section "$out" /etc/winterflow/control-plane.env)" "WEB_PORT=8090"
+assert_not_contains "units_and_env: no old port name" "$out" "API_PORT"
+assert_not_contains "units_and_env: no old address name" "$out" "API_LISTEN_ADDR"
 assert_contains "units_and_env: api web url" "$api_env" "WEB_URL=https://flow.example.com"
 assert_contains "units_and_env: api cors origin" "$api_env" "CORS_ALLOW_ORIGINS=https://flow.example.com"
 assert_contains "units_and_env: api encryption key" "$api_env" "ENCRYPTION_KEY="
@@ -268,6 +274,32 @@ for raw in aaaa1111bbbb2222 cccc3333dddd4444 eeee5555ffff6666; do
     assert_not_contains "dry-run masks kept secret ${raw:0:4}..." "$out_rerun" "$raw"
 done
 assert_contains "rerun keeps settings: web url" "$out_rerun" "WEB_URL=https://kept.example.com"
+# The fixture's state file is from before the port was called WEB_PORT.
+for f in control-plane.env control-plane-api.env; do
+    assert_contains "rerun renames the port: $f" "$(section "$out_rerun" "/etc/winterflow/$f")" "WEB_PORT=8181"
+done
+assert_not_contains "rerun: old port name gone" "$out_rerun" "API_PORT"
+out_port="$(WF_INSTALL_ROOT="$rerun" bash "$SCRIPT" --dry-run --port 8282 2>&1)"
+assert_contains "rerun: --port overrides the kept old name" "$out_port" "WEB_PORT=8282"
+ports="$(new_root ports debian)"
+mkdir -p "$ports/etc/winterflow"
+# port_of STATE -> the port a rerun over that state file gives the API.
+port_of() {
+    printf '%s\n' "$1" > "$ports/etc/winterflow/control-plane.env"
+    section "$(WF_INSTALL_ROOT="$ports" bash "$SCRIPT" --dry-run 2>&1 | sed "s#$ports##g")" /etc/winterflow/control-plane-api.env | sed -n 's/^WEB_PORT=//p'
+}
+[ "$(port_of $'API_PORT=8181\nWEB_PORT=8383')" = 8383 ] && pass "state: the new port name wins" || fail "state: the new port name wins" "$(port_of $'API_PORT=8181\nWEB_PORT=8383')"
+[ "$(port_of $'WEB_PORT=\nAPI_PORT=8181')" = 8181 ] && pass "state: an empty new name takes the old" || fail "state: an empty new name takes the old" "$(port_of $'WEB_PORT=\nAPI_PORT=8181')"
+[ "$(port_of '  API_PORT=8181')" = 8181 ] && pass "state: leading blanks" || fail "state: leading blanks" "$(port_of '  API_PORT=8181')"
+# 0 would be a random port to an older API: refused before any download.
+for l in WEB_PORT=0 API_PORT=0 WEB_PORT=00; do
+    printf '%s\n' "$l" > "$ports/etc/winterflow/control-plane.env"
+    o="$(WF_INSTALL_ROOT="$ports" bash "$SCRIPT" --dry-run 2>&1)" && fail "state: $l refused" "exit 0" || assert_contains "state: $l refused" "$o" "invalid API port"
+done
+[ "$(port_of 'API_PORT = 8181')" = 8181 ] && pass "state: blanks before =" || fail "state: blanks before =" "$(port_of 'API_PORT = 8181')"
+printf 'WEB_PORT = 0\n' > "$ports/etc/winterflow/control-plane.env"
+o="$(WF_INSTALL_ROOT="$ports" bash "$SCRIPT" --dry-run 2>&1)" && fail "state: WEB_PORT = 0 refused" "exit 0" || assert_contains "state: WEB_PORT = 0 refused" "$o" "invalid API port"
+[ "$(port_of A=1)" = 8080 ] && pass "state: no port is the default" || fail "state: no port is the default" "$(port_of A=1)"
 assert_contains "rerun keeps settings: hub addr" "$out_rerun" "HUB_PUBLIC_ADDR=hub-kept.example.com:50052"
 assert_contains "rerun keeps settings: redis bind" "$out_rerun" "bind 127.0.0.1 10.0.0.9"
 assert_contains "rerun keeps settings: redis names" "$out_rerun" "--redis-host kept.tail.ts.net"
@@ -394,6 +426,7 @@ STUB
 #!/bin/sh
 # fake winterflow-hub: only the pki subcommand
 [ "$1" = pki ] || exit 0
+case "$*" in *"--dir "*) [ ! -e "$(dirname "$0")/../../../pki-fail" ] || exit 1 ;; esac
 shift
 host=""
 while [ $# -gt 0 ]; do case "$1" in --dir) dir="$2"; shift 2 ;; --host) [ -n "$host" ] || host="$2"; echo "$1 $2" >> "$dir/pki-args"; shift 2 ;; *) echo "$1 $2" >> "$dir/pki-args"; shift 2 ;; esac; done
@@ -409,6 +442,7 @@ STUB
         # or write a tampered (trust-badenv) or no (trust-noenv) env file.
         cat > "$r/r2/winterflow-api-linux-amd64" <<'STUB'
 #!/bin/sh
+# WEB_PORT WEB_LISTEN_ADDR: this fake knows the new names (see api_program)
 redis_env="REDIS_ADDR=$REDIS_ADDR REDIS_PASSWORD=$REDIS_PASSWORD REDIS_TLS=$REDIS_TLS REDIS_CA_CERT_PATH=$REDIS_CA_CERT_PATH"
 if [ "$1" = hub-retire ]; then
     base="$(dirname "$HUB_CERT_DIR")"
@@ -628,6 +662,109 @@ STUB
     api_env_legacy="$(cat "$r1/etc/winterflow/control-plane-api.env")"
     assert_contains "legacy real rerun: api env has the same key" "$api_env_legacy" "ENCRYPTION_KEY=${enc}"
     assert_not_contains "legacy real rerun: api env has no JWT_SECRET" "$api_env_legacy" "JWT_SECRET"
+
+    # An API without the string WEB_PORT (an older release) reads only the
+    # old names, so it gets both, pinned or not; the next newer one drops them.
+    # api_program ROOT old|new: which one the mirror has.
+    api_program() {
+        local f="$1/r2/winterflow-api-linux-amd64"
+        sed -i '/^# .*WEB_PORT/d; /^# an older fake/d' "$f"
+        case "$2" in
+            new)  sed -i '1a # WEB_PORT WEB_LISTEN_ADDR: this fake knows the new names' "$f" ;;
+            old)  sed -i '1a # an older fake: API_LISTEN_ADDR' "$f" ;;
+            deaf) sed -i '1a # an older fake, with no listen address' "$f" ;;
+        esac
+        (cd "$1/r2" && sha256sum winterflow-*-linux-amd64 > SHA256SUMS)
+    }
+    web_names() { grep -E '^(WEB|API)_(PORT|LISTEN_ADDR)=' "$1/etc/winterflow/control-plane-api.env" | tr '\n' ' '; }
+    new_names="WEB_LISTEN_ADDR=127.0.0.1 WEB_PORT=8080 "
+    both_names="WEB_LISTEN_ADDR=127.0.0.1 API_LISTEN_ADDR=127.0.0.1 WEB_PORT=8080 API_PORT=8080 "
+    # names_after NAME WANT: the last run succeeded and wrote WANT.
+    names_after() { [ "$RUN_STATUS" -eq 0 ] && [ "$(web_names "$r6")" = "$2" ] && pass "web names: $1" || fail "web names: $1" "status $RUN_STATUS, $(web_names "$r6"): $RUN_OUT"; }
+    r6="$tmp/real6"; mkdir -p "$r6"; make_stubs "$r6"
+    api_program "$r6" old; run_cp "$r6"; names_after "fresh, old program" "$both_names"
+    assert_contains "web names: the old line is explained" "$(cat "$r6/etc/winterflow/control-plane-api.env")" "# read only by releases before the WEB_PORT rename; safe to remove after upgrading"
+    assert_not_contains "web names: state file has the new name only" "$(cat "$r6/etc/winterflow/control-plane.env")" "API_PORT"
+    run_cp "$r6"; names_after "rerun, old program" "$both_names"
+    api_program "$r6" new; run_cp "$r6"; names_after "upgrade from old to new" "$new_names"
+    run_cp "$r6" --version v9.0.0; names_after "pinned new program" "$new_names"
+    api_program "$r6" old; run_cp "$r6" --version v0.1.0; names_after "pinned old program" "$both_names"
+    # An API that knows no listen address name would listen everywhere.
+    api_program "$r6" new; run_cp "$r6"
+    before="$(cat "$r6/etc/winterflow"/*.env)"; bin_before="$(cat "$r6/usr/local/bin/winterflow-api")"
+    api_program "$r6" deaf; run_cp "$r6"
+    [ "$RUN_STATUS" -ne 0 ] && [ "$(cat "$r6/etc/winterflow"/*.env)" = "$before" ] && [ "$(cat "$r6/usr/local/bin/winterflow-api")" = "$bin_before" ] \
+        && pass "no listen address: refused, nothing changed" || fail "no listen address: refused, nothing changed" "status $RUN_STATUS: $RUN_OUT"
+    assert_contains "no listen address: says why" "$RUN_OUT" "listen on every address"
+
+    # A downgrade that fails after the binary is replaced leaves an API that
+    # still finds its port and address.
+    api_program "$r6" new; run_cp "$r6"; names_after "before the failed downgrade, new names only" "$new_names"
+    bin_before="$(cat "$r6/usr/local/bin/winterflow-api")"
+    : > "$r6/pki-fail"
+    api_program "$r6" old; run_cp "$r6"
+    [ "$RUN_STATUS" -ne 0 ] && [ "$(cat "$r6/usr/local/bin/winterflow-api")" != "$bin_before" ] \
+        && pass "failed downgrade: failed after the binary was replaced" || fail "failed downgrade: failed after the binary was replaced" "status $RUN_STATUS: $RUN_OUT"
+    case " $(web_names "$r6")" in
+        *" API_LISTEN_ADDR=127.0.0.1 "*) case " $(web_names "$r6")" in *" API_PORT=8080 "*) pass "failed downgrade: old names written" ;; *) fail "failed downgrade: old names written" "$(web_names "$r6")" ;; esac ;;
+        *) fail "failed downgrade: old names written" "$(web_names "$r6")" ;;
+    esac
+    [ "$(stat -c %a "$r6/etc/winterflow/control-plane-api.env")" = 600 ] && pass "failed downgrade: api env 0600" || fail "failed downgrade: api env 0600" "$(stat -c %a "$r6/etc/winterflow/control-plane-api.env")"
+    rm "$r6/pki-fail"; run_cp "$r6"; names_after "downgrade, rerun" "$both_names"
+
+    # A drop-in's web settings stop the run where they would be read otherwise.
+    dd="$r6/etc/systemd/system/winterflow-api.service.d"; own="$r6/etc/winterflow-own.env"; mkdir -p "$dd"
+    # stops NAME PROGRAM DROPIN OWN WANT: nothing changed, output says WANT.
+    stops() {
+        printf '%s\n' "$3" > "$dd/override.conf"; printf '%s\n' "$4" > "$own"; api_program "$r6" "$2"
+        before="$(cat "$r6/etc/winterflow"/*.env)"; bin_before="$(cat "$r6/usr/local/bin/winterflow-api")"
+        run_cp "$r6"
+        [ "$RUN_STATUS" -ne 0 ] && [ "$(cat "$r6/etc/winterflow"/*.env)" = "$before" ] && [ "$(cat "$r6/usr/local/bin/winterflow-api")" = "$bin_before" ] \
+            && pass "drop-in: $1: stops" || fail "drop-in: $1: stops" "status $RUN_STATUS: $RUN_OUT"
+        assert_contains "drop-in: $1: says" "$RUN_OUT" "$5"
+    }
+    loads=$'[Service]\nEnvironmentFile=/etc/winterflow-own.env'
+    stops "old name" new "$loads" $'# mine\nAPI_LISTEN_ADDR=0.0.0.0' "${own} line 2 sets API_LISTEN_ADDR"
+    stops "Environment= new name" new $'[Service]\nEnvironment=WEB_PORT=9001' "" "${dd}/override.conf line 2 sets WEB_PORT"
+    assert_not_contains "drop-in: Environment=: not into the installer's file" "$RUN_OUT" "or into"
+    stops "older: a wider address over the loopback one" old "$loads" "API_LISTEN_ADDR=0.0.0.0" "${own} line 1 sets API_LISTEN_ADDR"
+    stops "older: new name" old "$loads" "WEB_LISTEN_ADDR=10.0.0.5" "${own} line 1 sets WEB_LISTEN_ADDR"
+    printf '%s\n' "$loads" > "$dd/override.conf"; echo WEB_PORT=8080 > "$own"
+    api_program "$r6" new; run_cp "$r6"; names_after "a new name in a drop-in's file" "$new_names"
+    assert_contains "drop-in: a new name in a file: the address above is not claimed" "$RUN_OUT" "proxy Caddy to what is set there"
+    stops "an empty new name" new "$loads" "WEB_LISTEN_ADDR=" "${own} line 1 sets WEB_LISTEN_ADDR to nothing"
+    stops "older: a specifier" old $'[Service]\nEnvironmentFile=/etc/%i.env' "" "/etc/%i.env"
+    rm -rf "$dd" "$own"
+    dd="$r6/run/systemd/system/service.d"; mkdir -p "$dd"
+    stops "a runtime drop-in for all services" new $'[Service]\nEnvironment=API_PORT=1' "" "${dd}/override.conf line 2"
+    rm -rf "$dd" "$own"
+
+    # A downgrade writes the port in use, even when it fails afterwards.
+    for p in 70000:8080 009001:9001; do
+        api_program "$r6" new; run_cp "$r6"
+        sed -i "s/^WEB_PORT=.*/WEB_PORT=${p%:*}/" "$r6/etc/winterflow/control-plane-api.env"
+        : > "$r6/pki-fail"; api_program "$r6" old; run_cp "$r6"; rm "$r6/pki-fail"
+        grep -qx "API_PORT=${p#*:}" "$r6/etc/winterflow/control-plane-api.env" \
+            && pass "failed downgrade, WEB_PORT=${p%:*}: the port in use" || fail "failed downgrade, WEB_PORT=${p%:*}: the port in use" "$(web_names "$r6")"
+    done
+    run_cp "$r6" --port 09001
+    [ "$RUN_STATUS" -eq 0 ] && grep -qx "API_PORT=9001" "$r6/etc/winterflow/control-plane-api.env" \
+        && pass "--port with a leading zero is written normalised" || fail "--port with a leading zero is written normalised" "$(web_names "$r6") $RUN_OUT"
+    run_cp "$r6" --port 8080
+
+    before="$(cat "$r6/etc/winterflow"/*.env)"
+    api_program "$r6" new; rm "$r6/r2/winterflow-api-linux-amd64"; run_cp "$r6" --port 9999
+    [ "$RUN_STATUS" -ne 0 ] && [ "$(cat "$r6/etc/winterflow"/*.env)" = "$before" ] \
+        && pass "web names: a failed download leaves the config alone" || fail "web names: a failed download leaves the config alone" "status $RUN_STATUS"
+
+    # The same for the port: a state file with the old name, written anew.
+    sed -i 's/^WEB_PORT=.*/API_PORT=8484/' "$r1/etc/winterflow/control-plane.env"
+    run_cp "$r1"
+    [ "$RUN_STATUS" -eq 0 ] && [ "$(kept "$r1" WEB_PORT)" = 8484 ] && ! grep -q '^API_PORT=' "$r1/etc/winterflow/control-plane.env" \
+        && pass "old port name real rerun: state renamed, value kept" || fail "old port name real rerun: state renamed, value kept" "status $RUN_STATUS: $(grep PORT= "$r1/etc/winterflow/control-plane.env")"
+    api_env_legacy="$(cat "$r1/etc/winterflow/control-plane-api.env")"
+    assert_contains "old port name real rerun: api env" "$api_env_legacy" "WEB_PORT=8484"
+    assert_not_contains "old port name real rerun: api env has no old name" "$api_env_legacy" "API_PORT"
 
     # Real uninstall: units and binaries go, data and config stay.
     : > "$r1/calls"

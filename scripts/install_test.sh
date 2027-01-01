@@ -43,7 +43,7 @@ assert_contains "piped install announces non-interactive defaults" "$src" "using
 assert_contains "piped --purge refuses to default to yes" "$src" "refusing to purge without a terminal to confirm on"
 
 out_pipe="$(cat "$INSTALL_SH" | bash -s -- --dry-run 2>&1)" || fail "piped dry-run exits 0" "exit $?"
-assert_contains "piped: env file rendered" "$out_pipe" "API_PORT=8080"
+assert_contains "piped: env file rendered" "$out_pipe" "WEB_PORT=8080"
 assert_contains "piped: unit rendered" "$out_pipe" "User=winterflow"
 
 out_pipe_help="$(cat "$INSTALL_SH" | bash -s -- --help 2>&1)" || fail "piped --help exits 0" "exit $?"
@@ -112,7 +112,7 @@ assert_contains "--help documents the service user prompt" "$(bash "$INSTALL_SH"
 out="$(bash "$INSTALL_SH" --dry-run --port 9090 --cpu-quota 250 --memory-max 1G 2>&1)" \
     || fail "dry-run exits 0" "exit $?"
 
-assert_contains "env: api port applied" "$out" "API_PORT=9090"
+assert_contains "env: web port applied" "$out" "WEB_PORT=9090"
 assert_contains "env: sqlite database" "$out" "DATABASE_URL=sqlite:///var/lib/winterflow/winterflow.sqlite"
 assert_contains "env: encryption key placeholder (not generated in dry-run)" "$out" "ENCRYPTION_KEY=<generated-at-install-time>"
 assert_not_contains "env: no legacy JWT_SECRET" "$out" "JWT_SECRET"
@@ -170,7 +170,9 @@ assert_not_contains "unit: never runs as root" "$out" "User=root"
 # --- Dry run defaults ---------------------------------------------------------
 
 out_default="$(bash "$INSTALL_SH" --dry-run 2>&1)" || fail "default dry-run exits 0" "exit $?"
-assert_contains "default port 8080" "$out_default" "API_PORT=8080"
+assert_contains "default port 8080" "$out_default" "WEB_PORT=8080"
+assert_not_contains "default: no old port name" "$out_default" "API_PORT"
+assert_not_contains "default: every interface, no address line" "$out_default" "LISTEN_ADDR"
 # Default memory cap = half of RAM, clamped to 512M..2G (sized to the box:
 # Raspberry Pi-class boards get a real cap, big hosts don't over-reserve).
 mem_kb="$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)"
@@ -203,6 +205,7 @@ assert_contains "pinned: compat line explained" "$out_pin" "# read only by relea
 # exercised on its own: the real rerun path needs root.
 mig_tmp="$(mktemp -d)"
 eval "$(awk '$0 == "# --- shared: legacy-jwt-secret ---" {on=1} on {print} on && $0 == "# --- end shared ---" {on=0}' "$INSTALL_SH")"
+eval "$(awk '$0 == "# --- shared: env-file ---" {on=1} on {print} on && $0 == "# --- end shared ---" {on=0}' "$INSTALL_SH")"
 eval "$(sed -n '/^reconcile_encryption_key() {$/,/^}$/p' "$INSTALL_SH")"
 if declare -F reconcile_encryption_key >/dev/null && declare -F render_legacy_jwt_secret >/dev/null; then
     log() { :; }; warn() { :; }; die() { echo "die: $*" >&2; return 1; }
@@ -256,6 +259,417 @@ else
 fi
 rm -rf "$mig_tmp"
 assert_contains "rerun reconciles a kept env file" "$(cat "$INSTALL_SH")" 'reconcile_encryption_key "$ENV_FILE"'
+
+# --- Web port and address -----------------------------------------------------
+
+assert_contains "--help documents --listen" "$help_out" "--listen ADDR"
+assert_contains "--help: --listen defaults to all interfaces" "$help_out" "all interfaces"
+
+for a in 127.0.0.1 0.0.0.0 192.168.1.10 255.255.255.255 :: ::1 fe80::1 2001:DB8::a:1 1:2:3:4:5:6:7:8 1:2:3:4:5:6:7:: ::ffff:10.0.0.1; do
+    o="$(bash "$INSTALL_SH" --dry-run --listen "$a" 2>&1)" || fail "--listen $a accepted" "exit $?: $o"
+    [ "$(grep -xF "WEB_LISTEN_ADDR=$a" <<<"$o")" ] && pass "--listen $a written" || fail "--listen $a written" "$(grep LISTEN <<<"$o")"
+    assert_not_contains "--listen $a: no old name" "$o" "API_LISTEN_ADDR"
+done
+for a in "" localhost example.com 256.1.1.1 999.9.9.9 1.2.3 1.2.3.4.5 01.2.3.4 1.2.3.4:80 '[::1]' 127.0.0.1/8 ' 127.0.0.1' '127.0.0.1 ' \
+    : ::: 1::2::3 :1:2:3:4:5:6:7 1:2:3:4:5:6:7: 1:2:3:4:5:6:7 1:2:3:4:5:6:7:8:9 1:2:3:4:5:6:7::8 12345::1 fe80::1%eth0 ::1.2.3 1.2.3.4::1 \
+    ::g $'127.0.0.1\nLD_PRELOAD=/x' $'::1\nLD_PRELOAD=/x' '$(id)' '*'; do
+    o="$(bash "$INSTALL_SH" --dry-run --listen "$a" 2>&1)" && fail "--listen $(printf %q "$a") refused" "exit 0" || pass "--listen $(printf %q "$a") refused"
+    assert_contains "--listen $(printf %q "$a"): says why" "$o" "--listen needs"
+    assert_not_contains "--listen $(printf %q "$a"): nothing rendered" "$o" "###"
+done
+
+# The names follow the program that is installed, not --version: one without
+# the string WEB_PORT in it (an older release) reads only the old names and
+# gets both. A dry run without a program shows the new ones.
+port_comment="# read only by releases before the WEB_PORT rename; safe to remove after upgrading"
+listen_comment="# read only by releases before the WEB_LISTEN_ADDR rename; safe to remove after upgrading"
+o="$(bash "$INSTALL_SH" --dry-run --version v0.1.0 --listen 127.0.0.1 2>&1)"
+assert_not_contains "dry run, pinned: no old port name" "$o" "API_PORT"
+assert_not_contains "dry run, pinned: no old address name" "$o" "API_LISTEN_ADDR"
+
+web_tmp="$(mktemp -d)"
+printf '#!/bin/sh\n# API_PORT API_LISTEN_ADDR\n\0\377\n' > "$web_tmp/old-bin"
+printf '#!/bin/sh\n# API_PORT\n\0\377\n' > "$web_tmp/deaf-bin"
+printf '#!/bin/sh\n\0\377xWEB_PORTx API_PORT WEB_LISTEN_ADDR\n' > "$web_tmp/new-bin"
+chmod +x "$web_tmp"/*-bin
+o="$(bash "$INSTALL_SH" --dry-run --binary "$web_tmp/old-bin" --port 9090 --listen 127.0.0.1 2>&1)"
+[[ "$o" == *$'\nWEB_PORT=9090\n'"$port_comment"$'\nAPI_PORT=9090\nWEB_LISTEN_ADDR=127.0.0.1\n'"$listen_comment"$'\nAPI_LISTEN_ADDR=127.0.0.1\n'* ]] \
+    && pass "dry run, old program: both names, same values" || fail "dry run, old program: both names, same values" "$o"
+assert_not_contains "dry run, old program: no address line without --listen" "$(bash "$INSTALL_SH" --dry-run --binary "$web_tmp/old-bin" 2>&1)" "LISTEN_ADDR"
+assert_not_contains "dry run, new program: no old name" "$(bash "$INSTALL_SH" --dry-run --binary "$web_tmp/new-bin" 2>&1)" "API_PORT"
+
+# A rerun renames the lines of a kept file. On its own, as above; real
+# reruns are further down.
+eval "$(awk '$0 == "# --- shared: web-port-names ---" {on=1} on {print} on && $0 == "# --- end shared ---" {on=0}' "$INSTALL_SH")"
+eval "$(awk '$0 == "# --- shared: env-file ---" {on=1} on {print} on && $0 == "# --- end shared ---" {on=0}' "$INSTALL_SH")"
+for fn in plain_number reconcile_encryption_key web_env_bare web_env_port rename_env_line reconcile_web_names render_first_run warn_kept_flags; do
+    eval "$(sed -n "/^${fn}() {\$/,/^}\$/p" "$INSTALL_SH")"
+done
+if declare -F web_env_value render_web_env rename_env_line reconcile_web_names render_first_run warn_kept_flags >/dev/null; then
+    log() { :; }; warn() { echo "warning: $*" >&2; }; die() { echo "die: $*" >&2; return 1; }
+    # renamed NAME OLD_PROGRAM(0|1) CONTENT WANT: the file after a run, and after another.
+    renamed() {
+        local f="$web_tmp/web.env" got
+        printf '%s\n' "$3" > "$f"
+        WEB_OLD_NAMES="$2" reconcile_web_names "$f" 2>"$web_tmp/warn"
+        got="$(cat "$f")"
+        [ "$got" = "$4" ] && pass "web names: $1" || fail "web names: $1" "$got"
+        WEB_OLD_NAMES="$2" reconcile_web_names "$f" 2>"$web_tmp/warn2"
+        [ "$(cat "$f")" = "$4" ] && [ ! -s "$web_tmp/warn2" ] && pass "web names: $1, again" \
+            || fail "web names: $1, again" "$(cat "$f" "$web_tmp/warn2")"
+    }
+    old=$'# mine: API_PORT stays\nLOG_LEVEL=info\nAPI_PORT=9000\nWEB_URL=http://localhost:9000\nAPI_LISTEN_ADDR=127.0.0.1\nX=a\\b $c'
+    new="$(sed 's/^API_PORT=/WEB_PORT=/; s/^API_LISTEN_ADDR=/WEB_LISTEN_ADDR=/' <<<"$old")"
+    both="$(awk -v p="$port_comment" -v l="$listen_comment" '{ print }
+        /^WEB_PORT=/ { print p; print "API_PORT=9000" }
+        /^WEB_LISTEN_ADDR=/ { print l; print "API_LISTEN_ADDR=127.0.0.1" }' <<<"$new")"
+    renamed "old names renamed in place, the rest kept" 0 "$old" "$new"
+    renamed "a current file is unchanged" 0 "$new" "$new"
+    renamed "old program writes both" 1 "$old" "$both"
+    renamed "old program over new names only adds the old" 1 "$new" "$both"
+    renamed "new program drops the old" 0 "$both" "$new"
+    renamed "new program, neither name adds nothing" 0 "A=1" "A=1"
+    renamed "an empty new name takes the old" 0 $'WEB_PORT=\nAPI_PORT=9000' "WEB_PORT=9000"
+    renamed "a quoted empty new name takes the old" 0 $'WEB_PORT=""\nAPI_PORT=9000' "WEB_PORT=9000"
+    renamed "an empty address stays empty" 0 "API_LISTEN_ADDR=" "WEB_LISTEN_ADDR="
+    [ ! -s "$web_tmp/warn" ] && pass "web names: nothing to warn about" || fail "web names: nothing to warn about" "$(cat "$web_tmp/warn")"
+    renamed "different values, the new one wins" 0 $'API_PORT=9000\nWEB_PORT=9001' "WEB_PORT=9001"
+    assert_contains "web names: different values are said" "$(cat "$web_tmp/warn")" "WEB_PORT is kept"
+    renamed "old program, different values, both get the new one" 1 $'WEB_PORT=9001\nAPI_PORT=9000' \
+        "$(printf 'WEB_PORT=9001\n%s\nAPI_PORT=9001' "$port_comment")"
+    assert_contains "web names: old program, different values are said" "$(cat "$web_tmp/warn")" "WEB_PORT is kept"
+
+    renamed "values that differ only in quotes and blanks are equal" 0 $'WEB_PORT="9000"\nAPI_PORT= 9000 ' 'WEB_PORT="9000"'
+    [ ! -s "$web_tmp/warn" ] && pass "web names: quotes and blanks are no difference" || fail "web names: quotes and blanks are no difference" "$(cat "$web_tmp/warn")"
+    # systemd accepts blanks before a name.
+    renamed "leading blanks" 0 $' API_PORT=9000\n\t API_LISTEN_ADDR=127.0.0.1\n X=1' $'WEB_PORT=9000\nWEB_LISTEN_ADDR=127.0.0.1\n X=1'
+    renamed "leading blanks, new name wins" 0 $'API_PORT=9000\n  WEB_PORT=9001' "WEB_PORT=9001"
+    # systemd drops blanks around a name and its value.
+    renamed "blanks before =" 0 $'API_PORT = 9000\n API_LISTEN_ADDR\t= 127.0.0.1\nX = 1' $'WEB_PORT=9000\nWEB_LISTEN_ADDR=127.0.0.1\nX = 1'
+    renamed "blanks before =, new name wins" 0 $'API_PORT = 9000\nWEB_PORT = 9001' "WEB_PORT=9001"
+    printf 'ENCRYPTION_KEY = abc\n JWT_SECRET =abc\nX=1\n' > "$web_tmp/key.env"
+    RELEASE_VERSION="" reconcile_encryption_key "$web_tmp/key.env" 2>"$web_tmp/warn"
+    [ "$(cat "$web_tmp/key.env")" = $'ENCRYPTION_KEY=abc\nX=1' ] && pass "encryption key: blanks before =" \
+        || fail "encryption key: blanks before =" "$(cat "$web_tmp/key.env" "$web_tmp/warn")"
+    # Without a port an older program would listen on a random one.
+    renamed "old program, no port line" 1 "A=1" "$(printf 'A=1\nWEB_PORT=8080\n%s\nAPI_PORT=8080' "$port_comment")"
+    renamed "old program, empty port" 1 $'API_PORT=""\nA=1' "$(printf 'WEB_PORT=8080\n%s\nAPI_PORT=8080\nA=1' "$port_comment")"
+    renamed "new program, empty port" 0 "WEB_PORT=" "WEB_PORT="
+
+    printf 'API_PORT=9000\n' > "$web_tmp/mode.env"; chmod 640 "$web_tmp/mode.env"
+    before="$(stat -c '%a %u %g %i' "$web_tmp/mode.env")"
+    WEB_OLD_NAMES=0 reconcile_web_names "$web_tmp/mode.env"
+    [ "$(stat -c '%a %u %g %i' "$web_tmp/mode.env")" = "$before" ] && pass "web names: mode and owner kept" \
+        || fail "web names: mode and owner kept" "$(stat -c '%a %u %g %i' "$web_tmp/mode.env")"
+    [ -z "$(ls "$web_tmp" | grep 'env\.')" ] && pass "web names: no temp file left" || fail "web names: no temp file left" "$(ls "$web_tmp")"
+
+    # The final address is the file's: a kept file ignores --port.
+    # first CONTENT [LAN_IP] -> what the installer says last.
+    first() { printf '%s\n' "$1" > "$web_tmp/first.env"; WEB_PORT=7777 render_first_run "$web_tmp/first.env" "${2-192.168.1.5}"; }
+    assert_contains "first run: old names only" "$(first API_PORT=9000)" "http://192.168.1.5:9000/register"
+    assert_contains "first run: old names only, this machine" "$(first API_PORT=9000)" "http://localhost:9000/register"
+    assert_contains "first run: new name wins" "$(first $'WEB_PORT=9001\nAPI_PORT=9000')" "http://192.168.1.5:9001/register"
+    assert_contains "first run: quoted value" "$(first 'WEB_PORT="9001"')" "http://192.168.1.5:9001/register"
+    assert_contains "first run: no port line" "$(first A=1)" "http://192.168.1.5:8080/register"
+    assert_contains "first run: unusable port" "$(first WEB_PORT=abc)" "http://192.168.1.5:8080/register"
+    assert_contains "first run: no LAN address" "$(first WEB_PORT=9000 "")" "http://localhost:9000/register"
+    assert_contains "first run: wildcard address" "$(first $'WEB_PORT=9000\nWEB_LISTEN_ADDR=0.0.0.0')" "http://192.168.1.5:9000/register"
+    o="$(first $'API_PORT=9000\nAPI_LISTEN_ADDR=127.0.0.1')"
+    assert_contains "first run: loopback" "$o" "http://127.0.0.1:9000/register"
+    assert_contains "first run: loopback, only from here" "$o" "on this machine"
+    assert_not_contains "first run: loopback, no LAN address" "$o" "192.168.1.5"
+    assert_not_contains "first run: loopback after blanks" "$(first '  WEB_LISTEN_ADDR=127.0.0.1')" "192.168.1.5"
+    assert_contains "first run: IPv6 loopback" "$(first WEB_LISTEN_ADDR=::1)" "http://[::1]:8080/register"
+    o="$(first WEB_LISTEN_ADDR=10.0.0.9)"
+    assert_contains "first run: one address" "$o" "http://10.0.0.9:8080/register"
+    assert_not_contains "first run: one address, not localhost" "$o" "localhost"
+    assert_contains "first run: blanks before =" "$(first 'WEB_PORT = 9002')" "http://192.168.1.5:9002/register"
+    # The service reads the port with strconv.Atoi.
+    for p in 009001 +9001 +009001 000000009001; do
+        assert_contains "first run: port $p" "$(first "WEB_PORT=$p")" "http://192.168.1.5:9001/register"
+    done
+    for p in 99999999999999999999 070000; do
+        assert_contains "first run: port $p is unusable" "$(first "WEB_PORT=$p")" "http://192.168.1.5:8080/register"
+    done
+    o="$(first WEB_PORT=0)"
+    assert_contains "first run: switched off" "$o" "WEB_PORT=0"
+    assert_not_contains "first run: switched off, no address" "$o" "http://"
+
+    # --port and --listen don't change a kept file; the run says so.
+    o="$(WEB_PORT=9090 PORT_EXPLICIT=1 WEB_LISTEN_ADDR=127.0.0.1 warn_kept_flags /etc/x.env 2>&1)"
+    assert_contains "kept file: --port is not applied" "$o" "--port 9090 is not applied"
+    assert_contains "kept file: --listen is not applied" "$o" "--listen 127.0.0.1 is not applied"
+    o="$(WEB_PORT=8080 PORT_EXPLICIT=0 WEB_LISTEN_ADDR="" warn_kept_flags /etc/x.env 2>&1)"
+    [ -z "$o" ] && pass "kept file: nothing said without the flags" || fail "kept file: nothing said without the flags" "$o"
+else
+    fail "web names: helpers found" "not defined in $INSTALL_SH"
+fi
+
+# Real runs against a scratch root, with everything that would touch this
+# machine stubbed. Not as root: a missed stub must not be able to.
+if [ "$(id -u)" -eq 0 ]; then
+    echo "skip real-run tests (running as root)"
+else
+    real_id="$(command -v id)"; real_install="$(command -v install)"
+    root="$web_tmp/root"; bin="$web_tmp/stubs"; envf="$root/etc/winterflow/winterflow.env"
+    mkdir -p "$bin" "$web_tmp/release" "$web_tmp/tmp" "$root/etc/systemd/system" "$root/usr/local/bin" "$root/var/lib"
+    echo '{}' > "$web_tmp/daemon.json"
+    cat > "$bin/id" <<STUB
+#!/bin/sh
+[ "\$1" = "-u" ] && [ \$# -eq 1 ] && { echo 0; exit 0; }
+case "\$1 \$2" in "-gn winterflow"|"-nG winterflow") echo winterflow; exit 0 ;; "winterflow "|"-u winterflow") echo 999; exit 0 ;; esac
+exec "$real_id" "\$@"
+STUB
+    cat > "$bin/install" <<STUB
+#!/bin/bash
+args=()
+while [ \$# -gt 0 ]; do case "\$1" in -o|-g) shift 2 ;; *) args+=("\$1"); shift ;; esac; done
+exec "$real_install" "\${args[@]}"
+STUB
+    # curl serves release/<name>; a missing one fails like a 404.
+    cat > "$bin/curl" <<STUB
+#!/bin/sh
+out=""; url=""
+while [ \$# -gt 0 ]; do case "\$1" in -o) out="\$2"; shift 2 ;; *) url="\$1"; shift ;; esac; done
+cp "$web_tmp/release/\${url##*/}" "\$out" 2>/dev/null
+STUB
+    # At a restart the env file is what the program would read.
+    printf '#!/bin/sh\n[ "$1" != --version ] || echo "systemd 255"\n[ "$1" != restart ] || cp "%s" "%s"\necho "systemctl $*" >> "%s"\nexit 0\n' "$envf" "$web_tmp/at-start.env" "$web_tmp/calls" > "$bin/systemctl"
+    printf '#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo x86_64;; esac\n' > "$bin/uname"
+    printf '#!/bin/sh\necho 192.168.1.5\n' > "$bin/hostname"
+    printf '#!/bin/sh\nexit 2\n' > "$bin/getent"
+    # These log; rm also refuses anything outside this test's folder.
+    for c in docker userdel; do printf '#!/bin/sh\necho "%s $*" >> "%s"\n[ "$1 $2" != "container inspect" ] || echo %s\nexit 0\n' "$c" "$web_tmp/calls" "'abc123 {\"dev.winterflow.tunnel\":\"t\"}'" > "$bin/$c"; done
+    cat > "$bin/rm" <<STUB
+#!/bin/bash
+for a in "\$@"; do case "\$a" in -*|"$web_tmp"/*) ;; *) echo "rm outside: \$a" >> "$web_tmp/calls"; exit 0 ;; esac; done
+exec /bin/rm "\$@"
+STUB
+    for c in chown useradd usermod sleep; do printf '#!/bin/sh\nexit 0\n' > "$bin/$c"; done
+    chmod +x "$bin"/*
+    # release old|new|none: what the download gives.
+    release() {
+        rm -f "$web_tmp/release"/*
+        [ "$1" != none ] || return 0
+        cp "$web_tmp/$1-bin" "$web_tmp/release/winterflow-linux-amd64"
+        (cd "$web_tmp/release" && sha256sum winterflow-linux-amd64 > checksums.txt)
+    }
+    # real [args] -> piped install into the scratch root: R_OUT, R_STATUS
+    real() {
+        R_STATUS=0; rm -f "$web_tmp/at-start.env"
+        R_OUT="$(PATH="$bin:$PATH" WF_INSTALL_ROOT="$root" DOCKER_DAEMON_JSON="$web_tmp/daemon.json" TMPDIR="$web_tmp/tmp" \
+            bash -s -- "$@" < "$INSTALL_SH" 2>&1)" || R_STATUS=$?
+    }
+    names() { grep -E '^(WEB|API)_(PORT|LISTEN_ADDR)=' "$web_tmp/at-start.env" | tr '\n' ' '; }
+    # started NAME WANT: the run succeeded and the service started with WANT.
+    started() {
+        [ "$R_STATUS" -eq 0 ] && [ "$(names)" = "$2" ] && pass "real: $1" || fail "real: $1" "status $R_STATUS, $(names): $R_OUT"
+    }
+    fresh() { rm -rf "$root/etc/winterflow"; }
+    new_names="WEB_PORT=9000 WEB_LISTEN_ADDR=127.0.0.1 "
+    both_names="WEB_PORT=9000 API_PORT=9000 WEB_LISTEN_ADDR=127.0.0.1 API_LISTEN_ADDR=127.0.0.1 "
+
+    release new; fresh; real --port 009000 --listen 127.0.0.1
+    started "--port with leading zeros" "$new_names"
+    assert_contains "real: --port with leading zeros, WEB_URL" "$(cat "$envf")" "WEB_URL=http://localhost:9000"
+    assert_contains "real: --port with leading zeros, address" "$R_OUT" "http://127.0.0.1:9000/register"
+    release new; fresh; real --port 9000 --listen 127.0.0.1
+    started "fresh, new latest" "$new_names"
+    assert_contains "real: final address" "$R_OUT" "http://127.0.0.1:9000/register"
+    release old; fresh; real --port 9000 --listen 127.0.0.1
+    started "fresh, old latest" "$both_names"
+    real; started "rerun, old latest" "$both_names"
+    assert_contains "real: rerun, final address from the file" "$R_OUT" "http://127.0.0.1:9000/register"
+    release new; real; started "upgrade from old to new: the old lines go" "$new_names"
+    assert_not_contains "real: upgrade drops the comments too" "$(grep -E 'WEB_(PORT|LISTEN_ADDR) rename' "$envf")" "rename"
+    release old; real --version v0.1.0; started "downgrade to an old release" "$both_names"
+    release new; real --version v9.0.0; started "pinned new release" "$new_names"
+    real --binary "$web_tmp/old-bin"; started "--binary, old" "$both_names"
+    real --binary "$web_tmp/new-bin"; started "--binary, new" "$new_names"
+    printf 'API_PORT=9000\nAPI_LISTEN_ADDR=127.0.0.1\nENCRYPTION_KEY=abc\n' > "$envf"
+    real; started "rerun over the old names, new program" "$new_names"
+    printf 'API_PORT=9000\nAPI_LISTEN_ADDR=127.0.0.1\nENCRYPTION_KEY=abc\n' > "$envf"
+    before="$(cat "$envf")"
+    release none; real
+    [ "$R_STATUS" -ne 0 ] && [ "$(cat "$envf")" = "$before" ] && [ ! -e "$web_tmp/at-start.env" ] \
+        && pass "real: a failed download leaves the config alone" || fail "real: a failed download leaves the config alone" "status $R_STATUS: $(cat "$envf")"
+    release new; echo x >> "$web_tmp/release/winterflow-linux-amd64"; real
+    [ "$R_STATUS" -ne 0 ] && [ "$(cat "$envf")" = "$before" ] \
+        && pass "real: a bad checksum leaves the config alone" || fail "real: a bad checksum leaves the config alone" "status $R_STATUS: $(cat "$envf")"
+    release old; real; started "rerun over the old names, old program" "$both_names"
+    printf 'ENCRYPTION_KEY=abc\n' > "$envf"
+    real; started "kept file without a port, old program" "WEB_PORT=8080 API_PORT=8080 "
+
+    # An older program takes port 0 as any free port, on every interface: a
+    # UI that was switched off would come on. Refused before anything changes.
+    for line in WEB_PORT=0 'WEB_PORT="0"' ' WEB_PORT=00' WEB_PORT=000000 WEB_PORT=+0 API_PORT=0; do
+        printf '%s\nENCRYPTION_KEY=abc\n' "$line" > "$envf"; before="$(cat "$envf")"
+        echo installed-before > "$root/usr/local/bin/winterflow"
+        real
+        [ "$R_STATUS" -ne 0 ] && [ "$(cat "$envf")" = "$before" ] && [ ! -e "$web_tmp/at-start.env" ] \
+            && [ "$(cat "$root/usr/local/bin/winterflow")" = installed-before ] \
+            && pass "real: UI off ('$line'), old program refused, nothing changed" \
+            || fail "real: UI off ('$line'), old program refused, nothing changed" "status $R_STATUS: $(cat "$envf") $R_OUT"
+        assert_contains "real: UI off ('$line'): says why" "$R_OUT" "cannot switch the web UI off"
+    done
+    release new; real; started "UI off, new program" "WEB_PORT=0 "
+    assert_contains "real: UI off, new program: says so" "$R_OUT" "switched off"
+    printf 'WEB_PORT = 0\nENCRYPTION_KEY=abc\n' > "$envf"; before="$(cat "$envf")"
+    release old; real
+    [ "$R_STATUS" -ne 0 ] && [ "$(cat "$envf")" = "$before" ] && [ ! -e "$web_tmp/at-start.env" ] \
+        && pass "real: UI off with blanks before =, old program refused" || fail "real: UI off with blanks before =, old program refused" "status $R_STATUS: $(cat "$envf")"
+
+    # A program that knows no listen address name would listen everywhere.
+    # refused_deaf NAME ENV_LINES ARGS...: nothing changed.
+    refused_deaf() {
+        local name="$1"; printf '%s\n' "$2" ENCRYPTION_KEY=abc > "$envf"; before="$(cat "$envf")"; shift 2
+        echo installed-before > "$root/usr/local/bin/winterflow"
+        real --binary "$web_tmp/deaf-bin" "$@"
+        [ "$R_STATUS" -ne 0 ] && [ "$(cat "$envf")" = "$before" ] && [ ! -e "$web_tmp/at-start.env" ] \
+            && [ "$(cat "$root/usr/local/bin/winterflow")" = installed-before ] \
+            && pass "real: no listen address, $name: refused" || fail "real: no listen address, $name: refused" "status $R_STATUS: $R_OUT"
+        assert_contains "real: no listen address, $name: says why" "$R_OUT" "listen on every address"
+    }
+    refused_deaf "kept new name" "WEB_LISTEN_ADDR=127.0.0.1"
+    refused_deaf "kept old name" "API_LISTEN_ADDR = 127.0.0.1"
+    refused_deaf "asked for" "WEB_PORT=9000" --listen 127.0.0.1
+    fresh; mkdir -p "$root/etc/winterflow"; rm -f "$web_tmp/at-start.env"
+    real --binary "$web_tmp/deaf-bin" --listen 127.0.0.1
+    [ "$R_STATUS" -ne 0 ] && [ ! -e "$envf" ] && pass "real: no listen address, fresh --listen: refused" || fail "real: no listen address, fresh --listen: refused" "status $R_STATUS: $R_OUT"
+    real --binary "$web_tmp/deaf-bin"; started "no listen address, none asked for" "WEB_PORT=8080 API_PORT=8080 "
+
+    # A downgrade writes the names both versions read before the binary is
+    # replaced: a failed or interrupted run leaves no program without them.
+    cp "$bin/install" "$web_tmp/install.stub"
+    sed -i "2i case \"\\\$*\" in */usr/local/bin/winterflow) cp '$envf' '$web_tmp/at-install.env' ;; esac" "$bin/install"
+    printf 'WEB_PORT=9000\nWEB_LISTEN_ADDR=127.0.0.1\nENCRYPTION_KEY=abc\n' > "$envf"
+    release old; real
+    [ "$(grep -cE '^(WEB|API)_(PORT|LISTEN_ADDR)=' "$web_tmp/at-install.env")" = 4 ] \
+        && pass "real: downgrade writes both names before the binary" || fail "real: downgrade writes both names before the binary" "$(cat "$web_tmp/at-install.env")"
+    printf 'API_PORT=9000\nENCRYPTION_KEY=abc\n' > "$envf"
+    release new; real
+    [ "$(grep -c '^API_PORT=' "$web_tmp/at-install.env")" = 1 ] \
+        && pass "real: upgrade keeps the old name until the binary is replaced" || fail "real: upgrade keeps the old name until the binary is replaced" "$(cat "$web_tmp/at-install.env")"
+    cp "$web_tmp/install.stub" "$bin/install"
+
+    # Operators keep their own settings in drop-ins of the unit. Which setting
+    # would win is never worked out: the run stops.
+    dd="$root/etc/systemd/system/winterflow.service.d"; own="$root/etc/winterflow-own.env"
+    mkdir -p "$dd"
+    loads=$'[Service]\nEnvironmentFile=-/etc/winterflow-own.env'
+    # dropin NAME PROGRAM MAIN DROPIN OWN: a run with these files: R_OUT, R_STATUS.
+    dropin() {
+        printf '%s\nENCRYPTION_KEY=abc\n' "$3" > "$envf"; before="$(cat "$envf")"
+        printf '%s\n' "$4" > "$dd/override.conf"; printf '%s\n' "$5" > "$own"
+        echo installed-before > "$root/usr/local/bin/winterflow"
+        real --binary "$web_tmp/$2-bin"
+    }
+    # stops NAME PROGRAM MAIN DROPIN OWN WANT: nothing changed, output says WANT.
+    stops() {
+        local name="$1" want="$6"; dropin "$@"
+        [ "$R_STATUS" -ne 0 ] && [ "$(cat "$envf")" = "$before" ] && [ ! -e "$web_tmp/at-start.env" ] \
+            && [ "$(cat "$root/usr/local/bin/winterflow")" = installed-before ] \
+            && pass "drop-in: $name: stops" || fail "drop-in: $name: stops" "status $R_STATUS: $R_OUT"
+        assert_contains "drop-in: $name: says" "$R_OUT" "$want"
+    }
+    conf="${dd}/override.conf"
+    stops "old name in a file" new "API_PORT=9000" "$loads" $'# API_PORT=1\n; API_PORT=1\n API_PORT = 9001' "${own} line 3 sets API_PORT"
+    assert_contains "drop-in: old name in a file: what to do" "$R_OUT" "Rename it to WEB_PORT"
+    stops "old address in a file" new "WEB_PORT=9000" "$loads" "API_LISTEN_ADDR=10.0.0.2" "${own} line 1 sets API_LISTEN_ADDR"
+    stops "both names in a file" new "WEB_PORT=9000" "$loads" $'WEB_PORT=9001\nAPI_PORT=9001' "${own} line 2 sets API_PORT"
+    stops "Environment= off switch over a file with the old name" new "API_PORT=8080" $'[Service]\nEnvironment=WEB_PORT=0' "" "${conf} line 2 sets WEB_PORT"
+    assert_contains "drop-in: Environment=: what to do" "$R_OUT" "EnvironmentFile="
+    stops "Environment= old name" new "WEB_PORT=9000" $'[Service]\nEnvironment="LOG_LEVEL=debug" "API_PORT=9001"' "" "${conf} line 2 sets API_PORT"
+    stops "older: new name in a file" old "WEB_PORT=9000" "$loads" "WEB_PORT=9001" "${own} line 1 sets WEB_PORT"
+    assert_contains "drop-in: older: what to do" "$R_OUT" "Comment the line out"
+    stops "older: old name in a file" old "WEB_PORT=9000" "$loads" "API_PORT=0" "${own} line 1 sets API_PORT"
+    stops "older: a wider address over a loopback one" old "WEB_LISTEN_ADDR=127.0.0.1" "$loads" "API_LISTEN_ADDR=0.0.0.0" "${own} line 1 sets API_LISTEN_ADDR"
+    stops "older: Environment= off switch, no port in the file" old "A=1" $'[Service]\nEnvironment=WEB_PORT=0' "" "${conf} line 2 sets WEB_PORT"
+    stops "older: Environment= old port, no port in the file" old "A=1" $'[Service]\nEnvironment=API_PORT=9001' "" "${conf} line 2 sets API_PORT"
+    stops "older: a reset, then Environment=" old "WEB_PORT=9000" $'[Service]\nEnvironmentFile=\nEnvironment=WEB_PORT=0' "" "${conf} line 3 sets WEB_PORT"
+    stops "no address name" deaf "WEB_PORT=9000" "$loads" "WEB_LISTEN_ADDR=0.0.0.0" "${own} line 1 sets WEB_LISTEN_ADDR"
+
+    # goes NAME PROGRAM MAIN DROPIN OWN: the run goes through.
+    goes() {
+        local name="$1"; dropin "$@"
+        [ "$R_STATUS" -eq 0 ] && pass "drop-in: $name: installs" || fail "drop-in: $name: installs" "status $R_STATUS: $R_OUT"
+    }
+    goes "nothing of the web in it" old "WEB_PORT=9000" "$loads" $'# WEB_PORT=1\nLOG_LEVEL=debug'
+    assert_contains "drop-in: nothing of the web: address from the main file" "$R_OUT" "http://192.168.1.5:9000/register"
+    # The address at the end is never taken from the main file when a drop-in decides.
+    for set in WEB_PORT=9001 WEB_PORT=0 WEB_LISTEN_ADDR=127.0.0.1; do
+        goes "new name in a file, $set" new "WEB_PORT=9000" "$loads" "$set"
+        assert_not_contains "drop-in: $set: no address from the main file" "$R_OUT" "/register on"
+        assert_not_contains "drop-in: $set: no URL" "$R_OUT" "http://"
+        assert_contains "drop-in: $set: says which file decides" "$R_OUT" "set in ${own}"
+    done
+    # What cannot be read is said, and the run goes on.
+    printf '%s\n' "$loads" > "$dd/override.conf"; printf 'API_PORT=9001\n' > "$own"; chmod 000 "$own"
+    printf 'WEB_PORT=9000\nENCRYPTION_KEY=abc\n' > "$envf"
+    release new; real; started "unreadable drop-in env file" "WEB_PORT=9000 "
+    assert_contains "real: unreadable drop-in env file is said" "$R_OUT" "cannot read ${own}"
+    assert_not_contains "real: unreadable drop-in env file: no URL" "$R_OUT" "http://"
+    rm -f "$own"; chmod 000 "$dd/override.conf"
+    real; started "unreadable drop-in" "WEB_PORT=9000 "
+    assert_contains "real: unreadable drop-in is said" "$R_OUT" "cannot read ${dd}/override.conf"
+    chmod 600 "$dd/override.conf"
+
+    # A new name set to nothing would clear what the env file keeps.
+    for set in 'WEB_LISTEN_ADDR=' ' WEB_LISTEN_ADDR = ""' "WEB_PORT=''"; do
+        stops "empty in a file, '$set'" new "API_LISTEN_ADDR=127.0.0.1" "$loads" "$set" "${own} line 1 sets WEB_"
+        assert_contains "drop-in: empty in a file, '$set': says" "$R_OUT" "to nothing"
+    done
+    # What cannot be checked stops an older program only.
+    spec=$'[Service]\nEnvironmentFile=/etc/%N-extra.env'
+    gone=$'[Service]\nEnvironmentFile=/etc/winterflow-gone.env'
+    stops "older: a specifier" old "WEB_PORT=9000" "$spec" "" "/etc/%N-extra.env"
+    stops "older: a required file that is not there" old "WEB_PORT=9000" "$gone" "" "/etc/winterflow-gone.env"
+    stops "no address name: a specifier" deaf "WEB_PORT=9000" "$spec" "" "/etc/%N-extra.env"
+    goes "a specifier, current program" new "WEB_PORT=9000" "$spec" ""
+    assert_contains "drop-in: a specifier, current program: warns" "$R_OUT" "cannot follow /etc/%N-extra.env"
+    printf '%s\n' "$loads" > "$dd/override.conf"; echo LOG_LEVEL=debug > "$own"; chmod 000 "$own"
+    printf 'WEB_PORT=9000\nENCRYPTION_KEY=abc\n' > "$envf"; before="$(cat "$envf")"
+    release old; real
+    [ "$R_STATUS" -ne 0 ] && [ "$(cat "$envf")" = "$before" ] && [ ! -e "$web_tmp/at-start.env" ] \
+        && pass "drop-in: older: unreadable file: stops" || fail "drop-in: older: unreadable file: stops" "status $R_STATUS: $R_OUT"
+    rm -f "$own"; rm -rf "$dd"
+
+    # Every folder systemd takes drop-ins from, for this unit and all services.
+    for d in etc run usr/local/lib usr/lib; do
+        for u in winterflow.service.d service.d; do
+            [ "$d/$u" != etc/winterflow.service.d ] || continue
+            dd="$root/$d/systemd/system/$u"; mkdir -p "$dd"
+            stops "$d/$u" new "API_PORT=8080" $'[Service]\nEnvironment=WEB_PORT=0' "" "${dd}/override.conf line 2"
+            rm -rf "$dd"
+        done
+    done
+
+    # A downgrade writes the port in use, not the text of the file.
+    for p in 70000:8080 abc:8080 009001:9001 '"+9001":9001'; do
+        printf 'WEB_PORT=%s\nENCRYPTION_KEY=abc\n' "${p%:*}" > "$envf"
+        release old; real; started "downgrade, WEB_PORT=${p%:*}" "WEB_PORT=${p#*:} API_PORT=${p#*:} "
+    done
+
+    # A fresh --listen address is where the UI is reached.
+    for a in 10.0.0.9:10.0.0.9 'fd00::9:[fd00::9]' 127.0.0.1:localhost ::1:localhost 0.0.0.0:localhost ::/localhost; do
+        case "$a" in ::/*) addr="::"; want=localhost ;; 'fd00::9:'*) addr=fd00::9; want='[fd00::9]' ;; ::1:*) addr=::1; want=localhost ;; *) addr="${a%%:*}"; want="${a#*:}" ;; esac
+        release new; fresh; real --port 9000 --listen "$addr"
+        grep -qxF "WEB_URL=http://${want}:9000" "$envf" && pass "fresh --listen $addr: WEB_URL" || fail "fresh --listen $addr: WEB_URL" "$(grep WEB_URL "$envf"; echo "$R_OUT")"
+    done
+    printf 'WEB_PORT=9000\nWEB_URL=https://flow.example.com\nENCRYPTION_KEY=abc\n' > "$envf"
+    real --listen 10.0.0.9
+    grep -qxF "WEB_URL=https://flow.example.com" "$envf" && pass "kept WEB_URL stays" || fail "kept WEB_URL stays" "$(cat "$envf")"
+
+    # A scratch root never costs this machine anything.
+    mkdir -p "$root/var/log/journal/m.winterflow" "$root/run/log/journal/m.winterflow"
+    : > "$web_tmp/calls"; real --purge --yes
+    [ "$R_STATUS" -eq 0 ] && [ ! -e "$root/etc/winterflow" ] && [ ! -e "$root/var/lib/winterflow" ] && [ ! -e "$root/usr/local/bin/winterflow" ] \
+        && [ ! -e "$root/var/log/journal/m.winterflow" ] && [ ! -e "$root/run/log/journal/m.winterflow" ] \
+        && pass "real --purge: the scratch root is emptied" || fail "real --purge: the scratch root is emptied" "status $R_STATUS: $R_OUT $(find "$root")"
+    o="$(grep -E '^(rm outside|docker rm|userdel|systemctl (disable|stop))' "$web_tmp/calls")"
+    [ -z "$o" ] && pass "real --purge: nothing outside the root removed" || fail "real --purge: nothing outside the root removed" "$o"
+fi
+rm -rf "$web_tmp"
 
 # --- the Cloudflare tunnel connector ------------------------------------------
 

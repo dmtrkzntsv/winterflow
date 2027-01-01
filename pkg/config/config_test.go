@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,7 +41,6 @@ func TestSimpleEnvGetters(t *testing.T) {
 		get  func() string
 	}{
 		{"GetLogLevel", "LOG_LEVEL", c.GetLogLevel},
-		{"GetApiPort", "API_PORT", c.GetApiPort},
 		{"GetWebURL", "WEB_URL", c.GetWebURL},
 		{"GetHubHost", "HUB_HOST", c.GetHubHost},
 		{"GetHubPort", "HUB_PORT", c.GetHubPort},
@@ -716,20 +716,99 @@ func TestRedisTLSDefaults(t *testing.T) {
 	}
 }
 
-func TestGetApiListenAddr(t *testing.T) {
+// webEnv sets the four variables of the web port and address; a name that is
+// left out is unset.
+func webEnv(t *testing.T, env map[string]string) {
+	t.Helper()
+	for _, name := range []string{"WEB_PORT", "API_PORT", "WEB_LISTEN_ADDR", "API_LISTEN_ADDR"} {
+		if v, ok := env[name]; ok {
+			t.Setenv(name, v)
+			continue
+		}
+		unsetenv(t, name)
+	}
+}
+
+func TestGetWebPort(t *testing.T) {
+	c := NewServerConfig("standalone")
+	tests := []struct {
+		name    string
+		env     map[string]string
+		want    int
+		problem string // the variable a problem names, "" for none
+		warned  bool
+	}{
+		{name: "unset", want: 8080},
+		{name: "new name", env: map[string]string{"WEB_PORT": "9000"}, want: 9000},
+		{name: "old name alone", env: map[string]string{"API_PORT": "9000"}, want: 9000},
+		{name: "both differ", env: map[string]string{"WEB_PORT": "9000", "API_PORT": "9001"}, want: 9000, warned: true},
+		{name: "both equal", env: map[string]string{"WEB_PORT": "9000", "API_PORT": "9000"}, want: 9000},
+		{name: "off", env: map[string]string{"WEB_PORT": "0"}, want: 0},
+		{name: "empty counts as unset", env: map[string]string{"WEB_PORT": "", "API_PORT": "9000"}, want: 9000},
+		{name: "both empty", env: map[string]string{"WEB_PORT": "", "API_PORT": ""}, want: 8080},
+		{name: "not a number", env: map[string]string{"WEB_PORT": "abc"}, want: 8080, problem: "WEB_PORT"},
+		{name: "negative", env: map[string]string{"WEB_PORT": "-1"}, want: 8080, problem: "WEB_PORT"},
+		{name: "too big", env: map[string]string{"WEB_PORT": "70000"}, want: 8080, problem: "WEB_PORT"},
+		{name: "bad old name", env: map[string]string{"API_PORT": "abc"}, want: 8080, problem: "API_PORT"},
+		{name: "bad new name beats good old one", env: map[string]string{"WEB_PORT": "abc", "API_PORT": "9000"}, want: 8080, problem: "WEB_PORT", warned: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			webEnv(t, tt.env)
+			got := c.GetWebPort()
+			if got.Port != tt.want {
+				t.Errorf("port = %d, want %d", got.Port, tt.want)
+			}
+			if tt.problem == "" {
+				if got.Problem != "" {
+					t.Errorf("problem = %q, want none", got.Problem)
+				}
+			} else {
+				want := tt.problem + " is not a port from 0 to 65535, so 8080 is used."
+				if got.Problem != want {
+					t.Errorf("problem = %q, want %q", got.Problem, want)
+				}
+			}
+			var want []string
+			if tt.warned {
+				want = []string{"WEB_PORT and API_PORT are both set and differ, so WEB_PORT is used."}
+			}
+			if w := c.WebEnvWarnings(); !slices.Equal(w, want) {
+				t.Errorf("warnings = %q, want %q", w, want)
+			}
+		})
+	}
+}
+
+func TestGetWebListenAddr(t *testing.T) {
 	c := NewServerConfig("distributed")
-	t.Setenv("API_PORT", "8080")
-	unsetenv(t, "API_LISTEN_ADDR")
-	if got := c.GetApiListenAddr(); got != ":8080" {
-		t.Fatalf("unset API_LISTEN_ADDR = %q, want :8080 (all interfaces)", got)
+	tests := []struct {
+		name   string
+		env    map[string]string
+		want   string
+		warned bool
+	}{
+		{name: "default", want: ":8080"},
+		{name: "address", env: map[string]string{"WEB_LISTEN_ADDR": "127.0.0.1"}, want: "127.0.0.1:8080"},
+		{name: "ipv6", env: map[string]string{"WEB_LISTEN_ADDR": " ::1 ", "WEB_PORT": "9000"}, want: "[::1]:9000"},
+		{name: "old names alone", env: map[string]string{"API_LISTEN_ADDR": "127.0.0.1", "API_PORT": "9000"}, want: "127.0.0.1:9000"},
+		{name: "both differ", env: map[string]string{"WEB_LISTEN_ADDR": "127.0.0.1", "API_LISTEN_ADDR": "10.0.0.1"}, want: "127.0.0.1:8080", warned: true},
+		{name: "empty counts as unset", env: map[string]string{"WEB_LISTEN_ADDR": "", "API_LISTEN_ADDR": "127.0.0.1"}, want: "127.0.0.1:8080"},
 	}
-	t.Setenv("API_LISTEN_ADDR", "127.0.0.1")
-	if got := c.GetApiListenAddr(); got != "127.0.0.1:8080" {
-		t.Fatalf("API_LISTEN_ADDR=127.0.0.1 = %q, want 127.0.0.1:8080", got)
-	}
-	t.Setenv("API_LISTEN_ADDR", " ::1 ")
-	if got := c.GetApiListenAddr(); got != "[::1]:8080" {
-		t.Fatalf("API_LISTEN_ADDR=::1 = %q, want [::1]:8080", got)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			webEnv(t, tt.env)
+			if got := c.GetWebListenAddr(); got != tt.want {
+				t.Errorf("address = %q, want %q", got, tt.want)
+			}
+			var want []string
+			if tt.warned {
+				want = []string{"WEB_LISTEN_ADDR and API_LISTEN_ADDR are both set and differ, so WEB_LISTEN_ADDR is used."}
+			}
+			if w := c.WebEnvWarnings(); !slices.Equal(w, want) {
+				t.Errorf("warnings = %q, want %q", w, want)
+			}
+		})
 	}
 }
 

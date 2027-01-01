@@ -1086,7 +1086,8 @@ func TestManagerReportsInvalidPortVariables(t *testing.T) {
 
 func TestManagerRefusesPortCollisionWithAPI(t *testing.T) {
 	_, httpPort, _ := testEnv(t)
-	t.Setenv("API_PORT", fmt.Sprint(httpPort))
+	unsetWebPort(t)
+	t.Setenv("WEB_PORT", fmt.Sprint(httpPort))
 	m, b := newTestManager(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1095,20 +1096,44 @@ func TestManagerRefusesPortCollisionWithAPI(t *testing.T) {
 		t.Fatal("ingress started on the API's port")
 	}
 	p, ok := boardProblem(b, "ingress.running")
-	want := fmt.Sprintf("Ingress isn't running: INGRESS_HTTP_PORT (%d) is also the API's port (API_PORT); the proxy and the API need different ports.", httpPort)
+	want := fmt.Sprintf("Ingress isn't running: INGRESS_HTTP_PORT (%d) is also the API's port (WEB_PORT); the proxy and the API need different ports.", httpPort)
 	if !ok || p.Message != want {
 		t.Fatalf("problem = %+v", p)
 	}
 
-	// The same ports with API_PORT unset are fine — the guard must not fire
-	// on a lone agent, which never runs the API.
-	unsetAPIPort(t)
+	// With the web UI off there is no port to share.
+	t.Setenv("WEB_PORT", "0")
 	m.Apply(ingressOn())
 	if !m.Enabled() {
-		t.Fatal("ingress refused to start with API_PORT unset")
+		t.Fatal("ingress refused to start with the web port off")
 	}
 	if _, ok := boardProblem(b, "ingress.running"); ok {
 		t.Fatal("the problem stayed")
+	}
+}
+
+func TestPortClash(t *testing.T) {
+	for _, tt := range []struct {
+		name, mode, webPort, httpPort string
+		clash                         bool
+	}{
+		{name: "default web port", mode: "standalone", httpPort: "8080", clash: true},
+		{name: "web UI off", mode: "standalone", webPort: "0", httpPort: "8080"},
+		// A lone agent serves no web UI, so its ingress may take the default.
+		{name: "lone agent", mode: "distributed", httpPort: "8080"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			unsetWebPort(t)
+			if tt.webPort != "" {
+				t.Setenv("WEB_PORT", tt.webPort)
+			}
+			t.Setenv("INGRESS_HTTP_PORT", tt.httpPort)
+			t.Setenv("INGRESS_HTTPS_PORT", "8443")
+			m := NewManager(config.NewServerConfig(tt.mode), agentsettings.NewBoard(testLog()), testLog())
+			if got := m.portClash(); (got != "") != tt.clash {
+				t.Fatalf("portClash() = %q, want a clash: %v", got, tt.clash)
+			}
+		})
 	}
 }
 
@@ -1246,12 +1271,15 @@ func TestManagerSurvivesADamagedCertificate(t *testing.T) {
 	}
 }
 
-// unsetAPIPort removes API_PORT for the test's duration (t.Setenv registers
-// the restore, then Unsetenv makes it genuinely absent rather than empty).
-func unsetAPIPort(t *testing.T) {
+// unsetWebPort removes the web port under both its names for the test's
+// duration (t.Setenv registers the restore, then Unsetenv makes it genuinely
+// absent rather than empty).
+func unsetWebPort(t *testing.T) {
 	t.Helper()
-	t.Setenv("API_PORT", "")
-	_ = os.Unsetenv("API_PORT")
+	for _, name := range []string{"WEB_PORT", "API_PORT"} {
+		t.Setenv(name, "")
+		_ = os.Unsetenv(name)
+	}
 }
 
 // damage makes a registration's file give none.

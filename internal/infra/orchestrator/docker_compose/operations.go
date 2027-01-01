@@ -113,13 +113,26 @@ func (r *Repository) save(app command.AppPayload, forDeploy bool) (string, []str
 	dir := r.appDataDir(app.AppID)
 	_, statErr := os.Stat(dir)
 	created := errors.Is(statErr, fs.ErrNotExist) // this save creates the app's folder
+	_, statErr = os.Lstat(filepath.Join(dir, sourceDirRel))
+	hadSource, hadClone := statErr == nil, holdsClone(dir)
+	takeBackClone := func() {
+		if hadClone || payloadSourceSpec(app.Config) == nil {
+			return
+		}
+		if err := dropAddedClone(dir, hadSource); err != nil {
+			r.log.Warn("undo a refused save: remove its clone", "dir", dir, "error", err)
+		}
+	}
 	if spec := payloadSourceSpec(app.Config); spec != nil {
 		if err := r.syncSourceForSave(dir, app, *spec); err != nil {
 			if created {
 				// No half-saved app is ever listed.
 				_ = os.RemoveAll(dir)
-			} else if err := restoreEditorFiles(dir); err != nil {
-				r.log.Warn("undo a refused save: restore source", "dir", dir, "error", err)
+			} else {
+				if err := restoreEditorFiles(dir); err != nil {
+					r.log.Warn("undo a refused save: restore source", "dir", dir, "error", err)
+				}
+				takeBackClone()
 			}
 			return "", nil, sourceErr("sync source", err)
 		}
@@ -164,6 +177,9 @@ func (r *Repository) save(app command.AppPayload, forDeploy bool) (string, []str
 	}
 	if err != nil {
 		restoreSource := r.undoSave(dir, created, savedPaths(app))
+		if !created {
+			takeBackClone()
+		}
 		unlock()
 		locked = false
 		if restoreSource {
@@ -305,8 +321,9 @@ func (r *Repository) undoSave(dir string, created bool, written []string) (resto
 			r.log.Warn("undo a refused save", "dir", dir, "error", err)
 		}
 	}
+	last := lastRevision(dir) // what gitRestore put back
 	for _, rel := range written {
-		if headErr == nil && gitTracked(dir, head, rel) {
+		if last.has(filepath.ToSlash(rel)) {
 			continue
 		}
 		if err := os.Remove(filepath.Join(dir, rel)); err != nil && !errors.Is(err, fs.ErrNotExist) {

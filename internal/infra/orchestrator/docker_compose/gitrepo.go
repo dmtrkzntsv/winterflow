@@ -248,20 +248,6 @@ func gitSourceLock(dir, hash string) (sourceLock, bool) {
 	return lock, err == nil && json.Unmarshal([]byte(raw), &lock) == nil && lock.SHA != ""
 }
 
-// gitTracked reports whether commit hash has the file rel.
-func gitTracked(dir, hash, rel string) bool {
-	repo, err := git.PlainOpen(dir)
-	if err != nil {
-		return false
-	}
-	c, err := repo.CommitObject(plumbing.NewHash(hash))
-	if err != nil {
-		return false
-	}
-	_, err = c.File(filepath.ToSlash(rel))
-	return err == nil
-}
-
 // gitRestore makes the worktree match the tree of the given commit: files in
 // the target tree are (re)written, and files tracked at HEAD but absent from
 // the target are deleted. Untracked/ignored files (e.g. .env.secrets) are left

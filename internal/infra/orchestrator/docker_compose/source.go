@@ -99,8 +99,9 @@ func sourceAuth(repoURL, token string) *githttp.BasicAuth {
 // (half-open connection, misbehaving proxy) must never wedge the agent's
 // command pipeline — in standalone the whole request queue is drained by one
 // goroutine, so an unbounded hang here would silently kill app management
-// until restart.
-const sourceSyncTimeout = 5 * time.Minute
+// until restart. A first checkout has as long again: it starts over when it is
+// cut off, so a slow clone must not use up its time.
+var sourceSyncTimeout = 5 * time.Minute
 
 // allHeadsRefSpec fetches every branch; used only as a fallback when a pinned
 // commit isn't reachable from the configured branch alone.
@@ -122,7 +123,8 @@ func branchRefSpec(branch string) config.RefSpec {
 // without touching anything — the poller must be free on the idle path —
 // unless refill asks to put back the files that are missing.
 func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSpec, token, pin string, refill bool) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, sourceSyncTimeout)
+	parent := ctx
+	ctx, cancel := context.WithTimeout(parent, sourceSyncTimeout)
 	defer cancel()
 
 	srcDir := filepath.Join(dir, sourceDirRel)
@@ -214,6 +216,11 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 		if ferr != nil && ferr != git.NoErrAlreadyUpToDate {
 			return "", fmt.Errorf("checkout %s: %w", target, err)
 		}
+	}
+	if fresh {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(parent, sourceSyncTimeout)
+		defer cancel()
 	}
 	if err := checkoutSource(ctx, repo, at, hash, lock.SHA, editorFiles(ctx, dir), !fresh); err != nil {
 		return "", sourceErr("checkout "+target, err)

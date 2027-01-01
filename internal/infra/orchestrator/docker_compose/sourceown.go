@@ -91,6 +91,16 @@ func readRevisions(repo *git.Repository, dir, hash string) (now, then appRevisio
 	return now, then, nil
 }
 
+// lastRevision is the app's last commit, the zero value when it can't be read.
+func lastRevision(dir string) (rev appRevision) {
+	if repo, err := git.PlainOpen(dir); err == nil {
+		if head, err := repo.Head(); err == nil {
+			rev, _, _ = readRevisions(repo, dir, head.Hash().String())
+		}
+	}
+	return rev
+}
+
 // has reports whether the history has a say on the file name of the commit.
 func (rev appRevision) has(name string) bool {
 	_, ok := rev.files[name]
@@ -193,27 +203,30 @@ func (c *sourceCheckout) cloneHas(name string) bool {
 
 // editorFiles are the files in source/ (by their name there) that are as the
 // editor saved them: the app's history has them, so the repository's may take
-// their place when the app becomes git-sourced.
+// their place when the app becomes git-sourced. nil for an app that is.
 func editorFiles(ctx context.Context, dir string) map[string]bool {
+	out := map[string]bool{}
 	repo, err := git.PlainOpen(dir)
 	if err != nil {
-		return nil
+		return out
 	}
 	head, err := repo.Head()
 	if err != nil {
-		return nil
+		return out
 	}
 	rev, err := readRevision(repo, head.Hash().String())
-	if err != nil || len(rev.own) == 0 {
+	if rev.gitSourced {
 		return nil
+	}
+	if err != nil || len(rev.own) == 0 {
+		return out
 	}
 	root, err := os.OpenRoot(filepath.Join(dir, sourceDirRel))
 	if err != nil {
-		return nil
+		return out
 	}
 	defer root.Close()
 	c := sourceCheckout{ctx: ctx, repo: repo, root: root}
-	out := map[string]bool{}
 	for name := range rev.own {
 		rel := strings.TrimPrefix(name, sourcePrefix)
 		entry, ok := rev.files[name]
@@ -224,6 +237,21 @@ func editorFiles(ctx context.Context, dir string) map[string]bool {
 		}
 	}
 	return out
+}
+
+// dropAddedClone takes back the clone of a save that was refused, when the app
+// stays the editor's and had none: with one, its source/ would leave its
+// history. hadSource says that there was a source/, whose files then stay.
+func dropAddedClone(dir string, hadSource bool) error {
+	if isGitSourced(dir) {
+		return nil
+	}
+	added := filepath.Join(dir, sourceDirRel)
+	if hadSource {
+		added = filepath.Join(added, git.GitDirName)
+	}
+	// The lock too: it would say that the files there are the repository's.
+	return errors.Join(os.RemoveAll(added), os.RemoveAll(filepath.Join(dir, sourceLockRel)))
 }
 
 // restoreEditorFiles puts back the editor's files whose place the repository's

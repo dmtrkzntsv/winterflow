@@ -16,6 +16,8 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/plumbing/transport"
+	"github.com/go-git/go-git/v5/plumbing/transport/client"
 
 	"winterflow/internal/domain/command"
 )
@@ -42,6 +44,20 @@ func upstreamOf(t *testing.T, files map[string]string) string {
 		t.Fatal(err)
 	}
 	return up
+}
+
+// gitTracked reports whether commit hash has the file rel.
+func gitTracked(dir, hash, rel string) bool {
+	repo, err := git.PlainOpen(dir)
+	if err != nil {
+		return false
+	}
+	c, err := repo.CommitObject(plumbing.NewHash(hash))
+	if err != nil {
+		return false
+	}
+	_, err = c.File(filepath.ToSlash(rel))
+	return err == nil
 }
 
 // sourceInHead lists the files under source/ in the app's last commit.
@@ -467,5 +483,134 @@ func TestCommitBesideACloneHonorsGitignore(t *testing.T) {
 	}
 	if gitTracked(dir, head, "secret.key") || !gitTracked(dir, head, "source/main.py") {
 		t.Error("the secret file is in the commit, or the editor's file is not")
+	}
+}
+
+const refusedCompose = "x-winterflow: {nonsense: 1}\n" + plainCompose
+
+// The history of a git-sourced app can have the clone's files, from an
+// earlier version: a refused save takes its own away all the same.
+func TestRefusedSaveOverAClonesFileInTheHistory(t *testing.T) {
+	r, _, src, _ := sourceApp(t, map[string]string{"main.py": "upstream"})
+	dir := filepath.Dir(src)
+	writeFileT(t, dir, gitignoreRel, "")
+	commitAsBefore(t, dir)
+	if got := sourceInHead(t, dir); !slices.Contains(got, "source/main.py") {
+		t.Fatalf("the history has only %v", got)
+	}
+	p := plainPayload(map[string]string{"compose.yml": refusedCompose, "source/main.py": "own"})
+	if _, err := r.saveWithoutDeploy(p); err == nil {
+		t.Fatal("saved")
+	}
+	wantIn(t, src, map[string]string{"main.py": "upstream"})
+}
+
+// A refused switch to a repository takes back the clone it made, so that the
+// app's own source/ stays in its history; a clone from before stays.
+func TestRefusedSwitchTakesItsCloneBack(t *testing.T) {
+	refused := upstreamOf(t, map[string]string{"compose.yml": refusedCompose})
+	inTheWay := upstreamOf(t, map[string]string{"compose.yml": "services: {}\n", "made": "upstream"})
+	for name, c := range map[string]struct {
+		up        string
+		ownSource bool
+	}{
+		"after the checkout":      {refused, true},
+		"at the checkout":         {inTheWay, true},
+		"without a source folder": {refused, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newTestRepo(t)
+			dir := r.appDataDir("git-app")
+			files := map[string]string{"compose.yml": plainCompose}
+			if c.ownSource {
+				files["source/main.py"] = "own"
+			}
+			if _, err := r.saveWithoutDeploy(plainPayload(files)); err != nil {
+				t.Fatal(err)
+			}
+			if c.ownSource {
+				writeFileT(t, dir, "source/made", "live")
+			}
+			if _, err := r.saveWithoutDeploy(sourcePayload(c.up, "")); err == nil {
+				t.Fatal("saved")
+			}
+			wantIn(t, dir, map[string]string{"source/.git": "", sourceLockRel: ""})
+			if _, err := r.saveWithoutDeploy(plainPayload(files)); err != nil {
+				t.Fatal(err)
+			}
+			if !c.ownSource {
+				wantIn(t, dir, map[string]string{"source": ""})
+				return
+			}
+			wantIn(t, dir, map[string]string{"source/main.py": "own", "source/made": "live"})
+			if got := sourceInHead(t, dir); !slices.Contains(got, "source/main.py") || !slices.Contains(got, "source/made") {
+				t.Errorf("in the history: %v", got)
+			}
+		})
+	}
+
+	r, up, src, commit := sourceApp(t, map[string]string{"main.py": "upstream"})
+	if _, err := r.saveWithoutDeploy(plainPayload(map[string]string{"compose.yml": plainCompose})); err != nil {
+		t.Fatal(err)
+	}
+	commit(map[string]string{"compose.yml": refusedCompose})
+	if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err == nil {
+		t.Fatal("saved")
+	}
+	if !holdsClone(filepath.Dir(src)) {
+		t.Error("the clone from before is gone")
+	}
+}
+
+// What the app made while it was the editor's is not taken for the
+// repository's because a clone left there names it.
+func TestSwitchBackDoesNotTakeTheAppsFile(t *testing.T) {
+	r := newTestRepo(t)
+	up := upstreamOf(t, map[string]string{"compose.yml": "services: {}\n", "a.py": "upstream", "data/.gitkeep": "x"})
+	dir := r.appDataDir("git-app")
+	for _, p := range []command.AppPayload{sourcePayload(up, ""),
+		plainPayload(map[string]string{"compose.yml": plainCompose, "source/a.py": "own"}),
+		plainPayload(map[string]string{"compose.yml": plainCompose})} {
+		if _, err := r.saveWithoutDeploy(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFileT(t, dir, "source/a.py", "live")
+	chmodT(t, filepath.Join(dir, "source/data"), 0) // which does not hold it up
+	_, err := r.saveWithoutDeploy(sourcePayload(up, ""))
+	if want := `The repository has a file where the app keeps its own "a.py", so nothing was changed. Move or rename that file in the app's source folder and try again.`; err == nil || err.Error() != want {
+		t.Errorf("err = %v", err)
+	}
+	wantIn(t, dir, map[string]string{"source/a.py": "live"})
+	if err := os.Remove(filepath.Join(dir, "source/a.py")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err != nil {
+		t.Fatal(err)
+	}
+	wantIn(t, dir, map[string]string{"source/a.py": "upstream"})
+}
+
+// hookTransport calls fetch before each fetch.
+type hookTransport struct {
+	transport.Transport
+	fetch func()
+}
+
+func (h hookTransport) NewUploadPackSession(e *transport.Endpoint, a transport.AuthMethod) (transport.UploadPackSession, error) {
+	h.fetch()
+	return h.Transport.NewUploadPackSession(e, a)
+}
+
+// A first clone that took long leaves its checkout a limit of its own: cut
+// off, it would start over each time. Here that one is over at once.
+func TestFirstCheckoutHasItsOwnLimit(t *testing.T) {
+	r := newTestRepo(t)
+	up := upstreamOf(t, map[string]string{"compose.yml": "services: {}\n"})
+	limit, file := sourceSyncTimeout, client.Protocols["file"]
+	defer func() { sourceSyncTimeout = limit; client.InstallProtocol("file", file) }()
+	client.InstallProtocol("file", hookTransport{file, func() { sourceSyncTimeout = time.Nanosecond }})
+	if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "checkout") {
+		t.Errorf("err = %v", err)
 	}
 }

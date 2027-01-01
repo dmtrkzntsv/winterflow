@@ -48,8 +48,12 @@ func (e errSource) Error() string { return string(e) }
 
 // liveData refuses a commit that wants the place of a file that is not the
 // repository's.
-func liveData(name string) error {
-	return errSource(fmt.Sprintf("The repository's new commit has a file where the app keeps its own %q, so nothing was changed. Move or rename that file in the app's source folder and try again.", name))
+func (c *sourceCheckout) liveData(name string) error {
+	what := "The repository's new commit"
+	if c.own != nil { // the first that the app gets
+		what = "The repository"
+	}
+	return errSource(fmt.Sprintf("%s has a file where the app keeps its own %q, so nothing was changed. Move or rename that file in the app's source folder and try again.", what, name))
 }
 
 // liveDataRevision does so for an earlier revision of the app.
@@ -91,7 +95,9 @@ type sourceCheckout struct {
 	// One that is not in the clone is nil: its files are taken for the app's.
 	known  []sourceTree
 	target sourceTree
-	// own are the files the repository's may replace (editorFiles).
+	// own are the files the repository's may replace (editorFiles). Not nil,
+	// the app was the editor's until now: a file there can be the app's,
+	// though a clone left from before has one of that name.
 	own map[string]bool
 	// sync has each file on the disk before it takes its place; without, the
 	// caller sees to it.
@@ -249,7 +255,7 @@ func (c *sourceCheckout) plan() error {
 			}
 		case blocked != "" && !gone[blocked]:
 			if !alike {
-				return liveData(blocked)
+				return c.liveData(blocked)
 			}
 		case info == nil: // or a file in the place of its folder, which goes
 			c.write = append(c.write, sourceWrite{name: name})
@@ -258,9 +264,9 @@ func (c *sourceCheckout) plan() error {
 			if live := c.liveIn(name, gone); live == "" {
 				c.write = append(c.write, sourceWrite{name: name})
 			} else if !alike {
-				return liveData(live)
+				return c.liveData(live)
 			}
-		case alike && len(c.known) == 1 && !c.own[name]: // not read: a database can be large
+		case alike && len(c.known) == 1 && c.own == nil: // not read: a database can be large
 		default:
 			same, err := c.holds(name, info, entry)
 			if err == nil && same {
@@ -270,18 +276,18 @@ func (c *sourceCheckout) plan() error {
 				continue
 			}
 			// Upstream's change wins over the app's.
-			over := (tracked && !alike || c.own[name]) && entry.Mode != filemode.Submodule
+			over := (tracked && !alike && c.own == nil || c.own[name]) && entry.Mode != filemode.Submodule
 			if err == nil && !over {
 				over, err = c.ours(name, info)
 			}
 			switch {
 			case err == nil && over:
 				c.write = append(c.write, sourceWrite{name, true})
-			case alike:
+			case alike && (c.own == nil || err != nil):
 			case err != nil:
 				return c.unreadable(name)
 			default:
-				return liveData(name)
+				return c.liveData(name)
 			}
 		}
 	}

@@ -513,6 +513,32 @@ func TestConnectWritesDownThatItIsConnected(t *testing.T) {
 	}
 }
 
+// Connected, but not written down: that is said and is no failure.
+func TestConnectSaysWhatToAdd(t *testing.T) {
+	cleanEnv(t)
+	t.Chdir(t.TempDir())
+	data := t.TempDir()
+	t.Setenv("AGENT_DATA_DIR", data)
+	t.Setenv("HUB_CERT_DIR", filepath.Join(data, "certs"))
+	code, stderr := connecting(t, Winterflow, "--cert-dir", filepath.Join(data, "certs"))
+	if code != 0 || !strings.Contains(stderr, connectedLine) {
+		t.Errorf("exit code %d: %q", code, stderr)
+	}
+}
+
+// Nothing was connected.
+func TestConnectHelpSaysNothingToAdd(t *testing.T) {
+	for _, arg := range []string{"--help", "--no-such-flag"} {
+		cleanEnv(t)
+		t.Chdir(t.TempDir())
+		var stdout, stderr bytes.Buffer
+		code := Main(Winterflow, []string{"connect", arg}, &stdout, &stderr)
+		if out := stdout.String() + stderr.String(); strings.Contains(out, connectedLine) {
+			t.Errorf("%s (exit code %d): %s", arg, code, out)
+		}
+	}
+}
+
 func asLink(t *testing.T, path string) {
 	t.Helper()
 	if err := os.Rename(path, path+".real"); err != nil {

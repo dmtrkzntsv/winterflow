@@ -109,8 +109,10 @@ func TestUnreadableDomainsAndStoragesNeedPartial(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "No Name.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if resp := dispatchJSON(t, d, command.TypeStorageList, command.ListStoragesRequest{Partial: true}); resp.Base.ResponseCode == proto.ResponseCode_RESPONSE_CODE_SUCCESS {
-		t.Fatalf("a file of no storage = %+v %s", resp.Base, resp.Payload)
+	resp := dispatchJSON(t, d, command.TypeStorageList, command.ListStoragesRequest{Partial: true})
+	var got command.ListStoragesResponse
+	if err := json.Unmarshal(resp.Payload, &got); err != nil || !slices.Equal(got.Unreadable, []string{"disk"}) {
+		t.Fatalf("with a stray file = %+v %s", resp.Base, resp.Payload)
 	}
 }
 

@@ -159,7 +159,7 @@ type IngressManager interface {
 	// each; it works with ingress disabled.
 	ListDomains(ctx context.Context) ([]command.Domain, error)
 	// ListDomainsPartial also names the registrations that could not be
-	// read; an error when a file does not tell which one it is.
+	// read.
 	ListDomainsPartial(ctx context.Context) (doms []command.Domain, unreadable []string, err error)
 	// CreateDomain registers or replaces a name (certificate mode: the
 	// ECIES-encrypted key is decrypted and the pair checked first).

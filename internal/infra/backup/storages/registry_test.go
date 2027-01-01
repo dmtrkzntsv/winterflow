@@ -121,16 +121,15 @@ func TestRegistrySkipsDamagedFiles(t *testing.T) {
 	if _, ok, err := r.Get("broken"); ok || err == nil {
 		t.Fatalf("get of a damaged file = %v, %v", ok, err)
 	}
+	// A file whose name no storage can have is none, whatever it holds.
+	for name, body := range map[string]string{"No Name.json": "{", ".json": `{"name":"","type":"local","local":{"path":"/mnt"}}`} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	got, unreadable, err := r.ListPartial()
 	if err != nil || len(got) != 1 || !slices.Equal(unreadable, []string{"broken", "invalid", "renamed", "sub"}) {
 		t.Fatalf("partial list = %+v, %v, %v", got, unreadable, err)
-	}
-	// A file whose name is no storage's can't be told apart from a lost one.
-	if err := os.WriteFile(filepath.Join(dir, "No Name.json"), []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := r.ListPartial(); err == nil || !strings.Contains(err.Error(), "No Name.json") {
-		t.Fatalf("partial list with a file of no storage = %v", err)
 	}
 	if got, err := r.List(); err != nil || len(got) != 1 {
 		t.Fatalf("list = %+v, %v", got, err)
@@ -145,6 +144,9 @@ func TestRegistryUnreadableDir(t *testing.T) {
 	r := NewRegistry(file)
 	if _, err := r.List(); err == nil {
 		t.Fatal("a storages path that is a file must fail the listing")
+	}
+	if _, _, err := r.ListPartial(); err == nil {
+		t.Fatal("a storages path that is a file must fail the partial listing")
 	}
 	if err := r.Save(s3("x", "C"), nil); err == nil {
 		t.Fatal("put under a file must fail")

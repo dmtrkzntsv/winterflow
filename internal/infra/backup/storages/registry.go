@@ -37,56 +37,47 @@ func (r *Registry) path(name string) string { return filepath.Join(r.dir, name+"
 // fails validation, or names another storage than its file name is skipped
 // and logged: one damaged file must not hide the others.
 func (r *Registry) List() ([]model.Storage, error) {
-	list, _, _, err := r.list()
+	list, _, err := r.ListPartial()
 	return list, err
 }
 
 // ListPartial is List that also names the storages it passes over, for a
-// reader that keeps what it knows of them. A .json file whose name is no
-// storage's is an error: it may be one under a damaged name.
-func (r *Registry) ListPartial() (list []model.Storage, unreadable []string, err error) {
-	list, unreadable, unnamed, err := r.list()
-	if err == nil && len(unnamed) > 0 {
-		err = fmt.Errorf("These files in the storages folder are not named after a storage: %s.", strings.Join(unnamed, ", "))
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	return list, unreadable, nil
-}
-
-// list reads the folder: unreadable names the storages whose file gives
-// none, unnamed the .json files whose name is no storage's.
-func (r *Registry) list() (out []model.Storage, unreadable, unnamed []string, err error) {
+// reader that keeps what it knows of them. A .json file whose name no
+// storage can have is none: it is ignored and logged.
+func (r *Registry) ListPartial() (out []model.Storage, unreadable []string, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	entries, err := os.ReadDir(r.dir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil, nil, nil
+			return nil, nil, nil
 		}
-		return nil, nil, nil, fmt.Errorf("read storages: %w", err)
+		return nil, nil, fmt.Errorf("read storages: %w", err)
 	}
+	var stray []string
 	for _, e := range entries {
 		name, ok := strings.CutSuffix(e.Name(), ".json")
 		if !ok {
 			continue
 		}
+		if model.ValidateStorageName(name) != nil {
+			stray = append(stray, e.Name())
+			continue
+		}
 		s, err := r.read(name)
 		if err != nil {
-			if model.ValidateStorageName(name) != nil {
-				unnamed = append(unnamed, e.Name())
-			} else {
-				unreadable = append(unreadable, name)
-			}
+			unreadable = append(unreadable, name)
 			slog.Warn("skipping unreadable storage registration", "file", e.Name(), "error", err)
 			continue
 		}
 		out = append(out, s)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	if len(stray) > 0 {
+		slog.Warn("ignoring files in the storages folder that are not named after a storage", "files", stray)
+	}
 	sort.Strings(unreadable)
-	return out, unreadable, unnamed, nil
+	return out, unreadable, nil
 }
 
 // read loads and checks one registration; callers hold r.mu.

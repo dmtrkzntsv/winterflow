@@ -29,8 +29,8 @@ func (d Domain) MarshalJSON() ([]byte, error) {
 }
 
 // ListDomainsRequest lists the registrations. With Partial the answer names
-// those that could not be read (Unreadable) and is an error when a file's
-// name does not tell which one it is; without, they are left out unsaid.
+// those that could not be read (Unreadable); without, they are left out
+// unsaid.
 type ListDomainsRequest struct {
 	Partial bool `json:"partial,omitempty"`
 }

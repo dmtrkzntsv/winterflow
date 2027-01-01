@@ -119,21 +119,18 @@ func (s *Store) Read() (regs []Registration, unreadable []string, missing bool, 
 }
 
 // ListPartial is List that also names the registrations it passes over, for
-// a reader that keeps what it knows of them. A .json file whose name is no
-// registration's is an error: it may be one under a damaged name.
+// a reader that keeps what it knows of them. A .json file whose name no
+// registration can have is none: it is ignored and logged.
 func (s *Store) ListPartial() (regs []Registration, unreadable []string, err error) {
-	regs, unreadable, unnamed, _, err := s.read()
-	if err == nil && len(unnamed) > 0 {
-		err = fmt.Errorf("These files in the domains folder are not named after a domain: %s.", strings.Join(unnamed, ", "))
+	regs, unreadable, stray, _, err := s.read()
+	if len(stray) > 0 {
+		slog.Warn("ignoring files in the domains folder that are not named after a domain", "files", stray)
 	}
-	if err != nil {
-		return nil, nil, err
-	}
-	return regs, unreadable, nil
+	return regs, unreadable, err
 }
 
-// read is Read; unnamed are the .json files whose name is no registration's.
-func (s *Store) read() (regs []Registration, unreadable, unnamed []string, missing bool, err error) {
+// read is Read; stray are the .json files whose name no registration can have.
+func (s *Store) read() (regs []Registration, unreadable, stray []string, missing bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entries, err := os.ReadDir(s.dir)
@@ -149,7 +146,7 @@ func (s *Store) read() (regs []Registration, unreadable, unnamed []string, missi
 			continue
 		}
 		if model.ValidateDomainName(nameOf(stem)) != nil {
-			unnamed = append(unnamed, e.Name())
+			stray = append(stray, e.Name())
 			continue
 		}
 		r, ok := s.readOne(e, stem)
@@ -161,7 +158,7 @@ func (s *Store) read() (regs []Registration, unreadable, unnamed []string, missi
 	}
 	sort.Slice(regs, func(i, j int) bool { return regs[i].Name < regs[j].Name })
 	sort.Strings(unreadable)
-	return regs, unreadable, unnamed, false, nil
+	return regs, unreadable, stray, false, nil
 }
 
 // readOne reads one registration file; ok is false when it gives none.

@@ -772,14 +772,17 @@ func TestFailedSwitchPutsARemovedFileBack(t *testing.T) {
 // A refused update of a git-sourced app puts back what the app changed of the
 // repository's files too, and the clone is at the commit of its lock again.
 func TestRefusedUpdatePutsTheAppsChangeBack(t *testing.T) {
-	r, up, src, commit := sourceApp(t, map[string]string{"app.conf": "one", "gone.txt": "one"})
+	r, up, src, commit := sourceApp(t, map[string]string{"app.conf": "one", "gone.txt": "one", "seed": "one"})
 	lock, _ := readSourceLock(filepath.Dir(src))
 	writeFileT(t, src, "app.conf", "live")
+	if err := os.Remove(filepath.Join(src, "seed")); err != nil {
+		t.Fatal(err)
+	}
 	commit(map[string]string{"app.conf": "two", "gone.txt": "", "new.txt": "two", "compose.yml": refusedCompose})
 	if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err == nil {
 		t.Fatal("saved")
 	}
-	wantIn(t, src, map[string]string{"app.conf": "live", "gone.txt": "one", "new.txt": "", checkoutMarkRel: "", ".git/winterflow-kept": ""})
+	wantIn(t, src, map[string]string{"app.conf": "live", "gone.txt": "one", "new.txt": "", "seed": "", checkoutMarkRel: "", ".git/winterflow-kept": ""})
 	if now, _ := readSourceLock(filepath.Dir(src)); now != lock {
 		t.Errorf("lock = %v, want %v", now, lock)
 	}
@@ -819,6 +822,53 @@ func TestRefusedSwitchLeavesWhatTheAppMade(t *testing.T) {
 		t.Fatal("saved")
 	}
 	wantIn(t, dir, map[string]string{"source/data/live": "live", "source/data/.gitkeep": "", "source/.git": "", sourceLockRel: ""})
+}
+
+// A checkout cut off by its time limit midway is taken back all the same.
+func TestUndoOfACutOffCheckout(t *testing.T) {
+	up := upstreamOf(t, map[string]string{"a": "one", "lib/b": "one", "z": "one"})
+	r := newTestRepo(t)
+	dir := t.TempDir()
+	writeFileT(t, dir, "source/live", "live")
+	undo := newSourceUndo(dir)
+	if _, err := r.ensureSource(t.Context(), dir, sourceSpec{RepoURL: up, Branch: "master"}, "", "", undo); err != nil {
+		t.Fatal(err)
+	}
+	if err := undo.undo(); err != nil {
+		t.Fatal(err)
+	}
+	wantIn(t, dir, map[string]string{"source/live": "live", "source/.git": "", "source/a": "", "source/lib": "", "source/z": ""})
+
+	src := filepath.Join(dir, "source")
+	clone, err := git.PlainClone(src+"/.git", true, &git.CloneOptions{URL: up})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	n := 0
+	repo, err := git.Open(&hookStorer{Storer: clone.Storer, blob: func() error {
+		if n++; n == 4 {
+			cancel()
+		}
+		return nil
+	}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	undo = newSourceUndo(dir)
+	undo.clone = false // as if this had made it
+	head, _ := repo.Head()
+	if err := writeCheckoutMark(src, checkoutMark{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkoutSource(ctx, repo, src, head.Hash(), "", nil, true, undo); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	wantIn(t, src, map[string]string{"a": "one", "lib/b": "one", "z": ""})
+	if err := undo.undo(); err != nil {
+		t.Fatal(err)
+	}
+	wantIn(t, dir, map[string]string{"source/live": "live", "source/.git": "", "source/a": "", "source/lib": ""})
 }
 
 // A refused rollback to a git-sourced revision takes back what it put into
@@ -904,10 +954,7 @@ func TestRefusedSavesAtRandom(t *testing.T) {
 				for i, c := range changes {
 					at := filepath.Join(dir, "source", c.name)
 					if info, err := os.Lstat(at); err == nil && c.removes && !info.IsDir() {
-						// An update brings a missing file back, a refused one too.
-						if state != 2 {
-							_ = os.Remove(at)
-						}
+						_ = os.Remove(at)
 					} else if os.MkdirAll(filepath.Dir(at), 0o755) == nil {
 						_ = os.WriteFile(at, fmt.Appendf(nil, "live %d", i), 0o644)
 					}

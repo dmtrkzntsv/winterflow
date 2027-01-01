@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -131,7 +132,8 @@ func (r *Repository) save(app command.AppPayload, forDeploy bool) (string, []str
 		}
 		r.undoSource(app.AppID, undo)
 		unlock()
-		if wrote {
+		// The clone's files that the save's own took the place of.
+		if wrote && slices.ContainsFunc(savedPaths(app), func(rel string) bool { return strings.HasPrefix(filepath.ToSlash(rel), sourcePrefix) }) {
 			r.restoreSource(app.AppID, dir)
 		}
 		return "", nil, err

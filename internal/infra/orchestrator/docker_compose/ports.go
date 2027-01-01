@@ -297,16 +297,14 @@ func (r *Repository) restorePorts(appID, dir string, added []string, undo *sourc
 // source/ at HEAD's lock. What the rollback added goes first: the next commit
 // would take it in, and it can be in the way of a file of HEAD.
 func (r *Repository) undoRollback(appID, dir string, added []string, undo *sourceUndo) {
-	head, err := gitHead(dir)
-	if err != nil {
-		return
-	}
-	for _, rel := range slices.Backward(added) {
-		// A folder that is not empty stays.
-		_ = os.Remove(filepath.Join(dir, rel))
-	}
-	if err := gitRestore(dir, head); err != nil {
-		r.log.Warn("undo a refused rollback", "dir", dir, "error", err)
+	if head, err := gitHead(dir); err == nil {
+		for _, rel := range slices.Backward(added) {
+			// A folder that is not empty stays.
+			_ = os.Remove(filepath.Join(dir, rel))
+		}
+		if err := gitRestore(dir, head); err != nil {
+			r.log.Warn("undo a refused rollback", "dir", dir, "error", err)
+		}
 	}
 	r.undoSource(appID, undo)
 	r.restoreSource(appID, dir)

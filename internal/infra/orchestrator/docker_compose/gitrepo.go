@@ -307,7 +307,14 @@ func writeCommitted(dir string, f *object.File) error {
 	if f.Mode == filemode.Executable {
 		mode = 0o755
 	}
-	return os.WriteFile(dst, []byte(content), mode)
+	if err := os.WriteFile(dst, []byte(content), mode); err != nil {
+		return err
+	}
+	// Writing leaves a file that was there its mode.
+	if info, err := os.Lstat(dst); err == nil && info.Mode().IsRegular() && (info.Mode()^mode)&0o100 != 0 {
+		_ = os.Chmod(dst, mode)
+	}
+	return nil
 }
 
 // restoreAdds lists what gitRestore(dir, hash) is going to add: the files only

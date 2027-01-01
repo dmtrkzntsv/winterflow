@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -376,11 +378,11 @@ func TestFirstCloneIsWholeOrNotThere(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := sourceSpec{RepoURL: up, Branch: "master"}
-	if _, err := r.ensureSource(t.Context(), dir, spec, "", "", false); err == nil || !strings.Contains(err.Error(), "not allowed") {
+	if _, err := r.ensureSource(t.Context(), dir, spec, "", "", nil); err == nil || !strings.Contains(err.Error(), "not allowed") {
 		t.Fatalf("err = %v", err)
 	}
 	wantIn(t, dir, map[string]string{"source": "", sourceMadeRel: ""})
-	if _, err := r.ensureSource(t.Context(), dir, spec, "", lock.SHA, false); err != nil {
+	if _, err := r.ensureSource(t.Context(), dir, spec, "", lock.SHA, nil); err != nil {
 		t.Fatal(err)
 	}
 	wantIn(t, src, map[string]string{"app.conf": "one", checkoutMarkRel: ""})
@@ -402,7 +404,7 @@ func TestCheckoutEndsWithItsContext(t *testing.T) {
 	target := commit(two)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := checkoutSource(ctx, repo, src, target, "", nil, true); !errors.Is(err, context.Canceled) {
+	if err := checkoutSource(ctx, repo, src, target, "", nil, true, nil); !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v", err)
 	}
 	wantIn(t, src, files)
@@ -416,14 +418,14 @@ func TestCheckoutEndsWithItsContext(t *testing.T) {
 		}
 		return nil
 	}
-	if err := checkoutSource(ctx, repo, src, target, "", nil, true); !errors.Is(err, context.Canceled) {
+	if err := checkoutSource(ctx, repo, src, target, "", nil, true, nil); !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v", err)
 	}
 	wantIn(t, src, map[string]string{"a": "two", "b": "one", "c": "one", "live.db": "live"})
 	if _, ok := readCheckoutMark(src); !ok {
 		t.Error("no mark")
 	}
-	if err := checkoutSource(t.Context(), repo, src, target, "", nil, true); err != nil {
+	if err := checkoutSource(t.Context(), repo, src, target, "", nil, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	wantIn(t, src, two)
@@ -454,12 +456,12 @@ func TestRefusedChangesPutSourceFilesBack(t *testing.T) {
 	}
 	wantIn(t, dir, map[string]string{"source/a.py": "upstream", "source/z/file": "upstream"})
 
-	added := restoreAdds(dir, first)
+	added, undo := restoreAdds(dir, first), newSourceUndo(dir)
 	if err := gitRestore(dir, first); err != nil {
 		t.Fatal(err)
 	}
 	wantIn(t, dir, map[string]string{"source/a.py": "own"})
-	r.undoRollback("git-app", dir, added)
+	r.undoRollback("git-app", dir, added, undo)
 	wantIn(t, dir, map[string]string{"source/a.py": "upstream", "compose.yml": ""})
 }
 
@@ -562,33 +564,40 @@ func TestRefusedSwitchTakesItsCloneBack(t *testing.T) {
 	}
 }
 
-// What the app made while it was the editor's is not taken for the
-// repository's because a clone left there names it.
-func TestSwitchBackDoesNotTakeTheAppsFile(t *testing.T) {
-	r := newTestRepo(t)
-	up := upstreamOf(t, map[string]string{"compose.yml": "services: {}\n", "a.py": "upstream", "data/.gitkeep": "x"})
-	dir := r.appDataDir("git-app")
-	for _, p := range []command.AppPayload{sourcePayload(up, ""),
-		plainPayload(map[string]string{"compose.yml": plainCompose, "source/a.py": "own"}),
-		plainPayload(map[string]string{"compose.yml": plainCompose})} {
-		if _, err := r.saveWithoutDeploy(p); err != nil {
-			t.Fatal(err)
-		}
+// A clone left from before names files the app changed since. Where the commit
+// has nothing new for one it stays, as in any update; else the switch is
+// refused.
+func TestSwitchBackAndTheAppsChanges(t *testing.T) {
+	r, up, src, commit := sourceApp(t, map[string]string{"a.py": "upstream", "seed.db": "seed", "data/.gitkeep": "x"})
+	dir := filepath.Dir(src)
+	writeFileT(t, src, "seed.db", "live")
+	if _, err := r.saveWithoutDeploy(plainPayload(map[string]string{"compose.yml": plainCompose})); err != nil {
+		t.Fatal(err)
 	}
-	writeFileT(t, dir, "source/a.py", "live")
-	chmodT(t, filepath.Join(dir, "source/data"), 0) // which does not hold it up
+	chmodT(t, filepath.Join(src, "data"), 0) // which does not hold it up
+	if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err != nil {
+		t.Fatal(err)
+	}
+	wantIn(t, src, map[string]string{"seed.db": "live"})
+
+	if _, err := r.saveWithoutDeploy(plainPayload(map[string]string{"compose.yml": plainCompose})); err != nil {
+		t.Fatal(err)
+	}
+	writeFileT(t, src, "a.py", "live")
+	commit(map[string]string{"a.py": "newer"})
 	_, err := r.saveWithoutDeploy(sourcePayload(up, ""))
 	if want := `The repository has a file where the app keeps its own "a.py", so nothing was changed. Move or rename that file in the app's source folder and try again.`; err == nil || err.Error() != want {
 		t.Errorf("err = %v", err)
 	}
-	wantIn(t, dir, map[string]string{"source/a.py": "live"})
-	if err := os.Remove(filepath.Join(dir, "source/a.py")); err != nil {
+	wantIn(t, src, map[string]string{"a.py": "live", "seed.db": "live"})
+	if err := os.Remove(filepath.Join(src, "a.py")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err != nil {
 		t.Fatal(err)
 	}
-	wantIn(t, dir, map[string]string{"source/a.py": "upstream"})
+	wantIn(t, src, map[string]string{"a.py": "newer", "seed.db": "live"})
+	wantIn(t, dir, map[string]string{"compose.yml": ""})
 }
 
 // hookTransport calls fetch before each fetch.
@@ -602,15 +611,469 @@ func (h hookTransport) NewUploadPackSession(e *transport.Endpoint, a transport.A
 	return h.Transport.NewUploadPackSession(e, a)
 }
 
-// A first clone that took long leaves its checkout a limit of its own: cut
-// off, it would start over each time. Here that one is over at once.
-func TestFirstCheckoutHasItsOwnLimit(t *testing.T) {
-	r := newTestRepo(t)
-	up := upstreamOf(t, map[string]string{"compose.yml": "services: {}\n"})
-	limit, file := sourceSyncTimeout, client.Protocols["file"]
-	defer func() { sourceSyncTimeout = limit; client.InstallProtocol("file", file) }()
-	client.InstallProtocol("file", hookTransport{file, func() { sourceSyncTimeout = time.Nanosecond }})
-	if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "checkout") {
-		t.Errorf("err = %v", err)
+// atFetch has do called before each fetch and clone until the test ends.
+func atFetch(t *testing.T, do func()) {
+	file := client.Protocols["file"]
+	client.InstallProtocol("file", hookTransport{file, do})
+	t.Cleanup(func() { client.InstallProtocol("file", file) })
+}
+
+// A clone that took long leaves its checkout a limit of its own: cut off, it
+// would start over each time. Here that one is over at once. What the checkout
+// has not done then is no reason to keep the clone.
+func TestCheckoutOfACloneHasItsOwnLimit(t *testing.T) {
+	for _, live := range []bool{false, true} {
+		r := newTestRepo(t)
+		up := upstreamOf(t, map[string]string{"compose.yml": "services: {}\n"})
+		dir := r.appDataDir("git-app")
+		if _, err := r.saveWithoutDeploy(plainPayload(map[string]string{"compose.yml": plainCompose})); err != nil {
+			t.Fatal(err)
+		}
+		if live {
+			writeFileT(t, dir, "source/live", "live")
+		}
+		limit := sourceSyncTimeout
+		atFetch(t, func() { sourceSyncTimeout = time.Nanosecond })
+		_, err := r.saveWithoutDeploy(sourcePayload(up, ""))
+		sourceSyncTimeout = limit
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "checkout") {
+			t.Errorf("live %v: err = %v", live, err)
+		}
+		wantIn(t, dir, map[string]string{"source/.git": "", "source/compose.yml": ""})
 	}
+}
+
+// noCommits has every commit of the app fail until allow.
+func noCommits(t *testing.T, dir string) (allow func()) {
+	t.Helper()
+	var shut []string
+	_ = filepath.WalkDir(filepath.Join(dir, ".git/objects"), func(p string, d os.DirEntry, _ error) error {
+		if d.IsDir() {
+			shut = append(shut, p)
+		}
+		return nil
+	})
+	for _, p := range shut {
+		chmodT(t, p, 0o500)
+	}
+	return func() {
+		for _, p := range shut {
+			_ = os.Chmod(p, 0o755)
+		}
+	}
+}
+
+// A refused switch to a repository leaves the app as if it had not been tried:
+// its folder, its next commit and the switch that follows.
+func TestRefusedSwitchLeavesNothing(t *testing.T) {
+	good := map[string]string{"compose.yml": "services: {}\n", "a.py": "upstream", "lib/b.py": "upstream", "z/file": "upstream"}
+	for name, c := range map[string]struct {
+		refuse func(t *testing.T, dir string, p *command.AppPayload) (undo func())
+		up     map[string]string
+		edited string // config.json, by hand
+	}{
+		"refused after the checkout": {up: map[string]string{"compose.yml": refusedCompose}},
+		"cut off at the checkout": {refuse: func(t *testing.T, dir string, _ *command.AppPayload) func() {
+			z := filepath.Join(dir, "source/z")
+			chmodT(t, z, 0o500)
+			return func() { _ = os.Chmod(z, 0o755) }
+		}},
+		"ports that do not read": {refuse: func(t *testing.T, dir string, _ *command.AppPayload) func() {
+			raw, _ := os.ReadFile(filepath.Join(dir, configRel))
+			writeFileT(t, dir, configRel, `{"ports": 1}`)
+			return func() {
+				wantIn(t, dir, map[string]string{configRel: `{"ports": 1}`})
+				writeFileT(t, dir, configRel, string(raw))
+			}
+		}},
+		"a file name that is not allowed": {refuse: func(_ *testing.T, _ string, p *command.AppPayload) func() {
+			p.Files = append(p.Files, command.ContentItem{Name: "../x", Content: []byte("x")})
+			return func() {}
+		}},
+		"no commit": {refuse: func(t *testing.T, dir string, _ *command.AppPayload) func() {
+			return noCommits(t, dir)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newTestRepo(t)
+			up := upstreamOf(t, good)
+			for rel, content := range c.up {
+				writeFileT(t, up, rel, content)
+			}
+			if _, err := gitCommitAll(up, "upstream"); err != nil {
+				t.Fatal(err)
+			}
+			dir := r.appDataDir("git-app")
+			files := map[string]string{"compose.yml": plainCompose, "source/a.py": "own"}
+			if err := os.MkdirAll(filepath.Join(dir, "source/z"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeFileT(t, dir, "source/made", "one")
+			if _, err := r.saveWithoutDeploy(plainPayload(files)); err != nil {
+				t.Fatal(err)
+			}
+			writeFileT(t, dir, "source/made", "live") // the history has an older one
+			p, allow := sourcePayload(up, ""), func() {}
+			if c.refuse != nil {
+				allow = c.refuse(t, dir, &p)
+			}
+			atFetch(t, func() { writeFileT(t, dir, "source/data/live", "live") })
+			if _, err := r.saveWithoutDeploy(p); err == nil {
+				t.Fatal("saved")
+			}
+			allow()
+			live := map[string]string{"source/made": "live", "source/data/live": "live"}
+			wantIn(t, dir, live)
+			wantIn(t, dir, map[string]string{"compose.yml": plainCompose, "source/a.py": "own",
+				"source/.git": "", sourceLockRel: "", "source/compose.yml": "", "source/lib": "", "source/z/file": ""})
+			if t.Failed() {
+				return
+			}
+			if _, err := r.saveWithoutDeploy(plainPayload(files)); err != nil {
+				t.Fatal(err)
+			}
+			if got := sourceInHead(t, dir); !slices.Equal(got, []string{"source/a.py", "source/data/live", "source/made"}) {
+				t.Errorf("in the history: %v", got)
+			}
+			for rel, content := range good {
+				writeFileT(t, up, rel, content)
+			}
+			if _, err := gitCommitAll(up, "corrected"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err != nil {
+				t.Fatal(err)
+			}
+			wantIn(t, dir, live)
+			wantIn(t, dir, map[string]string{"compose.yml": "", "source/a.py": "upstream", "source/z/file": "upstream"})
+		})
+	}
+}
+
+// The repository no longer has a file of the editor's that the clone from
+// before has alike: a switch that fails once it is removed puts it back.
+func TestFailedSwitchPutsARemovedFileBack(t *testing.T) {
+	r, up, src, commit := sourceApp(t, map[string]string{"b.py": "same", "lib/b.py": "same"})
+	files := map[string]string{"compose.yml": plainCompose, "source/b.py": "same", "source/lib/b.py": "same"}
+	if _, err := r.saveWithoutDeploy(plainPayload(files)); err != nil {
+		t.Fatal(err)
+	}
+	commit(map[string]string{"b.py": "", "lib/b.py": "", "z/file": "upstream"})
+	if err := os.Mkdir(filepath.Join(src, "z"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	chmodT(t, filepath.Join(src, "z"), 0o500)
+	if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err == nil {
+		t.Fatal("saved")
+	}
+	wantIn(t, filepath.Dir(src), files)
+}
+
+// A refused update of a git-sourced app puts back what the app changed of the
+// repository's files too, and the clone is at the commit of its lock again.
+func TestRefusedUpdatePutsTheAppsChangeBack(t *testing.T) {
+	r, up, src, commit := sourceApp(t, map[string]string{"app.conf": "one", "gone.txt": "one"})
+	lock, _ := readSourceLock(filepath.Dir(src))
+	writeFileT(t, src, "app.conf", "live")
+	commit(map[string]string{"app.conf": "two", "gone.txt": "", "new.txt": "two", "compose.yml": refusedCompose})
+	if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err == nil {
+		t.Fatal("saved")
+	}
+	wantIn(t, src, map[string]string{"app.conf": "live", "gone.txt": "one", "new.txt": "", checkoutMarkRel: "", ".git/winterflow-kept": ""})
+	if now, _ := readSourceLock(filepath.Dir(src)); now != lock {
+		t.Errorf("lock = %v, want %v", now, lock)
+	}
+	if head, err := gitHead(src); err != nil || head != lock.SHA {
+		t.Errorf("the clone is at %s (%v), want %s", head, err, lock.SHA)
+	}
+}
+
+// The app, or Docker for a folder it mounts, makes source/ while it is cloned,
+// or writes there once it is in its place: a refused switch leaves that.
+func TestRefusedSwitchLeavesWhatTheAppMade(t *testing.T) {
+	up := upstreamOf(t, map[string]string{"compose.yml": refusedCompose, "data/.gitkeep": "x"})
+	r := newTestRepo(t)
+	dir := r.appDataDir("git-app")
+	files := map[string]string{"compose.yml": plainCompose}
+	if _, err := r.saveWithoutDeploy(plainPayload(files)); err != nil {
+		t.Fatal(err)
+	}
+	undo := newSourceUndo(dir)
+	if _, err := r.ensureSource(t.Context(), dir, sourceSpec{RepoURL: up, Branch: "master"}, "", "", undo); err != nil {
+		t.Fatal(err)
+	}
+	wantIn(t, dir, map[string]string{"source/data/.gitkeep": "x"})
+	writeFileT(t, dir, "source/data/live", "live")
+	writeFileT(t, dir, "source/compose.yml", "live")
+	if err := undo.undo(); err != nil {
+		t.Fatal(err)
+	}
+	wantIn(t, dir, map[string]string{"source/data/live": "live", "source/compose.yml": "live",
+		"source/data/.gitkeep": "", "source/.git": "", sourceLockRel: ""})
+	if err := os.RemoveAll(filepath.Join(dir, "source")); err != nil {
+		t.Fatal(err)
+	}
+
+	atFetch(t, func() { writeFileT(t, dir, "source/data/live", "live") })
+	if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err == nil {
+		t.Fatal("saved")
+	}
+	wantIn(t, dir, map[string]string{"source/data/live": "live", "source/data/.gitkeep": "", "source/.git": "", sourceLockRel: ""})
+}
+
+// A refused rollback to a git-sourced revision takes back what it put into
+// source/ too.
+func TestRefusedRollbackTakesItsCheckoutBack(t *testing.T) {
+	r, up, src, commit := sourceApp(t, map[string]string{"a.py": "one"})
+	dir := filepath.Dir(src)
+	first, _ := gitHead(dir)
+	commit(map[string]string{"a.py": "two", "b.py": "two"})
+	if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{"compose.yml": plainCompose, "source/b.py": "own"}
+	if _, err := r.saveWithoutDeploy(plainPayload(files)); err != nil {
+		t.Fatal(err)
+	}
+	noCommits(t, dir)
+	if _, err := r.rollbackWithoutDeploy("git-app", first); err == nil {
+		t.Fatal("rolled back")
+	}
+	wantIn(t, dir, files)
+	wantIn(t, src, map[string]string{"a.py": "two", "compose.yml": "services: {}\n"})
+}
+
+// Two apps go the same random way, but one of them has a switch or an update
+// on it that is refused, at any place it can be: from then on they are still
+// the same, in their folders, their history and the corrected try. What the app
+// writes meanwhile it writes in both.
+func TestRefusedSavesAtRandom(t *testing.T) {
+	names := []string{"a", "b/x", "b/y", "c/d/e", "g"}
+	lives := []string{"b/live", "c/live", "c/d/live", "data/live", "live", "a", "a/live", "b", "b/x", "c/d/e", "g"}
+	kinds := []string{"refused", "in the way", "cut off", "ports", "file name", "commit"}
+	hook := func() {}
+	atFetch(t, func() { hook() })
+	refusals := map[string]int{}
+	for seed := range uint64(80) {
+		rnd := rand.New(rand.NewPCG(seed, 2))
+		var log []string
+		note := func(format string, args ...any) { log = append(log, fmt.Sprintf(format, args...)) }
+		up, _ := newUpstream(t)
+		upstream := func(compose string, more ...string) {
+			t.Helper()
+			for _, name := range names {
+				_ = os.Remove(filepath.Join(up, name))
+			}
+			files := slices.Clone(more)
+			for _, name := range names {
+				if rnd.IntN(3) > 0 {
+					files = append(files, name)
+				}
+			}
+			for _, name := range files {
+				writeFileT(t, up, name, []string{"one", "two"}[rnd.IntN(2)])
+				_ = os.Chmod(filepath.Join(up, name), []os.FileMode{0o644, 0o755}[rnd.IntN(2)])
+			}
+			writeFileT(t, up, "compose.yml", compose)
+			if _, err := gitCommitAll(up, "upstream"); err != nil {
+				t.Fatal(err)
+			}
+			note("upstream has %v", files)
+		}
+		upstream("services: {}\n")
+		r, apps := newTestRepo(t), []string{"app-0", "app-1"}
+		dirs := []string{r.appDataDir(apps[0]), r.appDataDir(apps[1])}
+		state := rnd.IntN(4)
+		note("state %d", state)
+		// The app's own changes, the same in both; some can't be made.
+		write := func(n int) func(dir string) {
+			type change struct {
+				name    string
+				removes bool
+			}
+			var changes []change
+			for range n {
+				c := change{lives[rnd.IntN(5)], rnd.IntN(4) == 0}
+				if state > 1 || rnd.IntN(8) == 0 { // elsewhere most are in the way
+					c.name = lives[rnd.IntN(len(lives))]
+				}
+				changes = append(changes, c)
+			}
+			note("app: %v", changes)
+			return func(dir string) {
+				for i, c := range changes {
+					at := filepath.Join(dir, "source", c.name)
+					if info, err := os.Lstat(at); err == nil && c.removes && !info.IsDir() {
+						// An update brings a missing file back, a refused one too.
+						if state != 2 {
+							_ = os.Remove(at)
+						}
+					} else if os.MkdirAll(filepath.Dir(at), 0o755) == nil {
+						_ = os.WriteFile(at, fmt.Appendf(nil, "live %d", i), 0o644)
+					}
+				}
+			}
+		}
+		save := func(i int, p command.AppPayload) error {
+			p.AppID = apps[i]
+			_, err := r.saveWithoutDeploy(p)
+			return err
+		}
+		both := func(what string, p command.AppPayload) {
+			t.Helper()
+			a, b := save(0, p), save(1, p)
+			note("%s: %v", what, a)
+			if fmt.Sprint(a) != fmt.Sprint(b) {
+				t.Fatalf("seed %d: %s: %v, without the refusal %v\n%s", seed, what, a, b, strings.Join(log, "\n"))
+			}
+		}
+		same := func(what string) {
+			t.Helper()
+			a, b := appState(t, dirs[0]), appState(t, dirs[1])
+			if !maps.Equal(a, b) {
+				t.Fatalf("seed %d: %s:\n%s\nwith    %v\nwithout %v", seed, what, strings.Join(log, "\n"), a, b)
+			}
+		}
+
+		editor := map[string]string{"compose.yml": plainCompose}
+		switch state {
+		case 0, 1: // the editor's, without and with files of its own in source/
+			if state == 1 {
+				editor["source/own.py"], editor["source/g"] = "own", "own"
+			}
+			if state == 1 || rnd.IntN(2) == 0 {
+				first := write(2)
+				first(dirs[0])
+				first(dirs[1])
+			}
+			both("editor", plainPayload(editor))
+		default: // git-sourced, and the editor's again
+			both("git", sourcePayload(up, ""))
+			if state == 3 {
+				both("editor", plainPayload(editor))
+			}
+		}
+		// The editor's files it puts back itself, as it does elsewhere.
+		own := func(do func(string)) func(string) {
+			return func(dir string) {
+				do(dir)
+				if state == 1 {
+					_ = os.RemoveAll(filepath.Join(dir, "source/g"))
+					writeFileT(t, dir, "source/g", "own")
+				}
+			}
+		}
+		change := own(write(rnd.IntN(4)))
+		change(dirs[0])
+		change(dirs[1])
+
+		kind, compose, more := kinds[rnd.IntN(len(kinds))], "services: {}\n", []string{}
+		p, allow := sourcePayload(up, ""), func() {}
+		note("refusal: %s", kind)
+		switch kind {
+		case "refused":
+			compose = refusedCompose
+		case "in the way", "cut off":
+			for _, dir := range dirs {
+				if err := os.MkdirAll(filepath.Join(dir, "source/z"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if kind == "in the way" {
+					writeFileT(t, dir, "source/z/file", "live")
+				}
+			}
+			more = []string{"z/file"}
+			if z := filepath.Join(dirs[0], "source/z"); kind == "cut off" {
+				chmodT(t, z, 0o500)
+				allow = func() { _ = os.Chmod(z, 0o755) }
+			}
+		case "ports":
+			raw, _ := os.ReadFile(filepath.Join(dirs[0], configRel))
+			writeFileT(t, dirs[0], configRel, `{"ports": 1}`)
+			allow = func() { writeFileT(t, dirs[0], configRel, string(raw)) }
+		case "file name":
+			p.Files = append(p.Files, command.ContentItem{Name: "../x", Content: []byte("x")})
+		case "commit":
+			allow = noCommits(t, dirs[0])
+		}
+		upstream(compose, more...)
+		during := own(write(rnd.IntN(3)))
+		hook = func() { hook = func() {}; during(dirs[0]) }
+		err := save(0, p)
+		allow()
+		hook = func() {}
+		during(dirs[1])
+		note("refused: %v", err)
+		if err == nil {
+			t.Fatalf("seed %d: saved\n%s", seed, strings.Join(log, "\n"))
+		}
+		if strings.Contains(err.Error(), "so nothing was changed") {
+			kind = "in the way"
+		}
+		refusals[kind]++
+		same("after the refused save")
+
+		if rnd.IntN(2) == 0 {
+			both("the editor's next save", plainPayload(editor))
+			same("after the editor's next save")
+		}
+		upstream("services: {}\n")
+		both("the corrected save", sourcePayload(up, ""))
+		same("after the corrected save")
+	}
+	t.Logf("refusals: %v", refusals)
+	if len(refusals) != len(kinds) {
+		t.Error("the refusals are not mixed")
+	}
+}
+
+// appState is all there is of an app but the insides of its repositories, for
+// which their commits stand.
+func appState(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		switch {
+		case d.Name() == ".git":
+			repo, err := git.PlainOpen(filepath.Dir(p))
+			if err != nil {
+				return err
+			}
+			if head, err := repo.Head(); err == nil {
+				c, err := repo.CommitObject(head.Hash())
+				if err != nil {
+					return err
+				}
+				out[rel] = c.TreeHash.String()
+			}
+			for _, left := range []string{"winterflow-checkout", "winterflow-kept"} {
+				if _, err := os.Lstat(filepath.Join(p, left)); err == nil {
+					t.Errorf("%s has %s", rel, left)
+				}
+			}
+			return filepath.SkipDir
+		case rel == ".env.shared": // names the app
+		case d.IsDir():
+			out[rel+"/"] = info.Mode().String()
+		default:
+			raw, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			out[rel] = info.Mode().String() + " " + string(raw)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }

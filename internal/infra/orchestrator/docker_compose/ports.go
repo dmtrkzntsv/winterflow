@@ -278,7 +278,7 @@ func (r *Repository) applyExpose(appID, dir string, config []byte, spec xwinterf
 // into dir, adding added to it (restoreAdds). On a refusal the worktree goes
 // back to HEAD (with source/ at HEAD's lock): nothing of the rollback is
 // committed.
-func (r *Repository) restorePorts(appID, dir string, added []string) error {
+func (r *Repository) restorePorts(appID, dir string, added []string, undo *sourceUndo) error {
 	spec, err := r.appSpec(dir)
 	if err == nil {
 		var restored map[string]model.PortAllocation
@@ -289,14 +289,14 @@ func (r *Repository) restorePorts(appID, dir string, added []string) error {
 	if err == nil {
 		return nil
 	}
-	r.undoRollback(appID, dir, added)
+	r.undoRollback(appID, dir, added, undo)
 	return fmt.Errorf("rollback: %w", err)
 }
 
 // undoRollback puts the worktree of a refused rollback back to HEAD, with
 // source/ at HEAD's lock. What the rollback added goes first: the next commit
 // would take it in, and it can be in the way of a file of HEAD.
-func (r *Repository) undoRollback(appID, dir string, added []string) {
+func (r *Repository) undoRollback(appID, dir string, added []string, undo *sourceUndo) {
 	head, err := gitHead(dir)
 	if err != nil {
 		return
@@ -308,6 +308,7 @@ func (r *Repository) undoRollback(appID, dir string, added []string) {
 	if err := gitRestore(dir, head); err != nil {
 		r.log.Warn("undo a refused rollback", "dir", dir, "error", err)
 	}
+	r.undoSource(appID, undo)
 	r.restoreSource(appID, dir)
 }
 

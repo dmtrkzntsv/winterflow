@@ -120,9 +120,10 @@ func branchRefSpec(branch string) config.RefSpec {
 // use, fetched after. It checks out `pin` when given (rollback), else the
 // branch head, writes the lock, and returns the checked-out SHA. When the
 // worktree already sits at the target with the lock in place it returns
-// without touching anything — the poller must be free on the idle path —
-// unless refill asks to put back the files that are missing.
-func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSpec, token, pin string, refill bool) (string, error) {
+// without touching anything — the poller must be free on the idle path. With
+// undo it records there what it does, for the caller to take back or forget,
+// and also puts back the files that are missing.
+func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSpec, token, pin string, undo *sourceUndo) (string, error) {
 	parent := ctx
 	ctx, cancel := context.WithTimeout(parent, sourceSyncTimeout)
 	defer cancel()
@@ -134,7 +135,8 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 	// when all of it is on the disk: one sync then does for all the files.
 	fresh, at := false, srcDir
 	repo, err := git.PlainOpen(srcDir)
-	if err != nil {
+	cloned := err != nil
+	if cloned {
 		cloneOpts := &git.CloneOptions{
 			URL:        spec.RepoURL,
 			Auth:       auth,
@@ -202,7 +204,7 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 	// the checkout and lock rewrite entirely.
 	lock, _ := readSourceLock(dir)
 	mark := filepath.Join(at, checkoutMarkRel)
-	if head, err := repo.Head(); err == nil && !refill && head.Hash().String() == target && lock.SHA == target {
+	if head, err := repo.Head(); err == nil && undo == nil && head.Hash().String() == target && lock.SHA == target {
 		if _, err := os.Lstat(mark); errors.Is(err, fs.ErrNotExist) {
 			return target, nil
 		}
@@ -217,12 +219,12 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 			return "", fmt.Errorf("checkout %s: %w", target, err)
 		}
 	}
-	if fresh {
+	if cloned { // cut off for the time that took, it would start over each time
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(parent, sourceSyncTimeout)
 		defer cancel()
 	}
-	if err := checkoutSource(ctx, repo, at, hash, lock.SHA, editorFiles(ctx, dir), !fresh); err != nil {
+	if err := checkoutSource(ctx, repo, at, hash, lock.SHA, editorFiles(ctx, dir), !fresh, undo); err != nil {
 		return "", sourceErr("checkout "+target, err)
 	}
 	if fresh {
@@ -231,6 +233,9 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 		}
 		if err := os.Rename(at, srcDir); err != nil {
 			return "", err
+		}
+		if undo != nil {
+			undo.made = true
 		}
 		fsutil.SyncDir(dir)
 		mark = filepath.Join(srcDir, checkoutMarkRel)

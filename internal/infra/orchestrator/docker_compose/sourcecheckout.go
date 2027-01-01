@@ -69,7 +69,12 @@ func unreadable(name string) error {
 
 // madeMeanwhile stops a checkout midway.
 func madeMeanwhile(name string) error {
-	return errSource(fmt.Sprintf("The app made %q while the repository's file was being put there, so the update stopped midway. Move or rename that file in the app's source folder and try again.", name))
+	return errSource(fmt.Sprintf("The app made %q while the repository's file was being put there, so the update was stopped. Move or rename that file in the app's source folder and try again.", name))
+}
+
+// changedMeanwhile does so for a file that the checkout had already looked at.
+func changedMeanwhile(name string) error {
+	return errSource(fmt.Sprintf("The app changed %q while the repository's files were being put there, so the update was stopped. Try again.", name))
 }
 
 // sourceErr adds what was done to an error of ensureSource, but for the one
@@ -96,30 +101,36 @@ type sourceCheckout struct {
 	known  []sourceTree
 	target sourceTree
 	// own are the files the repository's may replace (editorFiles). Not nil,
-	// the app was the editor's until now: a file there can be the app's,
-	// though a clone left from before has one of that name.
+	// the app was the editor's until now: a file that is not as the clone
+	// left from before has it is the app's, and not replaced. Known limit: one
+	// for which the commit has nothing new is left without a word, though the
+	// app may have made it itself since, and a later change upstream takes its
+	// place.
 	own map[string]bool
 	// sync has each file on the disk before it takes its place; without, the
 	// caller sees to it.
 	sync bool
 	ctx  context.Context
+	undo *sourceUndo // nil for none
 
-	remove []string
-	write  []sourceWrite
+	remove []sourceChange
+	write  []sourceChange
 }
 
-// sourceWrite is a file to write, over one that is there or in a free place.
-type sourceWrite struct {
+// sourceChange is a file to remove or to write. was is the one there when
+// that was planned, nil for a free place, and sum the hash of a small one.
+type sourceChange struct {
 	name string
-	over bool
+	was  fs.FileInfo
+	sum  plumbing.Hash
 }
 
 // checkoutSource puts source/ at the commit target, all of it or, when it
 // refuses to, nothing. Cut off or failed midway, it is finished by the next
 // one, whatever its target. The caller then writes the lock and removes the
 // mark. lock is the commit source/ was last known to be at ("" when unknown).
-// The end of ctx cuts it off.
-func checkoutSource(ctx context.Context, repo *git.Repository, srcDir string, target plumbing.Hash, lock string, own map[string]bool, sync bool) error {
+// The end of ctx cuts it off. undo records what it does (nil: nothing does).
+func checkoutSource(ctx context.Context, repo *git.Repository, srcDir string, target plumbing.Hash, lock string, own map[string]bool, sync bool, undo *sourceUndo) error {
 	files, err := commitTree(repo, target.String())
 	if err != nil {
 		return err
@@ -129,7 +140,7 @@ func checkoutSource(ctx context.Context, repo *git.Repository, srcDir string, ta
 			return fmt.Errorf("the repository has a file with the name %q, which is not allowed", name)
 		}
 	}
-	c := sourceCheckout{ctx: ctx, repo: repo, target: files, own: own, sync: sync}
+	c := sourceCheckout{ctx: ctx, repo: repo, target: files, own: own, sync: sync, undo: undo}
 	mark, marked := readCheckoutMark(srcDir)
 	if !marked {
 		head, err := repo.Head()
@@ -154,14 +165,18 @@ func checkoutSource(ctx context.Context, repo *git.Repository, srcDir string, ta
 	defer c.root.Close()
 	if marked {
 		c.removeTemps()
+		_ = c.root.RemoveAll(keptRel) // of an undo that a crash cut off
 	}
 	if err := c.plan(); err != nil {
 		return err
 	}
+	if !slices.Contains(mark.Tries, target.String()) {
+		mark.Tries = append(mark.Tries, target.String())
+	}
+	if err := undo.at(repo, srcDir, mark); err != nil {
+		return err
+	}
 	if len(c.remove)+len(c.write) > 0 {
-		if !slices.Contains(mark.Tries, target.String()) {
-			mark.Tries = append(mark.Tries, target.String())
-		}
 		if err := writeCheckoutMark(srcDir, mark); err != nil {
 			return err
 		}
@@ -234,7 +249,7 @@ func (c *sourceCheckout) plan() error {
 			return c.unreadable(name)
 		}
 		if ours { // one the app changed since stays
-			c.remove = append(c.remove, name)
+			c.remove = append(c.remove, c.seen(name, info))
 			gone[name] = true
 		}
 	}
@@ -258,20 +273,20 @@ func (c *sourceCheckout) plan() error {
 				return c.liveData(blocked)
 			}
 		case info == nil: // or a file in the place of its folder, which goes
-			c.write = append(c.write, sourceWrite{name: name})
+			c.write = append(c.write, sourceChange{name: name})
 		case info.IsDir() && entry.Mode == filemode.Submodule:
 		case info.IsDir():
 			if live := c.liveIn(name, gone); live == "" {
-				c.write = append(c.write, sourceWrite{name: name})
+				c.write = append(c.write, sourceChange{name: name})
 			} else if !alike {
 				return c.liveData(live)
 			}
-		case alike && len(c.known) == 1 && c.own == nil: // not read: a database can be large
+		case alike && len(c.known) == 1 && !c.own[name]: // not read: a database can be large
 		default:
 			same, err := c.holds(name, info, entry)
 			if err == nil && same {
 				if info.Mode().IsRegular() && (info.Mode().Perm()&0o100 != 0) != (entry.Mode == filemode.Executable) {
-					c.write = append(c.write, sourceWrite{name, true})
+					c.write = append(c.write, c.seen(name, info))
 				}
 				continue
 			}
@@ -282,8 +297,8 @@ func (c *sourceCheckout) plan() error {
 			}
 			switch {
 			case err == nil && over:
-				c.write = append(c.write, sourceWrite{name, true})
-			case alike && (c.own == nil || err != nil):
+				c.write = append(c.write, c.seen(name, info))
+			case alike:
 			case err != nil:
 				return c.unreadable(name)
 			default:
@@ -292,6 +307,35 @@ func (c *sourceCheckout) plan() error {
 		}
 	}
 	return c.ctx.Err()
+}
+
+// smallFile is how large a file is read again right before it goes.
+const smallFile = 1 << 20
+
+// seen is the change of the file at name, with what the plan saw there.
+func (c *sourceCheckout) seen(name string, info fs.FileInfo) sourceChange {
+	return sourceChange{name, info, c.sum(name, info)}
+}
+
+// sum is the hash of a small file, zero for another and for what can't be read.
+func (c *sourceCheckout) sum(name string, info fs.FileInfo) (sum plumbing.Hash) {
+	if info.Mode().IsRegular() && info.Size() <= smallFile {
+		if raw, err := c.root.ReadFile(name); err == nil {
+			sum = plumbing.ComputeHash(plumbing.BlobObject, raw)
+		}
+	}
+	return sum
+}
+
+// unchanged refuses to go on when the app changed a file since the plan, which
+// the next checkout then decides on anew. It is asked right before the file
+// goes. What the app writes in the moment between is lost: no call removes or
+// replaces a file only as long as it is a given one.
+func (c *sourceCheckout) unchanged(w sourceChange, now fs.FileInfo) error {
+	if !os.SameFile(now, w.was) || now.Size() != w.was.Size() || now.Mode() != w.was.Mode() || !now.ModTime().Equal(w.was.ModTime()) || c.sum(w.name, now) != w.sum {
+		return changedMeanwhile(w.name)
+	}
+	return nil
 }
 
 // unreadable is the refusal, unless it was the time that ended the reading.
@@ -409,18 +453,20 @@ func (c *sourceCheckout) liveIn(name string, gone map[string]bool) string {
 // apply does what was planned and, with sync, has it on the disk when it returns: the
 // lock that is written next must not outlive a power cut without the files.
 func (c *sourceCheckout) apply() error {
-	for _, name := range c.remove {
+	for _, old := range c.remove {
 		if err := c.ctx.Err(); err != nil {
 			return err
 		}
-		if _, blocked, err := c.at(name); err != nil || blocked != "" {
+		info, blocked, err := c.at(old.name)
+		if err != nil || blocked != "" || info == nil {
 			continue
 		}
-		// A submodule's folder that is not empty stays.
-		if err := c.root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) && !c.isDir(name) {
-			return fmt.Errorf("remove %s: %w", name, err)
+		if info.IsDir() && old.was.IsDir() { // a submodule's, which stays when it is not empty
+			c.rmdir(old.name)
+		} else if err := c.take(old, info); err != nil {
+			return fmt.Errorf("remove %s: %w", old.name, err)
 		}
-		for dir := path.Dir(name); dir != "." && c.root.Remove(dir) == nil; dir = path.Dir(dir) {
+		for dir := path.Dir(old.name); dir != "." && c.rmdir(dir); dir = path.Dir(dir) {
 		}
 	}
 	for _, w := range c.write {
@@ -431,8 +477,8 @@ func (c *sourceCheckout) apply() error {
 	if !c.sync {
 		return nil
 	}
-	names := slices.Clone(c.remove)
-	for _, w := range c.write {
+	var names []string
+	for _, w := range slices.Concat(c.remove, c.write) {
 		names = append(names, w.name)
 	}
 	for dir := range foldersOf(names) {
@@ -444,9 +490,15 @@ func (c *sourceCheckout) apply() error {
 	return nil
 }
 
-func (c *sourceCheckout) isDir(name string) bool {
-	info, err := c.root.Lstat(name)
-	return err == nil && info.IsDir()
+// take removes a file, which info is, as it was planned.
+func (c *sourceCheckout) take(old sourceChange, info fs.FileInfo) error {
+	if err := c.unchanged(old, info); err != nil {
+		return err
+	}
+	if err := c.keep(old.name); err != nil {
+		return err
+	}
+	return c.root.Remove(old.name)
 }
 
 // foldersOf are all the folders on the way to names, "." included.
@@ -477,7 +529,7 @@ func (c *sourceCheckout) removeTemps() {
 
 // put writes one file, whole or not at all. It is made beside its place,
 // which can be on another disk than .git.
-func (c *sourceCheckout) put(w sourceWrite, entry object.TreeEntry) error {
+func (c *sourceCheckout) put(w sourceChange, entry object.TreeEntry) error {
 	var content io.ReadCloser
 	if entry.Mode != filemode.Submodule {
 		blob, err := c.repo.BlobObject(entry.Hash)
@@ -500,19 +552,21 @@ func (c *sourceCheckout) put(w sourceWrite, entry object.TreeEntry) error {
 		return madeMeanwhile(blocked)
 	case info != nil && info.IsDir() && entry.Mode != filemode.Submodule:
 		c.removeEmpty(w.name)
-	case info != nil && !info.IsDir() && !w.over:
+	case info != nil && !info.IsDir() && w.was == nil:
 		return madeMeanwhile(w.name)
 	case entry.Mode == filemode.Submodule && info != nil && !info.IsDir():
-		if err := c.root.Remove(w.name); err != nil {
+		if err := c.take(w, info); err != nil {
 			return err
 		}
 	}
 	if entry.Mode == filemode.Submodule { // not fetched: an empty folder
-		return c.root.MkdirAll(w.name, 0o755)
+		return c.mkdirs(w.name)
 	}
 	dir := path.Dir(w.name)
-	if err := c.root.MkdirAll(dir, 0o755); err != nil {
-		return err
+	if dir != "." {
+		if err := c.mkdirs(dir); err != nil {
+			return err
+		}
 	}
 	tmp := path.Join(dir, checkoutTmpName)
 	if err := c.root.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -522,23 +576,35 @@ func (c *sourceCheckout) put(w sourceWrite, entry object.TreeEntry) error {
 	if err := c.fill(tmp, untilDone{c.ctx, content}, entry.Mode); err != nil {
 		return err
 	}
-	if w.over {
-		return c.root.Rename(tmp, w.name)
+	if now, err := c.root.Lstat(w.name); w.was != nil && err == nil {
+		if err := c.unchanged(w, now); err != nil {
+			return err
+		}
+		if err := c.keep(w.name); err != nil {
+			return err
+		}
+		if err := c.root.Rename(tmp, w.name); err != nil {
+			return err
+		}
+		c.placed(w.name, entry)
+		return nil
 	}
 	// A link, unlike a rename, does not replace what the app may have put
 	// there since the plan. Some filesystems have none.
 	err = c.root.Link(tmp, w.name)
 	if err != nil && !errors.Is(err, fs.ErrExist) {
 		if _, serr := c.root.Lstat(w.name); errors.Is(serr, fs.ErrNotExist) {
-			return c.root.Rename(tmp, w.name)
+			err = c.root.Rename(tmp, w.name)
 		}
 	}
 	if err != nil {
 		if live := c.liveIn(w.name, nil); live != "" {
 			return madeMeanwhile(live)
 		}
+		return err
 	}
-	return err
+	c.placed(w.name, entry)
+	return nil
 }
 
 // fill makes the file or link tmp.
@@ -577,7 +643,7 @@ func (c *sourceCheckout) removeEmpty(name string) {
 		return nil
 	})
 	for _, dir := range slices.Backward(dirs) {
-		_ = c.root.Remove(dir)
+		c.rmdir(dir)
 	}
 }
 

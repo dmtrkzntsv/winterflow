@@ -156,7 +156,7 @@ func TestSourcePinOnAnotherBranchKeepsLiveData(t *testing.T) {
 	}
 	pin := commit(map[string]string{"app.conf": "other"})
 	writeFileT(t, src, "data/live.db", "live")
-	if _, err := r.ensureSource(t.Context(), filepath.Dir(src), sourceSpec{RepoURL: up, Branch: "master"}, "", pin, false); err != nil {
+	if _, err := r.ensureSource(t.Context(), filepath.Dir(src), sourceSpec{RepoURL: up, Branch: "master"}, "", pin, nil); err != nil {
 		t.Fatal(err)
 	}
 	wantIn(t, src, map[string]string{"app.conf": "other", "data/live.db": "live"})
@@ -658,7 +658,7 @@ func TestLiveFileAfterACutOffUpdateStays(t *testing.T) {
 			writeFileT(t, src, live, "live")
 			spec := sourceSpec{RepoURL: up, Branch: "master"}
 			for what, pin := range map[string]string{"back": first.SHA, "forth": commit(map[string]string{"data/app.db": "new seed"})} {
-				if _, err := r.ensureSource(t.Context(), dir, spec, "", pin, false); err == nil || !strings.Contains(err.Error(), `"`+live+`"`) {
+				if _, err := r.ensureSource(t.Context(), dir, spec, "", pin, nil); err == nil || !strings.Contains(err.Error(), `"`+live+`"`) {
 					t.Errorf("%s: err = %v", what, err)
 				}
 				wantIn(t, src, map[string]string{live: "live", "z/file": "one"})
@@ -840,13 +840,87 @@ func TestSourceUpdateLosesTheRaceForAPlace(t *testing.T) {
 		}
 		writeFileT(t, src, "a", "one")
 		store.blob = func() error { writeFileT(t, src, live, "live"); return nil }
-		err := checkoutSource(t.Context(), repo, src, commit(map[string]string{"a": "one", "data/app.db": "seed"}), first.String(), nil, true)
+		err := checkoutSource(t.Context(), repo, src, commit(map[string]string{"a": "one", "data/app.db": "seed"}), first.String(), nil, true, nil)
 		if want := `The app made "` + live + `" while`; err == nil || !strings.HasPrefix(sourceErr("checkout", err).Error(), want) {
 			t.Errorf("%s: err = %v", live, err)
 		}
 		wantIn(t, src, map[string]string{live: "live"})
 		if left, _ := filepath.Glob(filepath.Join(src, "*", ".winterflow-checkout.tmp")); len(left) != 0 {
 			t.Errorf("left: %v", left)
+		}
+	}
+}
+
+// The app changes a file between the look at it and its turn: the move stops,
+// and the next one decides on the file as it is then.
+func TestSourceUpdateStopsAtAFileChangedMeanwhile(t *testing.T) {
+	for how, change := range map[string]func(t *testing.T, at string){
+		"in place": func(t *testing.T, at string) {
+			if err := os.WriteFile(at, []byte("live data"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"with its time and size": func(t *testing.T, at string) {
+			info, _ := os.Stat(at)
+			if os.WriteFile(at, []byte("new"), 0o644) != nil || os.Chtimes(at, info.ModTime(), info.ModTime()) != nil {
+				t.Fatal("not written")
+			}
+		},
+		"by another file": func(t *testing.T, at string) {
+			if os.WriteFile(at+".new", []byte("one"), 0o644) != nil || os.Rename(at+".new", at) != nil {
+				t.Fatal("not written")
+			}
+		},
+	} {
+		for _, goes := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, goes %v", how, goes), func(t *testing.T) {
+				repo, store, src, commit := memSource(t)
+				first := commit(map[string]string{"a": "one", "b": "one"})
+				if err := repo.Storer.SetReference(plumbing.NewHashReference(plumbing.HEAD, first)); err != nil {
+					t.Fatal(err)
+				}
+				writeFileT(t, src, "a", "one")
+				writeFileT(t, src, "b", "one")
+				at, files := filepath.Join(src, "a"), map[string]string{"a": "two", "b": "two"}
+				if goes {
+					delete(files, "a")
+				}
+				second := commit(files)
+				var err error
+				if goes { // nothing of the repository is read before it is removed
+					c := sourceCheckout{ctx: t.Context(), repo: repo}
+					c.root, _ = os.OpenRoot(src)
+					defer c.root.Close()
+					tree, _ := commitTree(repo, first.String())
+					c.known = []sourceTree{tree}
+					c.target, _ = commitTree(repo, second.String())
+					if err := c.plan(); err != nil {
+						t.Fatal(err)
+					}
+					if err := writeCheckoutMark(src, checkoutMark{Base: first.String(), Tries: []string{second.String()}}); err != nil {
+						t.Fatal(err)
+					}
+					change(t, at)
+					err = c.apply()
+				} else {
+					store.blob = func() error { change(t, at); store.blob = nil; return nil }
+					err = checkoutSource(t.Context(), repo, src, second, first.String(), nil, true, nil)
+				}
+				if want := `The app changed "a" while the repository's files were being put there, so the update was stopped. Try again.`; err == nil || sourceErr("x", err).Error() != want {
+					t.Errorf("err = %v", err)
+				}
+				live, _ := os.ReadFile(at)
+				if string(live) == "two" {
+					t.Error("the app's change is gone")
+				}
+				if err := checkoutSource(t.Context(), repo, src, second, first.String(), nil, true, nil); err != nil {
+					t.Fatal(err)
+				}
+				wantIn(t, src, map[string]string{"b": "two"})
+				if goes && string(live) != "one" {
+					wantIn(t, src, map[string]string{"a": string(live)})
+				}
+			})
 		}
 	}
 }
@@ -941,7 +1015,7 @@ func TestSourceMovesAtRandom(t *testing.T) {
 				return nil
 			}
 			before, hash := disk(src), commit(target)
-			err := checkoutSource(t.Context(), repo, src, hash, lock, nil, true)
+			err := checkoutSource(t.Context(), repo, src, hash, lock, nil, true, nil)
 			after := disk(src)
 			log = append(log, fmt.Sprintf("move to %v: %v", target, err))
 			fail := func(format string, args ...any) {

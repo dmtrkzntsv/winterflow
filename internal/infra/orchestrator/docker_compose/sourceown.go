@@ -239,57 +239,6 @@ func editorFiles(ctx context.Context, dir string) map[string]bool {
 	return out
 }
 
-// dropAddedClone takes back the clone of a save that was refused, when the app
-// stays the editor's and had none: with one, its source/ would leave its
-// history. hadSource says that there was a source/, whose files then stay.
-func dropAddedClone(dir string, hadSource bool) error {
-	if isGitSourced(dir) {
-		return nil
-	}
-	added := filepath.Join(dir, sourceDirRel)
-	if hadSource {
-		added = filepath.Join(added, git.GitDirName)
-	}
-	// The lock too: it would say that the files there are the repository's.
-	return errors.Join(os.RemoveAll(added), os.RemoveAll(filepath.Join(dir, sourceLockRel)))
-}
-
-// restoreEditorFiles puts back the editor's files whose place the repository's
-// took, when the app stays the editor's after all.
-func restoreEditorFiles(dir string) error {
-	repo, err := git.PlainOpen(dir)
-	if err != nil {
-		return err
-	}
-	head, err := repo.Head()
-	if err != nil {
-		return err
-	}
-	rev, err := readRevision(repo, head.Hash().String())
-	if err != nil || len(rev.own) == 0 {
-		return err
-	}
-	c, err := repo.CommitObject(head.Hash())
-	if err != nil {
-		return err
-	}
-	clone, closeClone := openClone(dir)
-	defer closeClone()
-	for name := range rev.own {
-		if _, ok := rev.files[name]; !ok || !clone.cloneHas(name) {
-			continue
-		}
-		f, err := c.File(name)
-		if err != nil {
-			return err
-		}
-		if err := writeCommitted(dir, f); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // appFiles is an app's folder without what its history must not have of
 // source/. Ignoring that is not enough: go-git reads ignored folders too, and
 // fails on one it can't read (a database's 0700 folder in source/data).

@@ -217,10 +217,12 @@ func (r *Repository) DeleteApp(ctx context.Context, appID string, deleteVolumes,
 	// On the list before anything goes, so nothing is removed while the id
 	// can't be kept, and a save that arrives late is refused also after a
 	// crash in between. An app that isn't here too: this delete may have
-	// overtaken the save that creates it.
+	// overtaken the save that creates it. Only a full disk doesn't stop the
+	// delete, which makes room: the list is then written once the folder is gone.
 	id := filepath.Base(appID)
 	listed, err := r.addDeletedApp(id)
-	if err != nil {
+	unlisted := diskFull(err)
+	if err != nil && !unlisted {
 		return DeleteResult{}, err
 	}
 	// Its commands are stopped before its containers and volumes go; the
@@ -243,8 +245,16 @@ func (r *Repository) DeleteApp(ctx context.Context, appID string, deleteVolumes,
 		if untouched && listed {
 			r.dropDeletedApp(id) // the app is whole, and can be saved again
 		}
+		if !untouched && unlisted {
+			_ = r.addDeletedAppLate(id)
+		}
 		res.BackupsDeleted = false // nothing of the backups was touched
 		return res, fmt.Errorf("remove app dir: %w", err)
+	}
+	if unlisted {
+		if err := r.addDeletedAppLate(id); err != nil {
+			res.Warnings = append(res.Warnings, "the app is deleted, but that could not be noted down ("+pathless(err).Error()+"): a save of it that was sent before the delete and arrives after it would bring the app back")
+		}
 	}
 	r.forgetApp(appID)
 	warnings, purged := r.settleBackups(ctx, appID, appName, backupStorages, deleteBackups)

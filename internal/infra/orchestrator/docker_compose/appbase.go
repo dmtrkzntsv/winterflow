@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
@@ -267,6 +268,9 @@ func writeOwn(dir, rel string, data []byte, perm fs.FileMode) error {
 	return replaceFile(root, rel, data, perm)
 }
 
+// writeDeletedApps is a variable for the tests.
+var writeDeletedApps = fsutil.WriteFileAtomic
+
 func (r *Repository) deletedAppsPath() string {
 	return filepath.Join(r.cfg.GetAgentDataDir(), deletedAppsName)
 }
@@ -305,7 +309,7 @@ func (r *Repository) changeDeletedApps(change func(ids []string) []string) error
 	if err != nil {
 		return err
 	}
-	return fsutil.WriteFileAtomic(r.deletedAppsPath(), raw, 0o600, ".deleted-apps-*")
+	return writeDeletedApps(r.deletedAppsPath(), raw, 0o600, ".deleted-apps-*")
 }
 
 // addDeletedApp puts the id of an app about to be removed on the list; added
@@ -318,6 +322,22 @@ func (r *Repository) addDeletedApp(appID string) (added bool, err error) {
 		return ids
 	})
 	return added && err == nil, err
+}
+
+// addDeletedAppLate is addDeletedApp for an app that is gone, or in part,
+// while the disk was too full to note it down before.
+func (r *Repository) addDeletedAppLate(appID string) error {
+	_, err := r.addDeletedApp(appID)
+	if err != nil {
+		r.log.Error("a deleted app could not be put on the list of deleted apps, so a save that arrives late would bring it back",
+			"app_id", appID, "error", err)
+	}
+	return err
+}
+
+// diskFull reports whether a write failed for lack of space.
+func diskFull(err error) bool {
+	return errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT)
 }
 
 // dropDeletedApp takes the id out again: the app is still there.

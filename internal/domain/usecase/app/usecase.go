@@ -12,6 +12,7 @@ import (
 	"winterflow/internal/domain/compose/xwinterflow"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
+	"winterflow/internal/infra/transport/bus"
 	"winterflow/pkg/logger"
 	"winterflow/pkg/util"
 )
@@ -524,6 +525,7 @@ type CheckedSave struct {
 	app      model.App
 	req      command.SaveAppRequest
 	ing      *model.Ingress
+	isNew    bool // the id was assigned here: no earlier save used it
 }
 
 // AppID is the id the save addresses (assigned when the app was new).
@@ -705,7 +707,7 @@ func (uc *UseCase) CheckSave(ctx context.Context, serverID string, app model.App
 	if err := uc.requireStorageRefs(ctx, serverID, payload, spec, contents, isNew); err != nil {
 		return CheckedSave{}, err
 	}
-	return CheckedSave{serverID: serverID, app: app, req: req, ing: ing}, nil
+	return CheckedSave{serverID: serverID, app: app, req: req, ing: ing, isNew: isNew}, nil
 }
 
 // errNoTunnels refuses a tunnel hostname where nothing can publish it.
@@ -747,6 +749,7 @@ func (uc *UseCase) sendSave(ctx context.Context, userID string, s CheckedSave, o
 		Payload: s.req,
 		OnResult: func(res port.CommandResult) {
 			if !res.Success {
+				uc.createFailed(s, res)
 				return
 			}
 			var saved command.SaveAppResponse
@@ -774,6 +777,22 @@ func (uc *UseCase) sendSave(ctx context.Context, userID string, s CheckedSave, o
 	}
 	Observe(&in, observe)
 	return uc.dispatcher.Dispatch(ctx, in)
+}
+
+// createFailed ends the grace of a new app's tunnel claims once its agent
+// said the save failed. The form sends its next try without an id, as another
+// app, which these claims would keep out. They are not dropped here: an app
+// that was saved and only failed to start keeps them, since its server's next
+// report names it.
+func (uc *UseCase) createFailed(s CheckedSave, res port.CommandResult) {
+	if !s.isNew || uc.tunnels == nil || s.ing == nil || len(s.ing.TunnelDomainNames()) == 0 || res.Error == bus.ErrDeliveryFailed {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := uc.tunnels.EndGraceTunnel(ctx, s.serverID, s.app.ID, nil); err != nil {
+		uc.log.Error("SaveApp: give up the tunnel hostnames of a failed create", "error", err, "app_id", s.app.ID)
+	}
 }
 
 // Observe hooks observe, when set, onto in: it runs after in's own

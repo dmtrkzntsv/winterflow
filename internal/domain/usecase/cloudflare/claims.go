@@ -111,6 +111,9 @@ func (u *UseCase) heldError(ctx context.Context, h model.CloudflareHostname) err
 	if err != nil {
 		return err
 	}
+	if name == "" && h.GraceEnded() {
+		return model.Rejected(h.Hostname + " is still kept for an app that could not be created. Try again in a minute, or release it in Settings, Cloudflare.")
+	}
 	if name == "" {
 		return model.Rejected(h.Hostname + " is taken by an app its server does not show. Release it in Settings, Cloudflare first.")
 	}

@@ -18,13 +18,14 @@ type Props = {
 };
 
 // typedHost is what was typed or pasted, without the scheme and the final
-// slash of an address copied from the browser.
+// slash of an address copied from the browser. "https:/" stays while the
+// scheme is typed by hand.
 function typedHost(text: string): string {
   return text
     .trim()
     .toLowerCase()
     .replace(/^https?:\/\//, "")
-    .replace(/\/$/, "");
+    .replace(/([^:/])\/$/, "$1");
 }
 
 // TunnelHostnameField edits a hostname as a name and one of the account's

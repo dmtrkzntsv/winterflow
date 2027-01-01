@@ -83,6 +83,13 @@ describe("TunnelHostnameField", () => {
     expect(domain()).toHaveValue("lab.example.com");
   });
 
+  it("drops https:// typed by hand", async () => {
+    const user = userEvent.setup();
+    render(<Harness initial="" />);
+    await user.type(name(), "https://blog");
+    expect(value()).toBe("blog.example.com");
+  });
+
   it("shows an address on an unlisted domain as text, keeping the field while it is typed in", async () => {
     const user = userEvent.setup();
     render(<Harness initial="blog.example.net" />);

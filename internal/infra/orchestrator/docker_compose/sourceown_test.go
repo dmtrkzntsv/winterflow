@@ -915,7 +915,7 @@ func TestRefusedSavesAtRandom(t *testing.T) {
 	takeOwnSource(t)
 	hook := func() {}
 	atFetch(t, func() { hook() })
-	refusals := map[string]int{}
+	refusals, broken := map[string]int{}, 0
 	for seed := range uint64(120) {
 		// As earlier versions did, and with the app's own folder refused.
 		takesOwnSource = seed < 80
@@ -1017,9 +1017,26 @@ func TestRefusedSavesAtRandom(t *testing.T) {
 		change := write(rnd.IntN(4))
 		change(dirs[0])
 		change(dirs[1])
+		if rnd.IntN(3) == 0 { // the clone, if any, does not open
+			for _, dir := range dirs {
+				if holdsClone(dir) {
+					note("broken clone")
+					broken++
+					writeFileT(t, dir, "source/.git/config", "[broken")
+				}
+			}
+		}
+		addr := up
+		if rnd.IntN(3) == 0 {
+			note("the repository moved")
+			addr = filepath.Join(t.TempDir(), "moved")
+			if err := os.Symlink(up, addr); err != nil {
+				t.Fatal(err)
+			}
+		}
 
 		kind, compose, more := kinds[rnd.IntN(len(kinds))], "services: {}\n", []string{}
-		p, allow := sourcePayload(up, ""), func() {}
+		p, allow := sourcePayload(addr, ""), func() {}
 		note("refusal: %s", kind)
 		switch kind {
 		case "refused":
@@ -1073,11 +1090,11 @@ func TestRefusedSavesAtRandom(t *testing.T) {
 			same("after the editor's next save")
 		}
 		upstream("services: {}\n")
-		both("the corrected save", sourcePayload(up, ""))
+		both("the corrected save", sourcePayload(addr, ""))
 		same("after the corrected save")
 	}
-	t.Logf("refusals: %v", refusals)
-	if len(refusals) != len(kinds)+1 {
+	t.Logf("refusals: %v, broken clones: %d", refusals, broken)
+	if len(refusals) != len(kinds)+1 || broken == 0 {
 		t.Error("the refusals are not mixed")
 	}
 }
@@ -1098,11 +1115,14 @@ func appState(t *testing.T, dir string) map[string]string {
 		}
 		switch {
 		case d.Name() == ".git":
+			if rel == "source/.git" {
+				raw, _ := os.ReadFile(filepath.Join(p, "config"))
+				out[rel+"/config"] = string(raw)
+			}
 			repo, err := git.PlainOpen(filepath.Dir(p))
 			if err != nil {
-				return err
-			}
-			if head, err := repo.Head(); err == nil {
+				out[rel] = err.Error()
+			} else if head, err := repo.Head(); err == nil {
 				c, err := repo.CommitObject(head.Hash())
 				if err != nil {
 					return err

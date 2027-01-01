@@ -633,6 +633,10 @@ func TestFailedChangesAtRandom(t *testing.T) {
 				what = "rollback to " + back
 			}
 			var before map[string]string
+			if holdsClone(dir) && rnd.IntN(4) == 0 {
+				log = append(log, "broken clone")
+				writeFileT(t, dir, "source/.git/config", "[broken")
+			}
 			if len(commits) > 0 {
 				before = appState(t, dir)
 			}

@@ -280,6 +280,9 @@ func (c *sourceCheckout) keep(name string) error {
 		if err == nil && blocked == "" && info == nil {
 			err = c.copy(kept, name)
 		}
+		if err == nil && blocked == "" && info != nil && c.isKept(kept, name, info) {
+			return c.root.Remove(kept) // it did not go
+		}
 		if err == nil && (blocked != "" || info != nil) || errors.Is(err, fs.ErrExist) {
 			// What the app put there since stays, and so does this one.
 			u.left = append(u.left, fmt.Errorf("%s/%s: %w", sourceDirRel, name, errTaken))
@@ -291,6 +294,12 @@ func (c *sourceCheckout) keep(name string) error {
 		return c.root.Remove(kept)
 	})
 	return nil
+}
+
+// isKept reports whether the file at name is the one kept, or just like it.
+func (c *sourceCheckout) isKept(kept, name string, info fs.FileInfo) bool {
+	was, err := c.root.Lstat(kept)
+	return err == nil && (os.SameFile(was, info) || was.Mode() == info.Mode() && sameContent(c.root, kept, name))
 }
 
 // placed records that the repository's file is now at name.

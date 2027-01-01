@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -31,15 +32,40 @@ import (
 	caddy "github.com/caddyserver/caddy/v2"
 )
 
-// freePort grabs an ephemeral port. ssl:false only — no ACME in tests.
+// Test ports come from a range below the ephemeral ports of Linux and macOS,
+// so no connection or ":0" listener on the machine is given one between
+// freePort and Caddy's listen. nextPort starts at a random place, as another
+// run of these tests may go on beside this one.
+const (
+	testPortsLow  = 10000
+	testPortCount = 20000
+)
+
+var nextPort atomic.Uint32
+
+func init() { nextPort.Store(rand.Uint32N(testPortCount)) }
+
+// freePort answers a port that is free on every address, as Caddy listens on
+// all of them, for TCP and for HTTP/3's UDP; each call answers another one.
+// ssl:false only — no ACME in tests.
 func freePort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for range testPortCount {
+		port := testPortsLow + int(nextPort.Add(1)%testPortCount)
+		l, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+		if err != nil {
+			continue
+		}
+		l.Close()
+		u, err := net.ListenPacket("udp", fmt.Sprintf(":%d", port))
+		if err != nil {
+			continue
+		}
+		u.Close()
+		return port
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	t.Fatal("no free port")
+	return 0
 }
 
 // writeApp writes a minimal committed app dir the scanner reads.

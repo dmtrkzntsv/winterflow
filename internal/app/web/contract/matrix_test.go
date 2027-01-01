@@ -47,6 +47,7 @@ func bad(method, path string) call {
 const (
 	anApp = "00000000-0000-0000-0000-000000000001"
 	aRun  = "0d6f3c2e-1b7a-4c8e-9f00-123456789abc"
+	aHash = "5ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7"
 )
 
 // execLimits is a valid exec settings section.
@@ -129,6 +130,14 @@ var probes = map[string]probe{
 	"POST /api/v1/server/update-settings": {valid: func(s string) call {
 		return post("/api/v1/server/update-settings", map[string]any{"server_id": s, "exec": execLimits})
 	}, malformed: bad("POST", "/api/v1/server/update-settings")},
+	"GET /api/v1/server/get-recovery-keys": {valid: func(s string) call { return get("/api/v1/server/get-recovery-keys", sq(s)) },
+		malformed: bad("GET", "/api/v1/server/get-recovery-keys")},
+	"POST /api/v1/server/create-recovery-key": {valid: func(s string) call {
+		return post("/api/v1/server/create-recovery-key", map[string]any{"server_id": s, "id": aRun, "label": "laptop", "hash": aHash})
+	}, malformed: bad("POST", "/api/v1/server/create-recovery-key")},
+	"POST /api/v1/server/delete-recovery-key": {valid: func(s string) call {
+		return post("/api/v1/server/delete-recovery-key", map[string]any{"server_id": s, "id": aRun})
+	}, malformed: bad("POST", "/api/v1/server/delete-recovery-key")},
 	"GET /api/v1/domain/get-domains": {valid: func(s string) call { return get("/api/v1/domain/get-domains", sq(s)) }, malformed: bad("GET", "/api/v1/domain/get-domains")},
 	"GET /api/v1/domain/list":        {valid: func(s string) call { return get("/api/v1/domain/list", sq(s)) }, malformed: bad("GET", "/api/v1/domain/list")},
 	"POST /api/v1/domain/create": {valid: func(s string) call {

@@ -413,6 +413,19 @@ func defaultScript(typ command.Type) script {
 		}
 	case command.TypeTunnelSet:
 		return func(json.RawMessage) reply { return reply{Payload: command.TunnelSetResponse{}} }
+	case command.TypeRecoveryList:
+		return func(json.RawMessage) reply {
+			return reply{Payload: command.RecoveryListResponse{Console: command.ConsoleInfo{URLs: []string{}}, Keys: []command.RecoveryKey{
+				{ID: "0d6f3c2e", Label: "laptop", MadeBy: "cli", CreatedAt: time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC), StillOpens: true}}}}
+		}
+	case command.TypeRecoveryCreate:
+		return func(raw json.RawMessage) reply {
+			return reply{Payload: command.RecoveryCreateResponse{ID: decode[command.RecoveryCreateRequest](raw).ID}}
+		}
+	case command.TypeRecoveryDelete:
+		return func(raw json.RawMessage) reply {
+			return reply{Payload: command.RecoveryDeleteResponse{ID: decode[command.RecoveryDeleteRequest](raw).ID}}
+		}
 	case command.TypeSettingsGet:
 		return func(json.RawMessage) reply {
 			return reply{Payload: command.SettingsResponse{Settings: command.Settings{Exec: command.DefaultExecSettings()}}}
@@ -491,6 +504,7 @@ func TestFakeAgentAnswersEveryCommandType(t *testing.T) {
 		command.TypeBackupRestore, command.TypeStorageOrphans, command.TypeStorageDeleteOrphan,
 		command.TypeAppExec, command.TypeExecGet, command.TypeExecStop, command.TypeExecList, command.TypeExecHistory,
 		command.TypeSettingsGet, command.TypeSettingsSave, command.TypeTunnelSet,
+		command.TypeRecoveryList, command.TypeRecoveryCreate, command.TypeRecoveryDelete,
 	} {
 		payload := []byte(`{}`)
 		if typ == command.TypeStorageSave {

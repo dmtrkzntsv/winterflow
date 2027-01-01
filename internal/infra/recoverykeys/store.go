@@ -42,6 +42,8 @@ var (
 	ErrNoKey   = errors.New("This recovery key does not exist or was already used.")
 	ErrTooMany = errors.New("This server already has 20 unused recovery keys. Delete one first.")
 	ErrExists  = errors.New("This recovery key was already added.")
+	ErrIDTaken = errors.New("This server already has another recovery key with the same id. Make a new one.")
+	ErrNoID    = errors.New("This server has no recovery key with this id.")
 	ErrBusy    = errors.New("The recovery keys are in use. Try again in a moment.")
 
 	// errDamaged never says what was read: it could be anything root was led to.
@@ -121,7 +123,8 @@ func (s *Store) List() ([]Key, error) {
 }
 
 // Create adds a key from its id, label, hash and maker. Its Gen is made here
-// and it is unused, whatever k says.
+// and it is unused, whatever k says. The same id and hash again changes
+// nothing and is no error: the caller did not hear of the first time.
 func (s *Store) Create(k Key) error {
 	if k.ID == "" || !isHash(k.Hash) {
 		return errInvalid
@@ -149,7 +152,12 @@ func (s *Store) Create(k Key) error {
 	usable := 0
 	for i := range keys {
 		old := &keys[i]
-		if old.ID == k.ID || old.Hash == k.Hash {
+		switch {
+		case old.ID == k.ID && old.Hash == k.Hash:
+			return nil
+		case old.ID == k.ID:
+			return ErrIDTaken
+		case old.Hash == k.Hash:
 			return ErrExists
 		}
 		// Another key exists now, so the one held open counts as used.
@@ -173,7 +181,7 @@ func (s *Store) Create(k Key) error {
 	return s.write(data)
 }
 
-// Delete removes a key, which ends its sessions. ErrNoKey when there is none.
+// Delete removes a key, which ends its sessions. ErrNoID when there is none.
 func (s *Store) Delete(id string) error {
 	found := false
 	err := s.locked(func() error {
@@ -189,7 +197,7 @@ func (s *Store) Delete(id string) error {
 		return s.save(keys)
 	})
 	if err == nil && !found {
-		return ErrNoKey
+		return ErrNoID
 	}
 	return err
 }

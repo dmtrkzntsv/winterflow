@@ -13,9 +13,11 @@ import (
 
 	appagent "winterflow/internal/app/agent"
 	"winterflow/internal/app/agent/backup"
+	"winterflow/internal/domain/command"
 	"winterflow/internal/infra/agentsettings"
 	ingresscaddy "winterflow/internal/infra/ingress/caddy"
 	dockercompose "winterflow/internal/infra/orchestrator/docker_compose"
+	"winterflow/internal/infra/recoverykeys"
 	"winterflow/internal/infra/sysmetrics"
 	"winterflow/pkg/config"
 	"winterflow/pkg/crypto"
@@ -41,7 +43,8 @@ type Runtime struct {
 	backups  *backup.Scheduler
 	status   *appagent.StatusSnapshot
 	settings *appagent.SettingsService
-	tunnel   *appagent.TunnelService // nil: not on this platform
+	tunnel   *appagent.TunnelService   // nil: not on this platform
+	recovery *appagent.RecoveryService // nil: not connected to the cloud
 	// ingressAtStart is the ingress feature: whether the proxy ran once New
 	// was done. Later switches reach the API through the settings.
 	ingressAtStart bool
@@ -111,6 +114,13 @@ func New(ctx context.Context, cfg *config.ServerConfig, sink appagent.EventSink,
 	// The Cloudflare tunnel: made before any command can give out a port,
 	// since it holds the ones a tunnel hostname may still lead to.
 	tunnel := appagent.WireTunnel(cfg, orchestrator, dispatcher, board, log)
+	// Keys are for the local UI of a connected server; elsewhere people sign in
+	// with an account.
+	var recovery *appagent.RecoveryService
+	if cfg.IsConnected() {
+		recovery = appagent.NewRecoveryService(recoverykeys.New(cfg.GetAgentDataDir()))
+		dispatcher.SetRecovery(recovery)
+	}
 	// An apps folder that is back (its disk mounted late) is read again by
 	// whatever read it while it was missing.
 	orchestrator.OnAppsFolderBack(appagent.AfterSourceUpdate(ctx, backups.Reload, ingressManager, tunnel, log))
@@ -121,7 +131,7 @@ func New(ctx context.Context, cfg *config.ServerConfig, sink appagent.EventSink,
 	return &Runtime{
 		Dispatcher: dispatcher, Orchestrator: orchestrator, Board: board,
 		cfg: cfg, log: log, sink: sink,
-		ingress: ingressManager, backups: backups, status: status, settings: settings, tunnel: tunnel,
+		ingress: ingressManager, backups: backups, status: status, settings: settings, tunnel: tunnel, recovery: recovery,
 		ingressAtStart: ingressManager.Status().Running,
 	}
 }
@@ -184,5 +194,17 @@ func (r *Runtime) Capabilities() map[string]string {
 
 // Features are the features this agent reports when it registers.
 func (r *Runtime) Features() map[string]bool {
-	return appagent.Features(r.ingressAtStart)
+	features := appagent.Features(r.ingressAtStart)
+	if r.recovery != nil {
+		features[command.FeatureRecoveryKeys] = true
+	}
+	return features
+}
+
+// SetConsole gives what says where the local UI of a connected server is,
+// which recovery.list answers with the keys. Until then it reads as off.
+func (r *Runtime) SetConsole(info func() command.ConsoleInfo) {
+	if r.recovery != nil {
+		r.recovery.SetConsole(info)
+	}
 }

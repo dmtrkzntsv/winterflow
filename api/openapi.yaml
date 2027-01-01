@@ -5778,6 +5778,128 @@ paths:
       summary: What a secret link asks for
       tags:
       - secrets
+  /api/v1/server/create-recovery-key:
+    post:
+      description: 'The client makes the key and sends only `hash`, its SHA-256 as
+        64 lower-case hex characters. `id` is the client''s too (8 to 64 letters,
+        digits and dashes): the same id and hash again makes no second key, the same
+        id with another hash is refused. `label` is one line of at most 100 bytes
+        and may be empty. A 400 means nothing was sent; after a 503 it may have been,
+        so send the same request again.'
+      operationId: serverCreateRecoveryKey
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRecoveryKeyRequest'
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AcceptedData'
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: Accepted
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Service Unavailable
+      security:
+      - bearer: []
+      - cookie: []
+      summary: Add a recovery key to a connected server
+      tags:
+      - server
+      x-operation-result:
+        $ref: '#/components/schemas/RecoveryCreateResponse'
+  /api/v1/server/delete-recovery-key:
+    post:
+      operationId: serverDeleteRecoveryKey
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeleteRecoveryKeyRequest'
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AcceptedData'
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: Accepted
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Service Unavailable
+      security:
+      - bearer: []
+      - cookie: []
+      summary: Delete a connected server's recovery key
+      tags:
+      - server
+      x-operation-result:
+        $ref: '#/components/schemas/RecoveryDeleteResponse'
   /api/v1/server/delete-server:
     post:
       operationId: serverDeleteServer
@@ -5994,6 +6116,71 @@ paths:
       summary: The agent's public key for encrypting secrets
       tags:
       - server
+  /api/v1/server/get-recovery-keys:
+    get:
+      description: The one-time keys that open the server's local UI when the cloud
+        can't be reached, without their hashes, and where that UI is (`console`).
+        A server whose agent does not serve recovery keys is a 400. A 503 means the
+        command may not have been sent.
+      operationId: serverGetRecoveryKeys
+      parameters:
+      - description: Target server id.
+        in: query
+        name: server_id
+        required: true
+        schema:
+          description: Target server id.
+          type: string
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AcceptedData'
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: Accepted
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Service Unavailable
+      security:
+      - bearer: []
+      - cookie: []
+      summary: List a connected server's recovery keys
+      tags:
+      - server
+      x-operation-result:
+        $ref: '#/components/schemas/RecoveryListResponse'
   /api/v1/server/get-servers:
     get:
       operationId: serverGetServers
@@ -9436,6 +9623,22 @@ components:
       - connections
       - error
       type: object
+    ConsoleInfo:
+      properties:
+        enabled:
+          description: Whether the local UI runs.
+          type: boolean
+        fingerprint:
+          type: string
+        urls:
+          items:
+            type: string
+          type: array
+      required:
+      - enabled
+      - urls
+      - fingerprint
+      type: object
     ContainerStatus:
       properties:
         container_id:
@@ -9612,6 +9815,17 @@ components:
           type: string
       required:
       - name
+      type: object
+    CreateRecoveryKeyRequest:
+      properties:
+        hash:
+          type: string
+        id:
+          type: string
+        label:
+          type: string
+        server_id:
+          type: string
       type: object
     CreateRegistryRequest:
       properties:
@@ -9904,6 +10118,13 @@ components:
         app_id:
           type: string
         rule_id:
+          type: string
+        server_id:
+          type: string
+      type: object
+    DeleteRecoveryKeyRequest:
+      properties:
+        id:
           type: string
         server_id:
           type: string
@@ -12123,6 +12344,64 @@ components:
       - server_id
       - app_id
       - hostname
+      type: object
+    RecoveryCreateResponse:
+      properties:
+        id:
+          type: string
+      required:
+      - id
+      type: object
+    RecoveryDeleteResponse:
+      properties:
+        id:
+          type: string
+      required:
+      - id
+      type: object
+    RecoveryKey:
+      properties:
+        created_at:
+          format: date-time
+          type: string
+        id:
+          type: string
+        label:
+          type: string
+        made_by:
+          description: The email of the user who made it, or cli for one made on the
+            server.
+          type: string
+        still_opens:
+          description: Whether it still opens the server. A used key does not, except
+            the server's last one (used_at set and still_opens true), which works
+            until another key is made.
+          type: boolean
+        used_at:
+          description: When somebody last signed in with it; null when nobody did.
+          format: date-time
+          type:
+          - "null"
+          - string
+      required:
+      - id
+      - label
+      - made_by
+      - created_at
+      - used_at
+      - still_opens
+      type: object
+    RecoveryListResponse:
+      properties:
+        console:
+          $ref: '#/components/schemas/ConsoleInfo'
+        keys:
+          items:
+            $ref: '#/components/schemas/RecoveryKey'
+          type: array
+      required:
+      - keys
+      - console
       type: object
     RegisterRequest:
       properties:

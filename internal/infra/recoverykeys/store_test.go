@@ -61,7 +61,7 @@ func TestNoFileIsNoKeys(t *testing.T) {
 	if _, _, err := open(s, 0); !errors.Is(err, ErrNoKey) {
 		t.Errorf("use: %v", err)
 	}
-	if err := s.Delete("k0"); !errors.Is(err, ErrNoKey) {
+	if err := s.Delete("k0"); !errors.Is(err, ErrNoID) {
 		t.Errorf("delete: %v", err)
 	}
 	if err := errors.Join(s.Clear(), s.Forget(noSessions)); err != nil {
@@ -90,8 +90,15 @@ func TestCreate(t *testing.T) {
 	if k.Gen == "" || k.Gen == "chosen" || k.UsedAt != nil || k.HeldAt != nil || k.CreatedAt.IsZero() {
 		t.Errorf("the caller chose what the store makes: %+v", k)
 	}
-	if err := s.Create(Key{ID: "a", Hash: hashOf(1)}); !errors.Is(err, ErrExists) {
+	if err := s.Create(Key{ID: "a", Hash: hashOf(1)}); !errors.Is(err, ErrIDTaken) {
 		t.Errorf("same id: %v", err)
+	}
+	// Sent again, since its answer was lost.
+	if err := s.Create(in); err != nil {
+		t.Errorf("the same key again: %v", err)
+	}
+	if again := list(t, s); len(again) != 1 || again[0].Gen != k.Gen {
+		t.Errorf("the same key again made %+v", again)
 	}
 	if err := s.Create(Key{ID: "b", Hash: hashOf(0)}); !errors.Is(err, ErrExists) {
 		t.Errorf("same key: %v", err)
@@ -497,7 +504,7 @@ func TestBrokenFileIsAnError(t *testing.T) {
 				"create": s.Create(Key{ID: "b", Hash: hashOf(2)}),
 				"delete": s.Delete("a"), "forget": s.Forget(noSessions),
 			} {
-				if err == nil || errors.Is(err, ErrNoKey) {
+				if err == nil || errors.Is(err, ErrNoKey) || errors.Is(err, ErrNoID) {
 					t.Errorf("%s: %v", op, err)
 				} else if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), hashOf(0)) {
 					t.Errorf("%s quotes the file: %v", op, err)

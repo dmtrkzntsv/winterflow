@@ -204,6 +204,10 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		locator = d.AgentHub
 	}
 	agentHubAPI := hagenthub.NewHandler(&hagenthub.Deps{Logger: d.Log, Locator: locator})
+	agentUC := appuc.NewUseCase(&appuc.Deps{
+		CommandDispatcher: d.CommandDispatcher, ServerSettings: d.ServerSettingsRepository,
+		Features: features, Log: d.Log,
+	})
 	serversAPI := server.NewHandler(&server.Deps{
 		Logger:           d.Log,
 		ServerRepository: d.ServerRepository,
@@ -213,10 +217,8 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		Revoker:          revoker,
 		Cfg:              d.Cfg,
 		Enrollment:       claimer,
-		Settings: appuc.NewUseCase(&appuc.Deps{
-			CommandDispatcher: d.CommandDispatcher, ServerSettings: d.ServerSettingsRepository,
-			Features: features, Log: d.Log,
-		}),
+		Settings:         agentUC,
+		RecoveryKeys:     agentUC,
 	})
 	monitoringAPI := monitoring.NewHandler(&monitoring.Deps{
 		Logger:      d.Log,

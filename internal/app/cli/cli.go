@@ -39,10 +39,11 @@ Usage:
   %[1]s <command> [flags]
 
 Commands:
-  serve     run the server%[2]s (flags: -env-file PATH)
-  connect   connect this server to Winterflow cloud (also: enroll)
-  version   print the build version
-  help      show this help
+  serve         run the server%[2]s (flags: -env-file PATH)
+  connect       connect this server to Winterflow cloud (also: enroll)
+  recovery-key  make a key for this server's local UI (also: list, delete ID)
+  version       print the build version
+  help          show this help
 `
 
 func usage(p Program, w io.Writer) {
@@ -82,6 +83,8 @@ func dispatch(p Program, args []string, stdout, stderr io.Writer, serve func(Pro
 			return 1
 		}
 		return enroll.Main(args, dataDir, stdout, stderr)
+	case "recovery-key":
+		return recoveryKey(p, args, stdout, stderr)
 	case "version", "-v", "--version":
 		fmt.Fprintln(stdout, version.GetVersion())
 		return 0

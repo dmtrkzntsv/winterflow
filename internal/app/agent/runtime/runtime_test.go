@@ -84,6 +84,11 @@ func removeAtEnd(t *testing.T, dir string) {
 // always fails and a Docker socket that does not exist.
 func newTestRuntime(t *testing.T) (*Runtime, *config.ServerConfig, *sentEvents, context.Context) {
 	t.Helper()
+	return newTestRuntimeIn(t, "standalone")
+}
+
+func newTestRuntimeIn(t *testing.T, mode string) (*Runtime, *config.ServerConfig, *sentEvents, context.Context) {
+	t.Helper()
 	bin, certs := t.TempDir(), t.TempDir()
 	data, err := os.MkdirTemp("", "winterflow-test-")
 	if err != nil {
@@ -101,7 +106,7 @@ func newTestRuntime(t *testing.T) (*Runtime, *config.ServerConfig, *sentEvents, 
 	removeAtEnd(t, data)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	cfg := config.NewServerConfig("standalone")
+	cfg := config.NewServerConfig(mode)
 	sent := &sentEvents{}
 	return New(ctx, cfg, sent.sink, logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error"})), cfg, sent, ctx
 }
@@ -206,6 +211,35 @@ func TestFeatures(t *testing.T) {
 	f := rt.Features()
 	if f["ingress"] || !f[command.FeatureExec] || !f[command.FeatureSettingsServer] {
 		t.Fatalf("features = %v", f)
+	}
+}
+
+// Recovery keys are a connected server's alone.
+func TestRecoveryKeys(t *testing.T) {
+	for mode, connected := range map[string]bool{"standalone": false, "connected": true} {
+		t.Run(mode, func(t *testing.T) {
+			rt, cfg, _, ctx := newTestRuntimeIn(t, mode)
+			if got := rt.Features()[command.FeatureRecoveryKeys]; got != connected {
+				t.Errorf("feature = %v", got)
+			}
+			rt.SetConsole(func() command.ConsoleInfo { return command.ConsoleInfo{Enabled: true} })
+			resp := dispatch(ctx, rt, command.TypeRecoveryCreate,
+				`{"id":"0d6f3c2e","label":"","hash":"`+strings.Repeat("0a", 32)+`","made_by":"a@example.test"}`)
+			if ok := resp.Base.ResponseCode == proto.ResponseCode_RESPONSE_CODE_SUCCESS; ok != connected {
+				t.Fatalf("recovery.create: %+v", resp.Base)
+			}
+			_, err := os.Stat(filepath.Join(cfg.GetAgentDataDir(), "recovery-keys.json"))
+			if (err == nil) != connected {
+				t.Errorf("key file: %v", err)
+			}
+			if !connected {
+				return
+			}
+			var list command.RecoveryListResponse
+			if err := json.Unmarshal(dispatch(ctx, rt, command.TypeRecoveryList, `{}`).Payload, &list); err != nil || len(list.Keys) != 1 || !list.Console.Enabled {
+				t.Errorf("recovery.list = %+v, %v", list, err)
+			}
+		})
 	}
 }
 

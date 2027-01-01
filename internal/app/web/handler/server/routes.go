@@ -50,6 +50,31 @@ func (h *Handler) Routes(api.Guards) []api.Route {
 			Errors: []int{http.StatusBadRequest, http.StatusForbidden},
 		},
 		{
+			Method: http.MethodGet, Path: "/api/v1/server/get-recovery-keys", Handler: h.GetRecoveryKeys, Auth: api.User,
+			Summary: "List a connected server's recovery keys", Tag: "server",
+			Description: "The one-time keys that open the server's local UI when the cloud can't be reached, without their " +
+				"hashes, and where that UI is (`console`). A server whose agent does not serve recovery keys is a 400. A 503 " +
+				"means the command may not have been sent.",
+			Query: api.ServerQuery{}, Accepted: true, Result: command.RecoveryListResponse{},
+			Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusServiceUnavailable},
+		},
+		{
+			Method: http.MethodPost, Path: "/api/v1/server/create-recovery-key", Handler: h.CreateRecoveryKey, Auth: api.User,
+			Summary: "Add a recovery key to a connected server", Tag: "server",
+			Description: "The client makes the key and sends only `hash`, its SHA-256 as 64 lower-case hex characters. `id` is " +
+				"the client's too (8 to 64 letters, digits and dashes): the same id and hash again makes no second key, the " +
+				"same id with another hash is refused. `label` is one line of at most 100 bytes and may be empty. A 400 means " +
+				"nothing was sent; after a 503 it may have been, so send the same request again.",
+			Request: CreateRecoveryKeyRequest{}, Accepted: true, Result: command.RecoveryCreateResponse{},
+			Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusServiceUnavailable},
+		},
+		{
+			Method: http.MethodPost, Path: "/api/v1/server/delete-recovery-key", Handler: h.DeleteRecoveryKey, Auth: api.User,
+			Summary: "Delete a connected server's recovery key", Tag: "server",
+			Request: DeleteRecoveryKeyRequest{}, Accepted: true, Result: command.RecoveryDeleteResponse{},
+			Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusServiceUnavailable},
+		},
+		{
 			Method: http.MethodPost, Path: "/api/v1/server/register", Handler: h.Register, Auth: api.User,
 			Summary: "Claim a pending server by its pairing code", Tag: "server",
 			Request: RegisterServerRequest{}, Response: RegisterServerResponse{},

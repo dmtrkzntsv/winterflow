@@ -1,0 +1,150 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"strings"
+	"testing"
+
+	"winterflow/internal/domain/command"
+	"winterflow/internal/infra/recoverykeys"
+	"winterflow/internal/infra/transport/grpc/proto"
+)
+
+// recoveryDispatcher is a dispatcher with a key store in dir, and its log.
+func recoveryDispatcher(t *testing.T) (*Dispatcher, *RecoveryService, *recoverykeys.Store, *bytes.Buffer) {
+	t.Helper()
+	d := newTestDispatcher(t)
+	var log bytes.Buffer
+	d.log.Logger = slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	store := recoverykeys.New(t.TempDir())
+	s := NewRecoveryService(store)
+	d.SetRecovery(s)
+	return d, s, store, &log
+}
+
+func recovery(d *Dispatcher, typ command.Type, req any) *proto.ResponseEnvelope {
+	payload, _ := json.Marshal(req)
+	return d.Dispatch(context.Background(), envelope(string(typ), payload))
+}
+
+func listRecovery(t *testing.T, d *Dispatcher) command.RecoveryListResponse {
+	t.Helper()
+	resp := recovery(d, command.TypeRecoveryList, command.RecoveryListRequest{})
+	var out command.RecoveryListResponse
+	if resp.Base.ResponseCode != proto.ResponseCode_RESPONSE_CODE_SUCCESS || json.Unmarshal(resp.Payload, &out) != nil {
+		t.Fatalf("recovery.list: %+v", resp.Base)
+	}
+	return out
+}
+
+func recoveryHash(n int) string { return fmt.Sprintf("%064x", 0xabc000+n) }
+
+func newKey(n int) command.RecoveryCreateRequest {
+	return command.RecoveryCreateRequest{ID: fmt.Sprintf("key-%05d", n), Label: " laptop ", Hash: recoveryHash(n), MadeBy: "a@example.test"}
+}
+
+func TestRecoveryCommands(t *testing.T) {
+	d, s, store, log := recoveryDispatcher(t)
+	first := recovery(d, command.TypeRecoveryList, command.RecoveryListRequest{})
+	if got := string(first.Payload); got != `{"keys":[],"console":{"enabled":false,"urls":[],"fingerprint":""}}` {
+		t.Fatalf("before any key: %s", got)
+	}
+
+	var answers []string
+	create := func(req command.RecoveryCreateRequest, want string) {
+		t.Helper()
+		resp := recovery(d, command.TypeRecoveryCreate, req)
+		answers = append(answers, string(resp.Payload)+resp.Base.Detail)
+		if want == "" {
+			want = "ok"
+		}
+		if resp.Base.Detail != want {
+			t.Errorf("create %s: %q, want %q", req.ID, resp.Base.Detail, want)
+		}
+	}
+	create(newKey(0), "")
+	create(newKey(0), "") // its answer was lost
+	other := newKey(0)
+	other.Hash = recoveryHash(9)
+	create(other, recoverykeys.ErrIDTaken.Error())
+	same := newKey(9)
+	same.Hash = recoveryHash(0)
+	create(same, recoverykeys.ErrExists.Error())
+	bad := newKey(1)
+	bad.Label = strings.Repeat("x", 101)
+	create(bad, "invalid payload: A recovery key's label can have at most 100 bytes.")
+	bad = newKey(1)
+	bad.Hash = strings.ToUpper(bad.Hash)
+	create(bad, "invalid payload: The hash must be the SHA-256 of the recovery key, as 64 lower-case hex characters.")
+
+	got := listRecovery(t, d).Keys
+	if len(got) != 1 || got[0].ID != "key-00000" || got[0].Label != "laptop" || got[0].MadeBy != "a@example.test" ||
+		got[0].CreatedAt.IsZero() || got[0].UsedAt != nil || !got[0].StillOpens {
+		t.Fatalf("keys = %+v", got)
+	}
+
+	// The last key still opens the server after its use; the UI can say so.
+	use := func(n int) {
+		t.Helper()
+		if _, err := store.Use(recoveryHash(n), func(recoverykeys.Key) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	use(0)
+	if got := listRecovery(t, d).Keys[0]; got.UsedAt == nil || !got.StillOpens {
+		t.Errorf("the last key, used: %+v", got)
+	}
+	create(newKey(1), "")
+	if got := listRecovery(t, d).Keys; got[0].UsedAt == nil || got[0].StillOpens || got[1].UsedAt != nil || !got[1].StillOpens {
+		t.Errorf("after another key was made: %+v", got)
+	}
+
+	s.SetConsole(func() command.ConsoleInfo {
+		return command.ConsoleInfo{Enabled: true, URLs: []string{"https://192.0.2.1:7443"}, Fingerprint: "ab:cd"}
+	})
+	resp := recovery(d, command.TypeRecoveryList, command.RecoveryListRequest{})
+	answers = append(answers, string(resp.Payload))
+	if c := listRecovery(t, d).Console; !c.Enabled || len(c.URLs) != 1 || c.Fingerprint != "ab:cd" {
+		t.Errorf("console = %+v", c)
+	}
+	s.SetConsole(func() command.ConsoleInfo { return command.ConsoleInfo{} })
+	if c := listRecovery(t, d).Console; c.URLs == nil {
+		t.Error("urls is null")
+	}
+
+	if resp := recovery(d, command.TypeRecoveryDelete, command.RecoveryDeleteRequest{ID: "key-00000"}); string(resp.Payload) != `{"id":"key-00000"}` {
+		t.Errorf("delete: %s %+v", resp.Payload, resp.Base)
+	}
+	if resp := recovery(d, command.TypeRecoveryDelete, command.RecoveryDeleteRequest{ID: "key-00000"}); resp.Base.Detail != recoverykeys.ErrNoID.Error() {
+		t.Errorf("delete again: %+v", resp.Base)
+	}
+	if got := listRecovery(t, d).Keys; len(got) != 1 || got[0].ID != "key-00001" {
+		t.Errorf("after the delete: %+v", got)
+	}
+
+	// Failures are logged; neither the log nor an answer has a hash.
+	if !strings.Contains(log.String(), "command failed") {
+		t.Errorf("nothing was logged: %s", log)
+	}
+	for _, text := range append(answers, log.String()) {
+		if strings.Contains(strings.ToLower(text), "abc00") {
+			t.Errorf("a hash in %s", text)
+		}
+	}
+}
+
+func TestRecoveryNotConnected(t *testing.T) {
+	d := newTestDispatcher(t)
+	for typ, req := range map[command.Type]any{
+		command.TypeRecoveryList: command.RecoveryListRequest{}, command.TypeRecoveryCreate: newKey(0),
+		command.TypeRecoveryDelete: command.RecoveryDeleteRequest{ID: "key-00000"},
+	} {
+		if got := recovery(d, typ, req).Base.Detail; got != errNoRecovery.Error() {
+			t.Errorf("%s: %q", typ, got)
+		}
+	}
+}

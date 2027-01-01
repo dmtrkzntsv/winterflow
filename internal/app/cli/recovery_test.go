@@ -1,0 +1,286 @@
+package cli
+
+import (
+	"bytes"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"winterflow/internal/infra/recoverykeys"
+)
+
+var keyRE = regexp.MustCompile(`WFR(-[0-9A-Z]{4}){6}`)
+
+// recovery runs `recovery-key` with args and answers its exit code and both
+// outputs.
+func recovery(t *testing.T, p Program, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	var out, errs bytes.Buffer
+	code = dispatch(p, append([]string{"recovery-key"}, args...), &out, &errs, func(Program, []string, io.Writer) int {
+		t.Error("it served")
+		return 0
+	})
+	return code, out.String(), errs.String()
+}
+
+// connectedServer writes the env file of a connected server at path and answers
+// its data folder.
+func connectedServer(t *testing.T, path, more string) string {
+	t.Helper()
+	dir := t.TempDir()
+	write(t, path, "CLOUD_CONNECTED=true\nAGENT_DATA_DIR="+dir+"\n"+more)
+	return dir
+}
+
+func TestRecoveryKeyMakesAKey(t *testing.T) {
+	cleanEnv(t)
+	dir := connectedServer(t, systemEnvFile, "WEB_PORT=7000\nWEB_LISTEN_ADDR=192.0.2.7\n")
+	code, out, errs := recovery(t, Winterflow, "--label", " by the door ")
+	if code != 0 || errs != "" {
+		t.Fatalf("exit code %d, %s", code, errs)
+	}
+	for _, want := range []string{"by the door", "https://192.0.2.7:7000", "only time"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the output lacks %q:\n%s", want, out)
+		}
+	}
+	keys, err := recoverykeys.New(dir).List()
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("keys = %+v, %v", keys, err)
+	}
+	hash, ok := recoverykeys.Hash(keyRE.FindString(out))
+	if k := keys[0]; !ok || k.Hash != hash || k.Label != "by the door" || k.MadeBy != "cli" || strings.Contains(out, k.Hash) {
+		t.Errorf("stored %+v for:\n%s", k, out)
+	}
+	// Each run makes another key.
+	if code, again, _ := recovery(t, Winterflow); code != 0 || keyRE.FindString(again) == keyRE.FindString(out) {
+		t.Errorf("the second: exit code %d\n%s", code, again)
+	}
+}
+
+func TestRecoveryKeyListAndDelete(t *testing.T) {
+	cleanEnv(t)
+	dir := connectedServer(t, systemEnvFile, "")
+	if code, out, errs := recovery(t, Winterflow, "list"); code != 0 || !strings.Contains(out, "no recovery keys") {
+		t.Errorf("an empty list: %d\n%s%s", code, out, errs)
+	}
+	store := recoverykeys.New(dir)
+	for _, k := range []recoverykeys.Key{
+		{ID: "used-key-1", Hash: strings.Repeat("a", 64), MadeBy: "a@example.test"},
+		{ID: "free-key-2", Hash: strings.Repeat("b", 64), Label: "phone\x1b[2J\nx", MadeBy: "cli", CreatedAt: time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)},
+	} {
+		if err := store.Create(k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	use := func(hash string) {
+		if _, err := store.Use(strings.Repeat(hash, 64), func(recoverykeys.Key) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	line := func(id string) string {
+		code, out, errs := recovery(t, Winterflow, "list")
+		if code != 0 || errs != "" || strings.Contains(out, "aaaaaaaa") || strings.Contains(out, "bbbbbbbb") || strings.Contains(out, "\x1b") {
+			t.Errorf("list: %d\n%q%s", code, out, errs)
+		}
+		for _, l := range strings.Split(out, "\n") {
+			if strings.HasPrefix(l, id) {
+				return l
+			}
+		}
+		t.Fatalf("no line of %s in\n%s", id, out)
+		return ""
+	}
+	use("a")
+	if l := line("used-key-1"); !strings.Contains(l, "a@example.test") || !strings.Contains(l, "used") || strings.Contains(l, "still") {
+		t.Errorf("the used key: %s", l)
+	}
+	if l := line("free-key-2"); !strings.Contains(l, "not used") || !strings.Contains(l, "phone") || !strings.Contains(l, "2027-01-0") {
+		t.Errorf("the free key: %s", l)
+	}
+	use("b") // the last one
+	if l := line("free-key-2"); !strings.Contains(l, "still works until you make another") {
+		t.Errorf("the last key: %s", l)
+	}
+
+	if code, out, errs := recovery(t, Winterflow, "delete", "used-key-1"); code != 0 || !strings.Contains(out, "deleted") {
+		t.Errorf("delete: %d\n%s%s", code, out, errs)
+	}
+	if code, _, errs := recovery(t, Winterflow, "delete", "used-key-1"); code != 1 || !strings.Contains(errs, recoverykeys.ErrNoID.Error()) {
+		t.Errorf("delete again: %d\n%s", code, errs)
+	}
+	if keys, err := store.List(); err != nil || len(keys) != 1 || keys[0].ID != "free-key-2" {
+		t.Errorf("left %+v, %v", keys, err)
+	}
+}
+
+func TestRecoveryKeySaysTheUIIsOff(t *testing.T) {
+	cleanEnv(t)
+	connectedServer(t, systemEnvFile, "WEB_PORT=0\n")
+	for _, args := range [][]string{nil, {"list"}} {
+		code, out, errs := recovery(t, Winterflow, args...)
+		if code != 0 || !strings.Contains(out, "local UI is off (WEB_PORT=0)") || strings.Contains(out, "https://") {
+			t.Errorf("%v: %d\n%s%s", args, code, out, errs)
+		}
+	}
+}
+
+// Where the keys go, for each way a server has its settings.
+func TestRecoveryKeyFindsTheServer(t *testing.T) {
+	for name, tt := range map[string]struct {
+		program Program
+		setup   func(t *testing.T) (dir string, args []string)
+	}{
+		"the installer's file": {Winterflow, func(t *testing.T) (string, []string) { return connectedServer(t, systemEnvFile, ""), nil }},
+		"the agent's file, without hub.json": {Winterflow, func(t *testing.T) (string, []string) {
+			dir := t.TempDir()
+			write(t, agentEnvFile, "AGENT_DATA_DIR="+dir+"\n")
+			return dir, nil
+		}},
+		"the agent's own program": {Agent, func(t *testing.T) (string, []string) {
+			connectedServer(t, systemEnvFile, "")
+			return connectedServer(t, agentEnvFile, ""), nil
+		}},
+		"hub.json": {Winterflow, func(t *testing.T) (string, []string) {
+			dir := t.TempDir()
+			write(t, filepath.Join(dir, "hub.json"), "{}")
+			write(t, systemEnvFile, "AGENT_DATA_DIR="+dir+"\n")
+			return dir, nil
+		}},
+		"no data folder in the settings": {Winterflow, func(t *testing.T) (string, []string) {
+			write(t, systemEnvFile, "CLOUD_CONNECTED=true\n")
+			write(t, filepath.Join(serviceDir, "data", "x"), "")
+			return filepath.Join(serviceDir, "data"), nil
+		}},
+		"a file named, flags in any order": {Winterflow, func(t *testing.T) (string, []string) {
+			connectedServer(t, systemEnvFile, "")
+			file := filepath.Join(t.TempDir(), "my.env")
+			return connectedServer(t, file, ""), []string{"--env-file", file, "--label", "x"}
+		}},
+		"a relative folder in a file named": {Winterflow, func(t *testing.T) (string, []string) {
+			here := t.TempDir()
+			t.Chdir(here)
+			write(t, filepath.Join(here, "my.env"), "CLOUD_CONNECTED=true\nAGENT_DATA_DIR=mine\n")
+			write(t, filepath.Join(here, "mine", "x"), "")
+			return filepath.Join(here, "mine"), []string{"--env-file", "my.env"}
+		}},
+		// The one in the current folder is never this server's.
+		"beside another .env": {Winterflow, func(t *testing.T) (string, []string) {
+			here := t.TempDir()
+			t.Chdir(here)
+			connectedServer(t, filepath.Join(here, ".env"), "")
+			return connectedServer(t, systemEnvFile, ""), nil
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cleanEnv(t)
+			dir, args := tt.setup(t)
+			if code, _, errs := recovery(t, tt.program, args...); code != 0 {
+				t.Fatalf("exit code %d, %s", code, errs)
+			}
+			if keys, err := recoverykeys.New(dir).List(); err != nil || len(keys) != 1 {
+				t.Errorf("keys = %+v, %v", keys, err)
+			}
+		})
+	}
+}
+
+func TestRecoveryKeyRefuses(t *testing.T) {
+	for name, tt := range map[string]struct {
+		setup func(t *testing.T)
+		args  []string
+		code  int
+		want  string
+	}{
+		"not connected": {setup: func(t *testing.T) { write(t, systemEnvFile, "AGENT_DATA_DIR="+t.TempDir()+"\n") },
+			code: 1, want: "not connected to Winterflow cloud"},
+		"no settings":     {code: 1, want: "--env-file"},
+		"no such file":    {args: []string{"--env-file", "/nowhere/my.env"}, code: 1, want: "/nowhere/my.env"},
+		"broken settings": {setup: func(t *testing.T) { write(t, systemEnvFile, brokenEnv) }, code: 1, want: "not a valid settings file"},
+		"no data folder": {setup: func(t *testing.T) { write(t, systemEnvFile, "CLOUD_CONNECTED=true\nAGENT_DATA_DIR=/nowhere/data\n") },
+			code: 1, want: "/nowhere/data"},
+		"two lines in a label": {setup: func(t *testing.T) { connectedServer(t, systemEnvFile, "") },
+			args: []string{"--label", "a\nb"}, code: 1, want: "one line"},
+		"no id":           {args: []string{"delete"}, code: 2, want: "Usage"},
+		"two ids":         {args: []string{"delete", "a", "b"}, code: 2, want: "Usage"},
+		"another word":    {args: []string{"make"}, code: 2, want: "Usage"},
+		"list one":        {args: []string{"list", "x"}, code: 2, want: "Usage"},
+		"a label to list": {args: []string{"list", "--label", "x"}, code: 2, want: "Usage"},
+		"a wrong flag":    {args: []string{"--nope"}, code: 2, want: "Usage"},
+		"help":            {args: []string{"--help"}, code: 0, want: "Usage"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cleanEnv(t)
+			if tt.setup != nil {
+				tt.setup(t)
+			}
+			code, out, errs := recovery(t, Winterflow, tt.args...)
+			if code != tt.code || out != "" || !strings.Contains(errs, tt.want) || strings.Contains(errs, secret) {
+				t.Errorf("exit code %d, want %d and %q\n%s%s", code, tt.code, tt.want, out, errs)
+			}
+		})
+	}
+}
+
+// Everything it needs belongs to root or the service user.
+func TestRecoveryKeyNamesSudo(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may do everything")
+	}
+	for name, lock := range map[string]func(t *testing.T) (path string){
+		"the settings":    func(t *testing.T) string { connectedServer(t, systemEnvFile, ""); return systemEnvFile },
+		"the data folder": func(t *testing.T) string { return connectedServer(t, systemEnvFile, "") },
+		"hub.json": func(t *testing.T) string {
+			dir := t.TempDir()
+			write(t, systemEnvFile, "AGENT_DATA_DIR="+dir+"\n")
+			return dir
+		},
+		"the key file": func(t *testing.T) string {
+			dir := connectedServer(t, systemEnvFile, "")
+			write(t, filepath.Join(dir, "recovery-keys.json"), `{"keys":[]}`)
+			return filepath.Join(dir, "recovery-keys.json")
+		},
+		"a folder it may only read": func(t *testing.T) string {
+			dir := connectedServer(t, systemEnvFile, "")
+			if err := os.Chmod(dir, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+			return ""
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cleanEnv(t)
+			if path := lock(t); path != "" {
+				if err := os.Chmod(path, 0); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(path, 0o700) })
+			}
+			code, out, errs := recovery(t, Winterflow)
+			if code != 1 || out != "" || !strings.Contains(errs, "sudo winterflow recovery-key") {
+				t.Errorf("exit code %d\n%s%s", code, out, errs)
+			}
+		})
+	}
+}
+
+func TestConsoleURL(t *testing.T) {
+	for addr, want := range map[string]string{
+		"127.0.0.1": "https://127.0.0.1:7000", "::1": "https://[::1]:7000", "box.example.test": "https://box.example.test:7000",
+	} {
+		if got := consoleURL(addr, "7000"); got != want {
+			t.Errorf("%q: %s, want %s", addr, got, want)
+		}
+	}
+	// Every interface is not an address to open.
+	for _, addr := range []string{"", "0.0.0.0", "::"} {
+		if got := consoleURL(addr, "7000"); !strings.HasSuffix(got, ":7000") || strings.Contains(got, "//:") || strings.Contains(got, "0.0.0.0") || strings.Contains(got, "[::]") {
+			t.Errorf("%q: %s", addr, got)
+		}
+	}
+}

@@ -30,6 +30,7 @@ type Handler struct {
 	latest     *metrics.LatestStore
 	revoker    port.Revoker
 	settings   Settings
+	recovery   RecoveryKeys
 	cfg        *config.ServerConfig
 	log        *logger.Logger
 }
@@ -49,7 +50,10 @@ type Deps struct {
 	// Settings reads and saves the agents' settings (nil: those routes
 	// answer 400).
 	Settings Settings
-	Cfg      *config.ServerConfig
+	// RecoveryKeys reaches the agents' recovery keys (nil: those routes answer
+	// 400).
+	RecoveryKeys RecoveryKeys
+	Cfg          *config.ServerConfig
 }
 
 func NewHandler(d *Deps) *Handler {
@@ -63,6 +67,7 @@ func NewHandler(d *Deps) *Handler {
 		latest:     d.LatestMetrics,
 		revoker:    d.Revoker,
 		settings:   d.Settings,
+		recovery:   d.RecoveryKeys,
 		cfg:        d.Cfg,
 		log:        d.Logger,
 	}

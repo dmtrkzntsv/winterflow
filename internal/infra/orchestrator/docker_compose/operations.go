@@ -260,7 +260,11 @@ func (r *Repository) checkStoredToken(dir string, app command.AppPayload, spec s
 	if app.Source == nil || string(app.Source.Token) != command.EncryptedPlaceholder || loadSecretStore(dir).SourceToken == "" {
 		return nil
 	}
-	if stored := r.appSourceSpec(dir); stored == nil || !sameHost(stored.RepoURL, spec.RepoURL) {
+	stored := r.appSourceSpec(dir)
+	if stored != nil && !takesToken(stored.RepoURL) && !takesToken(spec.RepoURL) {
+		return nil // it is sent to neither
+	}
+	if stored == nil || !sameHost(stored.RepoURL, spec.RepoURL) {
 		return errTokenHost
 	}
 	return nil

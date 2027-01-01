@@ -85,11 +85,14 @@ func writeSourceLock(dir, sha string) error {
 	return os.WriteFile(filepath.Join(dir, sourceLockRel), raw, 0o644)
 }
 
+// takesToken reports whether an access token is sent to the address.
+func takesToken(repoURL string) bool { return strings.HasPrefix(repoURL, "http") }
+
 // sourceAuth builds transport credentials for http(s) upstreams. Tokens use
 // the GitHub-compatible x-access-token convention, which GitLab/Gitea also
 // accept.
 func sourceAuth(repoURL, token string) *githttp.BasicAuth {
-	if token == "" || !strings.HasPrefix(repoURL, "http") {
+	if token == "" || !takesToken(repoURL) {
 		return nil
 	}
 	return &githttp.BasicAuth{Username: "x-access-token", Password: token}

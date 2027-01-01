@@ -332,6 +332,46 @@ func TestRestoreOnAFullDisk(t *testing.T) {
 	check("rollback")
 }
 
+// Files that match are not written again.
+func TestGitRestoreSkipsWhatMatches(t *testing.T) {
+	r, _ := baseRepo(t)
+	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
+	dir := r.appDataDir("app-1")
+	head, _ := gitHead(dir)
+	writeFileT(t, dir, "a.txt", "newer")
+	var written []string
+	overwriteFile = func(name string, data []byte, mode os.FileMode) error {
+		written = append(written, filepath.Base(name))
+		return os.WriteFile(name, data, mode)
+	}
+	t.Cleanup(func() { overwriteFile = os.WriteFile })
+	for range 2 {
+		if err := gitRestore(dir, head); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(written) != 1 || written[0] != "a.txt" {
+		t.Fatalf("written: %v", written)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, restoreDirRel)); err == nil {
+		t.Fatal("the copies stayed")
+	}
+}
+
+// An SSH address never gets the token, so it can move within SSH.
+func TestStoredTokenOfAnSSHAddress(t *testing.T) {
+	r := newTestRepo(t)
+	dir := r.appDataDir("git-app")
+	writeFileT(t, dir, secretsRel, `{"source_token":"ct"}`)
+	writeFileT(t, dir, configRel, `{"source":{"repo_url":"git@git.example.com:a"}}`)
+	app := command.AppPayload{AppID: "git-app", Source: &command.SourcePayload{Token: []byte("<encrypted>")}}
+	for to, want := range map[string]error{"git@git.example.com:b": nil, "https://git.example.com/a": errTokenHost} {
+		if err := r.checkStoredToken(dir, app, sourceSpec{RepoURL: to}); err != want {
+			t.Errorf("%s: %v, want %v", to, err, want)
+		}
+	}
+}
+
 // Without space for the copies nothing is touched.
 func TestSaveThatCannotKeepCopies(t *testing.T) {
 	if os.Geteuid() == 0 {

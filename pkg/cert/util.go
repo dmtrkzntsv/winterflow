@@ -5,6 +5,7 @@ import (
 	"crypto/elliptic"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"os"
 
@@ -29,11 +30,15 @@ func loadECPrivateKey(path string) (*ecdsa.PrivateKey, error) {
 	return key, nil
 }
 
+// ErrDamaged: the file was read, but there is no certificate in it.
+var ErrDamaged = errors.New("damaged certificate")
+
 // SelfSigned reports whether the certificate at path is signed with its own
 // key, as the one a standalone makes is. One from an enrollment never is.
-func SelfSigned(path string) bool {
+// The error is ErrDamaged for a file without a certificate in it.
+func SelfSigned(path string) (bool, error) {
 	c, _, err := loadCertificate(path)
-	return err == nil && c.CheckSignature(c.SignatureAlgorithm, c.RawTBSCertificate, c.Signature) == nil
+	return err == nil && c.CheckSignature(c.SignatureAlgorithm, c.RawTBSCertificate, c.Signature) == nil, err
 }
 
 // IsFor reports whether the certificate at path is for the key pub.
@@ -50,12 +55,12 @@ func loadCertificate(path string) (*x509.Certificate, []byte, error) {
 
 	block, _ := pem.Decode(data)
 	if block == nil {
-		return nil, nil, fmt.Errorf("decode certificate PEM")
+		return nil, nil, fmt.Errorf("%w: no PEM", ErrDamaged)
 	}
 
 	cert, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
-		return nil, nil, fmt.Errorf("parse certificate: %w", err)
+		return nil, nil, fmt.Errorf("%w: %w", ErrDamaged, err)
 	}
 
 	return cert, data, nil

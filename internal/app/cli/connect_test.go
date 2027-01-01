@@ -28,6 +28,8 @@ import (
 	"winterflow/pkg/cert"
 	"winterflow/pkg/config"
 	"winterflow/pkg/fsutil"
+
+	"github.com/joho/godotenv"
 )
 
 // claimedAPI is a control plane where every code is claimed at once.
@@ -355,6 +357,15 @@ func TestConnectRefuses(t *testing.T) {
 		"no AGENT_DATA_DIR": {setup: without("AGENT_DATA_DIR"), want: "Add a line AGENT_DATA_DIR=..."},
 		"no HUB_CERT_DIR":   {setup: without("HUB_CERT_DIR"), want: "Add a line HUB_CERT_DIR=..."},
 		"no DATABASE_URL":   {setup: without("DATABASE_URL"), want: "Add a line DATABASE_URL=..."},
+		"a data folder the service reads differently": {want: "AGENT_DATA_DIR='...'", setup: func(t *testing.T, a, _ string) {
+			write(t, systemEnvFile, "NAME="+secret+"\nHUB_CERT_DIR="+a+"/certs\nAGENT_DATA_DIR="+a+"/$NAME\nDATABASE_URL=sqlite://"+a+"/wf.sqlite\n")
+		}},
+		"a database the service reads differently": {want: "DATABASE_URL='...'", setup: database(`"postgres://u:a$B` + secret + `@127.0.0.1:1/db"`)},
+		"a damaged certificate, connected": {want: "is damaged", setup: func(t *testing.T, a, _ string) {
+			write(t, systemEnvFile, serverSettings(a)+"CLOUD_CONNECTED=true\n")
+			write(t, a+"/certs/agent.crt", "x")
+			write(t, a+"/data/x", "")
+		}},
 		"an id in the settings": {want: "AGENT_ID",
 			setup: func(t *testing.T, a, _ string) { write(t, systemEnvFile, serverSettings(a)+"AGENT_ID=srv-0\n") }},
 
@@ -437,6 +448,27 @@ func database(url string) func(*testing.T, string, string) {
 func without(name string) func(*testing.T, string, string) {
 	return func(t *testing.T, a, _ string) {
 		write(t, systemEnvFile, strings.ReplaceAll(serverSettings(a), name+"=", "#"+name+"="))
+	}
+}
+
+// What systemd gives the service and what the program reads from the file must
+// be one value. systemd expands nothing.
+func TestConnectSettingsReadAlike(t *testing.T) {
+	for line, ok := range map[string]bool{
+		`X=/a b`: true, `X="/a b"`: true, `X='/a$B #c'`: true, ` X = /a `: true, "X=/a\r": true, `X='/a'`: true,
+		`X=/a$B`: false, `X="/a$B"`: false, `X=/a${B}`: false, `X=/a\b`: false, `X=/a # note`: false, `X='/a' # note`: false, `X=/a'b'`: false,
+		"X=/$B\nX=/a": false, `Y=/a`: false, `export X=/a`: false, `X: /a`: false, "Y=1\\\nX=/a": false,
+	} {
+		if got := readAlike([]byte("B=1\n"+line+"\n"), "X"); got != ok {
+			t.Errorf("%q: %v, want %v", line, got, ok)
+		}
+		if env, err := godotenv.Unmarshal("B=1\n" + line); ok && (err != nil || env["X"] != strings.TrimRight(env["X"], " ") || !strings.HasPrefix(env["X"], "/a")) {
+			t.Errorf("%q: %q, %v", line, env["X"], err)
+		}
+	}
+	// Why: the program would look at another folder than the service.
+	if env, _ := godotenv.Unmarshal("B=1\nX=/a$B"); env["X"] != "/a1" {
+		t.Errorf("$B is not expanded any more: %q", env["X"])
 	}
 }
 

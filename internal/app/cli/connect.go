@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,7 +32,8 @@ func enrollAgent(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return enroll.ExitError
 	}
-	if cert.SelfSigned(filepath.Join(cmd.CertDir, cert.AgentCertFile)) { // an agent's comes from the control plane
+	cmd.Connected = true
+	if own, _ := cert.SelfSigned(filepath.Join(cmd.CertDir, cert.AgentCertFile)); own { // an agent's comes from the control plane
 		fmt.Fprintf(stderr, "%s has the certificate of a standalone Winterflow. Connect that server with: winterflow connect\n", cmd.CertDir)
 		return enroll.ExitError
 	}
@@ -93,6 +95,7 @@ type settings struct {
 	installed bool // the installed service's
 	// base is the folder its relative paths count from, "" when not known.
 	base string
+	raw  []byte
 	env  map[string]string
 }
 
@@ -137,7 +140,10 @@ func findSettings(named string) (*settings, error) {
 		return nil, unreadable(path, err)
 	}
 	defer f.Close()
-	if s.env, err = godotenv.Parse(f); err != nil {
+	if s.raw, err = io.ReadAll(f); err != nil {
+		return nil, unreadable(path, err)
+	}
+	if s.env, err = godotenv.UnmarshalBytes(s.raw); err != nil {
 		return nil, unreadable(path, envFileError(path, err))
 	}
 	return s, nil
@@ -184,13 +190,18 @@ func (s *settings) prepare(cmd *enroll.Command) error {
 		*folder.given = values[folder.setting]
 	}
 	s.apply(values)
-	used, err := inUse()
+	isConnected, err := connected(Winterflow, config.NewServerConfig("standalone"))
+	used := false
+	if err == nil && !isConnected { // connected already, it may be connected again
+		used, err = inUse()
+	}
 	if err != nil {
 		return fmt.Errorf("Whether this server is already in use can't be checked: %w.%s", err, sudoHint(err))
 	}
 	if used {
 		return errors.New("Connecting a server that is already in use is not available yet.")
 	}
+	cmd.Connected = isConnected
 	// A code can be claimed only once, so find out now.
 	if err := fsutil.CheckRewrite(s.path, withLines(s.missing(cmd.URL))); err != nil {
 		return fmt.Errorf("%s has to say that this server is connected, but it can't be changed: %w.%s", s.path, err, sudoHint(err))
@@ -211,6 +222,9 @@ func (s *settings) locations() (map[string]string, error) {
 		if value == "" {
 			return nil, fmt.Errorf("%s doesn't set %s, so which server it is about can't be told. Add a line %s=... with what the service uses, and run this again.", s.path, name, name)
 		}
+		if !readAlike(s.raw, name) {
+			return nil, fmt.Errorf("The service may read the line for %s in %s differently than this command (because of a $, \\, #, quote, colon or \"export\"). Write the line as %s='...', with the value in single quotes and nothing else, and run this again.", name, s.path, name)
+		}
 		full, ok := fullPath(value, s.base)
 		if !ok {
 			return nil, fmt.Errorf("%s has a relative path for %s, and the folder it counts from isn't known or isn't there. Write the full path into the file and run this again.", s.path, name)
@@ -224,6 +238,21 @@ func (s *settings) locations() (map[string]string, error) {
 	}
 	return values, nil
 }
+
+// readAlike reports whether the lines for name in an env file mean the same to
+// godotenv, which reads them here, and to systemd, which reads them for the
+// service: godotenv expands $NAME and ends a value at " #", systemd does
+// neither. It also skips a line with "export" or a colon, and joins one to the
+// line before that ends in a backslash.
+func readAlike(raw []byte, name string) bool {
+	line := regexp.MustCompile(`(?m)(\\\r?\n)?^[ \t]*(export[ \t]+)?` + name + `[ \t]*([=:])(.*)$`)
+	found := line.FindAllSubmatch(raw, -1)
+	return len(found) > 0 && !slices.ContainsFunc(found, func(m [][]byte) bool {
+		return len(m[1]) > 0 || len(m[2]) > 0 || string(m[3]) != "=" || !plainValue.Match(m[4])
+	})
+}
+
+var plainValue = regexp.MustCompile(`^\s*(?:[^$\\#'"]*|"[^$\\"]*"|'[^\\']*')\s*$`)
 
 // apply makes the process see the server as its service does: what it has set
 // itself about the server no longer counts.
@@ -279,13 +308,9 @@ func samePath(a, b string) bool {
 }
 
 // inUse reports whether the server the process's environment describes has an
-// app or a user, which connecting would leave behind. What is connected already
-// may be connected again.
+// app or a user, which connecting would leave behind.
 func inUse() (bool, error) {
 	cfg := config.NewServerConfig("standalone")
-	if isConnected, err := connected(Winterflow, cfg); isConnected || err != nil {
-		return false, err
-	}
 	apps, err := appsfolder.Read(cfg)
 	if errors.Is(err, fs.ErrNotExist) {
 		err = fsutil.Absent(cfg.GetAppsDataDir())

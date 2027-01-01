@@ -57,6 +57,8 @@ type options struct {
 	dataDir string
 	// newKey makes a new agent.key; yes does it without asking.
 	newKey, yes bool
+	// connected: see Command.
+	connected bool
 	// in is where the answer to a question is read, if it is a terminal.
 	in        io.Reader
 	terminal  bool
@@ -72,6 +74,9 @@ type Command struct {
 	// EnvFile is the settings file to take the folders from, "" for the one
 	// that is found.
 	EnvFile string
+	// Connected says that this is a connected server, which does not get
+	// another identity unasked.
+	Connected bool
 
 	o options
 }
@@ -124,6 +129,7 @@ func Parse(args []string, fromSettings bool, stderr io.Writer) (Command, error) 
 func (c Command) Run(stdout, stderr io.Writer) int {
 	o := c.o
 	o.url, o.certDir, o.dataDir = c.URL, c.CertDir, c.DataDir
+	o.connected = c.Connected
 	o.out, o.in, o.terminal = stdout, os.Stdin, term.IsTerminal(int(os.Stdin.Fd()))
 	o.pollEvery = PollEvery
 	o.sleep = ctxSleep
@@ -165,7 +171,18 @@ func checkURL(raw string) (string, error) {
 func run(ctx context.Context, o options) (int, error) {
 	certPath := filepath.Join(o.certDir, "agent.crt")
 	// The certificate a standalone signed itself is no enrollment.
-	if _, err := os.Stat(certPath); err == nil && !cert.SelfSigned(certPath) {
+	selfSigned, err := cert.SelfSigned(certPath)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		if err := fsutil.Absent(certPath); err != nil {
+			return ExitError, err
+		}
+	case errors.Is(err, cert.ErrDamaged) && o.connected:
+		return ExitError, fmt.Errorf("%s is damaged, so this server can't be identified any more. To get a new certificate, rename that file to agent.crt.old, remove the server in Winterflow and run this again. The apps and the key stay.", certPath)
+	case errors.Is(err, cert.ErrDamaged): // nobody knows this server by it
+	case err != nil:
+		return ExitError, err
+	case !selfSigned:
 		fmt.Fprintf(o.out, "Already enrolled (%s exists); nothing changed.\n", certPath)
 		return ExitAlreadyEnrolled, nil
 	}

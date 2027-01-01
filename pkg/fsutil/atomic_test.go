@@ -182,6 +182,17 @@ func TestMatchOwner(t *testing.T) {
 	if err := MatchOwner(f); err != nil || len(got) != 3 || got[2] != fmt.Sprintf("%s %d", f.Name(), me) {
 		t.Errorf("a file: %v, %v", got, err)
 	}
+	// The temporary file has the owner before it takes the name.
+	owned := filepath.Join(dir, "owned")
+	if err := WriteFileOwned(owned, []byte("x"), 0o600, ".owned-*"); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 4 || !strings.HasPrefix(got[3], filepath.Join(dir, ".owned-")) {
+		t.Errorf("an owned write: %v", got)
+	}
+	if err := WriteFileAtomic(owned, []byte("y"), 0o600, ".owned-*"); err != nil || len(got) != 4 {
+		t.Errorf("a plain write: %v, %v", got, err)
+	}
 }
 
 func TestOpenRegular(t *testing.T) {

@@ -50,6 +50,16 @@ func WriteReader(path, pattern string, r io.Reader) error {
 // it creates path's folder (0700) when it is missing. The temp file is
 // removed again when a step fails.
 func WriteFileAtomic(path string, data []byte, perm os.FileMode, pattern string) error {
+	return writeAtomic(path, data, perm, pattern, func(*os.File) error { return nil })
+}
+
+// WriteFileOwned is WriteFileAtomic for a file root may write for a service:
+// it has MatchOwner's owner before it takes path's place.
+func WriteFileOwned(path string, data []byte, perm os.FileMode, pattern string) error {
+	return writeAtomic(path, data, perm, pattern, MatchOwner)
+}
+
+func writeAtomic(path string, data []byte, perm os.FileMode, pattern string, own func(*os.File) error) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -60,6 +70,9 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode, pattern string)
 	}
 	err = commit(f, path, func(f *os.File) error {
 		if err := f.Chmod(perm); err != nil {
+			return err
+		}
+		if err := own(f); err != nil {
 			return err
 		}
 		_, err := f.Write(data)

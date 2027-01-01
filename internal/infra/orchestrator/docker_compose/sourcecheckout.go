@@ -1,7 +1,6 @@
 package dockercompose
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,8 +26,9 @@ const (
 	// checkoutMarkRel, in source/, says that its files may not be those of
 	// one commit yet (checkoutMark).
 	checkoutMarkRel = ".git/winterflow-checkout"
-	// checkoutTmpRel, in source/, is the file being written.
-	checkoutTmpRel = ".git/winterflow-checkout.tmp"
+	// checkoutTmpName, in the folder it is for, is the file being written. No
+	// commit may have one (safeSourceName, neverCommitted).
+	checkoutTmpName = ".winterflow-checkout.tmp"
 )
 
 // checkoutMark is there while source/ moves to another commit, and until the
@@ -39,19 +39,34 @@ type checkoutMark struct {
 	Tries []string `json:"tries"`
 }
 
-// errLiveData refuses a commit that wants the place of a file that is not the
-// repository's; name is relative to source/.
-type errLiveData struct{ name string }
+// errSource is a whole sentence for the user on why source/ did not move. The
+// names in it are relative to source/.
+type errSource string
 
-func (e errLiveData) Error() string {
-	return fmt.Sprintf("The repository's new commit has a file where the app keeps its own %q, so nothing was changed. Move or rename that file in the app's source folder and try again.", e.name)
+func (e errSource) Error() string { return string(e) }
+
+// liveData refuses a commit that wants the place of a file that is not the
+// repository's.
+func liveData(name string) error {
+	return errSource(fmt.Sprintf("The repository's new commit has a file where the app keeps its own %q, so nothing was changed. Move or rename that file in the app's source folder and try again.", name))
+}
+
+// unreadable refuses a commit that changes a file of which it can't be told
+// whose it is.
+func unreadable(name string) error {
+	return errSource(fmt.Sprintf("Winterflow can't read %q in the app's source folder, so nothing was changed. Check its owner and permissions and try again.", name))
+}
+
+// madeMeanwhile stops a checkout midway.
+func madeMeanwhile(name string) error {
+	return errSource(fmt.Sprintf("The app made %q while the repository's file was being put there, so the update stopped midway. Move or rename that file in the app's source folder and try again.", name))
 }
 
 // sourceErr adds what was done to an error of ensureSource, but for the one
 // that is a whole sentence for the user.
 func sourceErr(what string, err error) error {
-	if live := (errLiveData{}); errors.As(err, &live) {
-		return live
+	if whole := errSource(""); errors.As(err, &whole) {
+		return whole
 	}
 	return fmt.Errorf("%s: %w", what, err)
 }
@@ -64,20 +79,25 @@ type sourceTree map[string]object.TreeEntry
 // so it touches only what differs between the two commits, and nothing that
 // is not the repository's. go-git's own forced checkout deletes the rest.
 type sourceCheckout struct {
-	repo   *git.Repository
-	root   *os.Root
-	base   sourceTree
-	tries  []sourceTree
+	repo *git.Repository
+	root *os.Root
+	// known are the commits whose files may be there, the mark's Base first.
+	// One that is not in the clone is nil: its files are taken for the app's.
+	known  []sourceTree
 	target sourceTree
-	// refill: files both commits have may be missing because they were never
-	// written, not because the app removed them.
-	refill bool
 
-	remove, write []string
+	remove []string
+	write  []sourceWrite
 }
 
-// checkoutSource puts source/ at the commit target, all of it or, for
-// errLiveData, nothing. Cut off or failed midway, it is finished by the next
+// sourceWrite is a file to write, over one that is there or in a free place.
+type sourceWrite struct {
+	name string
+	over bool
+}
+
+// checkoutSource puts source/ at the commit target, all of it or, when it
+// refuses to, nothing. Cut off or failed midway, it is finished by the next
 // one, whatever its target. The caller then writes the lock and removes the
 // mark. lock is the commit source/ was last known to be at ("" when unknown).
 func checkoutSource(repo *git.Repository, srcDir string, target plumbing.Hash, lock string) error {
@@ -102,23 +122,20 @@ func checkoutSource(repo *git.Repository, srcDir string, target plumbing.Hash, l
 		if lock != "" && lock != mark.Base && lock != target.String() {
 			if _, err := commitTree(repo, lock); err == nil {
 				mark = checkoutMark{Base: lock, Tries: []string{mark.Base}}
-				marked = true
 			}
 		}
 	}
-	c.refill = marked || lock == ""
-	// One that is no longer in the clone counts as none: its files are then
-	// taken for the app's.
-	c.base, _ = commitTree(repo, mark.Base)
-	for _, sha := range mark.Tries {
-		if tree, err := commitTree(repo, sha); err == nil {
-			c.tries = append(c.tries, tree)
-		}
+	for _, sha := range append([]string{mark.Base}, mark.Tries...) {
+		tree, _ := commitTree(repo, sha)
+		c.known = append(c.known, tree)
 	}
 	if c.root, err = os.OpenRoot(srcDir); err != nil {
 		return err
 	}
 	defer c.root.Close()
+	if marked {
+		c.removeTemps()
+	}
 	if err := c.plan(); err != nil {
 		return err
 	}
@@ -172,19 +189,16 @@ func commitTree(repo *git.Repository, sha string) (sourceTree, error) {
 }
 
 // safeSourceName reports whether a name in a commit stays in source/ and out
-// of its .git.
+// of its .git, and is not the temp file's.
 func safeSourceName(name string) bool {
-	return filepath.IsLocal(name) && path.Clean(name) == name &&
+	return filepath.IsLocal(name) && path.Clean(name) == name && path.Base(name) != checkoutTmpName &&
 		!slices.ContainsFunc(strings.Split(name, "/"), func(part string) bool { return strings.EqualFold(part, git.GitDirName) })
 }
 
 // plan decides what to remove and to write; it changes nothing.
 func (c *sourceCheckout) plan() error {
-	old := maps.Clone(c.base)
-	if old == nil {
-		old = sourceTree{}
-	}
-	for _, tree := range c.tries {
+	old := sourceTree{}
+	for _, tree := range c.known {
 		maps.Copy(old, tree)
 	}
 	gone := map[string]bool{}
@@ -192,105 +206,142 @@ func (c *sourceCheckout) plan() error {
 		if _, stays := c.target[name]; stays {
 			continue
 		}
-		// One the app changed since stays.
-		if info, blocked := c.at(name); blocked == "" && info != nil && c.ours(name, info, true) {
+		info, blocked, err := c.at(name)
+		ours := false
+		if err == nil && blocked == "" && info != nil {
+			ours, err = c.ours(name, info)
+		}
+		if err != nil {
+			return unreadable(name)
+		}
+		if ours { // one the app changed since stays
 			c.remove = append(c.remove, name)
 			gone[name] = true
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.target)) {
 		entry := c.target[name]
-		base, tracked := c.base[name]
-		alike := tracked && base.Hash == entry.Hash && base.Mode == entry.Mode
-		if alike && !c.refill {
-			continue // whatever the app did with it
-		}
-		info, blocked := c.at(name)
+		tracked := c.tracked(name, entry)
+		// Nothing new: what the app did with it stays, but a missing one
+		// comes back.
+		alike := tracked && c.known[0][name].Hash == entry.Hash && c.known[0][name].Mode == entry.Mode
+		info, blocked, err := c.at(name)
 		switch {
+		case err != nil:
+			if !alike {
+				return unreadable(name)
+			}
 		case blocked != "" && !gone[blocked]:
 			if !alike {
-				return errLiveData{blocked}
+				return liveData(blocked)
 			}
 		case info == nil: // or a file in the place of its folder, which goes
-			c.write = append(c.write, name)
-		case c.holds(name, info, entry):
-			if entry.Mode.IsFile() && info.Mode().IsRegular() && (info.Mode().Perm()&0o100 != 0) != (entry.Mode == filemode.Executable) {
-				c.write = append(c.write, name)
-			}
+			c.write = append(c.write, sourceWrite{name: name})
+		case info.IsDir() && entry.Mode == filemode.Submodule:
 		case info.IsDir():
 			if live := c.liveIn(name, gone); live == "" {
-				c.write = append(c.write, name)
+				c.write = append(c.write, sourceWrite{name: name})
 			} else if !alike {
-				return errLiveData{live}
+				return liveData(live)
 			}
-		case tracked && !alike && base.Mode != filemode.Submodule, c.ours(name, info, false):
-			c.write = append(c.write, name) // upstream's change wins over the app's
-		case !alike:
-			return errLiveData{name}
+		case alike && len(c.known) == 1: // not read: a database can be large
+		default:
+			same, err := c.holds(name, info, entry)
+			if err == nil && same {
+				if entry.Mode.IsFile() && (info.Mode().Perm()&0o100 != 0) != (entry.Mode == filemode.Executable) {
+					c.write = append(c.write, sourceWrite{name, true})
+				}
+				continue
+			}
+			// Upstream's change wins over the app's.
+			over := tracked && !alike && entry.Mode != filemode.Submodule
+			if err == nil && !over {
+				over, err = c.ours(name, info)
+			}
+			switch {
+			case err == nil && over:
+				c.write = append(c.write, sourceWrite{name, true})
+			case alike:
+			case err != nil:
+				return unreadable(name)
+			default:
+				return liveData(name)
+			}
 		}
 	}
 	return nil
 }
 
-// at is what is at name, nil for nothing. blocked is the first of its folders
-// that is none (a file, or a link, which could lead anywhere).
-func (c *sourceCheckout) at(name string) (info fs.FileInfo, blocked string) {
-	for i, r := range name {
-		if r != '/' {
-			continue
-		}
-		info, err := c.root.Lstat(name[:i])
-		if err != nil {
-			return nil, ""
-		}
-		if !info.IsDir() {
-			return nil, name[:i]
-		}
-	}
-	info, err := c.root.Lstat(name)
-	if err != nil {
-		return nil, ""
-	}
-	return info, ""
-}
-
-// ours reports whether what is at name is as a checkout that was cut off or,
-// with base, the commit before put it there.
-func (c *sourceCheckout) ours(name string, info fs.FileInfo, base bool) bool {
-	trees := c.tries
-	if base {
-		trees = append([]sourceTree{c.base}, trees...)
-	}
-	return slices.ContainsFunc(trees, func(tree sourceTree) bool {
-		entry, ok := tree[name]
-		return ok && c.holds(name, info, entry)
+// tracked reports whether all the known commits have a file at name (or, like
+// entry, a submodule). Where one has not, a file there can be the app's own,
+// made after a checkout that was cut off took the repository's away.
+func (c *sourceCheckout) tracked(name string, entry object.TreeEntry) bool {
+	return !slices.ContainsFunc(c.known, func(tree sourceTree) bool {
+		was, ok := tree[name]
+		return !ok || (was.Mode == filemode.Submodule) != (entry.Mode == filemode.Submodule)
 	})
 }
 
-// holds reports whether what is at name has the content of entry. A file that
-// can't be read has not.
-func (c *sourceCheckout) holds(name string, info fs.FileInfo, entry object.TreeEntry) bool {
+// at is what is at name, nil for nothing. blocked is the first of its folders
+// that is none (a file, or a link, which could lead anywhere). An error means
+// that it can't be told.
+func (c *sourceCheckout) at(name string) (info fs.FileInfo, blocked string, err error) {
+	for i, r := range name + "/" {
+		if r != '/' {
+			continue
+		}
+		info, err = c.root.Lstat(name[:i])
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, "", nil
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		if i < len(name) && !info.IsDir() {
+			return nil, name[:i], nil
+		}
+	}
+	return info, "", nil
+}
+
+// ours reports whether what is at name is as one of the known commits has it.
+func (c *sourceCheckout) ours(name string, info fs.FileInfo) (bool, error) {
+	for _, tree := range c.known {
+		if entry, ok := tree[name]; ok {
+			if same, err := c.holds(name, info, entry); same || err != nil {
+				return same, err
+			}
+		}
+	}
+	return false, nil
+}
+
+// holds reports whether what is at name has the content of entry.
+func (c *sourceCheckout) holds(name string, info fs.FileInfo, entry object.TreeEntry) (bool, error) {
 	switch {
 	case entry.Mode == filemode.Submodule:
-		return info.IsDir()
+		return info.IsDir(), nil
 	case entry.Mode == filemode.Symlink:
+		if info.Mode().Type() != fs.ModeSymlink {
+			return false, nil
+		}
 		to, err := c.root.Readlink(name)
-		return err == nil && plumbing.ComputeHash(plumbing.BlobObject, []byte(to)) == entry.Hash
+		return err == nil && plumbing.ComputeHash(plumbing.BlobObject, []byte(to)) == entry.Hash, err
 	case !info.Mode().IsRegular():
-		return false
+		return false, nil
 	}
 	// The size first: a database can be large.
 	if size, err := c.repo.Storer.EncodedObjectSize(entry.Hash); err != nil || size != info.Size() {
-		return false
+		return false, nil
 	}
 	f, err := c.root.Open(name)
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer f.Close()
 	h := plumbing.NewHasher(plumbing.BlobObject, info.Size())
 	_, err = io.Copy(h, f)
-	return err == nil && h.Sum() == entry.Hash
+	return err == nil && h.Sum() == entry.Hash, err
 }
 
 // liveIn is a file in the folder name that does not go, "" for none.
@@ -312,9 +363,11 @@ func (c *sourceCheckout) liveIn(name string, gone map[string]bool) string {
 	return live
 }
 
+// apply does what was planned, and has it on the disk when it returns: the
+// lock that is written next must not outlive a power cut without the files.
 func (c *sourceCheckout) apply() error {
 	for _, name := range c.remove {
-		if _, blocked := c.at(name); blocked != "" {
+		if _, blocked, err := c.at(name); err != nil || blocked != "" {
 			continue
 		}
 		// A submodule's folder that is not empty stays.
@@ -324,9 +377,19 @@ func (c *sourceCheckout) apply() error {
 		for dir := path.Dir(name); dir != "." && c.root.Remove(dir) == nil; dir = path.Dir(dir) {
 		}
 	}
-	for _, name := range c.write {
-		if err := c.put(name, c.target[name]); err != nil {
-			return fmt.Errorf("write %s: %w", name, err)
+	for _, w := range c.write {
+		if err := c.put(w, c.target[w.name]); err != nil {
+			return fmt.Errorf("write %s: %w", w.name, err)
+		}
+	}
+	names := slices.Clone(c.remove)
+	for _, w := range c.write {
+		names = append(names, w.name)
+	}
+	for dir := range foldersOf(names) {
+		if f, err := c.root.Open(dir); err == nil {
+			_ = f.Sync() // best effort, as in fsutil.SyncDir
+			_ = f.Close()
 		}
 	}
 	return nil
@@ -337,61 +400,117 @@ func (c *sourceCheckout) isDir(name string) bool {
 	return err == nil && info.IsDir()
 }
 
-// put writes one file, whole or not at all.
-func (c *sourceCheckout) put(name string, entry object.TreeEntry) error {
-	info, blocked := c.at(name)
-	if blocked != "" {
-		return errLiveData{blocked}
+// foldersOf are all the folders on the way to names, "." included.
+func foldersOf(names []string) map[string]bool {
+	out := map[string]bool{".": true}
+	for _, name := range names {
+		for dir := path.Dir(name); !out[dir]; dir = path.Dir(dir) {
+			out[dir] = true
+		}
 	}
-	if info != nil && info.IsDir() != (entry.Mode == filemode.Submodule) {
-		if info.IsDir() {
-			c.removeEmpty(name)
-		} else if err := c.root.Remove(name); err != nil {
+	return out
+}
+
+// removeTemps removes the file a crash left half-written: it is in one of the
+// folders of the commits known and wanted.
+func (c *sourceCheckout) removeTemps() {
+	var names []string
+	for _, tree := range append([]sourceTree{c.target}, c.known...) {
+		names = slices.AppendSeq(names, maps.Keys(tree))
+	}
+	for dir := range foldersOf(names) {
+		tmp := path.Join(dir, checkoutTmpName)
+		if info, _, err := c.at(tmp); err == nil && info != nil {
+			_ = c.root.Remove(tmp)
+		}
+	}
+}
+
+// put writes one file, whole or not at all. It is made beside its place,
+// which can be on another disk than .git.
+func (c *sourceCheckout) put(w sourceWrite, entry object.TreeEntry) error {
+	var content io.ReadCloser
+	if entry.Mode != filemode.Submodule {
+		blob, err := c.repo.BlobObject(entry.Hash)
+		if err != nil {
+			return err
+		}
+		if content, err = blob.Reader(); err != nil {
+			return err
+		}
+		defer content.Close()
+	}
+	info, blocked, err := c.at(w.name)
+	switch {
+	case err != nil:
+		return err
+	case blocked != "":
+		return madeMeanwhile(blocked)
+	case info != nil && info.IsDir() && entry.Mode != filemode.Submodule:
+		c.removeEmpty(w.name)
+	case info != nil && !info.IsDir() && !w.over:
+		return madeMeanwhile(w.name)
+	case entry.Mode == filemode.Submodule && info != nil && !info.IsDir():
+		if err := c.root.Remove(w.name); err != nil {
 			return err
 		}
 	}
 	if entry.Mode == filemode.Submodule { // not fetched: an empty folder
-		return c.root.MkdirAll(name, 0o755)
+		return c.root.MkdirAll(w.name, 0o755)
 	}
-	if err := c.root.MkdirAll(path.Dir(name), 0o755); err != nil {
+	dir := path.Dir(w.name)
+	if err := c.root.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	blob, err := c.repo.BlobObject(entry.Hash)
-	if err != nil {
+	tmp := path.Join(dir, checkoutTmpName)
+	if err := c.root.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	content, err := blob.Reader()
-	if err != nil {
+	defer c.root.Remove(tmp) // gone already where it was renamed
+	if err := c.fill(tmp, content, entry.Mode); err != nil {
 		return err
 	}
-	defer content.Close()
-	if err := c.root.Remove(checkoutTmpRel); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+	if w.over {
+		return c.root.Rename(tmp, w.name)
 	}
-	if entry.Mode == filemode.Symlink {
-		var to bytes.Buffer
-		if _, err = io.Copy(&to, content); err == nil {
-			err = c.root.Symlink(to.String(), checkoutTmpRel)
+	// A link, unlike a rename, does not replace what the app may have put
+	// there since the plan. Some filesystems have none.
+	err = c.root.Link(tmp, w.name)
+	if err != nil && !errors.Is(err, fs.ErrExist) {
+		if _, serr := c.root.Lstat(w.name); errors.Is(serr, fs.ErrNotExist) {
+			return c.root.Rename(tmp, w.name)
 		}
-	} else {
-		mode := fs.FileMode(0o644)
-		if entry.Mode == filemode.Executable {
-			mode = 0o755
+	}
+	if err != nil {
+		if live := c.liveIn(w.name, nil); live != "" {
+			return madeMeanwhile(live)
 		}
-		var f *os.File
-		if f, err = c.root.OpenFile(checkoutTmpRel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode); err != nil {
+	}
+	return err
+}
+
+// fill makes the file or link tmp.
+func (c *sourceCheckout) fill(tmp string, content io.Reader, mode filemode.FileMode) error {
+	if mode == filemode.Symlink {
+		to, err := io.ReadAll(content)
+		if err != nil {
 			return err
 		}
-		_, err = io.Copy(f, content)
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
+		return c.root.Symlink(string(to), tmp)
 	}
-	if err == nil {
-		err = c.root.Rename(checkoutTmpRel, name)
+	perm := fs.FileMode(0o644)
+	if mode == filemode.Executable {
+		perm = 0o755
 	}
+	f, err := c.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
-		_ = c.root.Remove(checkoutTmpRel)
+		return err
+	}
+	if _, err = io.Copy(f, content); err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
 	}
 	return err
 }

@@ -242,7 +242,7 @@ func (r *Repository) syncSourceForSave(dir string, app command.AppPayload, spec 
 	}
 	unlock, _ := r.lockSource(context.Background(), app.AppID)
 	defer unlock()
-	_, err := r.ensureSource(context.Background(), dir, spec, token, "")
+	_, err := r.ensureSource(context.Background(), dir, spec, token, "", true)
 	return err
 }
 
@@ -260,7 +260,7 @@ func (r *Repository) restoreSource(appID, dir string) {
 	}
 	unlock, _ := r.lockSource(context.Background(), appID)
 	defer unlock()
-	if _, err := r.ensureSource(context.Background(), dir, *spec, r.sourceTokenPlaintext(dir), lock.SHA); err != nil {
+	if _, err := r.ensureSource(context.Background(), dir, *spec, r.sourceTokenPlaintext(dir), lock.SHA, false); err != nil {
 		r.log.Warn("undo a refused save: restore source", "dir", dir, "error", err)
 	}
 }
@@ -370,6 +370,10 @@ func (r *Repository) rollbackWithoutDeploy(appID, hash string) (string, error) {
 		return "", fmt.Errorf("app %s not found", appID)
 	}
 	r.ensurePortIndex() // before the restored revision's config.json replaces the current
+	added, err := restoreAdds(dir, hash)
+	if err != nil {
+		return "", fmt.Errorf("restore %s: %w", hash, err)
+	}
 	if err := gitRestore(dir, hash); err != nil {
 		return "", fmt.Errorf("restore %s: %w", hash, err)
 	}
@@ -378,17 +382,17 @@ func (r *Repository) rollbackWithoutDeploy(appID, hash string) (string, error) {
 	if spec := r.appSourceSpec(dir); spec != nil {
 		if lock, ok := readSourceLock(dir); ok {
 			unlockSource, _ := r.lockSource(context.Background(), appID)
-			_, err := r.ensureSource(context.Background(), dir, *spec, r.sourceTokenPlaintext(dir), lock.SHA)
+			_, err := r.ensureSource(context.Background(), dir, *spec, r.sourceTokenPlaintext(dir), lock.SHA, true)
 			unlockSource()
 			if err != nil {
-				r.undoRollback(appID, dir)
+				r.undoRollback(appID, dir, added)
 				return "", sourceErr("restore source", err)
 			}
 		}
 	}
 	// The restored revision's ports come back where no other app took them
 	// meanwhile (a pin another app holds refuses the rollback).
-	if err := r.restorePorts(appID, dir); err != nil {
+	if err := r.restorePorts(appID, dir, added); err != nil {
 		return "", err
 	}
 	short := hash
@@ -513,14 +517,17 @@ func (r *Repository) refreshSourceWithoutDeploy(appID string) (bool, string, err
 	if spec == nil {
 		return false, "", fmt.Errorf("app %s is not git-sourced", appID)
 	}
-	prev, _ := readSourceLock(dir)
+	// What the app's last commit says, not the lock on the disk: that one has
+	// moved already when an update's commit failed, and nothing is deployed
+	// before it is committed.
+	prev := r.committedSource(appID, dir)
 	unlockSource, _ := r.lockSource(context.Background(), appID)
-	sha, err := r.ensureSource(context.Background(), dir, *spec, r.sourceTokenPlaintext(dir), "")
+	sha, err := r.ensureSource(context.Background(), dir, *spec, r.sourceTokenPlaintext(dir), "", false)
 	unlockSource()
 	if err != nil {
 		return false, "", err
 	}
-	if sha == prev.SHA {
+	if sha == prev {
 		return false, sha, nil
 	}
 	short := sha
@@ -530,14 +537,12 @@ func (r *Repository) refreshSourceWithoutDeploy(appID string) (bool, string, err
 	// The commit stages everything, so it is made under the app's lock, with
 	// no writer between its files and its own commit: it would otherwise take
 	// in that writer's half-written files, and two go-git writes to one
-	// repository can corrupt its index. It waits without a deadline (the
-	// holders are bounded): a poll that gave up would not retry, as the lock
-	// it just wrote makes the next poll see nothing new.
+	// repository can corrupt its index. It waits without a deadline: the
+	// holders are bounded.
 	unlock, _ := r.lockApp(context.Background(), appID)
 	defer unlock()
 	// The upstream compose file may add or drop expose entries. A failure
-	// here is left for the deploy to report: the source lock is already
-	// written, so a poll that gave up would never commit this update.
+	// here is left for the deploy to report: source/ has moved already.
 	r.ensurePortIndex()
 	if spec, err := r.appSpec(dir); err != nil {
 		r.log.Warn("source update: read x-winterflow", "app_id", appID, "error", err)

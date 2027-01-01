@@ -17,6 +17,7 @@ import (
 	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
 
 	"winterflow/pkg/crypto"
+	"winterflow/pkg/fsutil"
 )
 
 // A git-sourced app keeps its upstream clone under source/ (gitignored from
@@ -81,7 +82,7 @@ func writeSourceLock(dir, sha string) error {
 	if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(sourceLockRel)), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, sourceLockRel), raw, 0o644)
+	return fsutil.WriteFile(filepath.Join(dir, sourceLockRel), raw, 0o644)
 }
 
 // sourceAuth builds transport credentials for http(s) upstreams. Tokens use
@@ -118,8 +119,9 @@ func branchRefSpec(branch string) config.RefSpec {
 // use, fetched after. It checks out `pin` when given (rollback), else the
 // branch head, writes the lock, and returns the checked-out SHA. When the
 // worktree already sits at the target with the lock in place it returns
-// without touching anything — the poller must be free on the idle path.
-func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSpec, token, pin string) (string, error) {
+// without touching anything — the poller must be free on the idle path —
+// unless refill asks to put back the files that are missing.
+func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSpec, token, pin string, refill bool) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, sourceSyncTimeout)
 	defer cancel()
 
@@ -147,9 +149,14 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 		if _, err := git.PlainCloneContext(ctx, made, false, cloneOpts); err != nil {
 			return "", fmt.Errorf("clone %s: %w", spec.RepoURL, err)
 		}
-		// The files there, if any, are those of the last lock.
-		lock, _ := readSourceLock(dir)
-		if err := writeCheckoutMark(made, checkoutMark{Base: lock.SHA}); err != nil {
+		// The files there, if any, are those of the last lock, or of a
+		// checkout that was cut off.
+		mark, ok := readCheckoutMark(srcDir)
+		if !ok {
+			lock, _ := readSourceLock(dir)
+			mark.Base = lock.SHA
+		}
+		if err := writeCheckoutMark(made, mark); err != nil {
 			return "", err
 		}
 		if err := os.MkdirAll(srcDir, 0o755); err != nil {
@@ -188,7 +195,7 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 	// the checkout and lock rewrite entirely.
 	lock, _ := readSourceLock(dir)
 	mark := filepath.Join(srcDir, checkoutMarkRel)
-	if head, err := repo.Head(); err == nil && head.Hash().String() == target && lock.SHA == target {
+	if head, err := repo.Head(); err == nil && !refill && head.Hash().String() == target && lock.SHA == target {
 		if _, err := os.Lstat(mark); errors.Is(err, fs.ErrNotExist) {
 			return target, nil
 		}

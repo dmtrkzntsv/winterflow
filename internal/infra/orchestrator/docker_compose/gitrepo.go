@@ -1,14 +1,18 @@
 package dockercompose
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
+	"github.com/go-git/go-billy/v5"
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
@@ -53,16 +57,37 @@ var derivedArtifacts = []string{envSecretsRel, envSharedRel, envSharedSecretsRel
 // can't live in .winterflow/ (safeRel), so the glob takes nothing of theirs.
 const tempArtifacts = ".winterflow/*.tmp"
 
-// neverCommitted are derivedArtifacts and tempArtifacts as go-git
-// patterns. go-git does not read .git/info/exclude, so they ride on every
-// commit's worktree.
+// neverCommitted are derivedArtifacts, tempArtifacts and the temp file of a
+// source checkout as go-git patterns. go-git does not read
+// .git/info/exclude, so they ride on every commit's worktree.
 var neverCommitted = func() []gitignore.Pattern {
-	out := make([]gitignore.Pattern, 0, len(derivedArtifacts)+1)
+	out := make([]gitignore.Pattern, 0, len(derivedArtifacts)+2)
 	for _, rel := range append(slices.Clone(derivedArtifacts), tempArtifacts) {
 		out = append(out, gitignore.ParsePattern("/"+rel, nil))
 	}
-	return out
+	return append(out, gitignore.ParsePattern(checkoutTmpName, nil))
 }()
+
+// withoutSource is a git-sourced app's folder without its source/, which
+// never belongs in the app's history. Ignoring it is not enough: go-git reads
+// ignored folders too, and fails on one it can't read (a database's 0700
+// folder in source/data).
+type withoutSource struct{ billy.Filesystem }
+
+func (w withoutSource) ReadDir(name string) ([]os.FileInfo, error) {
+	entries, err := w.Filesystem.ReadDir(name)
+	if filepath.Clean(name) == "." {
+		entries = slices.DeleteFunc(entries, func(e os.FileInfo) bool { return e.Name() == sourceDirRel })
+	}
+	return entries, err
+}
+
+// isGitSourced reports whether the app in dir has its files from a repository.
+func isGitSourced(dir string) bool {
+	raw, err := os.ReadFile(filepath.Join(dir, configRel))
+	var cfg map[string]any
+	return err == nil && json.Unmarshal(raw, &cfg) == nil && sourceFromConfig(cfg) != nil
+}
 
 // gitCommitAll stages everything (honoring .gitignore and neverCommitted)
 // and commits. A clean worktree is a no-op that returns the current HEAD
@@ -80,6 +105,9 @@ func gitCommitAll(dir, subject string) (string, error) {
 		return "", err
 	}
 	wt.Excludes = append(wt.Excludes, neverCommitted...)
+	if isGitSourced(dir) {
+		wt.Filesystem = withoutSource{wt.Filesystem}
+	}
 	if err := wt.AddWithOptions(&git.AddOptions{All: true}); err != nil {
 		return "", err
 	}
@@ -191,6 +219,48 @@ func (r *Repository) commitCount(appID, dir string) (int, error) {
 	return count, nil
 }
 
+// committedSource is the upstream commit named by the lock in the app's last
+// commit, or by the one on the disk when that commit has none. It is cached by
+// HEAD: every poll asks.
+func (r *Repository) committedSource(appID, dir string) string {
+	head, err := gitHead(dir)
+	if err == nil {
+		r.versionMu.Lock()
+		e, ok := r.sourceCache[appID]
+		r.versionMu.Unlock()
+		if ok && e.head == head {
+			return e.sha
+		}
+		if lock, ok := gitSourceLock(dir, head); ok {
+			r.versionMu.Lock()
+			r.sourceCache[appID] = sourceEntry{head: head, sha: lock.SHA}
+			r.versionMu.Unlock()
+			return lock.SHA
+		}
+	}
+	lock, _ := readSourceLock(dir)
+	return lock.SHA
+}
+
+// gitSourceLock reads the source lock commit hash has.
+func gitSourceLock(dir, hash string) (sourceLock, bool) {
+	var lock sourceLock
+	repo, err := git.PlainOpen(dir)
+	if err != nil {
+		return lock, false
+	}
+	c, err := repo.CommitObject(plumbing.NewHash(hash))
+	if err != nil {
+		return lock, false
+	}
+	f, err := c.File(sourceLockRel)
+	if err != nil {
+		return lock, false
+	}
+	raw, err := f.Contents()
+	return lock, err == nil && json.Unmarshal([]byte(raw), &lock) == nil && lock.SHA != ""
+}
+
 // gitTracked reports whether commit hash has the file rel.
 func gitTracked(dir, hash, rel string) bool {
 	repo, err := git.PlainOpen(dir)
@@ -266,6 +336,47 @@ func gitRestore(dir, hash string) error {
 		}
 		return os.WriteFile(dst, []byte(content), mode)
 	})
+}
+
+// restoreAdds lists what gitRestore(dir, hash) is going to add: the files only
+// that commit has, and the folders made for them, a folder before what is in
+// it. One that is there already is not listed.
+func restoreAdds(dir, hash string) ([]string, error) {
+	repo, err := git.PlainOpen(dir)
+	if err != nil {
+		return nil, err
+	}
+	head, err := repo.Head()
+	if err != nil {
+		return nil, err
+	}
+	now, err := commitTree(repo, head.Hash().String())
+	if err != nil {
+		return nil, err
+	}
+	then, err := commitTree(repo, hash)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	seen := map[string]bool{}
+	for name := range then {
+		if _, ok := now[name]; ok {
+			continue
+		}
+		for i, c := range name + "/" {
+			if c != '/' || seen[name[:i]] {
+				continue
+			}
+			seen[name[:i]] = true
+			// A file of HEAD in the place of a folder goes.
+			_, goes := now[name[:i]]
+			if _, err := os.Lstat(filepath.Join(dir, name[:i])); goes || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+				out = append(out, name[:i])
+			}
+		}
+	}
+	return out, nil
 }
 
 func firstLine(s string) string {

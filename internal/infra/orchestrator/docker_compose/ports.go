@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 
 	"winterflow/internal/domain/command"
@@ -274,9 +275,10 @@ func (r *Repository) applyExpose(appID, dir string, config []byte, spec xwinterf
 }
 
 // restorePorts re-syncs the ports of a revision a rollback just restored
-// into dir. On a refusal the worktree goes back to HEAD (with source/ at
-// HEAD's lock): nothing of the rollback is committed.
-func (r *Repository) restorePorts(appID, dir string) error {
+// into dir, adding added to it (restoreAdds). On a refusal the worktree goes
+// back to HEAD (with source/ at HEAD's lock): nothing of the rollback is
+// committed.
+func (r *Repository) restorePorts(appID, dir string, added []string) error {
 	spec, err := r.appSpec(dir)
 	if err == nil {
 		var restored map[string]model.PortAllocation
@@ -287,16 +289,21 @@ func (r *Repository) restorePorts(appID, dir string) error {
 	if err == nil {
 		return nil
 	}
-	r.undoRollback(appID, dir)
+	r.undoRollback(appID, dir, added)
 	return fmt.Errorf("rollback: %w", err)
 }
 
 // undoRollback puts the worktree of a refused rollback back to HEAD, with
-// source/ at HEAD's lock.
-func (r *Repository) undoRollback(appID, dir string) {
+// source/ at HEAD's lock. What the rollback added goes first: the next commit
+// would take it in, and it can be in the way of a file of HEAD.
+func (r *Repository) undoRollback(appID, dir string, added []string) {
 	head, err := gitHead(dir)
 	if err != nil {
 		return
+	}
+	for _, rel := range slices.Backward(added) {
+		// A folder that is not empty stays.
+		_ = os.Remove(filepath.Join(dir, rel))
 	}
 	if err := gitRestore(dir, head); err != nil {
 		r.log.Warn("undo a refused rollback", "dir", dir, "error", err)

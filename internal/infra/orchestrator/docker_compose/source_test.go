@@ -57,7 +57,7 @@ func TestEnsureSourceClonesAndFollowsHead(t *testing.T) {
 	}
 	spec := sourceSpec{RepoURL: up, Branch: "master"}
 
-	sha, err := r.ensureSource(context.Background(), dir, spec, "", "")
+	sha, err := r.ensureSource(context.Background(), dir, spec, "", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,14 +73,14 @@ func TestEnsureSourceClonesAndFollowsHead(t *testing.T) {
 	}
 
 	// No upstream change: same SHA.
-	again, err := r.ensureSource(context.Background(), dir, spec, "", "")
+	again, err := r.ensureSource(context.Background(), dir, spec, "", "", false)
 	if err != nil || again != c1 {
 		t.Fatalf("second ensure = %s, %v", again, err)
 	}
 
 	// Upstream advances: follow head.
 	c2 := commit("compose.yml", "two\n")
-	sha2, err := r.ensureSource(context.Background(), dir, spec, "", "")
+	sha2, err := r.ensureSource(context.Background(), dir, spec, "", "", false)
 	if err != nil || sha2 != c2 {
 		t.Fatalf("after advance = %s, %v (want %s)", sha2, err, c2)
 	}
@@ -99,7 +99,7 @@ func TestEnsureSourcePinWinsOverHead(t *testing.T) {
 	_ = os.MkdirAll(dir, 0o755)
 	spec := sourceSpec{RepoURL: up, Branch: "master"}
 
-	sha, err := r.ensureSource(context.Background(), dir, spec, "", c1)
+	sha, err := r.ensureSource(context.Background(), dir, spec, "", c1, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestEnsureSourceMissingBranchErrors(t *testing.T) {
 
 	dir := filepath.Join(r.cfg.GetAppsDataDir(), "app-1")
 	_ = os.MkdirAll(dir, 0o755)
-	if _, err := r.ensureSource(context.Background(), dir, sourceSpec{RepoURL: up, Branch: "nope"}, "", ""); err == nil {
+	if _, err := r.ensureSource(context.Background(), dir, sourceSpec{RepoURL: up, Branch: "nope"}, "", "", false); err == nil {
 		t.Fatal("expected error for missing branch")
 	}
 }

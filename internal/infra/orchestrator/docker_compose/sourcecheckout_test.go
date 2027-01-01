@@ -2,9 +2,13 @@ package dockercompose
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
+	"maps"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +17,8 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/storage"
+	"github.com/go-git/go-git/v5/storage/memory"
 
 	"winterflow/internal/domain/command"
 )
@@ -150,7 +156,7 @@ func TestSourcePinOnAnotherBranchKeepsLiveData(t *testing.T) {
 	}
 	pin := commit(map[string]string{"app.conf": "other"})
 	writeFileT(t, src, "data/live.db", "live")
-	if _, err := r.ensureSource(t.Context(), filepath.Dir(src), sourceSpec{RepoURL: up, Branch: "master"}, "", pin); err != nil {
+	if _, err := r.ensureSource(t.Context(), filepath.Dir(src), sourceSpec{RepoURL: up, Branch: "master"}, "", pin, false); err != nil {
 		t.Fatal(err)
 	}
 	wantIn(t, src, map[string]string{"app.conf": "other", "data/live.db": "live"})
@@ -214,7 +220,8 @@ func TestRollbackRefusedByLiveDataChangesNothing(t *testing.T) {
 }
 
 // Files of the repository the app changed: left alone where the commits
-// agree, upstream's where it changed them, kept where it removed them.
+// agree, upstream's where it changed them, kept where it removed them. One
+// the app removed comes back.
 func TestSourceUpdateAndFilesTheAppChanged(t *testing.T) {
 	r, _, src, commit := sourceApp(t, map[string]string{"same": "one", "deleted": "one", "changed": "one", "removed/a": "one", "removed/b": "one"})
 	for _, rel := range []string{"same", "changed", "removed/a"} {
@@ -226,7 +233,7 @@ func TestSourceUpdateAndFilesTheAppChanged(t *testing.T) {
 	before, _ := os.Stat(filepath.Join(src, "same"))
 	commit(map[string]string{"changed": "two", "removed/a": "", "removed/b": ""})
 	updateSource(t, r)
-	wantIn(t, src, map[string]string{"same": "app", "deleted": "", "changed": "two", "removed/a": "app", "removed/b": ""})
+	wantIn(t, src, map[string]string{"same": "app", "deleted": "one", "changed": "two", "removed/a": "app", "removed/b": ""})
 	if after, err := os.Stat(filepath.Join(src, "same")); err != nil || !os.SameFile(before, after) {
 		t.Error("a file both commits have alike was written again")
 	}
@@ -465,7 +472,7 @@ func TestCutOffSourceUpdateIsFinished(t *testing.T) {
 			_ = os.Chmod(z, 0o700)
 			c.then(t, r, dir, lock.SHA, commit)
 			wantIn(t, src, c.want)
-			wantIn(t, src, map[string]string{"data/live.db": "live", checkoutMarkRel: "", checkoutTmpRel: ""})
+			wantIn(t, src, map[string]string{"data/live.db": "live", checkoutMarkRel: "", "z/.winterflow-checkout.tmp": ""})
 			now, _ := readSourceLock(dir)
 			if head, _ := gitHead(src); head != now.SHA {
 				t.Errorf("head %s, lock %s", head, now.SHA)
@@ -519,4 +526,459 @@ func TestIdleSourcePollTouchesNothing(t *testing.T) {
 		}
 	}
 	wantIn(t, src, map[string]string{"a": "app", "b": ""})
+}
+
+func chmodT(t *testing.T, path string, mode fs.FileMode) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root may read and write anything")
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o700) })
+}
+
+// A database keeps its folder to itself (0700, a user of its own): the app is
+// updated and saved all the same.
+func TestSourceWithDataTheAgentCannotRead(t *testing.T) {
+	r, up, src, commit := sourceApp(t, map[string]string{"app.conf": "one", "data/.gitkeep": "x"})
+	writeFileT(t, src, "data/live.db", "live")
+	commit(map[string]string{"app.conf": "two"})
+	chmodT(t, filepath.Join(src, "data"), 0)
+	updateSource(t, r)
+	if changed, _, err := r.refreshSourceWithoutDeploy("git-app"); err != nil || changed {
+		t.Fatalf("idle poll: changed %v, %v", changed, err)
+	}
+	commit(map[string]string{"app.conf": "three"})
+	if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err != nil {
+		t.Fatal(err)
+	}
+	wantIn(t, src, map[string]string{"app.conf": "three"})
+}
+
+// An update whose commit failed is not deployed, so the next poll has it
+// again, though source/ and the lock on the disk are there already.
+func TestSourceUpdateWhoseCommitFailedIsTriedAgain(t *testing.T) {
+	r, _, src, commit := sourceApp(t, map[string]string{"app.conf": "one"})
+	objects := filepath.Join(filepath.Dir(src), ".git", "objects")
+	commit(map[string]string{"app.conf": "two"})
+	_ = os.MkdirAll(filepath.Join(objects, "pack"), 0o755)
+	chmodT(t, filepath.Join(objects, "pack"), 0o500)
+	chmodT(t, objects, 0o500)
+	if _, _, err := r.refreshSourceWithoutDeploy("git-app"); err == nil {
+		t.Fatal("committed")
+	}
+	_ = os.Chmod(objects, 0o700)
+	_ = os.Chmod(filepath.Join(objects, "pack"), 0o700)
+	updateSource(t, r)
+	if changed, _, err := r.refreshSourceWithoutDeploy("git-app"); err != nil || changed {
+		t.Fatalf("idle poll: changed %v, %v", changed, err)
+	}
+}
+
+// Only a git-sourced app's source/ is left out of its commits.
+func TestOwnSourceFolderIsCommitted(t *testing.T) {
+	dir := t.TempDir()
+	if err := gitEnsure(dir); err != nil {
+		t.Fatal(err)
+	}
+	writeFileT(t, dir, configRel, `{"name":"x"}`)
+	writeFileT(t, dir, "source/main.py", "x")
+	head, err := gitCommitAll(dir, "save")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gitTracked(dir, head, "source/main.py") {
+		t.Error("source/main.py is not in the commit")
+	}
+}
+
+// A file of the repository that is missing comes back with an update and with
+// a save of the same commit, unless data of the app is in its place.
+func TestMissingSourceFilesComeBack(t *testing.T) {
+	files := map[string]string{"app.conf": "one", "compose.yml": "services: {}\n", "folder": "one", "gone/deep": "one", "mine": "one"}
+	for name, move := range map[string]func(r *Repository, up string, commit func(map[string]string) string) error{
+		"update": func(r *Repository, _ string, commit func(map[string]string) string) error {
+			commit(map[string]string{"new": "two"})
+			_, _, err := r.refreshSourceWithoutDeploy("git-app")
+			return err
+		},
+		"save": func(r *Repository, up string, _ func(map[string]string) string) error {
+			_, err := r.saveWithoutDeploy(sourcePayload(up, ""))
+			return err
+		},
+		"draft": func(r *Repository, up string, _ func(map[string]string) string) error {
+			_, _, err := r.save(sourcePayload(up, ""), false)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, up, src, commit := sourceApp(t, files)
+			for _, rel := range []string{"compose.yml", "folder", "gone", "mine"} {
+				_ = os.RemoveAll(filepath.Join(src, rel))
+			}
+			_ = os.MkdirAll(filepath.Join(src, "folder", "empty"), 0o755)
+			writeFileT(t, src, "mine/live.db", "live")
+			writeFileT(t, src, "app.conf", "app")
+			if err := move(r, up, commit); err != nil {
+				t.Fatal(err)
+			}
+			wantIn(t, src, map[string]string{"app.conf": "app", "compose.yml": "services: {}\n", "folder": "one", "gone/deep": "one", "mine/live.db": "live"})
+		})
+	}
+}
+
+// An update that was cut off removed a file, and the app made its own in the
+// place: no later commit takes it, and none says it is there when it is not.
+func TestLiveFileAfterACutOffUpdateStays(t *testing.T) {
+	for _, live := range []string{"data/app.db", "data/app.db/live", "data"} {
+		t.Run(live, func(t *testing.T) {
+			r, up, src, commit := sourceApp(t, map[string]string{"data/app.db": "seed", "z/file": "one"})
+			dir := filepath.Dir(src)
+			first, _ := readSourceLock(dir)
+			commit(map[string]string{"data/app.db": "", "z/file": "two"})
+			chmodT(t, filepath.Join(src, "z"), 0o500)
+			if _, _, err := r.refreshSourceWithoutDeploy("git-app"); err == nil {
+				t.Fatal("the update went through")
+			}
+			_ = os.Chmod(filepath.Join(src, "z"), 0o700)
+			writeFileT(t, src, live, "live")
+			spec := sourceSpec{RepoURL: up, Branch: "master"}
+			for what, pin := range map[string]string{"back": first.SHA, "forth": commit(map[string]string{"data/app.db": "new seed"})} {
+				if _, err := r.ensureSource(t.Context(), dir, spec, "", pin, false); err == nil || !strings.Contains(err.Error(), `"`+live+`"`) {
+					t.Errorf("%s: err = %v", what, err)
+				}
+				wantIn(t, src, map[string]string{live: "live", "z/file": "one"})
+			}
+			_ = os.RemoveAll(filepath.Join(src, "data"))
+			updateSource(t, r)
+			wantIn(t, src, map[string]string{"data/app.db": "new seed", "z/file": "two"})
+		})
+	}
+}
+
+// What can't be looked at is not taken for missing: it is left alone where
+// the commits agree, and refuses the move where they don't.
+func TestSourceUpdateOfFilesItCannotRead(t *testing.T) {
+	for name, c := range map[string]struct{ closed, change, to string }{
+		"changed in a closed folder": {"data", "data/seed", "two"},
+		"removed in a closed folder": {"data", "data/seed", ""},
+		"new in a closed folder":     {"data", "data/new", "two"},
+		"a closed file":              {"data/seed", "data/seed", "two"},
+		"a closed file removed":      {"data/seed", "data/seed", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, _, src, commit := sourceApp(t, map[string]string{"app.conf": "one", "data/seed": "one"})
+			commit(map[string]string{"app.conf": "two", c.change: c.to})
+			chmodT(t, filepath.Join(src, c.closed), 0)
+			_, _, err := r.refreshSourceWithoutDeploy("git-app")
+			if want := `Winterflow can't read "` + c.change + `" in the app's source folder, so nothing was changed. Check its owner and permissions and try again.`; err == nil || err.Error() != want {
+				t.Errorf("err = %v", err)
+			}
+			wantIn(t, src, map[string]string{"app.conf": "one", checkoutMarkRel: ""})
+			_ = os.Chmod(filepath.Join(src, c.closed), 0o700)
+			updateSource(t, r)
+			wantIn(t, src, map[string]string{"app.conf": "two", c.change: c.to})
+		})
+	}
+}
+
+// A refused rollback takes back the files only its revision has, and no
+// others, so the next commit does not take them in.
+func TestRefusedRollbackLeavesNoFilesOfItsRevision(t *testing.T) {
+	r, up, src, commit := sourceApp(t, map[string]string{"app.conf": "one", "seed": "x"})
+	dir := filepath.Dir(src)
+	writeFileT(t, dir, "extra.txt", "old")
+	writeFileT(t, dir, "deep/er/extra.txt", "old")
+	writeFileT(t, dir, "turned/extra.txt", "old")
+	writeFileT(t, dir, "user/extra.txt", "old")
+	first, err := gitCommitAll(dir, "extra")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"extra.txt", "deep", "turned", "user/extra.txt"} {
+		_ = os.RemoveAll(filepath.Join(dir, rel))
+	}
+	if _, err := gitCommitAll(dir, "without"); err != nil {
+		t.Fatal(err)
+	}
+	writeFileT(t, dir, "turned", "a file now")
+	commit(map[string]string{"app.conf": "two", "seed": ""})
+	if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err != nil {
+		t.Fatal(err)
+	}
+	writeFileT(t, dir, "user/own.txt", "own")
+	writeFileT(t, src, "seed", "live")
+	if _, err := r.rollbackWithoutDeploy("git-app", first); err == nil {
+		t.Fatal("rolled back")
+	}
+	wantIn(t, dir, map[string]string{"extra.txt": "", "deep": "", "user/extra.txt": "", "user/own.txt": "own", "turned": "a file now"})
+}
+
+// The file being written is made beside its place, which can be on another
+// disk than .git. What a crash left of it goes, and no commit takes it in.
+func TestTempFileOfACutOffUpdateGoes(t *testing.T) {
+	r, _, src, commit := sourceApp(t, map[string]string{"sub/a": "one", "gone/b": "one"})
+	first, _ := readSourceLock(filepath.Dir(src))
+	next := commit(map[string]string{"sub/a": "two", "gone/b": ""})
+	if err := writeCheckoutMark(src, checkoutMark{Base: first.SHA, Tries: []string{next}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{".winterflow-checkout.tmp", "sub/.winterflow-checkout.tmp", "gone/.winterflow-checkout.tmp"} {
+		writeFileT(t, src, rel, "tw")
+	}
+	updateSource(t, r)
+	wantIn(t, src, map[string]string{".winterflow-checkout.tmp": "", "sub/.winterflow-checkout.tmp": "", "sub/a": "two", "gone": ""})
+
+	dir := t.TempDir()
+	if err := gitEnsure(dir); err != nil {
+		t.Fatal(err)
+	}
+	writeFileT(t, dir, "sub/.winterflow-checkout.tmp", "x")
+	head, err := gitCommitAll(dir, "save")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gitTracked(dir, head, "sub/.winterflow-checkout.tmp") {
+		t.Error("the temp file was committed")
+	}
+}
+
+// hookStorer calls blob before a file's content is read, which a checkout
+// does as it writes the file.
+type hookStorer struct {
+	storage.Storer
+	blob func() error
+}
+
+func (s *hookStorer) EncodedObject(typ plumbing.ObjectType, h plumbing.Hash) (plumbing.EncodedObject, error) {
+	if typ == plumbing.BlobObject && s.blob != nil {
+		if err := s.blob(); err != nil {
+			return nil, err
+		}
+	}
+	return s.Storer.EncodedObject(typ, h)
+}
+
+// memSource is a source/ whose clone is in memory; commit stores a tree of
+// files, with no parents.
+func memSource(t *testing.T) (repo *git.Repository, store *hookStorer, src string, commit func(files map[string]string) plumbing.Hash) {
+	t.Helper()
+	src = t.TempDir()
+	if err := os.Mkdir(filepath.Join(src, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store = &hookStorer{Storer: memory.NewStorage()}
+	repo, err := git.Init(store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(o object.Object) plumbing.Hash {
+		enc := store.NewEncodedObject()
+		if err := o.Encode(enc); err != nil {
+			t.Fatal(err)
+		}
+		h, err := store.SetEncodedObject(enc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	var tree func(files map[string]string) plumbing.Hash
+	tree = func(files map[string]string) plumbing.Hash {
+		out, dirs := &object.Tree{}, map[string]map[string]string{}
+		for name, content := range files {
+			if dir, rest, ok := strings.Cut(name, "/"); ok {
+				if dirs[dir] == nil {
+					dirs[dir] = map[string]string{}
+				}
+				dirs[dir][rest] = content
+				continue
+			}
+			enc := store.NewEncodedObject()
+			enc.SetType(plumbing.BlobObject)
+			w, _ := enc.Writer()
+			_, _ = w.Write([]byte(content))
+			_ = w.Close()
+			h, err := store.SetEncodedObject(enc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out.Entries = append(out.Entries, object.TreeEntry{Name: name, Mode: filemode.Regular, Hash: h})
+		}
+		for dir, files := range dirs {
+			out.Entries = append(out.Entries, object.TreeEntry{Name: dir, Mode: filemode.Dir, Hash: tree(files)})
+		}
+		sortEntries(out)
+		return put(out)
+	}
+	return repo, store, src, func(files map[string]string) plumbing.Hash {
+		return put(&object.Commit{Author: *gitAuthor, Committer: *gitAuthor, Message: "x", TreeHash: tree(files)})
+	}
+}
+
+// The app makes a file in the moment its place is to be written.
+func TestSourceUpdateLosesTheRaceForAPlace(t *testing.T) {
+	for _, live := range []string{"data/app.db", "data/app.db/live", "data"} {
+		repo, store, src, commit := memSource(t)
+		first := commit(map[string]string{"a": "one"})
+		if err := repo.Storer.SetReference(plumbing.NewHashReference(plumbing.HEAD, first)); err != nil {
+			t.Fatal(err)
+		}
+		writeFileT(t, src, "a", "one")
+		store.blob = func() error { writeFileT(t, src, live, "live"); return nil }
+		err := checkoutSource(repo, src, commit(map[string]string{"a": "one", "data/app.db": "seed"}), first.String())
+		if want := `The app made "` + live + `" while`; err == nil || !strings.HasPrefix(sourceErr("checkout", err).Error(), want) {
+			t.Errorf("%s: err = %v", live, err)
+		}
+		wantIn(t, src, map[string]string{live: "live"})
+		if left, _ := filepath.Glob(filepath.Join(src, "*", ".winterflow-checkout.tmp")); len(left) != 0 {
+			t.Errorf("left: %v", left)
+		}
+	}
+}
+
+// Random commits, moves cut off at any file, and an app that makes, changes
+// and removes files in between: none of its own files is lost or changed, a
+// refused move changes nothing, and one that went through left the commit.
+func TestSourceMovesAtRandom(t *testing.T) {
+	names := []string{"a", "a/x", "a/y", "a/y/z", "b", "b/x", "c", "c/d/e", "c/d/f", "g"}
+	disk := func(src string) map[string]string {
+		out := map[string]string{}
+		_ = filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+			rel, _ := filepath.Rel(src, p)
+			switch {
+			case err != nil:
+				t.Fatal(err)
+			case rel == ".git":
+				return fs.SkipDir
+			case d.IsDir():
+				out[rel+"/"] = ""
+			default:
+				raw, _ := os.ReadFile(p)
+				out[rel] = string(raw)
+			}
+			return nil
+		})
+		return out
+	}
+	cut := errors.New("cut off")
+	var done, refused, cuts int
+	for seed := range uint64(150) {
+		rnd := rand.New(rand.NewPCG(seed, 1))
+		repo, store, src, commit := memSource(t)
+		random := func() map[string]string {
+			files := map[string]string{}
+			for _, i := range rnd.Perm(len(names)) {
+				name := names[i]
+				if rnd.IntN(2) == 0 || slices.ContainsFunc(slices.Collect(maps.Keys(files)), func(other string) bool {
+					return strings.HasPrefix(other, name+"/") || strings.HasPrefix(name, other+"/")
+				}) {
+					continue
+				}
+				files[name] = []string{"one", "two", "six"}[rnd.IntN(3)]
+			}
+			return files
+		}
+		lock := ""
+		commits := []map[string]string{{}} // those whose files may be there
+		if err := repo.Storer.SetReference(plumbing.NewHashReference(plumbing.HEAD, commit(nil))); err != nil {
+			t.Fatal(err)
+		}
+		own := map[string]string{} // the files that are only the app's
+		var log []string
+		for step := range 12 {
+			for _, name := range slices.Sorted(maps.Keys(own)) { // which the user moves away
+				if rnd.IntN(2) == 0 {
+					_ = os.Remove(filepath.Join(src, name))
+					delete(own, name)
+					log = append(log, "user moves "+name)
+				}
+			}
+			for range rnd.IntN(3) {
+				name := names[rnd.IntN(len(names))]
+				at := filepath.Join(src, name)
+				_, mine := own[name]
+				if info, err := os.Lstat(at); err == nil && (info.IsDir() || mine) {
+					continue
+				} else if err == nil && rnd.IntN(2) == 0 {
+					_ = os.Remove(at)
+					log = append(log, "app removes "+name)
+					continue
+				}
+				content := fmt.Sprintf("live %d", step)
+				if os.MkdirAll(filepath.Dir(at), 0o755) != nil || os.WriteFile(at, []byte(content), 0o644) != nil {
+					continue
+				}
+				log = append(log, "app writes "+name)
+				if !slices.ContainsFunc(commits, func(files map[string]string) bool { _, ok := files[name]; return ok }) {
+					own[name] = content
+				}
+			}
+			target := random()
+			if rnd.IntN(3) == 0 {
+				target = commits[rnd.IntN(len(commits))]
+			}
+			left := rnd.IntN(6)
+			store.blob = func() error {
+				if left--; left < 0 {
+					return cut
+				}
+				return nil
+			}
+			before, hash := disk(src), commit(target)
+			err := checkoutSource(repo, src, hash, lock)
+			after := disk(src)
+			log = append(log, fmt.Sprintf("move to %v: %v", target, err))
+			fail := func(format string, args ...any) {
+				t.Helper()
+				t.Fatalf("seed %d: %s\n%s\nbefore %v\nafter  %v", seed, fmt.Sprintf(format, args...), strings.Join(log, "\n"), before, after)
+			}
+			for name, content := range own {
+				if after[name] != content {
+					fail("lost %s", name)
+				}
+			}
+			switch {
+			case err == nil:
+				done++
+				for name, content := range target {
+					same := !slices.ContainsFunc(commits, func(files map[string]string) bool { _, ok := files[name]; return !ok }) && commits[0][name] == content
+					if after[name] != content && (!same || after[name] == "" && !slices.ContainsFunc(slices.Collect(maps.Keys(after)), func(other string) bool {
+						return after[other] != "" && (strings.HasPrefix(other, name+"/") || strings.HasPrefix(name, other+"/"))
+					})) {
+						fail("%s is %q, want %q", name, after[name], content)
+					}
+				}
+				for name, content := range after {
+					if _, ok := target[name]; !ok && content != "" {
+						if !strings.HasPrefix(content, "live") {
+							fail("%s is not in the commit", name)
+						}
+						own[name] = content // the app's change of a file that is gone upstream
+					}
+				}
+				lock, commits = hash.String(), []map[string]string{target}
+				_ = os.Remove(filepath.Join(src, checkoutMarkRel))
+			case errors.Is(err, cut):
+				cuts++
+				if !slices.ContainsFunc(commits, func(files map[string]string) bool { return maps.Equal(files, target) }) {
+					commits = append(commits, target)
+				}
+			default:
+				refused++
+				if !strings.Contains(err.Error(), "so nothing was changed") || !maps.Equal(before, after) {
+					fail("a refusal changed something")
+				}
+				if !slices.ContainsFunc(slices.Collect(maps.Values(after)), func(content string) bool { return strings.HasPrefix(content, "live") }) {
+					fail("refused with nothing of the app's there")
+				}
+			}
+		}
+	}
+	t.Logf("%d moves done, %d refused, %d cut off", done, refused, cuts)
+	if min(done, refused, cuts) < 100 {
+		t.Error("the moves are not mixed")
+	}
 }

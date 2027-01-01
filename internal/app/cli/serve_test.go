@@ -153,8 +153,18 @@ func TestAnnouncesAreSpaced(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		start := time.Now()
+		var mu sync.Mutex // the calls come from timers
 		var at []time.Duration
-		call := spaced(ctx, 10*time.Second, func() { at = append(at, time.Since(start)) })
+		call := spaced(ctx, 10*time.Second, func() {
+			mu.Lock()
+			defer mu.Unlock()
+			at = append(at, time.Since(start))
+		})
+		called := func() []time.Duration {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.Clone(at)
+		}
 		for range 13 { // at 0 s, 1 s, ... 12 s
 			call()
 			synctest.Wait()
@@ -164,15 +174,15 @@ func TestAnnouncesAreSpaced(t *testing.T) {
 		call() // long after the last one
 		call()
 		time.Sleep(time.Minute)
-		if want := []time.Duration{0, 10 * time.Second, 20 * time.Second, 73 * time.Second, 83 * time.Second}; !slices.Equal(at, want) {
-			t.Errorf("called at %v, want %v", at, want)
+		if want := []time.Duration{0, 10 * time.Second, 20 * time.Second, 73 * time.Second, 83 * time.Second}; !slices.Equal(called(), want) {
+			t.Errorf("called at %v, want %v", called(), want)
 		}
 		call()
 		call()
 		cancel()
 		time.Sleep(time.Minute)
-		if len(at) != 6 {
-			t.Errorf("called %d times, want none after the end", len(at))
+		if n := len(called()); n != 6 {
+			t.Errorf("called %d times, want none after the end", n)
 		}
 	})
 }

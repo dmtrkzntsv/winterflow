@@ -194,10 +194,8 @@ func TestConsoleFailureKeepsAgent(t *testing.T) {
 				return
 			}
 			repair()
-			e.waitFor("the local UI, without a restart", func() bool { return e.info().Enabled })
-			if got := e.problem("console.running"); got != "" {
-				t.Errorf("the problem stayed: %s", got)
-			}
+			// The problem goes just after the UI says that it runs.
+			e.waitFor("the local UI, without a restart", func() bool { return e.info().Enabled && e.problem("console.running") == "" })
 		})
 	}
 }

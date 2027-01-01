@@ -299,7 +299,7 @@ assert_not_contains "dry run, new program: no old name" "$(bash "$INSTALL_SH" --
 # A rerun renames the lines of a kept file. On its own, as above; real
 # reruns are further down.
 eval "$(awk '$0 == "# --- shared: web-port-names ---" {on=1} on {print} on && $0 == "# --- end shared ---" {on=0}' "$INSTALL_SH")"
-for fn in rename_env_line reconcile_web_names render_first_run warn_kept_flags; do
+for fn in web_env_bare web_env_port rename_env_line reconcile_web_names render_first_run warn_kept_flags; do
     eval "$(sed -n "/^${fn}() {\$/,/^}\$/p" "$INSTALL_SH")"
 done
 if declare -F web_env_value render_web_env rename_env_line reconcile_web_names render_first_run warn_kept_flags >/dev/null; then
@@ -325,7 +325,7 @@ if declare -F web_env_value render_web_env rename_env_line reconcile_web_names r
     renamed "old program writes both" 1 "$old" "$both"
     renamed "old program over new names only adds the old" 1 "$new" "$both"
     renamed "new program drops the old" 0 "$both" "$new"
-    renamed "neither name adds nothing" 1 "A=1" "A=1"
+    renamed "new program, neither name adds nothing" 0 "A=1" "A=1"
     renamed "an empty new name takes the old" 0 $'WEB_PORT=\nAPI_PORT=9000' "WEB_PORT=9000"
     renamed "a quoted empty new name takes the old" 0 $'WEB_PORT=""\nAPI_PORT=9000' "WEB_PORT=9000"
     renamed "an empty address stays empty" 0 "API_LISTEN_ADDR=" "WEB_LISTEN_ADDR="
@@ -335,6 +335,16 @@ if declare -F web_env_value render_web_env rename_env_line reconcile_web_names r
     renamed "old program, different values, both get the new one" 1 $'WEB_PORT=9001\nAPI_PORT=9000' \
         "$(printf 'WEB_PORT=9001\n%s\nAPI_PORT=9001' "$port_comment")"
     assert_contains "web names: old program, different values are said" "$(cat "$web_tmp/warn")" "WEB_PORT is kept"
+
+    renamed "values that differ only in quotes and blanks are equal" 0 $'WEB_PORT="9000"\nAPI_PORT= 9000 ' 'WEB_PORT="9000"'
+    [ ! -s "$web_tmp/warn" ] && pass "web names: quotes and blanks are no difference" || fail "web names: quotes and blanks are no difference" "$(cat "$web_tmp/warn")"
+    # systemd accepts blanks before a name.
+    renamed "leading blanks" 0 $' API_PORT=9000\n\t API_LISTEN_ADDR=127.0.0.1\n X=1' $'WEB_PORT=9000\nWEB_LISTEN_ADDR=127.0.0.1\n X=1'
+    renamed "leading blanks, new name wins" 0 $'API_PORT=9000\n  WEB_PORT=9001' "WEB_PORT=9001"
+    # Without a port an older program would listen on a random one.
+    renamed "old program, no port line" 1 "A=1" "$(printf 'A=1\nWEB_PORT=8080\n%s\nAPI_PORT=8080' "$port_comment")"
+    renamed "old program, empty port" 1 $'API_PORT=""\nA=1' "$(printf 'WEB_PORT=8080\n%s\nAPI_PORT=8080\nA=1' "$port_comment")"
+    renamed "new program, empty port" 0 "WEB_PORT=" "WEB_PORT="
 
     printf 'API_PORT=9000\n' > "$web_tmp/mode.env"; chmod 640 "$web_tmp/mode.env"
     before="$(stat -c '%a %u %g %i' "$web_tmp/mode.env")"
@@ -358,6 +368,7 @@ if declare -F web_env_value render_web_env rename_env_line reconcile_web_names r
     assert_contains "first run: loopback" "$o" "http://127.0.0.1:9000/register"
     assert_contains "first run: loopback, only from here" "$o" "on this machine"
     assert_not_contains "first run: loopback, no LAN address" "$o" "192.168.1.5"
+    assert_not_contains "first run: loopback after blanks" "$(first '  WEB_LISTEN_ADDR=127.0.0.1')" "192.168.1.5"
     assert_contains "first run: IPv6 loopback" "$(first WEB_LISTEN_ADDR=::1)" "http://[::1]:8080/register"
     o="$(first WEB_LISTEN_ADDR=10.0.0.9)"
     assert_contains "first run: one address" "$o" "http://10.0.0.9:8080/register"
@@ -405,11 +416,18 @@ while [ \$# -gt 0 ]; do case "\$1" in -o) out="\$2"; shift 2 ;; *) url="\$1"; sh
 cp "$web_tmp/release/\${url##*/}" "\$out" 2>/dev/null
 STUB
     # At a restart the env file is what the program would read.
-    printf '#!/bin/sh\n[ "$1" != --version ] || echo "systemd 255"\n[ "$1" != restart ] || cp "%s" "%s"\nexit 0\n' "$envf" "$web_tmp/at-start.env" > "$bin/systemctl"
+    printf '#!/bin/sh\n[ "$1" != --version ] || echo "systemd 255"\n[ "$1" != restart ] || cp "%s" "%s"\necho "systemctl $*" >> "%s"\nexit 0\n' "$envf" "$web_tmp/at-start.env" "$web_tmp/calls" > "$bin/systemctl"
     printf '#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo x86_64;; esac\n' > "$bin/uname"
     printf '#!/bin/sh\necho 192.168.1.5\n' > "$bin/hostname"
     printf '#!/bin/sh\nexit 2\n' > "$bin/getent"
-    for c in docker chown useradd usermod userdel sleep; do printf '#!/bin/sh\nexit 0\n' > "$bin/$c"; done
+    # These log; rm also refuses anything outside this test's folder.
+    for c in docker userdel; do printf '#!/bin/sh\necho "%s $*" >> "%s"\n[ "$1 $2" != "container inspect" ] || echo %s\nexit 0\n' "$c" "$web_tmp/calls" "'abc123 {\"dev.winterflow.tunnel\":\"t\"}'" > "$bin/$c"; done
+    cat > "$bin/rm" <<STUB
+#!/bin/bash
+for a in "\$@"; do case "\$a" in -*|"$web_tmp"/*) ;; *) echo "rm outside: \$a" >> "$web_tmp/calls"; exit 0 ;; esac; done
+exec /bin/rm "\$@"
+STUB
+    for c in chown useradd usermod sleep; do printf '#!/bin/sh\nexit 0\n' > "$bin/$c"; done
     chmod +x "$bin"/*
     # release old|new|none: what the download gives.
     release() {
@@ -457,6 +475,32 @@ STUB
     [ "$R_STATUS" -ne 0 ] && [ "$(cat "$envf")" = "$before" ] \
         && pass "real: a bad checksum leaves the config alone" || fail "real: a bad checksum leaves the config alone" "status $R_STATUS: $(cat "$envf")"
     release old; real; started "rerun over the old names, old program" "$both_names"
+    printf 'ENCRYPTION_KEY=abc\n' > "$envf"
+    real; started "kept file without a port, old program" "WEB_PORT=8080 API_PORT=8080 "
+
+    # An older program takes port 0 as any free port, on every interface: a
+    # UI that was switched off would come on. Refused before anything changes.
+    for line in WEB_PORT=0 'WEB_PORT="0"' ' WEB_PORT=00' WEB_PORT=000000 WEB_PORT=+0 API_PORT=0; do
+        printf '%s\nENCRYPTION_KEY=abc\n' "$line" > "$envf"; before="$(cat "$envf")"
+        echo installed-before > "$root/usr/local/bin/winterflow"
+        real
+        [ "$R_STATUS" -ne 0 ] && [ "$(cat "$envf")" = "$before" ] && [ ! -e "$web_tmp/at-start.env" ] \
+            && [ "$(cat "$root/usr/local/bin/winterflow")" = installed-before ] \
+            && pass "real: UI off ('$line'), old program refused, nothing changed" \
+            || fail "real: UI off ('$line'), old program refused, nothing changed" "status $R_STATUS: $(cat "$envf") $R_OUT"
+        assert_contains "real: UI off ('$line'): says why" "$R_OUT" "cannot switch the web UI off"
+    done
+    release new; real; started "UI off, new program" "WEB_PORT=0 "
+    assert_contains "real: UI off, new program: says so" "$R_OUT" "switched off"
+
+    # A scratch root never costs this machine anything.
+    mkdir -p "$root/var/log/journal/m.winterflow" "$root/run/log/journal/m.winterflow"
+    : > "$web_tmp/calls"; real --purge --yes
+    [ "$R_STATUS" -eq 0 ] && [ ! -e "$root/etc/winterflow" ] && [ ! -e "$root/var/lib/winterflow" ] && [ ! -e "$root/usr/local/bin/winterflow" ] \
+        && [ ! -e "$root/var/log/journal/m.winterflow" ] && [ ! -e "$root/run/log/journal/m.winterflow" ] \
+        && pass "real --purge: the scratch root is emptied" || fail "real --purge: the scratch root is emptied" "status $R_STATUS: $R_OUT $(find "$root")"
+    o="$(grep -E '^(rm outside|docker rm|userdel|systemctl (disable|stop))' "$web_tmp/calls")"
+    [ -z "$o" ] && pass "real --purge: nothing outside the root removed" || fail "real --purge: nothing outside the root removed" "$o"
 fi
 rm -rf "$web_tmp"
 

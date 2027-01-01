@@ -352,10 +352,11 @@ check_web_names() {
 web_env_value() {
     # web_env_value FILE NEW OLD -> NEW's value in FILE, else OLD's. The last
     # line wins; an empty value, quoted or not, counts as unset, as in the API.
+    # systemd accepts blanks before a name, so they are skipped.
     local v
-    v="$(sed -n "s/^$2=//p" "$1" | tail -n 1)"
+    v="$(sed -n "s/^[[:space:]]*$2=//p" "$1" | tail -n 1)"
     case "${v//[[:space:]]/}" in
-        ''|'""'|"''") v="$(sed -n "s/^$3=//p" "$1" | tail -n 1)" ;;
+        ''|'""'|"''") v="$(sed -n "s/^[[:space:]]*$3=//p" "$1" | tail -n 1)" ;;
     esac
     printf '%s' "$v"
 }

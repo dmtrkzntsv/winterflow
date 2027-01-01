@@ -73,8 +73,10 @@
 
 set -euo pipefail
 
-# WF_INSTALL_ROOT prefixes every path below, so tests can run the installer
-# against a scratch directory. Unset in real use.
+# WF_INSTALL_ROOT prefixes the paths of the installation (not Docker's own),
+# so tests can run the installer against a scratch directory. --uninstall and
+# --purge then remove nothing outside it: no service, container or user.
+# Unset in real use.
 INSTALL_ROOT="${WF_INSTALL_ROOT:-}"
 
 SERVICE_NAME="winterflow"
@@ -567,10 +569,11 @@ check_web_names() {
 web_env_value() {
     # web_env_value FILE NEW OLD -> NEW's value in FILE, else OLD's. The last
     # line wins; an empty value, quoted or not, counts as unset, as in the API.
+    # systemd accepts blanks before a name, so they are skipped.
     local v
-    v="$(sed -n "s/^$2=//p" "$1" | tail -n 1)"
+    v="$(sed -n "s/^[[:space:]]*$2=//p" "$1" | tail -n 1)"
     case "${v//[[:space:]]/}" in
-        ''|'""'|"''") v="$(sed -n "s/^$3=//p" "$1" | tail -n 1)" ;;
+        ''|'""'|"''") v="$(sed -n "s/^[[:space:]]*$3=//p" "$1" | tail -n 1)" ;;
     esac
     printf '%s' "$v"
 }
@@ -585,26 +588,55 @@ render_web_env() {
 }
 # --- end shared ---
 
+web_env_bare() {
+    # web_env_bare VALUE -> without quotes and blanks, as the service reads it.
+    printf '%s' "$1" | tr -d "\"'[:space:]"
+}
+
+web_env_port() {
+    # web_env_port FILE -> the port the service uses, 0 for none. An absent
+    # or unusable one is 8080 for the service too.
+    local port
+    port="$(web_env_bare "$(web_env_value "$1" WEB_PORT API_PORT)")"
+    # However 0 is spelled, the service reads it as 0.
+    ! [[ "$port" =~ ^[+-]?0+$ ]] || port=0
+    if ! [[ "$port" =~ ^[0-9]{1,5}$ ]] || [ "$((10#$port))" -gt 65535 ]; then port=8080; fi
+    printf '%s' "$((10#$port))"
+}
+
+refuse_web_off() {
+    # refuse_web_off FILE: WEB_PORT=0 switches the web UI off. An older
+    # program takes 0 as any free port, on every interface, so it would
+    # switch the UI on.
+    [ "$WEB_OLD_NAMES" -eq 1 ] && [ -f "$1" ] && [ "$(web_env_port "$1")" -eq 0 ] || return 0
+    die "${1} switches the web UI off (WEB_PORT=0), but this release cannot switch the web UI off: it would listen on a random port. Winterflow was not changed. Install a newer release, or set WEB_PORT there to a port from 1 to 65535, and rerun."
+}
+
 rename_env_line() {
-    # rename_env_line FILE NEW OLD: in a kept env file OLD's line becomes
-    # NEW, in place and with its value. When both are set NEW wins, as in the
-    # API. For an older program OLD stays too, with the same value;
-    # otherwise it goes.
-    local f="$1" new="$2" old="$3" v prev tmp
-    grep -qE "^(${new}|${old})=" "$f" || return 0
+    # rename_env_line FILE NEW OLD [DEFAULT]: in a kept env file OLD's line
+    # becomes NEW, in place and with its value. When both are set NEW wins, as
+    # in the API. For an older program OLD stays too, with the same value;
+    # otherwise it goes. DEFAULT is written for an older program when the
+    # file has no value.
+    local f="$1" new="$2" old="$3" default="" v prev tmp
+    [ "$WEB_OLD_NAMES" -eq 0 ] || default="${4:-}"
+    [ -n "$default" ] || grep -qE "^[[:space:]]*(${new}|${old})=" "$f" || return 0
     v="$(web_env_value "$f" "$new" "$old")"
     prev="$(web_env_value "$f" "$old" "$new")"
-    [ "$v" = "$prev" ] || warn "${f} sets ${new} and ${old} to different values: ${new} is kept"
+    [ "$(web_env_bare "$v")" = "$(web_env_bare "$prev")" ] || warn "${f} sets ${new} and ${old} to different values: ${new} is kept"
+    [ -n "$(web_env_bare "$v")" ] || v="${default:-$v}"
     tmp="$(mktemp "${f}.XXXXXX")" || die "cannot write next to ${f}"
     WF_LINES="$(render_web_env "$new" "$old" "$v")" WF_COMMENT="$(web_compat_comment "$new")" \
         awk -v new="${new}=" -v old="${old}=" '
         $0 == ENVIRON["WF_COMMENT"] { next }
-        index($0, new) == 1 || index($0, old) == 1 {
+        { line = $0; sub(/^[ \t]+/, "", line) }
+        index(line, new) == 1 || index(line, old) == 1 {
             if (!done) print ENVIRON["WF_LINES"]
             done = 1
             next
         }
         { print }
+        END { if (!done) print ENVIRON["WF_LINES"] }
     ' "$f" > "$tmp" || { rm -f "$tmp"; die "cannot rewrite ${f}"; }
     if cmp -s "$tmp" "$f"; then
         rm -f "$tmp"
@@ -613,11 +645,12 @@ rename_env_line() {
     # Written in place: the file keeps its mode and owner.
     cat "$tmp" > "$f"
     rm -f "$tmp"
-    log "Updated ${new} in ${f} (value kept)"
+    log "Updated ${new} in ${f}"
 }
 
 reconcile_web_names() {
-    rename_env_line "$1" WEB_PORT API_PORT
+    # Without a port an older program would listen on a random one.
+    rename_env_line "$1" WEB_PORT API_PORT 8080
     rename_env_line "$1" WEB_LISTEN_ADDR API_LISTEN_ADDR
 }
 
@@ -747,15 +780,18 @@ WantedBy=multi-user.target
 EOF
 }
 
+on_host() {
+    # on_host COMMAND...: a removal outside INSTALL_ROOT, so not done with one.
+    [ -n "$INSTALL_ROOT" ] || "$@"
+}
+
 render_first_run() {
     # render_first_run FILE LAN_IP -> where to open the web UI. Read from the
     # env file: a kept one may have another port than this run's options.
     local port addr host
-    port="$(web_env_value "$1" WEB_PORT API_PORT | tr -d "\"'[:space:]")"
-    addr="$(web_env_value "$1" WEB_LISTEN_ADDR API_LISTEN_ADDR | tr -d "\"'[:space:]")"
-    # An unusable port is 8080 for the service too.
-    if ! [[ "$port" =~ ^[0-9]{1,5}$ ]] || [ "$((10#$port))" -gt 65535 ]; then port=8080; fi
-    if [ "$((10#$port))" -eq 0 ]; then
+    port="$(web_env_port "$1")"
+    addr="$(web_env_bare "$(web_env_value "$1" WEB_LISTEN_ADDR API_LISTEN_ADDR)")"
+    if [ "$port" -eq 0 ]; then
         echo "The web UI is switched off (WEB_PORT=0 in ${1})."
         return 0
     fi
@@ -831,7 +867,7 @@ main() {
         if [ "$DRY_RUN" -eq 1 ]; then
             log "Dry run: would stop and remove the ${SERVICE_NAME} service and binary, changing nothing now."
             [ "$PURGE" -eq 0 ] || echo "Would also delete ${CONFIG_DIR}, ${DATA_DIR}, the logs and the service user."
-            remove_connector || true
+            on_host remove_connector || true
             exit 0
         fi
         if [ "$PURGE" -eq 1 ]; then
@@ -847,8 +883,8 @@ main() {
             confirm "Purge everything?" || die "aborted"
         fi
         log "Uninstalling ${SERVICE_NAME} service"
-        systemctl disable --now "$SERVICE_NAME" 2>/dev/null || true
-        remove_connector || true # it has said why
+        on_host systemctl disable --now "$SERVICE_NAME" 2>/dev/null || true
+        on_host remove_connector || true # it has said why
         rm -f "$UNIT_FILE" "$BINARY_DEST"
         systemctl daemon-reload
         log "Removed service and binary."
@@ -856,10 +892,10 @@ main() {
             # Drop the dedicated journal namespace: config, its journald instance,
             # and the on-disk journal files.
             rm -f "$JOURNAL_CONF"
-            systemctl stop "systemd-journald@${JOURNAL_NAMESPACE}.service" 2>/dev/null || true
-            rm -rf /var/log/journal/*."${JOURNAL_NAMESPACE}" /run/log/journal/*."${JOURNAL_NAMESPACE}"
+            on_host systemctl stop "systemd-journald@${JOURNAL_NAMESPACE}.service" 2>/dev/null || true
+            rm -rf "${INSTALL_ROOT}/var/log/journal"/*."${JOURNAL_NAMESPACE}" "${INSTALL_ROOT}/run/log/journal"/*."${JOURNAL_NAMESPACE}"
             rm -rf "$CONFIG_DIR" "$DATA_DIR"
-            if id "$SERVICE_USER" >/dev/null 2>&1; then
+            if [ -z "$INSTALL_ROOT" ] && id "$SERVICE_USER" >/dev/null 2>&1; then
                 # Only reap a dedicated service account. If the service was
                 # installed to run as a real login user (uid >= 1000, or the
                 # account running sudo), deleting it would take the human with it.
@@ -957,6 +993,7 @@ main() {
     fi
     [ -x "$BINARY_SRC" ] || die "binary is not executable: ${BINARY_SRC}"
     check_web_names "$BINARY_SRC"
+    refuse_web_off "$ENV_FILE"
 
     # --- Port -----------------------------------------------------------------
 

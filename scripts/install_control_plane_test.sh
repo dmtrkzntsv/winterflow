@@ -290,6 +290,12 @@ port_of() {
 }
 [ "$(port_of $'API_PORT=8181\nWEB_PORT=8383')" = 8383 ] && pass "state: the new port name wins" || fail "state: the new port name wins" "$(port_of $'API_PORT=8181\nWEB_PORT=8383')"
 [ "$(port_of $'WEB_PORT=\nAPI_PORT=8181')" = 8181 ] && pass "state: an empty new name takes the old" || fail "state: an empty new name takes the old" "$(port_of $'WEB_PORT=\nAPI_PORT=8181')"
+[ "$(port_of '  API_PORT=8181')" = 8181 ] && pass "state: leading blanks" || fail "state: leading blanks" "$(port_of '  API_PORT=8181')"
+# 0 would be a random port to an older API: refused before any download.
+for l in WEB_PORT=0 API_PORT=0 WEB_PORT=00; do
+    printf '%s\n' "$l" > "$ports/etc/winterflow/control-plane.env"
+    o="$(WF_INSTALL_ROOT="$ports" bash "$SCRIPT" --dry-run 2>&1)" && fail "state: $l refused" "exit 0" || assert_contains "state: $l refused" "$o" "invalid API port"
+done
 [ "$(port_of A=1)" = 8080 ] && pass "state: no port is the default" || fail "state: no port is the default" "$(port_of A=1)"
 assert_contains "rerun keeps settings: hub addr" "$out_rerun" "HUB_PUBLIC_ADDR=hub-kept.example.com:50052"
 assert_contains "rerun keeps settings: redis bind" "$out_rerun" "bind 127.0.0.1 10.0.0.9"

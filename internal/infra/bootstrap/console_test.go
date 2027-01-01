@@ -398,6 +398,28 @@ func TestPartlyDamagedDatabaseIsSetAside(t *testing.T) {
 	}
 }
 
+// A sound database that something else still has open, such as what a panic left
+// behind, is not taken for a damaged one.
+func TestDatabaseInUseIsNotSetAside(t *testing.T) {
+	in, path := testConsole(t, "srv-1")
+	deps, stop := startConsole(t, in)
+	session, err := deps.Authn.IssueSession(context.Background(), deps.Console.UserID, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BootstrapConsole(t.Context(), membus.NewBus(in.Log), in); err == nil || sqlite.Corrupt(err) {
+		t.Errorf("opened twice: %v, want an error that is not damage", err)
+	}
+	if _, err := os.Stat(path + ".broken"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("set aside: %v", err)
+	}
+	stop()
+	deps, _ = startConsole(t, in)
+	if _, err := deps.Authn.Authenticate(context.Background(), session); err != nil {
+		t.Errorf("the session is gone: %v", err)
+	}
+}
+
 // TestConsoleGoroutinesAreGuarded: whatever can run in the local UI's core starts
 // its goroutines through pkg/guard. An unguarded one ends the agent when it
 // panics.

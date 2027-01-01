@@ -7,11 +7,17 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppsContext, type AppsContextValue } from "@/context/apps-context-base";
 import type { Docker } from "@/context/use-docker";
 import { DomainDialog } from "@/components/domain-dialog";
+import type { CloudflareConnection } from "@/lib/cloudflare";
 import type { Domain, DomainTLS } from "@/lib/domains";
 import { DomainsSettings } from "@/pages/settings-domains";
+import { connection, notConnected, publication } from "@/test/cloudflare";
 
 // Links point into the active server's scope (/server/:id/...).
-vi.mock("@/context/use-servers", () => ({ useServers: () => ({ activeServerId: "srv-1" }) }));
+const servers = vi.hoisted(() => ({ activeServerId: "srv-1", activeServer: { id: "srv-1", features: { tunnel: true } } }));
+vi.mock("@/context/use-servers", () => ({ useServers: () => servers }));
+
+const account = vi.hoisted(() => ({ connection: null as CloudflareConnection | null, error: "", reload: () => Promise.resolve() }));
+vi.mock("@/hooks/use-cloudflare-account", () => ({ useCloudflareAccount: () => account }));
 
 const toastError = vi.hoisted(() => vi.fn());
 const toastSuccess = vi.hoisted(() => vi.fn());
@@ -79,6 +85,88 @@ describe("DomainsSettings", () => {
     toastError.mockReset();
     toastSuccess.mockReset();
     toastWarning.mockReset();
+    account.connection = null;
+    servers.activeServer.features.tunnel = true;
+  });
+
+  const zoneRow = async (name: string) => (await screen.findByText(name)).closest("li")!;
+
+  it("lists the connected account's domains with the server's own, labelled and read-only", async () => {
+    account.connection = connection({
+      zones: [
+        { id: "z1", name: "example.org", status: "active" },
+        { id: "z2", name: "pending.example", status: "pending" },
+      ],
+      publications: [
+        publication({ hostname: "shop.example.org", app_id: "a1", server_id: "srv-1" }),
+        publication({ hostname: "example.org", app_id: "a1", server_id: "srv-1" }),
+        publication({ hostname: "blog.example.org", app_id: "a2", server_id: "srv-2" }),
+      ],
+    });
+    renderPage(fakeDocker());
+    await screen.findByText("*.twillingate.app");
+    expect(screen.getAllByRole("list", { name: "Domains" })).toHaveLength(1);
+    const org = within(await zoneRow("example.org"));
+    expect(org.getByText("Cloudflare")).toBeInTheDocument();
+    expect(org.getByText("HTTPS by Cloudflare, through the tunnel")).toBeInTheDocument();
+    // Two addresses of one app count once; another server's app is not named.
+    expect(org.getByText(/1 app:/)).toBeInTheDocument();
+    expect(org.getByRole("link", { name: "Shop" })).toHaveAttribute("href", "/server/srv-1/app/a1");
+    expect(org.queryByRole("button")).not.toBeInTheDocument();
+    expect(within(await zoneRow("pending.example")).getByText(/Not active at Cloudflare yet/)).toBeInTheDocument();
+    expect(within(await zoneRow("*.twillingate.app")).queryByText("Cloudflare")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Cloudflare settings" })).toBeInTheDocument();
+  });
+
+  it("lists them while ingress is off, without the server's own", () => {
+    account.connection = connection({ publications: [] });
+    const docker = fakeDocker();
+    renderPage(docker, false);
+    expect(within(screen.getByRole("list", { name: "Domains" })).getAllByRole("listitem")).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: /Add domain/ })).not.toBeInTheDocument();
+    expect(docker.listDomains).not.toHaveBeenCalled();
+  });
+
+  it("lists them when the server's own can't be loaded", async () => {
+    account.connection = connection({ publications: [] });
+    renderPage(fakeDocker({ listDomains: vi.fn().mockRejectedValue(new Error("agent offline")) }));
+    expect(await screen.findByText("Couldn't load domains.")).toBeInTheDocument();
+    expect(screen.getByText("example.org")).toBeInTheDocument();
+  });
+
+  it("says when Cloudflare refuses the access", () => {
+    account.connection = connection({ state: "unauthorized", publications: [] });
+    renderPage(fakeDocker(), false);
+    expect(screen.getByText(/no longer accepts Winterflow's access/)).toBeInTheDocument();
+  });
+
+  it.each([
+    ["no account is connected", notConnected(), true],
+    ["the account is being disconnected", connection({ state: "disconnecting" }), true],
+    ["the server can't run a tunnel", connection({ publications: [] }), false],
+  ])("lists none when %s", (_, answer, tunnel) => {
+    account.connection = answer;
+    servers.activeServer.features.tunnel = tunnel;
+    renderPage(fakeDocker(), false);
+    expect(screen.queryByText("Your domains")).not.toBeInTheDocument();
+  });
+
+  it("names an app under the closest domain, and no address on its way out", () => {
+    account.connection = connection({
+      zones: [
+        { id: "z1", name: "example.com", status: "active" },
+        { id: "z2", name: "eu.example.com", status: "active" },
+      ],
+      publications: [
+        publication({ hostname: "shop.eu.example.com", app_id: "a1", server_id: "srv-1" }),
+        publication({ hostname: "blog.example.com", app_id: "a2", server_id: "srv-1", status: "removing" }),
+      ],
+    });
+    // A server that publishes lists them even if its agent no longer says it can.
+    servers.activeServer.features.tunnel = false;
+    renderPage(fakeDocker(), false);
+    expect(within(screen.getByText("eu.example.com").closest("li")!).getByRole("link", { name: "Shop" })).toBeInTheDocument();
+    expect(within(screen.getByText("example.com").closest("li")!).getByText("Not used")).toBeInTheDocument();
   });
 
   it("lists names, HTTPS in plain words, expiry only when it matters, and the apps using each", async () => {

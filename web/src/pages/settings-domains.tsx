@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Globe, Plus } from "lucide-react";
+import { Link } from "react-router-dom";
 import { toast } from "sonner";
 
 import { AppLinks } from "@/components/app-links";
@@ -11,13 +12,18 @@ import { PageHeader } from "@/components/page-header";
 import { RowMenu } from "@/components/row-menu";
 import { Row, RowList, Section } from "@/components/section";
 import { StatusDot } from "@/components/status";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useApps } from "@/context/use-apps";
 import type { Docker, DomainCreated } from "@/context/use-docker";
+import { useServers } from "@/context/use-servers";
+import { useCloudflareAccount } from "@/hooks/use-cloudflare-account";
 import { useNow } from "@/hooks/use-now";
 import { useConfirmTarget } from "@/hooks/use-confirm-target";
+import { serverCloudflareDomains } from "@/lib/cloudflare-domains";
 import { expiryNote, TLS_MODES, type Domain } from "@/lib/domains";
 import { returnFocusTo } from "@/lib/focus";
+import { settingsPath } from "@/lib/routes";
 
 const byName = (a: Domain, b: Domain) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 
@@ -37,10 +43,17 @@ function toastResult(done: string, warnings: string[]) {
 // DomainsSettings is Settings → Server → Domains: the ingress settings
 // (top), then the names apps on this server may use, each with its HTTPS
 // state, its certificate's end when it is near or past, and the apps using
-// it. Add, edit and remove from here. The list is there only while ingress
-// is on (listed).
+// it. Add, edit and remove from here; these are listed only while ingress is
+// on (listed). The connected Cloudflare account's domains share the list,
+// labelled and read-only, ingress or not: a tunnel needs none.
 export function DomainsSettings({ docker, top, listed = true }: { docker: Docker; top?: ReactNode; listed?: boolean }) {
   const { apps } = useApps();
+  const { activeServer, activeServerId } = useServers();
+  const { connection } = useCloudflareAccount();
+  const fromCloudflare = useMemo(
+    () => serverCloudflareDomains(connection, activeServerId, Boolean(activeServer?.features?.tunnel)),
+    [connection, activeServerId, activeServer],
+  );
   // Certificates run out while the page stays open: the notes follow the clock.
   const now = useNow();
   const [items, setItems] = useState<Domain[] | null>(null);
@@ -96,13 +109,11 @@ export function DomainsSettings({ docker, top, listed = true }: { docker: Docker
     setDialogOpen(true);
   };
 
-  const list = items === null ? (
-    <ListPlaceholder loading={loading} failed="Couldn't load domains." onRetry={() => void load()} />
-  ) : items.length === 0 ? (
-    <EmptyState icon={Globe} title="No domains yet. Add one, like *.example.com, before giving an app an address." />
-  ) : (
+  // What the list holds of this server's own domains: none while ingress is off.
+  const own = listed ? (items ?? []) : [];
+  const rows = own.length + fromCloudflare.length > 0 ? (
     <RowList label="Domains">
-      {items.map((d) => {
+      {own.map((d) => {
         const note = expiryNote(d, new Date(now));
         return (
           <Row
@@ -143,8 +154,47 @@ export function DomainsSettings({ docker, top, listed = true }: { docker: Docker
           />
         );
       })}
+      {fromCloudflare.map((d) => (
+        <Row
+          key={`cloudflare/`}
+          title={
+            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="whitespace-normal font-mono [overflow-wrap:anywhere]">{d.name}</span>
+              <Badge variant="secondary">Cloudflare</Badge>
+            </span>
+          }
+          description={
+            <span className="whitespace-normal">
+              {d.active ? "HTTPS by Cloudflare, through the tunnel" : "Not active at Cloudflare yet, so nothing can be published on it."}
+            </span>
+          }
+          meta={<AppLinks ids={d.apps} names={names} />}
+        />
+      ))}
     </RowList>
+  ) : null;
+  const list = (
+    <div className="space-y-3">
+      {listed && items === null ? (
+        <ListPlaceholder loading={loading} failed="Couldn't load domains." onRetry={() => void load()} />
+      ) : null}
+      {rows ?? (items !== null ? (
+        <EmptyState icon={Globe} title="No domains yet. Add one, like *.example.com, before giving an app an address." />
+      ) : null)}
+    </div>
   );
+  const note =
+    fromCloudflare.length > 0 ? (
+      <>
+        {connection?.state === "unauthorized"
+          ? "Cloudflare no longer accepts Winterflow's access, so nothing new can be published on its domains. Connect again in "
+          : "Those labelled Cloudflare come from the connected account. Manage them in "}
+        <Link to={settingsPath("cloudflare")} className="font-medium text-foreground underline underline-offset-4">
+          Cloudflare settings
+        </Link>
+        .
+      </>
+    ) : undefined;
 
   const deleteApps = removal.target?.apps ?? [];
 
@@ -162,7 +212,11 @@ export function DomainsSettings({ docker, top, listed = true }: { docker: Docker
         }
       />
       {top}
-      {!listed ? null : top ? <Section title="Your domains">{list}</Section> : list}
+      {!listed && fromCloudflare.length === 0 ? null : (
+        <Section title="Your domains" description={note}>
+          {list}
+        </Section>
+      )}
       <DomainDialog
         key={dialogKey}
         docker={docker}

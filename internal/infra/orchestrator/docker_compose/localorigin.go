@@ -1,6 +1,7 @@
 package dockercompose
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -52,10 +54,12 @@ type cloudOwned struct {
 // tunnelAddress is a hostname published through the Cloudflare tunnel and where
 // it leads.
 type tunnelAddress struct {
-	host, expose string
-	upstream     int
+	host, expose, via string
+	upstream          int
 }
 
+// readCloudOwned fails for a configuration that could be read in two ways
+// (checkKeys): what is checked here would not be what the agent reads later.
 func readCloudOwned(config []byte) (own cloudOwned, err error) {
 	var cfg *struct {
 		Instance *json.RawMessage `json:"instance"`
@@ -66,6 +70,9 @@ func readCloudOwned(config []byte) (own cloudOwned, err error) {
 	if cfg == nil {
 		return own, errors.New("the configuration is empty")
 	}
+	if err := checkKeys(json.NewDecoder(bytes.NewReader(config))); err != nil {
+		return own, err
+	}
 	own.instance = cfg.Instance != nil
 	ing, err := model.ParseIngress(config)
 	if err != nil || ing == nil {
@@ -74,45 +81,167 @@ func readCloudOwned(config []byte) (own cloudOwned, err error) {
 	for _, d := range ing.Domains {
 		// Another via than the tunnel's is from a newer cloud, and its too.
 		if d.Via != "" {
-			own.tunnel = append(own.tunnel, tunnelAddress{strings.ToLower(d.Domain), d.Expose, d.UpstreamPort})
+			own.tunnel = append(own.tunnel, tunnelAddress{strings.ToLower(d.Domain), d.Expose, d.Via, d.UpstreamPort})
 		}
 	}
 	slices.SortFunc(own.tunnel, func(a, b tunnelAddress) int {
-		return cmp.Or(cmp.Compare(a.host, b.host), cmp.Compare(a.expose, b.expose), cmp.Compare(a.upstream, b.upstream))
+		return cmp.Or(cmp.Compare(a.host, b.host), cmp.Compare(a.expose, b.expose), cmp.Compare(a.via, b.via), cmp.Compare(a.upstream, b.upstream))
 	})
 	return own, nil
+}
+
+// configKeys are the names the agent reads in an app's configuration, by
+// foldKey.
+var configKeys = func() map[string]string {
+	keys := map[string]string{}
+	for _, key := range []string{
+		"name", "files", "variables", "source", "instance", "template_id", "ports", "backups", "ingress",
+		"domains", "redirects", "domain", "expose", "upstream_port", "ssl", "via", "path", "to", "code",
+		"host", "pinned",
+	} {
+		keys[foldKey(key)] = key
+	}
+	return keys
+}()
+
+// foldKey is the same for two keys that Go's decoder takes for one field of a
+// struct (strings.EqualFold).
+func foldKey(key string) string {
+	return strings.Map(func(r rune) rune {
+		least := r
+		for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+			least = min(least, next)
+		}
+		return least
+	}, key)
+}
+
+// checkKeys refuses the next value of dec when an object in it, at any depth,
+// has two keys that differ at most in letter case, or spells a key of
+// configKeys in another case. A struct takes any case, merges two objects and
+// lets the last key win; a map takes the exact key and keeps the last one. The
+// agent reads and rewrites a configuration both ways, and a rewrite sorts the
+// keys, so such a one means something else once it is stored. json.Unmarshal
+// has read the value before, which bounds its depth.
+func checkKeys(dec *json.Decoder) error {
+	open, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	switch open {
+	case json.Delim('['):
+		for dec.More() {
+			if err := checkKeys(dec); err != nil {
+				return err
+			}
+		}
+	case json.Delim('{'):
+		seen := map[string]bool{}
+		for dec.More() {
+			token, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, _ := token.(string)
+			fold := foldKey(key)
+			if seen[fold] {
+				return fmt.Errorf("the key %q is there twice", key)
+			}
+			seen[fold] = true
+			if name, ok := configKeys[fold]; ok && name != key {
+				return fmt.Errorf("the key %q is not spelled %q", key, name)
+			}
+			if err := checkKeys(dec); err != nil {
+				return err
+			}
+		}
+	default:
+		return nil
+	}
+	_, err = dec.Token() // the closing bracket
+	return err
+}
+
+// lowerTunnelHosts is config with its tunnel hostnames in lower case, the only
+// spelling the tunnel report and the ingress take.
+func lowerTunnelHosts(config []byte, ing *model.Ingress) ([]byte, error) {
+	if !slices.ContainsFunc(ing.Domains, func(d model.IngressDomain) bool {
+		return d.Via != "" && d.Domain != strings.ToLower(d.Domain)
+	}) {
+		return config, nil
+	}
+	// Raw values, so that everything else stays as it was sent.
+	var cfg, ingress map[string]json.RawMessage
+	var domains []map[string]json.RawMessage
+	err := json.Unmarshal(config, &cfg)
+	if err == nil {
+		err = json.Unmarshal(cfg["ingress"], &ingress)
+	}
+	if err == nil {
+		err = json.Unmarshal(ingress["domains"], &domains)
+	}
+	if err != nil {
+		return nil, err
+	}
+	set := func(in map[string]json.RawMessage, key string, value any) {
+		raw, e := json.Marshal(value)
+		in[key], err = raw, errors.Join(err, e)
+	}
+	for i, d := range ing.Domains {
+		if d.Via != "" {
+			set(domains[i], "domain", strings.ToLower(d.Domain))
+		}
+	}
+	set(ingress, "domains", domains)
+	set(cfg, "ingress", ingress)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(cfg)
+}
+
+// storedCloudOwned is what the cloud owns of the app as it is stored, and its
+// configuration; nothing for an app that is not there. The error is for the
+// user.
+func (r *Repository) storedCloudOwned(appID string) (own cloudOwned, config []byte, err error) {
+	if err := r.CheckAppsFolder(); err != nil {
+		return own, nil, err
+	}
+	dir := r.appDataDir(appID)
+	stored, err := appStored(dir)
+	if err == nil && !stored {
+		return own, nil, nil
+	}
+	if err == nil {
+		config, err = os.ReadFile(filepath.Join(dir, configRel))
+	}
+	if err == nil {
+		own, err = readCloudOwned(config)
+	}
+	if err != nil {
+		return cloudOwned{}, nil, r.localUnreadable(appID, err)
+	}
+	return own, config, nil
+}
+
+func (r *Repository) localUnreadable(appID string, err error) error {
+	r.log.Warn("refused a change from the local UI: the app's configuration can't be read", "app_id", appID, "error", err)
+	return errLocalUnreadable
 }
 
 // checkLocal refuses a change asked for in the local UI that would change what
 // the cloud owns. next is the app as it would be: what a save carries, or the
 // version a rollback brings back. The caller holds the app's operation lock and
 // has touched nothing yet. A configuration that can't be read refuses too: what
-// it holds is not known.
+// it holds is not known. Of a save it may put next's tunnel hostnames in lower
+// case.
 func (r *Repository) checkLocal(ctx context.Context, appID string, op localOp, next *command.AppPayload) error {
 	if !command.IsLocalOrigin(ctx) {
 		return nil
 	}
-	if err := r.CheckAppsFolder(); err != nil {
-		return err
-	}
-	dir := r.appDataDir(appID)
-	unreadable := func(err error) error {
-		r.log.Warn("refused a change from the local UI: the app's configuration can't be read", "app_id", appID, "error", err)
-		return errLocalUnreadable
-	}
-	stored, err := appStored(dir)
+	now, config, err := r.storedCloudOwned(appID)
 	if err != nil {
-		return unreadable(err)
-	}
-	var now cloudOwned
-	var config []byte
-	if stored {
-		if config, err = os.ReadFile(filepath.Join(dir, configRel)); err == nil {
-			now, err = readCloudOwned(config)
-		}
-		if err != nil {
-			return unreadable(err)
-		}
+		return err
 	}
 	// The spec lets an app made from a template start, stop, restart and back
 	// up. An update is in neither of its lists, so it is refused with the rest.
@@ -127,15 +256,37 @@ func (r *Repository) checkLocal(ctx context.Context, appID string, op localOp, n
 	}
 	then, err := readCloudOwned(next.Config)
 	if err != nil {
-		return unreadable(err)
+		return r.localUnreadable(appID, err)
 	}
 	if then.instance || !slices.Equal(now.tunnel, then.tunnel) {
 		return errCloudOwned
 	}
-	if len(now.tunnel) == 0 {
+	if op != localSave {
 		return nil
 	}
-	return checkTunnelPins(now.tunnel, config, next.Config)
+	if len(now.tunnel) > 0 {
+		if err := checkTunnelPins(now.tunnel, config, next.Config); err != nil {
+			return err
+		}
+	}
+	// A routing that the rules refuse would take the app out of the tunnel
+	// report. A cloud's save was checked by its API.
+	ing, err := model.ParseIngress(next.Config)
+	if err != nil || ing == nil {
+		return err
+	}
+	lowered, err := lowerTunnelHosts(next.Config, ing)
+	if err != nil {
+		return r.localUnreadable(appID, err)
+	}
+	if ing, err = model.ParseIngress(lowered); err != nil {
+		return err
+	}
+	if err := ing.Validate(); err != nil {
+		return fmt.Errorf("%w: %v", model.ErrIngressInvalid, err)
+	}
+	next.Config = lowered
+	return nil
 }
 
 // checkTunnelPins refuses a save that moves an address to another host port by
@@ -218,7 +369,11 @@ func (r *Repository) CheckLocalDelete(ctx context.Context, appID string) error {
 
 // CheckLocalRestore refuses a restore from the local UI that would bring back
 // an old configuration of an app, around every check above: of a backup whose
-// bind mounts cover the agent's own files.
+// bind mounts cover the agent's own files. It is against accidents, not a
+// barrier: whoever signs in to the local UI may save any compose file, and so
+// can mount Winterflow's folder anyway. Two ways around it are known and left: a
+// named volume whose driver_opts bind a folder, and a save between this check
+// and the scheduler's run.
 func (r *Repository) CheckLocalRestore(ctx context.Context, appID, backup string) error {
 	if !command.IsLocalOrigin(ctx) {
 		return nil

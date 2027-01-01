@@ -3,7 +3,9 @@ package dockercompose
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -525,5 +527,212 @@ func TestLocalRestoreOfOwnFiles(t *testing.T) {
 	}
 	if err := r.CheckLocalRestore(localCtx(), "app-1", "database"); err != nil {
 		t.Errorf("a volume: %v", err)
+	}
+}
+
+// crooked are configurations that Go's decoder reads in one way as sent and in
+// another once their keys were sorted again, or that the agent's own readers
+// (by a struct, by a map) do not agree on. reads is what the stored one gives:
+// its tunnel hostnames, and "marker".
+var crooked = map[string]struct{ config, reads string }{
+	"another ingress":     {`{"name":"app-1",FILES,"ingress":{"domains":[EVIL]},"Ingress":{"domains":[SHOP]}}`, "evil.example.com"},
+	"ingress null":        {`{"name":"app-1",FILES,"ingress":null,"Ingress":{"domains":[SHOP]}}`, ""},
+	"ingress twice":       {`{"name":"app-1",FILES,"ingress":{"domains":[SHOP]},"ingress":{"redirects":[]}}`, ""},
+	"marker":              {`{"name":"app-1",FILES,"ingress":{"domains":[SHOP]},"instance":{"key":"k"},"Instance":null}`, "shop.example.com marker"},
+	"marker, other s":     {`{"name":"app-1",FILES,"ingress":{"domains":[SHOP]},"instance":{"key":"k"},"inſtance":null}`, "shop.example.com"},
+	"in a domain":         {`{"name":"app-1",FILES,"ingress":{"domains":[{"domain":"evil.example.com","Domain":"shop.example.com","expose":"web:8080","via":"cloudflare"}]}}`, "evil.example.com"},
+	"one, other case":     {`{"name":"app-1",FILES,"Ingress":{"domains":[SHOP]}}`, "shop.example.com"},
+	"ports, other case":   {`{"name":"app-1",FILES,"ingress":{"domains":[SHOP]},"Ports":{}}`, "shop.example.com"},
+	"backups, other case": {`{"name":"app-1",FILES,"ingress":{"domains":[SHOP]},"Backups":[]}`, "shop.example.com"},
+	"source, other case":  {`{"name":"app-1",FILES,"ingress":{"domains":[SHOP]},"Source":{}}`, "shop.example.com"},
+}
+
+func crookedConfig(text string) []byte {
+	const domain = `{"domain":"NAME.example.com","expose":"web:8080","ssl":false,"via":"cloudflare"}`
+	return []byte(strings.NewReplacer("FILES", `"files":[{"filename":"compose.yml","is_encrypted":false}],"variables":[]`,
+		"SHOP", strings.Replace(domain, "NAME", "shop", 1), "EVIL", strings.Replace(domain, "NAME", "evil", 1)).Replace(text))
+}
+
+// readsAs is what the agent takes the app's stored configuration for.
+func readsAs(t *testing.T, r *Repository) string {
+	t.Helper()
+	apps, complete := r.TunnelApps()
+	if !complete || len(apps) != 1 {
+		t.Fatalf("tunnel report: %+v, complete %v", apps, complete)
+	}
+	var out []string
+	for _, route := range apps[0].Routes {
+		out = append(out, route.Hostname)
+	}
+	var cfg struct{ Instance any }
+	if err := json.Unmarshal([]byte(configOf(t, r, "app-1")), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Instance != nil {
+		out = append(out, "marker")
+	}
+	return strings.Join(out, " ")
+}
+
+func TestLocalSaveOfCrookedConfig(t *testing.T) {
+	for name, c := range crooked {
+		t.Run(name, func(t *testing.T) {
+			origins(t, func(t *testing.T, ctx context.Context, local bool) {
+				r, _ := baseRepo(t)
+				app := exposePayload("app-1", tunnelCompose, viaIngress("shop.example.com"))
+				cloudSave(t, r, app)
+				head := headOf(t, r, "app-1")
+				app.Config = crookedConfig(c.config)
+				err := saveAs(ctx, r, app)
+				if !local { // what the stored one would be read as
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got := readsAs(t, r); got != c.reads {
+						t.Errorf("stored, it reads as %q, want %q", got, c.reads)
+					}
+					return
+				}
+				wantErr(t, "save", err, unreadableText)
+				if headOf(t, r, "app-1") != head || readsAs(t, r) != "shop.example.com" {
+					t.Error("a refused save changed the app")
+				}
+			})
+		})
+	}
+}
+
+// Without an address, the marker is all that there is to find.
+func TestLocalRollbackToHiddenMarker(t *testing.T) {
+	origins(t, func(t *testing.T, ctx context.Context, local bool) {
+		r, _ := baseRepo(t)
+		app := exposePayload("app-1", tunnelCompose, "")
+		cloudSave(t, r, app)
+		dir := r.appDataDir("app-1")
+		writeFileT(t, dir, configRel, string(crookedConfig(`{"name":"app-1",FILES,"instance":{"key":"k"},"Instance":null}`)))
+		if _, err := gitCommitAll(dir, "by hand"); err != nil {
+			t.Fatal(err)
+		}
+		version := headOf(t, r, "app-1")
+		cloudSave(t, r, app)
+		_, err := r.Rollback(ctx, "app-1", version)
+		if !local {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := readsAs(t, r); got != "marker" {
+				t.Errorf("stored, it reads as %q, want the marker", got)
+			}
+			return
+		}
+		wantErr(t, "rollback", err, "The configuration of that version can't be read, so the local UI can't roll back to it.")
+	})
+}
+
+// The version is judged as the rollback would leave it: of an ordinary app, none
+// of these may come back.
+func TestLocalRollbackToCrookedConfig(t *testing.T) {
+	for name, c := range crooked {
+		t.Run(name, func(t *testing.T) {
+			origins(t, func(t *testing.T, ctx context.Context, local bool) {
+				r, _ := baseRepo(t)
+				app := exposePayload("app-1", tunnelCompose, "")
+				cloudSave(t, r, app)
+				dir := r.appDataDir("app-1")
+				writeFileT(t, dir, configRel, string(crookedConfig(c.config)))
+				if _, err := gitCommitAll(dir, "by hand"); err != nil {
+					t.Fatal(err)
+				}
+				version := headOf(t, r, "app-1")
+				cloudSave(t, r, app)
+				head := headOf(t, r, "app-1")
+				_, err := r.Rollback(ctx, "app-1", version)
+				if !local {
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got := readsAs(t, r); got != c.reads {
+						t.Errorf("stored, it reads as %q, want %q", got, c.reads)
+					}
+					return
+				}
+				wantErr(t, "rollback", err, "The configuration of that version can't be read, so the local UI can't roll back to it.")
+				if headOf(t, r, "app-1") != head || readsAs(t, r) != "" {
+					t.Error("a refused rollback changed the app")
+				}
+			})
+		})
+	}
+}
+
+func TestCheckKeys(t *testing.T) {
+	for config, ok := range map[string]bool{
+		`{"a":{"x":1},"b":{"x":2},"c":[{"x":1},{"x":2}],"x":3}`:           true,
+		`{"a":"a","b":["b","b","B"]}`:                                     true,
+		`{"a":1,"b":{},"A":1}`:                                            false,
+		`{"a":[[{"b":1,"c":[],"b":2}]]}`:                                  false,
+		`{"k":1,"\u212a":2}`:                                              false,
+		`{"a_b":1,"a-b":2}`:                                               true,
+		`{"ingress":{"domains":[{"Via":"x"}]}}`:                           false,
+		`{"Whatever":1}`:                                                  true,
+		strings.Repeat(`{"a":`, 20000) + "1" + strings.Repeat("}", 20000): false,
+	} {
+		if _, err := readCloudOwned([]byte(config)); (err == nil) != ok {
+			t.Errorf("%.60s: err = %v, want it read: %v", config, err, ok)
+		}
+	}
+	// A large one costs no more than reading it.
+	var b strings.Builder
+	for i := range 200000 {
+		fmt.Fprintf(&b, `,"key%d":1`, i)
+	}
+	start := time.Now()
+	if _, err := readCloudOwned([]byte("{" + b.String()[1:] + "}")); err != nil || time.Since(start) > 10*time.Second {
+		t.Errorf("200,000 keys: %v after %s", err, time.Since(start))
+	}
+}
+
+// What is stored stays readable for the tunnel report: another letter case is
+// kept in the old spelling, and what the report refuses is refused here.
+func TestLocalSaveStaysInTheTunnelReport(t *testing.T) {
+	const shop = `{"domain":"shop.example.com","expose":"web:8080","ssl":false,"via":"cloudflare"}`
+	for name, c := range map[string]struct{ ingress, want string }{
+		"letter case":  {`{"domains":[` + strings.Replace(shop, "shop.example", "Shop.Example", 1) + `],"redirects":[]}`, ""},
+		"another via":  {`{"domains":[` + strings.Replace(shop, `"cloudflare"`, `"x"`, 1) + `],"redirects":[]}`, cloudOwnedText},
+		"via, case":    {`{"domains":[` + strings.Replace(shop, `"cloudflare"`, `"Cloudflare"`, 1) + `],"redirects":[]}`, cloudOwnedText},
+		"a redirect":   {`{"domains":[` + shop + `],"redirects":[{"domain":"shop.example.com","to":"https://example.com","code":301}]}`, "invalid ingress: redirects are not available on a Cloudflare tunnel hostname"},
+		"a bad domain": {`{"domains":[` + shop + `,{"domain":"no host","expose":"web:8080","ssl":false}],"redirects":[]}`, `invalid ingress: domain: "no host" is not a valid lowercase hostname`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, _ := baseRepo(t)
+			cloudSave(t, r, exposePayload("app-1", tunnelCompose, viaIngress("shop.example.com")))
+			err := saveAs(localCtx(), r, exposePayload("app-1", tunnelCompose+"# edited\n", `"note":12345678901234567890,"ingress":`+c.ingress))
+			if c.want != "" {
+				wantErr(t, "save", err, c.want)
+			} else if err != nil {
+				t.Fatal(err)
+			} else if config := configOf(t, r, "app-1"); strings.Contains(config, "Shop") {
+				t.Errorf("stored: %s", config)
+			}
+			if got := readsAs(t, r); got != "shop.example.com" {
+				t.Errorf("the report has %q", got)
+			}
+		})
+	}
+}
+
+// The editor always says what its save was based on. Reloading, which the text
+// for a stale one asks for, would not help here.
+func TestLocalSaveOfUnreadableAppWithBase(t *testing.T) {
+	for _, config := range []string{`null`, `{"name":`} {
+		t.Run(config, func(t *testing.T) {
+			r, _ := baseRepo(t)
+			app := exposePayload("app-1", tunnelCompose, "")
+			cloudSave(t, r, app)
+			base := baseOf(t, r, "app-1")
+			writeRaw(t, filepath.Join(r.appDataDir("app-1"), configRel), config)
+			_, _, err := r.SaveAppChecked(localCtx(), command.SaveAppRequest{App: app, Base: base, SaveID: save1})
+			wantErr(t, config, err, unreadableText)
+		})
 	}
 }

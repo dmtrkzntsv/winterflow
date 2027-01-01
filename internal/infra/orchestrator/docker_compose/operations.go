@@ -54,10 +54,17 @@ func (r *Repository) SaveAppChecked(ctx context.Context, in command.SaveAppReque
 		return "", nil, err
 	}
 	defer end()
+	if command.IsLocalOrigin(ctx) {
+		// Before checkSave, which would call the app changed and ask for a
+		// reload that can't help.
+		if _, _, err := r.storedCloudOwned(app.AppID); err != nil {
+			return "", nil, err
+		}
+	}
 	if err := r.checkSave(in); err != nil {
 		return "", nil, err
 	}
-	if err := r.checkLocal(ctx, app.AppID, localSave, &app); err != nil {
+	if err := r.checkLocal(ctx, app.AppID, localSave, &in.App); err != nil {
 		return "", nil, err
 	}
 	hash, warnings, err := r.save(in, command.IsLocalOrigin(ctx))

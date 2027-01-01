@@ -269,6 +269,21 @@ describe("AppSettingsTab", () => {
     expect(screen.getByLabelText("Description")).toHaveValue("Old!");
   });
 
+  it("says at once that a save failed, without waiting for the read after it", async () => {
+    const user = userEvent.setup();
+    renderTab();
+    await user.type(await screen.findByDisplayValue("Old"), "!");
+    ctx.saveApp.mockImplementationOnce(async () => {
+      ctx.getApp.mockReturnValue(new Promise(() => {})); // the agent went silent
+      throw new Error("agent offline");
+    });
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Couldn't save", { description: "agent offline" }));
+    expect(await screen.findByRole("button", { name: "Save" })).toBeEnabled();
+    expect(screen.getByLabelText("Description")).toHaveValue("Old!");
+    expect(ctx.getApp).toHaveBeenCalledTimes(3); // the form's, the save's and the one after it
+  });
+
   it("keeps what the user typed when Retry finds the field changed elsewhere", async () => {
     const user = userEvent.setup();
     const { rerender } = renderTab();

@@ -119,12 +119,17 @@ function GeneralSection({ app, ownership, running }: { app: App; ownership: Owne
           description: "Its icon, colour and description come from the template.",
         });
         void refresh();
+      } else if (!(e instanceof SaveFailedError)) {
+        toast.error("Couldn't save", { description: message || undefined });
       }
       // Part of it may have gone through (the rename, or a save whose deploy
-      // failed): the next Save starts from the app as it is now.
-      const now = await read();
-      if (isManagedByTemplate(message)) return;
-      if (e instanceof SaveFailedError && now && !changedDetails(now, form).some((f) => edits.includes(f))) {
+      // failed): the next Save starts from the app as it is now. Only a
+      // failed deploy waits for that read, which tells whether it was stored:
+      // a silent agent takes a minute to fail it.
+      const reading = read();
+      if (isManagedByTemplate(message) || !(e instanceof SaveFailedError)) return;
+      const now = await reading;
+      if (now && !changedDetails(now, form).some((f) => edits.includes(f))) {
         toast.error("Saved, but the app couldn't be deployed", { description: `${message.replace(/\.?\s*$/, ".")} Redeploy it from the app page.` });
       } else {
         toast.error("Couldn't save", { description: message || undefined });

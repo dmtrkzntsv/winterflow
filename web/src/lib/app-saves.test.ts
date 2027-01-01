@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import commandSource from "../../../internal/domain/command/app.go?raw";
-import { appSaves, isStaleApp, STALE_APP_TEXT } from "@/lib/app-saves";
+import appbaseSource from "../../../internal/infra/orchestrator/docker_compose/appbase.go?raw";
+import { APP_CREATED_TEXT, appSaves, isAppCreated, isStaleApp, STALE_APP_TEXT } from "@/lib/app-saves";
 
 describe("appSaves", () => {
   it("gives every save its own id and names the ones before it", () => {
@@ -33,6 +34,14 @@ describe("isStaleApp", () => {
     expect(commandSource).toContain(`StaleAppText = "${STALE_APP_TEXT}"`);
     expect(isStaleApp(STALE_APP_TEXT)).toBe(true);
     expect(isStaleApp("disk full")).toBe(false);
+  });
+});
+
+describe("isAppCreated", () => {
+  it("recognizes the agent's refusal, pinned to the Go source", () => {
+    expect(appbaseSource).toContain('errors.New("' + APP_CREATED_TEXT);
+    expect(isAppCreated("This app was already created. Open it to change it.")).toBe(true);
+    expect(isAppCreated("disk full")).toBe(false);
   });
 });
 

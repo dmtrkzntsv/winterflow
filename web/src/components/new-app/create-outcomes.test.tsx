@@ -6,7 +6,7 @@ import { CreateOutcomes } from "@/components/new-app/create-outcomes";
 import { AppsContext, type App, type AppsContextValue } from "@/context/apps-context-base";
 import { HELD_CREATE_CAP_MS, claimCreate, deliverCreate, holdCreate, pendingCreates, settleLateCreate } from "@/lib/held-creates";
 
-const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
+const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
 let activeServerId = "s1";
 vi.mock("@/context/use-servers", () => ({ useServers: () => ({ activeServerId }) }));
@@ -53,6 +53,7 @@ describe("CreateOutcomes", () => {
   beforeEach(() => {
     toast.success.mockReset();
     toast.error.mockReset();
+    toast.info.mockReset();
     activeServerId = "s1";
   });
 
@@ -91,6 +92,18 @@ describe("CreateOutcomes", () => {
     expect(noteDeployFailure).toHaveBeenCalledWith("n1", "Error: port is already allocated");
     expect(toast.error).toHaveBeenCalledWith("notes couldn't start", expect.objectContaining({ description: expect.stringContaining("port is already allocated") }));
     openAction(toast.error);
+    expect(screen.getByText("app n1")).toBeInTheDocument();
+  });
+
+  it("offers to open an app that was already created, without calling it failed", async () => {
+    const { reconcile, noteDeployFailure } = setup();
+    reconcile.mockResolvedValueOnce([app("n1", "notes")]);
+    held("notes", "r2");
+    await act(async () => settleLateCreate("r2", { failed: true, error: "This app was already created. Open it to change it." }));
+    expect(noteDeployFailure).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.info).toHaveBeenCalledWith("notes was already created", expect.anything());
+    openAction(toast.info);
     expect(screen.getByText("app n1")).toBeInTheDocument();
   });
 

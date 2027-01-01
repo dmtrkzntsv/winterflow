@@ -26,8 +26,8 @@ export default defineConfig(({ mode }) => {
       // via the Tailscale hostname.
       allowedHosts: true,
       // Tests may also read the Go sources whose wording the UI matches
-      // (src/lib/backups.test.ts). Never in `pnpm dev`, which serves the network.
-      ...(process.env.VITEST ? { fs: { allow: [".", "../internal/domain"] } } : {}),
+      // (src/lib/backups.test.ts, app-saves.test.ts). Never in `pnpm dev`, which serves the network.
+      ...(process.env.VITEST ? { fs: { allow: [".", "../internal/domain", "../internal/infra/orchestrator/docker_compose"] } } : {}),
     },
     resolve: {
       alias: {

@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppSettingsTab } from "@/components/app-page/app-settings-tab";
 import type { Ownership } from "@/components/app-page/ownership";
-import { AppsContext, type App, type AppsContextValue } from "@/context/apps-context-base";
+import { AppsContext, SaveFailedError, type App, type AppsContextValue } from "@/context/apps-context-base";
 import { suggestAppLook } from "@/lib/app-look";
 import type { InstanceView } from "@/lib/templates";
 import { fakeNotifications } from "@/test/notifications";
@@ -239,6 +239,75 @@ describe("AppSettingsTab", () => {
     await waitFor(() => expect(ctx.saveApp).toHaveBeenCalled());
     expect(ctx.saveApp.mock.calls[0][0]).toMatchObject({ base: "b2", config: { name: "Store", description: "Old!" } });
     expect(ctx.rename).not.toHaveBeenCalled();
+  });
+
+  it("keeps what the user typed when the same field changed elsewhere, and says so", async () => {
+    const user = userEvent.setup();
+    const { rerender } = renderTab();
+    await user.type(await screen.findByDisplayValue("Old"), "!");
+    ctx.getApp.mockResolvedValue(stored({ description: "Theirs", color: "#00ff00" }, "b2"));
+    rerender({ ...APP, color: "#00ff00" });
+    expect(await screen.findByText(/This app was changed meanwhile/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Description")).toHaveValue("Old!");
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+    expect(await screen.findByDisplayValue("Theirs")).toBeInTheDocument();
+    expect(screen.queryByText(/This app was changed meanwhile/)).not.toBeInTheDocument();
+  });
+
+  it("keeps what the user typed when the read after a failed save finds the field changed elsewhere", async () => {
+    const user = userEvent.setup();
+    renderTab();
+    await user.type(await screen.findByDisplayValue("Old"), "!");
+    ctx.saveApp.mockImplementationOnce(async () => {
+      ctx.getApp.mockResolvedValue(stored({ description: "Theirs" }, "b2"));
+      throw new Error("agent offline");
+    });
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Couldn't save", { description: "agent offline" }));
+    expect(await screen.findByText(/This app was changed meanwhile/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Description")).toHaveValue("Old!");
+  });
+
+  it("keeps what the user typed when Retry finds the field changed elsewhere", async () => {
+    const user = userEvent.setup();
+    const { rerender } = renderTab();
+    await user.type(await screen.findByDisplayValue("Old"), "!");
+    ctx.getApp.mockRejectedValueOnce(new Error("agent offline"));
+    rerender({ ...APP, color: "#00ff00" });
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    ctx.getApp.mockResolvedValue(stored({ description: "Theirs", color: "#00ff00" }, "b2"));
+    await user.click(retry);
+    expect(await screen.findByText(/This app was changed meanwhile/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Description")).toHaveValue("Old!");
+  });
+
+  it("says a change was saved when only its deploy failed", async () => {
+    const user = userEvent.setup();
+    renderTab();
+    await user.type(await screen.findByDisplayValue("Old"), "!");
+    ctx.saveApp.mockImplementationOnce(async () => {
+      ctx.getApp.mockResolvedValue(stored({ description: "Old!" }, "b2"));
+      throw new SaveFailedError("port is already allocated");
+    });
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("Saved, but the app couldn't be deployed", {
+        description: "port is already allocated. Redeploy it from the app page.",
+      }),
+    );
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
+  it("says a change couldn't be saved when the agent failed before storing it", async () => {
+    const user = userEvent.setup();
+    renderTab();
+    await user.type(await screen.findByDisplayValue("Old"), "!");
+    ctx.saveApp.mockRejectedValueOnce(new SaveFailedError("disk full"));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Couldn't save", { description: "disk full" }));
+    expect(screen.getByLabelText("Description")).toHaveValue("Old!");
   });
 
   it("keeps what the user typed when the app changed meanwhile, and offers to reload it", async () => {

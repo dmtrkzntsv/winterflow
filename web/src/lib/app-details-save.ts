@@ -1,5 +1,6 @@
-import type { AppsContextValue } from "@/context/apps-context-base";
+import type { AppDetailPayload, AppsContextValue } from "@/context/apps-context-base";
 import { buildSavePayload, stateFromDetail } from "@/lib/app-editor-io";
+import { DEFAULT_APP_COLOR } from "@/lib/app-look";
 import { appSaves, STALE_APP_TEXT } from "@/lib/app-saves";
 
 // AppDetailsInput is what Settings → General edits.
@@ -8,6 +9,23 @@ export type AppDetailsInput = { name: string; icon: string; color: string; descr
 export type AppDetailsDeps = Pick<AppsContextValue, "rename" | "getApp" | "getRevisions" | "getPublicKey" | "saveApp">;
 
 const FIELDS = ["name", "icon", "color", "description"] as const;
+
+// detailsOf is what a read of the app says of its details, as the form shows
+// them; name stands in for one the app doesn't have.
+export function detailsOf(appId: string, detail: AppDetailPayload, name: string): AppDetailsInput {
+  const { config } = stateFromDetail(appId, detail);
+  return {
+    name: config.name || name,
+    icon: config.icon ?? "",
+    color: config.color || DEFAULT_APP_COLOR,
+    description: config.description ?? "",
+  };
+}
+
+// changedDetails are the fields that differ; spaces around a name don't count.
+export function changedDetails(a: AppDetailsInput, b: AppDetailsInput) {
+  return FIELDS.filter((f) => (f === "name" ? a[f].trim() !== b[f].trim() : a[f] !== b[f]));
+}
 
 // saveAppDetails saves Settings → General. base is what the read the form
 // was filled from answered ("": an agent that compares nothing; null: the
@@ -39,11 +57,12 @@ export async function saveAppDetails(
 
   const detail = await deps.getApp(appId);
   const state = stateFromDetail(appId, detail);
+  const stored = detailsOf(appId, detail, before.name);
   let current = detail.base ?? "";
   const same =
     base !== null
       ? current === base
-      : FIELDS.every((f) => after[f] === before[f] || (state.config[f] || before[f]) === before[f]);
+      : changedDetails(before, after).every((f) => stored[f] === before[f]);
   if (!same) throw new Error(STALE_APP_TEXT);
 
   if (renamed) current = await deps.rename(appId, name, current);

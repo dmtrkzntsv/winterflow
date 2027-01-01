@@ -9,6 +9,14 @@ export function isStaleApp(message: string): boolean {
   return message.includes(STALE_APP_TEXT);
 }
 
+// APP_CREATED_TEXT starts the agent's refusal of a create whose app exists
+// and was changed since (errAppCreated; a test reads it from the Go source).
+export const APP_CREATED_TEXT = "This app was already created";
+
+export function isAppCreated(message: string): boolean {
+  return message.includes(APP_CREATED_TEXT);
+}
+
 // MAX_AFTER is how many earlier saves a save may name (command.MaxSaveAfter).
 const MAX_AFTER = 50;
 

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppDetailPayload } from "@/context/apps-context-base";
 import { saveAppDetails, type AppDetailsDeps } from "@/lib/app-details-save";
+import { DEFAULT_APP_COLOR } from "@/lib/app-look";
 import { STALE_APP_TEXT } from "@/lib/app-saves";
 import { ENCRYPTED } from "@/lib/ecies";
 
@@ -136,6 +137,15 @@ describe("saveAppDetails", () => {
     expect(mocks.rename).toHaveBeenCalledWith("a1", "Store", "b0");
     await expect(saveAppDetails(deps, "a1", null, { ...before, name: "Shop 1" }, { ...before, name: "Store" }, true)).rejects.toThrow(STALE_APP_TEXT);
     expect(mocks.rename).toHaveBeenCalledTimes(1);
+  });
+
+  it("without a read, notices a value cleared elsewhere, but not a colour that was never set", async () => {
+    const withConfig = (config: object) => ({ ...detail, app: { ...detail.app, config: btoa(JSON.stringify(config)) } });
+    mocks.getApp.mockResolvedValue(withConfig({ name: "Shop", color: "#112233" })); // the icon is gone
+    await expect(saveAppDetails(deps, "a1", null, before, { ...before, icon: "cart" }, true)).rejects.toThrow(STALE_APP_TEXT);
+    mocks.getApp.mockResolvedValue(withConfig({ name: "Shop", color: "" }));
+    await saveAppDetails(deps, "a1", null, { ...before, color: DEFAULT_APP_COLOR }, { ...before, color: "#ff0000" }, true);
+    expect(saved().config).toMatchObject({ color: "#ff0000" });
   });
 
   it("works as before with an agent that answers no base", async () => {

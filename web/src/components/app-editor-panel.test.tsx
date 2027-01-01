@@ -19,6 +19,7 @@ let servers: { activeServer: { id: string; features?: Record<string, boolean> } 
 vi.mock("@/context/use-servers", () => ({ useServers: () => servers }));
 vi.mock("@/hooks/use-shared-names", () => ({ useSharedNames: () => [] }));
 vi.mock("@/components/code-editor", () => ({ CodeEditor: () => <textarea aria-label="code" /> }));
+vi.mock("@/lib/ecies", () => ({ ENCRYPTED: "<encrypted>", encryptSecret: vi.fn(async (v: string) => "ct:" + v) }));
 vi.mock("@/components/image-tag-picker", () => ({ ImageTagPicker: () => null }));
 
 const detail: AppDetailPayload = {
@@ -444,6 +445,40 @@ describe("AppEditorPanel", () => {
     await user.click(screen.getByRole("button", { name: "Save & redeploy" }));
     await waitFor(() => expect(saveApp).toHaveBeenCalledTimes(2));
     expect(saveApp.mock.calls[1][0]).toMatchObject({ base: "b2", after: [] });
+  });
+
+  it("sends the text with the base it was read with, and can't be reloaded while it saves", async () => {
+    const user = userEvent.setup();
+    const saveApp = vi.fn<AppsContextValue["saveApp"]>(async () => []);
+    let current: AppDetailPayload = { ...withVariable("TOKEN", "old"), base: "b1" };
+    let key: (k: string) => void = () => {};
+    const getPublicKey = vi.fn(() => new Promise<string>((resolve) => (key = resolve)));
+    const ui = (signal: number, read: AppsContextValue["getApp"]) => (
+      <MemoryRouter>
+        <AppsContext.Provider value={{ apps: [], getApp: read, saveApp, getPublicKey, refresh: vi.fn() } as unknown as AppsContextValue}>
+          <AppEditorPanel appId="a1" reloadSignal={signal} />
+        </AppsContext.Provider>
+      </MemoryRouter>
+    );
+    const getApp = vi.fn(async () => current);
+    const view = render(ui(0, getApp));
+    const value = await screen.findByRole("textbox", { name: "Value of TOKEN" });
+    await user.type(value, "1");
+    // The variable's own toggle; each file has one too.
+    const toggles = screen.getAllByRole("button", { name: "Secret" });
+    await user.click(toggles.find((b) => value.parentElement?.parentElement?.contains(b)) as HTMLElement);
+    await user.click(screen.getByRole("button", { name: "Save & redeploy" }));
+    await waitFor(() => expect(getPublicKey).toHaveBeenCalled());
+    // History changed the app while the secret waits for the server's key.
+    current = { ...current, base: "b2" };
+    view.rerender(ui(1, getApp));
+    expect(await screen.findByRole("button", { name: "Reload" })).toBeDisabled();
+    // Another read landing now must not lend its base to the older text.
+    view.rerender(ui(1, vi.fn(async () => current)));
+    await flushPending();
+    key("K");
+    await waitFor(() => expect(saveApp).toHaveBeenCalledTimes(1));
+    expect(saveApp.mock.calls[0][0]).toMatchObject({ base: "b1" });
   });
 
   it("never lets an older read overwrite a newer one", async () => {

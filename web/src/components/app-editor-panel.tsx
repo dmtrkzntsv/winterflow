@@ -103,8 +103,9 @@ export function AppEditorPanel({
   // stale: the app changed (History, an update, someone elsewhere) while
   // this editor held edits.
   const [stale, setStale] = useState(false);
-  // saves are this editor's since the read it shows.
-  const saves = useRef(appSaves({}));
+  // saves are this editor's since the read it shows: state, so that a save
+  // takes the text and its base from one render.
+  const [saves, setSaves] = useState(() => appSaves({}));
   const root = useRef<HTMLDivElement>(null);
 
   // Only the latest read may land: an older answer arriving last must not
@@ -124,7 +125,7 @@ export function AppEditorPanel({
       // Only the latest read is shared: an older one landing last would
       // seed a tree a newer read has already replaced.
       if (version === undefined) seedAppDetail(appId, seed, detail);
-      saves.current = appSaves({ base: detail.base });
+      setSaves(appSaves({ base: detail.base }));
       const loaded = stateFromDetail(appId, detail);
       setState(loaded);
       setBaseline(JSON.stringify(loaded));
@@ -159,7 +160,7 @@ export function AppEditorPanel({
     setRefusal(null);
     try {
       const payload = await buildSavePayload(state, getPublicKey, appId);
-      const list = await saveApp({ ...payload, ...saves.current.next(), draft });
+      const list = await saveApp({ ...payload, ...saves.next(), draft });
       toast.success(draft ? "Draft saved — not deployed yet" : "App updated");
       // Read the saved app afresh, so masked secrets and server-side
       // normalization are reflected: the version the list holds may not
@@ -284,7 +285,7 @@ export function AppEditorPanel({
           <span className="mr-auto">
             This app changed since you opened it. Reload to see the current version — your unsaved edits will be lost.
           </span>
-          <Button size="sm" variant="outline" onClick={() => void load()}>
+          <Button size="sm" variant="outline" disabled={saving} onClick={() => void load()}>
             Reload
           </Button>
         </div>

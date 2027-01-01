@@ -18,7 +18,7 @@ import {
   type CreateOutcome,
   type PendingCreate,
 } from "@/lib/held-creates";
-import { appSaves } from "@/lib/app-saves";
+import { APP_CREATED_TEXT, appSaves, isAppCreated } from "@/lib/app-saves";
 import { appPath, appsPath } from "@/lib/routes";
 import { newUUID } from "@/lib/uuid";
 import type { AppEditorState } from "@/types/app-config";
@@ -54,7 +54,8 @@ function appOf(list: App[], create: PendingCreate): App | undefined {
 
 // announceCreate tells, in a toast, how a create ended whose form is gone
 // (or now holds another app): ready, with Open; couldn't start, with Open
-// to the app it left (its failure noted by the caller); couldn't be
+// to the app it left (its failure noted by the caller); already created (an
+// earlier try went through, and the app was changed since); couldn't be
 // created.
 export function announceCreate(create: PendingCreate, outcome: CreateOutcome, open: (path: string) => void): void {
   if (!outcome.failed) {
@@ -65,7 +66,10 @@ export function announceCreate(create: PendingCreate, outcome: CreateOutcome, op
   }
   const description = errorHeadline(outcome.error);
   const left = outcome.left;
-  if (left) {
+  if (isAppCreated(outcome.error)) {
+    const to = left ? appPath(create.serverId, left.id) : appsPath(create.serverId);
+    toast.info(`${create.name} was already created`, { action: { label: "Open", onClick: () => open(to) } });
+  } else if (left) {
     toast.error(`${create.name} couldn't start`, {
       description,
       action: { label: "Open", onClick: () => open(appPath(create.serverId, left.id)) },
@@ -132,7 +136,8 @@ export function useCreateApp(serverId: string, name = "") {
   const explain = useRef<(c: PendingCreate, outcome: CreateOutcome) => Promise<void>>(async () => {});
   explain.current = async (c, outcome) => {
     const left = outcome.left !== undefined ? outcome.left : await leftBehind(reconcile, c);
-    if (left) noteDeployFailure(left.id, outcome.error);
+    const existed = isAppCreated(outcome.error);
+    if (left && !existed) noteDeployFailure(left.id, outcome.error);
     if (!waitingOn(c)) {
       if (left) settled(c);
       deliverOrAnnounce(c, { ...outcome, left });
@@ -142,7 +147,8 @@ export function useCreateApp(serverId: string, name = "") {
       setError(outcome.error);
       return;
     }
-    toast.error("The app was created but couldn't start", { description: errorHeadline(outcome.error) });
+    if (existed) toast.info(APP_CREATED_TEXT);
+    else toast.error("The app was created but couldn't start", { description: errorHeadline(outcome.error) });
     navigate(appPath(serverId, left.id));
   };
   // deliverOrAnnounce passes an outcome on: to another form open for the

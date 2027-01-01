@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { useApps } from "@/context/use-apps";
 import { useServers } from "@/context/use-servers";
 import { announceCreate, leftBehind } from "@/hooks/use-create-app";
+import { isAppCreated } from "@/lib/app-saves";
 import { onCreateExpiry, onUnattendedCreate } from "@/lib/held-creates";
 
 // CreateOutcomes tells, in a toast, how a create ended when no create form
@@ -26,7 +27,7 @@ export function CreateOutcomes() {
           return;
         }
         void leftBehind(reconcile, create).then((left) => {
-          if (left) noteDeployFailure(left.id, outcome.error);
+          if (left && !isAppCreated(outcome.error)) noteDeployFailure(left.id, outcome.error);
           announceCreate(create, { ...outcome, left }, navigate);
         });
       }),

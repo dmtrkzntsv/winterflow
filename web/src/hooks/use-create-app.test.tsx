@@ -83,6 +83,7 @@ describe("useCreateApp", () => {
     newUUID.mockReset().mockReturnValue("n1");
     toast.success.mockReset();
     toast.error.mockReset();
+    toast.info.mockReset();
   });
 
   it("waits 5 minutes for a compose app and 9.5 for a Git one (below the API's 10-minute pending limit)", async () => {
@@ -204,6 +205,18 @@ describe("useCreateApp", () => {
     expect(only.name).toBe("store");
     // Found by its id, though the form had sent it before.
     expect(await screen.findByText(`app ${only.id}`)).toBeInTheDocument();
+  });
+
+  it("opens an app that was already created, without calling it failed", async () => {
+    const user = userEvent.setup();
+    const saveApp = vi.fn<SaveApp>(async () => Promise.reject(new SaveFailedError("This app was already created. Open it to change it.")));
+    const { reconcile, noteDeployFailure } = setup(saveApp);
+    reconcile.mockResolvedValueOnce([app("n1", "shop")]);
+    await user.click(screen.getByRole("button", { name: "create" }));
+    expect(await screen.findByText("app n1")).toBeInTheDocument();
+    expect(toast.info).toHaveBeenCalledWith("This app was already created");
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(noteDeployFailure).not.toHaveBeenCalled();
   });
 
   it("sends nothing else while its own slow create runs, and gives the next app its own id once that one landed", async () => {

@@ -50,7 +50,8 @@ const (
 type saveUndo struct {
 	r          *Repository
 	appID, dir string
-	created    bool // the save makes the app's folder: it goes as a whole
+	realDir    string // dir without links: the data folder may be behind one
+	created    bool   // the save makes the app's folder: it goes as a whole
 	files      []keptFile
 	hadSource  bool   // source/ was there
 	origin     string // the address it was cloned from, when it reads
@@ -82,6 +83,10 @@ func (r *Repository) newSaveUndo(appID string) (*saveUndo, error) {
 	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
 		u.created = true
 		return u, nil
+	}
+	var err error
+	if u.realDir, err = filepath.EvalSymlinks(dir); err != nil {
+		return nil, fmt.Errorf("prepare the save: %w", pathless(err))
 	}
 	if err := r.setAsideUnsaved(appID, dir); err != nil {
 		return nil, fmt.Errorf("prepare the save: %w", pathless(err))
@@ -130,6 +135,9 @@ func (u *saveUndo) keep(rels ...string) error {
 		}
 		if !k.info.Mode().IsRegular() {
 			continue // a folder: no save replaces it
+		}
+		if k.real == filepath.Join(u.realDir, rel) {
+			k.real = k.path // no link of the app's own
 		}
 		if err := u.copyOf(&k, rel); err != nil {
 			return err
@@ -377,7 +385,7 @@ func (r *Repository) setAsideUnsaved(appID, dir string) error {
 		if err := moveFile(copy, to); err != nil {
 			return err
 		}
-		r.log.Warn("an earlier save did not finish; the file as it was before it is kept", "app_id", appID, "file", path, "kept", to)
+		r.log.Warn("an earlier save may not have finished; the file as it was before it is kept", "app_id", appID, "file", path, "kept", to)
 	}
 	return os.RemoveAll(kept)
 }
@@ -389,7 +397,7 @@ func unsavedWarnings(dir string) []string {
 	var out []string
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), unsavedPrefix) && strings.HasSuffix(e.Name(), unsavedSuffix) {
-			out = append(out, fmt.Sprintf("An earlier save of this app did not finish. The files as they were before it are in %s in the app's folder on the server. Take what you need from there, then remove that folder.",
+			out = append(out, fmt.Sprintf("An earlier save of this app may not have finished. The files as they were before it are in %s in the app's folder on the server. Take what you need from there, then remove that folder.",
 				filepath.Join(own, e.Name())))
 		}
 	}

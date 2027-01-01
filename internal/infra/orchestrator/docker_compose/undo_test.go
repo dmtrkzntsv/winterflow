@@ -605,7 +605,7 @@ func TestInterruptedSaveIsSetAside(t *testing.T) {
 	}
 	wantFile(t, dir, "a.txt", "c")
 	rel, _ := filepath.Rel(dir, left[0])
-	if text := strings.Join(warnings, " "); !strings.Contains(text, rel) || strings.Contains(text, dir) {
+	if text := strings.Join(warnings, " "); !strings.Contains(text, "may not have finished") || !strings.Contains(text, rel) || strings.Contains(text, dir) {
 		t.Errorf("warnings: %v", warnings)
 	}
 	if tracked(t, dir, rel+"/key.pem") {
@@ -908,5 +908,183 @@ func TestGitRestoreKeepsLinks(t *testing.T) {
 			t.Fatalf("link = %q, %v", to, err)
 		}
 		wantFile(t, dir, "real", "content")
+	}
+}
+
+// The agent's own clone is known without the lock: a rollback to a revision
+// without a repository takes that away, and a crash can come before it.
+func TestSaveKnowsTheAgentsOwnClone(t *testing.T) {
+	r, _ := baseRepo(t)
+	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
+	dir := r.appDataDir("app-1")
+	plain, err := gitHead(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	up, commit := newUpstream(t)
+	commit("compose.yml", "services: {}\n")
+	p := sourcePayload(up, "")
+	p.AppID = "app-1"
+	mark := filepath.Join(dir, sourceDirRel, ".git", "winterflow")
+	for _, c := range []struct {
+		name string
+		then func()
+	}{
+		{"a rollback", func() {}},
+		{"a clone made before the mark", func() { _ = os.Remove(mark) }},
+	} {
+		saveOK(t, r, command.SaveAppRequest{App: p})
+		if _, err := r.rollbackWithoutDeploy("app-1", plain); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := readSourceLock(dir); ok {
+			t.Fatal("the lock is there")
+		}
+		c.then()
+		if err := checkedSave(r, command.SaveAppRequest{App: p}); err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+
+	// A clone of the user's in its place is not the agent's.
+	if _, err := r.rollbackWithoutDeploy("app-1", plain); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(dir, sourceDirRel)
+	if err := os.RemoveAll(src); err != nil {
+		t.Fatal(err)
+	}
+	writeFileT(t, src, "mine.txt", "mine")
+	if err := gitEnsure(src); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gitCommitAll(src, "mine"); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkedSave(r, command.SaveAppRequest{App: p}); err != errOwnSource {
+		t.Errorf("the user's clone: %v", err)
+	}
+	wantFile(t, src, "mine.txt", "mine")
+}
+
+// A crash before the first lock: the history knows nothing of the clone.
+func TestSaveKnowsACloneWithoutALock(t *testing.T) {
+	r, _ := baseRepo(t)
+	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
+	dir := r.appDataDir("app-1")
+	up, commit := newUpstream(t)
+	commit("compose.yml", "services: {}\n")
+	p := sourcePayload(up, "")
+	p.AppID = "app-1"
+	if _, err := r.ensureSource(context.Background(), dir, *payloadSourceSpec(p.Config), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, sourceLockRel)); err != nil {
+		t.Fatal(err)
+	}
+	saveOK(t, r, command.SaveAppRequest{App: p})
+}
+
+// A crash while a clone took the place of source/ loses nothing, without the
+// upstream too.
+func TestSourceComesBackAfterACrash(t *testing.T) {
+	r := newTestRepo(t)
+	up, commit := newUpstream(t)
+	commit("compose.yml", "services: {}\n")
+	if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err != nil {
+		t.Fatal(err)
+	}
+	dir := r.appDataDir("git-app")
+	if err := os.Rename(filepath.Join(dir, sourceDirRel), filepath.Join(dir, sourceOldRel)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(up, up+"-gone"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err != nil {
+		t.Fatal(err)
+	}
+	wantFile(t, dir, "source/compose.yml", "services: {}\n")
+}
+
+// What can't be removed (a container's files) is not in the way of a clone.
+func TestCloneBesideWhatCannotBeRemoved(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may remove anything")
+	}
+	r := newTestRepo(t)
+	up, commit := newUpstream(t)
+	commit("compose.yml", "services: {}\n")
+	if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err != nil {
+		t.Fatal(err)
+	}
+	dir := r.appDataDir("git-app")
+	t.Cleanup(func() {
+		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, _ error) error {
+			if d != nil && d.IsDir() {
+				_ = os.Chmod(path, 0o700)
+			}
+			return nil
+		})
+	})
+	for _, rel := range []string{sourceOldRel, sourceMadeRel, sourceDirRel} {
+		writeFileT(t, dir, rel+"/theirs/file", "x")
+		if err := os.Chmod(filepath.Join(dir, rel, "theirs"), 0o500); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := os.Remove(filepath.Join(dir, sourceDirRel, ".git", "HEAD")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err != nil {
+			t.Fatal(err)
+		}
+		wantFile(t, dir, "source/compose.yml", "services: {}\n")
+		for _, rel := range []string{sourceOldRel, sourceMadeRel, "source/theirs"} {
+			if _, err := os.Lstat(filepath.Join(dir, rel)); err == nil {
+				t.Errorf("%s is there", rel)
+			}
+		}
+	}
+}
+
+// A data folder behind a link is no other place: the copies stay in the
+// agent's folder, and its own files are replaced, not written into.
+func TestUndoInALinkedDataFolder(t *testing.T) {
+	r, _ := baseRepo(t)
+	link := filepath.Join(t.TempDir(), "data")
+	if err := os.Symlink(os.Getenv("AGENT_DATA_DIR"), link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_DATA_DIR", link)
+	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
+	dir := r.appDataDir("app-1")
+	if !strings.HasPrefix(dir, link) {
+		t.Fatalf("the app is in %s", dir)
+	}
+	var written []string
+	was := overwriteFile
+	overwriteFile = func(path, from string) error {
+		written = append(written, filepath.Base(path))
+		return was(path, from)
+	}
+	t.Cleanup(func() { overwriteFile = was })
+	undo, err := r.newSaveUndo("app-1")
+	if err == nil {
+		err = undo.keep("a.txt", configRel)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if beside, _ := filepath.Glob(filepath.Join(dir, undoBesidePrefix+"*")); len(beside) != 0 {
+		t.Errorf("copies beside the files: %v", beside)
+	}
+	writeFileT(t, dir, "a.txt", "b")
+	writeFileT(t, dir, configRel, "{}")
+	undo.restoreFiles()
+	wantFile(t, dir, "a.txt", "a")
+	if len(written) != 1 || written[0] != "a.txt" {
+		t.Errorf("written in place: %v", written)
 	}
 }

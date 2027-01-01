@@ -47,10 +47,12 @@ func whoami(s *sdk.Server) {
 		})
 }
 
-// serve mounts /mcp the way routes.go does, with fresh limiters.
+// serve mounts /mcp the way routes.go does, with fresh limiters. Their
+// buckets (burst 10 per IP, 30 per user) never refill (rate 0), so how many
+// calls pass does not depend on how fast the test runs.
 func serve(t *testing.T, allowOAuth bool) *httptest.Server {
 	t.Helper()
-	g := api.Guards{AuthLimit: ratelimit.New(5, 10).Middleware, UserLimit: userlimit.New(10, 30).Middleware}
+	g := api.Guards{AuthLimit: ratelimit.New(0, 10).Middleware, UserLimit: userlimit.New(0, 30).Middleware}
 	routes := webmcp.Routes(webmcp.Edge{Auth: tokens, AllowOAuth: allowOAuth, Challenge: challenge, Register: whoami}, g)
 	if len(routes) != 1 || routes[0].Handler == nil {
 		t.Fatalf("routes = %+v", routes)

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"winterflow/internal/domain/command"
@@ -295,28 +296,52 @@ func TestListValidatesKindAndScope(t *testing.T) {
 	}
 }
 
+// reportAt is a1's part of a status report received at after the step began.
+type reportAt struct {
+	at   time.Duration
+	apps []command.AppStatus
+}
+
+// awaitReports runs awaitRunning for a1 over reports, each set once the one
+// before was read. It runs in a synctest bubble, whose clock moves only
+// while every goroutine waits: the answer and the time it took do not
+// depend on how fast the test runs.
+func awaitReports(t *testing.T, reports ...reportAt) (took time.Duration, err error) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		cache := &fakeReports{reports: map[string]status.Report{}}
+		uc := New(Deps{Status: cache, Timing: testTiming})
+		since := time.Now()
+		stop, fed := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(fed)
+			for _, r := range reports {
+				if !cache.setRead(srv1, status.Report{Apps: r.apps, Received: since.Add(r.at)}, stop) {
+					return
+				}
+			}
+		}()
+		_, err = uc.awaitRunning(t.Context(), srv1, "a1", since)
+		took = time.Since(since)
+		close(stop)
+		<-fed
+	})
+	return took, err
+}
+
 func TestAwaitRunning(t *testing.T) {
-	e := newEnv(t)
-	since := time.Now()
-	ctx := dbtest.Ctx(t)
 	app := func(code command.ContainerStatusCode) []command.AppStatus {
 		return []command.AppStatus{{AppID: "a1", StatusCode: code}}
 	}
 	// A report from before the step does not count; two later Active ones,
 	// healthSettle apart, do.
-	e.reports.set(srv1, status.Report{Apps: app(command.ContainerStatusActive), Received: since.Add(-time.Second)})
-	stop, fed := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(fed)
-		time.Sleep(30 * time.Millisecond)
-		if e.reports.setRead(srv1, status.Report{Apps: app(command.ContainerStatusActive), Received: since.Add(time.Second)}, stop) {
-			e.reports.set(srv1, status.Report{Apps: app(command.ContainerStatusActive), Received: since.Add(time.Second + e.uc.t.HealthSettle)})
-		}
-	}()
-	_, err := e.uc.awaitRunning(ctx, srv1, "a1", since)
-	close(stop)
-	<-fed
-	if err != nil {
+	before := reportAt{-time.Second, app(command.ContainerStatusActive)}
+	first := reportAt{time.Second, app(command.ContainerStatusActive)}
+	settled := reportAt{time.Second + testTiming.HealthSettle, app(command.ContainerStatusActive)}
+	if _, err := awaitReports(t, before, first); err == nil || !strings.Contains(err.Error(), "healthy on one status report only") {
+		t.Fatalf("one report after the step: %v", err)
+	}
+	if _, err := awaitReports(t, before, first, settled); err != nil {
 		t.Fatalf("active: %v", err)
 	}
 	// The agent names a container wf-<appID>-<service>-<n>; a failure names
@@ -356,28 +381,19 @@ func TestAwaitRunning(t *testing.T) {
 		{"not listed", [][]command.AppStatus{nil}, "the app has no containers", false},
 	}
 	for _, tc := range cases {
-		e.reports.set(srv1, status.Report{Apps: tc.reports[0], Received: since.Add(time.Second)})
-		stop, fed := make(chan struct{}), make(chan struct{})
-		go func() {
-			defer close(fed)
-			for i, apps := range tc.reports[1:] {
-				if !e.reports.setRead(srv1, status.Report{Apps: apps, Received: since.Add(time.Second + time.Duration(i+1)*10*time.Millisecond)}, stop) {
-					return
-				}
-			}
-		}()
-		start := time.Now()
-		_, err := e.uc.awaitRunning(ctx, srv1, "a1", since)
-		close(stop)
-		<-fed
+		var reports []reportAt
+		for i, apps := range tc.reports {
+			reports = append(reports, reportAt{time.Second + time.Duration(i)*10*time.Millisecond, apps})
+		}
+		took, err := awaitReports(t, reports...)
 		if (tc.want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tc.want)) {
 			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
 		}
-		if took := time.Since(start); tc.fast && took > 100*time.Millisecond {
+		if tc.fast && took > 100*time.Millisecond {
 			t.Errorf("%s: took %v, want an answer well before the bound", tc.name, took)
 		}
 	}
-	if _, err := e.uc.awaitRunning(ctx, srv2, "a1", since); err == nil || !strings.Contains(err.Error(), "no status report") {
+	if _, err := awaitReports(t); err == nil || !strings.Contains(err.Error(), "no status report") {
 		t.Fatalf("silent server: %v", err)
 	}
 }

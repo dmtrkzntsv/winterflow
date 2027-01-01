@@ -25,6 +25,9 @@ export default defineConfig(({ mode }) => {
       // Vite rejects requests whose Host header isn't allow-listed; permit access
       // via the Tailscale hostname.
       allowedHosts: true,
+      // Tests may also read the Go sources whose wording the UI matches
+      // (src/lib/backups.test.ts). Never in `pnpm dev`, which serves the network.
+      ...(process.env.VITEST ? { fs: { allow: [".", "../internal/domain"] } } : {}),
     },
     resolve: {
       alias: {

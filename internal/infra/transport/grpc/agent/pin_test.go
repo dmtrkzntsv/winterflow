@@ -290,8 +290,9 @@ func TestPinRefusalAsksAtMostOncePerFloor(t *testing.T) {
 
 // refreshing runs a connected agent (one stream that stays up) with a short
 // pin refresh until the API has been asked asks times or the agent
-// reconnects; it returns the number of bring-ups.
-func refreshing(t *testing.T, a *Agent, api *fakeAPI, ctx context.Context, cancel context.CancelFunc, asks int) int {
+// reconnects; it returns the number of bring-ups. With reconnect the test
+// expects that one, and it is waited for.
+func refreshing(t *testing.T, a *Agent, api *fakeAPI, ctx context.Context, cancel context.CancelFunc, asks int, reconnect bool) int {
 	t.Helper()
 	a.pinRefresh = 20 * time.Millisecond
 	ups := 0
@@ -311,8 +312,16 @@ func refreshing(t *testing.T, a *Agent, api *fakeAPI, ctx context.Context, cance
 				t.Error("no refresh ask")
 			}
 		}
-		// Let Run act on the last answer before stopping it.
-		time.Sleep(50 * time.Millisecond)
+		// Let Run act on the last answer before stopping it. A reconnect stops
+		// it by itself, however slow the machine is.
+		patience := 50 * time.Millisecond
+		if reconnect {
+			patience = 10 * time.Second
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(patience):
+		}
 		cancel()
 	}()
 	if err := a.Run(ctx); err != nil {
@@ -328,7 +337,7 @@ func TestRefreshUpdatesHubJSON(t *testing.T) {
 	}
 	a.seenFP = fpA
 	api.setFingerprints([]string{strings.ToUpper(fpA), fpB})
-	if ups := refreshing(t, a, api, ctx, cancel, 2); ups != 1 {
+	if ups := refreshing(t, a, api, ctx, cancel, 2, false); ups != 1 {
 		t.Fatalf("bring-ups = %d: a refresh that still trusts the hub reconnected", ups)
 	}
 	host, port, fps, ok := NewHubStore(filepath.Dir(a.hubStore.path)).Load()
@@ -344,7 +353,7 @@ func TestRefreshDropsRetiredHub(t *testing.T) {
 	}
 	a.seenFP = fpA
 	api.setFingerprints([]string{fpB}) // the connected hub's certificate was retired
-	if ups := refreshing(t, a, api, ctx, cancel, 1); ups != 2 {
+	if ups := refreshing(t, a, api, ctx, cancel, 1, true); ups != 2 {
 		t.Fatalf("bring-ups = %d, want a reconnect after the refresh", ups)
 	}
 }
@@ -355,7 +364,7 @@ func TestAnswerWithoutFingerprintsKeepsSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	api.setFingerprints(nil) // an API older than the pin set
-	refreshing(t, a, api, ctx, cancel, 1)
+	refreshing(t, a, api, ctx, cancel, 1, false)
 	if _, _, fps, _ := a.hubStore.Load(); !slices.Equal(fps, []string{fpA}) {
 		t.Fatalf("stored set = %v, want it kept", fps)
 	}
@@ -457,7 +466,7 @@ func TestRefreshDropsHubOnEmptySetOncePinned(t *testing.T) {
 	}
 	a.seenFP = fpA
 	api.setFingerprints([]string{})
-	if ups := refreshing(t, a, api, ctx, cancel, 1); ups != 2 {
+	if ups := refreshing(t, a, api, ctx, cancel, 1, true); ups != 2 {
 		t.Fatalf("bring-ups = %d, want a reconnect: a pinned agent trusts no hub on an empty set", ups)
 	}
 }
@@ -469,7 +478,7 @@ func TestRefreshKeepsHubOnEmptySetNeverPinned(t *testing.T) {
 	}
 	a.seenFP = fpA
 	api.setFingerprints([]string{})
-	if ups := refreshing(t, a, api, ctx, cancel, 2); ups != 1 {
+	if ups := refreshing(t, a, api, ctx, cancel, 2, false); ups != 1 {
 		t.Fatalf("bring-ups = %d: a never-pinned agent dropped its hub on an empty set", ups)
 	}
 }

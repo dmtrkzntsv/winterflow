@@ -767,6 +767,13 @@ func TestAddPassword(t *testing.T) {
 	// Cloudflare never says is verified: it must not stop Ida below.
 	dbtest.Exec(t, d, dbtest.Rebind(d.Driver, `INSERT INTO user_connected_accounts (provider, external_id, user_id, email) VALUES (?, ?, ?, ?)`),
 		model.ProviderCloudflare, "cf-1", bo.ID, "ida@example.test")
+	// Cy signs in with Cloudflare only, and Ida linked a Cloudflare account
+	// carrying Cy's address: neither claim is verified, so Ida can't take it.
+	if _, err := r.CreateProviderUser(ctx, "Cy", model.Identity{Provider: model.ProviderCloudflare, Subject: "cf-2", Email: "cy@example.test", CreatedAt: at}, false); err != nil {
+		t.Fatal(err)
+	}
+	dbtest.Exec(t, d, dbtest.Rebind(d.Driver, `INSERT INTO user_connected_accounts (provider, external_id, user_id, email) VALUES (?, ?, ?, ?)`),
+		model.ProviderCloudflare, "cf-3", ida.ID, "cy@example.test")
 
 	for _, c := range []struct {
 		user, email string
@@ -777,6 +784,7 @@ func TestAddPassword(t *testing.T) {
 		{ida.ID, "pat@example.test", model.ErrEmailTaken},
 		{ida.ID, "shared@example.test", model.ErrEmailTaken},
 		{bo.ID, "ida@example.test", model.ErrEmailTaken},
+		{ida.ID, "cy@example.test", model.ErrEmailTaken},
 	} {
 		if err := r.AddPassword(ctx, c.user, c.email, "new-password"); !errors.Is(err, c.want) {
 			t.Errorf("AddPassword(%s) = %v, want %v", c.email, err, c.want)

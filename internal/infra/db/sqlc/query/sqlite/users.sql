@@ -39,13 +39,18 @@ SELECT * FROM user_credentials WHERE user_id = ?;
 -- name: EmailTakenByOther :one
 -- EmailTaken for a user adding a password: a password account's email, or
 -- the email another user's linked sign-in provider vouched for (the user's
--- own identities do not count, nor do Cloudflare's: it never says whether an
--- address is verified, so one must not keep the address's owner out).
+-- own identities do not count). Cloudflare never says whether an address is
+-- verified, so its identity does not count against a user who holds the
+-- address through another provider.
 SELECT EXISTS (
     SELECT 1 FROM user_credentials c WHERE lower(c.email) = CAST(sqlc.arg(email) AS TEXT)
     UNION ALL
     SELECT 1 FROM user_connected_accounts a
-    WHERE a.provider NOT IN ('local', 'cloudflare') AND lower(a.email) = CAST(sqlc.arg(email) AS TEXT) AND a.user_id <> sqlc.arg(user_id)
+    WHERE a.provider <> 'local' AND lower(a.email) = CAST(sqlc.arg(email) AS TEXT) AND a.user_id <> sqlc.arg(user_id)
+      AND (a.provider <> 'cloudflare' OR NOT EXISTS (
+          SELECT 1 FROM user_connected_accounts o
+          WHERE o.user_id = sqlc.arg(user_id) AND o.provider NOT IN ('local', 'cloudflare') AND lower(o.email) = CAST(sqlc.arg(email) AS TEXT)
+      ))
 );
 
 -- name: UserHasIdentityEmail :one

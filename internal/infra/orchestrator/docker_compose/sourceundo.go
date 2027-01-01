@@ -98,7 +98,9 @@ func (u *sourceUndo) forget() error {
 	}
 	defer root.Close()
 	old := root.RemoveAll(sourceOldRel)
-	if checkClone(root) != nil { // not the one that has them
+	// Only its own: what a crash left of an earlier sync can be all there is of
+	// the app's changes (settleKept).
+	if u.kept == 0 || checkClone(root) != nil { // not the one that has them
 		return old
 	}
 	return errors.Join(root.RemoveAll(filepath.Join(sourceDirRel, keptRel)), old)

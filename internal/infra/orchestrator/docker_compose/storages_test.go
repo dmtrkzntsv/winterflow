@@ -14,6 +14,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/johannesboyne/gofakes3"
@@ -484,73 +485,77 @@ func TestProbeStorageDoesNotWaitForAHungMount(t *testing.T) {
 }
 
 func TestSaveStorageBudgetSkipsLaterRedeploys(t *testing.T) {
-	r := newTestRepo(t)
-	storageApp(t, r, "a-slow", "Slow", "disk", false)
-	storageApp(t, r, "b-late", "Late", "disk", false)
-	storageApp(t, r, "c-later", "Later", "disk", false)
-	r.runningProjects = func(context.Context) (map[string]bool, error) {
-		return map[string]bool{"wf-a-slow": true, "wf-b-late": true, "wf-c-later": true}, nil
-	}
-	var started []string
-	r.redeploy = func(ctx context.Context, appID string) error {
-		started = append(started, appID)
-		<-ctx.Done() // a redeploy that takes longer than the whole budget
-		return ctx.Err()
-	}
-	r.storageLimits.saveBudget, r.storageLimits.redeployMinBudget = 200*time.Millisecond, 0
+	synctest.Test(t, func(t *testing.T) { // no time passes but what the redeploy takes
+		r := newTestRepo(t)
+		storageApp(t, r, "a-slow", "Slow", "disk", false)
+		storageApp(t, r, "b-late", "Late", "disk", false)
+		storageApp(t, r, "c-later", "Later", "disk", false)
+		r.runningProjects = func(context.Context) (map[string]bool, error) {
+			return map[string]bool{"wf-a-slow": true, "wf-b-late": true, "wf-c-later": true}, nil
+		}
+		var started []string
+		r.redeploy = func(ctx context.Context, appID string) error {
+			started = append(started, appID)
+			<-ctx.Done() // a redeploy that takes longer than the whole budget
+			return ctx.Err()
+		}
+		r.storageLimits.saveBudget, r.storageLimits.redeployMinBudget = 200*time.Millisecond, 0
 
-	start := time.Now()
-	resp, err := r.SaveStorage(context.Background(), localStorage("disk", t.TempDir()), true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d := time.Since(start); d > 5*time.Second {
-		t.Fatalf("took %v", d)
-	}
-	if !reflect.DeepEqual(started, []string{"a-slow"}) || len(resp.Redeployed) != 0 {
-		t.Fatalf("started = %v, redeployed = %v", started, resp.Redeployed)
-	}
-	want := []string{
-		"Slow: redeploy failed: context deadline exceeded",
-		"Late: not redeployed: time budget exhausted — redeploy Late to use the new settings",
-		"Later: not redeployed: time budget exhausted — redeploy Later to use the new settings",
-	}
-	if !reflect.DeepEqual(resp.Warnings, want) {
-		t.Fatalf("warnings = %q", resp.Warnings)
-	}
+		start := time.Now()
+		resp, err := r.SaveStorage(context.Background(), localStorage("disk", t.TempDir()), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := time.Since(start); d > 5*time.Second {
+			t.Fatalf("took %v", d)
+		}
+		if !reflect.DeepEqual(started, []string{"a-slow"}) || len(resp.Redeployed) != 0 {
+			t.Fatalf("started = %v, redeployed = %v", started, resp.Redeployed)
+		}
+		want := []string{
+			"Slow: redeploy failed: context deadline exceeded",
+			"Late: not redeployed: time budget exhausted — redeploy Late to use the new settings",
+			"Later: not redeployed: time budget exhausted — redeploy Later to use the new settings",
+		}
+		if !reflect.DeepEqual(resp.Warnings, want) {
+			t.Fatalf("warnings = %q", resp.Warnings)
+		}
+	})
 }
 
 // A redeploy is only started with redeployMinBudget of the save's
 // budget left: one cut short half-way would leave the app down.
 func TestSaveStorageStartsNoRedeployWithoutEnoughBudget(t *testing.T) {
-	r := newTestRepo(t)
-	storageApp(t, r, "a-first", "First", "disk", false)
-	storageApp(t, r, "b-second", "Second", "disk", false)
-	r.runningProjects = func(context.Context) (map[string]bool, error) {
-		return map[string]bool{"wf-a-first": true, "wf-b-second": true}, nil
-	}
-	var started []string
-	r.redeploy = func(ctx context.Context, appID string) error {
-		started = append(started, appID)
-		time.Sleep(1100 * time.Millisecond) // uses up the budget's slack
-		return nil
-	}
-	r.storageLimits.saveBudget, r.storageLimits.redeployMinBudget = 30*time.Second, 29*time.Second
+	synctest.Test(t, func(t *testing.T) { // no time passes but what the redeploy takes
+		r := newTestRepo(t)
+		storageApp(t, r, "a-first", "First", "disk", false)
+		storageApp(t, r, "b-second", "Second", "disk", false)
+		r.runningProjects = func(context.Context) (map[string]bool, error) {
+			return map[string]bool{"wf-a-first": true, "wf-b-second": true}, nil
+		}
+		var started []string
+		r.redeploy = func(ctx context.Context, appID string) error {
+			started = append(started, appID)
+			time.Sleep(1100 * time.Millisecond) // uses up the budget's slack
+			return nil
+		}
+		r.storageLimits.saveBudget, r.storageLimits.redeployMinBudget = 30*time.Second, 29*time.Second
 
-	resp, err := r.SaveStorage(context.Background(), localStorage("disk", t.TempDir()), true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(started, []string{"a-first"}) || !reflect.DeepEqual(resp.Redeployed, []string{"a-first"}) {
-		t.Fatalf("started = %v, redeployed = %v", started, resp.Redeployed)
-	}
-	want := []string{"Second: not redeployed: time budget exhausted — redeploy Second to use the new settings"}
-	if !reflect.DeepEqual(resp.Warnings, want) {
-		t.Fatalf("warnings = %q", resp.Warnings)
-	}
+		resp, err := r.SaveStorage(context.Background(), localStorage("disk", t.TempDir()), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(started, []string{"a-first"}) || !reflect.DeepEqual(resp.Redeployed, []string{"a-first"}) {
+			t.Fatalf("started = %v, redeployed = %v", started, resp.Redeployed)
+		}
+		want := []string{"Second: not redeployed: time budget exhausted — redeploy Second to use the new settings"}
+		if !reflect.DeepEqual(resp.Warnings, want) {
+			t.Fatalf("warnings = %q", resp.Warnings)
+		}
 
-	// The default keeps two minutes in reserve of an eight minute budget.
-	if d := defaultStorageLimits; d.redeployMinBudget != 2*time.Minute || d.saveBudget != 8*time.Minute {
-		t.Fatalf("defaults: budget %v, minimum %v", d.saveBudget, d.redeployMinBudget)
-	}
+		// The default keeps two minutes in reserve of an eight minute budget.
+		if d := defaultStorageLimits; d.redeployMinBudget != 2*time.Minute || d.saveBudget != 8*time.Minute {
+			t.Fatalf("defaults: budget %v, minimum %v", d.saveBudget, d.redeployMinBudget)
+		}
+	})
 }

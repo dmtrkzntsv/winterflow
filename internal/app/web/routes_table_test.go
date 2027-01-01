@@ -88,3 +88,12 @@ func TestHubRoutesNeedTheirUsecase(t *testing.T) {
 		}
 	}
 }
+
+// A sign-in provider may not make the first account on a connected server
+// either; nothing is asked of its database.
+func TestRegistrationClosedWhenConnected(t *testing.T) {
+	open, firstOnly := registrationOpen(context.Background(), &bootstrap.Deps{Cfg: config.NewServerConfig("connected")})
+	if open || firstOnly {
+		t.Errorf("registrationOpen = %v, %v, want closed", open, firstOnly)
+	}
+}

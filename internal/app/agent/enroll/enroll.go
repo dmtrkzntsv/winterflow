@@ -1,16 +1,13 @@
-// Package enroll implements the hidden `winterflow-agent enroll` subcommand:
-// it generates the agent key, shows a code the user enters in the web app,
-// and stores the certificate the API signs once the code is claimed.
+// Package enroll implements the `enroll` command, also called `connect`:
+// it asks for a certificate for the agent key (made when there is none), shows
+// a code the user enters in the web app, and stores the certificate the API
+// signs once the code is claimed.
 package enroll
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
 	"flag"
@@ -27,7 +24,12 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/term"
+
 	grpcagent "winterflow/internal/infra/transport/grpc/agent"
+	"winterflow/pkg/cert"
+	"winterflow/pkg/config"
+	"winterflow/pkg/fsutil"
 )
 
 // Exit codes.
@@ -38,43 +40,98 @@ const (
 	ExitAlreadyEnrolled = 3
 )
 
-const defaultURL = "https://api.winterflow.dev"
+// PollEvery is how often Run asks whether the code was claimed. A variable for
+// the tests.
+var PollEvery = 3 * time.Second
 
 // maxTransient bounds consecutive transient failures of one call.
 const maxTransient = 40
 
 type options struct {
-	url, certDir, envOut, hostname string
+	url, certDir, hostname string
+	// envOut receives the agent's environment lines, "" for nowhere.
+	envOut string
 	// dataDir is the agent's AGENT_DATA_DIR: hub.json (the hub and the
-	// trusted hub certificates) goes there. Empty skips it (the agent then
-	// checks the CA and the hub marker only until its first ask).
-	dataDir   string
+	// trusted hub certificates) goes there, which also says that the server
+	// is connected.
+	dataDir string
+	// newKey makes a new agent.key; yes does it without asking.
+	newKey, yes bool
+	// connected: see Command.
+	connected bool
+	// in is where the answer to a question is read, if it is a terminal.
+	in        io.Reader
+	terminal  bool
 	pollEvery time.Duration
 	sleep     func(context.Context, time.Duration)
 	backoff   func(attempt int) time.Duration
 	out       io.Writer
 }
 
-// Main runs the subcommand and returns the process exit code.
-func Main(args []string, stdout, stderr io.Writer) int {
+// Command is one command line of enroll or connect.
+type Command struct {
+	URL, CertDir, DataDir string
+	// EnvFile is the settings file to take the folders from, "" for the one
+	// that is found.
+	EnvFile string
+	// Connected says that this is a connected server, which does not get
+	// another identity unasked.
+	Connected bool
+
+	o options
+}
+
+// Parse reads the command line of a program whose settings file names the
+// folders (fromSettings), or of one that must be given them. An error, which
+// --help is too, has been written to stderr.
+func Parse(args []string, fromSettings bool, stderr io.Writer) (Command, error) {
+	var c Command
 	fs := flag.NewFlagSet("enroll", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	host, _ := os.Hostname()
-	o := options{}
-	fs.StringVar(&o.url, "url", defaultURL, "Winterflow API URL")
-	fs.StringVar(&o.certDir, "cert-dir", "", "directory for agent.key, agent.crt and ca.crt (required)")
-	fs.StringVar(&o.envOut, "env-out", "", "file receiving the agent's environment lines (required)")
-	fs.StringVar(&o.hostname, "hostname", host, "name shown next to the code")
-	fs.StringVar(&o.dataDir, "data-dir", "", "the agent's data directory (AGENT_DATA_DIR), receiving hub.json")
-	if err := fs.Parse(args); err != nil {
-		return ExitError
+	folder, envOut := " (required)", " (required)"
+	if fromSettings {
+		folder, envOut = " (default, and only choice: the one in the settings file)", ""
+		fs.Func("env-file", "the settings `file` of the service to connect (default: the installed service's, or ./.env)", func(v string) error {
+			if v == "" { // an unset variable in a script
+				return errors.New("no file named")
+			}
+			c.EnvFile = v
+			return nil
+		})
 	}
-	if o.certDir == "" || o.envOut == "" {
-		fmt.Fprintln(stderr, "enroll: --cert-dir and --env-out are required")
-		return ExitError
+	fs.StringVar(&c.URL, "url", config.DefaultWinterflowAPIURL, "Winterflow API URL")
+	fs.StringVar(&c.CertDir, "cert-dir", "", "directory for agent.key, agent.crt and ca.crt"+folder)
+	fs.StringVar(&c.DataDir, "data-dir", "", "the agent's data directory (AGENT_DATA_DIR), receiving hub.json"+folder)
+	fs.StringVar(&c.o.envOut, "env-out", "", "file receiving the agent's environment lines"+envOut)
+	fs.StringVar(&c.o.hostname, "hostname", host, "name shown next to the code")
+	fs.BoolVar(&c.o.newKey, "new-key", false, "make a new agent.key: the secrets stored on this server can't be read any more; the old key is kept as agent.key.old-<time>")
+	fs.BoolVar(&c.o.yes, "yes", false, "don't ask before --new-key makes the new key")
+	err := fs.Parse(args)
+	if err != nil {
+		return c, err
 	}
-	o.out = stdout
-	o.pollEvery = 3 * time.Second
+	switch {
+	case fs.NArg() > 0: // the flags after it were not read
+		err = fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	case !fromSettings && (c.CertDir == "" || c.DataDir == "" || c.o.envOut == ""):
+		err = errors.New("--cert-dir, --data-dir and --env-out are required")
+	default:
+		c.URL, err = checkURL(c.URL)
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "enroll:", err)
+	}
+	return c, err
+}
+
+// Run enrolls and returns the process exit code.
+func (c Command) Run(stdout, stderr io.Writer) int {
+	o := c.o
+	o.url, o.certDir, o.dataDir = c.URL, c.CertDir, c.DataDir
+	o.connected = c.Connected
+	o.out, o.in, o.terminal = stdout, os.Stdin, term.IsTerminal(int(os.Stdin.Fd()))
+	o.pollEvery = PollEvery
 	o.sleep = ctxSleep
 	o.backoff = func(n int) time.Duration {
 		d := time.Duration(1<<min(n, 5)) * time.Second
@@ -112,25 +169,39 @@ func checkURL(raw string) (string, error) {
 }
 
 func run(ctx context.Context, o options) (int, error) {
-	base, err := checkURL(o.url)
-	if err != nil {
-		return ExitError, err
-	}
 	certPath := filepath.Join(o.certDir, "agent.crt")
-	if _, err := os.Stat(certPath); err == nil {
+	// The certificate a standalone signed itself is no enrollment.
+	selfSigned, err := cert.SelfSigned(certPath)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		if err := fsutil.Absent(certPath); err != nil {
+			return ExitError, err
+		}
+	case errors.Is(err, cert.ErrDamaged) && o.connected:
+		return ExitError, fmt.Errorf("%s is damaged, so this server can't be identified any more. To get a new certificate, rename that file to agent.crt.old, remove the server in Winterflow and run this again. The apps and the key stay.", certPath)
+	case errors.Is(err, cert.ErrDamaged): // nobody knows this server by it
+	case err != nil:
+		return ExitError, err
+	case !selfSigned:
 		fmt.Fprintf(o.out, "Already enrolled (%s exists); nothing changed.\n", certPath)
 		return ExitAlreadyEnrolled, nil
 	}
-	if err := os.MkdirAll(o.certDir, 0o755); err != nil {
-		return ExitError, err
-	}
-	csrKeyPath := filepath.Join(o.certDir, "agent.key")
-	csr, err := generateKey(csrKeyPath, o.hostname)
+	key, err := chooseKey(ctx, o)
 	if err != nil {
 		return ExitError, err
 	}
-	o.url = base
-	c := newClient(base)
+	// A code can be claimed only once, so find out now what can't be written.
+	if err := checkFolders(o); err != nil {
+		return ExitError, err
+	}
+	if err := key.putBack(o); err != nil {
+		return ExitError, err
+	}
+	csr, err := key.request(o.hostname)
+	if err != nil {
+		return ExitError, err
+	}
+	c := newClient(o.url)
 
 	var res codeResult
 	if err := withRetry(ctx, o, func() (err error) { res, err = c.start(ctx, csr, o.hostname); return }); err != nil {
@@ -165,7 +236,7 @@ func run(ctx context.Context, o options) (int, error) {
 			fmt.Fprintln(o.out, "This server was added but the certificate wasn't collected in time. Remove it in Winterflow and run the installer again.")
 			return ExitError, nil
 		case "claimed":
-			if err := store(o, st, csrKeyPath); err != nil {
+			if err := store(o, st, key); err != nil {
 				return ExitError, err
 			}
 			fmt.Fprintf(o.out, "Connected as %s\n", st.ServerID)
@@ -215,32 +286,6 @@ func printCode(w io.Writer, r codeResult) {
 	fmt.Fprintf(w, "\n%s\n|  Enter this code in Winterflow:  %-8s|\n|%-42s|\n%s\n\n", line, r.Code, info, line)
 }
 
-// generateKey writes a fresh P-256 key (0600) and returns its PEM CSR.
-func generateKey(path, hostname string) (string, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return "", err
-	}
-	der, err := x509.MarshalECPrivateKey(key)
-	if err != nil {
-		return "", err
-	}
-	if err := writeFile(path, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600); err != nil {
-		return "", err
-	}
-	cn := hostname
-	if cn == "" {
-		cn = "winterflow-agent"
-	}
-	csrDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
-		Subject: pkixName(cn),
-	}, key)
-	if err != nil {
-		return "", err
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER})), nil
-}
-
 var (
 	hostRe     = regexp.MustCompile(`^[A-Za-z0-9.:-]+$`)
 	serverIDRe = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
@@ -263,13 +308,33 @@ func checkServerValues(host, port, serverID string) error {
 	return nil
 }
 
-func store(o options, st statusResult, keyPath string) error {
+// checkFolders makes the folders store writes in, where they are missing, and
+// checks that it can.
+func checkFolders(o options) error {
+	if err := grpcagent.NewHubStore(o.dataDir).CheckWritable(); err != nil {
+		return err
+	}
+	if err := fsutil.MkdirAll(o.certDir, 0o755); err != nil {
+		return err
+	}
+	if o.envOut != "" {
+		if err := fsutil.CheckWritable(filepath.Dir(o.envOut)); err != nil {
+			return err
+		}
+	}
+	return fsutil.CheckWritable(o.certDir)
+}
+
+func store(o options, st statusResult, key agentKey) error {
 	if st.Certificate == "" || st.CACertificate == "" || st.ServerID == "" {
 		return errors.New("the server returned an incomplete certificate")
 	}
-	keyPEM, err := os.ReadFile(keyPath)
-	if err != nil {
-		return err
+	keyPEM := key.fresh
+	if keyPEM == nil {
+		var err error
+		if keyPEM, err = os.ReadFile(key.path); err != nil {
+			return err
+		}
 	}
 	if _, err := tls.X509KeyPair([]byte(st.Certificate), keyPEM); err != nil {
 		return fmt.Errorf("the returned certificate does not match this agent's key: %w", err)
@@ -292,15 +357,20 @@ func store(o options, st statusResult, keyPath string) error {
 	if err := writeFile(filepath.Join(o.certDir, "ca.crt"), []byte(st.CACertificate), 0o644); err != nil {
 		return err
 	}
-	env := fmt.Sprintf("HUB_HOST=%s\nHUB_PORT=%s\nAGENT_ID=%s\nWINTERFLOW_API_URL=%s\n", host, port, st.ServerID, strings.TrimRight(o.url, "/"))
-	if err := writeFile(o.envOut, []byte(env), 0o600); err != nil {
+	env := fmt.Sprintf("HUB_HOST=%s\nHUB_PORT=%s\nAGENT_ID=%s\nWINTERFLOW_API_URL=%s\n", host, port, st.ServerID, o.url)
+	if o.envOut != "" {
+		if err := writeFile(o.envOut, []byte(env), 0o600); err != nil {
+			return err
+		}
+	}
+	// The hub and the certificates the API trusts for it (atomic, 0600),
+	// replacing any state of an earlier enrollment: the agent is pinned
+	// (an empty set later trusts no hub) only when the set is not empty.
+	if err := grpcagent.NewHubStore(o.dataDir).Reset(host, port, st.HubFingerprints); err != nil {
 		return err
 	}
-	if o.dataDir != "" {
-		// The hub and the certificates the API trusts for it (atomic, 0600),
-		// replacing any state of an earlier enrollment: the agent is pinned
-		// (an empty set later trusts no hub) only when the set is not empty.
-		if err := grpcagent.NewHubStore(o.dataDir).Reset(host, port, st.HubFingerprints); err != nil {
+	if key.fresh != nil {
+		if err := installKey(key.path, key.fresh, o.newKey, time.Now()); err != nil {
 			return err
 		}
 	}
@@ -345,13 +415,15 @@ func writeFile(path string, data []byte, mode os.FileMode) error {
 		tmp.Close()
 		return err
 	}
+	if err := matchOwner(tmp); err != nil {
+		tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
 	return os.Rename(name, path)
 }
-
-func pkixName(cn string) pkix.Name { return pkix.Name{CommonName: cn} }
 
 func signalContext() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, os.Interrupt)

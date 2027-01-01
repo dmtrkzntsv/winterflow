@@ -33,6 +33,45 @@ func TestIsStandalone(t *testing.T) {
 	}
 }
 
+// A connected server runs like a standalone, but nothing may take it for one
+// that is open to be claimed.
+func TestConnected(t *testing.T) {
+	c := NewServerConfig("connected")
+	if !c.IsConnected() || !c.IsStandalone() {
+		t.Errorf("IsConnected() = %v, IsStandalone() = %v, want both", c.IsConnected(), c.IsStandalone())
+	}
+	for _, mode := range []string{"standalone", "distributed"} {
+		if NewServerConfig(mode).IsConnected() {
+			t.Errorf("%s: IsConnected() = true", mode)
+		}
+	}
+	t.Setenv("REGISTRATION_ENABLED", "true")
+	if c.IsRegistrationEnabled() {
+		t.Error("registration is open")
+	}
+	t.Setenv("REDIS_TLS", "")
+	if !c.GetRedisTLS() {
+		t.Error("Redis without TLS")
+	}
+	t.Setenv("DATABASE_URL", "sqlite://winterflow.sqlite")
+	if got := c.GetDbURL(); got != "" {
+		t.Errorf("GetDbURL() = %q: a standalone's database", got)
+	}
+	if c.ValidateDatabaseURL() == nil {
+		t.Error("ValidateDatabaseURL() accepts a connected server")
+	}
+}
+
+func TestGetCloudConnected(t *testing.T) {
+	c := NewServerConfig("standalone")
+	for v, want := range map[string]bool{"": false, "true": true, "TRUE": true, " 1 ": true, "false": false, "0": false, "x": false} {
+		t.Setenv("CLOUD_CONNECTED", v)
+		if got := c.GetCloudConnected(); got != want {
+			t.Errorf("CLOUD_CONNECTED=%q: %v, want %v", v, got, want)
+		}
+	}
+}
+
 func TestSimpleEnvGetters(t *testing.T) {
 	c := NewServerConfig("standalone")
 	tests := []struct {

@@ -73,9 +73,9 @@ Third-party license notices for Winterflow
 ==========================================
 
 Winterflow itself is distributed under the O'Saasy License (see LICENSE.md).
-The released binaries statically link the Go modules listed below and, in the
-standalone binary, additionally embed a web UI bundle built from the npm
-packages listed after them. Each entry reproduces the license and copyright
+The released binaries statically link the Go modules listed below and
+additionally embed a web UI bundle built from the npm packages listed after
+them. Each entry reproduces the license and copyright
 notices under which that component is redistributed.
 EOF
 

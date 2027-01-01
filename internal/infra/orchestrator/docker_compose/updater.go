@@ -61,19 +61,15 @@ func (r *Repository) UpdateAgent(ctx context.Context, in command.UpdateAgentRequ
 		}
 	}()
 
-	// The downloaded asset must match the running binary: in standalone the
-	// executable being replaced is the standalone binary, not the agent.
-	// Release assets: standalone -> winterflow-<os>-<arch>, agent -> agent-<os>-<arch>.
-	component := "agent"
-	if r.cfg.IsStandalone() {
-		component = "winterflow"
-	}
+	// The downloaded asset must match what the running binary was built as,
+	// connected or not: its unit starts winterflow and winterflow-agent
+	// differently. Release assets: winterflow-<os>-<arch>, agent-<os>-<arch>.
 	// Release tags are v-prefixed semver (v0.1.0); accept a bare version too.
 	tag := in.Version
 	if !strings.HasPrefix(tag, "v") {
 		tag = "v" + tag
 	}
-	binaryName := fmt.Sprintf("%s-%s-%s", component, runtime.GOOS, runtime.GOARCH)
+	binaryName := fmt.Sprintf("%s-%s-%s", r.cfg.GetReleaseAsset(), runtime.GOOS, runtime.GOARCH)
 	url := fmt.Sprintf("%s/%s/%s", r.cfg.GetGitHubReleasesURL(), tag, binaryName)
 	r.log.Info("downloading agent update", "url", url, "target", in.Version)
 

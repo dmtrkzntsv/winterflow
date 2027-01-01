@@ -105,8 +105,12 @@ func (h *Handler) signIn(w http.ResponseWriter, r *http.Request, userID string) 
 }
 
 // registrationOpen is the single policy point: claim step always open;
-// otherwise standalone closed, distributed per the toggle.
+// otherwise standalone closed, distributed per the toggle. A connected
+// server already has an owner, so it is closed with no users too.
 func (h *Handler) registrationOpen(ctx context.Context) (open, fresh bool, err error) {
+	if h.cfg.IsConnected() {
+		return false, false, nil
+	}
 	n, err := h.users.CountUsers(ctx)
 	if err != nil {
 		return false, false, err

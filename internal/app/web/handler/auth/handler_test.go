@@ -150,6 +150,17 @@ func TestRegisterStandaloneClaimStep(t *testing.T) {
 	}
 }
 
+// A connected server is never open to be claimed, not even with no users.
+func TestRegisterConnected(t *testing.T) {
+	h, f := newHandler(t, "connected", 0)
+	if w := register(h, valid); w.Code != http.StatusBadRequest {
+		t.Errorf("code = %d, want 400", w.Code)
+	}
+	if len(f.bootstrapped)+len(f.registered) != 0 {
+		t.Errorf("an account was made: %v, %v", f.bootstrapped, f.registered)
+	}
+}
+
 func TestRegisterDistributedCreatesOwnOrg(t *testing.T) {
 	h, f := newHandler(t, "distributed", 5)
 	if w := register(h, valid); w.Code != http.StatusOK {

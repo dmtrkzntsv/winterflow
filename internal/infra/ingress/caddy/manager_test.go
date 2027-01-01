@@ -1145,8 +1145,9 @@ func TestPortClash(t *testing.T) {
 	}{
 		{name: "default web port", mode: "standalone", httpPort: "8080", clash: true},
 		{name: "web UI off", mode: "standalone", webPort: "0", httpPort: "8080"},
-		// A lone agent serves no web UI, so its ingress may take the default.
-		{name: "lone agent", mode: "distributed", httpPort: "8080"},
+		{name: "distributed", mode: "distributed", httpPort: "8080"},
+		// An agent serves no web UI, so its ingress may take the default.
+		{name: "connected", mode: "connected", httpPort: "8080"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			unsetWebPort(t)

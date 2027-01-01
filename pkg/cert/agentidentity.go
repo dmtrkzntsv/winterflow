@@ -7,12 +7,16 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"io/fs"
 	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"winterflow/pkg/fsutil"
 )
 
 // File names of the agent's identity (match the config getters
@@ -28,12 +32,12 @@ const (
 // agent.key (0600) and a certificate with CN = serverID. A matching pair
 // already there (key and certificate belong together, CN = serverID) is kept
 // as is, whoever signed it: the agent's secrets are encrypted to that key.
-// Otherwise both are created, the certificate self-signed (client auth, 10
-// years), each file by a rename of a temp file beside it; a crash between the
-// two leaves a mismatched pair the next call replaces. A matching pair whose
-// CN is another id is an error, never replaced: agent.key is what every
-// stored secret is encrypted to, so overwriting it would make them all
-// unreadable. It returns the certificate PEM and whether it created the pair.
+// A key without a certificate for it (missing, damaged, another key's) gets a
+// new one, self-signed (client auth, 10 years); only without a key is that
+// made too. Each file is written by a rename of a temp file beside it. A key
+// that can't be used, and a matching pair whose CN is another id, are errors:
+// agent.key is what every stored secret is encrypted to, so it is never
+// replaced. It returns the certificate PEM and whether it made the certificate.
 func EnsureAgentIdentity(dir, serverID string) ([]byte, bool, error) {
 	if dir == "" {
 		return nil, false, fmt.Errorf("agent identity: directory is not configured")
@@ -49,13 +53,12 @@ func EnsureAgentIdentity(dir, serverID string) ([]byte, bool, error) {
 		return certPEM, false, nil
 	}
 
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return nil, false, fmt.Errorf("generate agent key: %w", err)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, false, fmt.Errorf("create agent identity directory: %w", err)
 	}
-	keyDER, err := x509.MarshalECPrivateKey(key)
+	key, err := ensureAgentKey(filepath.Join(dir, AgentKeyFile))
 	if err != nil {
-		return nil, false, fmt.Errorf("marshal agent key: %w", err)
+		return nil, false, err
 	}
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
@@ -76,16 +79,41 @@ func EnsureAgentIdentity(dir, serverID string) ([]byte, bool, error) {
 	}
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, false, fmt.Errorf("create agent identity directory: %w", err)
-	}
-	if err := writeFileAtomic(filepath.Join(dir, AgentKeyFile), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
-		return nil, false, err
-	}
 	if err := writeFileAtomic(filepath.Join(dir, AgentCertFile), certPEM, 0o600); err != nil {
 		return nil, false, err
 	}
 	return certPEM, true, nil
+}
+
+// ensureAgentKey reads the key at path, and makes it only where nothing is.
+func ensureAgentKey(path string) (*ecdsa.PrivateKey, error) {
+	// Lstat: a link whose disk is not mounted is a key too.
+	if _, err := os.Lstat(path); err == nil {
+		key, err := loadECPrivateKey(path)
+		if err != nil {
+			return nil, fmt.Errorf("agent identity: %s can't be used and is not replaced, since stored secrets are encrypted to it; put a copy of it back: %w", path, err)
+		}
+		return key, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("agent identity: %w", err)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("generate agent key: %w", err)
+	}
+	der, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return nil, fmt.Errorf("marshal agent key: %w", err)
+	}
+	tmp := path + ".new"
+	defer os.Remove(tmp) // gone once it has its name
+	if err := writeFileAtomic(tmp, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600); err != nil {
+		return nil, err
+	}
+	if err := fsutil.MoveNew(tmp, path); err != nil {
+		return nil, fmt.Errorf("write agent key: %w", err)
+	}
+	return key, nil
 }
 
 // AgentIdentityID returns the CN of the agent identity in dir when its key

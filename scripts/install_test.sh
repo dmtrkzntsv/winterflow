@@ -149,6 +149,7 @@ assert_contains "journald: persistent storage" "$out" "Storage=persistent"
 
 assert_contains "unit: cpu quota applied" "$out" "CPUQuota=250%"
 assert_contains "unit: memory cap applied" "$out" "MemoryMax=1G"
+assert_contains "unit: no restart once the hub refused the server" "$out" "RestartPreventExitStatus=78"
 assert_contains "unit: task cap" "$out" "TasksMax="
 assert_contains "unit: fd limit" "$out" "LimitNOFILE="
 
@@ -365,7 +366,7 @@ if declare -F web_env_value render_web_env rename_env_line reconcile_web_names r
 
     # The final address is the file's: a kept file ignores --port.
     # first CONTENT [LAN_IP] -> what the installer says last.
-    first() { printf '%s\n' "$1" > "$web_tmp/first.env"; WEB_PORT=7777 render_first_run "$web_tmp/first.env" "${2-192.168.1.5}"; }
+    first() { printf '%s\n' "$1" > "$web_tmp/first.env"; DATA_DIR="${DATA_DIR:-$web_tmp/none}" WEB_PORT=7777 render_first_run "$web_tmp/first.env" "${2-192.168.1.5}"; }
     assert_contains "first run: old names only" "$(first API_PORT=9000)" "http://192.168.1.5:9000/register"
     assert_contains "first run: old names only, this machine" "$(first API_PORT=9000)" "http://localhost:9000/register"
     assert_contains "first run: new name wins" "$(first $'WEB_PORT=9001\nAPI_PORT=9000')" "http://192.168.1.5:9001/register"
@@ -394,6 +395,16 @@ if declare -F web_env_value render_web_env rename_env_line reconcile_web_names r
     o="$(first WEB_PORT=0)"
     assert_contains "first run: switched off" "$o" "WEB_PORT=0"
     assert_not_contains "first run: switched off, no address" "$o" "http://"
+
+    # A connected server has no page to register on.
+    mkdir -p "$web_tmp/conn/data"; echo '{}' > "$web_tmp/conn/data/hub.json"
+    for l in CLOUD_CONNECTED=true CLOUD_CONNECTED=1 'CLOUD_CONNECTED="True"' "AGENT_DATA_DIR=$web_tmp/conn/data" "AGENT_DATA_DIR='$web_tmp/conn/data'"; do
+        o="$(DATA_DIR="$web_tmp/none" first "$l")"
+        assert_contains "first run: connected, ${l%%=*}" "$o" "managed in Winterflow cloud"
+        assert_not_contains "first run: connected, ${l%%=*}, no address" "$o" "/register"
+    done
+    assert_contains "first run: connected, relative data folder" "$(DATA_DIR="$web_tmp/conn" first AGENT_DATA_DIR=data)" "managed in Winterflow cloud"
+    assert_contains "first run: not connected" "$(DATA_DIR="$web_tmp/none" first CLOUD_CONNECTED=false)" "/register"
 
     # --port and --listen don't change a kept file; the run says so.
     o="$(WEB_PORT=9090 PORT_EXPLICIT=1 WEB_LISTEN_ADDR=127.0.0.1 warn_kept_flags /etc/x.env 2>&1)"

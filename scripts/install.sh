@@ -881,6 +881,9 @@ WorkingDirectory=${DATA_DIR}
 ExecStart=${BINARY_DEST} serve
 Restart=on-failure
 RestartSec=5
+# A server connected to Winterflow cloud exits 78 when the hub keeps refusing
+# its certificate (it was removed): restarting would only hammer the hub.
+RestartPreventExitStatus=78
 
 # Logging: dedicated journald namespace with size/age caps (rotation policy
 # in ${JOURNAL_CONF}), plus a rate limit so a
@@ -936,7 +939,16 @@ render_first_run() {
     # from the env file: a kept one may have another port than this run's
     # options. DECIDING names the drop-ins' files that set the port or address
     # (or could not be read): then no address is claimed.
-    local port addr host
+    local port addr host data
+    # As the service decides it: a connected server has no UI to register in.
+    data="$(env_file_value "$1" AGENT_DATA_DIR)"
+    data="${data#[\"\']}"; data="${data%[\"\']}"
+    case "$data" in /*) ;; *) data="${DATA_DIR}/${data:-data}" ;; esac
+    addr="$(web_env_bare "$(env_file_value "$1" CLOUD_CONNECTED)")"
+    if [ "$addr" = 1 ] || [ "${addr,,}" = true ] || [ -e "${data}/hub.json" ] || [ -L "${data}/hub.json" ]; then
+        echo "This server is managed in Winterflow cloud."
+        return 0
+    fi
     if [ -n "${3:-}" ]; then
         echo "First run: the web UI's port and address are set in ${3} (a drop-in of the service), not only in ${1}."
         echo "Open /register at the address set there and create the admin account."

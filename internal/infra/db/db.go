@@ -3,7 +3,9 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"io/fs"
 	neturl "net/url"
 	"os"
 	"strings"
@@ -71,6 +73,43 @@ func Open(log *logger.Logger, url string) (*DB, error) {
 		Driver: driver,
 		Tx:     backend.NewTxManager(sqldb, log, os.Getenv("DEBUG_SQL") == "true"),
 	}, nil
+}
+
+// HasUser reports whether the database at url has a user. It only reads: a
+// database that is not there is not made (it has none, unless a link says that
+// it should be there), nor one migrated.
+func HasUser(ctx context.Context, url string) (bool, error) {
+	var (
+		sqldb  *sql.DB
+		done   func()
+		tables string
+		err    error
+	)
+	switch {
+	case strings.HasPrefix(url, sqlite.Scheme):
+		tables = `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'users'`
+		sqldb, done, err = sqlite.OpenReadOnly(ctx, url)
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, sqlite.Absent(url)
+		}
+	case strings.HasPrefix(url, pgsql.Scheme):
+		tables = `SELECT count(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'users'`
+		if sqldb, err = pgsql.Open(ctx, url); err == nil {
+			done = func() { _ = sqldb.Close() }
+		}
+	default:
+		return false, fmt.Errorf("unsupported database type in connection string: %s", redactURL(url))
+	}
+	if err != nil {
+		return false, err
+	}
+	defer done()
+	var n int
+	if err := sqldb.QueryRowContext(ctx, tables).Scan(&n); err != nil || n == 0 {
+		return false, err
+	}
+	err = sqldb.QueryRowContext(ctx, `SELECT count(*) FROM users`).Scan(&n)
+	return n > 0 && err == nil, err
 }
 
 // redactURL renders a connection string for an error message that ends up

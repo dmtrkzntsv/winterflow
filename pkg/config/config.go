@@ -13,12 +13,22 @@ import (
 )
 
 type ServerConfig struct {
-	mode string
+	mode         string
+	releaseAsset string
 }
 
+// NewServerConfig is the configuration of one mode: "standalone",
+// "connected" (the same program on a server connected to Winterflow cloud) or
+// "distributed" (the control plane's API and hubs).
 func NewServerConfig(mode string) *ServerConfig {
-	return &ServerConfig{mode: mode}
+	return &ServerConfig{mode: mode, releaseAsset: "winterflow"}
 }
+
+// SetReleaseAsset names the release file this binary was built as, which a
+// self-update downloads; "winterflow" unless set.
+func (c *ServerConfig) SetReleaseAsset(name string) { c.releaseAsset = name }
+
+func (c *ServerConfig) GetReleaseAsset() string { return c.releaseAsset }
 
 func (c *ServerConfig) GetLogLevel() string {
 	return os.Getenv("LOG_LEVEL")
@@ -98,8 +108,12 @@ func (c *ServerConfig) GetSecureCookies() bool {
 }
 
 // GetDbURL is DATABASE_URL. Standalone defaults to a local SQLite file;
-// the distributed API has no default (Postgres is required).
+// the distributed API has no default (Postgres is required). A connected
+// server has none: DATABASE_URL may still name its standalone's.
 func (c *ServerConfig) GetDbURL() string {
+	if c.IsConnected() {
+		return ""
+	}
 	v := os.Getenv("DATABASE_URL")
 	if v == "" && c.IsStandalone() {
 		return "sqlite://winterflow.sqlite"
@@ -168,8 +182,12 @@ func (c *ServerConfig) IsAuthSupported(a string) bool {
 
 // IsRegistrationEnabled reports whether self-signup is open. Default on;
 // set REGISTRATION_ENABLED=false to close it. The first-user claim step
-// ignores this (a fresh instance must never be unclaimable).
+// ignores this (a fresh instance must never be unclaimable). A connected
+// server has no accounts to register.
 func (c *ServerConfig) IsRegistrationEnabled() bool {
+	if c.IsConnected() {
+		return false
+	}
 	switch strings.ToLower(os.Getenv("REGISTRATION_ENABLED")) {
 	case "false", "0":
 		return false
@@ -345,8 +363,8 @@ func (c *ServerConfig) GetRedisUsername() string {
 }
 
 // GetRedisTLS reports whether Redis connections use TLS. REDIS_TLS wins;
-// otherwise on for distributed and off for standalone (which never builds a
-// Redis client anyway).
+// otherwise on, and off for a standalone that is not connected (which never
+// builds a Redis client anyway).
 func (c *ServerConfig) GetRedisTLS() bool {
 	switch strings.ToLower(os.Getenv("REDIS_TLS")) {
 	case "true", "1":
@@ -354,7 +372,7 @@ func (c *ServerConfig) GetRedisTLS() bool {
 	case "false", "0":
 		return false
 	}
-	return !c.IsStandalone()
+	return !c.IsStandalone() || c.IsConnected()
 }
 
 // GetRedisCACertPath is the CA that signed Redis's certificate; default the
@@ -628,8 +646,26 @@ func (c *ServerConfig) StoresMetrics() bool {
 	return c.IsStandalone() || c.IsMetricsEnabled()
 }
 
+// IsStandalone reports whether the agent, the API and the web UI are one
+// process on one server, connected to Winterflow cloud or not.
 func (c *ServerConfig) IsStandalone() bool {
-	return c.mode == "standalone"
+	return c.mode == "standalone" || c.IsConnected()
+}
+
+// IsConnected reports whether that server is connected to Winterflow cloud,
+// so its owner is known and nobody may claim it.
+func (c *ServerConfig) IsConnected() bool {
+	return c.mode == "connected"
+}
+
+// GetCloudConnected is CLOUD_CONNECTED, one of the signs that a server is
+// connected to Winterflow cloud; IsConnected is the answer.
+func (c *ServerConfig) GetCloudConnected() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("CLOUD_CONNECTED"))) {
+	case "true", "1":
+		return true
+	}
+	return false
 }
 
 // DefaultCatalogURL is where winterflow.io publishes the catalog feed.
@@ -674,8 +710,8 @@ func (c *ServerConfig) GetCatalogRefresh() time.Duration {
 }
 
 // GetGitHubReleasesURL is the base URL self-update binaries are downloaded
-// from. The expected layout is {base}/{vX.Y.Z}/winterflow-{component}-{os}-{arch}
-// where component is "standalone" or "agent" — the asset naming produced by
+// from. The expected layout is {base}/{vX.Y.Z}/{asset}-{os}-{arch} where asset
+// is "winterflow" or "agent" (GetReleaseAsset): the asset naming produced by
 // .goreleaser.yaml and consumed by scripts/install.sh. Override with
 // GITHUB_RELEASES_URL.
 func (c *ServerConfig) GetGitHubReleasesURL() string {

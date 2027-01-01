@@ -59,12 +59,17 @@
 #                    installing Docker if missing) and keep the default service
 #                    user (winterflow) and URL unless --user/--url say otherwise.
 #   --reenroll       Enroll an already enrolled machine again: stops the
-#                    service, sets the old certificate, key, CA and the
-#                    agent.env enrollment lines aside (*.old-<timestamp>) and
-#                    enrolls as on a fresh machine. Needed after the server
-#                    was removed in Winterflow; the old server is never
-#                    reactivated. The old server's Cloudflare Tunnel connector
-#                    container and token are removed.
+#                    service, sets the old certificate, CA and the agent.env
+#                    enrollment lines aside (*.old-<timestamp>) and enrolls
+#                    again with the same key, so the secrets stored on this
+#                    machine still open. Needed after the server was removed
+#                    in Winterflow; the old server is never reactivated. The
+#                    old server's Cloudflare Tunnel connector container and
+#                    token are removed.
+#   --new-key        With --reenroll: make a new key. The secrets stored on
+#                    this machine can't be read any more and have to be
+#                    entered again. The old key is kept as
+#                    agent.key.old-<timestamp>. Asks unless --yes.
 #   --dry-run        Print the unit/config and the enrollment plan that would
 #                    be used and exit without changing anything. Does not
 #                    require root.
@@ -90,6 +95,8 @@ SERVICE_NAME="winterflow-agent"
 BINARY_DEST="${INSTALL_ROOT}/usr/local/bin/winterflow-agent"
 CONFIG_DIR="${INSTALL_ROOT}/etc/winterflow"
 ENV_FILE="${CONFIG_DIR}/agent.env"
+# Root writes it, so not in a folder of the service user: see note_unclaimed_key.
+UNCLAIMED_KEY="${CONFIG_DIR}/agent.key.unclaimed"
 DATA_DIR="${INSTALL_ROOT}/var/lib/winterflow"
 CERT_DIR="${DATA_DIR}/certs"
 ENROLL_ENV="${CERT_DIR}/enroll.env"
@@ -117,13 +124,16 @@ DRY_RUN=0
 UNINSTALL=0
 PURGE=0
 REENROLL=0
+NEW_KEY=0
 
 HAS_LOG_NAMESPACE=0
 sysd_ver=""
 
 # Temp dir for a downloaded release binary; cleaned up on exit.
 WORK_DIR=""
-trap '[ -n "$WORK_DIR" ] && rm -rf "$WORK_DIR"' EXIT
+# 1 once an old release enrolls where no key was: see note_unclaimed_key.
+MAKES_KEY=0
+trap 'note_unclaimed_key; [ -n "$WORK_DIR" ] && rm -rf "$WORK_DIR"' EXIT
 
 # --- shared: log ---
 log()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
@@ -495,6 +505,53 @@ agent_enrolled() {
     [ -f "${CERT_DIR}/agent.crt" ]
 }
 
+has_key() {
+    [ -e "${CERT_DIR}/agent.key" ] || [ -L "${CERT_DIR}/agent.key" ]
+}
+
+key_sum() {
+    [ ! -L "${CERT_DIR}/agent.key" ] || return 1
+    sha256sum 2>/dev/null < "${CERT_DIR}/agent.key"
+}
+
+note_unclaimed_key() {
+    # Releases before --new-key leave the key they made when nobody enters the
+    # code. Its checksum says later that it is that one, which opens nothing,
+    # and not one that somebody put back from a backup.
+    local sum
+    if [ "$MAKES_KEY" -eq 0 ] || agent_enrolled || [ ! -f "${CERT_DIR}/agent.key" ]; then return 0; fi
+    sum="$(key_sum)" || return 0
+    printf '%s\n' "$sum" 2>/dev/null > "$UNCLAIMED_KEY" || true
+}
+
+unclaimed_key() {
+    local sum
+    if [ ! -f "$UNCLAIMED_KEY" ] || agent_enrolled; then return 1; fi
+    sum="$(key_sum)" && [ "$sum" = "$(cat "$UNCLAIMED_KEY")" ]
+}
+
+needs_key() {
+    # Whether this machine has an agent key, or data whose secrets only that
+    # key opens (the agent's own check, which knows more, comes with enroll).
+    local f
+    if has_key && ! unclaimed_key; then return 0; fi
+    for f in "${CERT_DIR}/apps-folder.mark" "${DATA_DIR}/vars/snapshot.json"; do
+        if [ -e "$f" ] || [ -L "$f" ]; then return 0; fi
+    done
+    for f in "${DATA_DIR}/apps-data" "${DATA_DIR}/storages"; do
+        [ -z "$(ls -A "$f" 2>/dev/null)" ] || return 0
+    done
+    return 1
+}
+
+release_keeps_key() {
+    # Releases before --new-key make a new key over the old one when they
+    # enroll. The help, which goes to stderr, exits 1.
+    local help
+    help="$(timeout -k 5 20 "$BINARY_SRC" enroll --help </dev/null 2>&1)" || true
+    case "$help" in *-new-key*) ;; *) return 1 ;; esac
+}
+
 # --- Renderers (shared by install and --dry-run) ------------------------------
 
 render_env_file() {
@@ -505,6 +562,7 @@ render_env_file() {
 LOG_LEVEL=info
 AGENT_DATA_DIR=${DATA_DIR}
 HUB_CERT_DIR=${CERT_DIR}
+CLOUD_CONNECTED=true
 EOF
 }
 
@@ -653,18 +711,22 @@ checked_enroll_lines() {
 }
 
 write_env_file() {
-    # write_env_file [ENROLL_ENV] — agent.env = the base settings (kept when
-    # the file exists) + the validated enrollment lines, replacing earlier
-    # ones. Owned by root, 0600: systemd reads EnvironmentFile as root, the
-    # agent itself never opens it. Every step is checked: callers run it in a
-    # condition, where errexit is off.
-    local enroll_env="${1:-}" tmp lines=""
-    if [ -n "$enroll_env" ]; then
+    # write_env_file [ENROLL_ENV|keep] — agent.env = the base settings (kept
+    # when the file exists) + CLOUD_CONNECTED=true + the validated enrollment
+    # lines, replacing earlier ones ("keep" leaves those as they are). Owned by
+    # root, 0600: systemd reads EnvironmentFile as root, the agent itself never
+    # opens it. Every step is checked: callers run it in a condition, where
+    # errexit is off.
+    local enroll_env="${1:-}" tmp lines="" replaced="CLOUD_CONNECTED|HUB_HOST|HUB_PORT|AGENT_ID|WINTERFLOW_API_URL"
+    if [ "$enroll_env" = keep ]; then
+        replaced="CLOUD_CONNECTED"
+    elif [ -n "$enroll_env" ]; then
         lines="$(checked_enroll_lines "$enroll_env")" || return 1
     fi
     tmp="$(mktemp "${CONFIG_DIR}/.agent.env.XXXXXX")" || return 1
     if [ -f "$ENV_FILE" ]; then
-        { grep -vE '^[[:space:]]*(HUB_HOST|HUB_PORT|AGENT_ID|WINTERFLOW_API_URL)[[:space:]]*=' "$ENV_FILE" || true; } > "$tmp" || { rm -f "$tmp"; return 1; }
+        { grep -vE "^[[:space:]]*(${replaced})[[:space:]]*=" "$ENV_FILE" || true; } > "$tmp" || { rm -f "$tmp"; return 1; }
+        echo "CLOUD_CONNECTED=true" >> "$tmp" || { rm -f "$tmp"; return 1; }
     else
         render_env_file > "$tmp" || { rm -f "$tmp"; return 1; }
     fi
@@ -681,13 +743,15 @@ enroll_agent() {
     # not captured, so it shows live, piped or not. Writes ENROLL_ENV; merging
     # it into agent.env is a separate step (write_env_file). It also writes
     # ${DATA_DIR}/hub.json (the hub and the hub certificates the API trusts).
-    local status=0
+    # The key that is there stays, unless --new-key (the installer has asked).
+    local status=0 new_key=()
+    [ "$NEW_KEY" -eq 0 ] || new_key=(--new-key --yes)
     rm -f "$ENROLL_ENV"
     echo
     log "Enrolling this machine with ${API_URL}"
     run_as_service_user "$BINARY_DEST" enroll \
         --url "$API_URL" --cert-dir "$CERT_DIR" --env-out "$ENROLL_ENV" \
-        --data-dir "$DATA_DIR" \
+        --data-dir "$DATA_DIR" ${new_key[@]+"${new_key[@]}"} \
         --hostname "$(hostname 2>/dev/null || echo winterflow-agent)" </dev/null || status=$?
     return "$status"
 }
@@ -697,7 +761,8 @@ stop_unit() {
 }
 
 set_aside_enrollment() {
-    # --reenroll: stop the agent, move its certificate, key and CA aside, move
+    # --reenroll: stop the agent, move its certificate and CA aside (never the
+    # key: it opens the secrets stored here, and enroll uses it again), move
     # hub.json aside (the hub the API last moved the old server to; it would
     # override the new enrollment's HUB_HOST/HUB_PORT) and drop the
     # enrollment lines from agent.env (a copy of the old file is kept beside
@@ -706,7 +771,7 @@ set_aside_enrollment() {
     # condition.
     local ts f
     ts="$(date -u +%Y%m%dT%H%M%SZ)" || return 1
-    log "Re-enrolling: stopping ${SERVICE_NAME}; the old enrollment is kept as *.old-${ts}"
+    log "Re-enrolling: stopping ${SERVICE_NAME}; the old enrollment is kept as *.old-${ts}, agent.key stays"
     stop_unit
     # The new enrollment is another server: the old one's connector goes, and
     # then the plain tunnel token it reads. tunnel.json stays (held ports).
@@ -719,7 +784,7 @@ set_aside_enrollment() {
                 || warn "could not remove ${f}, a leftover of the old tunnel; remove it by hand"
         done
     fi
-    for f in agent.crt agent.key ca.crt; do
+    for f in agent.crt ca.crt; do
         if [ -e "${CERT_DIR}/${f}" ]; then
             mv -f "${CERT_DIR}/${f}" "${CERT_DIR}/${f}.old-${ts}" || return 1
         fi
@@ -737,7 +802,10 @@ main() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --url)        API_URL="${2:?--url needs a value}"; URL_EXPLICIT=1; shift 2 ;;
-            --binary)     BINARY_SRC="${2:?--binary needs a path}"; shift 2 ;;
+            --binary)     BINARY_SRC="${2:?--binary needs a path}"
+                          # A bare name would be looked up in PATH when it is run.
+                          case "$BINARY_SRC" in /*) ;; *) BINARY_SRC="${PWD}/${BINARY_SRC}" ;; esac
+                          shift 2 ;;
             --version)    RELEASE_VERSION="${2:?--version needs a tag}"; shift 2 ;;
             --user)       SERVICE_USER="${2:?--user needs a name}"; USER_EXPLICIT=1; shift 2 ;;
             --cpu-quota)  CPU_QUOTA="${2:?--cpu-quota needs a value}"; shift 2 ;;
@@ -747,11 +815,13 @@ main() {
             --uninstall)  UNINSTALL=1; shift ;;
             --purge)      UNINSTALL=1; PURGE=1; shift ;;
             --reenroll)   REENROLL=1; shift ;;
+            --new-key)    NEW_KEY=1; shift ;;
             -h|--help)    usage; exit 0 ;;
             *) die "unknown option: $1 (see --help)" ;;
         esac
     done
 
+    [ "$NEW_KEY" -eq 0 ] || [ "$REENROLL" -eq 1 ] || die "--new-key goes with --reenroll"
     validate_user_name "$SERVICE_USER"
     resolve_group
     is_valid_api_url "$API_URL" || die "--url must be an https:// URL (http:// only for localhost), got: ${API_URL}"
@@ -800,7 +870,7 @@ main() {
         systemctl daemon-reload
         log "Removed service and binary."
         if [ "$PURGE" -eq 1 ]; then
-            rm -f "$ENV_FILE"
+            rm -f "$ENV_FILE" "$UNCLAIMED_KEY"
             if [ -f "${CONFIG_DIR}/winterflow.env" ]; then
                 # A standalone install shares these directories: leave its
                 # config, data and user alone, remove only the agent's files.
@@ -861,24 +931,37 @@ main() {
         fi
         echo
         echo "### enrollment"
+        local new_key=""
+        [ "$NEW_KEY" -eq 0 ] || new_key=" --new-key --yes"
         if agent_enrolled && [ "$REENROLL" -eq 1 ]; then
-            echo "re-enroll: ${SERVICE_NAME} is stopped; agent.crt, agent.key, ca.crt, hub.json and the"
+            echo "re-enroll: ${SERVICE_NAME} is stopped; agent.key stays; agent.crt, ca.crt, hub.json and the"
             echo "HUB_HOST/HUB_PORT/AGENT_ID/WINTERFLOW_API_URL lines of ${ENV_FILE} are"
             echo "set aside as *.old-<timestamp>, then:"
             if remove_connector; then
                 echo "delete the old tunnel token (${DATA_DIR}/tunnel/token), then:"
             fi
-            echo "winterflow-agent enroll --url ${API_URL} --cert-dir ${CERT_DIR} --env-out <temp file> --data-dir ${DATA_DIR}"
+            echo "winterflow-agent enroll --url ${API_URL} --cert-dir ${CERT_DIR} --env-out <temp file> --data-dir ${DATA_DIR}${new_key}"
             echo "run as '${SERVICE_USER}'; on success ${SERVICE_NAME} is enabled and started"
         elif agent_enrolled; then
             echo "already enrolled: ${CERT_DIR}/agent.crt exists, enrollment is skipped"
             echo "the binary and unit are refreshed and ${SERVICE_NAME} is restarted"
             echo "to enroll again (after removing the server in Winterflow), rerun with --reenroll"
         else
-            echo "winterflow-agent enroll --url ${API_URL} --cert-dir ${CERT_DIR} --env-out <temp file> --data-dir ${DATA_DIR}"
+            echo "winterflow-agent enroll --url ${API_URL} --cert-dir ${CERT_DIR} --env-out <temp file> --data-dir ${DATA_DIR}${new_key}"
             echo "run as '${SERVICE_USER}'; on success ${SERVICE_NAME} is enabled and started"
         fi
         exit 0
+    fi
+
+    # Ask before anything changes, and never let a run without a terminal
+    # default to yes.
+    if [ "$NEW_KEY" -eq 1 ] && [ "$ASSUME_YES" -eq 0 ]; then
+        [ -t 0 ] || die "--new-key makes the secrets stored on this machine unreadable; to do that without a terminal to confirm on, rerun with --yes"
+        echo "With a new key the secrets stored on this machine (of its apps and storages,"
+        echo "and the shared ones) can't be read any more: they have to be entered again."
+        echo "The old key is kept as agent.key.old-<timestamp>."
+        prompt_read "Make a new key? [y/N] " || true
+        case "$REPLY" in [yY]|[yY][eE][sS]) ;; *) die "aborted; nothing was changed" ;; esac
     fi
 
     # --- Piped install is non-interactive -------------------------------------
@@ -920,6 +1003,12 @@ main() {
         download_release
     fi
     [ -x "$BINARY_SRC" ] || die "binary is not executable: ${BINARY_SRC}"
+    if { ! agent_enrolled || [ "$REENROLL" -eq 1 ]; } && needs_key && ! release_keeps_key; then
+        local this="the latest one so far"
+        if [ -n "$RELEASE_VERSION" ]; then this="$RELEASE_VERSION"; fi
+        if [ -z "$WORK_DIR" ]; then this="this binary, ${BINARY_SRC}"; fi
+        die "this release of the agent replaces the key in ${CERT_DIR} when it enrolls, and the secrets stored on this machine could not be read any more. Nothing was changed. Enrolling this machine needs a newer release than ${this}"
+    fi
 
     # --- Control plane URL ----------------------------------------------------
 
@@ -1007,6 +1096,7 @@ main() {
 
     if [ -f "$ENV_FILE" ]; then
         log "Keeping existing config ${ENV_FILE}"
+        write_env_file keep || die "could not write ${ENV_FILE}"
     else
         log "Writing ${ENV_FILE}"
         write_env_file ""
@@ -1056,6 +1146,7 @@ main() {
         stop_unit
         die "runuser or setpriv (util-linux) is required to enroll as '${SERVICE_USER}'; ${SERVICE_NAME} is installed but disabled and stopped"
     else
+        if { ! has_key || unclaimed_key; } && ! release_keeps_key; then MAKES_KEY=1; fi
         enroll_agent || enroll_status=$?
     fi
     case "$enroll_status" in

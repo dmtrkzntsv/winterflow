@@ -245,7 +245,8 @@ Both installers also remove the `winterflow-cloudflared` container.
 To enroll a machine again, first remove its old server in Winterflow and wait
 until the settings page no longer lists its addresses, then run
 `install-agent.sh --reenroll`. The installer removes the old connector. The
-machine is a new server now: publish its apps again with **Publish**.
+machine is a new server now: publish its apps again with **Publish**. Their
+stored secrets still work, because the machine keeps its key.
 
 If you uninstalled an agent's server before removing it, remove it in
 Winterflow now; that cleans up Cloudflare too. A standalone machine after

@@ -102,6 +102,9 @@ func BootstrapStandalone(ctx context.Context, log *logger.Logger, cfg *config.Se
 	// which an earlier save would lose.
 	settings := appagent.NewSettingsService(orchestrator.Settings(), ingressManager, monitor, board, log)
 	agentDispatcher.SetSettings(settings)
+	// The Cloudflare tunnel: made before any command can give out a port,
+	// since it holds the ones a tunnel hostname may still lead to.
+	tunnel := appagent.WireTunnel(cfg, orchestrator, agentDispatcher, board, log)
 	go appagent.RunBackups(ctx, orchestrator, backups, log)
 	// App commands talk to the Docker daemon's unix socket; the runs a
 	// previous start left live are swept (at most a minute, instant with
@@ -121,7 +124,11 @@ func BootstrapStandalone(ctx context.Context, log *logger.Logger, cfg *config.Se
 	// change and once a minute: the API answers its first event by reading
 	// the settings.
 	go settings.Run(ctx, sink)
+	if tunnel != nil {
+		go tunnel.Run(ctx, sink)
+	}
 	StartRollouts(ctx, deps)
+	StartCloudflare(ctx, deps)
 	StartCatalog(ctx, deps)
 
 	// Report the embedded server's capabilities (specs, IP, version, public
@@ -137,7 +144,7 @@ func BootstrapStandalone(ctx context.Context, log *logger.Logger, cfg *config.Se
 	go appagent.RunStatusReporter(ctx, statusSnapshot, sink, 30*time.Second, backups.Changed(), log)
 
 	// Auto-update for git-sourced apps.
-	go appagent.RunSourcePoller(ctx, orchestrator, appagent.AfterSourceUpdate(ctx, backups.Reload, ingressManager, log), log)
+	go appagent.RunSourcePoller(ctx, orchestrator, appagent.AfterSourceUpdate(ctx, backups.Reload, ingressManager, tunnel, log), log)
 
 	// Standalone keeps exactly one claimable registration for its embedded
 	// agent until a server is claimed. Gating on "is a server claimed?" (rather

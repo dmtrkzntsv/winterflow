@@ -45,10 +45,12 @@ func runSourcePoller(ctx context.Context, orch SourceRefresher, reload func(), t
 
 // AfterSourceUpdate is the poller's reload: an upstream move can change an
 // app's backup recipe (the scheduler's plan is reread) and move, add or drop
-// its http expose ports, which ingress hostnames resolve to (the proxy
-// config is rebuilt; an unchanged one is not reloaded).
-func AfterSourceUpdate(ctx context.Context, reloadBackups func(), ingress port.IngressManager, log *logger.Logger) func() {
+// its http expose ports, which ingress and tunnel hostnames resolve to (the
+// proxy config is rebuilt, an unchanged one not reloaded; the tunnel service,
+// nil without one, reports).
+func AfterSourceUpdate(ctx context.Context, reloadBackups func(), ingress port.IngressManager, tunnel *TunnelService, log *logger.Logger) func() {
 	return func() {
+		tunnel.Changed()
 		if reloadBackups != nil {
 			reloadBackups()
 		}

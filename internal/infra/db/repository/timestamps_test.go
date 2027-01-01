@@ -19,6 +19,7 @@ import (
 	alertrepo "winterflow/internal/infra/db/repository/alert"
 	apprepo "winterflow/internal/infra/db/repository/app"
 	appdomainrepo "winterflow/internal/infra/db/repository/appdomain"
+	cloudflarerepo "winterflow/internal/infra/db/repository/cloudflare"
 	cmdresultrepo "winterflow/internal/infra/db/repository/cmdresult"
 	enrollmentrepo "winterflow/internal/infra/db/repository/enrollment"
 	hubcertrepo "winterflow/internal/infra/db/repository/hubcert"
@@ -282,6 +283,31 @@ func TestSQLiteTimestampsAreDateTimeText(t *testing.T) {
 	}
 	if _, err := rollouts.Complete(ctx, dbtest.ID(601), "w", 1); err != nil {
 		t.Fatal(err)
+	}
+
+	// A connection, a claim with its agent's report, a pass that finished as
+	// verified and one still under way (next_at, lease_until).
+	tunnels := must(cloudflarerepo.New(d.Tx, d.Driver, dbtest.Log))
+	if err := tunnels.SaveConnection(ctx, model.CloudflareConnection{OrgID: orgID, State: model.CloudflareConnActive, ZonesAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tunnels.Claim(ctx, model.CloudflareHostname{OrgID: orgID, Hostname: "a.example.com", ServerID: srv.ID, AppID: appID}, at); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tunnels.ApplyReport(ctx, orgID, srv.ID, command.TunnelState{Epoch: 1, Seq: 1,
+		Apps: []command.TunnelApp{{AppID: appID, Routes: []command.TunnelRoute{{Hostname: "a.example.com", Port: 20001}}}}}, at); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		lease, _, ok, err := tunnels.Acquire(ctx, srv.ID, "w", at, at.Add(2*time.Minute))
+		if err != nil || !ok {
+			t.Fatalf("acquire tunnel: %v, %v", ok, err)
+		}
+		if i == 0 {
+			if err := tunnels.Finish(ctx, lease, 1, &at, 0, "", true); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 
 	// The OAuth tables have no repository yet: write through the generated

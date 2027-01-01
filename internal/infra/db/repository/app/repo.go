@@ -16,6 +16,7 @@ import (
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/infra/db/backend"
+	"winterflow/internal/infra/db/repository/cloudflare"
 	sqlitegen "winterflow/internal/infra/db/sqlc/gen/sqlite"
 	"winterflow/internal/infra/db/types"
 	"winterflow/pkg/logger"
@@ -60,6 +61,8 @@ type Repo struct {
 	tx  *backend.TxManager
 	q   querier
 	log *logger.Logger
+	// claims marks a deleted app's tunnel hostnames.
+	claims *cloudflare.Repo
 	// uuidIDs: ids are compared as uuid (Postgres).
 	uuidIDs bool
 	now     func() time.Time
@@ -69,11 +72,15 @@ var _ port.AppRepository = (*Repo)(nil)
 
 // New builds the repository for driver (backend.SQLite or backend.Postgres).
 func New(tx *backend.TxManager, driver string, log *logger.Logger) (*Repo, error) {
+	claims, err := cloudflare.New(tx, driver, log)
+	if err != nil {
+		return nil, fmt.Errorf("app repository: %w", err)
+	}
 	switch driver {
 	case backend.SQLite:
-		return &Repo{tx: tx, q: sqliteQuerier{}, log: log, now: time.Now}, nil
+		return &Repo{tx: tx, q: sqliteQuerier{}, log: log, claims: claims, now: time.Now}, nil
 	case backend.Postgres:
-		return &Repo{tx: tx, q: pgsqlQuerier{}, log: log, uuidIDs: true, now: time.Now}, nil
+		return &Repo{tx: tx, q: pgsqlQuerier{}, log: log, claims: claims, uuidIDs: true, now: time.Now}, nil
 	}
 	return nil, fmt.Errorf("app repository: unknown database driver %q", driver)
 }
@@ -138,7 +145,7 @@ func (r *Repo) upsertApp(ctx context.Context, a model.App) error {
 	if err != nil {
 		return err
 	}
-	if err := r.deleteApp(ctx, holder, a.ID); err != nil {
+	if _, err := r.deleteApp(ctx, holder, a.ID); err != nil {
 		return err
 	}
 	_, err = r.q.UpsertApp(ctx, q, upsertFor(a))
@@ -148,29 +155,38 @@ func (r *Repo) upsertApp(ctx context.Context, a model.App) error {
 // DeleteApp removes the app's row on serverID with its monitoring samples,
 // alert overrides, states and history in one transaction; its runs go with
 // the row (ON DELETE CASCADE). Nothing happens when serverID has no such app,
-// so a delete addressed to one server never touches another's app.
+// so a delete addressed to one server never touches another's app. Its tunnel
+// hostnames on serverID are marked as being removed, also when the API never
+// had the app's row; an app that only went missing or moved keeps them
+// (deleteApp).
 func (r *Repo) DeleteApp(ctx context.Context, serverID, appID string) error {
 	return r.tx.WithTx(ctx, func(ctx context.Context) error {
-		return r.deleteApp(ctx, serverID, appID)
+		held, err := r.deleteApp(ctx, serverID, appID)
+		if err != nil {
+			return err
+		}
+		return r.claims.RemoveForApp(ctx, serverID, held)
 	})
 }
 
 // deleteApp locks the app's row on serverID, then drops its samples and
 // alert data and the row; ctx must carry the caller's transaction. An empty
 // id is a no-op: app_id = "" marks the servers' own metric rows and alert
-// targets. Every statement is scoped by server.
-func (r *Repo) deleteApp(ctx context.Context, serverID, appID string) error {
+// targets. Every statement is scoped by server. held is the id the row had,
+// appID when there was none.
+func (r *Repo) deleteApp(ctx context.Context, serverID, appID string) (held string, err error) {
 	if appID == "" || !r.validID(serverID) || !r.validID(appID) {
-		return nil
+		return appID, nil
 	}
 	q := r.tx.Querier(ctx)
-	if _, err := r.q.LockAppOnServer(ctx, q, lockParams{AppID: appID, ServerID: serverID}); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		return err
+	held, err = r.q.LockAppOnServer(ctx, q, lockParams{AppID: appID, ServerID: serverID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return appID, nil
 	}
-	p := scopeParams{ServerID: serverID, AppID: appID}
+	if err != nil {
+		return "", err
+	}
+	p := scopeParams{ServerID: serverID, AppID: held}
 	for _, del := range []func(context.Context, backend.DBTX, scopeParams) error{
 		r.q.DeleteMetricSamplesByApp,
 		r.q.DeleteAlertOverridesByApp,
@@ -178,10 +194,10 @@ func (r *Repo) deleteApp(ctx context.Context, serverID, appID string) error {
 		r.q.DeleteAlertEventsByApp,
 	} {
 		if err := del(ctx, q, p); err != nil {
-			return err
+			return "", err
 		}
 	}
-	return r.q.DeleteApp(ctx, q, p)
+	return held, r.q.DeleteApp(ctx, q, p)
 }
 
 // validID reports whether id can name a row: Postgres compares app and
@@ -242,7 +258,7 @@ func (r *Repo) SyncApps(ctx context.Context, serverID string, apps []model.App) 
 				continue
 			}
 			if since := missing[id]; since != nil && now.Sub(since.Time()) > missingKept {
-				if err := r.deleteApp(ctx, serverID, id); err != nil {
+				if _, err := r.deleteApp(ctx, serverID, id); err != nil {
 					return err
 				}
 				continue

@@ -32,6 +32,7 @@ import { useServers } from "@/context/use-servers";
 import { useDeleteApp, useSaveAsTemplate } from "@/hooks/use-app-actions";
 import { useAppDetail } from "@/hooks/use-app-detail";
 import { useAppInstance } from "@/hooks/use-app-instance";
+import { useAppPublications } from "@/hooks/use-app-publications";
 import { useHistorySheet } from "@/hooks/use-history-sheet";
 import { useAddressRegistrations } from "@/hooks/use-registrations";
 import { useBackUpNow } from "@/hooks/use-run-backup";
@@ -106,6 +107,8 @@ export default function AppDetailsPage() {
   const ports = useMemo(() => (detail ? portAddresses(appPublishedPorts(detail), serverIp) : []), [detail, serverIp]);
   // One read of the server's domains for the header's and Overview's HTTPS state.
   const registrations = useAddressRegistrations(app?.serverId);
+  // One read of where its Cloudflare addresses stand, for both as well.
+  const publications = useAppPublications(app, () => void refresh());
   const lookup = useAppInstance(app);
   // ownership is the template side of the app (null for a plain app). Only
   // this app's own instance is ever used.
@@ -250,11 +253,13 @@ export default function AppDetailsPage() {
 
   return (
     // A flex column so the Logs tab can fill what is left of the viewport.
+    // Siblings keyed by the app each need a key of their own.
     <div className="flex flex-1 flex-col gap-6">
       <AppHeader
         app={app}
         registrations={registrations}
         ports={ports}
+        publications={publications}
         status={status}
         failed={failed}
         instance={inst}
@@ -274,12 +279,12 @@ export default function AppDetailsPage() {
 
       {failure ? (
         <DeployFailedBanner
-          key={app.id}
+          key={`failed-${app.id}`}
           error={failure}
           onOpenConfiguration={tab === "configuration" ? undefined : () => setTab("configuration")}
         />
       ) : null}
-      <StaleVarsBadge key={app.id} appId={app.id} />
+      <StaleVarsBadge key={`vars-${app.id}`} appId={app.id} />
       <FiringBanner key={`alerts-${app.id}`} serverId={app.serverId} appId={app.id} />
 
       {upgradeTarget && inst ? (
@@ -345,6 +350,7 @@ export default function AppDetailsPage() {
             status={status}
             read={read}
             ports={ports}
+            publications={publications}
             registrations={registrations}
             onOpenHistory={() => setHistoryOpen(true)}
           />
@@ -395,7 +401,7 @@ export default function AppDetailsPage() {
       </UnderlineTabs>
 
       <HistorySheet
-        key={app.id}
+        key={`history-${app.id}`}
         appId={app.id}
         ownership={ownership}
         open={historyOpen}

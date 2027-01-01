@@ -5,7 +5,7 @@
 import { apiBase } from "@/config";
 import { WaitTimeoutError } from "@/context/notifications-context-base";
 import { ApiError, apiFetch, createJsonClient, dispatchCommand, jsonPost, readApiError } from "@/lib/api";
-import { serverSettingsPath } from "@/lib/routes";
+import { serverSettingsPath, settingsPath } from "@/lib/routes";
 
 export type ExecSettings = {
   timeout_seconds: number;
@@ -182,8 +182,10 @@ export function answerLost(e: unknown): boolean {
 }
 
 // problemPath is the settings page that fixes a problem of section: the
-// Domains page for ingress, the Agent page for the rest.
+// Domains page for ingress, the organization's Cloudflare page for tunnel,
+// the Agent page for the rest.
 export function problemPath(serverId: string, section: string): string {
+  if (section === "tunnel") return settingsPath("cloudflare");
   return serverSettingsPath(serverId, section === "ingress" ? "domains" : "agent");
 }
 

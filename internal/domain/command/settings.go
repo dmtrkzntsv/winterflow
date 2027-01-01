@@ -463,6 +463,24 @@ func ExternalText(s string) string {
 	return strings.TrimRight(s[:cut], " ")
 }
 
+// ExternalSentence is "lead: text." with text as ExternalText leaves it, the
+// whole within its bound, so passing it on through ExternalText changes
+// nothing. Without a lead it is the text as a sentence.
+func ExternalSentence(lead, text string) string {
+	s := strings.TrimRight(ExternalText(text), ".: ")
+	switch {
+	case s == "":
+		s = lead
+	case lead != "":
+		s = lead + ": " + s
+	}
+	for len(s) >= MaxExternalTextBytes {
+		_, size := utf8.DecodeLastRuneInString(s)
+		s = s[:len(s)-size]
+	}
+	return strings.TrimRight(s, " ") + "."
+}
+
 // IngressStatus is what the ingress runs now.
 type IngressStatus struct {
 	Running   bool `json:"running"`

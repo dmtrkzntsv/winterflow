@@ -116,6 +116,59 @@ type AppDomain struct {
 	Target       string
 	Code         int64
 	UpdatedAt    types.DateTime
+	Via          string
+}
+
+type CloudflareConnection struct {
+	OrgID          string
+	AccountID      string
+	AccountName    string
+	TokenEncrypted string
+	State          string
+	Zones          string
+	ZonesAt        *types.DateTime
+	Error          string
+	CreatedAt      types.DateTime
+	UpdatedAt      types.DateTime
+}
+
+type CloudflareHostname struct {
+	OrgID     string
+	Hostname  string
+	ServerID  string
+	AppID     string
+	ClaimedAt types.DateTime
+	Port      *int64
+	Removing  bool
+	ZoneID    string
+	CreateID  string
+	RecordID  string
+	State     string
+	Conflict  string
+	Replace   string
+	Error     string
+	UpdatedAt types.DateTime
+}
+
+type CloudflareTunnel struct {
+	ServerID   string
+	OrgID      string
+	CreateID   string
+	TunnelID   string
+	Report     string
+	Epoch      int64
+	Seq        int64
+	ReportedAt *types.DateTime
+	ConfigHash string
+	WantRev    int64
+	DoneRev    int64
+	Attempts   int64
+	NextAt     *types.DateTime
+	Error      string
+	LeaseOwner string
+	LeaseGen   int64
+	LeaseUntil *types.DateTime
+	VerifiedAt *types.DateTime
 }
 
 type CommandResult struct {

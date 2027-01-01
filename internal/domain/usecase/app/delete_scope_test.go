@@ -42,7 +42,7 @@ func TestDeleteCallbackOtherServerRemovesNothing(t *testing.T) {
 	if got, err := apps.GetApp(ctx, appID); err != nil || got.ServerID != srv2 {
 		t.Fatalf("app = %+v, %v", got, err)
 	}
-	if hosts, err := domains.ListForApp(ctx, srv2, appID); err != nil || len(hosts) != 1 {
-		t.Fatalf("domains = %v, %v", hosts, err)
+	if held, err := domains.ListForServer(ctx, srv2); err != nil || len(held[appID]) != 1 {
+		t.Fatalf("domains = %v, %v", held, err)
 	}
 }

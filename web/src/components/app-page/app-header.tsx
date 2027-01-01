@@ -26,7 +26,7 @@ import { CatalogLogo } from "@/components/catalog-logo";
 import { StatusPill } from "@/components/status";
 import type { App, ControlAction } from "@/context/apps-context-base";
 import { hasRunningContainers } from "@/lib/app-status";
-import { primaryAddress, type AppAddress } from "@/lib/app-summary";
+import { primaryAddress, type AppAddress, type Published } from "@/lib/app-summary";
 import type { RegisteredDomain } from "@/lib/domains";
 import { useHeadingInView } from "@/layouts/use-page-title";
 import { appLabel } from "@/lib/kpi";
@@ -42,6 +42,8 @@ export type AppHeaderProps = {
   // ports are the app's published ports on the server's IP (portAddresses):
   // the address to open when the app has no domain.
   ports?: AppAddress[];
+  // publications says which Cloudflare addresses lead to the app.
+  publications?: Published;
   app: App;
   status: number | undefined;
   // failed: the app's deploy failed (it reads Failed).
@@ -68,15 +70,15 @@ export type AppHeaderProps = {
 
 // AppHeader is the app page's header: who the app is (icon, name, status,
 // where it opens, its template) and what to do now — one filled primary:
-// Open while it runs and has an address (its first domain, else its
-// first published port), Start while it doesn't run (an unknown status
+// Open while it runs and has an address (its first domain that leads to
+// it, else its first published port; disabled until that is known), Start while it doesn't run (an unknown status
 // offers Start, which is harmless on a running stack), else Restart; the
 // rest (Restart when Open is primary) in ⋯. On a phone the actions go
 // under the name.
 export function AppHeader(p: AppHeaderProps) {
   const { app } = p;
   const running = hasRunningContainers(p.status);
-  const address = primaryAddress(app, p.registrations, p.ports);
+  const address = primaryAddress(app, p.registrations, p.ports, p.publications);
   const open = running && address !== null;
   const named = Boolean(app.name?.trim());
   const h1 = useHeadingInView<HTMLHeadingElement>();
@@ -96,7 +98,9 @@ export function AppHeader(p: AppHeaderProps) {
                 {p.progress}
               </span>
             ) : null}
-            {address ? (
+            {address?.pending ? (
+              <span className="min-w-0 truncate text-muted-foreground">{address.host}</span>
+            ) : address ? (
               <a
                 href={address.url}
                 target="_blank"
@@ -130,7 +134,12 @@ export function AppHeader(p: AppHeaderProps) {
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-2">
-        {open ? (
+        {open && address.pending ? (
+          <Button disabled>
+            <ExternalLink className="size-4" aria-hidden />
+            Open
+          </Button>
+        ) : open ? (
           <Button asChild>
             <a href={address.url} target="_blank" rel="noreferrer">
               <ExternalLink className="size-4" aria-hidden />

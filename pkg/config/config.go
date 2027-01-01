@@ -235,6 +235,19 @@ func (c *ServerConfig) GetEncryptionKey() EncryptionKey {
 	return EncryptionKey{}
 }
 
+// DefaultCloudflareAPIURL is Cloudflare's API.
+const DefaultCloudflareAPIURL = "https://api.cloudflare.com/client/v4"
+
+// GetCloudflareAPIURL is CLOUDFLARE_API_URL, the Cloudflare API publishing
+// through a tunnel talks to; default DefaultCloudflareAPIURL. A trailing
+// slash is dropped.
+func (c *ServerConfig) GetCloudflareAPIURL() string {
+	if v := strings.TrimRight(strings.TrimSpace(os.Getenv("CLOUDFLARE_API_URL")), "/"); v != "" {
+		return v
+	}
+	return DefaultCloudflareAPIURL
+}
+
 func (c *ServerConfig) GetRedisCredentials() (addr, pass string, db int) {
 	addr, pass = os.Getenv("REDIS_ADDR"), os.Getenv("REDIS_PASSWORD")
 	db, err := strconv.Atoi(os.Getenv("REDIS_DB"))

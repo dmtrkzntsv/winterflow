@@ -55,9 +55,9 @@ func mustListServer(t *testing.T, ctx context.Context, r *Repo, serverID string)
 
 func mustListApp(t *testing.T, ctx context.Context, r *Repo, serverID, appID string) []string {
 	t.Helper()
-	got, err := r.ListForApp(ctx, serverID, appID)
-	if err != nil {
-		t.Fatal(err)
+	var got []string
+	for _, d := range mustListServer(t, ctx, r, serverID)[appID] {
+		got = append(got, d.Domain)
 	}
 	return got
 }
@@ -271,27 +271,68 @@ func TestHostnamesAreUniquePerServer(t *testing.T) {
 	}
 }
 
-func TestListForApp(t *testing.T) {
+// ListForServer says how each hostname is reached, whichever write made the
+// row; the app usecase tells held ingress hostnames from tunnel ones by it.
+func TestAppDomainVia(t *testing.T) {
 	repo, d := newRepo(t)
 	ctx := dbtest.Ctx(t)
 	dbtest.SeedApp(t, d, app1, srv1, "Ghost")
-	dbtest.SeedApp(t, d, app2, srv1, "Blog")
-	ing := &model.Ingress{
-		Domains:   []model.IngressDomain{{Domain: "blog.example.com", UpstreamPort: 1}},
-		Redirects: []model.IngressRedirect{{Domain: "www.example.com", To: "https://blog.example.com", Code: 301}},
+	ing := ingressOf(
+		model.IngressDomain{Domain: "blog.example.com", UpstreamPort: 1, Via: model.ViaCloudflare},
+		model.IngressDomain{Domain: "shop.example.com", UpstreamPort: 2},
+		// An agent's text the API does not know never reaches the row.
+		model.IngressDomain{Domain: "wiki.example.com", UpstreamPort: 3, Via: "x\x00"})
+	for name, write := range map[string]func() error{
+		"ReplaceForApp":    func() error { return repo.ReplaceForApp(ctx, app1, srv1, ing) },
+		"ReplaceForServer": func() error { return repo.ReplaceForServer(ctx, srv1, []model.App{{ID: app1, Ingress: ing}}) },
+	} {
+		if err := repo.DeleteForApp(ctx, srv1, app1); err != nil {
+			t.Fatal(err)
+		}
+		if err := write(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		got := mustListServer(t, ctx, repo, srv1)[app1]
+		if len(got) != 3 || got[0].Via != model.ViaCloudflare || got[1].Via != "" || got[2].Via != "" {
+			t.Fatalf("%s: %+v", name, got)
+		}
 	}
-	if err := repo.ReplaceForApp(ctx, app1, srv1, ing); err != nil {
+}
+
+// Caddy leaves tunnel hostnames out, so an ingress hostname wins over
+// another app's tunnel one; two of a kind keep the first app.
+func TestReplaceForServerIngressWinsOverTunnel(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	dbtest.SeedApp(t, d, appA, srv1, "Alpha")
+	dbtest.SeedApp(t, d, appZ, srv1, "Zulu")
+	host := func(name string, via string) model.IngressDomain {
+		return model.IngressDomain{Domain: name, UpstreamPort: 1, Via: via}
+	}
+	if err := repo.ReplaceForServer(ctx, srv1, []model.App{
+		{ID: appZ, Ingress: &model.Ingress{
+			Domains:   []model.IngressDomain{host("a.example.com", ""), host("b.example.com", model.ViaCloudflare), host("c.example.com", model.ViaCloudflare)},
+			Redirects: []model.IngressRedirect{{Domain: "d.example.com", To: "https://a.example.com", Code: 301}}}},
+		{ID: appA, Ingress: ingressOf(host("a.example.com", model.ViaCloudflare), host("b.example.com", ""),
+			host("c.example.com", model.ViaCloudflare), host("d.example.com", model.ViaCloudflare))},
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.ReplaceForApp(ctx, app2, srv1, ingressOf(model.IngressDomain{Domain: "other.example.com", UpstreamPort: 2})); err != nil {
-		t.Fatal(err)
+	list := mustListServer(t, ctx, repo, srv1)
+	got := map[string]string{}
+	for id, rows := range list {
+		for _, row := range rows {
+			got[row.Domain] = map[string]string{appA: "A", appZ: "Z"}[id] + row.Via
+		}
 	}
-	got, err := repo.ListForApp(ctx, srv1, app1)
-	if err != nil || len(got) != 2 || got[0] != "blog.example.com" || got[1] != "www.example.com" {
-		t.Fatalf("ListForApp = %v, %v", got, err)
+	want := map[string]string{"a.example.com": "Z", "b.example.com": "A", "c.example.com": "Acloudflare", "d.example.com": "Z"}
+	if len(got) != len(want) {
+		t.Fatalf("rows = %v", got)
 	}
-	if got := mustListApp(t, ctx, repo, srv2, app1); len(got) != 0 {
-		t.Fatalf("another server's rows: %v", got)
+	for name, holder := range want {
+		if got[name] != holder {
+			t.Errorf("%s = %q, want %q", name, got[name], holder)
+		}
 	}
 }
 

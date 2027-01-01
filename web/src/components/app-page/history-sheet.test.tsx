@@ -54,7 +54,7 @@ describe("HistorySheet", () => {
     expect(await within(sheet).findByText("3 versions.", { exact: false })).toBeInTheDocument();
     expect(within(sheet).getByText("Changed compose.yml")).toHaveAttribute("title", "Commit cccccccc");
     expect(within(sheet).getByText("Draft, not deployed")).toBeInTheDocument();
-    expect(within(sheet).getByText("Live")).toBeInTheDocument();
+    expect(within(sheet).getByText("Current")).toBeInTheDocument();
     expect(within(sheet).getByText("2 hours ago")).toBeInTheDocument();
     expect(sheet).not.toHaveTextContent(/Revision/);
   });

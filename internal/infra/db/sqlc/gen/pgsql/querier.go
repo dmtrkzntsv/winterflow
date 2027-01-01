@@ -11,6 +11,9 @@ import (
 )
 
 type Querier interface {
+	// AcquireCloudflareLease sets next_at too: a bump during the pass sets it
+	// back to NULL, which is how the pass's end sees it.
+	AcquireCloudflareLease(ctx context.Context, arg AcquireCloudflareLeaseParams) error
 	// ArchiveAlertEvents archives an org's active events up to (up_to,
 	// up_to_id) in the history's order, of one server when server_id is set and
 	// of one kind when kind is; like the history, it leaves out the events of an
@@ -20,15 +23,25 @@ type Querier interface {
 	// name and metadata, withdrawn_at cleared: 0 rows when another replica
 	// moved latest_revision, or a newer feed wrote the template.
 	BumpCatalogTemplate(ctx context.Context, arg BumpCatalogTemplateParams) (int64, error)
+	BumpCloudflareTunnel(ctx context.Context, serverID string) error
 	BumpServerVarsRevision(ctx context.Context, serverID string) error
 	// An org template's next revision. Optimistic: 0 rows when latest_revision
 	// moved past the caller's base.
 	BumpTemplateRevision(ctx context.Context, arg BumpTemplateRevisionParams) (int64, error)
+	// ClaimCloudflareHostname changes no row when another app or server has the
+	// hostname. A claim that was being removed starts over: its old port may be
+	// another app's by now.
+	ClaimCloudflareHostname(ctx context.Context, arg ClaimCloudflareHostnameParams) (int64, error)
 	ClaimEnrollment(ctx context.Context, arg ClaimEnrollmentParams) (int64, error)
 	ClaimRollout(ctx context.Context, arg ClaimRolloutParams) (int64, error)
 	ClaimSecretRequest(ctx context.Context, arg ClaimSecretRequestParams) (int64, error)
 	// A live key (the partial unique index) inserts nothing (0 rows).
 	ClaimTemplateInstance(ctx context.Context, arg ClaimTemplateInstanceParams) (int64, error)
+	// ClearCloudflarePorts leaves a claim that was never reported as it is.
+	ClearCloudflarePorts(ctx context.Context, arg ClearCloudflarePortsParams) error
+	ClearCloudflareRecord(ctx context.Context, arg ClearCloudflareRecordParams) error
+	ClearCloudflareReplace(ctx context.Context, arg ClearCloudflareReplaceParams) (int64, error)
+	ClearCloudflareTunnel(ctx context.Context, arg ClearCloudflareTunnelParams) (int64, error)
 	// ClearServerAlertStates drops a server's firing states of every metric
 	// but down, without an event (its monitoring was switched off). The rules
 	// of the server's organization lead, so it reads by index.
@@ -74,6 +87,13 @@ type Querier interface {
 	DeleteApp(ctx context.Context, arg DeleteAppParams) error
 	DeleteAppDomainsByServer(ctx context.Context, serverID string) error
 	DeleteAppDomainsByServerApp(ctx context.Context, arg DeleteAppDomainsByServerAppParams) error
+	// DeleteCleanCloudflareConnection runs after the org's tunnel rows were
+	// locked, so no worker stores an id between the check and the delete. A lease
+	// that has not run out may be a pass about to make something.
+	DeleteCleanCloudflareConnection(ctx context.Context, arg DeleteCleanCloudflareConnectionParams) (int64, error)
+	DeleteCloudflareConnection(ctx context.Context, orgID string) error
+	DeleteCloudflareHostname(ctx context.Context, arg DeleteCloudflareHostnameParams) error
+	DeleteCloudflareTunnel(ctx context.Context, arg DeleteCloudflareTunnelParams) (int64, error)
 	DeleteDeadAccessTokens(ctx context.Context, arg DeleteDeadAccessTokensParams) (int64, error)
 	DeleteDeadOAuthGrants(ctx context.Context, arg DeleteDeadOAuthGrantsParams) (int64, error)
 	DeleteExpiredOAuthLoginStates(ctx context.Context, expiresAt types.DateTime) (int64, error)
@@ -84,6 +104,7 @@ type Querier interface {
 	DeleteOAuthLoginState(ctx context.Context, stateHash string) (int64, error)
 	DeleteOAuthLoginStatesByLinkUser(ctx context.Context, linkUserID *string) (int64, error)
 	DeleteRegistration(ctx context.Context, serverID string) error
+	DeleteRemovingCloudflareHostname(ctx context.Context, arg DeleteRemovingCloudflareHostnameParams) (int64, error)
 	DeleteServerDomain(ctx context.Context, arg DeleteServerDomainParams) error
 	// app_domains carries no foreign key to servers.
 	DeleteServerDomainRows(ctx context.Context, serverID string) error
@@ -97,7 +118,7 @@ type Querier interface {
 	DeleteServerProblems(ctx context.Context, serverID string) (int64, error)
 	// Cascades to the server's certificates, capabilities, features, apps,
 	// storages, shared variables, metrics, alerts and template instances.
-	DeleteServerRow(ctx context.Context, serverID string) error
+	DeleteServerRow(ctx context.Context, serverID string) (string, error)
 	DeleteServerStorage(ctx context.Context, arg DeleteServerStorageParams) error
 	DeleteServerStoragesByServer(ctx context.Context, serverID string) error
 	DeleteSharedCiphertext(ctx context.Context, arg DeleteSharedCiphertextParams) error
@@ -127,6 +148,7 @@ type Querier interface {
 	// rollout ended or a stop was requested (it would end stopped, losing the
 	// extension).
 	ExtendRollout(ctx context.Context, arg ExtendRolloutParams) (int64, error)
+	FinishCloudflarePass(ctx context.Context, arg FinishCloudflarePassParams) error
 	FinishCommandResult(ctx context.Context, arg FinishCommandResultParams) (int64, error)
 	// Stopped or failed. A failure keeps the current app: it names what failed.
 	FinishRollout(ctx context.Context, arg FinishRolloutParams) (int64, error)
@@ -134,6 +156,10 @@ type Querier interface {
 	// the row count says whether this call made the transition (several API
 	// replicas evaluate the same events).
 	FireAlertState(ctx context.Context, arg FireAlertStateParams) (int64, error)
+	ForgetCloudflareHostnames(ctx context.Context, arg ForgetCloudflareHostnamesParams) error
+	// ForgetCloudflareTunnel fences off a pass that is under way. lease_owner
+	// stays, so the next acquisition reads as a takeover.
+	ForgetCloudflareTunnel(ctx context.Context, serverID string) error
 	GetAccessTokenByHash(ctx context.Context, tokenHash string) (AccessToken, error)
 	GetAccessTokenByID(ctx context.Context, id string) (AccessToken, error)
 	GetActiveRollout(ctx context.Context, arg GetActiveRolloutParams) (Rollout, error)
@@ -149,6 +175,9 @@ type Querier interface {
 	// GetAppServer is the server that has the app, a missing one too.
 	GetAppServer(ctx context.Context, appID string) (string, error)
 	GetCapability(ctx context.Context, arg GetCapabilityParams) (string, error)
+	GetCloudflareConnection(ctx context.Context, orgID string) (CloudflareConnection, error)
+	GetCloudflareHostname(ctx context.Context, arg GetCloudflareHostnameParams) (CloudflareHostname, error)
+	GetCloudflareTunnel(ctx context.Context, serverID string) (CloudflareTunnel, error)
 	GetCommandResult(ctx context.Context, arg GetCommandResultParams) (CommandResult, error)
 	GetConnectedAccountUserID(ctx context.Context, arg GetConnectedAccountUserIDParams) (string, error)
 	GetCredentialsByEmail(ctx context.Context, email string) (UserCredential, error)
@@ -209,6 +238,7 @@ type Querier interface {
 	InsertAlertRule(ctx context.Context, arg InsertAlertRuleParams) error
 	InsertAppDomain(ctx context.Context, arg InsertAppDomainParams) error
 	InsertCertificate(ctx context.Context, arg InsertCertificateParams) error
+	InsertCloudflareTunnel(ctx context.Context, arg InsertCloudflareTunnelParams) error
 	// Results of MCP-dispatched commands.
 	InsertCommandResult(ctx context.Context, arg InsertCommandResultParams) error
 	InsertConnectedAccount(ctx context.Context, arg InsertConnectedAccountParams) error
@@ -281,7 +311,6 @@ type Querier interface {
 	// One app's ended runs, from idx_command_runs_app_started. The caller turns
 	// the cursor into a (started_at, run_id) bound for this app.
 	ListAppCommandRuns(ctx context.Context, arg ListAppCommandRunsParams) ([]CommandRun, error)
-	ListAppDomainNames(ctx context.Context, arg ListAppDomainNamesParams) ([]string, error)
 	ListAppDomainsByServer(ctx context.Context, serverID string) ([]AppDomain, error)
 	// ListAppIDsByServer includes the missing apps: their samples are kept.
 	ListAppIDsByServer(ctx context.Context, serverID string) ([]string, error)
@@ -299,6 +328,9 @@ type Querier interface {
 	// Times are stored to the second, so a lease ending now counts as ended
 	// (<=): a parked rollout is due on the poll that follows its park.
 	ListClaimableRollouts(ctx context.Context, leaseUntil *types.DateTime) ([]string, error)
+	ListCloudflareHostnames(ctx context.Context, orgID string) ([]CloudflareHostname, error)
+	ListDisconnectingCloudflareOrgs(ctx context.Context) ([]string, error)
+	ListDueCloudflareTunnels(ctx context.Context, arg ListDueCloudflareTunnelsParams) ([]string, error)
 	// Ended runs of every server, or of one (an empty server id is no filter),
 	// read newest first from idx_command_runs_ended.
 	ListEndedCommandRuns(ctx context.Context, arg ListEndedCommandRunsParams) ([]CommandRun, error)
@@ -317,6 +349,8 @@ type Querier interface {
 	ListMetricSamples(ctx context.Context, arg ListMetricSamplesParams) ([]MetricSample, error)
 	ListMetricSamplesInRange(ctx context.Context, arg ListMetricSamplesInRangeParams) ([]MetricSample, error)
 	ListNotificationChannels(ctx context.Context, organizationID string) ([]NotificationChannel, error)
+	// ListOrgCloudflareTunnelServers waits for no lock.
+	ListOrgCloudflareTunnelServers(ctx context.Context, orgID string) ([]string, error)
 	// ListOrgFiringAlertStates is an org's firing alerts of enabled rules
 	// with their target names (app_name is '' for server targets).
 	ListOrgFiringAlertStates(ctx context.Context, organizationID string) ([]ListOrgFiringAlertStatesRow, error)
@@ -338,6 +372,7 @@ type Querier interface {
 	ListRolloutsForScope(ctx context.Context, arg ListRolloutsForScopeParams) ([]Rollout, error)
 	ListRolloutsOfKind(ctx context.Context, arg ListRolloutsOfKindParams) ([]Rollout, error)
 	ListServerAppMetricSamples(ctx context.Context, arg ListServerAppMetricSamplesParams) ([]MetricSample, error)
+	ListServerCloudflareHostnames(ctx context.Context, serverID string) ([]CloudflareHostname, error)
 	// The server_domains index (mirrors each agent's domain registrations).
 	ListServerDomains(ctx context.Context, serverID string) ([]ServerDomain, error)
 	ListServerProblems(ctx context.Context, serverID string) ([]ServerProblem, error)
@@ -372,10 +407,15 @@ type Querier interface {
 	// transaction: it is the existence check and serializes the writes (and
 	// the pruning) of one app.
 	LockAppOnServer(ctx context.Context, arg LockAppOnServerParams) (string, error)
+	// LockCloudflareConnection keeps the connection from changing until the end
+	// of the transaction.
+	LockCloudflareConnection(ctx context.Context, orgID string) (CloudflareConnection, error)
+	LockCloudflareTunnel(ctx context.Context, serverID string) (CloudflareTunnel, error)
 	// LockHubCertificates serializes Trust per hub id: a transaction-scoped
 	// advisory lock, so two concurrent Trusts of one hub id cannot both leave
 	// their certificate active (each would miss the other's uncommitted row).
 	LockHubCertificates(ctx context.Context, hubID string) error
+	LockOrgCloudflareTunnels(ctx context.Context, orgID string) ([]CloudflareTunnel, error)
 	// LockOrganizationMember re-reads and row-locks the caller's membership
 	// inside RemoveMember's transaction, so two members removing each other
 	// concurrently cannot empty the org.
@@ -386,6 +426,15 @@ type Querier interface {
 	// too, waits for them or is waited for instead of deadlocking. No row: the
 	// server is gone.
 	LockServerForProblems(ctx context.Context, serverID string) (string, error)
+	// Cloudflare connections, tunnels and hostname claims.
+	//
+	// Locks, in this order: the servers row, apps rows, the tunnel row (several:
+	// by server_id), the connection, hostname rows. The tunnel row is the mutex of
+	// a server's claims: each writer below that has no lease condition of its own
+	// runs in a transaction that locked it.
+	// LockServerInOrg keeps the server from being deleted until the end of the
+	// transaction. No row: it is gone, or another organization's.
+	LockServerInOrg(ctx context.Context, arg LockServerInOrgParams) (string, error)
 	// LockServerProblems answers what a reconcile of a server's problems
 	// checks: the stored settings, the server's name and organization and
 	// whether the agent has the feature. After LockServerForProblems it locks
@@ -414,6 +463,9 @@ type Querier interface {
 	LockUserOAuthGrants(ctx context.Context, userID string) (string, error)
 	MarkAlertDefaultsSeeded(ctx context.Context, organizationID string) (int64, error)
 	MarkAppMissing(ctx context.Context, arg MarkAppMissingParams) error
+	MarkCloudflareAppRemoving(ctx context.Context, arg MarkCloudflareAppRemovingParams) (int64, error)
+	MarkCloudflareHostnameRemoving(ctx context.Context, arg MarkCloudflareHostnameRemovingParams) (int64, error)
+	MarkCloudflareServerRemoving(ctx context.Context, arg MarkCloudflareServerRemovingParams) (int64, error)
 	MarkCommandRunLost(ctx context.Context, arg MarkCommandRunLostParams) (int64, error)
 	MarkEnrollmentFailed(ctx context.Context, enrollmentID string) error
 	MarkOAuthClientUsed(ctx context.Context, arg MarkOAuthClientUsedParams) error
@@ -449,6 +501,7 @@ type Querier interface {
 	// request's ciphertexts may have reached the agent.
 	ReleaseSecretRequest(ctx context.Context, arg ReleaseSecretRequestParams) (int64, error)
 	RenameApp(ctx context.Context, arg RenameAppParams) error
+	RenewCloudflareLease(ctx context.Context, arg RenewCloudflareLeaseParams) (int64, error)
 	RenewRolloutLease(ctx context.Context, arg RenewRolloutLeaseParams) (int64, error)
 	ReplaceEnrollmentCode(ctx context.Context, arg ReplaceEnrollmentCodeParams) (int64, error)
 	RequestRolloutStop(ctx context.Context, arg RequestRolloutStopParams) (int64, error)
@@ -482,6 +535,16 @@ type Querier interface {
 	// an org; an event of another org, or already in that state, is left alone.
 	SetAlertEventArchived(ctx context.Context, arg SetAlertEventArchivedParams) (int64, error)
 	SetAlertEventDeliveries(ctx context.Context, arg SetAlertEventDeliveriesParams) error
+	SetCloudflareClaimedAt(ctx context.Context, arg SetCloudflareClaimedAtParams) error
+	SetCloudflareConfigHash(ctx context.Context, arg SetCloudflareConfigHashParams) (int64, error)
+	// SetCloudflareConnectionState: a refused token never undoes a disconnect.
+	SetCloudflareConnectionState(ctx context.Context, arg SetCloudflareConnectionStateParams) (int64, error)
+	SetCloudflareHostnamePort(ctx context.Context, arg SetCloudflareHostnamePortParams) error
+	SetCloudflareHostnameResult(ctx context.Context, arg SetCloudflareHostnameResultParams) (int64, error)
+	SetCloudflareReplace(ctx context.Context, arg SetCloudflareReplaceParams) (int64, error)
+	SetCloudflareTunnelIDs(ctx context.Context, arg SetCloudflareTunnelIDsParams) (int64, error)
+	// SetCloudflareZones: a token that lists zones is accepted again.
+	SetCloudflareZones(ctx context.Context, arg SetCloudflareZonesParams) (int64, error)
 	// Moves a server to another hub only while it is still on from_hub (empty for
 	// none): a replica that moved it first wins, the caller reads that hub.
 	SetServerHub(ctx context.Context, arg SetServerHubParams) (int64, error)
@@ -501,10 +564,13 @@ type Querier interface {
 	// expired) as stopped. 0 rows: someone holds a live lease (stop_requested
 	// takes over) or it is not the org's / not active.
 	StopUnleasedRollout(ctx context.Context, arg StopUnleasedRolloutParams) (int64, error)
+	StoreCloudflareReport(ctx context.Context, arg StoreCloudflareReportParams) error
 	SubmitSecretRequest(ctx context.Context, arg SubmitSecretRequestParams) (int64, error)
 	// The sliding-expiry touch never writes revoked_at and never touches a revoked
 	// row, so a request that read the row before a revoke cannot undo it.
 	TouchAccessToken(ctx context.Context, arg TouchAccessTokenParams) (int64, error)
+	// TouchCloudflareReport takes a report that says what the stored one says.
+	TouchCloudflareReport(ctx context.Context, arg TouchCloudflareReportParams) error
 	TouchServerLastSeen(ctx context.Context, arg TouchServerLastSeenParams) error
 	UpdateAlertRule(ctx context.Context, arg UpdateAlertRuleParams) (int64, error)
 	// A catalog template's name and metadata in place, withdrawn_at cleared:
@@ -521,6 +587,7 @@ type Querier interface {
 	// one that was missing is back.
 	UpsertApp(ctx context.Context, arg UpsertAppParams) (int64, error)
 	UpsertCapability(ctx context.Context, arg UpsertCapabilityParams) error
+	UpsertCloudflareConnection(ctx context.Context, arg UpsertCloudflareConnectionParams) error
 	// A later start replaces the row; the same start is overwritten by an
 	// ended record, and by a live one only while the row is live; an earlier
 	// start changes nothing.

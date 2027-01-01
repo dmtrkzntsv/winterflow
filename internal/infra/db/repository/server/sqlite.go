@@ -107,7 +107,7 @@ func (sqliteQuerier) CountServersByHub(ctx context.Context, db backend.DBTX) ([]
 	return sqlitegen.New(db).CountServersByHub(ctx)
 }
 
-func (sqliteQuerier) DeleteServerRow(ctx context.Context, db backend.DBTX, serverID string) error {
+func (sqliteQuerier) DeleteServerRow(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
 	return sqlitegen.New(db).DeleteServerRow(ctx, serverID)
 }
 

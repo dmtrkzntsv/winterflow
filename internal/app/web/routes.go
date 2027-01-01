@@ -15,6 +15,7 @@ import (
 	happ "winterflow/internal/app/web/handler/app"
 	hauth "winterflow/internal/app/web/handler/auth"
 	hauthserver "winterflow/internal/app/web/handler/authserver"
+	hcloudflare "winterflow/internal/app/web/handler/cloudflare"
 	hdocker "winterflow/internal/app/web/handler/docker"
 	henroll "winterflow/internal/app/web/handler/enroll"
 	hhubjoin "winterflow/internal/app/web/handler/hubjoin"
@@ -171,6 +172,7 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		Features:                features,
 		Users:                   credentials,
 		CommandRuns:             history,
+		Tunnels:                 d.TunnelClaims(),
 	})
 	dockerAPI := hdocker.NewHandler(&hdocker.Deps{
 		Logger:            d.Log,
@@ -286,6 +288,14 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		Rollouts:                upgrades,
 		Features:                features,
 		Instances:               d.Instances,
+		Tunnels:                 d.TunnelClaims(),
+	})
+	var publishing hcloudflare.Publishing
+	if d.Cloudflare != nil {
+		publishing = d.Cloudflare
+	}
+	cloudflareAPI := hcloudflare.NewHandler(&hcloudflare.Deps{
+		Logger: d.Log, Users: d.UserService, Servers: d.ServerRepository, Cloudflare: publishing,
 	})
 	rolloutsAPI := hrollouts.NewHandler(&hrollouts.Deps{Logger: d.Log, Users: d.UserService, Rollouts: rollouts})
 	// Typed nils must not become non-nil interfaces: the spec-only route
@@ -328,6 +338,7 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		sharedVarsAPI.Routes(g),
 		templatesAPI.Routes(g),
 		rolloutsAPI.Routes(g),
+		cloudflareAPI.Routes(g),
 		secretsAPI.Routes(g),
 		mcpRoutes,
 	} {

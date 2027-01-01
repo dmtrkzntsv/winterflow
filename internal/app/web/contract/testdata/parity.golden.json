@@ -394,5 +394,50 @@
       },
       "success": true
     }
+  },
+  {
+    "name": "cloudflare connection",
+    "status": 200,
+    "body": {
+      "data": {
+        "account_name": "",
+        "can_connect": true,
+        "connected": false,
+        "error": "",
+        "publications": [],
+        "state": "",
+        "zones": [],
+        "zones_at": null
+      },
+      "success": true
+    }
+  },
+  {
+    "name": "cloudflare publications",
+    "status": 200,
+    "body": {
+      "data": {
+        "connected": false,
+        "connector": {
+          "connections": 0,
+          "container": "none",
+          "error": ""
+        },
+        "publications": [],
+        "state": ""
+      },
+      "success": true
+    }
+  },
+  {
+    "name": "cloudflare hostname",
+    "status": 200,
+    "body": {
+      "data": {
+        "reason": "The server's agent is too old to publish through Cloudflare. Update the agent, then try again.",
+        "usable": false
+      },
+      "success": true
+    }
   }
 ]

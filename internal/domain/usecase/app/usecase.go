@@ -12,6 +12,7 @@ import (
 	"winterflow/internal/domain/compose/xwinterflow"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
+	"winterflow/internal/infra/transport/bus"
 	"winterflow/pkg/logger"
 	"winterflow/pkg/util"
 )
@@ -37,6 +38,9 @@ type UseCase struct {
 	features port.ServerFeatures
 	// runs is the API's command history (nil: none).
 	runs port.CommandRunRepository
+	// tunnels claims the hostnames published through Cloudflare (nil: every
+	// one is refused).
+	tunnels port.TunnelClaims
 	// readRunWait bounds ReadRun's wait for the agent.
 	readRunWait time.Duration
 	log         *logger.Logger
@@ -70,6 +74,9 @@ type Deps struct {
 	// CommandRuns is the API's command history (nil: ListRunHistory
 	// fails).
 	CommandRuns port.CommandRunRepository
+	// Tunnels claims the hostnames published through a Cloudflare tunnel
+	// (nil: a save with one is refused).
+	Tunnels port.TunnelClaims
 	// ReadRunWait bounds ReadRun's wait for exec.get's answer (0: 15 s).
 	ReadRunWait time.Duration
 	Log         *logger.Logger
@@ -87,6 +94,7 @@ func NewUseCase(d *Deps) *UseCase {
 		serverSettings: d.ServerSettings,
 		features:       d.Features,
 		runs:           d.CommandRuns,
+		tunnels:        d.Tunnels,
 		readRunWait:    cmp.Or(d.ReadRunWait, readRunWait),
 		log:            d.Log,
 	}
@@ -185,7 +193,8 @@ func (uc *UseCase) DeleteAppObserved(ctx context.Context, userID, serverID, appI
 				return
 			}
 			if err := uc.repo.DeleteApp(context.Background(), serverID, appID); err != nil {
-				uc.log.Error("DeleteApp: remove row", "error", err, "app_id", appID)
+				uc.log.Warn("DeleteApp: remove row; trying again", "error", err, "app_id", appID)
+				go uc.retryDelete(serverID, appID)
 			}
 			if uc.domains != nil {
 				if err := uc.domains.DeleteForApp(context.Background(), serverID, appID); err != nil {
@@ -201,6 +210,27 @@ func (uc *UseCase) DeleteAppObserved(ctx context.Context, userID, serverID, appI
 	}
 	Observe(&in, observe)
 	return uc.dispatcher.Dispatch(ctx, in)
+}
+
+// deleteRetryPauses are the waits before each further try to delete an app's
+// row.
+var deleteRetryPauses = []time.Duration{time.Second, 5 * time.Second, 30 * time.Second}
+
+// retryDelete deletes the row of an app the agent has deleted, after a first
+// try failed. The same transaction unpublishes the app's hostnames at
+// Cloudflare; a missing report of the app never does.
+func (uc *UseCase) retryDelete(serverID, appID string) {
+	var err error
+	for _, pause := range deleteRetryPauses {
+		time.Sleep(pause)
+		ctx, cancel := context.WithTimeout(context.Background(), mirrorTimeout)
+		err = uc.repo.DeleteApp(ctx, serverID, appID)
+		cancel()
+		if err == nil {
+			return
+		}
+	}
+	uc.log.Error("DeleteApp: remove row", "error", err, "app_id", appID)
 }
 
 // RenameApp dispatches an app.rename to the agent and, on success, updates the
@@ -279,6 +309,12 @@ func (uc *UseCase) RollbackApp(ctx context.Context, userID, serverID, appID, has
 func (uc *UseCase) RollbackAppObserved(ctx context.Context, userID, serverID, appID, hash string, observe Observer) (string, error) {
 	if err := uc.requireUnmanaged(ctx, serverID, appID); err != nil {
 		return "", err
+	}
+	// Any tunnel hostname may be gone in the restored revision.
+	if uc.tunnels != nil {
+		if err := uc.tunnels.EndGraceTunnel(ctx, serverID, appID, nil); err != nil {
+			return "", err
+		}
 	}
 	in := port.DispatchInput{
 		AgentID: serverID,
@@ -416,8 +452,9 @@ func (uc *UseCase) CheckDomain(ctx context.Context, serverID, domain, excludeApp
 	return out, nil
 }
 
-// requireCovered refuses an ingress hostname no domain registered on
-// serverID covers (the agent drops uncovered hosts again in BuildConfig).
+// requireCovered refuses an ingress hostname (tunnel hostnames are not the
+// ingress's) no domain registered on serverID covers (the agent drops
+// uncovered hosts again in BuildConfig).
 // Hostnames appID already holds are grandfathered: the registration index
 // may still be empty right after an upgrade until the agent's first
 // domain.list, and domain.delete is refused while an app uses a covered
@@ -432,7 +469,7 @@ func (uc *UseCase) requireCovered(ctx context.Context, serverID, appID string, i
 		return err
 	}
 	var held map[string]bool
-	for _, host := range ing.DomainNames() {
+	for _, host := range ing.ProxyDomainNames() {
 		if _, ok := model.Winning(regs, host); ok {
 			continue
 		}
@@ -449,19 +486,22 @@ func (uc *UseCase) requireCovered(ctx context.Context, serverID, appID string, i
 	return nil
 }
 
-// heldHostnames is the set of hostnames appID holds on serverID per the
-// app_domains index (empty for a new app or without the index).
+// heldHostnames is the set of ingress hostnames appID holds on serverID per
+// the app_domains index (empty for a new app or without the index). A
+// hostname held through a tunnel was never covered, so it is not one.
 func (uc *UseCase) heldHostnames(ctx context.Context, serverID, appID string) (map[string]bool, error) {
 	held := map[string]bool{}
 	if uc.domains == nil {
 		return held, nil
 	}
-	hosts, err := uc.domains.ListForApp(ctx, serverID, appID)
+	apps, err := uc.domains.ListForServer(ctx, serverID)
 	if err != nil {
 		return nil, err
 	}
-	for _, h := range hosts {
-		held[h] = true
+	for _, h := range apps[appID] {
+		if h.Via != model.ViaCloudflare {
+			held[h.Domain] = true
+		}
 	}
 	return held, nil
 }
@@ -485,6 +525,7 @@ type CheckedSave struct {
 	app      model.App
 	req      command.SaveAppRequest
 	ing      *model.Ingress
+	isNew    bool // the id was assigned here: no earlier save used it
 }
 
 // AppID is the id the save addresses (assigned when the app was new).
@@ -519,10 +560,11 @@ func (uc *UseCase) SaveAppAssigned(ctx context.Context, userID, serverID string,
 	return uc.SaveAppGated(ctx, userID, serverID, app, payload, draft, observe, nil)
 }
 
-// SaveAppGated is SaveAppAssigned with gate, when set, run after every
-// check passed and right before the save is dispatched: its error refuses
-// the save (nothing is sent, appID is ""). A caller whose save carries
-// something to be sent at most once marks it sent there.
+// SaveAppGated is SaveAppAssigned with gate, when set, run after every check
+// passed and the tunnel hostnames were claimed, right before the save is
+// dispatched: its error refuses the save (nothing is sent, appID is ""). A
+// caller whose save carries something to be sent at most once marks it sent
+// there.
 func (uc *UseCase) SaveAppGated(ctx context.Context, userID, serverID string, app model.App, payload command.AppPayload, draft bool,
 	observe Observer, gate func(context.Context) error) (appID, requestID string, err error) {
 	if err := uc.requireUnmanaged(ctx, serverID, app.ID); err != nil {
@@ -532,12 +574,15 @@ func (uc *UseCase) SaveAppGated(ctx context.Context, userID, serverID string, ap
 	if err != nil {
 		return "", "", err
 	}
+	if err := uc.claimTunnel(ctx, checked); err != nil {
+		return "", "", err
+	}
 	if gate != nil {
 		if err := gate(ctx); err != nil {
 			return "", "", err
 		}
 	}
-	requestID, err = uc.DispatchSave(ctx, userID, checked, observe)
+	requestID, err = uc.sendSave(ctx, userID, checked, observe)
 	return checked.AppID(), requestID, err
 }
 
@@ -632,6 +677,14 @@ func (uc *UseCase) CheckSave(ctx context.Context, serverID string, app model.App
 				return CheckedSave{}, err
 			}
 		}
+		if hosts := ing.TunnelDomainNames(); len(hosts) > 0 {
+			if uc.tunnels == nil {
+				return CheckedSave{}, errNoTunnels
+			}
+			if err := uc.tunnels.CheckTunnel(ctx, serverID, app.ID, hosts); err != nil {
+				return CheckedSave{}, err
+			}
+		}
 		if err := uc.requireCovered(ctx, serverID, app.ID, ing); err != nil {
 			return CheckedSave{}, err
 		}
@@ -654,13 +707,40 @@ func (uc *UseCase) CheckSave(ctx context.Context, serverID string, app model.App
 	if err := uc.requireStorageRefs(ctx, serverID, payload, spec, contents, isNew); err != nil {
 		return CheckedSave{}, err
 	}
-	return CheckedSave{serverID: serverID, app: app, req: req, ing: ing}, nil
+	return CheckedSave{serverID: serverID, app: app, req: req, ing: ing, isNew: isNew}, nil
 }
 
-// DispatchSave dispatches a checked save. On the agent's confirmation the
-// catalog record and the domain index are updated, then observe (if any)
-// runs.
+// errNoTunnels refuses a tunnel hostname where nothing can publish it.
+var errNoTunnels = model.Rejected("Publishing through a Cloudflare tunnel is not available on this Winterflow. " +
+	"Publish the address through the server's ingress instead.")
+
+// claimTunnel claims the save's tunnel hostnames and ends the grace of the
+// ones it leaves out. A save without an ingress has none: the agent replaces
+// the app's whole configuration.
+func (uc *UseCase) claimTunnel(ctx context.Context, s CheckedSave) error {
+	if uc.tunnels == nil {
+		return nil // CheckSave let no tunnel hostname through
+	}
+	var hosts []string
+	if s.ing != nil {
+		hosts = s.ing.TunnelDomainNames()
+	}
+	return uc.tunnels.ClaimTunnel(ctx, s.serverID, s.app.ID, hosts)
+}
+
+// DispatchSave claims a checked save's tunnel hostnames and dispatches it;
+// nothing is sent when a claim fails. See sendSave.
 func (uc *UseCase) DispatchSave(ctx context.Context, userID string, s CheckedSave, observe Observer) (string, error) {
+	if err := uc.claimTunnel(ctx, s); err != nil {
+		return "", err
+	}
+	return uc.sendSave(ctx, userID, s, observe)
+}
+
+// sendSave dispatches a save whose claims are made. On the agent's
+// confirmation the catalog record and the domain index are updated, then
+// observe (if any) runs.
+func (uc *UseCase) sendSave(ctx context.Context, userID string, s CheckedSave, observe Observer) (string, error) {
 	serverID, app, ing := s.serverID, s.app, s.ing
 	in := port.DispatchInput{
 		AgentID: serverID,
@@ -669,6 +749,7 @@ func (uc *UseCase) DispatchSave(ctx context.Context, userID string, s CheckedSav
 		Payload: s.req,
 		OnResult: func(res port.CommandResult) {
 			if !res.Success {
+				uc.createFailed(s, res)
 				return
 			}
 			var saved command.SaveAppResponse
@@ -696,6 +777,22 @@ func (uc *UseCase) DispatchSave(ctx context.Context, userID string, s CheckedSav
 	}
 	Observe(&in, observe)
 	return uc.dispatcher.Dispatch(ctx, in)
+}
+
+// createFailed ends the grace of a new app's tunnel claims once its agent
+// said the save failed. The form sends its next try without an id, as another
+// app, which these claims would keep out. They are not dropped here: an app
+// that was saved and only failed to start keeps them, since its server's next
+// report names it.
+func (uc *UseCase) createFailed(s CheckedSave, res port.CommandResult) {
+	if !s.isNew || uc.tunnels == nil || s.ing == nil || len(s.ing.TunnelDomainNames()) == 0 || res.Error == bus.ErrDeliveryFailed {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := uc.tunnels.EndGraceTunnel(ctx, s.serverID, s.app.ID, nil); err != nil {
+		uc.log.Error("SaveApp: give up the tunnel hostnames of a failed create", "error", err, "app_id", s.app.ID)
+	}
 }
 
 // Observe hooks observe, when set, onto in: it runs after in's own

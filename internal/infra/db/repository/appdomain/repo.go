@@ -24,7 +24,6 @@ type (
 	claimRow     = sqlitegen.GetDomainClaimRow
 	claimParams  = sqlitegen.GetDomainClaimParams
 	insertParams = sqlitegen.InsertAppDomainParams
-	namesParams  = sqlitegen.ListAppDomainNamesParams
 	scopeParams  = sqlitegen.DeleteAppDomainsByServerAppParams
 )
 
@@ -34,7 +33,6 @@ type querier interface {
 	DeleteAppDomainsByServerApp(ctx context.Context, db backend.DBTX, p scopeParams) error
 	DeleteAppDomainsByServer(ctx context.Context, db backend.DBTX, serverID string) error
 	ListAppDomainsByServer(ctx context.Context, db backend.DBTX, serverID string) ([]domainRow, error)
-	ListAppDomainNames(ctx context.Context, db backend.DBTX, p namesParams) ([]string, error)
 }
 
 // Repo is the app_domains repository.
@@ -66,9 +64,13 @@ func rowsFor(appID, serverID string, ing *model.Ingress) []insertParams {
 	now := types.DateTime(time.Now().UTC())
 	var rows []insertParams
 	for _, d := range ing.Domains {
+		via := ""
+		if d.Via == model.ViaCloudflare {
+			via = d.Via
+		}
 		rows = append(rows, insertParams{
 			Domain: d.Domain, AppID: appID, ServerID: serverID,
-			Kind: "route", Ssl: d.SSL, UpstreamPort: int64(d.UpstreamPort), UpdatedAt: now,
+			Kind: "route", Ssl: d.SSL, UpstreamPort: int64(d.UpstreamPort), Via: via, UpdatedAt: now,
 		})
 	}
 	for _, r := range ing.Redirects {
@@ -147,21 +149,27 @@ func (r *Repo) DeleteForApp(ctx context.Context, serverID, appID string) error {
 // internal/infra/ingress/caddy/config.go accepts a concurrent-save race and
 // resolves it by processing apps in sorted-AppID order, first claim wins).
 // Dedup here the same way so the DB index always agrees with what Caddy is
-// actually serving, and the INSERT never collides.
+// actually serving, and the INSERT never collides: the first app keeps the
+// hostname among those that have it through the ingress, which leaves tunnel
+// hostnames out; only when none has does the first with it as a tunnel
+// hostname get the row.
 func (r *Repo) ReplaceForServer(ctx context.Context, serverID string, apps []model.App) error {
 	sorted := make([]model.App, len(apps))
 	copy(sorted, apps)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].ID < sorted[j].ID })
 
 	var rows []insertParams
-	claimed := map[string]bool{}
+	claimed := map[string]int{} // index into rows
 	for _, a := range sorted {
 		for _, row := range rowsFor(a.ID, serverID, a.Ingress) {
-			if claimed[row.Domain] {
-				continue
+			i, ok := claimed[row.Domain]
+			switch {
+			case !ok:
+				claimed[row.Domain] = len(rows)
+				rows = append(rows, row)
+			case rows[i].Via != "" && row.Via == "":
+				rows[i] = row
 			}
-			claimed[row.Domain] = true
-			rows = append(rows, row)
 		}
 	}
 	return r.tx.WithTx(ctx, func(ctx context.Context) error {
@@ -189,12 +197,7 @@ func (r *Repo) ListForServer(ctx context.Context, serverID string) (map[string][
 	}
 	out := map[string][]model.AppDomainInfo{}
 	for _, row := range rows {
-		out[row.AppID] = append(out[row.AppID], model.AppDomainInfo{Domain: row.Domain, SSL: row.Ssl, Kind: row.Kind})
+		out[row.AppID] = append(out[row.AppID], model.AppDomainInfo{Domain: row.Domain, SSL: row.Ssl, Kind: row.Kind, Via: row.Via})
 	}
 	return out, nil
-}
-
-// ListForApp returns the hostnames appID holds on serverID, sorted.
-func (r *Repo) ListForApp(ctx context.Context, serverID, appID string) ([]string, error) {
-	return r.q.ListAppDomainNames(ctx, r.tx.Querier(ctx), namesParams{ServerID: serverID, AppID: appID})
 }

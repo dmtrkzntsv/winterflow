@@ -68,7 +68,8 @@ const notWaitedText = "The proxy reload was not waited for; the change still app
 // defaultReloadWait bounds how long Reload waits for a busy worker.
 const defaultReloadWait = 30 * time.Second
 
-// portsClosedWait bounds the wait for the ports to close after a stop.
+// portsClosedWait bounds the wait for the ports to close after a stop, and
+// for the replaced configuration's listeners to close after a reload.
 const portsClosedWait = 5 * time.Second
 
 // Manager owns the embedded Caddy instance. One worker goroutine, started by
@@ -562,10 +563,13 @@ func (m *Manager) do(ctx context.Context, r round) []string {
 	// A start forces the load: Caddy skips a configuration equal to the
 	// last one it loaded, also after a stop.
 	beginCertLoad(m)
+	takeOpenedListeners() // a refused load may have left some
 	err = m.load(b.JSON, !running)
 	certs := endCertLoad(m)
+	var replaced []*watchedListener
 	if err == nil {
 		caddyOwner = m
+		replaced = replaceListeners(takeOpenedListeners())
 	}
 	caddyMu.Unlock()
 
@@ -581,6 +585,11 @@ func (m *Manager) do(ctx context.Context, r round) []string {
 		return append(warnings, msg)
 	}
 	m.loaded(d, b, certs)
+	// The outcome is that the new configuration serves, and the replaced one
+	// takes connections until its listeners closed.
+	if !waitListenersClosed(replaced, portsClosedWait) {
+		m.log.Warn("ingress: the replaced configuration still accepts connections")
+	}
 	if !running {
 		m.log.Info("ingress started", "http_port", m.cfg.GetIngressHTTPPort(), "https_port", m.cfg.GetIngressHTTPSPort())
 	}
@@ -639,7 +648,7 @@ func (m *Manager) stopCaddy() {
 		if err := m.stop(); err != nil {
 			m.log.Warn("ingress: caddy stop", "error", err)
 		}
-		caddyOwner = nil
+		caddyOwner, servingListeners = nil, nil
 	}
 	caddyMu.Unlock()
 	m.mu.Lock()

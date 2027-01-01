@@ -17,10 +17,21 @@ type Props = {
   className?: string;
 };
 
+// typedHost is what was typed or pasted, without the scheme and the final
+// slash of an address copied from the browser.
+function typedHost(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/\/$/, "");
+}
+
 // TunnelHostnameField edits a hostname as a name and one of the account's
 // domains. It stays "" until something is typed or chosen: an empty name
 // with a chosen domain is the domain itself, which nobody should publish by
 // leaving the field alone. A hostname on no listed domain is plain text.
+// The https:// in front says how people open it; it is not part of the value.
 export function TunnelHostnameField({ value, zones, onChange, labelSuffix = "", invalid = false, describedBy, className }: Props) {
   // picked is the domain in use; a name that happens to spell the start of
   // another domain must not switch to that one while it is typed. auto: it
@@ -39,7 +50,7 @@ export function TunnelHostnameField({ value, zones, onChange, labelSuffix = "", 
   const asText = inText || parts === null || active.length === 0;
 
   const typeName = (typed: string) => {
-    const name = typed.trim().toLowerCase();
+    const name = typedHost(typed);
     const whole = splitHostname(name, active);
     if (whole) {
       setPicked({ zone: whole.zone, auto: false });
@@ -71,6 +82,9 @@ export function TunnelHostnameField({ value, zones, onChange, labelSuffix = "", 
   const field = problem(invalid && !inDomain, !inDomain, "min-w-0 flex-1 font-mono");
   return (
     <div className={cn("flex min-w-0 items-center gap-1.5", className)}>
+      <span aria-hidden className="shrink-0 font-mono text-sm text-muted-foreground max-sm:hidden">
+        https://
+      </span>
       {asText ? (
         <Input
           key="text"
@@ -80,7 +94,7 @@ export function TunnelHostnameField({ value, zones, onChange, labelSuffix = "", 
           {...field}
           onFocus={() => setInText(true)}
           onBlur={() => setInText(false)}
-          onChange={(e) => onChange(e.target.value.trim().toLowerCase())}
+          onChange={(e) => onChange(typedHost(e.target.value))}
         />
       ) : (
         <>

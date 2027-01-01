@@ -2,6 +2,7 @@ package dockercompose
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -571,7 +572,7 @@ func TestFailedCreateLeavesNothing(t *testing.T) {
 // Any save or rollback that fails, at any place, leaves the app's folder as it
 // was right before it, whatever the app did there since its last commit.
 func TestFailedChangesAtRandom(t *testing.T) {
-	names := []string{"a", "b/x", "b/y", "c", "c/d", "source/a", "source/own", "data/live", "b"}
+	names := []string{"a", "b/x", "b/y", "c", "c/d", "source/a", "source/own", "data/live", "b", ".env", ".gitignore"}
 	failed := map[string]int{}
 	for seed := range uint64(60) {
 		rnd := rand.New(rand.NewPCG(seed, 5))
@@ -593,7 +594,19 @@ func TestFailedChangesAtRandom(t *testing.T) {
 					delete(files, dir)
 				}
 			}
-			return plainPayload(files), fmt.Sprint(files)
+			p, list, what := plainPayload(files), []any{}, fmt.Sprint(files)
+			for i, f := range p.Files { // some secret, and in another spelling
+				if f.Name != "compose.yml" && rnd.IntN(4) == 0 {
+					p.Files[i].Encrypted = true
+					what += " secret " + f.Name
+				}
+				if rnd.IntN(4) == 0 {
+					p.Files[i].Name = "./" + f.Name
+				}
+				list = append(list, map[string]any{"filename": p.Files[i].Name, "is_encrypted": p.Files[i].Encrypted})
+			}
+			p.Config, _ = json.Marshal(map[string]any{"name": "git app", "files": list, "variables": []any{}})
+			return p, what
 		}
 		var log, commits []string
 		live := func() {
@@ -624,7 +637,12 @@ func TestFailedChangesAtRandom(t *testing.T) {
 				allow = noCommits(t, dir)
 			} else if fail {
 				what += " no store"
-				p.Files = append(p.Files, command.ContentItem{Name: ".winterflow/x", Content: []byte("x")})
+				name := ".winterflow/x" // refused before a file is changed
+				if rnd.IntN(2) == 0 {   // or after that
+					name = "zz"
+					writeFileT(t, dir, "zz/own", "own")
+				}
+				p.Files = append(p.Files, command.ContentItem{Name: name, Content: []byte("x")})
 			}
 			back := ""
 			if len(commits) > 1 && rnd.IntN(3) == 0 {

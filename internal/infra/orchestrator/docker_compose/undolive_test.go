@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"winterflow/internal/domain/command"
 )
 
 // replaceBy puts a file in the place of another in one step, as apps do that
@@ -230,7 +232,7 @@ func TestOlderKeptFilesStay(t *testing.T) {
 // or kept with the error naming the file; a file that it let alone is as
 // before.
 func TestUndoKeepsTheAppsLastContentAtRandom(t *testing.T) {
-	names := []string{"a", "b/x", "b/y", "link", "hard", "source/s", "source/t", "source/u"}
+	names := []string{"a", "b/x", "b/y", "link", "hard", "source/s", "source/t", "source/u", ".env"}
 	overwrite := overwriteFile
 	t.Cleanup(func() { overwriteFile = overwrite })
 	count := map[string]int{}
@@ -243,6 +245,9 @@ func TestUndoKeepsTheAppsLastContentAtRandom(t *testing.T) {
 		at := func(name string) string { return filepath.Join(dir, name) }
 		kind := []string{"save", "rollback", "sync"}[rnd.IntN(3)]
 		p := plainPayload(map[string]string{"compose.yml": plainCompose, "a": "save a", "b/x": "save x", "link": "save link", "hard": "save hard"})
+		if rnd.IntN(2) == 0 { // .env is a file of the app's, too
+			p.Files = append(p.Files, command.ContentItem{Name: ".env", Encrypted: true, Content: []byte("sealed")})
+		}
 		for _, name := range []string{"a", "b/x", "b/y"} {
 			if rnd.IntN(5) > 0 {
 				writeFileT(t, dir, name, "first "+name)

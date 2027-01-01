@@ -877,22 +877,6 @@ func TestFailedWriteIsUndone(t *testing.T) {
 	}
 }
 
-// An app whose repository can't be read keeps its files, whatever failed.
-func TestUndoKeepsFilesItCannotCompare(t *testing.T) {
-	r, _ := baseRepo(t)
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
-	dir := r.appDataDir("app-1")
-	if err := os.WriteFile(filepath.Join(dir, ".git", "HEAD"), []byte("garbage"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	r.undoSave("app-1", dir, false, []string{configRel, "a.txt"})
-	for _, rel := range []string{configRel, "a.txt"} {
-		if _, err := os.Stat(filepath.Join(dir, rel)); err != nil {
-			t.Errorf("%s: %v", rel, err)
-		}
-	}
-}
-
 func TestGetAppGivesUpWhenBusy(t *testing.T) {
 	r, _ := baseRepo(t)
 	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})

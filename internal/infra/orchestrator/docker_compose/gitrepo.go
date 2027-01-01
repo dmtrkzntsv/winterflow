@@ -1,8 +1,10 @@
 package dockercompose
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -198,31 +200,10 @@ func (r *Repository) commitCount(appID, dir string) (int, error) {
 	return count, nil
 }
 
-// gitFiles are the files of commit hash.
-func gitFiles(dir, hash string) (map[string]bool, error) {
-	repo, err := git.PlainOpen(dir)
-	if err != nil {
-		return nil, err
-	}
-	c, err := repo.CommitObject(plumbing.NewHash(hash))
-	if err != nil {
-		return nil, err
-	}
-	files, err := c.Files()
-	if err != nil {
-		return nil, err
-	}
-	out := map[string]bool{}
-	err = files.ForEach(func(f *object.File) error {
-		out[filepath.FromSlash(f.Name)] = true
-		return nil
-	})
-	return out, err
-}
-
 // gitRestore makes the worktree match the tree of the given commit: files in
 // the target tree are (re)written, and files tracked at HEAD but absent from
-// the target are deleted. Untracked/ignored files (e.g. .env.secrets) are left
+// the target are deleted. A file that fails doesn't keep the others back: the
+// error names every one. Untracked/ignored files (e.g. .env.secrets) are left
 // alone. It does NOT commit — the caller commits the restored tree so history
 // stays linear.
 func gitRestore(dir, hash string) error {
@@ -247,15 +228,20 @@ func gitRestore(dir, hash string) error {
 		return err
 	}
 
+	var failed []error
+	fail := func(name string, err error) {
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			failed = append(failed, fmt.Errorf("%s: %w", name, err))
+		}
+	}
+
 	// Delete files tracked at HEAD that the target tree doesn't have.
 	if head, err := repo.Head(); err == nil {
 		if headCommit, err := repo.CommitObject(head.Hash()); err == nil {
 			if headTree, err := headCommit.Tree(); err == nil {
 				if err := headTree.Files().ForEach(func(f *object.File) error {
 					if _, keep := targetFiles[f.Name]; !keep {
-						if err := os.Remove(filepath.Join(dir, f.Name)); err != nil && !os.IsNotExist(err) {
-							return err
-						}
+						fail(f.Name, os.Remove(filepath.Join(dir, f.Name)))
 					}
 					return nil
 				}); err != nil {
@@ -266,21 +252,59 @@ func gitRestore(dir, hash string) error {
 	}
 
 	// Write the target tree's files.
-	return targetTree.Files().ForEach(func(f *object.File) error {
-		content, err := f.Contents()
-		if err != nil {
+	if err := targetTree.Files().ForEach(func(f *object.File) error {
+		if err := restoreFile(dir, f); err != nil {
+			failed = append(failed, fmt.Errorf("%s: %w", f.Name, err))
+		}
+		return nil
+	}); err != nil {
+		failed = append(failed, err)
+	}
+	return errors.Join(failed...)
+}
+
+// restoreFile writes one file of a commit, unless it is there already. Its
+// content is on the disk before the file is touched (putFile), so a full disk
+// leaves the file as it was.
+func restoreFile(dir string, f *object.File) error {
+	text, err := f.Contents()
+	if err != nil {
+		return err
+	}
+	content, path := []byte(text), filepath.Join(dir, f.Name)
+	if f.Mode == filemode.Symlink { // its content is where it leads
+		if to, err := os.Readlink(path); err == nil && to == text {
+			return nil
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		dst := filepath.Join(dir, f.Name)
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return err
 		}
-		mode := os.FileMode(0o644)
-		if f.Mode == filemode.Executable {
-			mode = 0o755
+		return os.Symlink(text, path)
+	}
+	info, err := os.Stat(path)
+	if err == nil {
+		if now, err := os.ReadFile(path); err == nil && bytes.Equal(now, content) {
+			return nil
 		}
-		return os.WriteFile(dst, []byte(content), mode)
-	})
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	tmp := filepath.Join(dir, restoreDirRel)
+	copy, err := writeCopy(tmp, content)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+	mode := os.FileMode(0o644)
+	if info != nil {
+		mode = info.Mode().Perm()
+	} else if f.Mode == filemode.Executable {
+		mode = 0o755
+	}
+	return putFile(dir, path, copy, mode, info)
 }
 
 func firstLine(s string) string {

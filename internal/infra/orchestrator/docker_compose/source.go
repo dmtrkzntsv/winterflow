@@ -277,6 +277,26 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 	return target, nil
 }
 
+// sameHost reports whether two repository addresses are on one server: the
+// same scheme, host and port. One that does not parse is on none but its own.
+func sameHost(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ua, errA := url.Parse(a)
+	ub, errB := url.Parse(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	port := func(u *url.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+		return map[string]string{"https": "443", "http": "80"}[u.Scheme]
+	}
+	return ua.Scheme == ub.Scheme && strings.EqualFold(ua.Hostname(), ub.Hostname()) && port(ua) == port(ub)
+}
+
 // hasCommit reports whether the clone has the commit.
 func hasCommit(repo *git.Repository, sha string) bool {
 	_, err := repo.CommitObject(plumbing.NewHash(sha))

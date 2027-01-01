@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"winterflow/internal/domain/command"
@@ -126,28 +125,40 @@ func (r *Repository) save(in command.SaveAppRequest) (string, []string, error) {
 		return "", nil, err
 	}
 	dir := r.appDataDir(app.AppID)
-	_, statErr := os.Stat(dir)
-	created := errors.Is(statErr, fs.ErrNotExist) // this save creates the app's folder
-	sourceWarning := ""
-	if spec := payloadSourceSpec(app.Config); spec != nil {
-		if sourceWarning, err = r.syncSourceForSave(dir, app, *spec); err != nil {
-			if created {
-				// No half-saved app is ever listed.
-				_ = os.RemoveAll(dir)
-			}
-			return "", nil, fmt.Errorf("sync source: %w", err)
+	source := payloadSourceSpec(app.Config)
+	if source != nil {
+		if err := r.checkStoredToken(dir, app, *source); err != nil {
+			return "", nil, err
 		}
+	}
+	undo, err := r.newSaveUndo(app.AppID)
+	if err != nil {
+		return "", nil, fmt.Errorf("prepare the save: %w", err)
+	}
+	// Until the commit, whatever fails leaves the app as it was.
+	committed := false
+	defer func() {
+		if !committed && source != nil {
+			undo.restoreSource()
+		}
+	}()
+	sourceWarning := ""
+	if source != nil {
+		sourceWarning, err = r.syncSourceForSave(dir, app, *source)
 	}
 
 	// One writer of the app's files at a time (a backups update checks its
 	// base against them).
 	unlock, _ := r.lockApp(context.Background(), app.AppID)
-	locked := true
+	defer unlock()
 	defer func() {
-		if locked {
-			unlock()
+		if !committed {
+			undo.restoreFiles()
 		}
 	}()
+	if err != nil {
+		return "", nil, fmt.Errorf("sync source: %w", err)
+	}
 	if err := makeAppDir(dir); err != nil {
 		return "", nil, err
 	}
@@ -166,17 +177,11 @@ func (r *Repository) save(in command.SaveAppRequest) (string, []string, error) {
 	// From here on a list can show the save, one that fails too: refused it
 	// is undone, and one that fails after its commit stays.
 	defer r.IndexChanged()
-	undo := func() {
-		restoreSource := r.undoSave(app.AppID, dir, created, savedPaths(app))
-		unlock()
-		locked = false
-		if restoreSource {
-			r.restoreSource(app.AppID, dir)
-		}
+	if err := undo.keep(append(changedPaths(app), r.managedPlainFiles(dir)...)...); err != nil {
+		return "", nil, fmt.Errorf("prepare the save: %w", err)
 	}
 	store, err := r.writeAppStore(dir, app)
 	if err != nil {
-		undo()
 		return "", nil, fmt.Errorf("write app store: %w", err)
 	}
 
@@ -189,7 +194,6 @@ func (r *Repository) save(in command.SaveAppRequest) (string, []string, error) {
 		err = r.applyExpose(app.AppID, dir, app.Config, spec, prevPorts, pins)
 	}
 	if err != nil {
-		undo()
 		return "", nil, err
 	}
 	if sourceWarning != "" {
@@ -199,9 +203,10 @@ func (r *Repository) save(in command.SaveAppRequest) (string, []string, error) {
 	name := r.appName(dir, app.AppID)
 	hash, err := gitCommitAll(dir, "save "+name)
 	if err != nil {
-		undo()
 		return "", nil, fmt.Errorf("commit: %w", err)
 	}
+	committed = true
+	undo.discard()
 	r.recordSave(dir, in)
 
 	if !in.Draft {
@@ -243,6 +248,22 @@ func payloadSourceSpec(config []byte) *sourceSpec {
 		return nil
 	}
 	return sourceFromConfig(cfg)
+}
+
+// errTokenHost refuses to use a stored access token for another server.
+var errTokenHost = errors.New("The repository address changed. Enter the access token again.")
+
+// checkStoredToken refuses a save that keeps the stored access token
+// (the placeholder) for a repository on another server than the one it was
+// entered for: whoever can edit the app could have it sent to their own.
+func (r *Repository) checkStoredToken(dir string, app command.AppPayload, spec sourceSpec) error {
+	if app.Source == nil || string(app.Source.Token) != command.EncryptedPlaceholder || loadSecretStore(dir).SourceToken == "" {
+		return nil
+	}
+	if stored := r.appSourceSpec(dir); stored == nil || !sameHost(stored.RepoURL, spec.RepoURL) {
+		return errTokenHost
+	}
+	return nil
 }
 
 // syncSourceForSave syncs the upstream of the app being saved and pins its
@@ -287,11 +308,15 @@ func (r *Repository) syncSourceForSave(dir string, app command.AppPayload, spec 
 
 // restoreSource puts source/ back at the commit the app's lock (restored by
 // an undone save) names, on the source's own lock: ensureSource is bounded,
-// but is network work.
-func (r *Repository) restoreSource(appID, dir string) {
+// but is network work. origin is the clone's address when the config names
+// none that reads.
+func (r *Repository) restoreSource(appID, dir, origin string) {
 	spec := r.appSourceSpec(dir)
 	if spec == nil {
-		return
+		if origin == "" {
+			return
+		}
+		spec = &sourceSpec{RepoURL: origin}
 	}
 	lock, ok := readSourceLock(dir)
 	if !ok {
@@ -302,84 +327,6 @@ func (r *Repository) restoreSource(appID, dir string) {
 	if _, err := r.ensureSource(context.Background(), dir, *spec, r.sourceTokenPlaintext(dir), lock.SHA); err != nil {
 		r.log.Warn("undo a refused save: restore source", "dir", dir, "error", err)
 	}
-}
-
-// savedPaths are the committed-state files writeAppStore writes for app
-// (secret files are written only after the commit).
-func savedPaths(app command.AppPayload) []string {
-	out := []string{configRel, secretsRel, envRel, gitignoreRel}
-	for _, f := range app.Files {
-		if f.Encrypted {
-			continue
-		}
-		if rel, err := safeRel(f.ItemName()); err == nil {
-			out = append(out, rel)
-		}
-	}
-	return out
-}
-
-// undoSave puts an app's folder back the way its last commit left it after
-// a save that was refused before committing: tracked files are restored,
-// the files the save wrote (written) that the last commit doesn't have are
-// removed. A folder this save created (created) is removed whole, so no
-// half-saved app is ever listed; a folder that existed before (even without
-// a commit yet) only loses what the save wrote. One whose last commit can't
-// be read is left as it is: nothing says which files were there before. The
-// app's ports in the index follow its restored config. It reports whether a
-// git-sourced app's source/ is to go back to the restored lock
-// (restoreSource, which is network work: the caller does it once it has
-// released the app's lock), since the save moved it to the new upstream head.
-func (r *Repository) undoSave(appID, dir string, created bool, written []string) (restoreSource bool) {
-	defer r.reindexPorts(appID, dir)
-	if created {
-		if err := os.RemoveAll(dir); err != nil {
-			r.log.Warn("undo a refused save", "dir", dir, "error", err)
-		}
-		return false
-	}
-	head, err := gitHead(dir)
-	committed := err == nil
-	tracked := map[string]bool{}
-	if committed {
-		tracked, err = gitFiles(dir, head)
-	} else if noCommit(err) {
-		err = nil
-	}
-	if err != nil {
-		r.log.Warn("a refused save could not be undone", "dir", dir, "error", err)
-		return false
-	}
-	for _, rel := range written {
-		if tracked[rel] {
-			continue
-		}
-		paths := []string{rel}
-		// A tracked file the save replaced with a folder: the folder is in
-		// the way of restoring it.
-		for parent := filepath.Dir(rel); parent != "."; parent = filepath.Dir(parent) {
-			if tracked[parent] {
-				for path := filepath.Dir(rel); path != parent; path = filepath.Dir(path) {
-					paths = append(paths, path)
-				}
-				paths = append(paths, parent)
-				break
-			}
-		}
-		for _, path := range paths {
-			if err := os.Remove(filepath.Join(dir, path)); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-				r.log.Warn("undo a refused save", "file", path, "error", err)
-			}
-		}
-	}
-	if !committed {
-		return false
-	}
-	if err := gitRestore(dir, head); err != nil {
-		r.log.Warn("undo a refused save", "dir", dir, "error", err)
-		return false
-	}
-	return true
 }
 
 // Revisions returns the app's git history (newest first) and the current HEAD.

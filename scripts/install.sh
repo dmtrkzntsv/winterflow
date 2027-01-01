@@ -881,8 +881,9 @@ WorkingDirectory=${DATA_DIR}
 ExecStart=${BINARY_DEST} serve
 Restart=on-failure
 RestartSec=5
-# A server connected to Winterflow cloud exits 78 when the hub keeps refusing
-# its certificate (it was removed): restarting would only hammer the hub.
+# Earlier releases, which --version can install, exit 78 when the hub keeps
+# refusing the certificate of a connected server (it was removed): restarting
+# would only hammer the hub. Since then the server goes on without the cloud.
 RestartPreventExitStatus=78
 
 # Logging: dedicated journald namespace with size/age caps (rotation policy

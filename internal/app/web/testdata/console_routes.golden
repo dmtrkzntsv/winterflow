@@ -8,6 +8,7 @@ GET /api/v1/app/get-logs
 GET /api/v1/app/get-revisions
 GET /api/v1/app/list-restore-points
 GET /api/v1/auth/state
+GET /api/v1/console/get-cloud-state
 GET /api/v1/domain/get-domains
 GET /api/v1/domain/list
 GET /api/v1/domains/check

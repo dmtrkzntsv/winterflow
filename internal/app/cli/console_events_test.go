@@ -371,6 +371,11 @@ type testHub struct {
 
 func newTestHub(t *testing.T) *testHub {
 	t.Helper()
+	return newTestHubWith(t, allowHub{})
+}
+
+func newTestHubWith(t *testing.T, auth hub.Authorizer) *testHub {
+	t.Helper()
 	cfg := config.NewServerConfig("distributed")
 	if _, err := cert.EnsureHubPKI(cfg.GetHubCertDir(), []string{"127.0.0.1"}); err != nil {
 		t.Fatal(err)
@@ -382,7 +387,7 @@ func newTestHub(t *testing.T) *testHub {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	b := membus.NewBus(log)
-	h := &testHub{Hub: hub.NewHub(log, cfg, b, allowHub{}), t: t, ctx: ctx, cfg: cfg, bus: b}
+	h := &testHub{Hub: hub.NewHub(log, cfg, b, auth), t: t, ctx: ctx, cfg: cfg, bus: b}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

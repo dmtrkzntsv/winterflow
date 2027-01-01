@@ -26,6 +26,8 @@ import (
 
 	"golang.org/x/term"
 
+	"winterflow/internal/infra/bootstrap"
+	"winterflow/internal/infra/recoverykeys"
 	grpcagent "winterflow/internal/infra/transport/grpc/agent"
 	"winterflow/pkg/cert"
 	"winterflow/pkg/config"
@@ -354,6 +356,12 @@ func store(o options, st statusResult, key agentKey) error {
 			return fmt.Errorf("invalid hub certificate fingerprint %q", fp)
 		}
 	}
+	// What opened the server for the people of an earlier connection goes
+	// before anything of the new one is there, wherever a crash cuts this. Not
+	// earlier: until the code is entered the old connection is the only one.
+	if err := forgetLocalUI(o.dataDir); err != nil {
+		return fmt.Errorf("the recovery keys and the local UI's database of an earlier connection can't be removed, so this server was not connected: %w. Remove recovery-keys.json and console.sqlite from %s yourself, remove the server in Winterflow and run this again", err, o.dataDir)
+	}
 	if err := writeFile(filepath.Join(o.certDir, "ca.crt"), []byte(st.CACertificate), 0o644); err != nil {
 		return err
 	}
@@ -376,6 +384,15 @@ func store(o options, st statusResult, key agentKey) error {
 	}
 	// The certificate goes last: its presence marks the agent as enrolled.
 	return writeFile(filepath.Join(o.certDir, "agent.crt"), []byte(st.Certificate), 0o644)
+}
+
+// forgetLocalUI removes the recovery keys, without which no session opens
+// anything, and then the local UI's database, which is only an index.
+func forgetLocalUI(dataDir string) error {
+	if err := recoverykeys.New(dataDir).Clear(); err != nil {
+		return err
+	}
+	return bootstrap.RemoveConsoleDB(dataDir)
 }
 
 // verifyChain checks the agent certificate chains to the returned CA for

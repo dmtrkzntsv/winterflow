@@ -12,11 +12,16 @@ import (
 // recovery service.
 var errNoRecovery = errors.New("Only a server connected to Winterflow cloud has recovery keys.")
 
+// errConnectedAgain: a key made now would open the server for the earlier
+// connection's people once the service restarts.
+var errConnectedAgain = errors.New("This server was connected to Winterflow cloud again. Restart the Winterflow service before you make a recovery key.")
+
 // RecoveryService serves the recovery keys of a connected server. Its store
 // shares the key file with the command line.
 type RecoveryService struct {
 	keys    *recoverykeys.Store
 	console atomic.Pointer[func() command.ConsoleInfo]
+	current func() bool
 }
 
 func NewRecoveryService(keys *recoverykeys.Store) *RecoveryService {
@@ -27,6 +32,10 @@ func NewRecoveryService(keys *recoverykeys.Store) *RecoveryService {
 // recovery.list. Until then the UI reads as off. It may be called while
 // commands are served.
 func (s *RecoveryService) SetConsole(info func() command.ConsoleInfo) { s.console.Store(&info) }
+
+// SetCurrent gives what says whether the server still has the connection that
+// the agent started with. Call it before commands are served.
+func (s *RecoveryService) SetCurrent(current func() bool) { s.current = current }
 
 func (s *RecoveryService) list() (command.RecoveryListResponse, error) {
 	if s == nil {
@@ -62,6 +71,9 @@ func RecoveryKeyInfo(k recoverykeys.Key) command.RecoveryKey {
 func (s *RecoveryService) create(in command.RecoveryCreateRequest) (command.RecoveryCreateResponse, error) {
 	if s == nil {
 		return command.RecoveryCreateResponse{}, errNoRecovery
+	}
+	if s.current != nil && !s.current() {
+		return command.RecoveryCreateResponse{}, errConnectedAgain
 	}
 	in = in.Normalized()
 	err := s.keys.Create(recoverykeys.Key{ID: in.ID, Label: in.Label, Hash: in.Hash, MadeBy: in.MadeBy})

@@ -273,11 +273,14 @@ STUB
     certs="$r2/var/lib/winterflow/certs"
     echo old-crt > "$certs/agent.crt"; echo old-key > "$certs/agent.key"; echo old-ca > "$certs/ca.crt"
     echo '{"host":"old-hub","port":"443"}' > "$r2/var/lib/winterflow/hub.json"
+    for f in recovery-keys.json console.sqlite console.sqlite-wal winterflow.sqlite; do echo old > "$r2/var/lib/winterflow/$f"; done
     echo 'abc123 {"dev.winterflow.tunnel":"tunnel-1"}' > "$r2/connector"
     assert_not_contains "first install: the connector is left alone" "$(cat "$r2/calls")" "container inspect"
     run_install "$r2" 0 "${good/srv-1/srv-2}" --reenroll
     [ "$RUN_STATUS" -eq 0 ] && pass "reenroll: installer succeeds" || fail "reenroll: installer succeeds" "status $RUN_STATUS: $RUN_OUT"
     assert_contains "reenroll: a new code is shown" "$RUN_OUT" "CODE: ABC123"
+    left="$(cd "$r2/var/lib/winterflow" && ls -d recovery-keys.json console.sqlite* winterflow.sqlite 2>/dev/null)"
+    [ "$left" = winterflow.sqlite ] && pass "reenroll: the old recovery keys and local UI index are gone" || fail "reenroll: the old recovery keys and local UI index are gone" "$left"
     calls2="$(cat "$r2/calls")"
     first="$(grep -m1 -E 'disable --now winterflow|restart winterflow' <<<"$calls2")"
     [ "$first" = "systemctl disable --now winterflow-agent" ] && pass "reenroll: unit stopped before enrolling" || fail "reenroll: unit stopped before enrolling" "$calls2"

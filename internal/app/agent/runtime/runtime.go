@@ -121,6 +121,7 @@ func New(ctx context.Context, cfg *config.ServerConfig, sink appagent.EventSink,
 	var recovery *appagent.RecoveryService
 	if cfg.IsConnected() {
 		recovery = appagent.NewRecoveryService(recoverykeys.New(cfg.GetAgentDataDir()))
+		recovery.SetCurrent(appagent.SameConnection(cfg))
 		dispatcher.SetRecovery(recovery)
 	}
 	// An apps folder that is back (its disk mounted late) is read again by

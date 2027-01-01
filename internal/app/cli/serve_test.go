@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"winterflow/internal/infra/db/sqlite"
-	grpcagent "winterflow/internal/infra/transport/grpc/agent"
 	"winterflow/pkg/config"
 	"winterflow/pkg/logger"
 )
@@ -116,9 +115,15 @@ func (e serveEnv) console() string  { return filepath.Join(e.dir, "data", "conso
 // systemd does, and answers its exit code.
 func (e serveEnv) serveUntil(t *testing.T, p Program, args []string, up func() bool) int {
 	t.Helper()
+	return e.serveWithin(t, 20*time.Second, p, args, up)
+}
+
+// serveWithin is serveUntil for what takes longer.
+func (e serveEnv) serveWithin(t *testing.T, atMost time.Duration, p Program, args []string, up func() bool) int {
+	t.Helper()
 	done := make(chan int, 1)
 	go func() { done <- Main(p, args, io.Discard, io.Discard) }()
-	for deadline := time.Now().Add(20 * time.Second); !up(); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(atMost); !up(); time.Sleep(5 * time.Millisecond) {
 		select {
 		case code := <-done:
 			t.Fatalf("it ended with %d before the stop", code)
@@ -403,20 +408,12 @@ func TestServeFlags(t *testing.T) {
 	}
 }
 
-// The unit's RestartPreventExitStatus is the 78 of an agent the hub refused
-// for good. Any other end of the connection is no reason to stop.
+// Whatever ends the connection, only a stop ends the agent.
 func TestWaitForAgent(t *testing.T) {
 	logs := &lockedBuffer{}
 	log := &logger.Logger{Logger: slog.New(slog.NewTextHandler(logs, nil))}
 	stopped, cancel := context.WithCancel(context.Background())
 	cancel()
-	noStop := func(context.Context) error { t.Error("stopped an agent the hub refused"); return nil }
-
-	refused := make(chan error, 1)
-	refused <- grpcagent.ErrRevoked
-	if code := waitForAgent(context.Background(), refused, noStop, log); code != 78 {
-		t.Errorf("refused for good: exit code %d, want 78", code)
-	}
 
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()

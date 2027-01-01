@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"winterflow/internal/domain/dto"
+	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/domain/usecase/sharedvars"
 	"winterflow/internal/infra/db"
@@ -50,13 +51,6 @@ const (
 	consolePrepareTimeout = time.Minute
 )
 
-// CloudState is how the connection to Winterflow cloud is: connected,
-// connecting, refused or off, and since when.
-type CloudState struct {
-	State string
-	Since time.Time
-}
-
 // ConsoleInput is what the local UI of a connected server is built from.
 type ConsoleInput struct {
 	Cfg *config.ServerConfig
@@ -65,7 +59,7 @@ type ConsoleInput struct {
 	Keys     *recoverykeys.Store
 	// Vars reads the shared variables the cloud last sent the agent.
 	Vars       func() (sharedvars.Snapshot, error)
-	CloudState func() CloudState
+	CloudState func() model.CloudState
 	Log        *logger.Logger
 }
 
@@ -83,7 +77,7 @@ type Console struct {
 	// a request here: Deps.Authn does not look at the keys.
 	Sessions   *KeySessions
 	Vars       func() (sharedvars.Snapshot, error)
-	CloudState func() CloudState
+	CloudState func() model.CloudState
 	// Closed is closed once the database is, after ctx's end. Until then it
 	// can't be opened again.
 	Closed <-chan struct{}
@@ -178,6 +172,19 @@ func moveDB(path, to string) error {
 			return err
 		}
 	}
+	return nil
+}
+
+// RemoveConsoleDB removes the local UI's database, and one that was set aside,
+// from the agent's data folder: what it knows of is the earlier owner's. A
+// process that still has it open goes on with a file that has no name any more.
+func RemoveConsoleDB(dataDir string) error {
+	for _, name := range []string{ConsoleDBFile, brokenDBFile} {
+		if err := moveDB(filepath.Join(dataDir, name), ""); err != nil {
+			return err
+		}
+	}
+	fsutil.SyncDir(dataDir)
 	return nil
 }
 

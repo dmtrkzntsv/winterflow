@@ -106,8 +106,8 @@ JOURNAL_CONF="${INSTALL_ROOT}/etc/systemd/journald@${JOURNAL_NAMESPACE}.conf"
 DOCKER_INSTALL_URL="https://get.docker.com"
 GITHUB_REPO="dmtrkzntsv/winterflow"
 DEFAULT_API_URL="https://api.winterflow.dev"
-# Exit status the agent uses when the hub keeps refusing its certificate; the
-# unit must not restart it (RestartPreventExitStatus).
+# Exit status of earlier releases when the hub keeps refusing the certificate;
+# the unit must not restart those (RestartPreventExitStatus).
 AGENT_DENIED_EXIT=78
 
 SERVICE_USER="winterflow"
@@ -604,8 +604,9 @@ WorkingDirectory=${DATA_DIR}
 ExecStart=${BINARY_DEST}
 Restart=on-failure
 RestartSec=5
-# The agent exits ${AGENT_DENIED_EXIT} when the hub keeps refusing its
-# certificate (the server was removed): restarting would only hammer the hub.
+# Earlier releases, which --version can install, exit ${AGENT_DENIED_EXIT} when the
+# hub keeps refusing the certificate (the server was removed): restarting would
+# only hammer the hub. Since then the agent goes on without the cloud.
 RestartPreventExitStatus=${AGENT_DENIED_EXIT}
 
 # Logging: dedicated journald namespace with size/age caps (rotation policy
@@ -784,6 +785,9 @@ set_aside_enrollment() {
                 || warn "could not remove ${f}, a leftover of the old tunnel; remove it by hand"
         done
     fi
+    # The recovery keys and the local UI's index are the old connection's.
+    # Enrolling removes them too, but not in earlier releases (--version).
+    rm -f "${DATA_DIR}/recovery-keys.json" "${DATA_DIR}"/console.sqlite* || return 1
     for f in agent.crt ca.crt; do
         if [ -e "${CERT_DIR}/${f}" ]; then
             mv -f "${CERT_DIR}/${f}" "${CERT_DIR}/${f}.old-${ts}" || return 1

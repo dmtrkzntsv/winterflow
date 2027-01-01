@@ -121,17 +121,19 @@ func runWithoutWeb(ctx context.Context, cfg *config.ServerConfig, log *logger.Lo
 // runConnected is the agent of a server connected to Winterflow cloud: the
 // commands come over its stream to a hub, and from the local UI, which runs
 // beside it. Each gets the answers to its own, and both the events. It returns
-// the exit code once ctx is done or the hub refused the server for good.
+// the exit code once ctx is done, and not before: without the cloud, for
+// however long, the apps, the backups and the local UI go on.
 func runConnected(ctx context.Context, cfg *config.ServerConfig, log *logger.Logger) int {
-	// Stable identity: AGENT_ID env > agent cert CommonName (the claimed
-	// server id) > an id persisted under the data dir. Never per-run.
-	agentID := appagent.ResolveAgentID(cfg, log)
+	// Without an id there is no certificate either: the agent doesn't connect
+	// then and says why.
+	agentID := appagent.ConnectedServerID(cfg)
 
 	agent := grpcagent.NewAgent(log, cfg, agentID)
 
 	rt, ui := newConnected(ctx, cfg, func(kind bus.EventKind, payload []byte) error {
 		return agent.SendEvent(string(kind), payload)
 	}, log)
+	ui.cloud = agent.CloudState
 
 	agent.SetCapabilities(rt.Capabilities())
 	agent.SetFeatures(rt.Features())
@@ -178,6 +180,7 @@ func runConnected(ctx context.Context, cfg *config.ServerConfig, log *logger.Log
 			case <-ticker.C:
 				log.Info("Agent status",
 					"agent_id", agentID,
+					"cloud", agent.CloudState().State,
 					"connected", agent.IsConnected(),
 					"registered", agent.IsRegistered(),
 					"stream_active", agent.IsStreamActive())
@@ -260,18 +263,27 @@ func waitForConsole(ended <-chan struct{}, atMost time.Duration, log *logger.Log
 	}
 }
 
-// waitForAgent waits for ctx, then stops the agent, or for the connection to
-// end because the hub refuses this server, and returns the exit code. The
-// units don't restart an agent that exits with ExitRevoked.
+// refusalEvery is how often the log repeats that the cloud refuses this server.
+const refusalEvery = time.Hour
+
+// waitForAgent waits for ctx, then stops the agent and returns the exit code.
+// The end of the connection, because the cloud does not know this server any
+// more, ends nothing else. It is logged at once and then again and again: with
+// WEB_PORT=0 the log is the only place that says it.
 func waitForAgent(ctx context.Context, ended <-chan error, stop func(context.Context) error, log *logger.Logger) int {
+	var again <-chan time.Time
 	for waiting := true; waiting; {
 		select {
 		case err := <-ended:
-			if errors.Is(err, grpcagent.ErrRevoked) {
-				log.Error("The hub no longer accepts this server; stopping for good. Re-enroll it with a new code.", "error", err)
-				return grpcagent.ExitRevoked
-			}
 			ended = nil
+			if errors.Is(err, grpcagent.ErrRevoked) {
+				log.Error(grpcagent.RefusedReason)
+				ticker := time.NewTicker(refusalEvery)
+				defer ticker.Stop()
+				again = ticker.C
+			}
+		case <-again:
+			log.Error(grpcagent.RefusedReason)
 		case <-ctx.Done():
 			waiting = false
 		}

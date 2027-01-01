@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"winterflow/internal/app/web/spa"
+	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
 	appuc "winterflow/internal/domain/usecase/app"
 	webdist "winterflow/web"
@@ -16,6 +17,7 @@ import (
 	hauth "winterflow/internal/app/web/handler/auth"
 	hauthserver "winterflow/internal/app/web/handler/authserver"
 	hcloudflare "winterflow/internal/app/web/handler/cloudflare"
+	"winterflow/internal/app/web/handler/cloudstate"
 	hdocker "winterflow/internal/app/web/handler/docker"
 	henroll "winterflow/internal/app/web/handler/enroll"
 	hhubjoin "winterflow/internal/app/web/handler/hubjoin"
@@ -87,8 +89,9 @@ func (s *Server) registerRoutes() {
 	if s.Deps.AgentHub == nil {
 		routes = slices.DeleteFunc(routes, func(rt api.Route) bool { return rt.Path == hagenthub.HubPath })
 	}
-	// Only a connected server's local UI is signed in to with a recovery key.
-	routes = slices.DeleteFunc(routes, func(rt api.Route) bool { return rt.Path == hrecovery.Path })
+	// Only a connected server's local UI is signed in to with a recovery key,
+	// and only there is a connection to tell of.
+	routes = slices.DeleteFunc(routes, func(rt api.Route) bool { return rt.Path == hrecovery.Path || rt.Path == cloudstate.Path })
 	api.Register(s.Router, routes, authMW)
 	s.serveUI()
 }
@@ -140,9 +143,10 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		recoverySessions hrecovery.Sessions
 		recoveryState    func() hauth.RecoveryState
 		afterSignOut     func(context.Context)
+		cloudState       func() model.CloudState
 	)
 	if c := d.Console; c != nil {
-		recoverySessions = c.Sessions
+		recoverySessions, cloudState = c.Sessions, c.CloudState
 		recoveryState = func() hauth.RecoveryState {
 			// When the keys can't be read, signing in says so.
 			usable, err := c.Keys.Usable()
@@ -379,6 +383,7 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		agentHubAPI.Routes(g),
 		authAPI.Routes(g),
 		recoveryAPI.Routes(g),
+		cloudstate.NewHandler(cloudState).Routes(g),
 		oauthLoginAPI.Routes(g),
 		authServerAPI.Routes(g),
 		notificationAPI.Routes(g),

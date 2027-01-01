@@ -3542,6 +3542,48 @@ paths:
       summary: Start connecting a Cloudflare account by allowing access there
       tags:
       - cloudflare
+  /api/v1/console/get-cloud-state:
+    get:
+      description: Only the local UI of a server connected to Winterflow cloud serves
+        this; anywhere else, where there is no such connection, it is a 404. Whatever
+        the state, the apps, the backups and the local UI go on working.
+      operationId: consoleGetCloudState
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    $ref: '#/components/schemas/CloudStateResponse'
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: OK
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Not Found
+      security:
+      - bearer: []
+      - cookie: []
+      summary: How the server's connection to Winterflow cloud is
+      tags:
+      - system
   /api/v1/domain/create:
     post:
       description: In certificate mode `certificate` is the PEM chain and `key` the
@@ -9423,6 +9465,31 @@ components:
       - grant_types
       - response_types
       - token_endpoint_auth_method
+      type: object
+    CloudStateResponse:
+      properties:
+        reason:
+          description: Why it is refused or off and what to do about it, for people;
+            else empty.
+          type: string
+        since:
+          description: When the state last changed.
+          format: date-time
+          type: string
+        state:
+          description: 'refused: the cloud does not know this server any more, and
+            nothing is tried again until it is connected again and its service restarts.
+            off: what the server identifies itself with can''t be used.'
+          enum:
+          - connected
+          - connecting
+          - refused
+          - "off"
+          type: string
+      required:
+      - state
+      - since
+      - reason
       type: object
     CloudflarePayload:
       properties:

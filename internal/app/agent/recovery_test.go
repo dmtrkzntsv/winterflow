@@ -148,3 +148,23 @@ func TestRecoveryNotConnected(t *testing.T) {
 		}
 	}
 }
+
+// Connected to the cloud again while the service runs, maybe by somebody else,
+// the server takes no key for the old connection: it would open the new one
+// after the restart.
+func TestNoKeyForAnEarlierConnection(t *testing.T) {
+	d, s, store, _ := recoveryDispatcher(t)
+	current := true
+	s.SetCurrent(func() bool { return current })
+	if resp := recovery(d, command.TypeRecoveryCreate, newKey(0)); resp.Base.Detail != "ok" {
+		t.Fatalf("create = %q", resp.Base.Detail)
+	}
+	current = false
+	resp := recovery(d, command.TypeRecoveryCreate, newKey(1))
+	if !strings.Contains(resp.Base.Detail, "Restart the Winterflow service") {
+		t.Errorf("create = %q", resp.Base.Detail)
+	}
+	if keys, err := store.List(); err != nil || len(keys) != 1 {
+		t.Errorf("keys = %v, %v", keys, err)
+	}
+}

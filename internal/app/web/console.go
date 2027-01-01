@@ -50,6 +50,8 @@ var consoleRoutes = map[string]bool{
 	"POST /api/v1/auth/recover": true,
 	"GET /api/v1/auth/state":    true,
 
+	"GET /api/v1/console/get-cloud-state": true,
+
 	"POST /api/v1/domain/create":     true,
 	"POST /api/v1/domain/delete":     true,
 	"GET /api/v1/domain/get-domains": true,

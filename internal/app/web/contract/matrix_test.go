@@ -23,7 +23,7 @@ type probe struct {
 	// the server); TestServerRoutes covers the success path.
 	consumesServer bool
 	// console marks a route that only the local UI of a connected server
-	// has, where TestConsoleRecover covers it.
+	// has; TestConsoleRecover and TestConsoleCloudState cover those.
 	console bool
 }
 
@@ -203,9 +203,10 @@ var probes = map[string]probe{
 	}, malformed: bad("POST", "/api/v1/server/delete-server"), consumesServer: true},
 	"POST /api/v1/server/register": {malformed: post("/api/v1/server/register", map[string]any{"code": "1"})},
 
-	"POST /api/v1/auth/register": {malformed: bad("POST", "/api/v1/auth/register")},
-	"POST /api/v1/auth/login":    {malformed: bad("POST", "/api/v1/auth/login")},
-	"POST /api/v1/auth/recover":  {malformed: bad("POST", "/api/v1/auth/recover"), console: true},
+	"POST /api/v1/auth/register":          {malformed: bad("POST", "/api/v1/auth/register")},
+	"POST /api/v1/auth/login":             {malformed: bad("POST", "/api/v1/auth/login")},
+	"POST /api/v1/auth/recover":           {malformed: bad("POST", "/api/v1/auth/recover"), console: true},
+	"GET /api/v1/console/get-cloud-state": {console: true},
 	"GET /auth/oauth/{provider}/start": {malformed: call{Method: http.MethodGet, Path: "/auth/oauth/oidc/start",
 		Query: url.Values{"mode": {"bogus"}}, Invalid: true}},
 	"GET /auth/oauth/{provider}/callback":  {malformed: call{Method: http.MethodGet, Path: "/auth/oauth/oidc/callback", Invalid: true}},
@@ -426,7 +427,7 @@ func TestUnauthenticated(t *testing.T) {
 	e := newEnv(t)
 	anon := e.anon()
 	for _, rt := range table {
-		if rt.Auth != api.User {
+		if rt.Auth != api.User || probes[rt.Method+" "+rt.Path].console {
 			continue
 		}
 		t.Run(rt.Method+" "+rt.Path, func(t *testing.T) {

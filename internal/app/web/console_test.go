@@ -72,6 +72,7 @@ func newConsoleLogging(t *testing.T, prepare func(certs string), log *logger.Log
 	}
 	deps, err := bootstrap.BootstrapConsole(ctx, b, bootstrap.ConsoleInput{
 		Cfg: cfg, ServerID: consoleServer, Keys: recoverykeys.New(data), Log: log,
+		CloudState: func() model.CloudState { return model.CloudState{State: model.CloudConnected} },
 		Vars: func() (sharedvars.Snapshot, error) {
 			in, err := orchestrator.SharedSnapshot()
 			return sharedvars.SnapshotOf(consoleServer, in), err

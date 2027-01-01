@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"winterflow/pkg/config"
-	"winterflow/pkg/logger"
 )
 
 func identityEnv(t *testing.T) *config.ServerConfig {
@@ -50,46 +49,22 @@ func writeAgentCert(t *testing.T, cfg *config.ServerConfig, cn string) {
 	}
 }
 
-func TestResolveAgentIDEnvOverrideWins(t *testing.T) {
+func TestSameConnection(t *testing.T) {
 	cfg := identityEnv(t)
-	t.Setenv("AGENT_ID", "explicit-id")
-	writeAgentCert(t, cfg, "cn-id")
-	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
-	if got := ResolveAgentID(cfg, log); got != "explicit-id" {
-		t.Fatalf("got %q", got)
+	writeAgentCert(t, cfg, "srv-1")
+	same := SameConnection(cfg)
+	if !same() {
+		t.Error("nothing changed")
 	}
-}
-
-func TestResolveAgentIDUsesCertCN(t *testing.T) {
-	cfg := identityEnv(t)
-	writeAgentCert(t, cfg, "srv-from-cert")
-	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
-	if got := ResolveAgentID(cfg, log); got != "srv-from-cert" {
-		t.Fatalf("got %q", got)
+	if err := os.Remove(cfg.GetAgentCertPath()); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestResolveAgentIDPersistsGeneratedID(t *testing.T) {
-	cfg := identityEnv(t)
-	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
-
-	first := ResolveAgentID(cfg, log)
-	if first == "" {
-		t.Fatal("empty generated id")
+	if !same() {
+		t.Error("no certificate is no other connection")
 	}
-	// Stable across restarts (read back from disk, not regenerated).
-	second := ResolveAgentID(cfg, log)
-	if second != first {
-		t.Fatalf("identity not stable: %q vs %q", first, second)
-	}
-	raw, err := os.ReadFile(filepath.Join(cfg.GetAgentDataDir(), "agent-id"))
-	if err != nil || string(raw) != first {
-		t.Fatalf("persisted id = %q (%v), want %q", raw, err, first)
-	}
-	// A cert appearing later takes precedence over the persisted fallback.
-	writeAgentCert(t, cfg, "claimed-server-id")
-	if got := ResolveAgentID(cfg, log); got != "claimed-server-id" {
-		t.Fatalf("cert should win once present, got %q", got)
+	writeAgentCert(t, cfg, "srv-2")
+	if same() {
+		t.Error("connected as another server")
 	}
 }
 
@@ -97,7 +72,7 @@ func TestResolveAgentIDPersistsGeneratedID(t *testing.T) {
 // one the cloud never heard of.
 func TestConnectedServerID(t *testing.T) {
 	cfg := identityEnv(t)
-	old := filepath.Join(cfg.GetAgentDataDir(), agentIDFile)
+	old := filepath.Join(cfg.GetAgentDataDir(), "agent-id")
 	if err := os.WriteFile(old, []byte("made-up"), 0o600); err != nil {
 		t.Fatal(err)
 	}

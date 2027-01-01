@@ -18,6 +18,7 @@ import (
 	agentruntime "winterflow/internal/app/agent/runtime"
 	"winterflow/internal/app/web"
 	"winterflow/internal/domain/command"
+	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/usecase/sharedvars"
 	"winterflow/internal/infra/bootstrap"
 	"winterflow/internal/infra/recoverykeys"
@@ -65,6 +66,7 @@ type console struct {
 	retry, retryMax time.Duration
 	listen          func(network, address string) (net.Listener, error)
 	agent           appagent.CommandRunner // takes the commands
+	cloud           func() model.CloudState
 
 	mu     sync.Mutex
 	api    *consoleAPI   // nil until it is wired; only run's goroutine sets it
@@ -347,7 +349,7 @@ func (c *console) wire(ctx context.Context, serverID string) (err error) {
 		return err
 	}
 	deps, err := bootstrap.BootstrapConsole(ctx, bus.Bus(b), bootstrap.ConsoleInput{
-		Cfg: c.cfg, ServerID: serverID, Keys: recoverykeys.New(c.cfg.GetAgentDataDir()), Log: c.log,
+		Cfg: c.cfg, ServerID: serverID, Keys: recoverykeys.New(c.cfg.GetAgentDataDir()), CloudState: c.cloud, Log: c.log,
 		Vars: func() (sharedvars.Snapshot, error) {
 			in, err := c.rt.Orchestrator.SharedSnapshot()
 			return sharedvars.SnapshotOf(serverID, in), err

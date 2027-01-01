@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"winterflow/internal/app/web/handler/cloudstate"
 	"winterflow/internal/domain/usecase/enrollment"
 	"winterflow/internal/infra/bootstrap"
 	"winterflow/pkg/config"
@@ -37,7 +38,7 @@ func TestRouteTableMatchesRouter(t *testing.T) {
 		if rt.Tag == "enroll" {
 			continue // mounted only where an enrollment usecase is wired
 		}
-		if rt.Path == recoverPath {
+		if rt.Path == recoverPath || rt.Path == cloudstate.Path {
 			continue // only on the local UI of a connected server
 		}
 		table = append(table, rt.Method+" "+rt.Path)
@@ -46,6 +47,15 @@ func TestRouteTableMatchesRouter(t *testing.T) {
 	sort.Strings(table)
 	if strings.Join(walked, "\n") != strings.Join(table, "\n") {
 		t.Errorf("router and table differ.\nrouter:\n%s\ntable:\n%s", strings.Join(walked, "\n"), strings.Join(table, "\n"))
+	}
+}
+
+// TestNoCloudStateInStandalone: a standalone has no connection to tell of.
+func TestNoCloudStateInStandalone(t *testing.T) {
+	rec := httptest.NewRecorder()
+	testServer(t).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, cloudstate.Path, nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("GET %s = %d %s, want 404", cloudstate.Path, rec.Code, rec.Body)
 	}
 }
 

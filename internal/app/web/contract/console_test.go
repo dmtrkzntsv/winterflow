@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -36,46 +37,53 @@ type consoleEnv struct {
 	cfg     *config.ServerConfig
 	bus     *membus.Bus
 	deps    *bootstrap.Deps
+	cloud   *model.CloudState // what the agent says of its connection
 	agent   *fakeAgent
 	handler http.Handler
 	session string
+	stop    func()
 }
 
 func newConsoleEnv(t *testing.T) *consoleEnv {
 	t.Helper()
 	t.Setenv("AGENT_DATA_DIR", t.TempDir())
 	t.Setenv("HUB_CERT_DIR", t.TempDir())
-	ctx, cancel := context.WithCancel(context.Background())
 	cfg := config.NewServerConfig("connected")
 	if _, _, err := cert.EnsureAgentIdentity(cfg.GetHubCertDir(), ownServer); err != nil {
 		t.Fatal(err)
 	}
+	return startConsoleEnv(t, cfg, newFakeAgent(), ownServer)
+}
+
+// startConsoleEnv starts it as server id on the folders of cfg.
+func startConsoleEnv(t *testing.T, cfg *config.ServerConfig, agent *fakeAgent, id string) *consoleEnv {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
 	b := membus.NewBus(testLog)
-	agent := newFakeAgent()
 	if err := appagent.NewInProcessBridge(b, cfg, appagent.NewLocalRunner(agent), testLog).Start(ctx); err != nil {
 		t.Fatal(err)
 	}
+	cloud := &model.CloudState{State: model.CloudConnecting, Since: time.Now()}
 	deps, err := bootstrap.BootstrapConsole(ctx, b, bootstrap.ConsoleInput{
-		Cfg: cfg, ServerID: ownServer, Keys: recoverykeys.New(cfg.GetAgentDataDir()), Log: testLog,
-		Vars: func() (sharedvars.Snapshot, error) { return sharedvars.Snapshot{}, nil },
+		Cfg: cfg, ServerID: id, Keys: recoverykeys.New(cfg.GetAgentDataDir()), Log: testLog,
+		Vars:       func() (sharedvars.Snapshot, error) { return sharedvars.Snapshot{}, nil },
+		CloudState: func() model.CloudState { return *cloud },
 	})
 	if err != nil {
 		cancel()
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
+	stop := func() {
 		cancel()
-		eventually(t, func() bool { // closed before its folder goes
-			_, err := deps.UserService.CountUsers(context.Background())
-			return err != nil
-		})
-	})
+		<-deps.Console.Closed // before its folder goes
+	}
+	t.Cleanup(stop)
 	_, hash := newRecoveryKey(t, deps, "env")
 	session, _, err := deps.Console.Sessions.SignIn(ctx, hash, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &consoleEnv{ctx: ctx, cfg: cfg, bus: b, deps: deps, agent: agent, session: session,
+	return &consoleEnv{ctx: ctx, cfg: cfg, bus: b, deps: deps, cloud: cloud, agent: agent, session: session, stop: stop,
 		handler: web.NewConsoleServer(ctx, deps).Handler}
 }
 
@@ -108,6 +116,30 @@ func TestConsoleRecover(t *testing.T) {
 	record(e.handler).ServeHTTP(rec, req) // for the coverage guard
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"data":{"keys_left":1}`) {
 		t.Errorf("sign-in = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// TestConsoleCloudState is the contract of the other one.
+func TestConsoleCloudState(t *testing.T) {
+	e := newConsoleEnv(t)
+	since := time.Date(2027, 1, 2, 3, 4, 5, 0, time.FixedZone("", 3600))
+	for want, state := range map[string]model.CloudState{
+		`"data":{"state":"connected","since":"2027-01-02T02:04:05Z","reason":""}`:         {State: model.CloudConnected, Since: since},
+		`"data":{"state":"refused","since":"2027-01-02T02:04:05Z","reason":"It was so."}`: {State: model.CloudRefused, Since: since, Reason: "It was so."},
+	} {
+		*e.cloud = state
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/get-cloud-state", nil)
+		rec := httptest.NewRecorder()
+		e.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("without a session = %d %s", rec.Code, rec.Body)
+		}
+		req.AddCookie(&http.Cookie{Name: authn.CookieName, Value: e.session})
+		rec = httptest.NewRecorder()
+		record(e.handler).ServeHTTP(rec, req) // for the coverage guard
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("= %d %s, want %s", rec.Code, rec.Body, want)
+		}
 	}
 }
 
@@ -285,5 +317,72 @@ func TestConsoleCommandsSucceed(t *testing.T) {
 		if n := len(e.agent.seen(typ)); n != 0 {
 			t.Errorf("%d %s sent from the local side", n, typ)
 		}
+	}
+}
+
+// TestConsoleAfterAnotherEnrollment: connected to the cloud again, maybe by
+// somebody else, a server shows its apps under the new id. Nothing that opened
+// it before opens anything, not even in the process that still runs.
+func TestConsoleAfterAnotherEnrollment(t *testing.T) {
+	e := newConsoleEnv(t)
+	apps := command.ListAppsResponse{Apps: []model.App{{ID: anApp, Name: "shop"}, {ID: "app-two", Name: "blog"}}}
+	e.agent.on(command.TypeAppsList, func(json.RawMessage) reply { return reply{Payload: apps} })
+	key, _ := newRecoveryKey(t, e.deps, "old")
+	listed := func(ctx context.Context, h http.Handler, session, serverID string) (int, string) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/app/get-apps?"+sq(serverID).Encode(), nil).WithContext(ctx)
+		req.AddCookie(&http.Cookie{Name: authn.CookieName, Value: session})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+	show := func(h http.Handler, session, serverID string) {
+		t.Helper()
+		refresh := httptest.NewRequest(http.MethodPost, "/api/v1/app/refresh-apps?"+sq(serverID).Encode(), nil)
+		refresh.AddCookie(&http.Cookie{Name: authn.CookieName, Value: session})
+		refresh.Header.Set(authn.CSRFHeader, "1")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, refresh)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("refresh-apps = %d %s", rec.Code, rec.Body)
+		}
+		eventually(t, func() bool {
+			_, body := listed(t.Context(), h, session, serverID)
+			return strings.Contains(body, anApp) && strings.Contains(body, "app-two")
+		})
+	}
+	show(e.handler, e.session, ownServer)
+
+	// What enrolling does, while the old process runs.
+	data := e.cfg.GetAgentDataDir()
+	if err := recoverykeys.New(data).Clear(); err != nil {
+		t.Fatal(err)
+	}
+	if err := bootstrap.RemoveConsoleDB(data); err != nil {
+		t.Fatal(err)
+	}
+	opensNothing := func(h http.Handler, when string) {
+		t.Helper()
+		if code, body := listed(t.Context(), h, e.session, ownServer); code != http.StatusUnauthorized {
+			t.Errorf("%s: the old cookie = %d %s", when, code, body)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/recover", strings.NewReader(`{"key":"`+key+`"}`))
+		req.Header.Set(authn.CSRFHeader, "1")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s: the old key = %d %s", when, rec.Code, rec.Body)
+		}
+	}
+	opensNothing(e.handler, "before the restart")
+	e.stop()
+	if entries, err := filepath.Glob(filepath.Join(data, "console.sqlite*")); err != nil || len(entries) != 0 {
+		t.Errorf("the old process left %v (%v)", entries, err)
+	}
+
+	next := startConsoleEnv(t, e.cfg, e.agent, otherServer)
+	opensNothing(next.handler, "after the restart")
+	show(next.handler, next.session, otherServer)
+	if code, _ := listed(t.Context(), next.handler, next.session, ownServer); code != http.StatusForbidden {
+		t.Errorf("the old server id = %d, want 403", code)
 	}
 }

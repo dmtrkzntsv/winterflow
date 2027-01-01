@@ -118,6 +118,8 @@ func (r *Repository) save(app command.AppPayload, forDeploy bool) (string, []str
 			if created {
 				// No half-saved app is ever listed.
 				_ = os.RemoveAll(dir)
+			} else if err := restoreEditorFiles(dir); err != nil {
+				r.log.Warn("undo a refused save: restore source", "dir", dir, "error", err)
 			}
 			return "", nil, sourceErr("sync source", err)
 		}
@@ -248,7 +250,8 @@ func (r *Repository) syncSourceForSave(dir string, app command.AppPayload, spec 
 
 // restoreSource puts source/ back at the commit the app's lock (restored by
 // an undone save) names, on the source's own lock: ensureSource is bounded,
-// but is network work.
+// but is network work. A file of the clone that is missing comes back: the
+// undone save may have put its own there.
 func (r *Repository) restoreSource(appID, dir string) {
 	spec := r.appSourceSpec(dir)
 	if spec == nil {
@@ -260,7 +263,7 @@ func (r *Repository) restoreSource(appID, dir string) {
 	}
 	unlock, _ := r.lockSource(context.Background(), appID)
 	defer unlock()
-	if _, err := r.ensureSource(context.Background(), dir, *spec, r.sourceTokenPlaintext(dir), lock.SHA, false); err != nil {
+	if _, err := r.ensureSource(context.Background(), dir, *spec, r.sourceTokenPlaintext(dir), lock.SHA, true); err != nil {
 		r.log.Warn("undo a refused save: restore source", "dir", dir, "error", err)
 	}
 }
@@ -370,12 +373,9 @@ func (r *Repository) rollbackWithoutDeploy(appID, hash string) (string, error) {
 		return "", fmt.Errorf("app %s not found", appID)
 	}
 	r.ensurePortIndex() // before the restored revision's config.json replaces the current
-	added, err := restoreAdds(dir, hash)
-	if err != nil {
-		return "", fmt.Errorf("restore %s: %w", hash, err)
-	}
+	added := restoreAdds(dir, hash)
 	if err := gitRestore(dir, hash); err != nil {
-		return "", fmt.Errorf("restore %s: %w", hash, err)
+		return "", sourceErr("restore "+hash, err)
 	}
 	// Git-sourced app: the restored lock names the SHA that was deployed at
 	// that revision — put source/ back exactly there.

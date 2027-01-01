@@ -184,8 +184,15 @@ func (r *Repository) writeAppStore(dir string, app command.AppPayload) (secretSt
 	for _, f := range plainFiles {
 		keep[f.rel] = true
 	}
+	var clone *sourceCheckout // for an app that is or becomes git-sourced
+	if payloadSourceSpec(app.Config) != nil {
+		var closeClone func()
+		clone, closeClone = openClone(dir)
+		defer closeClone()
+	}
 	for _, old := range r.managedPlainFiles(dir) {
-		if !keep[old] {
+		// The repository's file took its place under source/.
+		if !keep[old] && !(strings.HasPrefix(filepath.ToSlash(old), sourcePrefix) && clone.cloneHas(filepath.ToSlash(old))) {
 			if err := os.Remove(filepath.Join(dir, old)); err != nil && !os.IsNotExist(err) {
 				return secretStore{}, err
 			}
@@ -249,6 +256,11 @@ func (r *Repository) managedPlainFiles(dir string) []string {
 	if err != nil {
 		return nil
 	}
+	return plainFiles(cfg)
+}
+
+// plainFiles lists the plain file paths of a config.
+func plainFiles(cfg map[string]any) []string {
 	rawFiles, _ := cfg["files"].([]any)
 	var out []string
 	for _, rf := range rawFiles {

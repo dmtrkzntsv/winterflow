@@ -128,6 +128,9 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 	srcDir := filepath.Join(dir, sourceDirRel)
 	auth := sourceAuth(spec.RepoURL, token)
 
+	// Without a source/ it is made whole beside its place, and has it only
+	// when all of it is on the disk: one sync then does for all the files.
+	fresh, at := false, srcDir
 	repo, err := git.PlainOpen(srcDir)
 	if err != nil {
 		cloneOpts := &git.CloneOptions{
@@ -149,26 +152,28 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 		if _, err := git.PlainCloneContext(ctx, made, false, cloneOpts); err != nil {
 			return "", fmt.Errorf("clone %s: %w", spec.RepoURL, err)
 		}
+		if _, err := os.Lstat(srcDir); errors.Is(err, fs.ErrNotExist) {
+			fresh, at = true, made
+		}
 		// The files there, if any, are those of the last lock, or of a
 		// checkout that was cut off.
 		mark, ok := readCheckoutMark(srcDir)
-		if !ok {
+		if !ok && !fresh {
 			lock, _ := readSourceLock(dir)
 			mark.Base = lock.SHA
 		}
 		if err := writeCheckoutMark(made, mark); err != nil {
 			return "", err
 		}
-		if err := os.MkdirAll(srcDir, 0o755); err != nil {
-			return "", err
+		if !fresh {
+			if err := os.RemoveAll(filepath.Join(srcDir, git.GitDirName)); err != nil {
+				return "", err
+			}
+			if err := os.Rename(filepath.Join(made, git.GitDirName), filepath.Join(srcDir, git.GitDirName)); err != nil {
+				return "", err
+			}
 		}
-		if err := os.RemoveAll(filepath.Join(srcDir, git.GitDirName)); err != nil {
-			return "", err
-		}
-		if err := os.Rename(filepath.Join(made, git.GitDirName), filepath.Join(srcDir, git.GitDirName)); err != nil {
-			return "", err
-		}
-		if repo, err = git.PlainOpen(srcDir); err != nil {
+		if repo, err = git.PlainOpen(at); err != nil {
 			return "", err
 		}
 	} else {
@@ -194,7 +199,7 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 	// Idle fast path: nothing moved, worktree and lock already match — skip
 	// the checkout and lock rewrite entirely.
 	lock, _ := readSourceLock(dir)
-	mark := filepath.Join(srcDir, checkoutMarkRel)
+	mark := filepath.Join(at, checkoutMarkRel)
 	if head, err := repo.Head(); err == nil && !refill && head.Hash().String() == target && lock.SHA == target {
 		if _, err := os.Lstat(mark); errors.Is(err, fs.ErrNotExist) {
 			return target, nil
@@ -210,8 +215,18 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 			return "", fmt.Errorf("checkout %s: %w", target, err)
 		}
 	}
-	if err := checkoutSource(repo, srcDir, hash, lock.SHA); err != nil {
+	if err := checkoutSource(ctx, repo, at, hash, lock.SHA, editorFiles(ctx, dir), !fresh); err != nil {
 		return "", sourceErr("checkout "+target, err)
+	}
+	if fresh {
+		if err := fsutil.SyncFS(at); err != nil {
+			return "", fmt.Errorf("sync %s: %w", sourceDirRel, err)
+		}
+		if err := os.Rename(at, srcDir); err != nil {
+			return "", err
+		}
+		fsutil.SyncDir(dir)
+		mark = filepath.Join(srcDir, checkoutMarkRel)
 	}
 
 	if err := writeSourceLock(dir, target); err != nil {

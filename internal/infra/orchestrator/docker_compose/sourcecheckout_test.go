@@ -840,7 +840,7 @@ func TestSourceUpdateLosesTheRaceForAPlace(t *testing.T) {
 		}
 		writeFileT(t, src, "a", "one")
 		store.blob = func() error { writeFileT(t, src, live, "live"); return nil }
-		err := checkoutSource(repo, src, commit(map[string]string{"a": "one", "data/app.db": "seed"}), first.String())
+		err := checkoutSource(t.Context(), repo, src, commit(map[string]string{"a": "one", "data/app.db": "seed"}), first.String(), nil, true)
 		if want := `The app made "` + live + `" while`; err == nil || !strings.HasPrefix(sourceErr("checkout", err).Error(), want) {
 			t.Errorf("%s: err = %v", live, err)
 		}
@@ -941,7 +941,7 @@ func TestSourceMovesAtRandom(t *testing.T) {
 				return nil
 			}
 			before, hash := disk(src), commit(target)
-			err := checkoutSource(repo, src, hash, lock)
+			err := checkoutSource(t.Context(), repo, src, hash, lock, nil, true)
 			after := disk(src)
 			log = append(log, fmt.Sprintf("move to %v: %v", target, err))
 			fail := func(format string, args ...any) {

@@ -1,6 +1,7 @@
 package dockercompose
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -51,6 +52,11 @@ func liveData(name string) error {
 	return errSource(fmt.Sprintf("The repository's new commit has a file where the app keeps its own %q, so nothing was changed. Move or rename that file in the app's source folder and try again.", name))
 }
 
+// liveDataRevision does so for an earlier revision of the app.
+func liveDataRevision(name string) error {
+	return errSource(fmt.Sprintf("The revision has a file where the app keeps its own %q, so nothing was changed. Move or rename that file in the app's source folder and try again.", name))
+}
+
 // unreadable refuses a commit that changes a file of which it can't be told
 // whose it is.
 func unreadable(name string) error {
@@ -85,6 +91,12 @@ type sourceCheckout struct {
 	// One that is not in the clone is nil: its files are taken for the app's.
 	known  []sourceTree
 	target sourceTree
+	// own are the files the repository's may replace (editorFiles).
+	own map[string]bool
+	// sync has each file on the disk before it takes its place; without, the
+	// caller sees to it.
+	sync bool
+	ctx  context.Context
 
 	remove []string
 	write  []sourceWrite
@@ -100,7 +112,8 @@ type sourceWrite struct {
 // refuses to, nothing. Cut off or failed midway, it is finished by the next
 // one, whatever its target. The caller then writes the lock and removes the
 // mark. lock is the commit source/ was last known to be at ("" when unknown).
-func checkoutSource(repo *git.Repository, srcDir string, target plumbing.Hash, lock string) error {
+// The end of ctx cuts it off.
+func checkoutSource(ctx context.Context, repo *git.Repository, srcDir string, target plumbing.Hash, lock string, own map[string]bool, sync bool) error {
 	files, err := commitTree(repo, target.String())
 	if err != nil {
 		return err
@@ -110,7 +123,7 @@ func checkoutSource(repo *git.Repository, srcDir string, target plumbing.Hash, l
 			return fmt.Errorf("the repository has a file with the name %q, which is not allowed", name)
 		}
 	}
-	c := sourceCheckout{repo: repo, target: files}
+	c := sourceCheckout{ctx: ctx, repo: repo, target: files, own: own, sync: sync}
 	mark, marked := readCheckoutMark(srcDir)
 	if !marked {
 		head, err := repo.Head()
@@ -212,7 +225,7 @@ func (c *sourceCheckout) plan() error {
 			ours, err = c.ours(name, info)
 		}
 		if err != nil {
-			return unreadable(name)
+			return c.unreadable(name)
 		}
 		if ours { // one the app changed since stays
 			c.remove = append(c.remove, name)
@@ -221,6 +234,9 @@ func (c *sourceCheckout) plan() error {
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.target)) {
 		entry := c.target[name]
+		if err := c.ctx.Err(); err != nil {
+			return err
+		}
 		tracked := c.tracked(name, entry)
 		// Nothing new: what the app did with it stays, but a missing one
 		// comes back.
@@ -229,7 +245,7 @@ func (c *sourceCheckout) plan() error {
 		switch {
 		case err != nil:
 			if !alike {
-				return unreadable(name)
+				return c.unreadable(name)
 			}
 		case blocked != "" && !gone[blocked]:
 			if !alike {
@@ -244,7 +260,7 @@ func (c *sourceCheckout) plan() error {
 			} else if !alike {
 				return liveData(live)
 			}
-		case alike && len(c.known) == 1: // not read: a database can be large
+		case alike && len(c.known) == 1 && !c.own[name]: // not read: a database can be large
 		default:
 			same, err := c.holds(name, info, entry)
 			if err == nil && same {
@@ -254,7 +270,7 @@ func (c *sourceCheckout) plan() error {
 				continue
 			}
 			// Upstream's change wins over the app's.
-			over := tracked && !alike && entry.Mode != filemode.Submodule
+			over := (tracked && !alike || c.own[name]) && entry.Mode != filemode.Submodule
 			if err == nil && !over {
 				over, err = c.ours(name, info)
 			}
@@ -263,13 +279,34 @@ func (c *sourceCheckout) plan() error {
 				c.write = append(c.write, sourceWrite{name, true})
 			case alike:
 			case err != nil:
-				return unreadable(name)
+				return c.unreadable(name)
 			default:
 				return liveData(name)
 			}
 		}
 	}
-	return nil
+	return c.ctx.Err()
+}
+
+// unreadable is the refusal, unless it was the time that ended the reading.
+func (c *sourceCheckout) unreadable(name string) error {
+	if err := c.ctx.Err(); err != nil {
+		return err
+	}
+	return unreadable(name)
+}
+
+// untilDone ends the reading of a large file with ctx.
+type untilDone struct {
+	ctx context.Context
+	io.Reader
+}
+
+func (r untilDone) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.Reader.Read(p)
 }
 
 // tracked reports whether all the known commits have a file at name (or, like
@@ -340,7 +377,7 @@ func (c *sourceCheckout) holds(name string, info fs.FileInfo, entry object.TreeE
 	}
 	defer f.Close()
 	h := plumbing.NewHasher(plumbing.BlobObject, info.Size())
-	_, err = io.Copy(h, f)
+	_, err = io.Copy(h, untilDone{c.ctx, f})
 	return err == nil && h.Sum() == entry.Hash, err
 }
 
@@ -363,10 +400,13 @@ func (c *sourceCheckout) liveIn(name string, gone map[string]bool) string {
 	return live
 }
 
-// apply does what was planned, and has it on the disk when it returns: the
+// apply does what was planned and, with sync, has it on the disk when it returns: the
 // lock that is written next must not outlive a power cut without the files.
 func (c *sourceCheckout) apply() error {
 	for _, name := range c.remove {
+		if err := c.ctx.Err(); err != nil {
+			return err
+		}
 		if _, blocked, err := c.at(name); err != nil || blocked != "" {
 			continue
 		}
@@ -381,6 +421,9 @@ func (c *sourceCheckout) apply() error {
 		if err := c.put(w, c.target[w.name]); err != nil {
 			return fmt.Errorf("write %s: %w", w.name, err)
 		}
+	}
+	if !c.sync {
+		return nil
 	}
 	names := slices.Clone(c.remove)
 	for _, w := range c.write {
@@ -440,6 +483,9 @@ func (c *sourceCheckout) put(w sourceWrite, entry object.TreeEntry) error {
 		}
 		defer content.Close()
 	}
+	if err := c.ctx.Err(); err != nil {
+		return err
+	}
 	info, blocked, err := c.at(w.name)
 	switch {
 	case err != nil:
@@ -467,7 +513,7 @@ func (c *sourceCheckout) put(w sourceWrite, entry object.TreeEntry) error {
 		return err
 	}
 	defer c.root.Remove(tmp) // gone already where it was renamed
-	if err := c.fill(tmp, content, entry.Mode); err != nil {
+	if err := c.fill(tmp, untilDone{c.ctx, content}, entry.Mode); err != nil {
 		return err
 	}
 	if w.over {
@@ -506,7 +552,7 @@ func (c *sourceCheckout) fill(tmp string, content io.Reader, mode filemode.FileM
 	if err != nil {
 		return err
 	}
-	if _, err = io.Copy(f, content); err == nil {
+	if _, err = io.Copy(f, content); err == nil && c.sync {
 		err = f.Sync()
 	}
 	if cerr := f.Close(); err == nil {

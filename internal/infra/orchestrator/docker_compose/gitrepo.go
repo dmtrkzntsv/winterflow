@@ -12,7 +12,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/go-git/go-billy/v5"
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
@@ -68,29 +67,16 @@ var neverCommitted = func() []gitignore.Pattern {
 	return append(out, gitignore.ParsePattern(checkoutTmpName, nil))
 }()
 
-// withoutSource is a git-sourced app's folder without its source/, which
-// never belongs in the app's history. Ignoring it is not enough: go-git reads
-// ignored folders too, and fails on one it can't read (a database's 0700
-// folder in source/data).
-type withoutSource struct{ billy.Filesystem }
-
-func (w withoutSource) ReadDir(name string) ([]os.FileInfo, error) {
-	entries, err := w.Filesystem.ReadDir(name)
-	if filepath.Clean(name) == "." {
-		entries = slices.DeleteFunc(entries, func(e os.FileInfo) bool { return e.Name() == sourceDirRel })
-	}
-	return entries, err
-}
-
 // isGitSourced reports whether the app in dir has its files from a repository.
 func isGitSourced(dir string) bool {
-	raw, err := os.ReadFile(filepath.Join(dir, configRel))
-	var cfg map[string]any
-	return err == nil && json.Unmarshal(raw, &cfg) == nil && sourceFromConfig(cfg) != nil
+	raw, _ := os.ReadFile(filepath.Join(dir, configRel))
+	_, gitSourced := ownSource(raw)
+	return gitSourced
 }
 
 // gitCommitAll stages everything (honoring .gitignore and neverCommitted)
-// and commits. A clean worktree is a no-op that returns the current HEAD
+// and commits; of source/ with a clone only the editor's files (guardSource).
+// A clean worktree is a no-op that returns the current HEAD
 // hash, so callers can commit unconditionally after a save.
 func gitCommitAll(dir, subject string) (string, error) {
 	if err := ensureIgnored(dir); err != nil {
@@ -105,8 +91,8 @@ func gitCommitAll(dir, subject string) (string, error) {
 		return "", err
 	}
 	wt.Excludes = append(wt.Excludes, neverCommitted...)
-	if isGitSourced(dir) {
-		wt.Filesystem = withoutSource{wt.Filesystem}
+	if err := guardSource(repo, wt, dir); err != nil {
+		return "", err
 	}
 	if err := wt.AddWithOptions(&git.AddOptions{All: true}); err != nil {
 		return "", err
@@ -279,8 +265,9 @@ func gitTracked(dir, hash, rel string) bool {
 // gitRestore makes the worktree match the tree of the given commit: files in
 // the target tree are (re)written, and files tracked at HEAD but absent from
 // the target are deleted. Untracked/ignored files (e.g. .env.secrets) are left
-// alone. It does NOT commit — the caller commits the restored tree so history
-// stays linear.
+// alone, and so is what is in source/ with a clone, whatever the commits have
+// of it (sourceown.go). It does NOT commit — the caller commits the restored
+// tree so history stays linear.
 func gitRestore(dir, hash string) error {
 	repo, err := git.PlainOpen(dir)
 	if err != nil {
@@ -290,79 +277,73 @@ func gitRestore(dir, hash string) error {
 	if err != nil {
 		return fmt.Errorf("resolve commit %s: %w", hash, err)
 	}
-	targetTree, err := target.Tree()
+	now, then, err := readRevisions(repo, dir, hash)
 	if err != nil {
 		return err
 	}
-
-	targetFiles := map[string]struct{}{}
-	if err := targetTree.Files().ForEach(func(f *object.File) error {
-		targetFiles[f.Name] = struct{}{}
-		return nil
-	}); err != nil {
+	if err := checkOwnSource(repo, dir, now, then); err != nil {
 		return err
 	}
 
 	// Delete files tracked at HEAD that the target tree doesn't have.
-	if head, err := repo.Head(); err == nil {
-		if headCommit, err := repo.CommitObject(head.Hash()); err == nil {
-			if headTree, err := headCommit.Tree(); err == nil {
-				if err := headTree.Files().ForEach(func(f *object.File) error {
-					if _, keep := targetFiles[f.Name]; !keep {
-						if err := os.Remove(filepath.Join(dir, f.Name)); err != nil && !os.IsNotExist(err) {
-							return err
-						}
-					}
-					return nil
-				}); err != nil {
-					return err
-				}
+	for name := range now.files {
+		if now.has(name) && !then.has(name) {
+			if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
+				return err
 			}
 		}
 	}
 
 	// Write the target tree's files.
-	return targetTree.Files().ForEach(func(f *object.File) error {
-		content, err := f.Contents()
-		if err != nil {
-			return err
+	files, err := target.Files()
+	if err != nil {
+		return err
+	}
+	return files.ForEach(func(f *object.File) error {
+		if !then.has(f.Name) {
+			return nil
 		}
-		dst := filepath.Join(dir, f.Name)
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return err
-		}
-		mode := os.FileMode(0o644)
-		if f.Mode == filemode.Executable {
-			mode = 0o755
-		}
-		return os.WriteFile(dst, []byte(content), mode)
+		return writeCommitted(dir, f)
 	})
+}
+
+// writeCommitted writes a file of one of the app's commits into its folder.
+func writeCommitted(dir string, f *object.File) error {
+	content, err := f.Contents()
+	if err != nil {
+		return err
+	}
+	dst := filepath.Join(dir, f.Name)
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	mode := os.FileMode(0o644)
+	if f.Mode == filemode.Executable {
+		mode = 0o755
+	}
+	return os.WriteFile(dst, []byte(content), mode)
 }
 
 // restoreAdds lists what gitRestore(dir, hash) is going to add: the files only
 // that commit has, and the folders made for them, a folder before what is in
-// it. One that is there already is not listed.
-func restoreAdds(dir, hash string) ([]string, error) {
+// it. One that is there already is not listed, but for a file of the clone
+// that the editor's takes the place of (restoreSource brings that back). With
+// a HEAD that can't be read nothing is known to be added.
+func restoreAdds(dir, hash string) []string {
 	repo, err := git.PlainOpen(dir)
 	if err != nil {
-		return nil, err
+		return nil
 	}
-	head, err := repo.Head()
-	if err != nil {
-		return nil, err
+	now, then, err := readRevisions(repo, dir, hash)
+	if err != nil || now.files == nil {
+		return nil
 	}
-	now, err := commitTree(repo, head.Hash().String())
-	if err != nil {
-		return nil, err
-	}
-	then, err := commitTree(repo, hash)
-	if err != nil {
-		return nil, err
-	}
+	clone, closeClone := openClone(dir)
+	defer closeClone()
 	var out []string
 	seen := map[string]bool{}
-	for name := range then {
-		if _, ok := now[name]; ok {
+	for name := range then.files {
+		if !then.has(name) || now.has(name) {
 			continue
 		}
 		for i, c := range name + "/" {
@@ -371,13 +352,14 @@ func restoreAdds(dir, hash string) ([]string, error) {
 			}
 			seen[name[:i]] = true
 			// A file of HEAD in the place of a folder goes.
-			_, goes := now[name[:i]]
-			if _, err := os.Lstat(filepath.Join(dir, name[:i])); goes || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			goes := now.has(name[:i])
+			taken := i == len(name) && strings.HasPrefix(name, sourcePrefix) && clone.cloneHas(name)
+			if _, err := os.Lstat(filepath.Join(dir, name[:i])); goes || taken || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 				out = append(out, name[:i])
 			}
 		}
 	}
-	return out, nil
+	return out
 }
 
 func firstLine(s string) string {

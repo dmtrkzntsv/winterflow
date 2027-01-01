@@ -206,9 +206,10 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 		}
 	} else {
 		err = repo.FetchContext(ctx, &git.FetchOptions{
-			Auth:     auth,
-			Force:    true,
-			RefSpecs: []config.RefSpec{branchRefSpec(spec.Branch)},
+			RemoteURL: spec.RepoURL, // not the clone's: the app may have edited its config
+			Auth:      auth,
+			Force:     true,
+			RefSpecs:  []config.RefSpec{branchRefSpec(spec.Branch)},
 		})
 		if err != nil && err != git.NoErrAlreadyUpToDate {
 			return "", fmt.Errorf("fetch %s: %w", spec.RepoURL, err)
@@ -237,7 +238,7 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 	if _, err := repo.CommitObject(hash); err != nil {
 		// A pinned commit (rollback) can predate the branch-narrowed history —
 		// look for it once with a full fetch of all branches.
-		ferr := repo.FetchContext(ctx, &git.FetchOptions{Auth: auth, Force: true, RefSpecs: []config.RefSpec{allHeadsRefSpec}})
+		ferr := repo.FetchContext(ctx, &git.FetchOptions{RemoteURL: spec.RepoURL, Auth: auth, Force: true, RefSpecs: []config.RefSpec{allHeadsRefSpec}})
 		if ferr != nil && ferr != git.NoErrAlreadyUpToDate {
 			return "", fmt.Errorf("checkout %s: %w", target, err)
 		}

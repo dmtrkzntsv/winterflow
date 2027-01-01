@@ -1,9 +1,12 @@
 package dockercompose
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -311,5 +314,42 @@ func TestSaveWritesInsideTheFolder(t *testing.T) {
 		if err := os.Remove(filepath.Join(dir, rel)); err != nil {
 			t.Error(err)
 		}
+	}
+}
+
+// The clone's own config, which a container may be able to edit, has no say on
+// where the agent fetches from: the token goes to the app's address only.
+func TestFetchGoesToTheAddressOfTheApp(t *testing.T) {
+	r, up, src, commit := sourceApp(t, map[string]string{"a": "one"})
+	dir := filepath.Dir(src)
+	var theirs, ours atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		theirs.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer other.Close()
+	own := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if _, token, _ := req.BasicAuth(); token == "the-token" {
+			ours.Add(1)
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer own.Close()
+	writeFileT(t, src, ".git/config", "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = "+other.URL+"/x.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[url \""+other.URL+"/\"]\n\tinsteadOf = "+own.URL+"/\n\tinsteadOf = "+up+"\n")
+
+	commit(map[string]string{"a": "two"})
+	if _, err := r.ensureSource(t.Context(), dir, sourceSpec{RepoURL: up, Branch: "master"}, "the-token", "", nil); err != nil {
+		t.Error(err)
+	}
+	wantIn(t, src, map[string]string{"a": "two"})
+	// A commit that is not there is looked for with a second fetch.
+	if _, err := r.ensureSource(t.Context(), dir, sourceSpec{RepoURL: up, Branch: "master"}, "the-token", strings.Repeat("a", 40), nil); err == nil {
+		t.Error("found a commit that is not there")
+	}
+	if _, err := r.ensureSource(t.Context(), dir, sourceSpec{RepoURL: own.URL + "/x.git", Branch: "master"}, "the-token", "", nil); err == nil {
+		t.Error("fetched from a server that has nothing")
+	}
+	if theirs.Load() != 0 || ours.Load() == 0 {
+		t.Errorf("%d requests to the other server, %d with the token to the app's", theirs.Load(), ours.Load())
 	}
 }

@@ -1086,7 +1086,7 @@ func TestManagerReportsInvalidPortVariables(t *testing.T) {
 
 func TestManagerRefusesPortCollisionWithAPI(t *testing.T) {
 	_, httpPort, _ := testEnv(t)
-	unsetAPIPort(t)
+	unsetWebPort(t)
 	t.Setenv("WEB_PORT", fmt.Sprint(httpPort))
 	m, b := newTestManager(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1123,7 +1123,7 @@ func TestPortClash(t *testing.T) {
 		{name: "lone agent", mode: "distributed", httpPort: "8080"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			unsetAPIPort(t)
+			unsetWebPort(t)
 			if tt.webPort != "" {
 				t.Setenv("WEB_PORT", tt.webPort)
 			}
@@ -1271,10 +1271,10 @@ func TestManagerSurvivesADamagedCertificate(t *testing.T) {
 	}
 }
 
-// unsetAPIPort removes the web port under both its names for the test's
+// unsetWebPort removes the web port under both its names for the test's
 // duration (t.Setenv registers the restore, then Unsetenv makes it genuinely
 // absent rather than empty).
-func unsetAPIPort(t *testing.T) {
+func unsetWebPort(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{"WEB_PORT", "API_PORT"} {
 		t.Setenv(name, "")

@@ -10,9 +10,11 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+	agentruntime "winterflow/internal/app/agent/runtime"
 	backupcli "winterflow/internal/app/backup/cli"
 	"winterflow/internal/app/web"
 	"winterflow/internal/infra/bootstrap"
+	"winterflow/internal/infra/transport/bus"
 	"winterflow/pkg/config"
 	"winterflow/pkg/logger"
 	"winterflow/pkg/version"
@@ -89,14 +91,17 @@ func serve(args []string) {
 	}
 	log.Info("Service starting", "pid", os.Getpid(), "version", version.GetVersion())
 
-	// Refused before anything starts: an address with port 0 would listen on a
-	// random one.
-	if web.ReportWebEnv(cfg, log).Port == 0 {
-		log.Fatal("WEB_PORT=0 is not supported yet. Set a port from 1 to 65535.")
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	run(ctx, cfg, log)
+}
+
+// run serves until ctx is done.
+func run(ctx context.Context, cfg *config.ServerConfig, log *logger.Logger) {
+	if web.ReportWebEnv(cfg, log).Port == 0 {
+		runWithoutWeb(ctx, cfg, log)
+		return
+	}
 
 	deps := bootstrap.BootstrapStandalone(ctx, log, cfg)
 	srv := web.NewServer(ctx, deps)
@@ -115,5 +120,17 @@ func serve(args []string) {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Fatal(err)
 	}
+	log.Info("server gracefully stopped")
+}
+
+// runWithoutWeb is the agent alone, for WEB_PORT=0: the apps, their ingress,
+// backups and source updates go on, but there is no database, API or bridge,
+// so nothing can send a command and the events go nowhere.
+func runWithoutWeb(ctx context.Context, cfg *config.ServerConfig, log *logger.Logger) {
+	log.Warn("WEB_PORT=0 switches the web UI off. The apps on this server keep running, but they cannot be managed.")
+	drop := func(bus.EventKind, []byte) error { return nil }
+	agentruntime.New(ctx, cfg, drop, log).Run(ctx)
+	log.Info("Winterflow is running without the web UI.")
+	<-ctx.Done()
 	log.Info("server gracefully stopped")
 }

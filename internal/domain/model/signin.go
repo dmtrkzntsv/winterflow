@@ -9,15 +9,16 @@ import (
 // provider's slot: it names the identity rows, the routes
 // (/auth/oauth/<id>/...) and the login page's button.
 const (
-	ProviderGoogle = "google"
-	ProviderGitHub = "github"
-	ProviderApple  = "apple"
-	ProviderOIDC   = "oidc"
+	ProviderGoogle     = "google"
+	ProviderGitHub     = "github"
+	ProviderCloudflare = "cloudflare"
+	ProviderApple      = "apple"
+	ProviderOIDC       = "oidc"
 )
 
 // SignInProvider is a configured provider as the login page lists it.
 type SignInProvider struct {
-	ID   string `json:"id" enum:"google,github,apple,oidc"`
+	ID   string `json:"id" enum:"google,github,cloudflare,apple,oidc"`
 	Name string `json:"name"`
 }
 
@@ -58,7 +59,7 @@ type Identity struct {
 // A subject is unique only per issuer, so an identity linked through another
 // issuer (a provider slot repointed at another IdP) is not this account. A
 // row with no issuer predates the column and can only be Google's or
-// Apple's (GitHub identities always record theirs), whose issuer is fixed; a generic OIDC identity always has one.
+// Apple's (GitHub and Cloudflare identities always record theirs), whose issuer is fixed; a generic OIDC identity always has one.
 func (id Identity) SameIssuer(issuer string) bool {
 	if id.Issuer == "" {
 		return id.Provider != ProviderOIDC

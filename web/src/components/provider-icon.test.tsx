@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { ProviderIcon } from "./provider-icon";
 
 describe("ProviderIcon", () => {
-  it.each(["google", "github", "apple"])("draws %s's own mark", (id) => {
+  it.each(["google", "github", "cloudflare", "apple"])("draws %s's own mark", (id) => {
     const { container } = render(<ProviderIcon id={id} />);
     expect(container.querySelector("svg path")?.getAttribute("fill")).toBe("currentColor");
   });

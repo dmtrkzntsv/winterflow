@@ -121,6 +121,20 @@ func (m *Manager) ListDomains(context.Context) ([]command.Domain, error) {
 	if err != nil {
 		return nil, err
 	}
+	return m.describeAll(regs), nil
+}
+
+// ListDomainsPartial is ListDomains that also names the registrations that
+// could not be read.
+func (m *Manager) ListDomainsPartial(context.Context) ([]command.Domain, []string, error) {
+	regs, unreadable, err := m.domains.ListPartial()
+	if err != nil {
+		return nil, nil, err
+	}
+	return m.describeAll(regs), unreadable, nil
+}
+
+func (m *Manager) describeAll(regs []domains.Registration) []command.Domain {
 	apps, _, _, err := m.readApps()
 	if err != nil {
 		m.log.Warn("ingress: list domains: apps-data unreadable, the apps using each domain are not named", "error", err)
@@ -130,7 +144,7 @@ func (m *Manager) ListDomains(context.Context) ([]command.Domain, error) {
 	for _, r := range regs {
 		out = append(out, describe(r, users[r.Name]))
 	}
-	return out, nil
+	return out
 }
 
 // CreateDomain registers (or replaces) a name. In certificate mode the key

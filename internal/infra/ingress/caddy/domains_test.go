@@ -160,6 +160,21 @@ func TestDomainCommandsCertificateMode(t *testing.T) {
 	}
 }
 
+// A registration that does not read is named, whatever the reason.
+func TestListDomainsPartial(t *testing.T) {
+	m, _ := testManager(t)
+	if _, err := m.domains.Put("ok.app", model.DomainTLSOff, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m.domains.Dir(), "_wildcard_.broken.app.json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	doms, unreadable, err := m.ListDomainsPartial(context.Background())
+	if err != nil || len(doms) != 1 || doms[0].Name != "ok.app" || len(unreadable) != 1 || unreadable[0] != "*.broken.app" {
+		t.Fatalf("partial = %+v, %v, %v", doms, unreadable, err)
+	}
+}
+
 func TestDomainMutationsNeedIngress(t *testing.T) {
 	m, _ := testManager(t)
 	start(m, false)

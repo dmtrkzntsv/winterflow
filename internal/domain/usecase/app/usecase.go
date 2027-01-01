@@ -127,12 +127,12 @@ func (uc *UseCase) ListDomains(ctx context.Context, serverID string) (map[string
 // change, in the background of the request; fn's queries use the ctx it is
 // given (see port.ServerLists.Change).
 func (uc *UseCase) changeLists(serverID string, fn func(ctx context.Context) error) error {
+	if uc.lists != nil {
+		return uc.lists.Change(context.Background(), serverID, fn)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), mirrorTimeout)
 	defer cancel()
-	if uc.lists == nil {
-		return fn(ctx)
-	}
-	return uc.lists.Change(ctx, serverID, fn)
+	return fn(ctx)
 }
 
 // followed hands a list answer that carries a revision to the follower of
@@ -149,7 +149,7 @@ func (uc *UseCase) followed(userID, serverID string, rev *command.IndexRev) bool
 // RefreshApps dispatches apps.list to the server's agent (its filesystem is the
 // source of truth) and returns the request id. The agent's list is delivered
 // to the user over SSE. An agent whose list has a revision has all its lists
-// read and stored after it (an app_list notice follows); an older one's
+// read and stored after it (an app_list notice follows if they changed); an older one's
 // reconciles the DB cache first (SyncApps: upsert reported, hide missing).
 func (uc *UseCase) RefreshApps(ctx context.Context, userID, serverID string) (string, error) {
 	return uc.RefreshAppsObserved(ctx, userID, serverID, nil)

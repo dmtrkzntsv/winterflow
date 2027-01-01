@@ -7,6 +7,7 @@ package serverstorage
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"winterflow/internal/domain/model"
@@ -78,20 +79,31 @@ func (r *Repo) Delete(ctx context.Context, serverID, name string) error {
 }
 
 // ReplaceForServer makes the index mirror a storage.list answer. An answer
-// equal to the stored rows (every agent reconnect sends one) writes nothing.
-func (r *Repo) ReplaceForServer(ctx context.Context, serverID string, ss []model.StorageSummary) error {
+// equal to the stored rows (every agent reconnect sends one) writes nothing. The ones in keep could not be
+// read: their rows stay.
+func (r *Repo) ReplaceForServer(ctx context.Context, serverID string, ss []model.StorageSummary, keep []string) error {
 	return r.tx.WithTx(ctx, func(ctx context.Context) error {
 		current, err := r.ListForServer(ctx, serverID)
 		if err != nil {
 			return err
 		}
-		if sameStorages(current, ss) {
+		listed := make(map[string]bool, len(ss))
+		for _, row := range ss {
+			listed[row.Name] = true
+		}
+		rows := slices.Clone(ss)
+		for _, row := range current {
+			if !listed[row.Name] && slices.Contains(keep, row.Name) {
+				rows = append(rows, row)
+			}
+		}
+		if sameStorages(current, rows) {
 			return nil
 		}
 		if err := r.q.DeleteServerStoragesByServer(ctx, r.tx.Querier(ctx), serverID); err != nil {
 			return err
 		}
-		for _, s := range ss {
+		for _, s := range rows {
 			if err := r.q.InsertServerStorage(ctx, r.tx.Querier(ctx), rowFor(serverID, s)); err != nil {
 				return err
 			}

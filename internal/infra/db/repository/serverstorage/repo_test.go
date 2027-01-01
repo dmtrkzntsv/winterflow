@@ -102,6 +102,23 @@ func TestServerStoragesLongLocation(t *testing.T) {
 	}
 }
 
+// Storages the agent could not read keep their rows as they are.
+func TestServerStoragesReplaceKeepsUnreadable(t *testing.T) {
+	repo, _ := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	for _, n := range []string{"gone", "kept", "listed"} {
+		mustUpsert(t, ctx, repo, srv1, summary(n, model.StorageLocal, "/mnt/"+n))
+	}
+	if err := repo.ReplaceForServer(ctx, srv1, []model.StorageSummary{summary("listed", model.StorageLocal, "/mnt/new")},
+		[]string{"kept", "listed", "unknown"}); err != nil {
+		t.Fatal(err)
+	}
+	got := mustList(t, ctx, repo, srv1)
+	if len(got) != 2 || got[0].Name != "kept" || got[0].Location != "/mnt/kept" || got[1].Location != "/mnt/new" {
+		t.Fatalf("after replace: %+v", got)
+	}
+}
+
 func TestServerStoragesReplaceForServer(t *testing.T) {
 	repo, _ := newRepo(t)
 	ctx := dbtest.Ctx(t)
@@ -110,14 +127,14 @@ func TestServerStoragesReplaceForServer(t *testing.T) {
 
 	if err := repo.ReplaceForServer(ctx, srv1, []model.StorageSummary{
 		summary("b", model.StorageS3, "https://s3/b/"), summary("a", model.StorageLocal, "/mnt/a"),
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	got := mustList(t, ctx, repo, srv1)
 	if len(got) != 2 || got[0].Name != "a" || got[1].Name != "b" {
 		t.Fatalf("after replace: %+v", got)
 	}
-	if err := repo.ReplaceForServer(ctx, srv1, nil); err != nil {
+	if err := repo.ReplaceForServer(ctx, srv1, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := mustList(t, ctx, repo, srv1); len(got) != 0 {
@@ -134,7 +151,7 @@ func TestServerStoragesReplaceIsAtomic(t *testing.T) {
 	ctx := dbtest.Ctx(t)
 	mustUpsert(t, ctx, repo, srv1, summary("old", model.StorageLocal, "/mnt/old"))
 	dup := []model.StorageSummary{summary("x", model.StorageLocal, "/mnt/x"), summary("x", model.StorageS3, "https://s3/x/")}
-	if err := repo.ReplaceForServer(ctx, srv1, dup); err == nil {
+	if err := repo.ReplaceForServer(ctx, srv1, dup, nil); err == nil {
 		t.Fatal("duplicate names accepted")
 	}
 	if got := mustList(t, ctx, repo, srv1); len(got) != 1 || got[0].Name != "old" {
@@ -159,7 +176,7 @@ func TestServerStoragesReplaceSkipsUnchanged(t *testing.T) {
 	repo, d := newRepo(t)
 	ctx := dbtest.Ctx(t)
 	rows := []model.StorageSummary{summary("a", model.StorageLocal, "/mnt/a"), summary("b", model.StorageS3, "https://s3/b/")}
-	if err := repo.ReplaceForServer(ctx, srv1, rows); err != nil {
+	if err := repo.ReplaceForServer(ctx, srv1, rows, nil); err != nil {
 		t.Fatal(err)
 	}
 	stamps := func() map[string]string {
@@ -172,7 +189,7 @@ func TestServerStoragesReplaceSkipsUnchanged(t *testing.T) {
 	before := stamps()
 	// Force the clock past the stored second, then re-report in another order.
 	time.Sleep(1100 * time.Millisecond)
-	if err := repo.ReplaceForServer(ctx, srv1, []model.StorageSummary{rows[1], rows[0]}); err != nil {
+	if err := repo.ReplaceForServer(ctx, srv1, []model.StorageSummary{rows[1], rows[0]}, nil); err != nil {
 		t.Fatal(err)
 	}
 	after := stamps()
@@ -182,7 +199,7 @@ func TestServerStoragesReplaceSkipsUnchanged(t *testing.T) {
 		}
 	}
 	// A changed location is written.
-	if err := repo.ReplaceForServer(ctx, srv1, []model.StorageSummary{summary("a", model.StorageLocal, "/mnt/z")}); err != nil {
+	if err := repo.ReplaceForServer(ctx, srv1, []model.StorageSummary{summary("a", model.StorageLocal, "/mnt/z")}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := mustList(t, ctx, repo, srv1); len(got) != 1 || got[0].Location != "/mnt/z" {

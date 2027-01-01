@@ -11,6 +11,10 @@ type sqliteQuerier struct{}
 
 var _ querier = sqliteQuerier{}
 
+func (sqliteQuerier) LockServerForRuns(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
+	return sqlitegen.New(db).LockServerForRuns(ctx, serverID)
+}
+
 func (sqliteQuerier) LockAppOnServer(ctx context.Context, db backend.DBTX, p lockParams) (string, error) {
 	return sqlitegen.New(db).LockAppOnServer(ctx, p)
 }

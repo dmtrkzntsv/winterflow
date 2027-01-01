@@ -301,7 +301,6 @@ func (q *Queries) ListLiveCommandRuns(ctx context.Context, arg ListLiveCommandRu
 }
 
 const lockAppOnServer = `-- name: LockAppOnServer :one
-
 SELECT app_id FROM apps WHERE app_id = $1 AND server_id = $2
 FOR UPDATE
 `
@@ -311,7 +310,6 @@ type LockAppOnServerParams struct {
 	ServerID string
 }
 
-// The history of app command runs (command_runs).
 // LockAppOnServer reads the app's row on the server inside a run write's
 // transaction: it is the existence check and serializes the writes (and
 // the pruning) of one app.
@@ -320,6 +318,23 @@ func (q *Queries) LockAppOnServer(ctx context.Context, arg LockAppOnServerParams
 	var app_id string
 	err := row.Scan(&app_id)
 	return app_id, err
+}
+
+const lockServerForRuns = `-- name: LockServerForRuns :one
+
+SELECT server_id FROM servers WHERE server_id = $1
+FOR KEY SHARE
+`
+
+// The history of app command runs (command_runs).
+// LockServerForRuns comes before the app locks of a run write: the inserts'
+// foreign keys take this lock anyway, and taken after them it makes a ring
+// with the server's deletion, which locks the server first and then its apps.
+func (q *Queries) LockServerForRuns(ctx context.Context, serverID string) (string, error) {
+	row := q.db.QueryRowContext(ctx, lockServerForRuns, serverID)
+	var server_id string
+	err := row.Scan(&server_id)
+	return server_id, err
 }
 
 const markCommandRunLost = `-- name: MarkCommandRunLost :execrows

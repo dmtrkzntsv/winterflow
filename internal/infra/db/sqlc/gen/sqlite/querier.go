@@ -416,7 +416,6 @@ type Querier interface {
 	// own servers, oldest first: what a template_upgrade rollout of the org may
 	// still touch.
 	ListUpgradableInstances(ctx context.Context, arg ListUpgradableInstancesParams) ([]TemplateInstance, error)
-	// The history of app command runs (command_runs).
 	// LockAppOnServer reads the app's row on the server inside a run write's
 	// transaction: it is the existence check and serializes the writes (and
 	// the pruning) of one app. SQLite has no row locks (its writers are
@@ -444,6 +443,10 @@ type Querier interface {
 	// capabilities save: whether the server still exists (Postgres also holds
 	// its row). No row: the server is gone.
 	LockServerForProblems(ctx context.Context, serverID string) (string, error)
+	// The history of app command runs (command_runs).
+	// LockServerForRuns locks the server's row on Postgres; SQLite has no row
+	// locks.
+	LockServerForRuns(ctx context.Context, serverID string) (string, error)
 	// Cloudflare connections, tunnels and hostname claims.
 	//
 	// Locks (Postgres), in this order: the servers row, apps rows, the tunnel row

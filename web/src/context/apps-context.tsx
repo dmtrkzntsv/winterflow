@@ -304,7 +304,7 @@ export function AppsProvider({ children }: { children: ReactNode }) {
 
   // reconcile is refresh that waits for the agent's answer, then reads the
   // catalog again (with the status). The API may store the agent's lists only
-  // after the answer (an app_list notice follows), so the answer's apps the
+  // after the answer (then an app_list notice follows), so the answer's apps the
   // catalog doesn't have yet are added.
   const reconcile = useCallback(async (): Promise<App[]> => {
     if (!activeServerId) throw new Error("No active server");

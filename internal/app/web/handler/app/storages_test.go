@@ -136,7 +136,7 @@ func (f fakeServerStorages) ListForServer(context.Context, string) ([]model.Stor
 }
 func (fakeServerStorages) Upsert(context.Context, string, model.StorageSummary) error { return nil }
 func (fakeServerStorages) Delete(context.Context, string, string) error               { return nil }
-func (fakeServerStorages) ReplaceForServer(context.Context, string, []model.StorageSummary) error {
+func (fakeServerStorages) ReplaceForServer(context.Context, string, []model.StorageSummary, []string) error {
 	return nil
 }
 

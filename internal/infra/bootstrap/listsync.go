@@ -134,6 +134,9 @@ func (s *listSync) Change(ctx context.Context, serverID string, fn func(ctx cont
 		st.write.Lock()
 		defer st.write.Unlock()
 	}
+	// Only now: the wait for a read being stored can take the whole budget.
+	ctx, cancel := context.WithTimeout(ctx, listsCallTimeout)
+	defer cancel()
 	err := s.tx.WithTx(ctx, func(ctx context.Context) error {
 		if err := s.repo.Forget(ctx, serverID); err != nil {
 			return err
@@ -242,7 +245,7 @@ func (s *listSync) behind(serverID string, st *listServer, latest command.IndexR
 
 // read asks the agent for the three lists and stores them. Lists a change
 // made here has overtaken are dropped: the change has them read again.
-func (s *listSync) read(serverID string, st *listServer) error {
+func (s *listSync) read(serverID string, st *listServer) (err error) {
 	s.mu.Lock()
 	rest := s.gap - s.now().Sub(st.lastRead)
 	s.mu.Unlock()
@@ -251,22 +254,32 @@ func (s *listSync) read(serverID string, st *listServer) error {
 	}
 	s.mu.Lock()
 	// What was noted until now is covered by this read.
+	forced := st.force
 	st.force, st.lastRead = false, s.now()
 	changes := st.changes
 	s.mu.Unlock()
+	if forced {
+		defer func() {
+			if err != nil { // the retry reads in any case too
+				s.mu.Lock()
+				st.force = st.latest != nil
+				s.mu.Unlock()
+			}
+		}()
+	}
 
 	lists, err := s.fetch(serverID)
 	if err != nil {
 		return err
 	}
-	applied, dropped, err := s.apply(serverID, st, lists, changes)
+	out, dropped, err := s.apply(serverID, st, lists, changes)
 	if err != nil {
 		return fmt.Errorf("store the lists: %w", err)
 	}
 	if dropped {
 		return nil
 	}
-	if !applied {
+	if !out.Stored {
 		// Another process was faster, unless nothing newer is known: then
 		// asking again at every report would change nothing.
 		behind, err := s.behind(serverID, st, lists.Rev)
@@ -278,31 +291,35 @@ func (s *listSync) read(serverID string, st *listServer) error {
 		}
 	}
 	s.mu.Lock()
-	if applied {
+	// The browsers read the list again when it reads differently now, or did
+	// since they last heard: after a change (no Prev), or lists another
+	// process stored.
+	news := out.Stored && (out.Changed || out.Prev == nil || (st.told != nil && *st.told != *out.Prev))
+	if out.Stored {
 		rev := lists.Rev
 		st.told = &rev
 	}
 	st.failures, st.lastError, st.retryAt = 0, "", time.Time{}
 	s.mu.Unlock()
-	if applied {
+	if news {
 		s.notify(serverID)
 	}
 	return nil
 }
 
-func (s *listSync) apply(serverID string, st *listServer, lists port.Lists, changes int) (applied, dropped bool, err error) {
+func (s *listSync) apply(serverID string, st *listServer, lists port.Lists, changes int) (out port.ListsApplied, dropped bool, err error) {
 	st.write.Lock()
 	defer st.write.Unlock()
 	s.mu.Lock()
 	dropped = st.changes != changes
 	s.mu.Unlock()
 	if dropped {
-		return false, true, nil
+		return out, true, nil
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, listsApplyTimeout)
 	defer cancel()
-	applied, err = s.repo.Apply(ctx, serverID, lists)
-	return applied, false, err
+	out, err = s.repo.Apply(ctx, serverID, lists)
+	return out, false, err
 }
 
 // fetch reads the three lists until they are of one revision: a list's
@@ -329,12 +346,12 @@ func (s *listSync) fetch(serverID string) (port.Lists, error) {
 				err := json.Unmarshal(raw, &apps)
 				return apps.IndexRev, err
 			}, &revs[0]},
-			{command.TypeDomainList, command.ListDomainsRequest{}, func(raw []byte) (*command.IndexRev, error) {
+			{command.TypeDomainList, command.ListDomainsRequest{Partial: true}, func(raw []byte) (*command.IndexRev, error) {
 				doms = command.ListDomainsResponse{}
 				err := json.Unmarshal(raw, &doms)
 				return doms.IndexRev, err
 			}, &revs[1]},
-			{command.TypeStorageList, command.ListStoragesRequest{RegistryOnly: true}, func(raw []byte) (*command.IndexRev, error) {
+			{command.TypeStorageList, command.ListStoragesRequest{RegistryOnly: true, Partial: true}, func(raw []byte) (*command.IndexRev, error) {
 				strs = command.ListStoragesResponse{}
 				err := json.Unmarshal(raw, &strs)
 				return strs.IndexRev, err
@@ -348,7 +365,8 @@ func (s *listSync) fetch(serverID string) (port.Lists, error) {
 			return out, err
 		}
 		if *revs[0] == *revs[1] && *revs[1] == *revs[2] {
-			out = port.Lists{Rev: *revs[0], Apps: apps.Apps, Keep: apps.Unreadable}
+			out = port.Lists{Rev: *revs[0], Apps: apps.Apps,
+				KeepApps: apps.Unreadable, KeepDomains: doms.Unreadable, KeepStorages: strs.Unreadable}
 			for _, d := range doms.Domains {
 				out.Domains = append(out.Domains, d.RegisteredDomain)
 			}

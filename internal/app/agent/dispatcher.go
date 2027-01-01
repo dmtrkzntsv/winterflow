@@ -111,6 +111,9 @@ func (noIngress) Enabled() bool                   { return false }
 func (noIngress) ListDomains(context.Context) ([]command.Domain, error) {
 	return nil, errNoIngress
 }
+func (noIngress) ListDomainsPartial(context.Context) ([]command.Domain, []string, error) {
+	return nil, nil, errNoIngress
+}
 func (noIngress) CreateDomain(context.Context, command.CreateDomainRequest) (command.Domain, error) {
 	return command.Domain{}, errNoIngress
 }
@@ -298,10 +301,15 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 			return command.DeleteVolumeResponse{Name: in.Name}, d.orch.DeleteVolume(ctx, in.Name)
 		}),
 
-		command.TypeDomainList: handle(d, func(ctx context.Context, _ command.ListDomainsRequest) (command.ListDomainsResponse, error) {
+		command.TypeDomainList: handle(d, func(ctx context.Context, in command.ListDomainsRequest) (out command.ListDomainsResponse, err error) {
 			rev := d.orch.IndexRev()
-			doms, err := d.ingress.ListDomains(ctx)
-			return command.ListDomainsResponse{Domains: doms, IndexRev: &rev}, err
+			out.IndexRev = &rev
+			if in.Partial {
+				out.Domains, out.Unreadable, err = d.ingress.ListDomainsPartial(ctx)
+			} else {
+				out.Domains, err = d.ingress.ListDomains(ctx)
+			}
+			return out, err
 		}),
 		command.TypeDomainCreate: handle(d, func(ctx context.Context, in command.CreateDomainRequest) (command.CreateDomainResponse, error) {
 			dom, err := d.ingress.CreateDomain(ctx, in)
@@ -323,10 +331,15 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 			return d.orch.SyncVars(ctx, in)
 		}),
 		command.TypeVarsReload: handle(d, d.reloadVars),
-		command.TypeStorageList: handle(d, func(ctx context.Context, in command.ListStoragesRequest) (command.ListStoragesResponse, error) {
+		command.TypeStorageList: handle(d, func(ctx context.Context, in command.ListStoragesRequest) (out command.ListStoragesResponse, err error) {
 			rev := d.orch.IndexRev()
-			list, err := d.orch.ListStorages(ctx, !in.RegistryOnly)
-			return command.ListStoragesResponse{Storages: list, IndexRev: &rev}, err
+			out.IndexRev = &rev
+			if in.Partial {
+				out.Storages, out.Unreadable, err = d.orch.ListStoragesPartial(ctx, !in.RegistryOnly)
+			} else {
+				out.Storages, err = d.orch.ListStorages(ctx, !in.RegistryOnly)
+			}
+			return out, err
 		}),
 		command.TypeStorageTest: handle(d, func(ctx context.Context, in command.TestStorageRequest) (command.TestStorageResponse, error) {
 			return d.orch.TestStorage(ctx, in.Storage)

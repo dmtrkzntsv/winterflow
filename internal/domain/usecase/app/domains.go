@@ -21,7 +21,8 @@ func (uc *UseCase) ServerDomains(ctx context.Context, serverID string) ([]model.
 // ListServerDomains dispatches domain.list to the server's agent. The result
 // is delivered over SSE to userID (none for the system's own sync when an
 // agent comes online). As with RefreshApps, one with a revision has all the
-// lists read; an older agent's reconciles the server_domains index.
+// lists read; an older agent's reconciles the server_domains index. Only the
+// system's own asks what could not be read, which a page does not show.
 func (uc *UseCase) ListServerDomains(ctx context.Context, userID, serverID string) (string, error) {
 	return uc.ListServerDomainsObserved(ctx, userID, serverID, nil)
 }
@@ -33,7 +34,7 @@ func (uc *UseCase) ListServerDomainsObserved(ctx context.Context, userID, server
 		AgentID: serverID,
 		UserID:  userID,
 		Type:    command.TypeDomainList,
-		Payload: command.ListDomainsRequest{},
+		Payload: command.ListDomainsRequest{Partial: userID == ""},
 		OnResult: func(res port.CommandResult) {
 			if !res.Success || len(res.Payload) == 0 || uc.serverDomains == nil {
 				return
@@ -50,7 +51,7 @@ func (uc *UseCase) ListServerDomainsObserved(ctx context.Context, userID, server
 			for _, d := range listed.Domains {
 				rows = append(rows, d.RegisteredDomain)
 			}
-			if err := uc.serverDomains.ReplaceForServer(context.Background(), serverID, rows); err != nil {
+			if err := uc.serverDomains.ReplaceForServer(context.Background(), serverID, rows, listed.Unreadable); err != nil {
 				uc.log.Error("ListServerDomains: sync index", "error", err, "server_id", serverID)
 			}
 		},

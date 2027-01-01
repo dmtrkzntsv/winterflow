@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"reflect"
 
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/port"
@@ -75,7 +76,12 @@ func (r *Repo) Rev(ctx context.Context, serverID string) (*command.IndexRev, err
 // server row's lock it refuses, before any effect, lists from before the
 // stored revision, also while that one is to be read again. Nothing is
 // stored for a server that is gone.
-func (r *Repo) Apply(ctx context.Context, serverID string, l port.Lists) (applied bool, err error) {
+//
+// Known limit: lists of the very stored revision are taken, so a process that
+// read them before an app's deletion and stores them after another process
+// deleted the rows puts the app back until the next read, which then hides it
+// (see SyncApps) instead of deleting it.
+func (r *Repo) Apply(ctx context.Context, serverID string, l port.Lists) (out port.ListsApplied, err error) {
 	err = r.tx.WithTx(ctx, func(ctx context.Context) error {
 		q := r.tx.Querier(ctx)
 		if _, err := r.q.LockServerForIndex(ctx, q, serverID); err != nil {
@@ -85,25 +91,54 @@ func (r *Repo) Apply(ctx context.Context, serverID string, l port.Lists) (applie
 		if ignoreNoRows(err) != nil {
 			return err
 		}
+		if err == nil && !stored.Dirty {
+			out.Prev = &command.IndexRev{Epoch: stored.Epoch, Seq: stored.Seq}
+		}
 		if err == nil && l.Rev.Before(command.IndexRev{Epoch: stored.Epoch, Seq: stored.Seq}) {
 			return nil
 		}
-		if err := r.apps.SyncApps(ctx, serverID, l.Apps, l.Keep); err != nil {
+		before, err := r.shown(ctx, serverID)
+		if err != nil {
+			return err
+		}
+		if err := r.apps.SyncApps(ctx, serverID, l.Apps, l.KeepApps); err != nil {
 			return fmt.Errorf("apps: %w", err)
 		}
-		if err := r.appDomains.ReplaceForServer(ctx, serverID, l.Apps, l.Keep); err != nil {
+		if err := r.appDomains.ReplaceForServer(ctx, serverID, l.Apps, l.KeepApps); err != nil {
 			return fmt.Errorf("app domains: %w", err)
 		}
-		if err := r.domains.ReplaceForServer(ctx, serverID, l.Domains); err != nil {
+		if err := r.domains.ReplaceForServer(ctx, serverID, l.Domains, l.KeepDomains); err != nil {
 			return fmt.Errorf("domains: %w", err)
 		}
-		if err := r.storages.ReplaceForServer(ctx, serverID, l.Storages); err != nil {
+		if err := r.storages.ReplaceForServer(ctx, serverID, l.Storages, l.KeepStorages); err != nil {
 			return fmt.Errorf("storages: %w", err)
 		}
-		applied = true
+		after, err := r.shown(ctx, serverID)
+		if err != nil {
+			return err
+		}
+		out.Stored, out.Changed = true, !reflect.DeepEqual(before, after)
 		return r.q.UpsertServerIndexRev(ctx, q, upsertParams{ServerID: serverID, Epoch: l.Rev.Epoch, Seq: l.Rev.Seq})
 	})
-	return applied && err == nil, err
+	if err != nil || !out.Stored {
+		return port.ListsApplied{}, err
+	}
+	return out, nil
+}
+
+// shown is the four lists as their readers see them.
+func (r *Repo) shown(ctx context.Context, serverID string) (out [4]any, err error) {
+	if out[0], err = r.apps.GetApps(ctx, serverID); err != nil {
+		return out, err
+	}
+	if out[1], err = r.appDomains.ListForServer(ctx, serverID); err != nil {
+		return out, err
+	}
+	if out[2], err = r.domains.ListForServer(ctx, serverID); err != nil {
+		return out, err
+	}
+	out[3], err = r.storages.ListForServer(ctx, serverID)
+	return out, err
 }
 
 // Forget marks the stored lists to be read again. It takes the server row's

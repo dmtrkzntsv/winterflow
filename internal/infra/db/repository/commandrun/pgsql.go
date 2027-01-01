@@ -11,6 +11,10 @@ type pgsqlQuerier struct{}
 
 var _ querier = pgsqlQuerier{}
 
+func (pgsqlQuerier) LockServerForRuns(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
+	return pgsqlgen.New(db).LockServerForRuns(ctx, serverID)
+}
+
 func (pgsqlQuerier) LockAppOnServer(ctx context.Context, db backend.DBTX, p lockParams) (string, error) {
 	return pgsqlgen.New(db).LockAppOnServer(ctx, pgsqlgen.LockAppOnServerParams(p))
 }

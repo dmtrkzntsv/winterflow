@@ -100,14 +100,15 @@ func (uc *UseCase) ServerStorages(ctx context.Context, serverID string) ([]model
 // ListServerStorages dispatches storage.list to the server's agent. The
 // result is delivered over SSE to userID. As with RefreshApps, one with a
 // revision has all the lists read; an older agent's reconciles the
-// server_storages index. The system's own sync when an agent comes online (no user) only
-// needs the registry, so the agent skips finding each storage's apps.
+// server_storages index. The system's own sync when an agent comes online (no
+// user) only needs the registry, so the agent skips finding each storage's
+// apps, and asks what could not be read, which a page does not show.
 func (uc *UseCase) ListServerStorages(ctx context.Context, userID, serverID string) (string, error) {
 	return uc.dispatcher.Dispatch(ctx, port.DispatchInput{
 		AgentID: serverID,
 		UserID:  userID,
 		Type:    command.TypeStorageList,
-		Payload: command.ListStoragesRequest{RegistryOnly: userID == ""},
+		Payload: command.ListStoragesRequest{RegistryOnly: userID == "", Partial: userID == ""},
 		OnResult: func(res port.CommandResult) {
 			if !res.Success || len(res.Payload) == 0 || uc.serverStorages == nil {
 				return
@@ -124,7 +125,7 @@ func (uc *UseCase) ListServerStorages(ctx context.Context, userID, serverID stri
 			for _, s := range listed.Storages {
 				rows = append(rows, s.Summary())
 			}
-			if err := uc.serverStorages.ReplaceForServer(context.Background(), serverID, rows); err != nil {
+			if err := uc.serverStorages.ReplaceForServer(context.Background(), serverID, rows, listed.Unreadable); err != nil {
 				uc.log.Error("ListServerStorages: sync index", "error", err, "server_id", serverID)
 			}
 		},

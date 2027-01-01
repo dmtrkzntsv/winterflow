@@ -74,7 +74,7 @@ func (f *fakeIndex) ListForServer(context.Context, string) ([]model.RegisteredDo
 }
 func (f *fakeIndex) Upsert(context.Context, string, model.RegisteredDomain) error { return nil }
 func (f *fakeIndex) Delete(context.Context, string, string) error                 { return nil }
-func (f *fakeIndex) ReplaceForServer(_ context.Context, serverID string, ds []model.RegisteredDomain) error {
+func (f *fakeIndex) ReplaceForServer(_ context.Context, serverID string, ds []model.RegisteredDomain, _ []string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.replaced == nil {
@@ -229,7 +229,7 @@ func (f *fakeStorageIndex) ListForServer(context.Context, string) ([]model.Stora
 }
 func (f *fakeStorageIndex) Upsert(context.Context, string, model.StorageSummary) error { return nil }
 func (f *fakeStorageIndex) Delete(context.Context, string, string) error               { return nil }
-func (f *fakeStorageIndex) ReplaceForServer(_ context.Context, serverID string, ss []model.StorageSummary) error {
+func (f *fakeStorageIndex) ReplaceForServer(_ context.Context, serverID string, ss []model.StorageSummary, _ []string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.replaced == nil {

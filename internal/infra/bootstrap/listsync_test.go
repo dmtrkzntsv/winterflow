@@ -43,8 +43,10 @@ type listAgent struct {
 	unread   []string
 	domains  []string
 	storages []string
-	fail     map[command.Type]string
-	silent   bool
+	// the registrations that do not read
+	unreadDomains, unreadStorages []string
+	fail                          map[command.Type]string
+	silent                        bool
 	// before runs ahead of each answer, outside the lock.
 	before func(t command.Type)
 	calls  []port.DispatchInput
@@ -108,12 +110,18 @@ func (a *listAgent) answer(in port.DispatchInput) port.CommandResult {
 		body = command.ListAppsResponse{Apps: append([]model.App{}, a.apps...), Unreadable: a.unread, IndexRev: rev}
 	case command.TypeDomainList:
 		out := command.ListDomainsResponse{IndexRev: rev}
+		if in.Payload.(command.ListDomainsRequest).Partial {
+			out.Unreadable = a.unreadDomains
+		}
 		for _, n := range a.domains {
 			out.Domains = append(out.Domains, command.Domain{RegisteredDomain: model.RegisteredDomain{Name: n, TLS: model.DomainTLSOff}})
 		}
 		body = out
 	case command.TypeStorageList:
 		out := command.ListStoragesResponse{IndexRev: rev}
+		if in.Payload.(command.ListStoragesRequest).Partial {
+			out.Unreadable = a.unreadStorages
+		}
 		for _, n := range a.storages {
 			out.Storages = append(out.Storages, storageInfo(n))
 		}
@@ -280,6 +288,126 @@ func TestUnreadableAppStaysListed(t *testing.T) {
 	})
 	h.report(irev(5, 2))
 	h.want("a list with an unreadable app", "[a2 b] [] []")
+}
+
+// So does a domain or storage registration.
+func TestUnreadableDomainsAndStoragesStayListed(t *testing.T) {
+	h := newListHarness(t)
+	h.agent.set(func(a *listAgent) { a.domains, a.storages = []string{"a.app", "b.app"}, []string{"disk", "nas"} })
+	h.report(irev(5, 1))
+	h.agent.set(func(a *listAgent) {
+		a.rev = irev(5, 2)
+		a.domains, a.unreadDomains = nil, []string{"b.app"}
+		a.storages, a.unreadStorages = nil, []string{"nas"}
+	})
+	h.report(irev(5, 2))
+	h.want("lists with unreadable registrations", "[] [b.app] [nas]")
+	// A user's refresh and the connect syncs leave them too.
+	for _, user := range []string{"u1", ""} {
+		if _, err := h.usecase().ListServerDomains(context.Background(), user, lsSrv); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.usecase().ListServerStorages(context.Background(), user, lsSrv); err != nil {
+			t.Fatal(err)
+		}
+		h.s.wg.Wait()
+		h.want("after a list for "+user, "[] [b.app] [nas]")
+	}
+}
+
+// Browsers hear of lists that read differently or that they may have read
+// before, not of a refresh that changed nothing.
+func TestUnchangedListsAreNotAnnounced(t *testing.T) {
+	h := newListHarness(t)
+	h.agent.set(func(a *listAgent) { a.apps = []model.App{app(lsApp, "a")} })
+	h.report(irev(5, 1))
+	notices := func(what string, want int) {
+		t.Helper()
+		if got := h.rec.count(); got != want {
+			t.Fatalf("%s: %d notices, want %d", what, got, want)
+		}
+	}
+	notices("first read", 1)
+	refresh := func() {
+		if _, err := h.usecase().RefreshApps(context.Background(), "u1", lsSrv); err != nil {
+			t.Fatal(err)
+		}
+		h.s.wg.Wait()
+	}
+	refresh()
+	h.agent.set(func(a *listAgent) { a.rev = irev(5, 2) })
+	h.report(irev(5, 2))
+	notices("nothing changed", 1)
+	h.agent.set(func(a *listAgent) { a.apps[0].Name = "b" })
+	refresh()
+	notices("a changed name", 2)
+	// The change itself stored what the read finds.
+	h.agent.set(func(a *listAgent) { a.rev, a.apps[0].Name = irev(5, 3), "c" })
+	if _, err := h.usecase().RenameApp(context.Background(), "u1", lsSrv, lsApp, "c"); err != nil {
+		t.Fatal(err)
+	}
+	h.s.wg.Wait()
+	notices("a change made here", 3)
+	// Another process stored the change first.
+	other, _ := h.process(h.agent)
+	h.agent.set(func(a *listAgent) { a.rev, a.apps[0].Name = irev(5, 4), "d" })
+	rev := irev(5, 4)
+	other.report(lsSrv, &rev)
+	other.wg.Wait()
+	refresh()
+	notices("a change stored elsewhere", 4)
+}
+
+// A change that waits for a read to be stored still has its whole budget.
+func TestChangeBudgetStartsWithTheLock(t *testing.T) {
+	h := newListHarness(t)
+	h.report(irev(5, 1))
+	h.s.mu.Lock()
+	st := h.s.servers[lsSrv]
+	h.s.mu.Unlock()
+	apps := &deadlineApps{Repo: h.apps}
+	uc := appuc.NewUseCase(&appuc.Deps{CommandDispatcher: h.agent, AppRepository: apps, Lists: h.s, Log: dbtest.Log})
+	st.write.Lock()
+	time.AfterFunc(1500*time.Millisecond, st.write.Unlock)
+	if _, err := uc.DeleteApp(context.Background(), "u1", lsSrv, lsApp, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if apps.left < listsCallTimeout-time.Second || apps.left > listsCallTimeout {
+		t.Fatalf("the change had %s left", apps.left)
+	}
+}
+
+// deadlineApps notes the time a delete has left.
+type deadlineApps struct {
+	*apprepo.Repo
+	left time.Duration
+}
+
+func (a *deadlineApps) DeleteApp(ctx context.Context, serverID, appID string) error {
+	if d, ok := ctx.Deadline(); ok {
+		a.left = time.Until(d)
+	}
+	return a.Repo.DeleteApp(ctx, serverID, appID)
+}
+
+// A user's refresh whose read failed is made up for, although the stored
+// lists are as new as the agent's.
+func TestFailedRefreshStaysForced(t *testing.T) {
+	h := newListHarness(t)
+	h.agent.set(func(a *listAgent) { a.apps = []model.App{app(lsApp, "a")} })
+	h.report(irev(5, 1))
+	h.agent.set(func(a *listAgent) { a.apps[0].Name = "by hand"; a.fail[command.TypeStorageList] = "busy" })
+	h.s.Refresh(lsSrv, irev(5, 1), true)
+	h.s.wg.Wait()
+	h.want("the failed refresh", "[a] [] []")
+	h.agent.set(func(a *listAgent) { delete(a.fail, command.TypeStorageList) })
+	h.clk.add(listsRetryFirst)
+	h.report(irev(5, 1))
+	h.want("the retry", "[by hand] [] []")
+	h.report(irev(5, 1))
+	if got := h.agent.count(command.TypeAppsList); got != 3 {
+		t.Fatalf("apps.list asked %d times, want 3", got)
+	}
 }
 
 func TestReportWithNewRevReadsLists(t *testing.T) {

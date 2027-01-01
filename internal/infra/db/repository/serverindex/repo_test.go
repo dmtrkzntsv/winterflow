@@ -3,15 +3,21 @@ package serverindex
 import (
 	"context"
 	"errors"
+	"reflect"
+	"sync"
 	"testing"
+	"time"
 
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/infra/db"
+	"winterflow/internal/infra/db/backend"
 	"winterflow/internal/infra/db/dbtest"
 	apprepo "winterflow/internal/infra/db/repository/app"
 	appdomainrepo "winterflow/internal/infra/db/repository/appdomain"
+	commandrunrepo "winterflow/internal/infra/db/repository/commandrun"
+	serverrepo "winterflow/internal/infra/db/repository/server"
 	serverdomainrepo "winterflow/internal/infra/db/repository/serverdomain"
 	serverstoragerepo "winterflow/internal/infra/db/repository/serverstorage"
 )
@@ -73,9 +79,9 @@ func lists(epoch, seq int64, names ...string) port.Lists {
 
 func (f fixture) apply(t *testing.T, ctx context.Context, l port.Lists, want bool) {
 	t.Helper()
-	applied, err := f.Apply(ctx, srv1, l)
-	if err != nil || applied != want {
-		t.Fatalf("apply %+v = %v, %v; want %v", l.Rev, applied, err, want)
+	got, err := f.Apply(ctx, srv1, l)
+	if err != nil || got.Stored != want {
+		t.Fatalf("apply %+v = %+v, %v; want %v", l.Rev, got, err, want)
 	}
 }
 
@@ -134,11 +140,49 @@ func TestApplyStoresEveryListWithItsRevision(t *testing.T) {
 
 	// An app that could not be read keeps its row and its hostnames.
 	l := lists(5, 2, "a2")
-	l.Keep = []string{appB}
+	l.KeepApps = []string{appB}
+	l.Domains, l.KeepDomains = nil, []string{"*.example.com"}
+	l.Storages, l.KeepStorages = nil, []string{"disk"}
 	f.apply(t, ctx, l, true)
 	hosts, err = f.domains.ListForServer(ctx, srv1)
 	if got := f.names(t, ctx); got != "a2 b " || err != nil || len(hosts[appB]) != 1 {
 		t.Fatalf("apps = %q, app domains = %+v, %v", got, hosts, err)
+	}
+	if doms, err := f.servers.ListForServer(ctx, srv1); err != nil || len(doms) != 1 {
+		t.Fatalf("domains = %+v, %v", doms, err)
+	}
+	if stores, err := f.storages.ListForServer(ctx, srv1); err != nil || len(stores) != 1 {
+		t.Fatalf("storages = %+v, %v", stores, err)
+	}
+}
+
+// Apply tells whether a list reads differently now, and from which revision.
+func TestApplyTellsWhatChanged(t *testing.T) {
+	f, ctx := newFixture(t), dbtest.Ctx(t)
+	l := lists(5, 1, "a")
+	for _, tc := range []struct {
+		what    string
+		edit    func()
+		changed bool
+		prev    *command.IndexRev
+	}{
+		{"first", func() {}, true, nil},
+		{"same again", func() { l.Rev.Seq = 2 }, false, &command.IndexRev{Epoch: 5, Seq: 1}},
+		{"app name", func() { l.Apps[0].Name = "b" }, true, &command.IndexRev{Epoch: 5, Seq: 2}},
+		{"app host", func() { l.Apps[0].Ingress = nil }, true, &command.IndexRev{Epoch: 5, Seq: 2}},
+		{"domain", func() { l.Domains[0].TLS = model.DomainTLSAuto }, true, &command.IndexRev{Epoch: 5, Seq: 2}},
+		{"storage", func() { l.Storages = nil }, true, &command.IndexRev{Epoch: 5, Seq: 2}},
+		{"to be read again", func() {
+			if err := f.Forget(ctx, srv1); err != nil {
+				t.Fatal(err)
+			}
+		}, false, nil},
+	} {
+		tc.edit()
+		got, err := f.Apply(ctx, srv1, l)
+		if err != nil || !got.Stored || got.Changed != tc.changed || !reflect.DeepEqual(got.Prev, tc.prev) {
+			t.Fatalf("%s = %+v (prev %+v), %v", tc.what, got, got.Prev, err)
+		}
 	}
 }
 
@@ -200,9 +244,9 @@ func TestForgetRollsBack(t *testing.T) {
 
 func TestUnknownServer(t *testing.T) {
 	f, ctx := newFixture(t), dbtest.Ctx(t)
-	applied, err := f.Apply(ctx, srvGone, lists(1, 1, "a"))
-	if applied || err != nil {
-		t.Fatalf("apply = %v, %v", applied, err)
+	got, err := f.Apply(ctx, srvGone, lists(1, 1, "a"))
+	if got.Stored || err != nil {
+		t.Fatalf("apply = %+v, %v", got, err)
 	}
 	if err := f.Forget(ctx, srvGone); err != nil {
 		t.Fatal(err)
@@ -216,5 +260,75 @@ func TestServerDeleteRemovesTheRevision(t *testing.T) {
 	dbtest.Exec(t, f.d, "DELETE FROM servers WHERE server_id = '"+srv1+"'")
 	if got := dbtest.QueryString(t, f.d, "SELECT CAST(COUNT(*) AS VARCHAR) FROM server_index_revs"); got != "0" {
 		t.Fatalf("rows left = %s", got)
+	}
+}
+
+// A read being stored, an agent's run events and the server's deletion take
+// their row locks in one order, so Postgres never ends one as a deadlock.
+func TestApplyRunsAndServerDeleteDoNotDeadlock(t *testing.T) {
+	if dbtest.Driver(t) != backend.Postgres {
+		t.Skip("Postgres only: SQLite runs one transaction at a time")
+	}
+	f, ctx := newFixture(t), dbtest.Ctx(t)
+	runs, err := commandrunrepo.New(f.d.Tx, f.d.Driver, dbtest.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	servers, err := serverrepo.New(f.d.Tx, f.d.Driver, dbtest.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	run := func(app string) command.Run {
+		return command.Run{RunID: "run-" + app[len(app)-8:], AppID: app, Service: "web", Argv: []string{"true"},
+			Status: command.RunRunning, StartedAt: start, TimeoutSeconds: 300}
+	}
+	for round := 0; round < 25; round++ {
+		if round > 0 {
+			dbtest.Exec(t, f.d, `INSERT INTO servers (server_id, organization_id, name, created_at) VALUES (?, ?, 'box', '2027-01-01 12:00:00')`, srv1, org1)
+		}
+		f.apply(t, ctx, lists(1, 1, "a", "b"), true)
+		var wg sync.WaitGroup
+		errs := make([]error, 3)
+		for i, step := range []func(n int) error{
+			func(n int) error {
+				l := lists(1, int64(n)+2, "a", "b")
+				if n%2 == 0 {
+					l = lists(1, int64(n)+2, "a2") // b goes missing
+				}
+				_, err := f.Apply(ctx, srv1, l)
+				return err
+			},
+			func(int) error {
+				_, err := runs.UpsertRuns(ctx, srv1, []command.Run{run(appB), run(appA)})
+				return err
+			},
+			func(n int) error {
+				if n < 9 {
+					time.Sleep(time.Millisecond)
+					return nil
+				}
+				return servers.DeleteServer(ctx, srv1)
+			},
+		} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for n := 0; n < 10 || (i < 2 && n < 30); n++ {
+					if errs[i] = step(n); errs[i] != nil {
+						return
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		for i, who := range []string{"apply", "run events", "server delete"} {
+			if errs[i] != nil {
+				t.Errorf("round %d, %s: %v", round+1, who, errs[i])
+			}
+		}
+		if t.Failed() {
+			return
+		}
 	}
 }

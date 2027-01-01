@@ -74,6 +74,46 @@ func TestUnreadableAppsNeedPartial(t *testing.T) {
 	}
 }
 
+// An older API gets the domains and storages it always got.
+func TestUnreadableDomainsAndStoragesNeedPartial(t *testing.T) {
+	d := newTestDispatcher(t)
+	d.ingress = &fakeIngress{unreadable: []string{"a.example.com"}}
+	dir := filepath.Join(os.Getenv("AGENT_DATA_DIR"), "storages")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "disk.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		typ            command.Type
+		plain, partial any
+		want           string
+	}{
+		{command.TypeDomainList, command.ListDomainsRequest{}, command.ListDomainsRequest{Partial: true}, "a.example.com"},
+		{command.TypeStorageList, command.ListStoragesRequest{}, command.ListStoragesRequest{Partial: true}, "disk"},
+	} {
+		resp := dispatchJSON(t, d, tc.typ, tc.plain)
+		if resp.Base.ResponseCode != proto.ResponseCode_RESPONSE_CODE_SUCCESS || strings.Contains(string(resp.Payload), "unreadable") {
+			t.Fatalf("%s without partial = %+v %s", tc.typ, resp.Base, resp.Payload)
+		}
+		resp = dispatchJSON(t, d, tc.typ, tc.partial)
+		var got struct {
+			Unreadable []string          `json:"unreadable"`
+			IndexRev   *command.IndexRev `json:"index_rev"`
+		}
+		if err := json.Unmarshal(resp.Payload, &got); err != nil || !slices.Equal(got.Unreadable, []string{tc.want}) || got.IndexRev == nil {
+			t.Fatalf("%s with partial = %+v %s", tc.typ, resp.Base, resp.Payload)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "No Name.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if resp := dispatchJSON(t, d, command.TypeStorageList, command.ListStoragesRequest{Partial: true}); resp.Base.ResponseCode == proto.ResponseCode_RESPONSE_CODE_SUCCESS {
+		t.Fatalf("a file of no storage = %+v %s", resp.Base, resp.Payload)
+	}
+}
+
 func TestDomainChangesMoveTheRevision(t *testing.T) {
 	d := newTestDispatcher(t)
 	ing := &fakeIngress{}

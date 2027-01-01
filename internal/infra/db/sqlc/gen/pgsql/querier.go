@@ -415,7 +415,6 @@ type Querier interface {
 	// own servers, oldest first: what a template_upgrade rollout of the org may
 	// still touch.
 	ListUpgradableInstances(ctx context.Context, arg ListUpgradableInstancesParams) ([]TemplateInstance, error)
-	// The history of app command runs (command_runs).
 	// LockAppOnServer reads the app's row on the server inside a run write's
 	// transaction: it is the existence check and serializes the writes (and
 	// the pruning) of one app.
@@ -445,6 +444,11 @@ type Querier interface {
 	// too, waits for them or is waited for instead of deadlocking. No row: the
 	// server is gone.
 	LockServerForProblems(ctx context.Context, serverID string) (string, error)
+	// The history of app command runs (command_runs).
+	// LockServerForRuns comes before the app locks of a run write: the inserts'
+	// foreign keys take this lock anyway, and taken after them it makes a ring
+	// with the server's deletion, which locks the server first and then its apps.
+	LockServerForRuns(ctx context.Context, serverID string) (string, error)
 	// Cloudflare connections, tunnels and hostname claims.
 	//
 	// Locks, in this order: the servers row, apps rows, the tunnel row (several:

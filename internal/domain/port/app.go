@@ -68,8 +68,9 @@ type ServerDomainRepository interface {
 	// Delete drops a registration the agent confirmed deleting.
 	Delete(ctx context.Context, serverID, name string) error
 	// ReplaceForServer makes the index mirror a domain.list answer; an
-	// unchanged answer writes nothing.
-	ReplaceForServer(ctx context.Context, serverID string, ds []model.RegisteredDomain) error
+	// unchanged answer writes nothing. The registrations in keep could not
+	// be read: their rows stay as they are.
+	ReplaceForServer(ctx context.Context, serverID string, ds []model.RegisteredDomain, keep []string) error
 }
 
 // ServerStorageRepository is the DB-backed index of each server's storages
@@ -84,19 +85,31 @@ type ServerStorageRepository interface {
 	// Delete drops a storage the agent confirmed deleting.
 	Delete(ctx context.Context, serverID, name string) error
 	// ReplaceForServer makes the index mirror a storage.list answer; an
-	// unchanged answer writes nothing.
-	ReplaceForServer(ctx context.Context, serverID string, ss []model.StorageSummary) error
+	// unchanged answer writes nothing. The storages in keep could not be
+	// read: their rows stay as they are.
+	ReplaceForServer(ctx context.Context, serverID string, ss []model.StorageSummary, keep []string) error
 }
 
 // Lists are a server's app, domain and storage lists as its agent answered
 // them, all from one revision.
 type Lists struct {
-	Rev  command.IndexRev
-	Apps []model.App
-	// Keep are the ids of the apps that are there but could not be read.
-	Keep     []string
+	Rev      command.IndexRev
+	Apps     []model.App
 	Domains  []model.RegisteredDomain
 	Storages []model.StorageSummary
+	// The ids of the apps and the names of the domains and storages that are
+	// there but could not be read: their rows stay as they are.
+	KeepApps, KeepDomains, KeepStorages []string
+}
+
+// ListsApplied is what ServerIndexRepository.Apply did.
+type ListsApplied struct {
+	// Stored is false when the lists were refused; the rest is unset then.
+	Stored bool
+	// Changed: a stored list reads differently now.
+	Changed bool
+	// Prev is the revision before (see Rev).
+	Prev *command.IndexRev
 }
 
 // ServerIndexRepository stores a server's lists together with the revision
@@ -109,8 +122,8 @@ type ServerIndexRepository interface {
 	// Apply replaces the app, app-domain, domain and storage lists and the
 	// revision in one transaction that first locks the server's row. Lists
 	// from before the stored revision, or of a server that is gone, change
-	// nothing (applied is false).
-	Apply(ctx context.Context, serverID string, l Lists) (applied bool, err error)
+	// nothing.
+	Apply(ctx context.Context, serverID string, l Lists) (ListsApplied, error)
 	// Forget marks the stored lists to be read again; the revision stays, so
 	// older lists are still refused. It comes first in the transaction that
 	// changes one of them, since it locks the server's row like Apply.
@@ -127,7 +140,8 @@ type ServerLists interface {
 	// Change runs fn, which writes to the stored lists after the agent
 	// confirmed a change, in a transaction that marks them to be read again
 	// (an answer can be handled after a newer list was stored), then has
-	// them read. fn's queries must use the ctx it is given.
+	// them read. fn's queries must use the ctx it is given, which ends 10 s
+	// after a read being stored no longer holds the change up.
 	Change(ctx context.Context, serverID string, fn func(ctx context.Context) error) error
 }
 
@@ -144,6 +158,9 @@ type IngressManager interface {
 	// ListDomains reports the domain registrations with the apps using
 	// each; it works with ingress disabled.
 	ListDomains(ctx context.Context) ([]command.Domain, error)
+	// ListDomainsPartial also names the registrations that could not be
+	// read; an error when a file does not tell which one it is.
+	ListDomainsPartial(ctx context.Context) (doms []command.Domain, unreadable []string, err error)
 	// CreateDomain registers or replaces a name (certificate mode: the
 	// ECIES-encrypted key is decrypted and the pair checked first).
 	CreateDomain(ctx context.Context, in command.CreateDomainRequest) (command.Domain, error)

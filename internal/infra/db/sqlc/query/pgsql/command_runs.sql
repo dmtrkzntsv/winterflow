@@ -1,5 +1,12 @@
 -- The history of app command runs (command_runs).
 
+-- LockServerForRuns comes before the app locks of a run write: the inserts'
+-- foreign keys take this lock anyway, and taken after them it makes a ring
+-- with the server's deletion, which locks the server first and then its apps.
+-- name: LockServerForRuns :one
+SELECT server_id FROM servers WHERE server_id = $1
+FOR KEY SHARE;
+
 -- name: LockAppOnServer :one
 -- LockAppOnServer reads the app's row on the server inside a run write's
 -- transaction: it is the existence check and serializes the writes (and

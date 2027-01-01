@@ -1,5 +1,10 @@
 -- The history of app command runs (command_runs).
 
+-- LockServerForRuns locks the server's row on Postgres; SQLite has no row
+-- locks.
+-- name: LockServerForRuns :one
+SELECT server_id FROM servers WHERE server_id = ?;
+
 -- name: LockAppOnServer :one
 -- LockAppOnServer reads the app's row on the server inside a run write's
 -- transaction: it is the existence check and serializes the writes (and

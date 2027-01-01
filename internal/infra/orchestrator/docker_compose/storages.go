@@ -71,8 +71,23 @@ func (r *Repository) ListStorages(_ context.Context, withApps bool) ([]command.S
 	if err != nil {
 		return nil, err
 	}
+	return r.describeStorages(list, withApps), nil
+}
+
+// ListStoragesPartial is ListStorages that also names the storages that
+// could not be read.
+func (r *Repository) ListStoragesPartial(_ context.Context, withApps bool) ([]command.StorageInfo, []string, error) {
+	list, unreadable, err := r.storages.ListPartial()
+	if err != nil {
+		return nil, nil, err
+	}
+	return r.describeStorages(list, withApps), unreadable, nil
+}
+
+func (r *Repository) describeStorages(list []model.Storage, withApps bool) []command.StorageInfo {
 	var users map[string][]string
 	if withApps {
+		var err error
 		if users, err = r.storageUsers(); err != nil {
 			r.log.Warn("storage list: some apps could not be checked", "error", err)
 		}
@@ -81,7 +96,7 @@ func (r *Repository) ListStorages(_ context.Context, withApps bool) ([]command.S
 	for _, s := range list {
 		out = append(out, describeStorage(s, users[s.Name]))
 	}
-	return out, nil
+	return out
 }
 
 // describeStorage is s as it leaves the agent: secret masked, apps a list

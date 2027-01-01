@@ -38,6 +38,7 @@ type (
 )
 
 type querier interface {
+	LockServerForRuns(ctx context.Context, db backend.DBTX, serverID string) (string, error)
 	LockAppOnServer(ctx context.Context, db backend.DBTX, p lockParams) (string, error)
 	UpsertCommandRun(ctx context.Context, db backend.DBTX, p upsertParams) error
 	ListLiveCommandRunKeys(ctx context.Context, db backend.DBTX, serverID string) ([]liveRow, error)
@@ -182,7 +183,8 @@ func (r *Repo) MarkLost(ctx context.Context, serverID string, keys []command.Run
 
 // lockApps reads the server's rows of the given apps in app id order,
 // locking them on Postgres: the existence check, and what serializes one
-// app's writes and pruning. ctx must carry the caller's transaction.
+// app's writes and pruning. The server's row is locked first, in the order
+// its deletion takes them. ctx must carry the caller's transaction.
 func (r *Repo) lockApps(ctx context.Context, serverID string, appIDs []string) (map[string]bool, error) {
 	uniq := make([]string, 0, len(appIDs))
 	seen := make(map[string]bool, len(appIDs))
@@ -196,6 +198,11 @@ func (r *Repo) lockApps(ctx context.Context, serverID string, appIDs []string) (
 	known := make(map[string]bool, len(uniq))
 	if !r.validID(serverID) {
 		return known, nil
+	}
+	if _, err := r.q.LockServerForRuns(ctx, r.tx.Querier(ctx), serverID); errors.Is(err, sql.ErrNoRows) {
+		return known, nil
+	} else if err != nil {
+		return nil, err
 	}
 	for _, id := range uniq {
 		if id == "" || !r.validID(id) {

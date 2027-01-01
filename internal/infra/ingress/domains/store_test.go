@@ -122,6 +122,18 @@ func TestStoreListSkipsBrokenFiles(t *testing.T) {
 	if err != nil || missing || len(regs) != 1 || strings.Join(unreadable, ",") != strings.Join(want, ",") {
 		t.Fatalf("Read = %+v, %v, %v, %v", regs, unreadable, missing, err)
 	}
+	// ListPartial names them too, and fails when a file's name tells no
+	// registration.
+	if _, _, err := s.ListPartial(); err == nil || !strings.Contains(err.Error(), "BAD.app.json") {
+		t.Fatalf("ListPartial with a file of no registration = %v", err)
+	}
+	if err := os.Remove(filepath.Join(dir, "BAD.app.json")); err != nil {
+		t.Fatal(err)
+	}
+	regs, unreadable, err = s.ListPartial()
+	if err != nil || len(regs) != 1 || strings.Join(unreadable, ",") != strings.Join(want, ",") {
+		t.Fatalf("ListPartial = %+v, %v, %v", regs, unreadable, err)
+	}
 }
 
 func TestStoreReadMissingAndUnreadable(t *testing.T) {

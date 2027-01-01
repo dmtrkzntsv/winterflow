@@ -11286,6 +11286,10 @@ components:
           - "null"
         index_rev:
           $ref: '#/components/schemas/IndexRev'
+        unreadable:
+          items:
+            type: string
+          type: array
       required:
       - domains
       type: object
@@ -11352,6 +11356,10 @@ components:
           type:
           - array
           - "null"
+        unreadable:
+          items:
+            type: string
+          type: array
       required:
       - storages
       type: object

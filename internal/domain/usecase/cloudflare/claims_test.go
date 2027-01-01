@@ -77,6 +77,27 @@ func TestHeldByAppThatIsGone(t *testing.T) {
 	refusedWith(t, e.uc.CheckTunnel(e.ctx(), srv1, appA, []string{blog}), "Release it")
 }
 
+// A create its server refused gives the address up with the next report, so
+// the next try, which is another app, gets it.
+func TestFailedCreateGivesTheAddressUp(t *testing.T) {
+	e := newEnv(t)
+	e.connect()
+	gone := "00000000-0000-7000-8000-00000000eeee"
+	e.must(e.uc.ClaimTunnel(e.ctx(), srv1, gone, []string{blog}))
+	e.must(e.uc.EndGraceTunnel(e.ctx(), srv1, gone, nil))
+	refusedWith(t, e.uc.CheckTunnel(e.ctx(), srv1, appA, []string{blog}), "could not be created", "in a minute")
+	e.uc.OnState(e.ctx(), srv1, report(1))
+	e.must(e.uc.CheckTunnel(e.ctx(), srv1, appA, []string{blog}))
+
+	// One that was saved and only failed to start is in the report.
+	e.must(e.uc.ClaimTunnel(e.ctx(), srv1, appA, []string{blog}))
+	e.must(e.uc.EndGraceTunnel(e.ctx(), srv1, appA, nil))
+	e.uc.OnState(e.ctx(), srv1, report(2, publishes(appA, to(blog, 20001))))
+	if h := e.claims(org1)[blog]; h.AppID != appA || h.Port != 20001 || h.Removing {
+		t.Fatalf("claim = %+v", h)
+	}
+}
+
 // A save may carry any app id, so a claim can name another organization's app.
 func TestHeldNeverNamesAnotherOrgsApp(t *testing.T) {
 	e := newEnv(t)

@@ -12,6 +12,7 @@ import (
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
+	"winterflow/internal/infra/transport/bus"
 )
 
 const tunnelConfig = `{"name":"demo","ingress":{"domains":[{"domain":"blog.example.com","upstream_port":8088,"via":"cloudflare"}],"redirects":[]}}`
@@ -49,6 +50,7 @@ func TestCheckSaveTunnelHostnameNotGrandfathered(t *testing.T) {
 // fakeTunnels writes each call down, like the dispatcher it stands beside.
 type fakeTunnels struct {
 	calls                        []string
+	sent                         port.DispatchInput
 	checkErr, claimErr, graceErr error
 }
 
@@ -73,6 +75,7 @@ func (f *fakeTunnels) EndGraceTunnel(_ context.Context, serverID, appID string, 
 
 func (f *fakeTunnels) Dispatch(_ context.Context, in port.DispatchInput) (string, error) {
 	f.calls = append(f.calls, "send "+string(in.Type))
+	f.sent = in
 	return "req", nil
 }
 
@@ -124,6 +127,39 @@ func TestSaveClaimsBeforeDispatch(t *testing.T) {
 	}
 	hostsNew := " srv-1 " + checked.AppID() + " [blog.example.com]"
 	f.want(t, "check"+hostsNew, "claim"+hostsNew, "send app.save")
+}
+
+// A create the agent refused gives its hostnames up; an edit, a success and a
+// save that may still be running don't.
+func TestRefusedCreateEndsTheGrace(t *testing.T) {
+	failed := port.CommandResult{Error: "port 80 is in use"}
+	for _, c := range []struct {
+		name, appID, config string
+		res                 port.CommandResult
+		want                bool
+	}{
+		{"refused create", "", tunnelConfig, failed, true},
+		{"edit", "app-1", tunnelConfig, failed, false},
+		{"no tunnel", "", `{"name":"demo"}`, failed, false},
+		{"not delivered", "", tunnelConfig, port.CommandResult{Error: bus.ErrDeliveryFailed}, false},
+		{"created", "", tunnelConfig, port.CommandResult{Success: true}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			uc, f := newTunnelUseCase()
+			appID, _, err := uc.SaveAppAssigned(context.Background(), "u", "srv-1", model.App{ID: c.appID, Name: "demo"},
+				command.AppPayload{Config: []byte(c.config)}, false, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.calls = nil
+			f.sent.OnResult(c.res)
+			if c.want {
+				f.want(t, "grace srv-1 "+appID+" []")
+			} else {
+				f.want(t)
+			}
+		})
+	}
 }
 
 func TestFailedClaimSendsNothing(t *testing.T) {

@@ -71,9 +71,11 @@ func (u *sourceUndo) forget() error {
 		return err
 	}
 	defer root.Close()
-	return errors.Join(
-		root.RemoveAll(filepath.Join(sourceDirRel, keptRel)),
-		root.RemoveAll(sourceOldRel))
+	old := root.RemoveAll(sourceOldRel)
+	if checkClone(root) != nil { // not the one that has them
+		return old
+	}
+	return errors.Join(root.RemoveAll(filepath.Join(sourceDirRel, keptRel)), old)
 }
 
 // lockWas is the lock of before the save or rollback.
@@ -179,7 +181,7 @@ func (u *sourceUndo) undoClone(root *os.Root) error {
 }
 
 func (u *sourceUndo) undoSteps(srcDir string) error {
-	repo, err := git.PlainOpen(srcDir)
+	repo, err := openRepo(u.dir)
 	if err != nil {
 		return err
 	}

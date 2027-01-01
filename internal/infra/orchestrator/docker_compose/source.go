@@ -138,8 +138,8 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 		return "", err
 	}
 	defer app.Close()
-	if _, err := inFolder(dir, filepath.Join(sourceDirRel, git.GitDirName)); err != nil { // the clone is written by its path
-		return "", errUnreadable(sourceDirRel, err)
+	if err := checkClone(app); err != nil {
+		return "", err
 	}
 	if err := r.settleKept(app); err != nil {
 		return "", fmt.Errorf("prepare %s: %w", sourceDirRel, err)
@@ -153,7 +153,7 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 	// Without a source/ it is made whole beside its place, and has it only
 	// when all of it is on the disk: one sync then does for all the files.
 	fresh, at := false, srcDir
-	repo, err := git.PlainOpen(srcDir)
+	repo, err := openRepo(dir)
 	cloned := err != nil
 	if cloned {
 		cloneOpts := &git.CloneOptions{

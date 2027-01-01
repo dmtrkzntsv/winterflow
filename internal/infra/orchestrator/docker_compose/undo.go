@@ -199,7 +199,8 @@ func (u *saveUndo) writing(rel string) error {
 }
 
 // create opens the file rel, emptied, for the save to write. A file that is
-// there keeps its mode, as a container may have that very file mounted.
+// there keeps its mode, as a container may have that very file mounted. All
+// that is done to the file is done to what this returns, not to its path.
 func (u *saveUndo) create(rel string, perm fs.FileMode) (*os.File, error) {
 	if err := u.writing(rel); err != nil {
 		return nil, err
@@ -221,7 +222,7 @@ func (u *saveUndo) create(rel string, perm fs.FileMode) (*os.File, error) {
 	}
 	f, _, err := openRegular(u.root, path, os.O_WRONLY)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", rel, pathless(err))
 	}
 	if err := f.Truncate(0); err != nil {
 		_ = f.Close()

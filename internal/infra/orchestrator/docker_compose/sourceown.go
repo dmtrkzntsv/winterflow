@@ -157,7 +157,7 @@ func checkEditorFiles(repo *git.Repository, dir string, now, then appRevision) e
 // there; nil when there is none that opens.
 func openClone(dir string) (*sourceCheckout, func()) {
 	srcDir := filepath.Join(dir, sourceDirRel)
-	repo, err := git.PlainOpen(srcDir)
+	repo, err := openRepo(dir)
 	if err != nil {
 		return nil, func() {}
 	}

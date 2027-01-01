@@ -10,7 +10,6 @@ import (
 
 	"winterflow/internal/domain/command"
 	"winterflow/pkg/crypto"
-	"winterflow/pkg/fsutil"
 )
 
 // Committed layout inside an app's data dir. Everything except the
@@ -208,14 +207,14 @@ func (r *Repository) writeAppStore(dir string, app command.AppPayload, undo *sav
 	}
 
 	// Write the committed state.
-	if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(configRel)), 0o755); err != nil {
+	if err := undo.root.MkdirAll(filepath.Dir(configRel), 0o755); err != nil {
 		return secretStore{}, err
 	}
-	prevConfig, _ := os.ReadFile(filepath.Join(dir, configRel))
+	prevConfig, _ := undo.root.ReadFile(configRel)
 	if err := undo.writing(configRel); err != nil {
 		return secretStore{}, err
 	}
-	if err := fsutil.WriteFile(filepath.Join(dir, configRel), keepBackups(app.Config, prevConfig), 0o644); err != nil {
+	if err := replaceFile(undo.root, configRel, keepBackups(app.Config, prevConfig), 0o644); err != nil {
 		return secretStore{}, err
 	}
 	secretsJSON, err := json.MarshalIndent(next, "", "  ")
@@ -223,18 +222,20 @@ func (r *Repository) writeAppStore(dir string, app command.AppPayload, undo *sav
 		return secretStore{}, err
 	}
 	write := func(rel string, content []byte) error {
-		if err := undo.writing(rel); err != nil {
+		f, err := undo.create(rel, 0o644)
+		if err != nil {
 			return err
 		}
-		return os.WriteFile(filepath.Join(dir, rel), content, 0o644)
+		_, err = f.Write(content)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		return err
 	}
 	if err := write(secretsRel, secretsJSON); err != nil {
 		return secretStore{}, err
 	}
 	for _, f := range plainFiles {
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, f.rel)), 0o755); err != nil {
-			return secretStore{}, err
-		}
 		if err := write(f.rel, f.content); err != nil {
 			return secretStore{}, err
 		}

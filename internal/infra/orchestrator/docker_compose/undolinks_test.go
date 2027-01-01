@@ -205,7 +205,7 @@ func TestSourceWritesInsideTheFolder(t *testing.T) {
 		}
 		swap(t, src, moved)
 		commit(map[string]string{"a": "two"})
-		if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err == nil || !strings.Contains(err.Error(), "out of the app's folder") {
+		if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err == nil || !strings.Contains(err.Error(), "can't use the app's source folder") {
 			t.Errorf("err = %v", err)
 		}
 		wantIn(t, moved, map[string]string{"a": "one"})
@@ -233,4 +233,83 @@ func TestSourceWritesInsideTheFolder(t *testing.T) {
 		}
 		wantIn(t, moved, map[string]string{"a": "two", keptRel + "/x": "theirs"})
 	})
+}
+
+// A source/.git that leads elsewhere, by a file as git makes for a worktree or
+// by a link, is not used: what it leads to is somebody else's repository.
+func TestCloneThatLeadsElsewhereIsRefused(t *testing.T) {
+	for _, name := range []string{"file", "link"} {
+		t.Run(name, func(t *testing.T) {
+			r, up, src, commit := sourceApp(t, map[string]string{"a": "one"})
+			dir := filepath.Dir(src)
+			first, _ := readSourceLock(dir)
+			commit(map[string]string{"a": "two"})
+			undo := newSourceUndo(dir)
+			if _, err := r.ensureSource(t.Context(), dir, sourceSpec{RepoURL: up, Branch: "master"}, "", "", undo); err != nil {
+				t.Fatal(err)
+			}
+			theirs := filepath.Join(t.TempDir(), "theirs")
+			if err := os.Rename(filepath.Join(src, ".git"), theirs); err != nil {
+				t.Fatal(err)
+			}
+			if name == "link" {
+				swap(t, filepath.Join(src, ".git"), theirs)
+			} else {
+				writeFileT(t, src, ".git", "gitdir: "+theirs+"\n")
+			}
+			before := appState(t, theirs)
+			commit(map[string]string{"a": "three"})
+			for what, do := range map[string]func() error{
+				"save": func() error { _, err := r.saveWithoutDeploy(sourcePayload(up, "")); return err },
+				"update": func() error {
+					_, err := r.ensureSource(t.Context(), dir, sourceSpec{RepoURL: up, Branch: "master"}, "", "", nil)
+					return err
+				},
+				"pin": func() error {
+					_, err := r.ensureSource(t.Context(), dir, sourceSpec{RepoURL: up, Branch: "master"}, "", first.SHA, nil)
+					return err
+				},
+				"undo": undo.undo,
+			} {
+				if err := do(); err == nil || !strings.Contains(err.Error(), "can't use the app's source folder") {
+					t.Errorf("%s: %v", what, err)
+				}
+			}
+			if clone, done := openClone(dir); clone != nil {
+				done()
+				t.Error("opened")
+			}
+			after := appState(t, theirs)
+			for rel := range after {
+				if after[rel] != before[rel] {
+					t.Errorf("%s was %q, is %q", rel, before[rel], after[rel])
+				}
+			}
+			if len(after) != len(before) {
+				t.Errorf("%d files, were %d", len(after), len(before))
+			}
+			wantIn(t, src, map[string]string{"a": "two"})
+		})
+	}
+}
+
+// A save's own writes stay in the folder: a link in the place of a temp file,
+// or of a file after it was checked, is not followed.
+func TestSaveWritesInsideTheFolder(t *testing.T) {
+	r, dir, files := liveApp(t)
+	_, out := outsideFile(t)
+	swap(t, filepath.Join(dir, configRel+".tmp"), out)
+	files["run.sh"] = "two"
+	if _, err := r.saveWithoutDeploy(plainPayload(files)); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"run.sh", envRel, secretsRel, gitignoreRel} {
+		swap(t, filepath.Join(dir, rel), out)
+		if _, err := r.writeAppStore(dir, plainPayload(files), noUndo(dir)); err == nil || strings.Contains(err.Error(), dir) {
+			t.Errorf("%s: %v", rel, err)
+		}
+		if err := os.Remove(filepath.Join(dir, rel)); err != nil {
+			t.Error(err)
+		}
+	}
 }

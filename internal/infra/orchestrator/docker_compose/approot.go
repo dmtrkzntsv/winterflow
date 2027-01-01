@@ -11,6 +11,7 @@ import (
 	"slices"
 	"syscall"
 
+	git "github.com/go-git/go-git/v5"
 	"golang.org/x/sys/unix"
 )
 
@@ -77,6 +78,30 @@ func openSource(srcDir string) (*os.Root, error) {
 	}
 	defer app.Close()
 	return app.OpenRoot(filepath.Base(srcDir))
+}
+
+// checkClone refuses a source/.git that is not a folder in source/, before
+// go-git, which works by path, follows it into somebody else's repository: a
+// link, or a file that names another folder. None at all is fine.
+func checkClone(app *os.Root) error {
+	info, err := app.Lstat(filepath.Join(sourceDirRel, git.GitDirName))
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || err == nil && info.IsDir() {
+		return nil
+	}
+	return errSource("Winterflow can't use the app's source folder: it or the .git in it is a link or a file, or can't be read, so nothing was changed. Put the folder back, or remove what is in its place, and try again.")
+}
+
+// openRepo opens the clone in source/.
+func openRepo(dir string) (*git.Repository, error) {
+	app, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer app.Close()
+	if err := checkClone(app); err != nil {
+		return nil, err
+	}
+	return git.PlainOpen(filepath.Join(dir, sourceDirRel))
 }
 
 // openFound opens the file or folder rel as it is found there, and no link:

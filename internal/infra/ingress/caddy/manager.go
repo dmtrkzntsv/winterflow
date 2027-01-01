@@ -717,12 +717,11 @@ func sentence(s string) string {
 // winterflow API for a port. In standalone both listen in ONE process, so an
 // overlap is not a race to lose but a guaranteed silent half-start: caddy
 // takes whichever it binds first and the failure surfaces as a confusing
-// address-in-use much later. API_PORT is only set where the API actually
-// runs (standalone), so this is a no-op for a lone agent. It answers the
-// problem's text, "" when the ports differ.
+// address-in-use much later. A lone agent serves no web UI, so nothing there
+// holds the web port. It answers the problem's text, "" when the ports differ.
 func (m *Manager) portClash() string {
-	apiPort, err := strconv.Atoi(strings.TrimSpace(m.cfg.GetApiPort()))
-	if err != nil || apiPort <= 0 {
+	webPort := m.cfg.GetWebPort().Port
+	if !m.cfg.IsStandalone() || webPort == 0 {
 		return ""
 	}
 	for _, p := range []struct {
@@ -732,8 +731,8 @@ func (m *Manager) portClash() string {
 		{"INGRESS_HTTP_PORT", m.cfg.GetIngressHTTPPort()},
 		{"INGRESS_HTTPS_PORT", m.cfg.GetIngressHTTPSPort()},
 	} {
-		if p.port == apiPort {
-			return fmt.Sprintf("Ingress isn't running: %s (%d) is also the API's port (API_PORT); the proxy and the API need different ports.", p.name, p.port)
+		if p.port == webPort {
+			return fmt.Sprintf("Ingress isn't running: %s (%d) is also the API's port (WEB_PORT); the proxy and the API need different ports.", p.name, p.port)
 		}
 	}
 	return ""

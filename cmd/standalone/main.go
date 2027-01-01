@@ -89,6 +89,12 @@ func serve(args []string) {
 	}
 	log.Info("Service starting", "pid", os.Getpid(), "version", version.GetVersion())
 
+	// Refused before anything starts: an address with port 0 would listen on a
+	// random one.
+	if web.ReportWebEnv(cfg, log).Port == 0 {
+		log.Fatal("WEB_PORT=0 is not supported yet. Set a port from 1 to 65535.")
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 

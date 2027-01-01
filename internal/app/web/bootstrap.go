@@ -41,10 +41,23 @@ func NewServer(baseCtx context.Context, deps *bootstrap.Deps) *http.Server {
 	s.registerRoutes()
 
 	return &http.Server{
-		Addr:        cfg.GetApiListenAddr(),
+		Addr:        cfg.GetWebListenAddr(),
 		Handler:     s.Router,
 		BaseContext: func(net.Listener) context.Context { return baseCtx },
 	}
+}
+
+// ReportWebEnv logs what is wrong with the web port variables and answers the
+// port in use, which is 0 when the web UI is switched off.
+func ReportWebEnv(cfg *config.ServerConfig, log *logger.Logger) config.WebPort {
+	for _, w := range cfg.WebEnvWarnings() {
+		log.Warn(w)
+	}
+	port := cfg.GetWebPort()
+	if port.Problem != "" {
+		log.Warn(port.Problem)
+	}
+	return port
 }
 
 func (s *Server) registerMiddleware() {

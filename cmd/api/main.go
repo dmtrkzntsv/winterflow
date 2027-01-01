@@ -87,6 +87,9 @@ func main() {
 	}
 
 	log.Info("Service starting", "pid", os.Getpid())
+	if web.ReportWebEnv(cfg, log).Port == 0 {
+		log.Fatal("WEB_PORT=0 switches the web port off, and the API has nothing to do without it. Set a port from 1 to 65535.")
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

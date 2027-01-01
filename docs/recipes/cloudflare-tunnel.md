@@ -426,7 +426,7 @@ In the tunnel's **Public Hostnames**, point each hostname at the same origin:
 | ---------------------- | -------------------------------- |
 | `app1.example.com`     | `http://host.docker.internal:80` |
 | `app2.example.com`     | `http://host.docker.internal:80` |
-| `flow.example.com`     | `http://host.docker.internal:8080` (the winterflow UI itself, `API_PORT`) |
+| `flow.example.com`     | `http://host.docker.internal:8080` (the winterflow UI itself, `WEB_PORT`) |
 
 Use the ingress's HTTP port: 80 unless `INGRESS_HTTP_PORT` in the server's
 environment says otherwise (the Domains page shows it). cloudflared preserves the
@@ -510,7 +510,7 @@ separated by commas, at most 200):
 
 - Because nothing binds public 80/443, winterflow can run unprivileged:
   set `INGRESS_HTTP_PORT=8081` in the server's environment (for example —
-  `8080` is taken by the UI's `API_PORT` default), restart winterflow and
+  `8080` is taken by the UI's `WEB_PORT` default), restart winterflow and
   point the tunnel there. The two ingress ports are the only ingress options
   left in the environment.
 - Other TLS modes, for hosts that don't go through the tunnel: a loaded

@@ -32,8 +32,6 @@ WORKDIR /app
 
 COPY --from=builder /out/api ./api
 
-ENV API_PORT=8080
-
 EXPOSE 8080
 
 ENTRYPOINT ["/app/api"]

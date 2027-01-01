@@ -64,18 +64,20 @@ func TestUpdateAgentDownloadFailure(t *testing.T) {
 }
 
 func TestUpdaterAssetNames(t *testing.T) {
-	// The asset must match the binary being replaced: the standalone binary in
-	// standalone mode, the agent binary otherwise. The server 404s so the test
+	// The asset must match the binary being replaced, which is what it was
+	// built as, connected or not. The server 404s so the test
 	// executable is never actually swapped; only the requested path matters.
 	tests := []struct {
 		mode  string
+		built string // the asset the program names; "" for none
 		asset string
 	}{
-		{"standalone", "winterflow"},
-		{"distributed", "agent"},
+		{"standalone", "", "winterflow"},
+		{"connected", "", "winterflow"},
+		{"connected", "agent", "agent"},
 	}
 	for _, tt := range tests {
-		t.Run(tt.mode, func(t *testing.T) {
+		t.Run(tt.mode+" "+tt.built, func(t *testing.T) {
 			var gotPath string
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				gotPath = req.URL.Path
@@ -85,8 +87,12 @@ func TestUpdaterAssetNames(t *testing.T) {
 			t.Setenv("GITHUB_RELEASES_URL", srv.URL)
 			t.Setenv("AGENT_DATA_DIR", t.TempDir())
 
+			cfg := config.NewServerConfig(tt.mode)
+			if tt.built != "" {
+				cfg.SetReleaseAsset(tt.built)
+			}
 			r := NewRepository(
-				config.NewServerConfig(tt.mode),
+				cfg,
 				logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"}),
 			)
 			// Bare version: the tag in the URL must gain the v prefix.

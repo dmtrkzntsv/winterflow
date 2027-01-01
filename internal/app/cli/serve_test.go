@@ -1,0 +1,279 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	grpcagent "winterflow/internal/infra/transport/grpc/agent"
+	"winterflow/pkg/config"
+	"winterflow/pkg/logger"
+)
+
+// lockedBuffer is a log the test reads while goroutines write it.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// removeAtEnd removes dir, a folder the agent writes in, after the test. The
+// agent's goroutines end by themselves shortly after the test's stop, and
+// one may still write, or make the folder again, while it is removed: it is
+// removed until it stays away for 50 ms. Call it after the last t.Setenv, so
+// that the real environment is back only once they have ended.
+func removeAtEnd(t *testing.T, dir string) {
+	t.Helper()
+	t.Cleanup(func() {
+		for gone, tries := 0, 0; gone < 5; tries++ {
+			if tries == 200 {
+				t.Errorf("%s can't be removed", dir)
+				return
+			}
+			if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+				gone++
+			} else {
+				gone = 0
+				_ = os.RemoveAll(dir)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+}
+
+// serveEnv is a folder and an environment to serve in without the machine's
+// Docker, hub, API or catalog: a docker that only notes its calls, and
+// addresses where nothing listens.
+type serveEnv struct{ dir, calls string }
+
+func newServeEnv(t *testing.T, env map[string]string) serveEnv {
+	t.Helper()
+	cleanEnv(t)
+	t.Chdir(t.TempDir())
+	bin := t.TempDir()
+	dir, err := os.MkdirTemp("", "winterflow-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := serveEnv{dir: dir, calls: filepath.Join(bin, "calls")}
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\necho \"$*\" >>"+e.calls+"\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range map[string]string{
+		"PATH":               bin,
+		"DOCKER_HOST":        "unix://" + filepath.Join(bin, "none.sock"),
+		"AGENT_DATA_DIR":     filepath.Join(dir, "data"),
+		"HUB_CERT_DIR":       filepath.Join(dir, "certs"),
+		"DATABASE_URL":       "sqlite://" + e.database(),
+		"INGRESS_ENABLED":    "false",
+		"HUB_HOST":           "127.0.0.1",
+		"HUB_PORT":           "1",
+		"WINTERFLOW_API_URL": "http://127.0.0.1:1",
+		"CATALOG_URL":        "",
+	} {
+		t.Setenv(name, value)
+	}
+	for name, value := range env {
+		t.Setenv(name, value)
+	}
+	removeAtEnd(t, dir)
+	return e
+}
+
+func (e serveEnv) database() string { return filepath.Join(e.dir, "winterflow.sqlite") }
+
+// serveUntil runs the program until up answers true, stops it with SIGTERM as
+// systemd does, and answers its exit code.
+func (e serveEnv) serveUntil(t *testing.T, p Program, args []string, up func() bool) int {
+	t.Helper()
+	done := make(chan int, 1)
+	go func() { done <- Main(p, args, io.Discard, io.Discard) }()
+	for deadline := time.Now().Add(20 * time.Second); !up(); time.Sleep(5 * time.Millisecond) {
+		select {
+		case code := <-done:
+			t.Fatalf("it ended with %d before the stop", code)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("it did not start")
+		}
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case code := <-done:
+		return code
+	case <-time.After(20 * time.Second):
+		t.Fatal("it did not end after the stop")
+		return -1
+	}
+}
+
+// reports says that the agent works: its status reporter, which starts last,
+// asked Docker for every app's containers.
+func (e serveEnv) reports() bool {
+	raw, _ := os.ReadFile(e.calls)
+	return strings.Contains(string(raw), "ps --all --no-trunc")
+}
+
+// Without a web UI there is the agent alone: no database, no open port.
+func TestServeWithoutWeb(t *testing.T) {
+	port := freePort(t)
+	for name, tt := range map[string]struct {
+		program Program
+		args    []string
+		env     map[string]string
+	}{
+		"web UI off":   {Winterflow, []string{"serve"}, map[string]string{"WEB_PORT": "0"}},
+		"connected":    {Winterflow, []string{"serve"}, map[string]string{"CLOUD_CONNECTED": "true", "WEB_PORT": port}},
+		"agent":        {Agent, nil, map[string]string{"WEB_PORT": port}},
+		"agent, named": {Agent, []string{"serve"}, map[string]string{"WEB_PORT": port}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newServeEnv(t, tt.env)
+			code := e.serveUntil(t, tt.program, tt.args, func() bool {
+				if !e.reports() {
+					return false
+				}
+				if conn, err := net.Dial("tcp", "127.0.0.1:"+port); err == nil {
+					conn.Close()
+					t.Error("the web port is open")
+				}
+				return true
+			})
+			if code != 0 {
+				t.Errorf("exit code %d, want 0", code)
+			}
+			if _, err := os.Stat(e.database()); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("a database was made: %v", err)
+			}
+		})
+	}
+}
+
+// The log says what is lost with the web UI off.
+func TestRunWithoutWebWarns(t *testing.T) {
+	e := newServeEnv(t, map[string]string{"WEB_PORT": "0"})
+	logs := &lockedBuffer{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runWithoutWeb(ctx, config.NewServerConfig("standalone"), &logger.Logger{Logger: slog.New(slog.NewTextHandler(logs, nil))})
+	}()
+	for deadline := time.Now().Add(20 * time.Second); !e.reports() && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	if !strings.Contains(logs.String(), "level=WARN msg=\"WEB_PORT=0 switches the web UI off") {
+		t.Errorf("no warning:\n%s", logs.String())
+	}
+}
+
+func TestServeStandalone(t *testing.T) {
+	port := freePort(t)
+	e := newServeEnv(t, map[string]string{"WEB_PORT": port, "WEB_LISTEN_ADDR": "127.0.0.1"})
+	code := e.serveUntil(t, Winterflow, []string{"serve"}, func() bool {
+		resp, err := http.Get("http://127.0.0.1:" + port + "/api/v1/auth/state")
+		if err != nil {
+			return false
+		}
+		resp.Body.Close()
+		return resp.StatusCode == http.StatusOK && e.reports()
+	})
+	if code != 0 {
+		t.Errorf("exit code %d, want 0", code)
+	}
+	if _, err := os.Stat(e.database()); err != nil {
+		t.Errorf("no database: %v", err)
+	}
+}
+
+func freePort(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+}
+
+func TestServeFlags(t *testing.T) {
+	cleanEnv(t)
+	t.Chdir(t.TempDir())
+	for _, p := range []Program{Winterflow, Agent} {
+		if code := Main(p, []string{"serve", "-h"}, io.Discard, io.Discard); code != 0 {
+			t.Errorf("%s serve -h: exit code %d, want 0", p.Name, code)
+		}
+		if code := Main(p, []string{"serve", "--nope"}, io.Discard, io.Discard); code != 2 {
+			t.Errorf("%s serve --nope: exit code %d, want 2", p.Name, code)
+		}
+		if code := Main(p, []string{"serve", "--env-file", "missing.env"}, io.Discard, io.Discard); code != 1 {
+			t.Errorf("%s serve with a missing env file: exit code %d, want 1", p.Name, code)
+		}
+	}
+}
+
+// The unit's RestartPreventExitStatus is the 78 of an agent the hub refused
+// for good. Any other end of the connection is no reason to stop.
+func TestWaitForAgent(t *testing.T) {
+	logs := &lockedBuffer{}
+	log := &logger.Logger{Logger: slog.New(slog.NewTextHandler(logs, nil))}
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	noStop := func(context.Context) error { t.Error("stopped an agent the hub refused"); return nil }
+
+	refused := make(chan error, 1)
+	refused <- grpcagent.ErrRevoked
+	if code := waitForAgent(context.Background(), refused, noStop, log); code != 78 {
+		t.Errorf("refused for good: exit code %d, want 78", code)
+	}
+
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	failed := make(chan error, 1)
+	failed <- errors.New("other")
+	done := make(chan int, 1)
+	go func() { done <- waitForAgent(ctx, failed, func(context.Context) error { return nil }, log) }()
+	select {
+	case code := <-done:
+		t.Fatalf("another error ended it with %d", code)
+	case <-time.After(50 * time.Millisecond):
+	}
+	stop()
+	if code := <-done; code != 0 {
+		t.Errorf("a stop: exit code %d, want 0", code)
+	}
+
+	if code := waitForAgent(stopped, nil, func(context.Context) error { return errors.New("close") }, log); code != 1 {
+		t.Errorf("a failed stop: exit code %d, want 1", code)
+	}
+}

@@ -41,8 +41,12 @@ type hubFile struct {
 	RefreshedAt  time.Time `json:"refreshed_at,omitzero"`
 }
 
+// HubFilePath is hub.json in the agent's data folder. Its presence also says
+// that the server is connected to Winterflow cloud.
+func HubFilePath(dataDir string) string { return filepath.Join(dataDir, "hub.json") }
+
 func NewHubStore(dataDir string) *HubStore {
-	return &HubStore{path: filepath.Join(dataDir, "hub.json")}
+	return &HubStore{path: HubFilePath(dataDir)}
 }
 
 // loadLocked reads hub.json into memory unless it is already there. A file

@@ -106,8 +106,11 @@ func autoClaimStandaloneServer(ctx context.Context, d *bootstrap.Deps, userID st
 // is always claimable; afterwards standalone is closed and distributed
 // follows REGISTRATION_ENABLED. firstOnly marks an opening that exists only
 // because the instance is fresh (the claim step), so the account creation
-// re-checks that no user exists by then.
+// re-checks that no user exists by then. A connected server is never open.
 func registrationOpen(ctx context.Context, d *bootstrap.Deps) (open, firstOnly bool) {
+	if d.Cfg.IsConnected() {
+		return false, false
+	}
 	n, err := d.UserService.CountUsers(ctx)
 	if err != nil {
 		d.Log.Error("registrationOpen: count users", "error", err)

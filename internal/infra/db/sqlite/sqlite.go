@@ -40,6 +40,10 @@ func dsn(path string) string {
 	for _, p := range pragmas {
 		q.Add("_pragma", p)
 	}
+	return uri(path, q)
+}
+
+func uri(path string, q url.Values) string {
 	escaped := strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(path)
 	return "file:" + escaped + "?" + q.Encode()
 }
@@ -53,14 +57,10 @@ func dsn(path string) string {
 // query; reading it as a file name instead would silently open a new, empty
 // database (an unclaimed instance) next to the real one.
 func Open(ctx context.Context, url string) (*sql.DB, error) {
-	raw := strings.TrimPrefix(url, Scheme)
-	if raw == "" {
-		return nil, fmt.Errorf("invalid connection string: path is empty")
+	path, err := filePath(url)
+	if err != nil {
+		return nil, err
 	}
-	if strings.ContainsAny(raw, "?#") {
-		return nil, fmt.Errorf("sqlite path must not contain '?' or '#' (query parameters are not supported): %s", raw)
-	}
-	path := filepath.Clean(raw)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("failed to create database directory: %w", err)
 	}
@@ -78,4 +78,46 @@ func Open(ctx context.Context, url string) (*sql.DB, error) {
 		return nil, fmt.Errorf("failed to open SQLite database: %w", err)
 	}
 	return db, nil
+}
+
+// OpenReadOnly opens an existing database to look something up, possibly as
+// root and beside the service that writes it: it makes no file there, since
+// one owned by root would lock the service out. Without the database the error
+// is fs.ErrNotExist.
+func OpenReadOnly(ctx context.Context, rawURL string) (*sql.DB, error) {
+	path, err := filePath(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	q := url.Values{"mode": {"ro"}, "_pragma": {"busy_timeout(5000)"}}
+	// A database in WAL mode is read through its -wal and -shm files, which
+	// SQLite makes when they are not there. Without a -wal the file alone is
+	// complete, and immutable reads just that.
+	if wal, err := os.Stat(path + "-wal"); err != nil || wal.Size() == 0 {
+		q.Set("immutable", "1")
+	}
+	db, err := sql.Open("sqlite", uri(path, q))
+	if err != nil {
+		return nil, fmt.Errorf("failed to open SQLite database: %w", err)
+	}
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("failed to open SQLite database: %w", err)
+	}
+	return db, nil
+}
+
+// filePath is the (cleaned) file a sqlite:// URL names.
+func filePath(url string) (string, error) {
+	raw := strings.TrimPrefix(url, Scheme)
+	if raw == "" {
+		return "", fmt.Errorf("invalid connection string: path is empty")
+	}
+	if strings.ContainsAny(raw, "?#") {
+		return "", fmt.Errorf("sqlite path must not contain '?' or '#' (query parameters are not supported): %s", raw)
+	}
+	return filepath.Clean(raw), nil
 }

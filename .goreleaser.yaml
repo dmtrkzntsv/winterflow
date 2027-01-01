@@ -1,13 +1,15 @@
-# Release pipeline: builds the standalone and agent binaries for the platforms
-# winterflow targets (x86 mini-PCs and ARM boards) and publishes them as raw
-# binaries + checksums.txt on the GitHub release.
+# Release pipeline: builds winterflow for the platforms it targets (x86
+# mini-PCs and ARM boards) and publishes raw binaries + checksums.txt on the
+# GitHub release. It is one program (internal/app/cli) under two names:
+# winterflow (the "standalone" build) and winterflow-agent (the "agent" build,
+# always connected to Winterflow cloud), which installed agents update to.
 #
 # Asset naming is a contract shared with two consumers — keep them in sync:
 #   - scripts/install.sh (release_asset_name) downloads
 #     winterflow-{os}-{arch} (standalone) from releases/latest/download
 #   - the self-updater (internal/infra/orchestrator/docker_compose/
-#     updater.go) downloads winterflow-{os}-{arch} (standalone) or
-#     agent-{os}-{arch} (agent) for the tag it is told to update to
+#     updater.go) downloads winterflow-{os}-{arch} or agent-{os}-{arch}, the
+#     one it was built as, for the tag it is told to update to
 # The R2 mirror (make ship-dist / ship-publish) uses its own names and
 # folder, dist/ship: --clean wipes all of dist/, so build that after this.
 #
@@ -22,7 +24,7 @@ project_name: winterflow
 before:
   hooks:
     # Bundle the web UI first so go:embed ships the real SPA (not the committed
-    # placeholder) inside the standalone binary.
+    # placeholder) inside both binaries.
     - pnpm --dir web install --frozen-lockfile
     - pnpm --dir web run build
     # vite empties web/dist, taking the tracked .gitkeep with it — restore it

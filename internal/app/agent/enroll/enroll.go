@@ -1,4 +1,4 @@
-// Package enroll implements the hidden `winterflow-agent enroll` subcommand:
+// Package enroll implements the `enroll` command, also called `connect`:
 // it generates the agent key, shows a code the user enters in the web app,
 // and stores the certificate the API signs once the code is claimed.
 package enroll
@@ -57,15 +57,8 @@ type options struct {
 
 // Main runs the subcommand and returns the process exit code.
 func Main(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("enroll", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	host, _ := os.Hostname()
 	o := options{}
-	fs.StringVar(&o.url, "url", defaultURL, "Winterflow API URL")
-	fs.StringVar(&o.certDir, "cert-dir", "", "directory for agent.key, agent.crt and ca.crt (required)")
-	fs.StringVar(&o.envOut, "env-out", "", "file receiving the agent's environment lines (required)")
-	fs.StringVar(&o.hostname, "hostname", host, "name shown next to the code")
-	fs.StringVar(&o.dataDir, "data-dir", "", "the agent's data directory (AGENT_DATA_DIR), receiving hub.json")
+	fs := newFlags(&o, stderr)
 	if err := fs.Parse(args); err != nil {
 		return ExitError
 	}
@@ -87,6 +80,26 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "enroll:", err)
 	}
 	return code
+}
+
+func newFlags(o *options, stderr io.Writer) *flag.FlagSet {
+	fs := flag.NewFlagSet("enroll", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	host, _ := os.Hostname()
+	fs.StringVar(&o.url, "url", defaultURL, "Winterflow API URL")
+	fs.StringVar(&o.certDir, "cert-dir", "", "directory for agent.key, agent.crt and ca.crt (required)")
+	fs.StringVar(&o.envOut, "env-out", "", "file receiving the agent's environment lines (required)")
+	fs.StringVar(&o.hostname, "hostname", host, "name shown next to the code")
+	fs.StringVar(&o.dataDir, "data-dir", "", "the agent's data directory (AGENT_DATA_DIR), receiving hub.json")
+	return fs
+}
+
+// DataDir is the --data-dir that args give, "" for none. An error means that
+// Main would refuse args or only print its help.
+func DataDir(args []string) (string, error) {
+	o := options{}
+	err := newFlags(&o, io.Discard).Parse(args)
+	return o.dataDir, err
 }
 
 func checkURL(raw string) (string, error) {

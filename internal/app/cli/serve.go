@@ -1,0 +1,196 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"io"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	appagent "winterflow/internal/app/agent"
+	agentruntime "winterflow/internal/app/agent/runtime"
+	"winterflow/internal/app/web"
+	"winterflow/internal/infra/bootstrap"
+	"winterflow/internal/infra/transport/bus"
+	grpcagent "winterflow/internal/infra/transport/grpc/agent"
+	"winterflow/internal/infra/transport/grpc/proto"
+	"winterflow/pkg/config"
+	"winterflow/pkg/logger"
+	"winterflow/pkg/version"
+)
+
+func serve(p Program, args []string, stderr io.Writer) int {
+	searched, none := "./.env, then "+systemEnvFile, "no .env or "+systemEnvFile+" found, using system environment variables"
+	if p == Agent {
+		searched, none = "./.env", ".env not found, using system environment variables"
+	}
+	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	envFile := flags.String("env-file", "", "env file to load (default: "+searched+")")
+	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
+		return 0
+	} else if err != nil {
+		return 2
+	}
+
+	err := loadEnv(p, *envFile)
+	log := logger.NewLogger(logger.LoggerConfiguration{
+		LogLevel: os.Getenv("LOG_LEVEL"),
+		Service:  p.Name,
+	})
+	if err != nil {
+		if *envFile != "" {
+			log.Error("failed to load env file", "file", *envFile, "error", err)
+			return 1
+		}
+		log.Info(none)
+	}
+	log.Info("Service starting", "pid", os.Getpid(), "version", version.GetVersion())
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	cfg := newConfig(p)
+	switch {
+	case cfg.IsConnected():
+		if !p.Connected {
+			log.Info("This server is connected to Winterflow cloud, so it runs without a local web UI.")
+		}
+		return runConnected(ctx, cfg, log)
+	case web.ReportWebEnv(cfg, log).Port == 0:
+		runWithoutWeb(ctx, cfg, log)
+	default:
+		runStandalone(ctx, cfg, log)
+	}
+	return 0
+}
+
+// runStandalone is the API, the web UI and the agent in one process, until
+// ctx is done.
+func runStandalone(ctx context.Context, cfg *config.ServerConfig, log *logger.Logger) {
+	deps := bootstrap.BootstrapStandalone(ctx, log, cfg)
+	srv := web.NewServer(ctx, deps)
+
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+	}()
+
+	<-ctx.Done()
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Fatal(err)
+	}
+	log.Info("server gracefully stopped")
+}
+
+// runWithoutWeb is the agent alone, for WEB_PORT=0: the apps, their ingress,
+// backups and source updates go on, but there is no database, API or bridge,
+// so nothing can send a command and the events go nowhere.
+func runWithoutWeb(ctx context.Context, cfg *config.ServerConfig, log *logger.Logger) {
+	log.Warn("WEB_PORT=0 switches the web UI off. The apps on this server keep running, but they cannot be managed.")
+	drop := func(bus.EventKind, []byte) error { return nil }
+	agentruntime.New(ctx, cfg, drop, log).Run(ctx)
+	log.Info("Winterflow is running without the web UI.")
+	<-ctx.Done()
+	log.Info("server gracefully stopped")
+}
+
+// runConnected is the agent of a server connected to Winterflow cloud: the
+// commands come over its stream to a hub, and the events go there. It returns
+// the exit code once ctx is done or the hub refused the server for good.
+func runConnected(ctx context.Context, cfg *config.ServerConfig, log *logger.Logger) int {
+	// Stable identity: AGENT_ID env > agent cert CommonName (the claimed
+	// server id) > an id persisted under the data dir. Never per-run.
+	agentID := appagent.ResolveAgentID(cfg, log)
+
+	agent := grpcagent.NewAgent(log, cfg, agentID)
+
+	// One sink for every agent-initiated event (status, reload outcomes,
+	// command runs).
+	sink := func(kind bus.EventKind, payload []byte) error {
+		return agent.SendEvent(string(kind), payload)
+	}
+	rt := agentruntime.New(ctx, cfg, sink, log)
+
+	agent.SetCapabilities(rt.Capabilities())
+	agent.SetFeatures(rt.Features())
+	// The name the control plane knows an agent by, whatever it was built as.
+	agent.SetApps([]*proto.App{{
+		AppId:           "winterflow-agent",
+		Name:            "Winterflow Agent",
+		Version:         version.GetVersion(),
+		ProtocolVersion: "1.0.0",
+	}})
+	// Incoming hub commands are executed by the runtime's dispatcher.
+	agent.SetDispatcher(rt.Dispatcher)
+
+	// Supervise the connection: connect, register, stream, and reconnect with
+	// backoff on failure, until ctx is canceled.
+	log.Info("Starting agent connection supervisor", "agent_id", agentID)
+	ended := make(chan error, 1)
+	go func() { ended <- agent.Run(ctx) }()
+
+	// Settings, tunnel and status events, and the source poller. What they
+	// send while the stream is down is skipped.
+	rt.Run(ctx)
+
+	// Status monitoring routine
+	go func() {
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				log.Info("Agent status",
+					"agent_id", agentID,
+					"connected", agent.IsConnected(),
+					"registered", agent.IsRegistered(),
+					"stream_active", agent.IsStreamActive())
+			}
+		}
+	}()
+
+	log.Info("Agent is running", "agent_id", agentID)
+	return waitForAgent(ctx, ended, agent.Stop, log)
+}
+
+// waitForAgent waits for ctx, then stops the agent, or for the connection to
+// end because the hub refuses this server, and returns the exit code. The
+// units don't restart an agent that exits with ExitRevoked.
+func waitForAgent(ctx context.Context, ended <-chan error, stop func(context.Context) error, log *logger.Logger) int {
+	for waiting := true; waiting; {
+		select {
+		case err := <-ended:
+			if errors.Is(err, grpcagent.ErrRevoked) {
+				log.Error("The hub no longer accepts this server; stopping for good. Re-enroll it with a new code.", "error", err)
+				return grpcagent.ExitRevoked
+			}
+			ended = nil
+		case <-ctx.Done():
+			waiting = false
+		}
+	}
+	log.Info("Shutdown signal received, starting graceful shutdown")
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if err := stop(shutdownCtx); err != nil {
+		log.Error("Error during shutdown", "error", err)
+		return 1
+	}
+	log.Info("Agent gracefully stopped")
+	return 0
+}

@@ -1,6 +1,8 @@
 package db_test
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -57,5 +59,65 @@ func TestOpenRejectsUnknownScheme(t *testing.T) {
 func TestOpenRejectsEmptySQLitePath(t *testing.T) {
 	if _, err := db.Open(dbtest.Log, "sqlite://"); err == nil {
 		t.Fatal("empty path accepted")
+	}
+}
+
+func TestHasUser(t *testing.T) {
+	ctx := dbtest.Ctx(t)
+	check := func(url string, want bool) {
+		t.Helper()
+		if got, err := db.HasUser(ctx, url); err != nil || got != want {
+			t.Errorf("HasUser = %v, %v, want %v", got, err, want)
+		}
+	}
+	check(dbtest.EmptyURL(t), false) // no tables yet
+	url := dbtest.URL(t)
+	check(url, false)
+	d, err := db.Open(dbtest.Log, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbtest.Exec(t, d, `INSERT INTO users (user_id, name) VALUES (?, 'A')`, dbtest.ID(1))
+	check(url, true) // while a server uses it: the row may be in the WAL only
+	if err := d.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	check(url, true)
+}
+
+// A command run as root must leave no file the service can't write later.
+func TestHasUserMakesNoFiles(t *testing.T) {
+	dir := t.TempDir()
+	url := "sqlite://" + filepath.Join(dir, "a", "wf.sqlite")
+	if got, err := db.HasUser(dbtest.Ctx(t), url); err != nil || got {
+		t.Errorf("no database: HasUser = %v, %v", got, err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Errorf("it made %v", entries)
+	}
+	d, err := db.Open(dbtest.Log, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.HasUser(dbtest.Ctx(t), url); err != nil {
+		t.Fatal(err)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(dir, "a")); len(entries) != 1 {
+		t.Errorf("files beside the database: %v", entries)
+	}
+}
+
+func TestHasUserErrors(t *testing.T) {
+	broken := filepath.Join(t.TempDir(), "wf.sqlite")
+	if err := os.WriteFile(broken, []byte(strings.Repeat("not a database ", 100)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, url := range []string{"", "mysql://u:s3cret@h/db", "sqlite://", "sqlite://" + broken} {
+		if _, err := db.HasUser(dbtest.Ctx(t), url); err == nil || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("%q: err = %v", url, err)
+		}
 	}
 }

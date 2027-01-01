@@ -29,9 +29,10 @@ web-build:
 # and winterflow-{agent,api,hub}-linux-{amd64,arm64,arm} (refs
 # winterflow/agent|api|hub), plus each asset's unit template and env example
 # from deploy/ship. ship writes SHA256SUMS and release.json itself. The
-# standalone binary embeds the standalone SPA (web/.env.production), the api
-# binary the distributed one, so the web is built twice in that order; hub
-# and agent embed nothing. Same flags as .goreleaser.yaml: static, -trimpath,
+# standalone and agent binaries are one program under two names
+# (internal/app/cli) and embed the standalone SPA (web/.env.production), the
+# api binary the distributed one, so the web is built twice in that order; the
+# hub embeds nothing. Same flags as .goreleaser.yaml: static, -trimpath,
 # GOARM=6, version through ldflags (without the leading v, like goreleaser's
 # {{ .Version }}).
 #

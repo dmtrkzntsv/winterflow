@@ -7,6 +7,8 @@ import (
 	"encoding/pem"
 	"fmt"
 	"os"
+
+	"winterflow/pkg/agentsig"
 )
 
 func loadECPrivateKey(path string) (*ecdsa.PrivateKey, error) {
@@ -15,12 +17,7 @@ func loadECPrivateKey(path string) (*ecdsa.PrivateKey, error) {
 		return nil, fmt.Errorf("read private key: %w", err)
 	}
 
-	block, _ := pem.Decode(data)
-	if block == nil {
-		return nil, fmt.Errorf("decode private key PEM")
-	}
-
-	key, err := x509.ParseECPrivateKey(block.Bytes)
+	key, err := agentsig.ParseKey(data)
 	if err != nil {
 		return nil, fmt.Errorf("parse EC private key: %w", err)
 	}
@@ -40,9 +37,9 @@ func SelfSigned(path string) bool {
 }
 
 // IsFor reports whether the certificate at path is for the key pub.
-func IsFor(path string, pub *ecdsa.PublicKey) bool {
+func IsFor(path string, pub *ecdsa.PublicKey) (bool, error) {
 	c, _, err := loadCertificate(path)
-	return err == nil && pub.Equal(c.PublicKey)
+	return err == nil && pub.Equal(c.PublicKey), err
 }
 
 func loadCertificate(path string) (*x509.Certificate, []byte, error) {

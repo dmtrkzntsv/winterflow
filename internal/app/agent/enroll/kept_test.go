@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -143,14 +144,19 @@ func TestEnrollWithTwoKeys(t *testing.T) {
 		"both open one": {setup: func(t *testing.T, dir string, current, kept *ecdsa.PublicKey) {
 			write(t, filepath.Join(dir, app), fmt.Sprintf(`{"variables":{"A":%q,"B":%q}}`, cryptotest.Encrypt(t, kept, "s"), cryptotest.Encrypt(t, current, "s")))
 		}, says: firstTime},
-		"nothing is stored": {setup: func(*testing.T, string, *ecdsa.PublicKey, *ecdsa.PublicKey) {}, says: firstTime},
 		"the certificate of the key in place was set aside last": {setup: func(t *testing.T, dir string, current, kept *ecdsa.PublicKey) {
 			write(t, filepath.Join(dir, anApp), "{}")
 			write(t, filepath.Join(dir, "agent.crt"+secondTime), certFor(t, filepath.Join(dir, "agent.key")))
 		}, says: firstTime},
-		"an app without secrets": {setup: func(t *testing.T, dir string, current, kept *ecdsa.PublicKey) {
-			write(t, filepath.Join(dir, anApp), "{}")
-		}, refused: "1 app"},
+		"in use, a secret of neither": {setup: func(t *testing.T, dir string, current, kept *ecdsa.PublicKey) {
+			write(t, filepath.Join(dir, app), fmt.Sprintf(`{"variables":{"A":%q}}`, cryptotest.Ciphertext(t, "s")))
+			write(t, filepath.Join(dir, "agent.crt"), certFor(t, filepath.Join(dir, "agent.key")))
+		}, says: "can't open 1 of 1 stored secret"},
+		"in use, the other opens a secret, not all can be read": {setup: func(t *testing.T, dir string, current, kept *ecdsa.PublicKey) {
+			write(t, filepath.Join(dir, app), fmt.Sprintf(`{"variables":{"A":%q}}`, cryptotest.Encrypt(t, kept, "s")))
+			write(t, filepath.Join(dir, "agent.crt"), certFor(t, filepath.Join(dir, "agent.key")))
+			write(t, filepath.Join(dir, "storages"), "")
+		}, says: "1 of them can be opened with"},
 		"a secret of neither": {setup: func(t *testing.T, dir string, current, kept *ecdsa.PublicKey) {
 			write(t, filepath.Join(dir, app), fmt.Sprintf(`{"variables":{"A":%q}}`, cryptotest.Ciphertext(t, "s")))
 		}, refused: "1 app"},
@@ -193,7 +199,7 @@ func TestEnrollWithTwoKeys(t *testing.T) {
 			if !current.Equal(askedFor(t, s)) {
 				t.Error("the certificate was asked for the other key")
 			}
-			if (tt.says != "") != strings.Contains(out.String(), firstTime) {
+			if (tt.says != "") != strings.Contains(out.String(), firstTime) || !strings.Contains(out.String(), tt.says) {
 				t.Errorf("output %q, want %q", &out, tt.says)
 			}
 		})
@@ -300,26 +306,166 @@ func TestEnrollOverASelfSignedCertificate(t *testing.T) {
 	}
 }
 
-// It may be the right one, so it is not passed over.
+// It may be the right one, so it is not passed over, unless the key in place
+// shows that it is right.
 func TestEnrollKeptKeyThatCantBeRead(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads everything")
 	}
-	for _, inPlace := range []bool{true, false} {
-		s, url := server(t, "claimed")
-		dir := t.TempDir()
-		makeKey(t, dir, firstTime, true)
-		if inPlace {
-			makeKey(t, dir, "", false)
-		}
-		kept := filepath.Join(dir, "agent.key"+firstTime)
-		if err := os.Chmod(kept, 0); err != nil {
+	for name, tt := range map[string]struct {
+		setup func(t *testing.T, dir string)
+		ok    bool
+	}{
+		"no key in place": {setup: func(*testing.T, string) {}},
+		"an older one can be read": {setup: func(t *testing.T, dir string) {
+			makeKey(t, dir, ".old-20261201T000000Z", true)
+		}},
+		"a key in place": {setup: func(t *testing.T, dir string) { makeKey(t, dir, "", false) }},
+		"a key in place that opens a secret": {setup: func(t *testing.T, dir string) {
+			storedSecrets["a storage"](t, dir, cryptotest.Encrypt(t, makeKey(t, dir, "", false), "secret"))
+		}, ok: true},
+		"a key in place that is in use": {setup: func(t *testing.T, dir string) { makeKey(t, dir, "", true) }, ok: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, url := server(t, "claimed")
+			dir := t.TempDir()
+			makeKey(t, dir, firstTime, true)
+			kept := filepath.Join(dir, "agent.key"+firstTime)
+			if err := os.Chmod(kept, 0); err != nil {
+				t.Fatal(err)
+			}
+			tt.setup(t, dir)
+			code, err := run(context.Background(), opts(url, dir, &bytes.Buffer{}))
+			if tt.ok {
+				if code != ExitOK || err != nil {
+					t.Errorf("code=%d err=%v", code, err)
+				}
+				return
+			}
+			if code != ExitError || err == nil || !strings.Contains(err.Error(), kept) || atomic.LoadInt32(&s.starts) != 0 {
+				t.Errorf("code=%d err=%v", code, err)
+			}
+		})
+	}
+}
+
+// A key that opens nothing is not called the right one.
+func TestEnrollWithoutTheKeyInUse(t *testing.T) {
+	dangling := func(t *testing.T, link string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		code, err := run(context.Background(), opts(url, dir, &bytes.Buffer{}))
-		if code != ExitError || err == nil || !strings.Contains(err.Error(), kept) || atomic.LoadInt32(&s.starts) != 0 {
-			t.Errorf("a key in place %v: code=%d err=%v", inPlace, code, err)
+		if err := os.Symlink(filepath.Join(t.TempDir(), "gone"), link); err != nil {
+			t.Fatal(err)
 		}
+	}
+	for name, tt := range map[string]struct {
+		two   bool // two keys were set aside, not one
+		setup func(t *testing.T, dir string)
+		// Refused, with the names of all keys and this, or taken back, saying this.
+		refused, says string
+	}{
+		"a secret of a lost key": {setup: func(t *testing.T, dir string) {
+			storedSecrets["an app's variable"](t, dir, cryptotest.Ciphertext(t, "s"))
+		}, refused: "does not open the secrets of 1 app"},
+		"a secret of a lost key, two others": {two: true, setup: func(t *testing.T, dir string) {
+			storedSecrets["a shared secret"](t, dir, cryptotest.Ciphertext(t, "s"))
+		}, refused: "1 shared secret"},
+		"the apps' disk is not there": {two: true, setup: func(t *testing.T, dir string) {
+			write(t, filepath.Join(dir, "apps-folder.mark"), "id\n")
+		}, refused: "The apps folder is missing"},
+		"the apps' disk is not there, one key": {setup: func(t *testing.T, dir string) {
+			write(t, filepath.Join(dir, "apps-folder.mark"), "id\n")
+		}, says: "The apps folder is missing"},
+		"the apps folder is a link to nothing": {two: true, setup: func(t *testing.T, dir string) {
+			dangling(t, filepath.Join(dir, "apps-data"))
+		}, refused: "apps-data"},
+		"the storages are a link to nothing": {two: true, setup: func(t *testing.T, dir string) {
+			dangling(t, filepath.Join(dir, "storages"))
+		}, refused: "storages"},
+		"the shared variables are in a link to nothing": {two: true, setup: func(t *testing.T, dir string) {
+			dangling(t, filepath.Join(dir, "vars"))
+		}, refused: "vars"},
+		"an app's secrets are a link to nothing": {two: true, setup: func(t *testing.T, dir string) {
+			dangling(t, filepath.Join(dir, "apps-data/a1/.winterflow/secrets.json"))
+		}, refused: "secrets.json"},
+		"the newer key is broken": {two: true, setup: func(t *testing.T, dir string) {
+			write(t, filepath.Join(dir, "agent.key"+secondTime), "x")
+		}, refused: secondTime + ": "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, url := server(t, "claimed")
+			dir := t.TempDir()
+			path := filepath.Join(dir, "agent.key")
+			names := []string{path + firstTime}
+			makeKey(t, dir, firstTime, true)
+			if tt.two {
+				makeKey(t, dir, secondTime, true)
+				names = append(names, path+secondTime)
+			}
+			tt.setup(t, dir)
+			var out bytes.Buffer
+			code, err := run(context.Background(), opts(url, dir, &out))
+			if tt.refused == "" {
+				if code != ExitOK || err != nil || !strings.Contains(out.String(), tt.says) || read(t, path) != read(t, names[0]) {
+					t.Errorf("code=%d err=%v:\n%s", code, err, &out)
+				}
+				return
+			}
+			if code != ExitError || err == nil || atomic.LoadInt32(&s.starts) != 0 {
+				t.Fatalf("code=%d err=%v:\n%s", code, err, &out)
+			}
+			for _, want := range append(names, tt.refused, "--new-key") {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q, want %q", err, want)
+				}
+			}
+			if _, err := os.Lstat(path); err == nil {
+				t.Error("a key was put there")
+			}
+		})
+	}
+}
+
+// Nothing stored tells the keys apart, so the one that was enrolled is right
+// and the one a failed re-enrollment left is not.
+func TestEnrollPutsBackTheKeyInUse(t *testing.T) {
+	for name, files := range map[string]string{"nothing is stored": "x", "an app without secrets": anApp} {
+		t.Run(name, func(t *testing.T) {
+			s, url := server(t, "claimed")
+			dir := t.TempDir()
+			kept := makeKey(t, dir, firstTime, true)
+			makeKey(t, dir, "", false)
+			path := filepath.Join(dir, "agent.key")
+			leftover := read(t, path)
+			write(t, filepath.Join(dir, files), "{}")
+			if code, err := run(context.Background(), opts(url, dir, &bytes.Buffer{})); code != ExitOK || err != nil {
+				t.Fatalf("code=%d err=%v", code, err)
+			}
+			if !kept.Equal(askedFor(t, s)) || read(t, path) != read(t, path+firstTime) {
+				t.Error("the key that was in use is not back")
+			}
+			if all, _ := filepath.Glob(path + ".old-*"); len(all) != 2 || read(t, all[1]) != leftover {
+				t.Errorf("the other key was not kept: %v", all)
+			}
+		})
+	}
+}
+
+// The user can't see otherwise that the key and the secrets don't belong
+// together.
+func TestEnrollSaysWhatTheKeyDoesNotOpen(t *testing.T) {
+	_, url := server(t, "claimed")
+	dir := t.TempDir()
+	makeKey(t, dir, "", false)
+	storedSecrets["a storage"](t, dir, cryptotest.Ciphertext(t, "s"))
+	var out bytes.Buffer
+	if code, err := run(context.Background(), opts(url, dir, &out)); code != ExitOK || err != nil {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if !strings.Contains(out.String(), "can't open 1 of 1 stored secret") {
+		t.Errorf("output:\n%s", &out)
 	}
 }
 
@@ -381,6 +527,103 @@ func TestReadKeptOwner(t *testing.T) {
 		}
 		if raw, err := readKept(path); (err == nil) != tt.ok || tt.ok && string(raw) != "key" {
 			t.Errorf("file of %d in a folder of %d: %q, %v", tt.file, tt.folder, raw, err)
+		}
+	}
+}
+
+// The table of what is done with which keys, then all combinations against the
+// rules that must hold in each.
+func TestDecide(t *testing.T) {
+	const opens, none, unreadable = keyOpens, keyOpensNone, keyUnreadable
+	type data struct{ stored, secrets, allRead bool }
+	nothing, noSecrets, secrets := data{false, false, true}, data{true, false, true}, data{true, true, true}
+	unread, unreadSecrets := data{false, false, false}, data{true, true, false}
+	for _, tt := range []struct {
+		name    string
+		inPlace keyState
+		kept    []keyState
+		data    data
+		want    decision
+		n       int
+	}{
+		{"broken", keyUnreadable, []keyState{opens}, secrets, refuse, 0},
+		{"opens", keyOpens, nil, secrets, useInPlace, 0},
+		{"opens, one opens too", keyOpens, []keyState{opens}, secrets, useInPlace, 0},
+		{"opens, one can't be read", keyOpens, []keyState{unreadable}, unreadSecrets, useInPlace, 0},
+
+		{"opens none, alone", keyOpensNone, nil, secrets, useInPlace, 0},
+		{"opens none, one opens", keyOpensNone, []keyState{opens}, secrets, takeBack, 0},
+		{"opens none, the older opens", keyOpensNone, []keyState{none, opens}, secrets, takeBack, 1},
+		{"opens none, nobody does", keyOpensNone, []keyState{none}, secrets, refuse, 0},
+		{"opens none, nothing stored", keyOpensNone, []keyState{none, none}, nothing, takeBack, 0},
+		{"opens none, no secrets", keyOpensNone, []keyState{none}, noSecrets, takeBack, 0},
+		{"opens none, not all read", keyOpensNone, []keyState{none}, unread, refuse, 0},
+		{"opens none, one opens, not all read", keyOpensNone, []keyState{opens}, unreadSecrets, refuse, 0},
+
+		{"in use, one opens", keyInUse, []keyState{opens}, secrets, takeBack, 0},
+		{"in use, one opens, not all read", keyInUse, []keyState{opens}, unreadSecrets, useInPlace, 0},
+		{"in use, nobody opens", keyInUse, []keyState{none}, secrets, useInPlace, 0},
+		{"in use, no secrets", keyInUse, []keyState{none}, noSecrets, useInPlace, 0},
+		{"in use, one can't be read", keyInUse, []keyState{unreadable}, unread, useInPlace, 0},
+
+		{"missing, nothing stored", keyMissing, nil, nothing, makeNew, 0},
+		{"missing, an app without secrets", keyMissing, nil, noSecrets, refuse, 0},
+		{"missing, secrets", keyMissing, nil, secrets, refuse, 0},
+		{"missing, not all read", keyMissing, nil, unread, refuse, 0},
+		{"missing, one, no secrets", keyMissing, []keyState{none}, noSecrets, takeBack, 0},
+		{"missing, several, nothing stored", keyMissing, []keyState{none, none}, nothing, takeBack, 0},
+		{"missing, the older opens", keyMissing, []keyState{none, opens}, secrets, takeBack, 1},
+		{"missing, nobody opens", keyMissing, []keyState{none}, secrets, refuse, 0},
+		{"missing, one, not all read", keyMissing, []keyState{none}, unread, takeBack, 0},
+		{"missing, one opens none, not all read", keyMissing, []keyState{none}, unreadSecrets, refuse, 0},
+		{"missing, several, not all read", keyMissing, []keyState{none, none}, unread, refuse, 0},
+		{"missing, the newest opens, not all read", keyMissing, []keyState{opens, none}, unreadSecrets, takeBack, 0},
+		{"missing, the older opens, not all read", keyMissing, []keyState{none, opens}, unreadSecrets, refuse, 0},
+		{"missing, one that can't be read", keyMissing, []keyState{unreadable}, unread, refuse, 0},
+		{"missing, the newest can't be read", keyMissing, []keyState{unreadable, none}, unread, refuse, 0},
+	} {
+		got, n := decide(keyFacts{tt.inPlace, tt.kept, tt.data.stored, tt.data.secrets, tt.data.allRead})
+		if got != tt.want || n != tt.n {
+			t.Errorf("%s: %v %d, want %v %d", tt.name, got, n, tt.want, tt.n)
+		}
+	}
+
+	lists := [][]keyState{nil}
+	states := []keyState{opens, none, unreadable}
+	for _, a := range states {
+		lists = append(lists, []keyState{a})
+		for _, b := range states {
+			lists = append(lists, []keyState{a, b})
+		}
+	}
+	for _, inPlace := range []keyState{keyMissing, keyUnreadable, keyOpens, keyInUse, keyOpensNone} {
+		for _, kept := range lists {
+			for bits := range 8 {
+				f := keyFacts{inPlace, kept, bits&1 != 0, bits&2 != 0, bits&4 != 0}
+				opensOne := inPlace == keyOpens || slices.Contains(kept, opens)
+				if f.secrets && !f.stored || opensOne && !f.secrets || f.allRead && slices.Contains(kept, unreadable) {
+					continue // can't be
+				}
+				got, n := decide(f)
+				bad := ""
+				switch {
+				case inPlace == keyUnreadable && got != refuse:
+					bad = "a broken key is not refused"
+				case inPlace == keyOpens && got != useInPlace:
+					bad = "a key that opens a secret is not used"
+				case got == useInPlace && inPlace == keyMissing:
+					bad = "there is no key in place"
+				case got == makeNew && (inPlace != keyMissing || len(kept) > 0 || f.stored || f.secrets || !f.allRead):
+					bad = "a new key where there may be an old one or secrets"
+				case got == takeBack && kept[n] == keyUnreadable:
+					bad = "a key that can't be read is taken back"
+				case got == takeBack && kept[n] == keyOpensNone && !(!f.secrets && (f.allRead || len(kept) == 1)):
+					bad = "a key that opens nothing is called right"
+				}
+				if bad != "" {
+					t.Errorf("%+v: %v %d: %s", f, got, n, bad)
+				}
+			}
 		}
 	}
 }

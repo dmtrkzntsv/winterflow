@@ -17,6 +17,7 @@ import (
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/sqlite"
 	grpcagent "winterflow/internal/infra/transport/grpc/agent"
+	"winterflow/pkg/cert"
 	"winterflow/pkg/config"
 
 	"github.com/joho/godotenv"
@@ -134,11 +135,17 @@ func newConfig(p Program) (*config.ServerConfig, error) {
 
 // prepareConnect finds the agent's data folder for `connect` when args name
 // none, and refuses, saying why, when it can't be known, or on a standalone
-// that has apps or users, which connecting would leave behind.
+// that has apps or users, which connecting would leave behind. So it also
+// refuses a certificate folder that may be such a standalone's.
 func prepareConnect(p Program, args []string, stderr io.Writer) (dataDir string, ok bool) {
-	dataDir, err := enroll.DataDir(args)
+	certDir, dataDir, err := enroll.Folders(args)
 	if err != nil {
 		return "", true // help or a wrong flag: enroll says so and changes nothing
+	}
+	if p.Connected && certDir != "" && cert.SelfSigned(filepath.Join(certDir, cert.AgentCertFile)) {
+		// An agent's comes from the control plane.
+		fmt.Fprintf(stderr, "%s has the certificate of a standalone Winterflow. Connect that server with: winterflow connect\n", certDir)
+		return "", false
 	}
 	if p.Connected && dataDir != "" {
 		return dataDir, true // how the installers call it
@@ -166,10 +173,32 @@ func prepareConnect(p Program, args []string, stderr io.Writer) (dataDir string,
 		fmt.Fprintln(stderr, "Connecting a server that is already in use is not available yet.")
 		return "", false
 	}
-	if dataDir == "" {
-		dataDir = configured
+	if dataDir != "" {
+		return dataDir, true
 	}
-	return dataDir, true
+	// Enroll reports a missing --cert-dir.
+	if want := os.Getenv("HUB_CERT_DIR"); certDir != "" && !sameFolder(certDir, want) {
+		if want == "" {
+			want = "not set"
+		}
+		fmt.Fprintf(stderr, "%s is not the certificate folder in this server's settings (HUB_CERT_DIR: %s). Use that one, or name the server's data folder with --data-dir too.\n", certDir, want)
+		return "", false
+	}
+	return configured, true
+}
+
+// sameFolder reports whether a and b are one folder, there or not yet.
+func sameFolder(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if fa, err := os.Stat(a); err == nil {
+		fb, err := os.Stat(b)
+		return err == nil && os.SameFile(fa, fb)
+	}
+	a, errA := filepath.Abs(a)
+	b, errB := filepath.Abs(b)
+	return errA == nil && errB == nil && a == b
 }
 
 // loadServiceEnv loads the settings as the server's service has them, whatever

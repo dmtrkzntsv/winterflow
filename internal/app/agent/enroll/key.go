@@ -42,8 +42,9 @@ type agentKey struct {
 	replace bool
 }
 
-// chooseKey is the key in the certificate folder, or a new one where nothing
-// needs the old, or the user gives it up with --new-key. It changes nothing.
+// chooseKey is the key that opens what is stored here, or a new one where
+// there is nothing, or the user gives the old one up with --new-key. It
+// changes nothing.
 func chooseKey(ctx context.Context, o options) (agentKey, error) {
 	path := filepath.Join(o.certDir, "agent.key")
 	// Lstat: a link whose disk is not mounted is a key too.
@@ -52,47 +53,24 @@ func chooseKey(ctx context.Context, o options) (agentKey, error) {
 	if err != nil && !missing {
 		return agentKey{}, err
 	}
-	if !missing && !o.newKey {
-		key, err := loadKey(path)
-		if errors.Is(err, fs.ErrPermission) {
-			return agentKey{}, fmt.Errorf("%s can't be read: permission denied. Run this as the user that owns it", path)
-		}
-		if err != nil {
-			return agentKey{}, fmt.Errorf("%s can't be used: %w. It opens the secrets stored on this server, so it is not replaced. %s%s", path, err, oldKeyHint(path), newKeyHint)
-		}
-		return rightKey(o, path, key)
-	}
-	stored, err := sealedData(o)
 	if !o.newKey {
-		kept, kerr := keptKeys(path)
-		if kerr != nil {
-			return agentKey{}, kerr
-		}
-		if k := stored.pick(kept); k != nil {
-			return useKept(path, k, false), nil
-		}
-		if len(kept) > 0 {
-			return useKept(path, &kept[0], false), nil // the last one in use
-		}
+		return rightKey(o, path, missing)
 	}
+	stored := sealedData(o)
 	lost := stored.what
-	if !o.newKey {
-		switch {
-		case err != nil:
-			return agentKey{}, fmt.Errorf("%s is missing, and whether this server has secrets that only it opens can't be checked: %w %s%s", path, err, oldKeyHint(path), newKeyHint)
-		case lost != "":
-			return agentKey{}, fmt.Errorf("%s is missing. Only that key opens %s. %s%s", path, lost, oldKeyHint(path), newKeyHint)
-		}
-	} else if !missing || lost != "" || err != nil {
-		if err != nil {
-			lost = "the secrets stored on this server"
-		}
+	if stored.unread != nil {
+		lost = allSecrets
+	}
+	if !missing || lost != "" {
 		if err := confirmNewKey(ctx, o, lost); err != nil {
 			return agentKey{}, err
 		}
 	}
 	return newAgentKey(path)
 }
+
+// allSecrets are the stored secrets where it isn't known which there are.
+const allSecrets = "the secrets stored on this server"
 
 const newKeyHint = "to go on without those secrets, run this again with --new-key (install-agent.sh: --reenroll --new-key)."
 
@@ -264,45 +242,48 @@ func setAside(path string, now time.Time) (string, error) {
 type sealed struct {
 	what  string   // in words, "" for nothing
 	texts []string // the ciphertexts that could be read
-	// unread says why there may be more of them.
+	// unread says why there may be more of it.
 	unread error
 }
 
-// sealedData finds what is stored on the server that only its key opens.
+// sealedData finds what is stored on the server that only its key opens. What
+// can't be read is in unread, never left out.
 // Registry passwords and the keys of uploaded certificates are sealed only on
 // their way here, and the cloud sends the tunnel's token again.
-func sealedData(o options) (sealed, error) {
+func sealedData(o options) sealed {
 	// appsfolder finds the apps and their marks through the configuration.
 	_ = os.Setenv("AGENT_DATA_DIR", o.dataDir)
 	_ = os.Setenv("HUB_CERT_DIR", o.certDir)
-	var found sealed
 	cfg := config.NewServerConfig("connected")
-	apps, err := appsfolder.Read(cfg)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return found, err
+	storesDir := filepath.Join(o.dataDir, "storages")
+
+	apps, appsErr := appsfolder.Read(cfg)
+	if errors.Is(appsErr, fs.ErrNotExist) {
+		appsErr = notThere(cfg.GetAppsDataDir())
 	}
+	stores, unreadable, storesErr := storages.NewRegistry(storesDir).ListPartial()
+	if storesErr == nil {
+		storesErr = notThere(storesDir)
+	}
+	if len(unreadable) > 0 {
+		storesErr = errors.Join(storesErr, fmt.Errorf("storages that can't be read: %s", strings.Join(unreadable, ", ")))
+	}
+	shared, sharedErr := sharedSecrets(filepath.Join(o.dataDir, "vars", "snapshot.json"))
+
+	found := sealed{unread: errors.Join(appsErr, storesErr, sharedErr)}
 	for _, app := range apps.Apps {
 		texts, err := appSecrets(filepath.Join(cfg.GetAppsDataDir(), app.Name(), ".winterflow", "secrets.json"))
 		found.texts = append(found.texts, texts...)
 		found.unread = errors.Join(found.unread, err)
-	}
-	stores, unreadable, err := storages.NewRegistry(filepath.Join(o.dataDir, "storages")).ListPartial()
-	if err != nil {
-		return found, err
 	}
 	for _, s := range stores {
 		if s.S3 != nil {
 			found.texts = append(found.texts, s.S3.SecretAccessKey)
 		}
 	}
-	if len(unreadable) > 0 {
-		found.unread = errors.Join(found.unread, fmt.Errorf("storages that can't be read: %s", strings.Join(unreadable, ", ")))
-	}
-	shared, err := sharedSecrets(filepath.Join(o.dataDir, "vars", "snapshot.json"))
-	if err != nil {
-		return found, err
-	}
 	found.texts = append(found.texts, shared...)
+	found.texts = slices.DeleteFunc(found.texts, func(text string) bool { return text == "" })
+
 	var words []string
 	if n := len(apps.Apps); n > 0 {
 		words = append(words, "the secrets of "+plural(n, "app", "apps"))
@@ -313,11 +294,35 @@ func sealedData(o options) (sealed, error) {
 	if n := len(shared); n > 0 {
 		words = append(words, plural(n, "shared secret", "shared secrets"))
 	}
-	found.what = strings.Join(words, "")
-	if n := len(words); n > 1 {
-		found.what = strings.Join(words[:n-1], ", ") + " and " + words[n-1]
+	found.what = inWords(words)
+	return found
+}
+
+// inWords is "a, b and c".
+func inWords(items []string) string {
+	n := len(items)
+	if n < 2 {
+		return strings.Join(items, "")
 	}
-	return found, nil
+	return strings.Join(items[:n-1], ", ") + " and " + items[n-1]
+}
+
+// notThere is nil when path exists, or nothing says that it should: an error
+// means that it is, or is below, a link to something that is not there, such
+// as a disk that is not mounted.
+func notThere(path string) error {
+	for {
+		_, err := os.Lstat(path)
+		if err == nil {
+			_, err = os.Stat(path)
+			return err
+		}
+		if up := filepath.Dir(path); errors.Is(err, fs.ErrNotExist) && up != path {
+			path = up
+			continue
+		}
+		return err
+	}
 }
 
 // appSecrets are the ciphertexts in an app's secrets.json.
@@ -332,10 +337,7 @@ func appSecrets(path string) ([]string, error) {
 	}
 	texts := slices.Collect(maps.Values(stored.Variables))
 	texts = slices.AppendSeq(texts, maps.Values(stored.Files))
-	if stored.SourceToken != "" {
-		texts = append(texts, stored.SourceToken)
-	}
-	return texts, nil
+	return append(texts, stored.SourceToken), nil
 }
 
 // sharedSecrets are the organization's and the server's secrets in the agent's
@@ -358,7 +360,7 @@ func sharedSecrets(path string) ([]string, error) {
 func readJSON(path string, v any) error {
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return notThere(path)
 	}
 	if err != nil {
 		return err

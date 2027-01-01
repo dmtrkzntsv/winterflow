@@ -25,7 +25,7 @@ import (
 type keptKey struct {
 	path string
 	pem  []byte
-	key  *ecdsa.PrivateKey
+	key  *ecdsa.PrivateKey // nil when it, or its certificate, can't be read
 }
 
 // keptFiles are the files set aside under base's name, the newest first: the
@@ -44,29 +44,44 @@ func keptFiles(base string) ([]string, error) {
 	return kept, err
 }
 
-// keptKeys are the keys set aside beside path, the last one in use first.
-func keptKeys(path string) ([]keptKey, error) {
-	files, err := keptFiles(path)
-	if err != nil {
-		return nil, err
-	}
+// keptKeys are the keys set aside beside path, the last one in use first. Each
+// is there once, and not when it is the one in place. One that can't be read
+// may be the right one, so it is there too, and the error says why.
+func keptKeys(path string, inPlace *ecdsa.PrivateKey) ([]keptKey, error) {
+	files, unread := keptFiles(path)
 	var kept []keptKey
 	for _, file := range files {
 		crt := certBeside(path, strings.TrimPrefix(file, path))
 		if _, err := os.Lstat(crt); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		raw, err := readKept(file)
+		k, belongs, err := readPair(file, crt)
 		if err != nil {
-			return nil, err // it may be the one
-		}
-		key, err := parseKey(raw)
-		if err != nil || !cert.IsFor(crt, &key.PublicKey) {
+			unread = errors.Join(unread, err)
+			kept = append(kept, keptKey{path: file})
 			continue
 		}
-		kept = append(kept, keptKey{file, raw, key})
+		known := inPlace != nil && k.key.Equal(inPlace) ||
+			slices.ContainsFunc(kept, func(other keptKey) bool { return other.key != nil && other.key.Equal(k.key) })
+		if belongs && !known {
+			kept = append(kept, k)
+		}
 	}
-	return kept, nil
+	return kept, unread
+}
+
+// readPair reads a key that was set aside, and whether crt is for it.
+func readPair(file, crt string) (k keptKey, belongs bool, err error) {
+	raw, err := readKept(file)
+	if err != nil {
+		return k, false, err
+	}
+	key, err := parseKey(raw)
+	if err != nil {
+		return k, false, fmt.Errorf("%s: %w", file, err)
+	}
+	belongs, err = cert.IsFor(crt, &key.PublicKey)
+	return keptKey{file, raw, key}, belongs, err
 }
 
 // uidOf is a variable for the tests, which can't give files away.
@@ -106,74 +121,218 @@ func certBeside(path, suffix string) string {
 	return filepath.Join(filepath.Dir(path), "agent.crt"+suffix)
 }
 
-// openedBy reports whether the key opens a stored secret.
-func (s sealed) openedBy(key *ecdsa.PrivateKey) bool {
-	return slices.ContainsFunc(s.texts, func(text string) bool {
-		_, err := crypto.Decrypt(key, text)
-		return err == nil
-	})
-}
-
-// pick is the kept key that opens a stored secret, the last one in use first;
-// nil when none does.
-func (s sealed) pick(kept []keptKey) *keptKey {
-	for i := range kept {
-		if s.openedBy(kept[i].key) {
-			return &kept[i]
+// openedBy counts the stored secrets that the key opens.
+func (s sealed) openedBy(key *ecdsa.PrivateKey) int {
+	n := 0
+	for _, text := range s.texts {
+		if _, err := crypto.Decrypt(key, text); err == nil {
+			n++
 		}
 	}
-	return nil
+	return n
 }
 
-// useKept is a key that was set aside, for the place of agent.key.
-func useKept(path string, k *keptKey, replace bool) agentKey {
-	return agentKey{path: path, key: k.key, kept: k, replace: replace}
+// keyState is what is known about a key.
+type keyState int
+
+const (
+	keyMissing    keyState = iota
+	keyUnreadable          // or broken
+	keyOpens               // it opens a stored secret
+	keyInUse               // opens none, but the last certificate is for it
+	keyOpensNone
+)
+
+// keyFacts is what decides which key to use.
+type keyFacts struct {
+	inPlace keyState
+	// kept are the keys that were in use and set aside, the last one first:
+	// keyUnreadable, keyOpens or keyOpensNone.
+	kept    []keyState
+	stored  bool // there is data that may hold secrets
+	secrets bool // there are ciphertexts
+	allRead bool // the data and the kept keys
 }
 
-// rightKey is the key in place, or the one that was set aside for it. The
-// installers of older releases made another key before they showed a code: when
-// nobody entered it, that one stayed, and it opens nothing. Only a secret that
-// opens, or a certificate, tells the two apart.
-func rightKey(o options, path string, key *ecdsa.PrivateKey) (agentKey, error) {
-	current := agentKey{path: path, key: key}
-	if cert.IsFor(certBeside(path, ""), &key.PublicKey) {
-		return current, nil // a standalone's: in use until now
+type decision int
+
+const (
+	refuse decision = iota
+	useInPlace
+	makeNew
+	takeBack // the kept key with the number answered
+)
+
+// decide says which key to ask a certificate for. Installers of older releases
+// set the key aside and made another before they showed a code. When nobody
+// entered it, that one stayed, and it opens nothing. So a key is right when it
+// opens a secret. Where no secret exists, the last one that was enrolled is.
+// What could not be read speaks for no key: then the user has to tell.
+func decide(f keyFacts) (decision, int) {
+	opens := slices.Index(f.kept, keyOpens)
+	switch {
+	case f.inPlace == keyUnreadable:
+		return refuse, 0
+	case f.inPlace == keyOpens:
+		return useInPlace, 0
+	case len(f.kept) == 0 && f.inPlace != keyMissing:
+		return useInPlace, 0 // no other to choose
+	case len(f.kept) == 0 && !f.stored && !f.secrets && f.allRead:
+		return makeNew, 0
+	case len(f.kept) == 0:
+		return refuse, 0
+	case f.allRead && opens >= 0:
+		return takeBack, opens
+	case f.inPlace == keyInUse:
+		return useInPlace, 0
+	case f.allRead && !f.secrets:
+		return takeBack, 0
+	case f.inPlace == keyMissing && opens == 0:
+		return takeBack, 0
+	case f.inPlace == keyMissing && len(f.kept) == 1 && f.kept[0] == keyOpensNone && !f.secrets:
+		return takeBack, 0
 	}
-	kept, err := keptKeys(path)
-	if err != nil {
-		return agentKey{}, err
+	return refuse, 0
+}
+
+// rightKey finds the key to use and says what the user should know about it.
+func rightKey(o options, path string, missing bool) (agentKey, error) {
+	var key *ecdsa.PrivateKey
+	var keyErr error
+	if !missing {
+		key, keyErr = loadKey(path)
 	}
-	others := slices.DeleteFunc(kept, func(k keptKey) bool { return k.key.PublicKey.Equal(&key.PublicKey) })
-	if len(others) == 0 {
-		return current, nil
+	stored := sealedData(o)
+	kept, err := keptKeys(path, key)
+	stored.unread = errors.Join(stored.unread, err)
+
+	facts := keyFacts{stored: stored.what != "", secrets: len(stored.texts) > 0, allRead: stored.unread == nil}
+	switch {
+	case missing:
+		facts.inPlace = keyMissing
+	case keyErr != nil:
+		facts.inPlace = keyUnreadable
+	case stored.openedBy(key) > 0:
+		facts.inPlace = keyOpens
+	case inUse(path, key):
+		facts.inPlace = keyInUse
+	default:
+		facts.inPlace = keyOpensNone
 	}
-	stored, err := sealedData(o)
-	other := stored.pick(others)
-	if stored.openedBy(key) {
-		if other != nil {
-			fmt.Fprintf(o.out, "Using the key %s. Some of the stored secrets open only with %s.\n", path, other.path)
+	for _, k := range kept {
+		state := keyOpensNone
+		if k.key == nil {
+			state = keyUnreadable
+		} else if stored.openedBy(k.key) > 0 {
+			state = keyOpens
 		}
-		return current, nil
+		facts.kept = append(facts.kept, state)
 	}
-	err = errors.Join(err, stored.unread)
-	if other != nil && err == nil {
-		return useKept(path, other, true), nil
-	}
-	if last, lerr := lastCertificate(path); lerr == nil && cert.IsFor(last, &key.PublicKey) {
-		fmt.Fprintf(o.out, "Using the key %s, the last one in use. An earlier one is kept in %s.\n", path, others[0].path)
-		return current, nil
+
+	verdict, n := decide(facts)
+	switch verdict {
+	case useInPlace:
+		if facts.inPlace == keyInUse && len(kept) > 0 {
+			fmt.Fprintf(o.out, "Using the key %s, the last one in use. An earlier one is kept in %s.\n", path, kept[0].path)
+		}
+		stored.sayUnopened(o, path, key, kept)
+		return agentKey{path: path, key: key}, nil
+	case makeNew:
+		return newAgentKey(path)
+	case takeBack:
+		k := &kept[n]
+		if stored.unread != nil {
+			fmt.Fprintf(o.out, "Whether %s opens all the secrets stored on this server can't be checked: %v\n", k.path, stored.unread)
+		}
+		stored.sayUnopened(o, k.path, k.key, kept)
+		return agentKey{path: path, key: k.key, kept: k, replace: !missing}, nil
 	}
 	switch {
-	case err != nil:
-		return agentKey{}, fmt.Errorf("%s and %s are different keys, and which one opens the secrets stored on this server can't be told: %w. %s", path, others[0].path, err, twoKeysHint)
-	case stored.what == "":
-		fmt.Fprintf(o.out, "Using the key %s. No stored secret needs the earlier one, kept in %s.\n", path, others[0].path)
-		return current, nil
+	case errors.Is(keyErr, fs.ErrPermission):
+		return agentKey{}, fmt.Errorf("%s can't be read: permission denied. Run this as the user that owns it", path)
+	case keyErr != nil:
+		return agentKey{}, fmt.Errorf("%s can't be used: %w. It opens the secrets stored on this server, so it is not replaced. %s%s", path, keyErr, oldKeyHint(path), newKeyHint)
 	}
-	return agentKey{}, fmt.Errorf("%s and %s are different keys, and which one opens %s can't be told. %s", path, others[0].path, stored.what, twoKeysHint)
+	return agentKey{}, stored.refusal(path, missing, kept)
 }
 
-const twoKeysHint = "Keep the right one as agent.key, move the other to another folder and run this again; or, " + newKeyHint
+// sayUnopened says how many of the secrets the key in file does not open, and
+// which of the others opens some of them.
+func (s sealed) sayUnopened(o options, file string, key *ecdsa.PrivateKey, others []keptKey) {
+	rest := sealed{}
+	for _, text := range s.texts {
+		if _, err := crypto.Decrypt(key, text); err != nil {
+			rest.texts = append(rest.texts, text)
+		}
+	}
+	if len(rest.texts) == 0 {
+		return
+	}
+	fmt.Fprintf(o.out, "The key %s can't open %d of %s.", file, len(rest.texts), plural(len(s.texts), "stored secret", "stored secrets"))
+	for _, k := range others {
+		if k.key == nil {
+			continue
+		}
+		if n := rest.openedBy(k.key); n > 0 {
+			fmt.Fprintf(o.out, " %d of them can be opened with %s.", n, k.path)
+		}
+	}
+	fmt.Fprintln(o.out)
+}
+
+// refusal says why no key can be taken, and what to do.
+func (s sealed) refusal(path string, missing bool, kept []keptKey) error {
+	what := s.what
+	if what == "" {
+		what = allSecrets
+	}
+	if len(kept) == 0 {
+		if s.what == "" {
+			return fmt.Errorf("%s is missing, and whether this server has secrets that only it opens can't be checked: %w %s%s", path, s.unread, oldKeyHint(path), newKeyHint)
+		}
+		if s.unread != nil {
+			what += fmt.Sprintf(" (and not everything can be read: %v)", s.unread)
+		}
+		return fmt.Errorf("%s is missing. Only that key opens %s. %s%s", path, what, oldKeyHint(path), newKeyHint)
+	}
+	var files []string
+	start, hint := "", "Keep the right one as agent.key, move any other to another folder and run this again; or, "+newKeyHint
+	if missing {
+		start, hint = path+" is missing. ", "Rename the right one to agent.key, move any other to another folder and run this again; or, "+newKeyHint
+	} else {
+		files = append(files, path)
+	}
+	for _, k := range kept {
+		files = append(files, k.path)
+	}
+	names := inWords(files)
+	if s.unread != nil {
+		hint = "Mend that and run this again, or tell the keys apart yourself. " + hint
+	}
+	switch {
+	case s.unread != nil && len(files) == 1:
+		return fmt.Errorf("%sWhether %s opens %s can't be told (%w). %s", start, names, what, s.unread, hint)
+	case s.unread != nil:
+		return fmt.Errorf("%sWhich of %s opens %s can't be told (%w). %s", start, names, what, s.unread, hint)
+	case len(files) == 1:
+		return fmt.Errorf("%s%s does not open %s. %s", start, names, what, hint)
+	}
+	return fmt.Errorf("%sNone of %s opens %s. %s", start, names, what, hint)
+}
+
+// inUse reports whether the last certificate is for the key: the one in place,
+// which a standalone signed itself, or the one that was set aside last.
+func inUse(path string, key *ecdsa.PrivateKey) bool {
+	if ok, _ := cert.IsFor(certBeside(path, ""), &key.PublicKey); ok {
+		return true
+	}
+	last, err := lastCertificate(path)
+	if err != nil {
+		return false
+	}
+	ok, _ := cert.IsFor(last, &key.PublicKey)
+	return ok
+}
 
 // lastCertificate is the certificate that was set aside last.
 func lastCertificate(path string) (string, error) {

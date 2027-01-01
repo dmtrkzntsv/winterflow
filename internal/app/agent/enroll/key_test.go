@@ -150,16 +150,17 @@ func TestEnrollWithoutTheKeyOfStoredData(t *testing.T) {
 		want  string
 	}{
 		"an app":    {map[string]string{anApp: "{}"}, "the secrets of 1 app."},
-		"a storage": {map[string]string{aStorage: "{}"}, "the secrets of 1 storage."},
+		"a storage": {map[string]string{aStorage: "{}"}, "the secrets of 1 storage"},
 		"shared secrets": {map[string]string{sharedVars: `{"org":[{"name":"A","is_secret":true,"ciphertext":"x"},{"name":"B","value":"v"}],
 			"server":[{"name":"C","is_secret":true,"ciphertext":"x"},{"name":"D","is_secret":true}]}`}, "2 shared secrets."},
 		"all": {map[string]string{anApp: "{}", "apps-data/b2/x": "", aStorage: "{}",
-			sharedVars: `{"org":[{"name":"A","is_secret":true,"ciphertext":"x"}]}`}, "the secrets of 2 apps, the secrets of 1 storage and 1 shared secret."},
+			sharedVars: `{"org":[{"name":"A","is_secret":true,"ciphertext":"x"}]}`}, "the secrets of 2 apps, the secrets of 1 storage and 1 shared secret"},
 		"an installer set it aside": {map[string]string{anApp: "{}", "agent.key.old-20270101T000000Z": "x",
 			"agent.key.old-20270102T000000Z": "x"}, "agent.key.old-20270102T000000Z"},
-		"the apps' disk is not there": {map[string]string{"apps-folder.mark": "id\n"}, "The apps folder is missing"},
-		"storages that can't be read": {map[string]string{"storages": ""}, "can't be checked"},
-		"broken shared variables":     {map[string]string{sharedVars: "x"}, "can't be checked"},
+		"the apps' disk is not there":             {map[string]string{"apps-folder.mark": "id\n"}, "The apps folder is missing"},
+		"an app, and storages that can't be read": {map[string]string{anApp: "{}", "storages": ""}, "read storages"},
+		"storages that can't be read":             {map[string]string{"storages": ""}, "can't be checked"},
+		"broken shared variables":                 {map[string]string{sharedVars: "x"}, "can't be checked"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, url := server(t, "claimed")

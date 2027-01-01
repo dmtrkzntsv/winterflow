@@ -106,12 +106,12 @@ func newFlags(o *options, stderr io.Writer) *flag.FlagSet {
 	return fs
 }
 
-// DataDir is the --data-dir that args give, "" for none. An error means that
-// Main would refuse args or only print its help.
-func DataDir(args []string) (string, error) {
+// Folders are the --cert-dir and the --data-dir that args give, "" for none.
+// An error means that Main would refuse args or only print its help.
+func Folders(args []string) (certDir, dataDir string, err error) {
 	o := options{}
-	err := newFlags(&o, io.Discard).Parse(args)
-	return o.dataDir, err
+	err = newFlags(&o, io.Discard).Parse(args)
+	return o.certDir, o.dataDir, err
 }
 
 func checkURL(raw string) (string, error) {

@@ -310,9 +310,11 @@ secrets again. An old key that is still there is kept as
 Installers of earlier releases moved the key aside when they re-enrolled, and
 made another one before they showed a code. Enrolling finds the right key among
 `agent.key` and the ones set aside with their certificate: the one that opens a
-stored secret. It puts that key back and says so. When it can't tell, it stops
-and names both files: keep the right one as `agent.key` and move the other out
-of the folder.
+stored secret or, when no secret is stored, the last one that was enrolled. It
+puts that key back and says so. When it can't tell, because no key opens the
+secrets or not everything can be read (a disk that is not mounted), it stops and
+names the files: keep the right one as `agent.key` and move the others out of
+the folder.
 
 Earlier releases also replace the key when they enroll, so the installer refuses
 to enroll with them (`--version`) on a machine that has a key or stored data.

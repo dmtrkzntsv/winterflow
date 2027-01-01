@@ -268,3 +268,30 @@ func TestEnsureAgentIdentityRequiresArgs(t *testing.T) {
 		t.Error("AgentIdentityID ok on an empty dir")
 	}
 }
+
+// A key put back from another tool may be in this form; enroll takes it too.
+func TestEnsureAgentIdentityWithAPKCS8Key(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, AgentKeyFile)
+	raw := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, created, err := EnsureAgentIdentity(dir, "srv-1"); err != nil || !created {
+		t.Fatalf("created=%v err=%v", created, err)
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(raw, after) {
+		t.Errorf("the key was not kept (%v)", err)
+	}
+	if id, ok := AgentIdentityID(dir); !ok || id != "srv-1" {
+		t.Errorf("identity %q, %v", id, ok)
+	}
+}

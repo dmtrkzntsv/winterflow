@@ -249,3 +249,127 @@ func TestConnectAStartedStandalone(t *testing.T) {
 		})
 	}
 }
+
+// connecting runs connect or enroll against a control plane that claims every
+// code at once.
+func connecting(t *testing.T, p Program, args ...string) (int, string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	args = append([]string{"enroll", "--url", claimedAPI(t), "--env-out", filepath.Join(t.TempDir(), "enroll.env")}, args...)
+	code := Main(p, args, &stdout, &stderr)
+	return code, stderr.String()
+}
+
+// The agent program does not connect a standalone: its apps and users would be
+// left behind.
+func TestAgentRefusesAStandalonesCertificates(t *testing.T) {
+	cleanEnv(t)
+	t.Chdir(t.TempDir())
+	data := t.TempDir()
+	certs := filepath.Join(data, "hub-certs")
+	if _, _, err := cert.EnsureAgentIdentity(certs, "srv-own"); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(data, "apps-data", "a1", ".winterflow", "config.json"), "{}")
+	code, stderr := connecting(t, Agent, "--cert-dir", certs, "--data-dir", data)
+	if id, _ := cert.AgentIdentityID(certs); code != 1 || !strings.Contains(stderr, "winterflow connect") || id != "srv-own" {
+		t.Errorf("exit code %d, server %q: %s", code, id, stderr)
+	}
+	if _, err := os.Lstat(filepath.Join(data, "hub.json")); err == nil {
+		t.Error("the standalone is connected")
+	}
+}
+
+func TestConnectCertificateFolder(t *testing.T) {
+	settings := func(t *testing.T) {
+		write(t, systemEnvFile, "AGENT_DATA_DIR=data\nHUB_CERT_DIR=data/certs\nDATABASE_URL=sqlite://winterflow.sqlite\n")
+	}
+	for name, tt := range map[string]struct {
+		setup func(t *testing.T) // the service's settings
+		args  func(t *testing.T, certs string) []string
+		want  string // refused with this
+	}{
+		"a service that isn't found": {args: func(t *testing.T, certs string) []string {
+			return []string{"--cert-dir", certs}
+		}, want: "--data-dir"},
+		"another folder": {setup: settings, args: func(t *testing.T, certs string) []string {
+			return []string{"--cert-dir", t.TempDir()}
+		}, want: "data/certs"},
+		"the folder in the settings": {setup: settings, args: func(t *testing.T, certs string) []string {
+			return []string{"--cert-dir", certs}
+		}},
+		"the same through a link": {setup: settings, args: func(t *testing.T, certs string) []string {
+			link := filepath.Join(t.TempDir(), "link")
+			if err := os.Symlink(filepath.Dir(certs), link); err != nil {
+				t.Fatal(err)
+			}
+			return []string{"--cert-dir", filepath.Join(link, "certs")}
+		}},
+		"with the data folder": {args: func(t *testing.T, certs string) []string {
+			return []string{"--cert-dir", certs, "--data-dir", filepath.Dir(certs)}
+		}},
+		"with the data folder of a server in use": {args: func(t *testing.T, certs string) []string {
+			write(t, filepath.Join(filepath.Dir(certs), "apps-data", "a1", ".winterflow", "config.json"), "{}")
+			return []string{"--cert-dir", certs, "--data-dir", filepath.Dir(certs)}
+		}, want: inUseText},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cleanEnv(t)
+			t.Chdir(t.TempDir())
+			if tt.setup != nil {
+				tt.setup(t)
+			}
+			certs := filepath.Join(serviceDir, "data", "certs")
+			if err := os.MkdirAll(certs, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			var stderr bytes.Buffer
+			got, ok := prepareConnect(Winterflow, tt.args(t, certs), &stderr)
+			if tt.want == "" {
+				if !ok || got != filepath.Dir(certs) {
+					t.Errorf("ok=%v, data folder %q: %s", ok, got, &stderr)
+				}
+				return
+			}
+			if ok || !strings.Contains(stderr.String(), tt.want) {
+				t.Errorf("ok=%v, %q, want %q", ok, &stderr, tt.want)
+			}
+		})
+	}
+}
+
+// The folder of a service that never started is not there yet.
+func TestConnectBeforeTheFirstStart(t *testing.T) {
+	cleanEnv(t)
+	t.Chdir(t.TempDir())
+	write(t, systemEnvFile, "AGENT_DATA_DIR=data\nHUB_CERT_DIR=data/certs\n")
+	certs := filepath.Join(serviceDir, "data", "certs")
+	var stderr bytes.Buffer
+	if got, ok := prepareConnect(Winterflow, []string{"--cert-dir", certs + "/"}, &stderr); !ok || got != filepath.Dir(certs) {
+		t.Errorf("ok=%v, data folder %q: %s", ok, got, &stderr)
+	}
+}
+
+// hub.json is written before the certificate. When it ends between the two,
+// the same command goes on.
+func TestConnectAgainAfterAnInterruption(t *testing.T) {
+	cleanEnv(t)
+	t.Chdir(t.TempDir())
+	write(t, systemEnvFile, "AGENT_DATA_DIR=data\nHUB_CERT_DIR=data/certs\nDATABASE_URL=sqlite://winterflow.sqlite\n")
+	certs := filepath.Join(serviceDir, "data", "certs")
+	if _, _, err := cert.EnsureAgentIdentity(certs, "srv-own"); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(serviceDir, "data", "hub.json"), "{}")
+	key, err := os.ReadFile(filepath.Join(certs, "agent.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, stderr := connecting(t, Winterflow, "--cert-dir", certs)
+	if id, _ := cert.AgentIdentityID(certs); code != 0 || id != "srv-1" {
+		t.Errorf("exit code %d, server %q: %s", code, id, stderr)
+	}
+	if after, err := os.ReadFile(filepath.Join(certs, "agent.key")); err != nil || !bytes.Equal(key, after) {
+		t.Errorf("the key was not kept (%v)", err)
+	}
+}

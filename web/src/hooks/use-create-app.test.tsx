@@ -13,6 +13,7 @@ import {
   onCreateExpiry,
   onUnattendedCreate,
   pendingCreates,
+  releaseCreate,
   resetHeldCreates,
   settleLateCreate,
 } from "@/lib/held-creates";
@@ -227,6 +228,23 @@ describe("useCreateApp", () => {
     const second = saveApp.mock.calls[1][0];
     expect(second.new_app_id).not.toBe(id);
     expect(second.after).toEqual([]);
+  });
+
+  it("gives the next app its own id when only the list tells that the slow one landed", async () => {
+    let n = 0;
+    newUUID.mockImplementation(() => `id-${++n}`);
+    const user = userEvent.setup();
+    const saveApp = vi.fn<SaveApp>(async () => Promise.reject(timeout("r1")));
+    const view = setup(saveApp, named("shop"), "shop");
+    await user.click(screen.getByRole("button", { name: "create" }));
+    await screen.findByText("still shop");
+    const id = saveApp.mock.calls[0][0].new_app_id!;
+    // Its name is freed (the cap passed) before the list shows it.
+    act(() => void releaseCreate(pendingCreates()[0].slot));
+    view.rerender(view.tree([app(id, "shop")], true, "blog"));
+    await user.click(screen.getByRole("button", { name: "create" }));
+    await vi.waitFor(() => expect(saveApp).toHaveBeenCalledTimes(2));
+    expect(saveApp.mock.calls[1][0].new_app_id).not.toBe(id);
   });
 
   it("gives the next app its own id, too, once a late failure left the first one", async () => {

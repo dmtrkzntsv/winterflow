@@ -32,10 +32,11 @@ export const GIT_CREATE_WAIT_MS = 9.5 * 60_000;
 
 // newForm is what a create form keeps for its app: the id the app is to get
 // and the tries so far. Every try sends both, so one sent again after a lost
-// answer changes the app the first one made instead of adding another.
+// answer changes the app the first one made instead of adding another. late
+// is the name of a try that outlived its wait.
 function newForm() {
   const appId = newUUID();
-  return { appId, saves: appSaves({ newAppId: appId }) };
+  return { appId, saves: appSaves({ newAppId: appId }), late: "" };
 }
 
 // leftBehind is the app a failed create left (the agent commits it before
@@ -190,6 +191,9 @@ export function useCreateApp(serverId: string, name = "") {
 
   const create = async (state: AppEditorState) => {
     const name = state.config.name.trim();
+    // A slow create freed at its cap may be listed only now.
+    const { late: slow, appId } = form.current!;
+    if (slow && slow !== name && apps.some((a) => a.id === appId)) form.current = newForm();
     const mine = form.current!;
     const c = claimCreate(serverId, name, mine.appId);
     if (!c) return;
@@ -218,6 +222,7 @@ export function useCreateApp(serverId: string, name = "") {
     } catch (e) {
       if (e instanceof WaitTimeoutError) {
         late = true;
+        mine.late = name;
         holdCreate(c.slot, e.ref);
         return;
       }

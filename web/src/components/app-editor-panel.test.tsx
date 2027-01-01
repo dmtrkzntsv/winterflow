@@ -423,9 +423,12 @@ describe("AppEditorPanel", () => {
     expect(saveApp.mock.calls[0][0]).not.toHaveProperty("base");
   });
 
-  it("keeps the text when the app changed meanwhile", async () => {
+  it.each([
+    ["the agent's result", new SaveFailedError(STALE_APP_TEXT)],
+    ["the API's answer", new Error(STALE_APP_TEXT)],
+  ])("keeps the text when the app changed meanwhile (%s)", async (_, refusal) => {
     const user = userEvent.setup();
-    const saveApp = vi.fn<AppsContextValue["saveApp"]>().mockRejectedValueOnce(new SaveFailedError(STALE_APP_TEXT)).mockResolvedValue([]);
+    const saveApp = vi.fn<AppsContextValue["saveApp"]>().mockRejectedValueOnce(refusal).mockResolvedValue([]);
     const live = renderLive(saveApp, { ...withVariable("PORT", "8080"), base: "b1" });
     await user.type(await screen.findByRole("textbox", { name: "Value of PORT" }), "1");
     await user.click(screen.getByRole("button", { name: "Save & redeploy" }));

@@ -425,3 +425,67 @@ func TestUndoOfAFileTheAppReplacedBetweenTwoNames(t *testing.T) {
 		wantIn(t, dir, map[string]string{"a": "the app's", "b": "the app's", "real": "b's", undoDirRel: ""})
 	}
 }
+
+// The app writes into a file that the save wrote, before the save writes it
+// again by another name: that is the content to put back.
+func TestUndoOfAFileTheAppWroteBetweenTwoNames(t *testing.T) {
+	for name, link := range map[string]func(from, to string) error{"link": os.Symlink, "hard link": os.Link} {
+		for _, there := range []bool{true, false} {
+			t.Run(fmt.Sprint(name, " there ", there), func(t *testing.T) {
+				r, dir, _ := liveApp(t)
+				at := func(name string) string { return filepath.Join(dir, name) }
+				if there {
+					writeFileT(t, dir, "a", "first")
+					if err := link(at("a"), at("b")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				undo, err := r.newSaveUndo("git-app", false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer undo.close()
+				if err := errors.Join(undo.keep("a", "b"), undo.write("a", 0o644, strings.NewReader("save's a"))); err != nil {
+					t.Fatal(err)
+				}
+				writeFileT(t, dir, "a", "the app's text")
+				if !there {
+					if err := link(at("a"), at("b")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := undo.write("b", 0o644, strings.NewReader("save's b")); err != nil {
+					t.Fatal(err)
+				}
+				if err := undo.restore(); err != nil {
+					t.Error(err)
+				}
+				want := map[string]string{"b": "the app's text", undoDirRel: ""}
+				if there || name == "link" {
+					want["a"] = "the app's text"
+				} // else the save made a, and the app has its text at b
+				wantIn(t, dir, want)
+			})
+		}
+	}
+}
+
+// A rollback keeps no copy of a link. When the app puts a file in its place
+// before the rollback writes it, that file is kept then.
+func TestUndoOfALinkTheAppReplaced(t *testing.T) {
+	r, dir, _ := liveApp(t)
+	swap(t, filepath.Join(dir, "l"), "run.sh")
+	undo, err := r.newSaveUndo("git-app", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer undo.close()
+	replaceBy(t, dir, "l", "the app's") // gitRestore saw the link
+	if err := undo.write("l", 0o644, strings.NewReader("the commit's")); err != nil {
+		t.Fatal(err)
+	}
+	if err := undo.restore(); err != nil {
+		t.Error(err)
+	}
+	wantIn(t, dir, map[string]string{"l": "the app's", "run.sh": "one", undoDirRel: ""})
+}

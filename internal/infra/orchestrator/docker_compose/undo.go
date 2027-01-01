@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -61,8 +62,8 @@ type keptFile struct {
 	// touched says that the save wrote or removed it. Until then whatever is
 	// there is the app's.
 	touched bool
-	gone    bool // it was removed, and nothing written in its place
-	linked  bool // the save made a link there
+	gone    bool        // it was removed; something else may be there since (made)
+	made    fs.FileInfo // what the save put where there was nothing, as it left it
 }
 
 // newSaveUndo is made before the save or rollback changes anything outside
@@ -174,20 +175,20 @@ func (u *saveUndo) writing(rel string) error {
 	if k == nil || k.touched {
 		return nil // a folder (keep), which the save can't write
 	}
-	path, err := inFolder(u.dir, rel)
-	if err != nil {
-		return errUnreadable(rel, err)
+	if ok, err := u.refresh(k); !ok || err != nil {
+		return err
 	}
-	now, _ := u.root.Lstat(path)
-	if path != k.path || (now == nil) != (k.info == nil) || now != nil && !sameFile(now, k.info) {
-		fresh, err := u.copyOf(rel)
-		if err != nil {
+	// Another name of the same file, by a link or a hard link, is written with
+	// it: what it has after this is not the app's any more.
+	for _, other := range u.files {
+		if other == k || other.touched {
+			continue
+		}
+		if ok, err := u.refresh(other); err != nil {
 			return err
+		} else if ok && (other.path == k.path || !k.moved && k.info != nil && other.info != nil && os.SameFile(k.info, other.info)) {
+			other.touched = true
 		}
-		if fresh == nil {
-			return nil
-		}
-		*k = *fresh
 	}
 	if k.moved { // writing into it would change what is kept
 		if err := u.root.Remove(k.path); err != nil {
@@ -196,6 +197,70 @@ func (u *saveUndo) writing(rel string) error {
 	}
 	k.touched = true
 	return nil
+}
+
+// refresh copies the file again if the app changed it since. It is not ok when
+// there is a folder now.
+func (u *saveUndo) refresh(k *keptFile) (ok bool, err error) {
+	path, err := inFolder(u.dir, k.rel)
+	if err != nil {
+		return false, errUnreadable(k.rel, err)
+	}
+	now, _ := u.root.Lstat(path)
+	if path == k.path && (now == nil) == (k.info == nil) && (now == nil || sameFile(now, k.info)) {
+		return true, nil
+	}
+	fresh, err := u.copyOf(k.rel)
+	if err != nil || fresh == nil {
+		return false, err
+	}
+	*k = *fresh
+	return true, nil
+}
+
+// write makes the file rel with what from holds.
+func (u *saveUndo) write(rel string, perm fs.FileMode, from io.Reader) error {
+	f, err := u.create(rel, perm)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(f, from)
+	// Writing leaves a file that was there its mode. The executable bit is
+	// added, but one set on the server is not taken away.
+	info, serr := f.Stat()
+	if serr == nil && perm&0o100 != 0 && info.Mode()&0o100 == 0 && f.Chmod(info.Mode()|0o111) == nil {
+		info, serr = f.Stat()
+	}
+	if k := u.find(rel); k != nil && serr == nil {
+		u.record(k.path, info)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// record notes what the save put at path.
+func (u *saveUndo) record(path string, info fs.FileInfo) {
+	for _, k := range u.files {
+		if k.touched && k.path == path {
+			k.made = info
+		}
+	}
+}
+
+// isMade reports whether what is at the place of k is what the save put there,
+// and the app did not change it. The agent's own files are written in more
+// than one place, and the app has no say on them.
+func (k *keptFile) isMade(now fs.FileInfo) bool {
+	own := strings.HasPrefix(k.rel, filepath.Dir(configRel)+"/") || k.rel == gitignoreRel
+	return own && now.Mode().IsRegular() || k.made != nil && sameFile(now, k.made)
+}
+
+// isLink reports whether there is a link at rel.
+func (u *saveUndo) isLink(rel string) bool {
+	info, err := os.Lstat(filepath.Join(u.dir, rel))
+	return err == nil && info.Mode().Type() == fs.ModeSymlink
 }
 
 // create opens the file rel, emptied, for the save to write. A file that is
@@ -342,16 +407,20 @@ func (u *saveUndo) symlink(to, rel string) error {
 	}
 	path := filepath.Join(dir, filepath.Base(rel))
 	if err := u.remove(rel); errors.Is(err, fs.ErrNotExist) {
-		u.files = append(u.files, &keptFile{rel: rel, path: path, touched: true, linked: true})
+		u.files = append(u.files, &keptFile{rel: rel, path: path, touched: true})
 	} else if err != nil {
 		return err
-	} else if k := u.find(rel); k != nil {
-		k.gone, k.linked = false, true
 	}
 	if err := u.root.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return u.root.Symlink(to, path)
+	if err := u.root.Symlink(to, path); err != nil {
+		return err
+	}
+	if info, err := u.root.Lstat(path); err == nil {
+		u.record(path, info)
+	}
+	return nil
 }
 
 // discard removes the copies: the save was committed, or is undone.
@@ -381,7 +450,7 @@ func (u *saveUndo) restore() error {
 	for _, k := range u.files {
 		if k.touched && k.info == nil {
 			info, err := u.root.Lstat(k.path)
-			if err == nil && info.Mode().Type() == fs.ModeSymlink && !k.linked {
+			if err == nil && !k.isMade(info) {
 				err = errTaken
 			} else if err == nil {
 				err = u.root.Remove(k.path)
@@ -432,23 +501,25 @@ func (u *saveUndo) putBack(k *keptFile) error {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
 		return err
 	}
+	there := err == nil
 	if k.gone {
-		if err == nil {
-			if k.copy != "" && sameContent(u.root, k.path, k.copy) { // the lock, which sourceUndo put back
+		if there {
+			if k.link == "" && !k.info.IsDir() && sameContent(u.root, k.path, k.copy) { // the lock, which sourceUndo put back
 				return u.root.Remove(k.copy)
 			}
-			return errTaken
+			if !k.isMade(now) {
+				return errTaken
+			}
+			if err := u.root.Remove(k.path); err != nil {
+				return err
+			}
+			there = false
 		}
 		if err := u.root.MkdirAll(filepath.Dir(k.path), 0o755); err != nil {
 			return err
 		}
-	} else if err == nil && (now.Mode().Type() == fs.ModeSymlink) != k.linked {
+	} else if there && now.Mode().Type() == fs.ModeSymlink {
 		return errTaken
-	}
-	if k.linked && err == nil {
-		if err := u.root.Remove(k.path); err != nil {
-			return err
-		}
 	}
 	if k.link != "" {
 		return u.root.Symlink(k.link, k.path)
@@ -464,7 +535,7 @@ func (u *saveUndo) putBack(k *keptFile) error {
 	}
 	// The agent's own files are always replaced: they are read without a lock.
 	own := strings.HasPrefix(k.rel, filepath.Dir(configRel)+"/") || k.rel == gitIndexRel
-	if err == nil && !k.linked && now.Mode().IsRegular() && (os.SameFile(now, k.info) || own) {
+	if there && now.Mode().IsRegular() && (os.SameFile(now, k.info) || own) {
 		if done, err := u.writeBack(k, !own); done {
 			return err
 		}

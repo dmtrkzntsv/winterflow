@@ -1,6 +1,7 @@
 package dockercompose
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -222,15 +223,7 @@ func (r *Repository) writeAppStore(dir string, app command.AppPayload, undo *sav
 		return secretStore{}, err
 	}
 	write := func(rel string, content []byte) error {
-		f, err := undo.create(rel, 0o644)
-		if err != nil {
-			return err
-		}
-		_, err = f.Write(content)
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
-		return err
+		return undo.write(rel, 0o644, bytes.NewReader(content))
 	}
 	if err := write(secretsRel, secretsJSON); err != nil {
 		return secretStore{}, err

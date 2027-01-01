@@ -108,7 +108,7 @@ func TestUndoWritesToTheFileItChecked(t *testing.T) {
 }
 
 // A file that is a link out of the app's folder is not written through: the
-// save and the rollback are refused, and nothing was changed.
+// save is refused, and nothing was changed.
 func TestChangesRefuseALinkOutOfTheFolder(t *testing.T) {
 	for _, name := range []string{"file", "folder", "missing"} {
 		t.Run(name, func(t *testing.T) {
@@ -129,12 +129,13 @@ func TestChangesRefuseALinkOutOfTheFolder(t *testing.T) {
 				if _, err := r.saveWithoutDeploy(plainPayload(files)); err == nil || !strings.Contains(err.Error(), "out of the app's folder") || strings.Contains(err.Error(), outDir) {
 					t.Errorf("save: %v", err)
 				}
-				if name == "file" {
-					if _, err := r.rollbackWithoutDeploy("git-app", first); err == nil || !strings.Contains(err.Error(), "out of the app's folder") {
-						t.Errorf("rollback: %v", err)
-					}
-				}
 			})
+			if name == "file" { // a rollback puts the file in the place of the link
+				if _, err := r.rollbackWithoutDeploy("git-app", first); err != nil {
+					t.Errorf("rollback: %v", err)
+				}
+				wantIn(t, dir, map[string]string{"run.sh": "one"})
+			}
 		})
 	}
 }
@@ -352,4 +353,186 @@ func TestFetchGoesToTheAddressOfTheApp(t *testing.T) {
 	if theirs.Load() != 0 || ours.Load() == 0 {
 		t.Errorf("%d requests to the other server, %d with the token to the app's", theirs.Load(), ours.Load())
 	}
+}
+
+// An absolute link leads to the same place after a rollback, whether it
+// changed since or not: go-git keeps it as a path from the app's folder.
+func TestRollbackKeepsAbsoluteLinks(t *testing.T) {
+	r := newTestRepo(t)
+	dir := r.appDataDir("git-app")
+	p := plainPayload(map[string]string{"compose.yml": plainCompose})
+	if _, err := r.saveWithoutDeploy(p); err != nil {
+		t.Fatal(err)
+	}
+	writeFileT(t, dir, "store/x", "x")
+	writeFileT(t, dir, "other/x", "x")
+	outDir, _ := outsideFile(t)
+	was := map[string]string{"same-in": filepath.Join(dir, "store"), "in": filepath.Join(dir, "store"), "same-out": outDir, "out": outDir}
+	now := map[string]string{"same-in": was["same-in"], "in": filepath.Join(dir, "other"), "same-out": outDir, "out": filepath.Dir(outDir)}
+	var heads []string
+	for _, links := range []map[string]string{was, now} {
+		for name, to := range links {
+			swap(t, filepath.Join(dir, name), to)
+		}
+		head, err := r.saveWithoutDeploy(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		heads = append(heads, head)
+	}
+	before, _ := os.Lstat(filepath.Join(dir, "same-in"))
+	for i, want := range []map[string]string{was, now} {
+		if _, err := r.rollbackWithoutDeploy("git-app", heads[i]); err != nil {
+			t.Fatal(err)
+		}
+		for name, to := range want {
+			if got, _ := os.Readlink(filepath.Join(dir, name)); got != to {
+				t.Errorf("%d: %s leads to %q, want %q", i, name, got, to)
+			}
+		}
+	}
+	if after, _ := os.Lstat(filepath.Join(dir, "same-in")); !os.SameFile(before, after) {
+		t.Error("a link that did not change was made anew")
+	}
+}
+
+// A file of the revision that is a link now takes the place of the link, not
+// of what that leads to; a rollback that fails brings the link back.
+func TestRollbackReplacesALinkByTheFile(t *testing.T) {
+	r, dir, files := liveApp(t)
+	writeFileT(t, dir, "shared.conf", "shared")
+	files["app.conf"], files["same.conf"] = "app's", "shared"
+	first, err := r.saveWithoutDeploy(plainPayload(files))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"app.conf", "same.conf"} {
+		swap(t, filepath.Join(dir, name), "shared.conf")
+	}
+	if _, err := r.gitCommitAll(dir, "links"); err != nil {
+		t.Fatal(err)
+	}
+	allow := noCommits(t, dir)
+	unchangedBy(t, dir, func() {
+		if _, err := r.rollbackWithoutDeploy("git-app", first); err == nil || strings.Contains(err.Error(), "Not everything") {
+			t.Errorf("err = %v", err)
+		}
+	})
+	allow()
+	if _, err := r.rollbackWithoutDeploy("git-app", first); err != nil {
+		t.Fatal(err)
+	}
+	wantIn(t, dir, map[string]string{"shared.conf": "shared", "app.conf": "app's", "same.conf": "shared"})
+	for _, name := range []string{"app.conf", "same.conf"} {
+		if to, err := os.Readlink(filepath.Join(dir, name)); err == nil {
+			t.Errorf("%s leads to %q still", name, to)
+		}
+	}
+}
+
+// Two names of one file come back with what it had before the first was
+// written.
+func TestUndoOfTwoNamesOfOneFile(t *testing.T) {
+	for _, name := range []string{"link", "hard link", "missing"} {
+		for i := range 4 {
+			full, kept := i%2 == 1, []string{"a", "b"}
+			if i > 1 {
+				kept = []string{"b", "a"}
+			}
+			t.Run(name, func(t *testing.T) {
+				r, dir, _ := liveApp(t)
+				a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+				if name != "missing" {
+					writeFileT(t, dir, "a", "old")
+				}
+				if name == "hard link" {
+					if err := os.Link(a, b); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					swap(t, b, "a")
+				}
+				if full {
+					overwrite := overwriteFile
+					t.Cleanup(func() { overwriteFile = overwrite })
+					overwriteFile = func(*os.File, *os.File) error { return os.ErrPermission }
+				}
+				undo, err := r.newSaveUndo("git-app", false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := undo.keep(kept...); err != nil {
+					t.Fatal(err)
+				}
+				if name != "missing" {
+					writeFileT(t, dir, "a", "newest") // after the copies
+				}
+				for _, rel := range []string{"b", "a"} {
+					if err := undo.write(rel, 0o644, strings.NewReader("save's "+rel)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := undo.restore(); err != nil {
+					t.Fatal(err)
+				}
+				want := map[string]string{"a": "newest", "b": "newest"}
+				if name == "missing" { // b leads there still
+					want = map[string]string{"a": ""}
+				}
+				wantIn(t, dir, want)
+			})
+		}
+	}
+}
+
+// What the app did to a file that the save had made stays, and is reported.
+func TestUndoLeavesWhatTheAppMadeOfANewFile(t *testing.T) {
+	for _, name := range []string{"written", "replaced", "untouched"} {
+		t.Run(name, func(t *testing.T) {
+			r, dir, _ := liveApp(t)
+			undo, err := r.newSaveUndo("git-app", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := edited(nil)
+			if err := undo.keep(savedPaths(p)...); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.writeAppStore(dir, p, undo); err != nil {
+				t.Fatal(err)
+			}
+			at := "new/deep/file"
+			want := "by the app"
+			switch name {
+			case "written":
+				writeFileT(t, dir, at, want)
+			case "replaced":
+				writeFileT(t, dir, at+".new", "two") // alike, but not the same file
+				if err := os.Rename(filepath.Join(dir, at+".new"), filepath.Join(dir, at)); err != nil {
+					t.Fatal(err)
+				}
+				want = "two"
+			default:
+				want = ""
+			}
+			err = undo.restore()
+			if (err != nil) != (want != "") || err != nil && !strings.Contains(err.Error(), at) {
+				t.Errorf("err = %v", err)
+			}
+			wantIn(t, dir, map[string]string{at: want, "run.sh": "one", "turned": "one"})
+		})
+	}
+}
+
+// A refused source/ was not touched, so nothing is left to put back.
+func TestRefusedSourceHasNothingToPutBack(t *testing.T) {
+	r, dir, _ := liveApp(t)
+	outDir, _ := outsideFile(t)
+	swap(t, filepath.Join(dir, "source"), outDir)
+	up := upstreamOf(t, map[string]string{"compose.yml": plainCompose})
+	unchangedBy(t, dir, func() {
+		if _, err := r.saveWithoutDeploy(sourcePayload(up, "")); err == nil || strings.Contains(err.Error(), "Not everything") {
+			t.Errorf("err = %v", err)
+		}
+	})
 }

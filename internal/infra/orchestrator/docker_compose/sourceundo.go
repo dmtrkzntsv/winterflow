@@ -35,8 +35,8 @@ type sourceUndo struct {
 	dir   string
 	lock  []byte  // nil: there was none
 	err   error   // the lock could not be read, and can't be put back
-	clone bool    // source/.git was there
-	made  bool    // source/ was not, and now is
+	moved bool    // the sync put a clone in source/, which was there
+	made  bool    // or made source/ with it
 	left  []error // the files that are not back as the app made others there
 	old   bool    // the .git that was there is at sourceOldRel
 	mark  checkoutMark
@@ -46,7 +46,7 @@ type sourceUndo struct {
 
 // newSourceUndo is made before the save or rollback changes anything.
 func newSourceUndo(dir string) *sourceUndo {
-	u := &sourceUndo{dir: dir, clone: holdsClone(dir)}
+	u := &sourceUndo{dir: dir}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return u // there is no app yet
@@ -161,13 +161,15 @@ func (u *sourceUndo) undo() error {
 
 // undoClone puts the source/.git of before back, or none.
 func (u *sourceUndo) undoClone(root *os.Root) error {
-	if u.clone && !u.old {
+	if !u.moved && !u.made && !u.old {
 		return u.forget()
 	}
 	// In one step: a part of it would still be a clone.
 	clone := filepath.Join(sourceDirRel, git.GitDirName)
-	if err := root.Rename(clone, sourceMadeRel); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-		return err
+	if u.moved || u.made {
+		if err := root.Rename(clone, sourceMadeRel); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			return err
+		}
 	}
 	if u.old {
 		if err := root.Rename(sourceOldRel, clone); err != nil {

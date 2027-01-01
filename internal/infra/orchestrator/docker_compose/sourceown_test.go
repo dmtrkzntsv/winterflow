@@ -854,7 +854,7 @@ func TestUndoOfACutOffCheckout(t *testing.T) {
 		t.Fatal(err)
 	}
 	undo = newSourceUndo(dir)
-	undo.clone = false // as if this had made it
+	undo.moved = true // as if this had put it there
 	head, _ := repo.Head()
 	if err := writeCheckoutMark(rootT(src), checkoutMark{}); err != nil {
 		t.Fatal(err)

@@ -288,10 +288,17 @@ func gitRestore(dir, hash string, undo *saveUndo) error {
 	for _, name := range slices.Sorted(maps.Keys(then.files)) {
 		if entry := then.files[name]; then.has(name) && entry.Mode != filemode.Submodule && !undo.committedAt(repo, name, entry) {
 			write = append(write, name)
-			if entry.Mode == filemode.Symlink {
+			if entry.Mode == filemode.Symlink || undo.isLink(name) {
 				continue // it takes the place of what is there (undo.remove)
 			}
 			if err := undo.keep(name); err != nil {
+				return err
+			}
+		}
+	}
+	for _, name := range write { // not what a link leads to
+		if then.files[name].Mode != filemode.Symlink && undo.isLink(name) {
+			if err := undo.remove(name); err != nil {
 				return err
 			}
 		}
@@ -313,7 +320,14 @@ func gitRestore(dir, hash string, undo *saveUndo) error {
 func (u *saveUndo) committedAt(repo *git.Repository, name string, entry object.TreeEntry) bool {
 	if entry.Mode == filemode.Symlink {
 		to, err := os.Readlink(filepath.Join(u.dir, name))
+		if err == nil && filepath.IsAbs(to) { // as go-git commits it
+			to, err = filepath.Rel(u.dir, to)
+			to = "/" + to
+		}
 		return err == nil && plumbing.ComputeHash(plumbing.BlobObject, []byte(to)) == entry.Hash
+	}
+	if u.isLink(name) {
+		return false
 	}
 	path, err := inFolder(u.dir, name)
 	if err != nil {
@@ -351,26 +365,16 @@ func writeCommitted(repo *git.Repository, name string, entry object.TreeEntry, u
 		if err != nil {
 			return err
 		}
+		if filepath.IsAbs(string(to)) { // go-git commits it as from the app's folder
+			return undo.symlink(filepath.Join(undo.dir, string(to)), name)
+		}
 		return undo.symlink(string(to), name)
 	}
 	mode := os.FileMode(0o644)
 	if entry.Mode == filemode.Executable {
 		mode = 0o755
 	}
-	f, err := undo.create(name, mode)
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(f, content)
-	// Writing leaves a file that was there its mode. A bit is added, as the
-	// commit has it, but one set on the server is not taken away.
-	if info, serr := f.Stat(); err == nil && serr == nil && mode&0o100 != 0 && info.Mode()&0o100 == 0 {
-		_ = f.Chmod(info.Mode() | 0o111)
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	return err
+	return undo.write(name, mode, content)
 }
 
 func firstLine(s string) string {

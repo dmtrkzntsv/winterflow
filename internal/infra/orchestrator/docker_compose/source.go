@@ -200,6 +200,9 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 			if err := app.Rename(filepath.Join(sourceMadeRel, git.GitDirName), filepath.Join(sourceDirRel, git.GitDirName)); err != nil {
 				return "", err
 			}
+			if undo != nil {
+				undo.moved = true
+			}
 		}
 		if repo, err = git.PlainOpen(at); err != nil {
 			return "", err

@@ -114,8 +114,10 @@ func (r *Repository) saveWithoutDeploy(app command.AppPayload) (string, error) {
 // taken (the clone or fetch can take minutes and must not hold up the other
 // writers of the app's files); the files are then written and committed in one
 // step under it.
-func (r *Repository) save(in command.SaveAppRequest) (string, []string, error) {
+func (r *Repository) save(in command.SaveAppRequest) (hash string, warnings []string, err error) {
 	app := in.App
+	dir := r.appDataDir(app.AppID)
+	defer func() { err = withoutDir(err, dir) }()
 	// The pins the save carries: without a ports key, the stored ones stay.
 	pins, pinsSent, err := model.ParsePorts(app.Config)
 	if err != nil {
@@ -124,16 +126,18 @@ func (r *Repository) save(in command.SaveAppRequest) (string, []string, error) {
 	if err := r.CheckAppsFolder(); err != nil {
 		return "", nil, err
 	}
-	dir := r.appDataDir(app.AppID)
 	source := payloadSourceSpec(app.Config)
 	if source != nil {
-		if err := r.checkStoredToken(dir, app, *source); err != nil {
+		if err := r.checkOwnSource(dir); err != nil {
 			return "", nil, err
 		}
 	}
+	if app, err = r.checkStoredToken(dir, app, source); err != nil {
+		return "", nil, err
+	}
 	undo, err := r.newSaveUndo(app.AppID)
 	if err != nil {
-		return "", nil, fmt.Errorf("prepare the save: %w", err)
+		return "", nil, err
 	}
 	// Until the commit, whatever fails leaves the app as it was.
 	committed := false
@@ -151,6 +155,15 @@ func (r *Repository) save(in command.SaveAppRequest) (string, []string, error) {
 	// base against them).
 	unlock, _ := r.lockApp(context.Background(), app.AppID)
 	defer unlock()
+	// A list can show the save from when it starts to write, one that fails
+	// too. It is read at the revision this makes, so it is made last, when a
+	// refused save is undone (one that fails after its commit stays).
+	listed := false
+	defer func() {
+		if listed {
+			r.IndexChanged()
+		}
+	}()
 	defer func() {
 		if !committed {
 			undo.restoreFiles()
@@ -174,13 +187,11 @@ func (r *Repository) save(in command.SaveAppRequest) (string, []string, error) {
 	if !pinsSent {
 		pins = pinnedOnly(prevPorts)
 	}
-	// From here on a list can show the save, one that fails too: refused it
-	// is undone, and one that fails after its commit stays.
-	defer r.IndexChanged()
-	if err := undo.keep(append(changedPaths(app), r.managedPlainFiles(dir)...)...); err != nil {
-		return "", nil, fmt.Errorf("prepare the save: %w", err)
+	if err := undo.keep(rewrittenPaths(app)...); err != nil {
+		return "", nil, err
 	}
-	store, err := r.writeAppStore(dir, app)
+	listed = true
+	store, err := r.writeAppStore(dir, app, undo.remove)
 	if err != nil {
 		return "", nil, fmt.Errorf("write app store: %w", err)
 	}
@@ -189,19 +200,21 @@ func (r *Repository) save(in command.SaveAppRequest) (string, []string, error) {
 	// compose file being saved (for a git-sourced app, the one just pulled),
 	// an ingress hostname may only point at one of its http expose entries,
 	// and every expose entry gets its host port; nothing is committed if not.
-	spec, warnings, err := r.cleanBackups(dir)
+	spec, dropped, err := r.cleanBackups(dir)
 	if err == nil {
 		err = r.applyExpose(app.AppID, dir, app.Config, spec, prevPorts, pins)
 	}
 	if err != nil {
 		return "", nil, err
 	}
+	warnings = unsavedWarnings(dir)
 	if sourceWarning != "" {
-		warnings = append([]string{sourceWarning}, warnings...)
+		warnings = append(warnings, sourceWarning)
 	}
+	warnings = append(warnings, dropped...)
 
 	name := r.appName(dir, app.AppID)
-	hash, err := gitCommitAll(dir, "save "+name)
+	hash, err = gitCommitAll(dir, "save "+name)
 	if err != nil {
 		return "", nil, fmt.Errorf("commit: %w", err)
 	}
@@ -253,21 +266,31 @@ func payloadSourceSpec(config []byte) *sourceSpec {
 // errTokenHost refuses to use a stored access token for another server.
 var errTokenHost = errors.New("The repository address changed. Enter the access token again.")
 
-// checkStoredToken refuses a save that keeps the stored access token
-// (the placeholder) for a repository on another server than the one it was
-// entered for: whoever can edit the app could have it sent to their own.
-func (r *Repository) checkStoredToken(dir string, app command.AppPayload, spec sourceSpec) error {
+// checkStoredToken settles what becomes of the stored access token in a save
+// that keeps it (the placeholder). It is sent only to the server it was
+// entered for: whoever can edit the app could have it sent to their own. So
+// it stays while the repository does not leave that server, and is dropped
+// (from the payload returned) when the new address takes no token, so that no
+// chain of saves can carry it on to another. Any other save has to bring the
+// token again. spec is nil for a save without a repository.
+func (r *Repository) checkStoredToken(dir string, app command.AppPayload, spec *sourceSpec) (command.AppPayload, error) {
 	if app.Source == nil || string(app.Source.Token) != command.EncryptedPlaceholder || loadSecretStore(dir).SourceToken == "" {
-		return nil
+		return app, nil
 	}
 	stored := r.appSourceSpec(dir)
-	if stored != nil && !takesToken(stored.RepoURL) && !takesToken(spec.RepoURL) {
-		return nil // it is sent to neither
+	if spec != nil && stored != nil && spec.RepoURL == stored.RepoURL {
+		return app, nil
 	}
-	if stored == nil || !sameHost(stored.RepoURL, spec.RepoURL) {
-		return errTokenHost
+	if spec == nil || !takesToken(spec.RepoURL) {
+		source := *app.Source
+		source.Token = nil
+		app.Source = &source
+		return app, nil
 	}
-	return nil
+	if stored == nil || !takesToken(stored.RepoURL) || !sameHost(stored.RepoURL, spec.RepoURL) {
+		return app, errTokenHost
+	}
+	return app, nil
 }
 
 // syncSourceForSave syncs the upstream of the app being saved and pins its
@@ -370,7 +393,7 @@ func (r *Repository) Rollback(ctx context.Context, appID, hash string) (string, 
 	defer end()
 	newHead, err := r.rollbackWithoutDeploy(appID, hash)
 	if err != nil {
-		return "", err
+		return "", withoutDir(err, r.appDataDir(appID))
 	}
 	r.appCommitted()
 	if err := r.composeUp(ctx, appID); err != nil {
@@ -391,7 +414,7 @@ func (r *Repository) rollbackWithoutDeploy(appID, hash string) (string, error) {
 	}
 	r.ensurePortIndex()    // before the restored revision's config.json replaces the current
 	defer r.IndexChanged() // a rollback that fails may leave restored files too
-	if err := gitRestore(dir, hash); err != nil {
+	if err := gitRestore(r.log, dir, hash); err != nil {
 		return "", fmt.Errorf("restore %s: %w", hash, err)
 	}
 	// Git-sourced app: the restored lock names the SHA that was deployed at

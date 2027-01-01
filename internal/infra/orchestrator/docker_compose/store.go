@@ -108,8 +108,9 @@ func loadSecretStore(dir string) secretStore {
 // secrets.json (with "<encrypted>" placeholders resolved by copying the
 // PREVIOUS ciphertext), plain files verbatim, .env from plain variables, and
 // .gitignore. Plain files managed by the previous config but absent from the
-// new one are deleted, as are on-disk copies of files that turned secret.
-func (r *Repository) writeAppStore(dir string, app command.AppPayload) (secretStore, error) {
+// new one are deleted, as are on-disk copies of files that turned secret;
+// remove does that (saveUndo.remove).
+func (r *Repository) writeAppStore(dir string, app command.AppPayload, remove func(rel string) error) (secretStore, error) {
 	prev := loadSecretStore(dir)
 	next := newSecretStore()
 
@@ -186,14 +187,14 @@ func (r *Repository) writeAppStore(dir string, app command.AppPayload) (secretSt
 	}
 	for _, old := range r.managedPlainFiles(dir) {
 		if !keep[old] {
-			if err := os.Remove(filepath.Join(dir, old)); err != nil && !os.IsNotExist(err) {
+			if err := remove(old); err != nil && !os.IsNotExist(err) {
 				return secretStore{}, err
 			}
 		}
 	}
 	for rel := range next.Files {
 		if !keep[rel] {
-			if err := os.Remove(filepath.Join(dir, rel)); err != nil && !os.IsNotExist(err) {
+			if err := remove(rel); err != nil && !os.IsNotExist(err) {
 				return secretStore{}, err
 			}
 		}

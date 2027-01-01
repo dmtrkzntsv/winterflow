@@ -58,3 +58,8 @@ func setSetting(t *testing.T, r *Repository, section, raw string) {
 		t.Fatal(err)
 	}
 }
+
+// removeIn removes files of the app folder dir for writeAppStore.
+func removeIn(dir string) func(rel string) error {
+	return func(rel string) error { return os.Remove(filepath.Join(dir, rel)) }
+}

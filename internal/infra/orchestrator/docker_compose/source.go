@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -27,6 +28,9 @@ import (
 const (
 	sourceDirRel  = "source"
 	sourceLockRel = ".winterflow/source.lock"
+	// A clone in the making, and the folder it replaces: tempArtifacts.
+	sourceMadeRel = ".winterflow/source.tmp"
+	sourceOldRel  = ".winterflow/source-old.tmp"
 )
 
 // sourceSpec is the source configuration carried in the committed config
@@ -85,8 +89,12 @@ func writeSourceLock(dir, sha string) error {
 	return os.WriteFile(filepath.Join(dir, sourceLockRel), raw, 0o644)
 }
 
-// takesToken reports whether an access token is sent to the address.
-func takesToken(repoURL string) bool { return strings.HasPrefix(repoURL, "http") }
+// takesToken reports whether an access token is sent to the address. It reads
+// the address as sameHost and the git client do, whatever its case.
+func takesToken(repoURL string) bool {
+	u, err := url.Parse(repoURL)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https")
+}
 
 // sourceAuth builds transport credentials for http(s) upstreams. Tokens use
 // the GitHub-compatible x-access-token convention, which GitLab/Gitea also
@@ -206,12 +214,6 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 
 	repo, err := git.PlainOpen(srcDir)
 	if err != nil {
-		if _, statErr := os.Stat(srcDir); statErr == nil {
-			// A half-cloned or foreign directory: start over.
-			if err := os.RemoveAll(srcDir); err != nil {
-				return "", err
-			}
-		}
 		cloneOpts := &git.CloneOptions{
 			URL:  spec.RepoURL,
 			Auth: auth,
@@ -220,9 +222,21 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 			cloneOpts.ReferenceName = plumbing.NewBranchReferenceName(spec.Branch)
 			cloneOpts.SingleBranch = true
 		}
-		repo, err = git.PlainCloneContext(ctx, srcDir, false, cloneOpts)
-		if err != nil {
+		// Cloned beside it: a source/ that is there but does not open stays
+		// until there is another one to take its place.
+		made := filepath.Join(dir, sourceMadeRel)
+		if err := os.RemoveAll(made); err != nil {
+			return "", err
+		}
+		if _, err = git.PlainCloneContext(ctx, made, false, cloneOpts); err != nil {
+			_ = os.RemoveAll(made)
 			return "", newSourceError("clone", nil, spec.RepoURL, token, err)
+		}
+		if err := replaceDir(srcDir, made, filepath.Join(dir, sourceOldRel)); err != nil {
+			return "", err
+		}
+		if repo, err = git.PlainOpen(srcDir); err != nil {
+			return "", err
 		}
 	} else if pin == "" || !hasCommit(repo, pin) {
 		// From the configured address, which a save may have changed since
@@ -278,6 +292,47 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 		return "", err
 	}
 	return target, nil
+}
+
+// replaceDir puts the folder made in the place of dir, which is moved to old
+// and then removed.
+func replaceDir(dir, made, old string) error {
+	if err := os.RemoveAll(old); err != nil {
+		return err
+	}
+	if err := os.Rename(dir, old); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.Rename(made, dir); err != nil {
+		_ = os.Rename(old, dir)
+		return err
+	}
+	_ = os.RemoveAll(old) // the next clone tries again
+	return nil
+}
+
+// errOwnSource refuses to take an app's own folder for the repository.
+var errOwnSource = errors.New("This app already has a folder named source, which Winterflow needs for the repository. Rename it and try again.")
+
+// checkOwnSource refuses a save that makes an app git-sourced while it has a
+// source/ of its own, which the clone would replace. One the agent cloned,
+// for an app that used a repository before, has the lock that goes with it.
+func (r *Repository) checkOwnSource(dir string) error {
+	src := filepath.Join(dir, sourceDirRel)
+	if _, err := os.Lstat(src); err != nil || r.appSourceSpec(dir) != nil {
+		return nil
+	}
+	if lock, ok := readSourceLock(dir); ok {
+		if repo, err := git.PlainOpen(src); err == nil && hasCommit(repo, lock.SHA) {
+			return nil
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(dir, configRel)); errors.Is(err, fs.ErrNotExist) {
+		if _, err := gitHead(dir); noCommit(err) {
+			return nil // no app yet: what a first save left when it was cut off
+		}
+	}
+	return errOwnSource
 }
 
 // sameHost reports whether two repository addresses are on one server: the

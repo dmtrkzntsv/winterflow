@@ -312,7 +312,7 @@ func (r *Repository) restorePorts(appID, dir string) error {
 		return nil
 	}
 	if head, herr := gitHead(dir); herr == nil {
-		if rerr := gitRestore(dir, head); rerr != nil {
+		if rerr := gitRestore(r.log, dir, head); rerr != nil {
 			r.log.Warn("undo a refused rollback", "dir", dir, "error", rerr)
 		}
 		r.restoreSource(appID, dir, "")

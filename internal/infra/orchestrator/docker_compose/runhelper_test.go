@@ -22,7 +22,7 @@ func TestWriteAppStoreEnvOmitsProjectName(t *testing.T) {
 	// the reserved name is dropped rather than written.
 	p := storePayload(pub, t)
 	p.Variables = append(p.Variables, command.ContentItem{Name: "COMPOSE_PROJECT_NAME", Content: []byte("sneaky")})
-	if _, err := r.writeAppStore(dir, p); err != nil {
+	if _, err := r.writeAppStore(dir, p, removeIn(dir)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -43,7 +43,7 @@ func TestGetAppHidesManagedProjectName(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.writeAppStore(dir, storePayload(pub, t)); err != nil {
+	if _, err := r.writeAppStore(dir, storePayload(pub, t), removeIn(dir)); err != nil {
 		t.Fatal(err)
 	}
 	// Simulate a .env written by an older agent that still managed the name.
@@ -147,7 +147,7 @@ func TestWriteRunHelper(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.writeAppStore(dir, storePayload(pub, t)); err != nil {
+	if _, err := r.writeAppStore(dir, storePayload(pub, t), removeIn(dir)); err != nil {
 		t.Fatal(err)
 	}
 

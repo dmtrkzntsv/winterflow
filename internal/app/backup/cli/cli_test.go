@@ -287,6 +287,31 @@ func TestDumpFilesWholeVolume(t *testing.T) {
 	}
 }
 
+// A mount that is an app's whole folder holds what the agent keeps while it
+// changes the app.
+func TestDumpFilesLeavesOutTheAgentsCopies(t *testing.T) {
+	root := t.TempDir()
+	for _, rel := range []string{"data.txt", ".winterflow/config.json", "sub/a.tmp", ".winterflow/undo.tmp/1", ".winterflow/config.json.tmp", "sub/.winterflow-undo-1"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, rel)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, rel), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, out, res := run(t, "dump", "files", "--src", root, "--entry", "app")
+	if code != ExitOK || len(res.Warnings) != 0 {
+		t.Fatalf("%d %+v", code, res)
+	}
+	got := readTar(t, out)
+	for name, want := range map[string]bool{"app/data.txt": true, "app/.winterflow/config.json": true, "app/sub/a.tmp": true,
+		"app/.winterflow/undo.tmp/": false, "app/.winterflow/undo.tmp/1": false, "app/.winterflow/config.json.tmp": false, "app/sub/.winterflow-undo-1": false} {
+		if (got[name] != nil) != want {
+			t.Errorf("%s archived: %v, want %v", name, !want, want)
+		}
+	}
+}
+
 func TestDumpFilesMissingPaths(t *testing.T) {
 	src0, _ := filesTree(t)
 	code, out, res := run(t, "dump", "files", "--src", src0+"/media/a.jpg", "--entry", "app/media/a.jpg", "--src", src0+"/gone", "--entry", "app/gone")

@@ -1,9 +1,9 @@
 package dockercompose
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -11,11 +11,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-git/go-billy/v5/osfs"
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/cache"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/storage/filesystem"
+
+	"winterflow/pkg/logger"
 )
 
 // commitInfo is one entry of an app's git history, as reported to the API.
@@ -56,15 +61,18 @@ var derivedArtifacts = []string{envSecretsRel, envSharedRel, envSharedSecretsRel
 // can't live in .winterflow/ (safeRel), so the glob takes nothing of theirs.
 const tempArtifacts = ".winterflow/*.tmp"
 
-// neverCommitted are derivedArtifacts and tempArtifacts as go-git
+// besideArtifacts are the copies a save keeps beside a file, in any folder.
+const besideArtifacts = undoBesidePrefix + "*"
+
+// neverCommitted are derivedArtifacts, tempArtifacts and besideArtifacts as go-git
 // patterns. go-git does not read .git/info/exclude, so they ride on every
 // commit's worktree.
 var neverCommitted = func() []gitignore.Pattern {
-	out := make([]gitignore.Pattern, 0, len(derivedArtifacts)+1)
+	out := make([]gitignore.Pattern, 0, len(derivedArtifacts)+2)
 	for _, rel := range append(slices.Clone(derivedArtifacts), tempArtifacts) {
 		out = append(out, gitignore.ParsePattern("/"+rel, nil))
 	}
-	return out
+	return append(out, gitignore.ParsePattern(besideArtifacts, nil))
 }()
 
 // gitCommitAll stages everything (honoring .gitignore and neverCommitted)
@@ -206,8 +214,10 @@ func (r *Repository) commitCount(appID, dir string) (int, error) {
 // error names every one. Untracked/ignored files (e.g. .env.secrets) are left
 // alone. It does NOT commit — the caller commits the restored tree so history
 // stays linear.
-func gitRestore(dir, hash string) error {
-	repo, err := git.PlainOpen(dir)
+func gitRestore(log *logger.Logger, dir, hash string) error {
+	// Large files are read from the repository in pieces, never as a whole.
+	repo, err := git.Open(filesystem.NewStorageWithOptions(osfs.New(filepath.Join(dir, git.GitDirName)), cache.NewObjectLRUDefault(),
+		filesystem.Options{LargeObjectThreshold: 1 << 20}), osfs.New(dir))
 	if err != nil {
 		return err
 	}
@@ -219,12 +229,8 @@ func gitRestore(dir, hash string) error {
 	if err != nil {
 		return err
 	}
-
-	targetFiles := map[string]struct{}{}
-	if err := targetTree.Files().ForEach(func(f *object.File) error {
-		targetFiles[f.Name] = struct{}{}
-		return nil
-	}); err != nil {
+	files, err := treeFiles(targetTree)
+	if err != nil {
 		return err
 	}
 
@@ -239,72 +245,126 @@ func gitRestore(dir, hash string) error {
 	if head, err := repo.Head(); err == nil {
 		if headCommit, err := repo.CommitObject(head.Hash()); err == nil {
 			if headTree, err := headCommit.Tree(); err == nil {
-				if err := headTree.Files().ForEach(func(f *object.File) error {
-					if _, keep := targetFiles[f.Name]; !keep {
-						fail(f.Name, os.Remove(filepath.Join(dir, f.Name)))
-					}
-					return nil
-				}); err != nil {
+				tracked, err := treeFiles(headTree)
+				if err != nil {
 					return err
+				}
+				for name := range tracked {
+					if _, keep := files[name]; !keep {
+						fail(name, os.Remove(filepath.Join(dir, name)))
+					}
 				}
 			}
 		}
 	}
 
 	// Write the target tree's files.
-	if err := targetTree.Files().ForEach(func(f *object.File) error {
-		if err := restoreFile(dir, f); err != nil {
-			failed = append(failed, fmt.Errorf("%s: %w", f.Name, err))
+	for name, entry := range files {
+		if err := restoreFile(log, repo, dir, name, entry); err != nil {
+			failed = append(failed, fmt.Errorf("%s: %w", name, err))
 		}
-		return nil
-	}); err != nil {
-		failed = append(failed, err)
 	}
 	return errors.Join(failed...)
+}
+
+// treeFiles are the files of a commit's tree by name, without their content.
+func treeFiles(tree *object.Tree) (map[string]object.TreeEntry, error) {
+	out := map[string]object.TreeEntry{}
+	walker := object.NewTreeWalker(tree, true, nil)
+	defer walker.Close()
+	for {
+		name, entry, err := walker.Next()
+		if errors.Is(err, io.EOF) {
+			return out, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if entry.Mode != filemode.Dir && entry.Mode != filemode.Submodule {
+			out[name] = entry
+		}
+	}
 }
 
 // restoreFile writes one file of a commit, unless it is there already. Its
 // content is on the disk before the file is touched (putFile), so a full disk
 // leaves the file as it was.
-func restoreFile(dir string, f *object.File) error {
-	text, err := f.Contents()
-	if err != nil {
-		return err
-	}
-	content, path := []byte(text), filepath.Join(dir, f.Name)
-	if f.Mode == filemode.Symlink { // its content is where it leads
-		if to, err := os.Readlink(path); err == nil && to == text {
-			return nil
-		}
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return err
-		}
-		return os.Symlink(text, path)
+func restoreFile(log *logger.Logger, repo *git.Repository, dir, name string, entry object.TreeEntry) error {
+	path := filepath.Join(dir, name)
+	if entry.Mode == filemode.Symlink { // its content is where it leads
+		return restoreLink(repo, path, entry.Hash)
 	}
 	info, err := os.Stat(path)
 	if err == nil {
-		if now, err := os.ReadFile(path); err == nil && bytes.Equal(now, content) {
+		if hash, err := fileHash(path); err == nil && hash == entry.Hash {
 			return nil
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	tmp := filepath.Join(dir, restoreDirRel)
-	copy, err := writeCopy(tmp, content)
+	blob, err := repo.BlobObject(entry.Hash)
 	if err != nil {
 		return err
 	}
+	content, err := blob.Reader()
+	if err != nil {
+		return err
+	}
+	defer content.Close()
+	tmp := filepath.Join(dir, restoreDirRel)
 	defer func() { _ = os.RemoveAll(tmp) }()
+	copy := filepath.Join(tmp, "file")
+	if err := writeCopy(copy, content); err != nil {
+		return err
+	}
 	mode := os.FileMode(0o644)
 	if info != nil {
 		mode = info.Mode().Perm()
-	} else if f.Mode == filemode.Executable {
+	} else if entry.Mode == filemode.Executable {
 		mode = 0o755
 	}
-	return putFile(dir, path, copy, mode, info)
+	return putFile(log, dir, path, copy, mode, info)
+}
+
+// restoreLink makes path the symbolic link a commit has there.
+func restoreLink(repo *git.Repository, path string, hash plumbing.Hash) error {
+	blob, err := repo.BlobObject(hash)
+	if err != nil {
+		return err
+	}
+	content, err := blob.Reader()
+	if err != nil {
+		return err
+	}
+	defer content.Close()
+	to, err := io.ReadAll(content)
+	if err != nil {
+		return err
+	}
+	if now, err := os.Readlink(path); err == nil && now == string(to) {
+		return nil
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.Symlink(string(to), path)
+}
+
+// fileHash is the name git gives the content of a file.
+func fileHash(path string) (plumbing.Hash, error) {
+	f, size, err := openRegular(path)
+	if err != nil {
+		return plumbing.ZeroHash, err
+	}
+	defer f.Close()
+	h := plumbing.NewHasher(plumbing.BlobObject, size)
+	if _, err := io.Copy(h, f); err != nil {
+		return plumbing.ZeroHash, err
+	}
+	return h.Sum(), nil
 }
 
 func firstLine(s string) string {

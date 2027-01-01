@@ -105,6 +105,58 @@ func TestConnectedUnreadableDataFolder(t *testing.T) {
 	}
 }
 
+// Something is at hub.json's place, so this was a connected server: it must not
+// come up as a standalone that anybody can claim.
+func TestConnectedHubFileThatCantBeRead(t *testing.T) {
+	for name, setup := range map[string]func(t *testing.T, dir, hub string) string{
+		"a link to nothing": func(t *testing.T, dir, hub string) string {
+			if err := os.Symlink(filepath.Join(dir, "gone"), hub); err != nil {
+				t.Fatal(err)
+			}
+			return dir
+		},
+		"a folder": func(t *testing.T, dir, hub string) string {
+			if err := os.Mkdir(hub, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			return dir
+		},
+		"not allowed": func(t *testing.T, dir, hub string) string {
+			if os.Geteuid() == 0 {
+				t.Skip("root reads everything")
+			}
+			write(t, hub, "{}")
+			if err := os.Chmod(hub, 0); err != nil {
+				t.Fatal(err)
+			}
+			return dir
+		},
+		"the data folder is a link to nothing": func(t *testing.T, dir, _ string) string {
+			link := filepath.Join(dir, "data")
+			if err := os.Symlink(filepath.Join(dir, "gone"), link); err != nil {
+				t.Fatal(err)
+			}
+			return link
+		},
+		"the data folder is below a link to nothing": func(t *testing.T, dir, _ string) string {
+			link := filepath.Join(dir, "disk")
+			if err := os.Symlink(filepath.Join(dir, "gone"), link); err != nil {
+				t.Fatal(err)
+			}
+			return filepath.Join(link, "data")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cleanEnv(t)
+			dir := t.TempDir()
+			t.Setenv("AGENT_DATA_DIR", setup(t, dir, filepath.Join(dir, "hub.json")))
+			if got, err := connected(Winterflow, config.NewServerConfig("standalone")); got || err == nil {
+				t.Errorf("connected = %v, %v, want an error", got, err)
+			}
+		})
+	}
+}
+
 // An installed agent's unit starts it without a command, so a self-update must
 // bring the agent's build again, and winterflow's its own, connected or not.
 func TestNewConfig(t *testing.T) {
@@ -212,9 +264,24 @@ func TestConnectRefusesStandaloneInUse(t *testing.T) {
 		{name: "a named folder that can't be read", program: Winterflow, want: "already in use can't be checked",
 			setup: func(t *testing.T, dir string) { write(t, filepath.Join(dir, "file"), "") },
 			args:  []string{"--data-dir", "file"}},
-		{name: "connected, another folder named", program: Winterflow, want: passed,
-			setup: func(t *testing.T, dir string) { app(t, dir); write(t, filepath.Join(dir, "hub.json"), "{}") },
+		{name: "another folder named", program: Winterflow, want: "DATABASE_URL", args: []string{"--data-dir", "other"}},
+		{name: "connected, another folder named", program: Winterflow, want: "DATABASE_URL",
+			setup: func(t *testing.T, dir string) { write(t, filepath.Join(dir, "hub.json"), "{}") },
 			args:  []string{"--data-dir", "other"}},
+		{name: "settings that say connected, another folder named with an app", program: Winterflow, want: inUseText,
+			setup: func(t *testing.T, dir string) {
+				app(t, filepath.Join(dir, "other"))
+				t.Setenv("CLOUD_CONNECTED", "true")
+			},
+			args: []string{"--data-dir", "other"}},
+		{name: "another folder named, connected itself", program: Winterflow, want: passed,
+			setup: func(t *testing.T, dir string) { write(t, filepath.Join(dir, "other", "hub.json"), "{}") },
+			args:  []string{"--data-dir", "other"}},
+		{name: "another folder and its database named", program: Winterflow, want: passed,
+			setup: func(t *testing.T, _ string) { t.Setenv("DATABASE_URL", dbtest.URL(t)) },
+			args:  []string{"--data-dir", "other"}},
+		{name: "another folder and its database with a user named", program: Winterflow, want: inUseText, setup: user,
+			args: []string{"--data-dir", "other"}},
 		{name: "an empty apps folder", program: Winterflow, want: passed,
 			setup: func(t *testing.T, dir string) {
 				if err := os.MkdirAll(filepath.Join(dir, "apps-data"), 0o755); err != nil {

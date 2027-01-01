@@ -80,26 +80,29 @@ func Open(log *logger.Logger, url string) (*DB, error) {
 func HasUser(ctx context.Context, url string) (bool, error) {
 	var (
 		sqldb  *sql.DB
+		done   func()
 		tables string
 		err    error
 	)
 	switch {
 	case strings.HasPrefix(url, sqlite.Scheme):
 		tables = `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'users'`
-		sqldb, err = sqlite.OpenReadOnly(ctx, url)
+		sqldb, done, err = sqlite.OpenReadOnly(ctx, url)
 		if errors.Is(err, fs.ErrNotExist) {
 			return false, nil
 		}
 	case strings.HasPrefix(url, pgsql.Scheme):
 		tables = `SELECT count(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'users'`
-		sqldb, err = pgsql.Open(ctx, url)
+		if sqldb, err = pgsql.Open(ctx, url); err == nil {
+			done = func() { _ = sqldb.Close() }
+		}
 	default:
 		return false, fmt.Errorf("unsupported database type in connection string: %s", redactURL(url))
 	}
 	if err != nil {
 		return false, err
 	}
-	defer sqldb.Close()
+	defer done()
 	var n int
 	if err := sqldb.QueryRowContext(ctx, tables).Scan(&n); err != nil || n == 0 {
 		return false, err

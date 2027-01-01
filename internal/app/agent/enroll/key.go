@@ -72,17 +72,16 @@ func chooseKey(ctx context.Context, o options) (agentKey, error) {
 // allSecrets are the stored secrets where it isn't known which there are.
 const allSecrets = "the secrets stored on this server"
 
-const newKeyHint = "to go on without those secrets, run this again with --new-key (install-agent.sh: --reenroll --new-key)."
+const newKeyHint = "To go on without those secrets, run this again with --new-key (install-agent.sh: --reenroll --new-key)."
 
-// oldKeyHint says how to get a missing key back, as the start of a sentence
-// that newKeyHint ends.
+// oldKeyHint says how to get a missing key back.
 func oldKeyHint(path string) string {
 	// The installers of older releases set the key aside when they re-enroll.
 	kept, _ := keptFiles(path)
 	if len(kept) == 0 {
-		return "Put a copy of the key back, or "
+		return "Put a copy of the key back and run this again."
 	}
-	return fmt.Sprintf("An earlier key is in %s: rename it to agent.key and run this again, or ", kept[0])
+	return fmt.Sprintf("An earlier key is in %s: rename it to agent.key and run this again.", kept[0])
 }
 
 // confirmNewKey says what a new key makes unreadable, and asks.
@@ -259,11 +258,11 @@ func sealedData(o options) sealed {
 
 	apps, appsErr := appsfolder.Read(cfg)
 	if errors.Is(appsErr, fs.ErrNotExist) {
-		appsErr = notThere(cfg.GetAppsDataDir())
+		appsErr = fsutil.Absent(cfg.GetAppsDataDir())
 	}
 	stores, unreadable, storesErr := storages.NewRegistry(storesDir).ListPartial()
 	if storesErr == nil {
-		storesErr = notThere(storesDir)
+		storesErr = fsutil.Absent(storesDir)
 	}
 	if len(unreadable) > 0 {
 		storesErr = errors.Join(storesErr, fmt.Errorf("storages that can't be read: %s", strings.Join(unreadable, ", ")))
@@ -307,24 +306,6 @@ func inWords(items []string) string {
 	return strings.Join(items[:n-1], ", ") + " and " + items[n-1]
 }
 
-// notThere is nil when path exists, or nothing says that it should: an error
-// means that it is, or is below, a link to something that is not there, such
-// as a disk that is not mounted.
-func notThere(path string) error {
-	for {
-		_, err := os.Lstat(path)
-		if err == nil {
-			_, err = os.Stat(path)
-			return err
-		}
-		if up := filepath.Dir(path); errors.Is(err, fs.ErrNotExist) && up != path {
-			path = up
-			continue
-		}
-		return err
-	}
-}
-
 // appSecrets are the ciphertexts in an app's secrets.json.
 func appSecrets(path string) ([]string, error) {
 	var stored struct {
@@ -360,7 +341,7 @@ func sharedSecrets(path string) ([]string, error) {
 func readJSON(path string, v any) error {
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return notThere(path)
+		return fsutil.Absent(path)
 	}
 	if err != nil {
 		return err

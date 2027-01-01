@@ -81,7 +81,19 @@ func dispatch(p Program, args []string, stdout, stderr io.Writer, serve func(Pro
 		if !ok {
 			return 1
 		}
-		return enroll.Main(args, dataDir, stdout, stderr)
+		code := enroll.Main(args, dataDir, stdout, stderr)
+		if p.Connected {
+			return code
+		}
+		// Enrolled already may mean that the last run ended before this.
+		done := code == enroll.ExitOK
+		if code == enroll.ExitAlreadyEnrolled {
+			done, _ = hasHubFile(dataDir)
+		}
+		if done {
+			noteConnected(dataDir, stdout, stderr)
+		}
+		return code
 	case "version", "-v", "--version":
 		fmt.Fprintln(stdout, version.GetVersion())
 		return 0

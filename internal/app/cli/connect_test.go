@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -101,12 +102,13 @@ func TestConnectDataFolder(t *testing.T) {
 		name          string
 		program       Program
 		args          []string
+		db            string // DATABASE_URL of the process
 		env, own      string // AGENT_DATA_DIR of the process and of ./.env
 		system, agent string // the installed services' env files
 		want          string
 	}{
-		{name: "the flag", program: Winterflow, args: []string{"--data-dir", "/flag"}, env: "/env", want: "/flag"},
-		{name: "a relative flag", program: Winterflow, args: []string{"--data-dir", "flag"}, system: "AGENT_DATA_DIR=data", want: here + "/flag"},
+		{name: "the flag", program: Winterflow, args: []string{"--data-dir", "/flag"}, env: "/env", db: "sqlite:///none", want: "/flag"},
+		{name: "a relative flag", program: Winterflow, args: []string{"--data-dir", "flag"}, db: "sqlite:///none", system: "AGENT_DATA_DIR=data", want: here + "/flag"},
 		{name: "the process", program: Winterflow, env: "/env", own: "/own", want: "/env"},
 		{name: "the process, relative, as in ship run", program: Winterflow, env: "data", system: "AGENT_DATA_DIR=data", want: here + "/data"},
 		{name: "./.env", program: Winterflow, own: "own", system: "AGENT_DATA_DIR=/system", want: here + "/own"},
@@ -126,6 +128,9 @@ func TestConnectDataFolder(t *testing.T) {
 			t.Chdir(t.TempDir())
 			if tt.env != "" {
 				t.Setenv("AGENT_DATA_DIR", tt.env)
+			}
+			if tt.db != "" {
+				t.Setenv("DATABASE_URL", tt.db)
 			}
 			if tt.own != "" {
 				write(t, ".env", "AGENT_DATA_DIR="+tt.own+"\n")
@@ -291,7 +296,13 @@ func TestConnectCertificateFolder(t *testing.T) {
 	}{
 		"a service that isn't found": {args: func(t *testing.T, certs string) []string {
 			return []string{"--cert-dir", certs}
-		}, want: "--data-dir"},
+		}, want: "HUB_CERT_DIR"},
+		"another folder, and the data folder in the settings": {setup: settings, args: func(t *testing.T, certs string) []string {
+			return []string{"--cert-dir", t.TempDir(), "--data-dir", filepath.Dir(certs)}
+		}, want: "data/certs"},
+		"the folders in the settings": {setup: settings, args: func(t *testing.T, certs string) []string {
+			return []string{"--cert-dir", certs, "--data-dir", filepath.Dir(certs)}
+		}},
 		"another folder": {setup: settings, args: func(t *testing.T, certs string) []string {
 			return []string{"--cert-dir", t.TempDir()}
 		}, want: "data/certs"},
@@ -305,7 +316,10 @@ func TestConnectCertificateFolder(t *testing.T) {
 			}
 			return []string{"--cert-dir", filepath.Join(link, "certs")}
 		}},
-		"with the data folder": {args: func(t *testing.T, certs string) []string {
+		"with the data folder of a service that isn't found": {args: func(t *testing.T, certs string) []string {
+			return []string{"--cert-dir", certs, "--data-dir", filepath.Dir(certs)}
+		}, want: "DATABASE_URL"},
+		"with the data folder and the database": {setup: func(t *testing.T) { t.Setenv("DATABASE_URL", "sqlite:///none") }, args: func(t *testing.T, certs string) []string {
 			return []string{"--cert-dir", certs, "--data-dir", filepath.Dir(certs)}
 		}},
 		"with the data folder of a server in use": {args: func(t *testing.T, certs string) []string {
@@ -372,4 +386,150 @@ func TestConnectAgainAfterAnInterruption(t *testing.T) {
 	if after, err := os.ReadFile(filepath.Join(certs, "agent.key")); err != nil || !bytes.Equal(key, after) {
 		t.Errorf("the key was not kept (%v)", err)
 	}
+}
+
+// A .env in the folder connect runs in may belong to anything.
+func TestConnectBesideAnotherEnvFile(t *testing.T) {
+	for name, tt := range map[string]struct {
+		program     Program
+		own, system string
+		want        string // the data folder, "" for refused
+	}{
+		"one of another program":         {Winterflow, "APP_NAME=x\n", "AGENT_DATA_DIR=/system\n", "/system"},
+		"agent: one of another program":  {Agent, "APP_NAME=x\n", "AGENT_DATA_DIR=/system\n", "/system"},
+		"one that may be either's":       {Winterflow, "DATABASE_URL=sqlite://x.sqlite\n", "AGENT_DATA_DIR=/system\n", ""},
+		"one of a Winterflow":            {Winterflow, "AGENT_DATA_DIR=/own\n", "AGENT_DATA_DIR=/system\n", "/own"},
+		"no service, one of Winterflow":  {Winterflow, "WEB_PORT=9000\n", "", "data"},
+		"no service, of another program": {Winterflow, "APP_NAME=x\n", "", "data"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cleanEnv(t)
+			t.Chdir(t.TempDir())
+			t.Setenv("APP_NAME", "")
+			os.Unsetenv("APP_NAME")
+			write(t, ".env", tt.own)
+			if tt.system != "" {
+				write(t, systemEnvFile, tt.system)
+				write(t, agentEnvFile, tt.system)
+			}
+			var stderr bytes.Buffer
+			got, ok := prepareConnect(tt.program, nil, &stderr)
+			if tt.want == "" {
+				if ok || !strings.Contains(stderr.String(), ".env") || !strings.Contains(stderr.String(), systemEnvFile) {
+					t.Errorf("ok=%v: %q", ok, &stderr)
+				}
+				return
+			}
+			if !ok || got != tt.want && filepath.Base(got) != tt.want {
+				t.Errorf("ok=%v, data folder %q, want %q: %s", ok, got, tt.want, &stderr)
+			}
+		})
+	}
+}
+
+// The line in the settings keeps the server connected when its data folder, and
+// hub.json with it, isn't there.
+func TestConnectWritesDownThatItIsConnected(t *testing.T) {
+	const line = "CLOUD_CONNECTED=true"
+	const settings = "# mine\nAGENT_DATA_DIR=data\nHUB_CERT_DIR=data/certs\nDATABASE_URL=sqlite://winterflow.sqlite\n"
+	for name, tt := range map[string]struct {
+		before string // the service's settings
+		setup  func(t *testing.T)
+		own    bool   // they are in ./.env, not in the installed service's file
+		want   string // after; "" for not written and said
+	}{
+		"added":                  {before: settings, want: settings + line + "\n"},
+		"no newline at the end":  {before: settings + "LOG_LEVEL=info", want: settings + "LOG_LEVEL=info\n" + line + "\n"},
+		"another value replaced": {before: "CLOUD_CONNECTED=false\n" + settings, want: settings + line + "\n"},
+		"there already": {before: line + "\n" + settings, want: line + "\n" + settings,
+			setup: func(t *testing.T) { readOnly(t, filepath.Dir(systemEnvFile)) }},
+		"in the folder it runs in":    {before: settings, own: true, want: settings + line + "\n"},
+		"no settings file":            {},
+		"the file is a link":          {before: settings, setup: func(t *testing.T) { asLink(t, systemEnvFile) }},
+		"the folder can't be written": {before: settings, setup: func(t *testing.T) { readOnly(t, filepath.Dir(systemEnvFile)) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cleanEnv(t)
+			t.Chdir(t.TempDir())
+			file := systemEnvFile
+			data := filepath.Join(serviceDir, "data")
+			if tt.own {
+				cwd, err := os.Getwd()
+				if err != nil {
+					t.Fatal(err)
+				}
+				file, data = filepath.Join(cwd, ".env"), filepath.Join(cwd, "data")
+			}
+			if tt.before != "" {
+				write(t, file, tt.before)
+				if err := os.Chmod(file, 0o640); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				t.Setenv("AGENT_DATA_DIR", data)
+				t.Setenv("HUB_CERT_DIR", filepath.Join(data, "certs"))
+			}
+			if tt.setup != nil {
+				tt.setup(t)
+			}
+			var said bytes.Buffer
+			noteConnected(data, io.Discard, &said)
+			stderr := said.String()
+			if tt.want == "" {
+				if !strings.Contains(stderr, line) {
+					t.Errorf("it does not say what to add: %q", stderr)
+				}
+				if raw, _ := os.ReadFile(file); string(raw) != tt.before {
+					t.Errorf("settings:\n%s", raw)
+				}
+				return
+			}
+			raw, err := os.ReadFile(file)
+			if err != nil || string(raw) != tt.want || strings.Contains(stderr, line) {
+				t.Errorf("settings (%v):\n%s\nstderr: %q", err, raw, stderr)
+			}
+			if fi, err := os.Stat(file); err != nil || fi.Mode().Perm() != 0o640 {
+				t.Errorf("mode %v, %v", fi.Mode(), err)
+			}
+			if entries, _ := os.ReadDir(filepath.Dir(file)); !tt.own && len(entries) != 1 {
+				t.Errorf("files left: %v", entries)
+			}
+			if name != "added" {
+				return
+			}
+			// The command does it, also when it is run again because the last
+			// time ended before that.
+			for range 2 {
+				write(t, file, tt.before)
+				for _, name := range []string{"AGENT_DATA_DIR", "HUB_CERT_DIR", "DATABASE_URL"} {
+					os.Unsetenv(name)
+				}
+				_, stderr := connecting(t, Winterflow, "--cert-dir", filepath.Join(data, "certs"))
+				if raw, _ := os.ReadFile(file); string(raw) != tt.want {
+					t.Errorf("settings:\n%s\nstderr: %q", raw, stderr)
+				}
+			}
+		})
+	}
+}
+
+func asLink(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Rename(path, path+".real"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path+".real", path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readOnly(t *testing.T, dir string) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root writes everywhere")
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 }

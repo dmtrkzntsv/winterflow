@@ -149,6 +149,7 @@ assert_contains "journald: persistent storage" "$out" "Storage=persistent"
 
 assert_contains "unit: cpu quota applied" "$out" "CPUQuota=250%"
 assert_contains "unit: memory cap applied" "$out" "MemoryMax=1G"
+assert_contains "unit: no restart once the hub refused the server" "$out" "RestartPreventExitStatus=78"
 assert_contains "unit: task cap" "$out" "TasksMax="
 assert_contains "unit: fd limit" "$out" "LimitNOFILE="
 

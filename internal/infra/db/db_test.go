@@ -110,6 +110,48 @@ func TestHasUserMakesNoFiles(t *testing.T) {
 	}
 }
 
+// A server that was killed leaves a -wal without its -shm. SQLite makes the
+// -shm to read it, and as root that one would lock the service out.
+func TestHasUserReadsTheWALBesideNothing(t *testing.T) {
+	url := dbtest.URL(t)
+	d, err := db.Open(dbtest.Log, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Shutdown()
+	dbtest.Exec(t, d, `INSERT INTO users (user_id, name) VALUES (?, 'A')`, dbtest.ID(1))
+	from, dir := strings.TrimPrefix(url, "sqlite://"), t.TempDir()
+	killed := filepath.Join(dir, "wf.sqlite")
+	for _, suffix := range []string{"", "-wal"} {
+		raw, err := os.ReadFile(from + suffix)
+		if err != nil || len(raw) == 0 {
+			t.Fatalf("%s: %d bytes, %v", suffix, len(raw), err)
+		}
+		if err := os.WriteFile(killed+suffix, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	watched, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.HasUser(dbtest.Ctx(t), "sqlite://"+killed); err != nil || !got {
+		t.Errorf("HasUser = %v, %v", got, err)
+	}
+	// A file made and removed again changes the folder's time too.
+	if after, err := os.Stat(dir); err != nil || !after.ModTime().Equal(watched.ModTime()) {
+		t.Errorf("something was made beside the database (%v)", err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 2 {
+		t.Errorf("files beside the database: %v", entries)
+	}
+	if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
+		t.Errorf("left in the temporary folder: %v", entries)
+	}
+}
+
 func TestHasUserErrors(t *testing.T) {
 	broken := filepath.Join(t.TempDir(), "wf.sqlite")
 	if err := os.WriteFile(broken, []byte(strings.Repeat("not a database ", 100)), 0o600); err != nil {

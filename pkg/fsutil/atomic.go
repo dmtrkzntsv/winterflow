@@ -169,6 +169,65 @@ func OpenRegular(path string) (*os.File, error) {
 	return f, nil
 }
 
+// Absent is nil when nothing says that path should be there, or it is. An
+// error means that it is, or is below, a link to something that isn't there,
+// such as a disk that is not mounted, or that it can't be looked for.
+func Absent(path string) error {
+	for {
+		_, err := os.Lstat(path)
+		if err == nil {
+			_, err = os.Stat(path)
+			return err
+		}
+		if up := filepath.Dir(path); errors.Is(err, fs.ErrNotExist) && up != path {
+			path = up
+			continue
+		}
+		return err
+	}
+}
+
+// Rewrite replaces the content of the file at path by what edit makes of it,
+// and keeps its owner and mode. It follows no link.
+func Rewrite(path string, edit func([]byte) ([]byte, error)) error {
+	old, err := OpenRegular(path)
+	if err != nil {
+		return err
+	}
+	defer old.Close()
+	fi, err := old.Stat()
+	if err != nil {
+		return err
+	}
+	raw, err := io.ReadAll(old)
+	if err == nil {
+		raw, err = edit(raw)
+	}
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".rewrite-*")
+	if err != nil {
+		return err
+	}
+	err = commit(f, path, func(f *os.File) error {
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+			if err := fchown(f, int(st.Uid), int(st.Gid)); err != nil {
+				return err
+			}
+		}
+		if err := f.Chmod(fi.Mode().Perm()); err != nil {
+			return err
+		}
+		_, err := f.Write(raw)
+		return err
+	})
+	if err != nil {
+		_ = os.Remove(f.Name())
+	}
+	return err
+}
+
 // commit fills the open temp file f, fsyncs and closes it, renames it to
 // path and fsyncs path's folder. The caller removes f on an error.
 func commit(f *os.File, path string, fill func(*os.File) error) error {

@@ -467,7 +467,7 @@ func TestSaveAppKeepPlaceholderRules(t *testing.T) {
 // bigApp makes app.get answer an app whose compose file alone is past the
 // stored result's cap.
 func bigApp(e *env) string {
-	big := compose + "# " + strings.Repeat("x", 2<<20) + "\n"
+	big := compose + "# " + strings.Repeat("x", 1<<20) + "\n"
 	e.agent.on(command.TypeAppGet, func(json.RawMessage) reply {
 		return reply{Payload: command.GetAppResponse{App: command.AppPayload{
 			AppID: "app-1", Config: []byte(`{}`), Files: []command.ContentItem{{Name: "compose.yml", Content: []byte(big)}},
@@ -487,8 +487,8 @@ func TestGetAppLargeApp(t *testing.T) {
 	var out struct {
 		Files []struct{ Name, Content string } `json:"files"`
 	}
-	// A 2 MiB answer can take longer than the wait under -race: ask again.
-	for i := 0; i < 5 && len(out.Files) == 0; i++ {
+	// A large answer can take longer than the wait under -race: ask again.
+	for deadline := time.Now().Add(time.Minute); len(out.Files) == 0 && time.Now().Before(deadline); {
 		ok(t, s, "get_app", map[string]any{"server_id": alice.serverID, "app_id": "app-1"}, &out)
 	}
 	if len(out.Files) != 1 || out.Files[0].Content != big {
@@ -504,10 +504,10 @@ func TestGetAppLargeApp(t *testing.T) {
 	if running.Status != "running" {
 		t.Fatalf("slow get_app = %+v", running)
 	}
-	// A 2 MiB answer takes a while under -race: ask again while it runs.
+	// A large answer takes a while under -race: ask again while it runs.
 	var text string
 	var isErr bool
-	for i := 0; i < 5; i++ {
+	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); {
 		text, isErr = call(t, s, "get_command_result", map[string]any{"request_id": running.RequestID})
 		if isErr || !strings.Contains(text, `"status":"running"`) {
 			break

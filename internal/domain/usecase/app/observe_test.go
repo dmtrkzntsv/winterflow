@@ -33,13 +33,13 @@ func (r recordingAppRepo) DeleteApp(_ context.Context, serverID, id string) erro
 func TestCheckSaveDispatchesNothing(t *testing.T) {
 	disp := &recordingDispatcher{}
 	uc := newTestUseCase(disp)
-	checked, err := uc.CheckSave(context.Background(), "srv", model.App{Name: "x"}, command.AppPayload{Config: []byte(`{}`)}, false)
+	checked, err := uc.CheckSave(context.Background(), "srv", model.App{Name: "x"}, command.AppPayload{Config: []byte(`{}`)}, false, SaveCheck{})
 	if err != nil || checked.AppID() == "" || len(disp.all) != 0 {
 		t.Fatalf("check = %+v, %v, %d dispatches", checked, err, len(disp.all))
 	}
 	_, err = uc.CheckSave(context.Background(), "srv", model.App{Name: "x"}, command.AppPayload{
 		Config: []byte(`{}`), Variables: []command.ContentItem{{Name: "WF_STORAGE_X_PATH"}},
-	}, false)
+	}, false, SaveCheck{})
 	if !errors.Is(err, model.ErrRejected) {
 		t.Fatalf("reserved variable: %v", err)
 	}
@@ -54,7 +54,7 @@ func TestObserversRunAfterTheDB(t *testing.T) {
 	observe := func(res port.CommandResult) {
 		events = append(events, "observe "+map[bool]string{true: "ok", false: "fail"}[res.Success])
 	}
-	checked, _ := uc.CheckSave(context.Background(), "srv", model.App{ID: "a1", Name: "x", TemplateID: "t1"}, command.AppPayload{Config: []byte(`{}`)}, false)
+	checked, _ := uc.CheckSave(context.Background(), "srv", model.App{ID: "a1", Name: "x", TemplateID: "t1"}, command.AppPayload{Config: []byte(`{}`)}, false, SaveCheck{})
 	if _, err := uc.DispatchSave(context.Background(), "u", checked, observe); err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestObservedDispatchesKeepTheirResult(t *testing.T) {
 	uc := newTestUseCase(disp)
 	ctx := context.Background()
 	observe := func(port.CommandResult) {}
-	checked, err := uc.CheckSave(ctx, "srv", model.App{ID: "a1", Name: "x"}, command.AppPayload{Config: []byte(`{}`)}, false)
+	checked, err := uc.CheckSave(ctx, "srv", model.App{ID: "a1", Name: "x"}, command.AppPayload{Config: []byte(`{}`)}, false, SaveCheck{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,8 +149,8 @@ func TestObservedVariants(t *testing.T) {
 			func(o Observer) (string, error) { return uc.RollbackAppObserved(ctx, "u", "srv", "a1", "abc", o) },
 			func() (string, error) { return uc.RollbackApp(ctx, "u", "srv", "a1", "abc") }},
 		{command.TypeAppRename,
-			func(o Observer) (string, error) { return uc.RenameAppObserved(ctx, "u", "srv", "a1", "n", o) },
-			func() (string, error) { return uc.RenameApp(ctx, "u", "srv", "a1", "n") }},
+			func(o Observer) (string, error) { return uc.RenameAppObserved(ctx, "u", "srv", "a1", "n", "", o) },
+			func() (string, error) { return uc.RenameApp(ctx, "u", "srv", "a1", "n", "") }},
 		{command.TypeAppLogs,
 			func(o Observer) (string, error) { return uc.GetLogsObserved(ctx, "u", "srv", "a1", 0, 100, o) },
 			func() (string, error) { return uc.GetLogs(ctx, "u", "srv", "a1", 0, 100) }},
@@ -170,9 +170,11 @@ func TestObservedVariants(t *testing.T) {
 			func() (string, error) { return uc.DeleteDomain(ctx, "u", "srv", "x.test") }},
 		{command.TypeAppSave,
 			func(o Observer) (string, error) {
-				return uc.SaveAppObserved(ctx, "u", "srv", model.App{Name: "web"}, saveProbe, false, o)
+				return uc.SaveAppObserved(ctx, "u", "srv", model.App{Name: "web"}, saveProbe, false, SaveCheck{}, o)
 			},
-			func() (string, error) { return uc.SaveApp(ctx, "u", "srv", model.App{Name: "web"}, saveProbe, false) }},
+			func() (string, error) {
+				return uc.SaveApp(ctx, "u", "srv", model.App{Name: "web"}, saveProbe, false, SaveCheck{})
+			}},
 	} {
 		seen := 0
 		id, err := tc.observed(func(port.CommandResult) { seen++ })

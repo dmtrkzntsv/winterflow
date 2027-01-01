@@ -7,6 +7,7 @@ import (
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/template"
+	appuc "winterflow/internal/domain/usecase/app"
 )
 
 // ControlInstance starts, stops or restarts the instance's app.
@@ -71,7 +72,7 @@ func (uc *UseCase) UnlinkInstance(ctx context.Context, userID, orgID, serverID, 
 	if err != nil {
 		return Outcome{}, err
 	}
-	checked, err := uc.apps.CheckSave(ctx, serverID, app, payload, false)
+	checked, err := uc.apps.CheckSave(ctx, serverID, app, payload, false, appuc.SaveCheck{Unchecked: true})
 	if err != nil {
 		return Outcome{}, err
 	}

@@ -123,6 +123,11 @@ func (t *tools) settle(rec cmdresult.Record) (cmdresult.Record, *sdk.CallToolRes
 	case cmdresult.Succeeded:
 		return rec, nil
 	case cmdresult.Failed:
+		if rec.Error == command.StaleAppText {
+			// Its text tells a user to reload the page.
+			return rec, webmcp.ErrorText("this app was changed since you read it, so nothing was changed; " +
+				"make your change to the app as get_app answers it now")
+		}
 		return rec, webmcp.ErrorText(rec.Error)
 	case cmdresult.Running:
 		return rec, running(rec.RequestID)

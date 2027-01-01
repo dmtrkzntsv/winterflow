@@ -652,6 +652,50 @@ func TestCloudflareUnpublishAndDisconnect(t *testing.T) {
 	ce.until(t, "nothing left at Cloudflare", func() bool { return len(ce.cf.Tunnels())+len(ce.named("shop.example.com")) == 0 })
 }
 
+// TestCloudflareRefusedSaveKeepsGrace: an edit without the address that the
+// agent refused leaves the address the app's, also when a report older than
+// the save that added it arrives afterwards.
+func TestCloudflareRefusedSaveKeepsGrace(t *testing.T) {
+	t.Parallel()
+	ce := newCFEnv(t)
+	ce.connect(t)
+	app := ce.publish(t, "", "Blog", "blog.example.com")
+	ce.agent.fail(command.TypeAppSave, command.StaleAppText)
+	ce.owner.failWith(t, saveVia(ce.sid, app, "Blog", "new.example.com"), command.StaleAppText)
+	claimed := func() []string {
+		var out []string
+		rows, err := ce.deps.Cloudflare.ClaimedBy(ce.dbCtx(t), ce.sid, app)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range rows {
+			out = append(out, c.Hostname)
+		}
+		return out
+	}
+	both := []string{"blog.example.com", "new.example.com"}
+	if got := claimed(); !slices.Equal(got, both) {
+		t.Fatalf("after the refused save: %v", got)
+	}
+	ce.ta.edit(app)
+	ce.ta.report(t)
+	ce.ta.edit(app, "blog.example.com")
+	ce.waitStatus(t, "blog.example.com", cloudflare.StatusLive)
+	if got := claimed(); !slices.Equal(got, both) {
+		t.Fatalf("after the reports: %v", got)
+	}
+
+	// Once a save went through, what it left out goes.
+	ce.agent.on(command.TypeAppSave, func(raw json.RawMessage) reply {
+		r := ce.ta.save(raw)
+		ce.ta.report(t) // the agent reports the commit before it answers
+		return r
+	})
+	ce.publish(t, app, "Blog", "new.example.com")
+	ce.waitStatus(t, "blog.example.com", "")
+	ce.waitStatus(t, "new.example.com", cloudflare.StatusLive)
+}
+
 // TestCloudflarePublishAndRelease: a hostname a rollback brought back is
 // published by a user, and one whose app vanished from the disk released.
 func TestCloudflarePublishAndRelease(t *testing.T) {

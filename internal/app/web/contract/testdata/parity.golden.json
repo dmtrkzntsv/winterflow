@@ -83,6 +83,7 @@
     "status": 0,
     "body": {
       "app_id": "<id-4>",
+      "base": "app-base-1",
       "name": "alpha-2"
     }
   },

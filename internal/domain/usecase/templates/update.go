@@ -7,6 +7,7 @@ import (
 	"winterflow/internal/domain/compose/xwinterflow"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/template"
+	appuc "winterflow/internal/domain/usecase/app"
 )
 
 // ErrBackupsNotPending is a backups setting sent for an instance the agent
@@ -124,7 +125,7 @@ func (uc *UseCase) UpdateInstance(ctx context.Context, userID, orgID string, in 
 	if err != nil {
 		return Outcome{}, err
 	}
-	checked, err := uc.apps.CheckSave(ctx, inst.ServerID, app, payload, false)
+	checked, err := uc.apps.CheckSave(ctx, inst.ServerID, app, payload, false, appuc.SaveCheck{Unchecked: true})
 	if err != nil {
 		return Outcome{}, err
 	}

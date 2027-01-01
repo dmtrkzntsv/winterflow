@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"regexp"
 	"slices"
@@ -84,6 +85,7 @@ type ingressInput struct {
 type saveAppInput struct {
 	ServerID    string          `json:"server_id" jsonschema:"the server, from list_servers"`
 	AppID       string          `json:"app_id,omitempty" jsonschema:"the app to change, from list_apps; omit to create an app"`
+	Base        string          `json:"base,omitempty" jsonschema:"required with app_id: the base from your latest get_app of the app; every save changes it, so call get_app again before the next one"`
 	Name        string          `json:"name" jsonschema:"the app's display name"`
 	Description string          `json:"description,omitempty" jsonschema:"a short description"`
 	Icon        string          `json:"icon,omitempty" jsonschema:"an icon name shown in the UI"`
@@ -106,6 +108,7 @@ type renameAppInput struct {
 	ServerID string `json:"server_id" jsonschema:"the server, from list_servers"`
 	AppID    string `json:"app_id" jsonschema:"the app, from list_apps"`
 	Name     string `json:"name" jsonschema:"the new display name"`
+	Base     string `json:"base,omitempty" jsonschema:"required: the base from your latest get_app of the app; the answer has the new one"`
 }
 
 type deleteAppInput struct {
@@ -141,19 +144,22 @@ type imageInput struct {
 func (t *tools) apps(s *sdk.Server) {
 	add(s, "list_apps", "The apps on a server, as its agent reports them, with each one's container status.", readOnly, t.listApps)
 	add(s, "get_app", "An app's files, variables (secret values read <encrypted>), git source, ingress, the variables "+
-		"and ports its compose files declare under x-winterflow, and its backups. Read it before editing with save_app.",
+		"and ports its compose files declare under x-winterflow, its backups, and its base. Read it before editing with "+
+		"save_app or rename_app, which take the base.",
 		readOnly, t.getApp)
 	add(s, "save_app", "Create or change an app and deploy it (or only save it, with draft), waiting for the outcome. "+
-		"Send the app's full state: files, variables and ingress left out are removed (call get_app first when editing). "+
+		"Send the app's full state: files, variables and ingress left out are removed. To change an app, call get_app "+
+		"first and send its base back with app_id; every save changes the base, and the save is refused when somebody "+
+		"changed the app since you read it. A new app needs no base. "+
 		"A hostname get_app shows with via: \"cloudflare\" is sent back with it. "+
 		"A secret variable or file is sent only as <encrypted>, which keeps the value the app already stores under that "+
 		"name (a new app or a renamed secret has none); new secret values come from the user through request_secrets, then "+
 		"secrets_from: <request_id>. Answers the agent's result and the app's latest container status. Every answer "+
 		"after the save was sent carries the app_id (also an error or a running one: a new app may already exist on the "+
-		"server); pass app_id from the previous answer when retrying, or a second app is created.",
+		"server); to retry after an error, call get_app again and pass that app_id with its base, or a second app is created.",
 		nil, t.saveApp)
 	add(s, "control_app", "Start, stop, restart or update (pull and redeploy) an app, waiting for the outcome.", nil, t.controlApp)
-	add(s, "rename_app", "Change an app's display name.", nil, t.renameApp)
+	add(s, "rename_app", "Change an app's display name. Call get_app first and send its base; the answer carries the new one.", nil, t.renameApp)
 	add(s, "delete_app", "Delete an app: its containers and files. delete_volumes also removes its data volumes, "+
 		"delete_backups its backups.", &sdk.ToolAnnotations{DestructiveHint: ptr(true)}, t.deleteApp)
 	add(s, "rollback_app", "Restore an earlier revision of an app (get_app_revisions) as a new revision and redeploy it.", nil, t.rollbackApp)
@@ -251,6 +257,8 @@ type appView struct {
 	XWinterflowWarnings []string                       `json:"x_winterflow_warnings,omitempty"`
 	Backups             any                            `json:"backups,omitempty"`
 	BackupsError        string                         `json:"backups_error,omitempty"`
+	// Base goes back with save_app and rename_app.
+	Base string `json:"base,omitempty"`
 }
 
 type sourceView struct {
@@ -311,7 +319,7 @@ func viewApp(got command.GetAppResponse) appView {
 		AppID: got.App.AppID, Config: json.RawMessage("{}"),
 		Files: []item{}, Variables: []item{},
 		DeclaredVariables: got.DeclaredVariables, Expose: got.Expose, StorageVariables: got.StorageVariables,
-		XWinterflowWarnings: got.XWinterflowWarnings, BackupsError: got.BackupsError,
+		XWinterflowWarnings: got.XWinterflowWarnings, BackupsError: got.BackupsError, Base: got.Base,
 	}
 	if len(got.Backups) > 0 {
 		v.Backups = got.Backups
@@ -347,6 +355,9 @@ func (t *tools) saveApp(ctx context.Context, in saveAppInput) *sdk.CallToolResul
 	}
 	if in.AppID != "" && !command.ValidAppID(in.AppID) {
 		return webmcp.ErrorText(invalidAppIDMessage)
+	}
+	if in.AppID == "" && in.Base != "" {
+		return webmcp.ErrorText("base belongs to an existing app: send its app_id too, or leave base out to create an app")
 	}
 	if strings.TrimSpace(in.Name) == "" {
 		return webmcp.ErrorText("name is required")
@@ -393,7 +404,7 @@ func (t *tools) saveApp(ctx context.Context, in saveAppInput) *sdk.CallToolResul
 			if use != nil {
 				gate = use.gate
 			}
-			appID, requestID, err := t.Apps.SaveAppGated(ctx, userID, in.ServerID, app, payload, in.Draft, o, gate)
+			appID, requestID, err := t.Apps.SaveAppGated(ctx, userID, in.ServerID, app, payload, in.Draft, appuc.SaveCheck{Base: in.Base}, o, gate)
 			// appID is set once every check and the gate passed: the save
 			// was sent, or its send answered an error that does not say it
 			// was not (a bus whose PUBLISH went through but whose reply was
@@ -407,7 +418,7 @@ func (t *tools) saveApp(ctx context.Context, in saveAppInput) *sdk.CallToolResul
 			}
 			if err != nil {
 				// Refused before the send: the defer releases the claim.
-				return "", err
+				return "", needBase(err, "save_app")
 			}
 			return requestID, nil
 		})
@@ -472,12 +483,36 @@ func (t *tools) checkVia(ctx context.Context, in saveAppInput) *sdk.CallToolResu
 	return nil
 }
 
+// needBase puts the refusal of an edit without a base, which tells a user to
+// reload the page, in a client's terms.
+func needBase(err error, tool string) error {
+	if errors.Is(err, appuc.ErrReloadPage) {
+		return model.Rejected("the server already has this app: call get_app and pass its base to " + tool +
+			" with your change. Nothing was changed.")
+	}
+	return err
+}
+
+// withReadAgain adds to a failed edit's error that the next try needs the
+// app's base as it is now.
+func withReadAgain(res *sdk.CallToolResult) *sdk.CallToolResult {
+	if !res.IsError || len(res.Content) != 1 {
+		return res
+	}
+	text, ok := res.Content[0].(*sdk.TextContent)
+	if !ok {
+		return res
+	}
+	return webmcp.ErrorText(text.Text + " (to retry, call get_app again and pass its base)")
+}
+
 // withAppID adds the app's id to a dispatched save's answer (unchanged
 // when nothing was dispatched): an error's text says it, a JSON answer
 // (succeeded, running, unknown) carries "app_id". The agent commits a save
 // before it deploys, so a create whose deploy failed or is still running
 // has left the app on the server: a retry must pass this id, or it creates
-// a second app.
+// a second app. It also needs the app's base as it is now, which a failed
+// save may have changed; an app the server does not have has none.
 func withAppID(res *sdk.CallToolResult, appID string) *sdk.CallToolResult {
 	if appID == "" || res == nil || len(res.Content) != 1 {
 		return res
@@ -488,7 +523,8 @@ func withAppID(res *sdk.CallToolResult, appID string) *sdk.CallToolResult {
 	}
 	if res.IsError {
 		return webmcp.ErrorText(text.Text + " (the save addressed app_id " + appID +
-			"; pass app_id " + appID + " to save_app when you retry, or a second app is created)")
+			"; to retry, call get_app again and pass app_id " + appID + " to save_app with its base, or a second app is created; " +
+			"leave base out only if the server has no such app)")
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(text.Text), &fields); err != nil {
@@ -814,10 +850,16 @@ func (t *tools) renameApp(ctx context.Context, in renameAppInput) *sdk.CallToolR
 	if strings.TrimSpace(in.Name) == "" {
 		return webmcp.ErrorText("name is required")
 	}
+	sent := false
 	rec, fail := t.dispatch(ctx, userID, in.ServerID, command.TypeAppRename, "rename app",
 		func(ctx context.Context, o appuc.Observer) (string, error) {
-			return t.Apps.RenameAppObserved(ctx, userID, in.ServerID, in.AppID, in.Name, o)
+			requestID, err := t.Apps.RenameAppObserved(ctx, userID, in.ServerID, in.AppID, in.Name, in.Base, o)
+			sent = err == nil
+			return requestID, needBase(err, "rename_app")
 		})
+	if fail != nil && sent {
+		return withReadAgain(fail)
+	}
 	if fail != nil {
 		return fail
 	}

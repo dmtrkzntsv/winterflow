@@ -57,6 +57,16 @@ func TestNewRejectsUnknownDriver(t *testing.T) {
 	}
 }
 
+// An id no row can have names no app; Postgres would refuse the statement.
+func TestAppServerOfAnyID(t *testing.T) {
+	repo, _ := newRepo(t)
+	for _, id := range []string{"web", "", appA} {
+		if srv, err := repo.AppServer(dbtest.Ctx(t), id); srv != "" || !errors.Is(err, model.ErrAppNotFound) {
+			t.Errorf("AppServer(%q) = %q, %v", id, srv, err)
+		}
+	}
+}
+
 func TestAppCRUDRoundTrip(t *testing.T) {
 	repo, _ := newRepo(t)
 	ctx := dbtest.Ctx(t)

@@ -22,7 +22,7 @@ func TestCheckSaveTunnelNeedsNoRegistration(t *testing.T) {
 	uc := newDomainsUseCase(&recordingDispatcher{}, newFakeServerDomains())
 	uc.tunnels = &fakeTunnels{}
 	check := func(cfg string) error {
-		_, err := uc.CheckSave(context.Background(), "srv-1", model.App{Name: "demo"}, command.AppPayload{Config: []byte(cfg)}, false)
+		_, err := uc.CheckSave(context.Background(), "srv-1", model.App{Name: "demo"}, command.AppPayload{Config: []byte(cfg)}, false, SaveCheck{})
 		return err
 	}
 	if err := check(tunnelConfig); err != nil {
@@ -42,7 +42,7 @@ func TestCheckSaveTunnelHostnameNotGrandfathered(t *testing.T) {
 	}})
 	uc.serverDomains = newFakeServerDomains()
 	_, err := uc.CheckSave(context.Background(), "srv-1", model.App{ID: "app-1", Name: "demo"},
-		command.AppPayload{Config: ingressWith("blog.example.com", "")}, false)
+		command.AppPayload{Config: ingressWith("blog.example.com", "")}, false, SaveCheck{})
 	if !errors.Is(err, model.ErrDomainNotCovered) {
 		t.Fatalf("err = %v, want not covered", err)
 	}
@@ -99,7 +99,7 @@ func (f *fakeTunnels) want(t *testing.T, calls ...string) {
 
 func saveTunnel(uc *UseCase, config string, draft bool, gate func(context.Context) error) (string, error) {
 	appID, _, err := uc.SaveAppGated(context.Background(), "u", "srv-1", model.App{ID: "app-1", Name: "demo"},
-		command.AppPayload{Config: []byte(config)}, draft, nil, gate)
+		command.AppPayload{Config: []byte(config)}, draft, SaveCheck{}, nil, gate)
 	return appID, err
 }
 
@@ -118,10 +118,10 @@ func TestSaveClaimsBeforeDispatch(t *testing.T) {
 	if _, err := saveTunnel(uc, `{"name":"demo"}`, false, nil); err != nil {
 		t.Fatal(err)
 	}
-	f.want(t, "claim srv-1 app-1 []", "send app.save")
+	f.want(t, "send app.save")
 
 	// What a template instance uses claims too, for the id a new app got.
-	checked, err := uc.CheckSave(context.Background(), "srv-1", model.App{Name: "demo"}, command.AppPayload{Config: []byte(tunnelConfig)}, false)
+	checked, err := uc.CheckSave(context.Background(), "srv-1", model.App{Name: "demo"}, command.AppPayload{Config: []byte(tunnelConfig)}, false, SaveCheck{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,25 +139,25 @@ func TestRefusedCreateEndsTheGrace(t *testing.T) {
 	for _, c := range []struct {
 		name, appID, config string
 		res                 port.CommandResult
-		want                bool
+		want                string // the addresses that keep it
 	}{
-		{"refused create", "", tunnelConfig, failed, true},
-		{"edit", "app-1", tunnelConfig, failed, false},
-		{"no tunnel", "", `{"name":"demo"}`, failed, false},
-		{"not delivered", "", tunnelConfig, port.CommandResult{Error: bus.ErrDeliveryFailed}, false},
-		{"created", "", tunnelConfig, port.CommandResult{Success: true}, false},
+		{"refused create", "", tunnelConfig, failed, "[]"},
+		{"edit", "app-1", tunnelConfig, failed, ""},
+		{"no tunnel", "", `{"name":"demo"}`, failed, ""},
+		{"not delivered", "", tunnelConfig, port.CommandResult{Error: bus.ErrDeliveryFailed}, ""},
+		{"created", "", tunnelConfig, port.CommandResult{Success: true}, "[blog.example.com]"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			uc, f := newTunnelUseCase()
 			appID, _, err := uc.SaveAppAssigned(context.Background(), "u", "srv-1", model.App{ID: c.appID, Name: "demo"},
-				command.AppPayload{Config: []byte(c.config)}, false, nil)
+				command.AppPayload{Config: []byte(c.config)}, false, SaveCheck{}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			f.calls = nil
 			f.sent.OnResult(c.res)
-			if c.want {
-				f.want(t, "grace srv-1 "+appID+" []")
+			if c.want != "" {
+				f.want(t, "grace srv-1 "+appID+" "+c.want)
 			} else {
 				f.want(t)
 			}
@@ -180,7 +180,7 @@ func TestUnsentCreateEndsTheGrace(t *testing.T) {
 				f.sendErr = broken
 			}
 			_, _, err := uc.SaveAppGated(ctx, "u", "srv-1", model.App{ID: id, Name: "demo"},
-				command.AppPayload{Config: []byte(tunnelConfig)}, false, nil, gate)
+				command.AppPayload{Config: []byte(tunnelConfig)}, false, SaveCheck{}, nil, gate)
 			if !errors.Is(err, broken) {
 				t.Fatalf("%s: err = %v", failing, err)
 			}

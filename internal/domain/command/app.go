@@ -122,14 +122,14 @@ func (r SaveAppRequest) Validate() error {
 		return err
 	}
 	if r.SaveID != "" && !saveIDRE.MatchString(r.SaveID) {
-		return fmt.Errorf("invalid save id %q", r.SaveID)
+		return model.Rejected(fmt.Sprintf("invalid save id %q", r.SaveID))
 	}
 	if len(r.After) > MaxSaveAfter {
-		return fmt.Errorf("at most %d earlier saves can be named", MaxSaveAfter)
+		return model.Rejected(fmt.Sprintf("at most %d earlier saves can be named", MaxSaveAfter))
 	}
 	for _, id := range r.After {
 		if !saveIDRE.MatchString(id) {
-			return fmt.Errorf("invalid save id %q", id)
+			return model.Rejected(fmt.Sprintf("invalid save id %q", id))
 		}
 	}
 	if err := model.CheckConfigObject(r.App.Config); err != nil {

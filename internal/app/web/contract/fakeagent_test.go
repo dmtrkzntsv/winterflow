@@ -255,7 +255,7 @@ func defaultScript(typ command.Type) script {
 	case command.TypeAppGet:
 		return func(raw json.RawMessage) reply {
 			in := decode[command.GetAppRequest](raw)
-			return reply{Payload: command.GetAppResponse{App: command.AppPayload{AppID: in.AppID, Config: []byte(`{}`), Variables: []command.ContentItem{}, Files: []command.ContentItem{}}, BackupsBase: "base-0"}}
+			return reply{Payload: command.GetAppResponse{App: command.AppPayload{AppID: in.AppID, Config: []byte(`{}`), Variables: []command.ContentItem{}, Files: []command.ContentItem{}}, BackupsBase: "base-0", Base: "app-base-0"}}
 		}
 	case command.TypeAppControl:
 		return func(raw json.RawMessage) reply {
@@ -269,7 +269,7 @@ func defaultScript(typ command.Type) script {
 	case command.TypeAppRename:
 		return func(raw json.RawMessage) reply {
 			in := decode[command.RenameAppRequest](raw)
-			return reply{Payload: command.RenameAppResponse{AppID: in.AppID, Name: in.Name}}
+			return reply{Payload: command.RenameAppResponse{AppID: in.AppID, Name: in.Name, Base: "app-base-1"}}
 		}
 	case command.TypeAppLogs:
 		return func(raw json.RawMessage) reply {

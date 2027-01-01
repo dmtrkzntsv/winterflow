@@ -16,7 +16,7 @@ func TestSaveAppChecksStorageReferences(t *testing.T) {
 	save := func(p command.AppPayload) (*recordingDispatcher, error) {
 		disp := &recordingDispatcher{}
 		p.Config = []byte(`{"name":"demo"}`)
-		_, err := newStoragesUseCase(disp, ss).SaveApp(ctx, "u", "srv-1", model.App{Name: "demo"}, p, false)
+		_, err := newStoragesUseCase(disp, ss).SaveApp(ctx, "u", "srv-1", model.App{Name: "demo"}, p, false, SaveCheck{})
 		return disp, err
 	}
 	file := func(name, content string) command.ContentItem {
@@ -62,7 +62,7 @@ func TestSaveAppChecksStorageReferences(t *testing.T) {
 func TestSaveAppRefusesReservedVariables(t *testing.T) {
 	disp := &recordingDispatcher{}
 	_, err := newStoragesUseCase(disp, nil).SaveApp(context.Background(), "u", "srv-1", model.App{Name: "demo"},
-		command.AppPayload{Config: []byte(`{}`), Variables: []command.ContentItem{{Name: "PORT"}, {Name: "WF_STORAGE_HETZNER_BUCKET"}}}, false)
+		command.AppPayload{Config: []byte(`{}`), Variables: []command.ContentItem{{Name: "PORT"}, {Name: "WF_STORAGE_HETZNER_BUCKET"}}}, false, SaveCheck{})
 	if !errors.Is(err, model.ErrReservedVariable) || len(disp.all) != 0 {
 		t.Fatalf("err = %v, dispatches %d", err, len(disp.all))
 	}
@@ -72,7 +72,7 @@ func TestSaveAppRefusesReservedVariables(t *testing.T) {
 func TestSaveAppStorageCheckNeedsTheIndex(t *testing.T) {
 	disp := &recordingDispatcher{}
 	_, err := newStoragesUseCase(disp, nil).SaveApp(context.Background(), "u", "srv-1", model.App{Name: "demo"},
-		command.AppPayload{Config: []byte(`{}`), Files: []command.ContentItem{{Name: "compose.yml", Content: []byte("${WF_STORAGE_GONE_PATH}")}}}, false)
+		command.AppPayload{Config: []byte(`{}`), Files: []command.ContentItem{{Name: "compose.yml", Content: []byte("${WF_STORAGE_GONE_PATH}")}}}, false, SaveCheck{})
 	if err != nil || len(disp.all) != 1 {
 		t.Fatalf("err = %v, dispatches %d", err, len(disp.all))
 	}
@@ -87,7 +87,7 @@ func (failingStorageIndex) ListForServer(context.Context, string) ([]model.Stora
 func TestSaveAppStorageCheckIndexError(t *testing.T) {
 	disp := &recordingDispatcher{}
 	_, err := newStoragesUseCase(disp, failingStorageIndex{newFakeServerStorages()}).SaveApp(context.Background(), "u", "srv-1", model.App{Name: "demo"},
-		command.AppPayload{Config: []byte(`{}`), Files: []command.ContentItem{{Name: "compose.yml", Content: []byte("${WF_STORAGE_X_PATH}")}}}, false)
+		command.AppPayload{Config: []byte(`{}`), Files: []command.ContentItem{{Name: "compose.yml", Content: []byte("${WF_STORAGE_X_PATH}")}}}, false, SaveCheck{})
 	if err == nil || errors.Is(err, model.ErrStorageRef) || len(disp.all) != 0 {
 		t.Fatalf("err = %v, dispatches %d", err, len(disp.all))
 	}
@@ -96,7 +96,7 @@ func TestSaveAppStorageCheckIndexError(t *testing.T) {
 func TestSaveAppRefusesNonObjectConfig(t *testing.T) {
 	disp := &recordingDispatcher{}
 	_, err := newStoragesUseCase(disp, nil).SaveApp(context.Background(), "u", "srv-1", model.App{Name: "demo"},
-		command.AppPayload{Config: []byte(`null`)}, false)
+		command.AppPayload{Config: []byte(`null`)}, false, SaveCheck{})
 	if !errors.Is(err, model.ErrConfigInvalid) || !errors.Is(err, model.ErrRejected) || len(disp.all) != 0 {
 		t.Fatalf("err = %v, dispatches %d", err, len(disp.all))
 	}

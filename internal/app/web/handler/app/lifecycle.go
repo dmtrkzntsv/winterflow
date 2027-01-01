@@ -115,6 +115,8 @@ type RenameAppRequest struct {
 	ServerID string `json:"server_id"`
 	AppID    string `json:"app_id"`
 	Name     string `json:"name"`
+	// Base is as in SaveAppRequest.
+	Base string `json:"base,omitempty"`
 }
 
 // RenameApp dispatches an app.rename to the agent. Returns 202 + request_id.
@@ -138,8 +140,12 @@ func (h *Handler) RenameApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	requestID, err := h.usecase.RenameApp(r.Context(), userID, req.ServerID, req.AppID, req.Name)
+	requestID, err := h.usecase.RenameApp(r.Context(), userID, req.ServerID, req.AppID, req.Name, req.Base)
 	if err != nil {
+		if errors.Is(err, model.ErrConflict) {
+			webutil.ErrorStatus(w, webutil.StatusFor(err), err.Error())
+			return
+		}
 		webutil.Error(w, "failed to rename app", nil)
 		return
 	}

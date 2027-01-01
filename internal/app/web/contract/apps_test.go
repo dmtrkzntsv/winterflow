@@ -2,8 +2,10 @@ package contract_test
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -101,7 +103,7 @@ func TestAppLifecycle(t *testing.T) {
 	t.Run("agent reads", func(t *testing.T) {
 		var got command.GetAppResponse
 		owner.succeed(t, call{Method: http.MethodGet, Path: "/api/v1/app/get-app", Query: q}, &got)
-		if got.App.AppID != appID || got.BackupsBase != "base-0" {
+		if got.App.AppID != appID || got.BackupsBase != "base-0" || got.Base != "app-base-0" {
 			t.Fatalf("get-app = %+v", got)
 		}
 		owner.succeed(t, call{Method: http.MethodGet, Path: "/api/v1/app/get-revisions", Query: q}, nil)
@@ -189,6 +191,154 @@ func TestAppAgentErrors(t *testing.T) {
 
 	if apps := listApps(t, owner, sid); len(apps) != 1 || apps[0].Name != "web" {
 		t.Fatalf("failed commands changed the DB: %+v", apps)
+	}
+}
+
+// seedAppBase records that serverID's agent compares an edit with what it was
+// based on.
+func (e *env) seedAppBase(t *testing.T, serverID string) {
+	t.Helper()
+	if _, err := e.deps.ServerRepository.SaveCapabilities(e.dbCtx(t), serverID, nil, map[string]bool{command.FeatureAppBase: true}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// saveBody is a save-app body with these fields beside the app's.
+func saveBody(serverID, appID string, fields map[string]any) call {
+	body := map[string]any{"server_id": serverID, "app": map[string]any{"id": appID, "name": "web"}, "config": map[string]any{},
+		"files": []map[string]any{{"name": "compose.yaml", "content": "services: {}"}}}
+	maps.Copy(body, fields)
+	return post("/api/v1/app/save-app", body)
+}
+
+// TestEditSaysWhatItWasBasedOn: once its server's agent compares them, an
+// edit of an existing app needs a base or the ids of its editor's earlier
+// saves, and both reach the agent.
+func TestEditSaysWhatItWasBasedOn(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	owner := e.claim(t)
+	sid := owner.serverID(t)
+	appID := saveApp(t, owner, sid, "web", nil)
+	last := func() command.SaveAppRequest {
+		got := e.agent.seen(command.TypeAppSave)
+		return decode[command.SaveAppRequest](got[len(got)-1].Payload)
+	}
+	if in := last(); !in.Create || in.Unchecked {
+		t.Fatalf("a create sent %+v", in)
+	}
+	rename := func(base string) call {
+		return post("/api/v1/app/rename-app", happ.RenameAppRequest{ServerID: sid, AppID: appID, Name: "web", Base: base})
+	}
+	// An older agent compares nothing, and nothing is asked.
+	owner.succeed(t, saveBody(sid, appID, nil), nil)
+	if in := last(); in.Create || in.Base != "" {
+		t.Fatalf("an edit for an older agent sent %+v", in)
+	}
+	owner.succeed(t, rename(""), nil)
+
+	e.seedAppBase(t, sid)
+	n := e.agent.count()
+	for name, k := range map[string]call{
+		"save":              saveBody(sid, appID, nil),
+		"save, unchecked":   saveBody(sid, appID, map[string]any{"unchecked": true}),
+		"save with its id":  saveBody(sid, appID, map[string]any{"save_id": "save-id-1"}),
+		"save, create true": saveBody(sid, appID, map[string]any{"create": true}),
+		"rename":            rename(""),
+	} {
+		r := owner.do(t, k).expect(t, http.StatusConflict)
+		if !strings.Contains(string(r.Body), `"Reload the page and try again."`) {
+			t.Errorf("%s: body = %s", name, r.Body)
+		}
+	}
+	owner.do(t, saveBody(sid, appID, map[string]any{"base": "b", "save_id": "../x"})).expect(t, http.StatusBadRequest)
+	if got := e.agent.count(); got != n {
+		t.Fatalf("%d refused command(s) reached the agent", got-n)
+	}
+
+	owner.succeed(t, saveBody(sid, appID, map[string]any{"base": "b1", "save_id": "save-id-1", "unchecked": true}), nil)
+	if in := last(); in.Base != "b1" || in.SaveID != "save-id-1" || in.Create || in.Unchecked {
+		t.Fatalf("the agent got %+v", in)
+	}
+	owner.succeed(t, saveBody(sid, appID, map[string]any{"save_id": "save-id-3", "after": []string{"save-id-1", "save-id-2"}}), nil)
+	if in := last(); in.Base != "" || in.SaveID != "save-id-3" || !slices.Equal(in.After, []string{"save-id-1", "save-id-2"}) {
+		t.Fatalf("the agent got %+v", in)
+	}
+	var renamed command.RenameAppResponse
+	owner.succeed(t, rename("b2"), &renamed)
+	got := e.agent.seen(command.TypeAppRename)
+	if in := decode[command.RenameAppRequest](got[len(got)-1].Payload); in.Base != "b2" || renamed.Base != "app-base-1" {
+		t.Fatalf("rename sent %+v and answered %+v", in, renamed)
+	}
+	// Creating needs none.
+	saveApp(t, owner, sid, "another", nil)
+	if in := last(); !in.Create {
+		t.Fatalf("a create sent %+v", in)
+	}
+}
+
+// TestNewAppID: the form of a new app may choose its id, so a create sent
+// again never makes a second app; an id that is taken is refused alike
+// whoever has it.
+func TestNewAppID(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	owner := e.claim(t)
+	sid := owner.serverID(t)
+	e.seedAppBase(t, sid)
+	stranger, strangers := e.foreignClient(t)
+	other := owner.registerServer(t)
+	hidden := saveApp(t, owner, sid, "hidden", nil)
+	if err := e.deps.AppRepository.SyncApps(e.dbCtx(t), sid, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	const chosen = "0195f000-0000-7000-8000-00000000000a"
+	create := func(id string, fields map[string]any) call {
+		f := map[string]any{"new_app_id": id}
+		maps.Copy(f, fields)
+		return saveBody(sid, "", f)
+	}
+	n := len(e.agent.seen(command.TypeAppSave))
+	for _, id := range []string{"web", "../web", strings.ToUpper(chosen), "{" + chosen + "}"} {
+		owner.do(t, create(id, nil)).expect(t, http.StatusBadRequest)
+	}
+	owner.do(t, saveBody(sid, hidden, map[string]any{"new_app_id": chosen, "base": "b"})).expect(t, http.StatusBadRequest)
+	var refusal []byte
+	for name, id := range map[string]string{
+		"another organization's": saveApp(t, stranger, strangers, "theirs", nil),
+		"another server's":       saveApp(t, owner, other, "elsewhere", nil),
+		"a hidden one":           hidden,
+	} {
+		n = len(e.agent.seen(command.TypeAppSave))
+		r := owner.do(t, create(id, map[string]any{"save_id": "save-id-2", "after": []string{"save-id-1"}})).expect(t, http.StatusConflict)
+		if refusal == nil {
+			refusal = r.Body
+		}
+		if string(r.Body) != string(refusal) || strings.Contains(string(r.Body), id) {
+			t.Errorf("%s: body = %s, want %s", name, r.Body, refusal)
+		}
+		if got := len(e.agent.seen(command.TypeAppSave)); got != n {
+			t.Fatalf("%s: the save reached the agent", name)
+		}
+	}
+
+	var saved command.SaveAppResponse
+	owner.succeed(t, create(chosen, map[string]any{"save_id": "save-id-1"}), &saved)
+	last := func() command.SaveAppRequest {
+		got := e.agent.seen(command.TypeAppSave)
+		return decode[command.SaveAppRequest](got[len(got)-1].Payload)
+	}
+	if in := last(); saved.AppID != chosen || in.App.AppID != chosen || !in.Create || in.SaveID != "save-id-1" {
+		t.Fatalf("created %q, the agent got %+v", saved.AppID, in)
+	}
+	// The same form again, which did not see the answer.
+	owner.succeed(t, create(chosen, map[string]any{"save_id": "save-id-2", "after": []string{"save-id-1"}}), &saved)
+	if in := last(); saved.AppID != chosen || !in.Create || !slices.Equal(in.After, []string{"save-id-1"}) {
+		t.Fatalf("sent again: %q, the agent got %+v", saved.AppID, in)
+	}
+	owner.do(t, create(chosen, nil)).expect(t, http.StatusConflict)
+	if apps := listApps(t, owner, sid); len(apps) != 1 || apps[0].ID != chosen {
+		t.Fatalf("apps = %+v", apps)
 	}
 }
 

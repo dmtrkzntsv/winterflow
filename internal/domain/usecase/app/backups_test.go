@@ -34,7 +34,7 @@ func TestSaveAppChecksBackups(t *testing.T) {
 		disp := &recordingDispatcher{}
 		_, err := newStoragesUseCase(disp, ss).SaveApp(context.Background(), "u", "srv-1", model.App{ID: id, Name: "demo"}, command.AppPayload{
 			Config: []byte(config), Files: []command.ContentItem{{Name: "compose.yml", Content: []byte(compose)}},
-		}, false)
+		}, false, SaveCheck{})
 		return disp, err
 	}
 	for name, tc := range map[string]struct{ id, compose, config string }{

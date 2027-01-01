@@ -343,7 +343,7 @@ func TestUnchangedListsAreNotAnnounced(t *testing.T) {
 	notices("a changed name", 2)
 	// The change itself stored what the read finds.
 	h.agent.set(func(a *listAgent) { a.rev, a.apps[0].Name = irev(5, 3), "c" })
-	if _, err := h.usecase().RenameApp(context.Background(), "u1", lsSrv, lsApp, "c"); err != nil {
+	if _, err := h.usecase().RenameApp(context.Background(), "u1", lsSrv, lsApp, "c", ""); err != nil {
 		t.Fatal(err)
 	}
 	h.s.wg.Wait()
@@ -604,7 +604,7 @@ func TestLateSaveCallbackHeals(t *testing.T) {
 		h := newListHarness(t)
 		h.agent.set(func(a *listAgent) { a.rev, a.apps = irev(5, 3), []model.App{app(lsApp, "newest")} })
 		h.report(irev(5, 3))
-		if _, err := h.usecase().SaveApp(context.Background(), "u1", lsSrv, app(lsApp, "late"), command.AppPayload{}, true); err != nil {
+		if _, err := h.usecase().SaveApp(context.Background(), "u1", lsSrv, app(lsApp, "late"), command.AppPayload{}, true, appuc.SaveCheck{}); err != nil {
 			t.Fatal(err)
 		}
 		h.s.wg.Wait()
@@ -818,7 +818,7 @@ func TestChangesGoThroughSync(t *testing.T) {
 		do   func(uc *appuc.UseCase) (string, error)
 		want string // before the read
 	}{
-		"rename app": {func(uc *appuc.UseCase) (string, error) { return uc.RenameApp(ctx, "u1", lsSrv, lsApp, "renamed") }, "[renamed] [a.app] [disk]"},
+		"rename app": {func(uc *appuc.UseCase) (string, error) { return uc.RenameApp(ctx, "u1", lsSrv, lsApp, "renamed", "") }, "[renamed] [a.app] [disk]"},
 		"delete app": {func(uc *appuc.UseCase) (string, error) { return uc.DeleteApp(ctx, "u1", lsSrv, lsApp, false, false) }, "[] [a.app] [disk]"},
 		"create domain": {func(uc *appuc.UseCase) (string, error) {
 			return uc.CreateDomain(ctx, "u1", lsSrv, command.CreateDomainRequest{Name: "b.app"})

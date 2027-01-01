@@ -323,18 +323,18 @@ func TestCheckSaveRefusesCommandsOnOldAgent(t *testing.T) {
 		return command.AppPayload{Config: []byte(`{}`), Files: []command.ContentItem{{Name: "compose.yml", Content: []byte(compose)}}}
 	}
 	old := newExecUseCase(&recordingDispatcher{}, fakeFeatures{}, nil)
-	if _, err := old.CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload(commandsCompose), false); !errors.Is(err, ErrAgentTooOld) {
+	if _, err := old.CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload(commandsCompose), false, SaveCheck{}); !errors.Is(err, ErrAgentTooOld) {
 		t.Fatalf("commands on an old agent: %v", err)
 	}
 	// Without commands an old agent is fine.
-	if _, err := old.CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload("services:\n  app:\n    image: nginx\n"), false); err != nil {
+	if _, err := old.CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload("services:\n  app:\n    image: nginx\n"), false, SaveCheck{}); err != nil {
 		t.Fatalf("no commands: %v", err)
 	}
-	if _, err := newExecUseCase(&recordingDispatcher{}, bothFeatures, nil).CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload(commandsCompose), false); err != nil {
+	if _, err := newExecUseCase(&recordingDispatcher{}, bothFeatures, nil).CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload(commandsCompose), false, SaveCheck{}); err != nil {
 		t.Fatalf("commands on a current agent: %v", err)
 	}
 	// No features source skips the gate.
-	if _, err := newExecUseCase(&recordingDispatcher{}, nil, nil).CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload(commandsCompose), false); err != nil {
+	if _, err := newExecUseCase(&recordingDispatcher{}, nil, nil).CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload(commandsCompose), false, SaveCheck{}); err != nil {
 		t.Fatalf("without a features source: %v", err)
 	}
 }
@@ -361,23 +361,23 @@ func TestCheckSaveExecEnv(t *testing.T) {
 		return command.AppPayload{Config: []byte(`{}`), Files: []command.ContentItem{{Name: "compose.yml", Content: []byte(compose)}}}
 	}
 	if _, err := newExecUseCase(&recordingDispatcher{}, bothFeatures, nil).
-		CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload(envCommandCompose), false); !errors.Is(err, ErrAgentTooOld) {
+		CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload(envCommandCompose), false, SaveCheck{}); !errors.Is(err, ErrAgentTooOld) {
 		t.Fatalf("env command without exec_env: %v", err)
 	}
 	// Plain commands need only exec.
 	if _, err := newExecUseCase(&recordingDispatcher{}, bothFeatures, nil).
-		CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload(commandsCompose), false); err != nil {
+		CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload(commandsCompose), false, SaveCheck{}); err != nil {
 		t.Fatalf("plain command: %v", err)
 	}
 	withEnv := fakeFeatures{"srv-1": {command.FeatureExec: true, command.FeatureExecEnv: true}}
 	if _, err := newExecUseCase(&recordingDispatcher{}, withEnv, nil).
-		CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload(envCommandCompose), false); err != nil {
+		CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload(envCommandCompose), false, SaveCheck{}); err != nil {
 		t.Fatalf("env command with exec_env: %v", err)
 	}
 	// exec_env alone is not enough.
 	envOnly := fakeFeatures{"srv-1": {command.FeatureExecEnv: true}}
 	if _, err := newExecUseCase(&recordingDispatcher{}, envOnly, nil).
-		CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload(envCommandCompose), false); !errors.Is(err, ErrAgentTooOld) {
+		CheckSave(ctx, "srv-1", model.App{Name: "demo"}, payload(envCommandCompose), false, SaveCheck{}); !errors.Is(err, ErrAgentTooOld) {
 		t.Fatalf("env command without exec: %v", err)
 	}
 }

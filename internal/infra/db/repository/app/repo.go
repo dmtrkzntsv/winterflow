@@ -116,6 +116,9 @@ func (r *Repo) GetApp(ctx context.Context, appID string) (model.App, error) {
 // AppServer returns the server that has the app, one its agent no longer
 // reports included; model.ErrAppNotFound when there is none.
 func (r *Repo) AppServer(ctx context.Context, appID string) (string, error) {
+	if !r.validID(appID) {
+		return "", model.ErrAppNotFound
+	}
 	serverID, err := r.q.GetAppServer(ctx, r.tx.Querier(ctx), appID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", model.ErrAppNotFound

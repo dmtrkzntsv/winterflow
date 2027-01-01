@@ -51,6 +51,9 @@ func (t *tools) getCommandResult(ctx context.Context, in commandResultInput) *sd
 		return running(in.RequestID)
 	}
 	if _, fail := t.settle(rec); fail != nil {
+		if rec.Kind == string(command.TypeAppSave) || rec.Kind == string(command.TypeAppRename) {
+			return withReadAgain(fail)
+		}
 		return fail
 	}
 	if rec.Kind == string(command.TypeAppGet) {

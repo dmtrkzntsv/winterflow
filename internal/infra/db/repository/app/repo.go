@@ -42,6 +42,7 @@ const missingKept = 30 * 24 * time.Hour
 
 type querier interface {
 	ListAppsByServer(ctx context.Context, db backend.DBTX, serverID string) ([]appRow, error)
+	LockServerForRuns(ctx context.Context, db backend.DBTX, serverID string) (string, error)
 	ListAppPresence(ctx context.Context, db backend.DBTX, serverID string) ([]presenceRow, error)
 	MarkAppMissing(ctx context.Context, db backend.DBTX, p missingParams) error
 	UnhideApp(ctx context.Context, db backend.DBTX, p unhideParams) error
@@ -230,9 +231,19 @@ func (r *Repo) RenameApp(ctx context.Context, serverID, appID, name string) erro
 // states go at once (again at each sync, since an evaluator may have fired
 // one meanwhile): nothing would resolve them. An app in keep is there but
 // could not be read: its row stays as it is, and is shown again if it was
-// hidden.
+// hidden. Nothing happens when there is no such server.
 func (r *Repo) SyncApps(ctx context.Context, serverID string, apps []model.App, keep []string) error {
+	if !r.validID(serverID) {
+		return nil
+	}
 	return r.tx.WithTx(ctx, func(ctx context.Context) error {
+		// The server's row before its apps', the order its deletion locks
+		// them in, so the two never deadlock.
+		if _, err := r.q.LockServerForRuns(ctx, r.tx.Querier(ctx), serverID); errors.Is(err, sql.ErrNoRows) {
+			return nil
+		} else if err != nil {
+			return err
+		}
 		reported := make(map[string]model.App, len(apps))
 		for _, a := range apps {
 			a.ServerID = serverID

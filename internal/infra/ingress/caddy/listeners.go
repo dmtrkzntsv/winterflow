@@ -30,7 +30,9 @@ var servingListeners []*watchedListener
 // closed. Caddy gives each configuration its own sockets on the same ports
 // (SO_REUSEPORT) and closes the replaced ones on other goroutines, possibly
 // after caddy.Load returned. Until then the kernel still hands them new
-// connections, which get the previous routing or are reset by the close.
+// connections, which get the previous routing or are reset by the close. Only
+// new TCP connections are covered: not HTTP/3, nor the next request on a
+// connection that was kept alive.
 type listenerWatch struct{}
 
 func (*listenerWatch) CaddyModule() caddy.ModuleInfo {

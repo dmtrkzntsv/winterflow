@@ -57,6 +57,18 @@ func TestNewRejectsUnknownDriver(t *testing.T) {
 	}
 }
 
+// The list of a server deleted meanwhile is dropped: its row is locked first,
+// and there is none.
+func TestSyncAppsOfADeletedServer(t *testing.T) {
+	repo, d := newRepo(t)
+	if err := repo.SyncApps(dbtest.Ctx(t), srv2, []model.App{{ID: appA, Name: "a"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := dbtest.QueryString(t, d, `SELECT CAST(COUNT(*) AS TEXT) FROM apps`); n != "0" {
+		t.Fatalf("%s apps stored", n)
+	}
+}
+
 // An id no row can have names no app; Postgres would refuse the statement.
 func TestAppServerOfAnyID(t *testing.T) {
 	repo, _ := newRepo(t)

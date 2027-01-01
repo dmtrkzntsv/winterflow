@@ -140,8 +140,9 @@ type ServerLists interface {
 	// Change runs fn, which writes to the stored lists after the agent
 	// confirmed a change, in a transaction that marks them to be read again
 	// (an answer can be handled after a newer list was stored), then has
-	// them read. fn's queries must use the ctx it is given, which ends 10 s
-	// after a read being stored no longer holds the change up.
+	// them read. fn's queries must use the ctx it is given, which ends after
+	// 10 s. They start once this process's own reads no longer hold the
+	// change up; waiting for another process's write still counts.
 	Change(ctx context.Context, serverID string, fn func(ctx context.Context) error) error
 }
 

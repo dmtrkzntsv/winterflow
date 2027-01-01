@@ -375,11 +375,11 @@ func TestApplyPortTaken(t *testing.T) {
 }
 
 func TestApplySameSettingsRetriesFailedStart(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	taken := freePort(t)
+	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", taken))
 	if err != nil {
 		t.Fatal(err)
 	}
-	taken := l.Addr().(*net.TCPAddr).Port
 	dataDir, _, _ := testEnv(t)
 	t.Setenv("INGRESS_HTTP_PORT", fmt.Sprint(taken))
 	registerDomain(t, dataDir, "*.test", model.DomainTLSOff)

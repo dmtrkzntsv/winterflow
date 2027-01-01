@@ -79,8 +79,8 @@ func (r *Repo) Delete(ctx context.Context, serverID, name string) error {
 }
 
 // ReplaceForServer makes the index mirror a storage.list answer. An answer
-// equal to the stored rows (every agent reconnect sends one) writes nothing. The ones in keep could not be
-// read: their rows stay.
+// equal to the stored rows (every agent reconnect sends one) writes nothing.
+// The ones in keep could not be read: their rows stay.
 func (r *Repo) ReplaceForServer(ctx context.Context, serverID string, ss []model.StorageSummary, keep []string) error {
 	return r.tx.WithTx(ctx, func(ctx context.Context) error {
 		current, err := r.ListForServer(ctx, serverID)

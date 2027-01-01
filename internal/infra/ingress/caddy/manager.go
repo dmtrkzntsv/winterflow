@@ -563,13 +563,13 @@ func (m *Manager) do(ctx context.Context, r round) []string {
 	// A start forces the load: Caddy skips a configuration equal to the
 	// last one it loaded, also after a stop.
 	beginCertLoad(m)
-	takeOpenedListeners() // a refused load may have left some
 	err = m.load(b.JSON, !running)
+	opened := takeOpenedListeners() // a refused load's too, or the next would take them for its own
 	certs := endCertLoad(m)
 	var replaced []*watchedListener
 	if err == nil {
 		caddyOwner = m
-		replaced = replaceListeners(takeOpenedListeners())
+		replaced = replaceListeners(opened)
 	}
 	caddyMu.Unlock()
 

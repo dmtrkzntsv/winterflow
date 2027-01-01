@@ -15,6 +15,10 @@ func (sqliteQuerier) ListAppsByServer(ctx context.Context, db backend.DBTX, serv
 	return sqlitegen.New(db).ListAppsByServer(ctx, serverID)
 }
 
+func (sqliteQuerier) LockServerForRuns(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
+	return sqlitegen.New(db).LockServerForRuns(ctx, serverID)
+}
+
 func (sqliteQuerier) ListAppPresence(ctx context.Context, db backend.DBTX, serverID string) ([]presenceRow, error) {
 	return sqlitegen.New(db).ListAppPresence(ctx, serverID)
 }

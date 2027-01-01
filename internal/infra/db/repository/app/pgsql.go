@@ -23,6 +23,10 @@ func (pgsqlQuerier) ListAppsByServer(ctx context.Context, db backend.DBTX, serve
 	return out, nil
 }
 
+func (pgsqlQuerier) LockServerForRuns(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
+	return pgsqlgen.New(db).LockServerForRuns(ctx, serverID)
+}
+
 func (pgsqlQuerier) ListAppPresence(ctx context.Context, db backend.DBTX, serverID string) ([]presenceRow, error) {
 	rows, err := pgsqlgen.New(db).ListAppPresence(ctx, serverID)
 	if err != nil {

@@ -667,15 +667,23 @@ func TestLocalRollbackToCrookedConfig(t *testing.T) {
 
 func TestCheckKeys(t *testing.T) {
 	for config, ok := range map[string]bool{
-		`{"a":{"x":1},"b":{"x":2},"c":[{"x":1},{"x":2}],"x":3}`:           true,
-		`{"a":"a","b":["b","b","B"]}`:                                     true,
-		`{"a":1,"b":{},"A":1}`:                                            false,
-		`{"a":[[{"b":1,"c":[],"b":2}]]}`:                                  false,
-		`{"k":1,"\u212a":2}`:                                              false,
-		`{"a_b":1,"a-b":2}`:                                               true,
-		`{"ingress":{"domains":[{"Via":"x"}]}}`:                           false,
-		`{"Whatever":1}`:                                                  true,
-		strings.Repeat(`{"a":`, 20000) + "1" + strings.Repeat("}", 20000): false,
+		`{"a":{"x":1},"b":{"x":2},"c":[{"x":1},{"x":2}],"x":3}`:             true,
+		`{"a":"a","b":["b","b","B"]}`:                                       true,
+		`{"a":1,"b":{},"A":1}`:                                              false,
+		`{"a":[[{"b":1,"c":[],"b":2}]]}`:                                    false,
+		`{"k":1,"\u212a":2}`:                                                false,
+		`{"a_b":1,"a-b":2}`:                                                 true,
+		`{"ingress":{"domains":[{"Via":"x"}]}}`:                             false,
+		`{"Whatever":1}`:                                                    true,
+		`{"ports":{"Files:80/http":{"host":1},"files:80/http":{"host":2}}}`: true,
+		`{"ports":{"Files":{"host":1}}}`:                                    true,
+		`{"ports":{"web:80/http":{"host":1},"web:80/http":{"host":2}}}`:     false,
+		`{"ports":{"web:80/http":{"host":1,"Host":2}}}`:                     false,
+		`{"ports":{},"Ports":{}}`:                                           false,
+		`{"Ports":{}}`:                                                      false,
+		`{"a":{"ports":{"b":1,"B":2}}}`:                                     false,
+		`[{"ports":{"b":1,"B":2}}]`:                                         false,
+		strings.Repeat(`{"a":`, 20000) + "1" + strings.Repeat("}", 20000):   false,
 	} {
 		if _, err := readCloudOwned([]byte(config)); (err == nil) != ok {
 			t.Errorf("%.60s: err = %v, want it read: %v", config, err, ok)
@@ -689,6 +697,34 @@ func TestCheckKeys(t *testing.T) {
 	start := time.Now()
 	if _, err := readCloudOwned([]byte("{" + b.String()[1:] + "}")); err != nil || time.Since(start) > 10*time.Second {
 		t.Errorf("200,000 keys: %v after %s", err, time.Since(start))
+	}
+}
+
+// Two services whose names differ in letter case only are two services.
+func TestLocalChangeOfServicesThatDifferInCase(t *testing.T) {
+	const compose = `services:
+  Files:
+    image: nginx
+  files:
+    image: nginx
+x-winterflow:
+  expose:
+    - { container: Files, port: 80 }
+    - { container: files, port: 80 }
+`
+	r, _ := baseRepo(t)
+	cloudSave(t, r, exposePayload("app-1", compose, ""))
+	if cfg := configOf(t, r, "app-1"); !strings.Contains(cfg, `"Files:80/http"`) || !strings.Contains(cfg, `"files:80/http"`) {
+		t.Fatalf("config = %s", cfg)
+	}
+	if err := saveAs(localCtx(), r, exposePayload("app-1", compose+"# edited\n", "")); err != nil {
+		t.Errorf("save: %v", err)
+	}
+	if err := r.RenameApp(localCtx(), "app-1", "other"); err != nil {
+		t.Errorf("rename: %v", err)
+	}
+	if _, err := r.DeleteApp(localCtx(), "app-1", false, false); err != nil {
+		t.Errorf("delete: %v", err)
 	}
 }
 

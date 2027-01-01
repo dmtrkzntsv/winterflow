@@ -70,7 +70,7 @@ func readCloudOwned(config []byte) (own cloudOwned, err error) {
 	if cfg == nil {
 		return own, errors.New("the configuration is empty")
 	}
-	if err := checkKeys(json.NewDecoder(bytes.NewReader(config))); err != nil {
+	if err := checkKeys(json.NewDecoder(bytes.NewReader(config)), inConfig); err != nil {
 		return own, err
 	}
 	own.instance = cfg.Instance != nil
@@ -116,6 +116,15 @@ func foldKey(key string) string {
 	}, key)
 }
 
+// keysIn says which value checkKeys is at.
+type keysIn int
+
+const (
+	inValue  keysIn = iota
+	inConfig        // the whole configuration
+	inPorts         // its ports
+)
+
 // checkKeys refuses the next value of dec when an object in it, at any depth,
 // has two keys that differ at most in letter case, or spells a key of
 // configKeys in another case. A struct takes any case, merges two objects and
@@ -123,7 +132,11 @@ func foldKey(key string) string {
 // agent reads and rewrites a configuration both ways, and a rewrite sorts the
 // keys, so such a one means something else once it is stored. json.Unmarshal
 // has read the value before, which bounds its depth.
-func checkKeys(dec *json.Decoder) error {
+//
+// The keys of the configuration's ports are the user's (services named Files
+// and files are two), and everything reads them as a map: there only the same
+// key twice is refused.
+func checkKeys(dec *json.Decoder, in keysIn) error {
 	open, err := dec.Token()
 	if err != nil {
 		return err
@@ -131,7 +144,7 @@ func checkKeys(dec *json.Decoder) error {
 	switch open {
 	case json.Delim('['):
 		for dec.More() {
-			if err := checkKeys(dec); err != nil {
+			if err := checkKeys(dec, inValue); err != nil {
 				return err
 			}
 		}
@@ -143,15 +156,22 @@ func checkKeys(dec *json.Decoder) error {
 				return err
 			}
 			key, _ := token.(string)
-			fold := foldKey(key)
+			fold := key
+			if in != inPorts {
+				fold = foldKey(key)
+				if name, ok := configKeys[fold]; ok && name != key {
+					return fmt.Errorf("the key %q is not spelled %q", key, name)
+				}
+			}
 			if seen[fold] {
 				return fmt.Errorf("the key %q is there twice", key)
 			}
 			seen[fold] = true
-			if name, ok := configKeys[fold]; ok && name != key {
-				return fmt.Errorf("the key %q is not spelled %q", key, name)
+			value := inValue
+			if in == inConfig && key == "ports" {
+				value = inPorts
 			}
-			if err := checkKeys(dec); err != nil {
+			if err := checkKeys(dec, value); err != nil {
 				return err
 			}
 		}

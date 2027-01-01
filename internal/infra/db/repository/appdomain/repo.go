@@ -11,6 +11,8 @@ import (
 	"sort"
 	"time"
 
+	"github.com/google/uuid"
+
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/infra/db/backend"
@@ -40,6 +42,8 @@ type Repo struct {
 	tx  *backend.TxManager
 	q   querier
 	log *logger.Logger
+	// uuidIDs: an app id is a uuid (Postgres).
+	uuidIDs bool
 }
 
 var _ port.AppDomainRepository = (*Repo)(nil)
@@ -50,7 +54,7 @@ func New(tx *backend.TxManager, driver string, log *logger.Logger) (*Repo, error
 	case backend.SQLite:
 		return &Repo{tx: tx, q: sqliteQuerier{}, log: log}, nil
 	case backend.Postgres:
-		return &Repo{tx: tx, q: pgsqlQuerier{}, log: log}, nil
+		return &Repo{tx: tx, q: pgsqlQuerier{}, log: log, uuidIDs: true}, nil
 	}
 	return nil, fmt.Errorf("appdomain repository: unknown database driver %q", driver)
 }
@@ -153,7 +157,8 @@ func (r *Repo) DeleteForApp(ctx context.Context, serverID, appID string) error {
 // hostname among those that have it through the ingress, which leaves tunnel
 // hostnames out; only when none has does the first with it as a tunnel
 // hostname get the row. An app in keep could not be read: its rows stay, and
-// come before every other app's.
+// come before every other app's. One whose id can't be stored claims nothing
+// (the app repository leaves it out and logs it).
 func (r *Repo) ReplaceForServer(ctx context.Context, serverID string, apps []model.App, keep []string) error {
 	sorted := make([]model.App, len(apps))
 	copy(sorted, apps)
@@ -170,6 +175,9 @@ func (r *Repo) ReplaceForServer(ctx context.Context, serverID string, apps []mod
 			claimed[row.Domain] = i
 		}
 		for _, a := range sorted {
+			if r.uuidIDs && !isUUID(a.ID) {
+				continue
+			}
 			for _, row := range rowsFor(a.ID, serverID, a.Ingress) {
 				i, ok := claimed[row.Domain]
 				switch {
@@ -186,6 +194,12 @@ func (r *Repo) ReplaceForServer(ctx context.Context, serverID string, apps []mod
 		}
 		return r.insert(ctx, rows)
 	})
+}
+
+// isUUID reports whether Postgres can take id for a uuid.
+func isUUID(id string) bool {
+	_, err := uuid.Parse(id)
+	return err == nil && len(id) == 36
 }
 
 // keptRows returns the stored rows of the apps in keep that are not in apps.

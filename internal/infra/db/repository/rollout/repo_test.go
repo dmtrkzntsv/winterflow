@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"winterflow/internal/domain/model"
+	"winterflow/internal/infra/db/backend"
 	"winterflow/internal/infra/db/dbtest"
 )
 
@@ -300,4 +301,27 @@ func TestListAndPrune(t *testing.T) {
 	if got, _ := r.ListRollouts(ctx, org2, model.RolloutTemplateUpgrade, ""); len(got) != 1 {
 		t.Fatalf("org2 list = %+v", got)
 	}
+}
+
+// The status reports name every running app the agent has, also one with an id
+// longer than an app's.
+func TestAStepOfAnAppWithALongID(t *testing.T) {
+	r := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	id, app := dbtest.ID(101), dbtest.ID(21)+"-copy"
+	mustInsert(t, r, rollout(1, "tpl-a"))
+	ok, err := r.Claim(ctx, id, "w1", now, now.Add(2*time.Minute))
+	mustTrue(t, "claim", ok, err)
+	ok, err = r.StartStep(ctx, id, "w1", app, "srv-1", 1)
+	mustTrue(t, "start", ok, err)
+	want := app
+	if dbtest.Driver(t) == backend.Postgres {
+		want = ""
+	}
+	if got, err := r.GetRollout(ctx, id); err != nil || got.CurrentAppID != want {
+		t.Errorf("app in flight = %q, %v; want %q", got.CurrentAppID, err, want)
+	}
+	ok, err = r.Finish(ctx, id, "w1", model.RolloutFailed, "no", app, "srv-1")
+	mustTrue(t, "finish", ok, err)
 }

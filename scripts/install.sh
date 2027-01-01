@@ -498,6 +498,16 @@ release_asset_name() {
 
 # --- Config migration --------------------------------------------------------
 
+# --- shared: env-file ---
+env_file_value() {
+    # env_file_value FILE KEY -> KEY's value in FILE (last one wins), empty
+    # when absent. Parsed, never sourced. As systemd reads an EnvironmentFile:
+    # blanks around the name and the value are dropped.
+    [ -f "$1" ] || return 0
+    sed -n "/^[[:space:]]*$2[[:space:]]*=/{s/^[^=]*=[[:space:]]*//;s/[[:space:]]*\$//;p;}" "$1" | tail -n 1
+}
+# --- end shared ---
+
 # --- shared: legacy-jwt-secret ---
 # Releases before the ENCRYPTION_KEY rename read the same secret as
 # JWT_SECRET, and also sign sessions with it, accepting an empty one. A
@@ -519,8 +529,8 @@ reconcile_encryption_key() {
     # equal to the key and leaves a different one alone (the API ignores it
     # and says so).
     local f="$1" enc jwt keep=0 compat="" tmp
-    enc="$(sed -n 's/^ENCRYPTION_KEY=//p' "$f" | tail -n 1)"
-    jwt="$(sed -n 's/^JWT_SECRET=//p' "$f" | tail -n 1)"
+    enc="$(env_file_value "$f" ENCRYPTION_KEY)"
+    jwt="$(env_file_value "$f" JWT_SECRET)"
     [ -n "$enc" ] || enc="$jwt"
     if [ -z "$enc" ]; then
         warn "${f} has no ENCRYPTION_KEY: alert channels cannot be saved until one is set"
@@ -534,8 +544,8 @@ reconcile_encryption_key() {
     tmp="$(mktemp "${f}.XXXXXX")" || die "cannot write next to ${f}"
     WF_KEY="$enc" WF_COMPAT="$compat" WF_COMMENT="$LEGACY_JWT_COMMENT" awk -v keep="$keep" '
         $0 == ENVIRON["WF_COMMENT"] { next }
-        keep && /^JWT_SECRET=/ { print; next }
-        /^(ENCRYPTION_KEY|JWT_SECRET)=/ {
+        keep && /^[ \t]*JWT_SECRET[ \t]*=/ { print; next }
+        /^[ \t]*(ENCRYPTION_KEY|JWT_SECRET)[ \t]*=/ {
             if (!done) {
                 print "ENCRYPTION_KEY=" ENVIRON["WF_KEY"]
                 if (ENVIRON["WF_COMPAT"] != "") print ENVIRON["WF_COMPAT"]
@@ -561,21 +571,43 @@ reconcile_encryption_key() {
 # the program about to be installed decides, pinned or not: one that does not
 # contain the new name gets the old line too, with the same value.
 WEB_OLD_NAMES=0
+WEB_NO_LISTEN=0
 check_web_names() {
     # check_web_names PROGRAM: sets WEB_OLD_NAMES. Both programs read both
-    # variables, so one name stands for the two.
+    # variables, so one name stands for the two. Also sets WEB_NO_LISTEN: a
+    # program with neither address name listens on every address.
     if LC_ALL=C grep -aqF WEB_PORT "$1"; then WEB_OLD_NAMES=0; else WEB_OLD_NAMES=1; fi
+    if LC_ALL=C grep -aqF -e WEB_LISTEN_ADDR -e API_LISTEN_ADDR "$1"; then WEB_NO_LISTEN=0; else WEB_NO_LISTEN=1; fi
 }
 web_env_value() {
     # web_env_value FILE NEW OLD -> NEW's value in FILE, else OLD's. The last
     # line wins; an empty value, quoted or not, counts as unset, as in the API.
-    # systemd accepts blanks before a name, so they are skipped.
     local v
-    v="$(sed -n "s/^[[:space:]]*$2=//p" "$1" | tail -n 1)"
+    v="$(env_file_value "$1" "$2")"
     case "${v//[[:space:]]/}" in
-        ''|'""'|"''") v="$(sed -n "s/^[[:space:]]*$3=//p" "$1" | tail -n 1)" ;;
+        ''|'""'|"''") v="$(env_file_value "$1" "$3")" ;;
     esac
     printf '%s' "$v"
+}
+plain_number() {
+    # plain_number VALUE -> a number without a + and leading zeros, as the
+    # service reads it; anything else unchanged.
+    if [[ "$1" =~ ^\+?0*([0-9]+)$ ]]; then printf '%s' "${BASH_REMATCH[1]}"; else printf '%s' "$1"; fi
+}
+web_env_bare() {
+    # web_env_bare VALUE -> without quotes and blanks, as the service reads it.
+    printf '%s' "$1" | tr -d "\"'[:space:]"
+}
+web_env_port() {
+    # web_env_port FILE -> the port the service uses, 0 for none. An absent
+    # or unusable one is 8080 for the service too.
+    local port
+    port="$(web_env_bare "$(web_env_value "$1" WEB_PORT API_PORT)")"
+    # However 0 is spelled, the service reads it as 0.
+    ! [[ "$port" =~ ^[+-]?0+$ ]] || port=0
+    port="$(plain_number "$port")"
+    if ! [[ "$port" =~ ^[0-9]{1,5}$ ]] || [ "$port" -gt 65535 ]; then port=8080; fi
+    printf '%s' "$port"
 }
 web_compat_comment() {
     printf '# read only by releases before the %s rename; safe to remove after upgrading' "$1"
@@ -588,21 +620,105 @@ render_web_env() {
 }
 # --- end shared ---
 
-web_env_bare() {
-    # web_env_bare VALUE -> without quotes and blanks, as the service reads it.
-    printf '%s' "$1" | tr -d "\"'[:space:]"
+# --- shared: drop-ins ---
+# Operators keep their own settings in drop-ins of the unit. Which of them
+# wins over the installer's env file is not worked out (systemd ranks them by
+# directive, order and resets): where one could be read differently, the run
+# stops.
+web_dropin_entries() {
+    # web_dropin_entries UNIT ENV_FILE: every place the unit's drop-ins set the
+    # web port or address, as "kind, name, line, file" separated by \037. kind
+    # is env for an Environment= line, file for a file an EnvironmentFile=
+    # names (blank when it sets nothing), unread for what cannot be read (said
+    # here). The folders are all systemd takes a unit's drop-ins from.
+    local unit="${1##*/}" main="$2" conf path f n text word kind found s=$'\037'
+    local names='(WEB_PORT|API_PORT|WEB_LISTEN_ADDR|API_LISTEN_ADDR)'
+    for conf in "${INSTALL_ROOT}"{/etc,/run,/usr/local/lib,/usr/lib}/systemd/system/{"$unit",service}.d/*.conf; do
+        [ -e "$conf" ] || continue
+        if [ ! -r "$conf" ]; then
+            warn "cannot read ${conf}: check it and the files it names for the web port and address"
+            printf 'unread%s%s%s\n' "$s" "$s$s" "$conf"
+            continue
+        fi
+        while IFS=: read -r n text; do
+            while IFS= read -r word; do
+                word="${word//[\"\']/}"
+                [[ "$word" =~ ^${names}= ]] || continue
+                printf 'env%s%s%s%s%s%s\n' "$s" "${BASH_REMATCH[1]}" "$s" "$n" "$s" "$conf"
+            done < <(grep -oE "([^[:space:]\"']|\"[^\"]*\"|'[^']*')+" <<<"${text#*=}" || true)
+        done < <(grep -nE '^[[:space:]]*Environment[[:space:]]*=' "$conf" || true)
+        while IFS= read -r path; do
+            # A leading - makes the file optional.
+            found=0
+            [ "${path#-}" = "$path" ] || found=1
+            path="${path#-}"
+            [ -n "$path" ] || continue
+            case "$path" in
+                *%*) warn "cannot follow ${path} in ${conf}: check it for the web port and address"
+                     printf 'unread%s%s%s\n' "$s" "$s$s" "$path"
+                     continue ;;
+            esac
+            [ "${INSTALL_ROOT}${path}" != "$main" ] || continue
+            while IFS= read -r f; do
+                found=1
+                if [ "$f" = "$main" ] || [ ! -f "$f" ]; then continue; fi
+                if [ ! -r "$f" ]; then
+                    warn "cannot read ${f}: check it for the web port and address"
+                    printf 'unread%s%s%s\n' "$s" "$s$s" "$f"
+                    continue
+                fi
+                while IFS=: read -r n text; do
+                    [[ "$text" =~ ^[[:space:]]*${names} ]] || continue
+                    word="${BASH_REMATCH[1]}"
+                    kind=file
+                    [[ ! "$text" =~ =[[:space:]]*(\"\"|\'\')?[[:space:]]*$ ]] || kind=blank
+                    printf '%s%s%s%s%s%s%s\n' "$kind" "$s" "$word" "$s" "$n" "$s" "$f"
+                done < <(grep -nE "^[[:space:]]*${names}[[:space:]]*=" "$f" || true)
+            done < <(compgen -G "${INSTALL_ROOT}${path}" || true)
+            if [ "$found" -eq 0 ]; then
+                warn "cannot read ${path}, named in ${conf}: check it for the web port and address"
+                printf 'unread%s%s%s\n' "$s" "$s$s" "$path"
+            fi
+        done < <(sed -n '/^[[:space:]]*EnvironmentFile[[:space:]]*=/{s/^[^=]*=[[:space:]]*//;s/[[:space:]]*$//;p;}' "$conf")
+    done
 }
 
-web_env_port() {
-    # web_env_port FILE -> the port the service uses, 0 for none. An absent
-    # or unusable one is 8080 for the service too.
-    local port
-    port="$(web_env_bare "$(web_env_value "$1" WEB_PORT API_PORT)")"
-    # However 0 is spelled, the service reads it as 0.
-    ! [[ "$port" =~ ^[+-]?0+$ ]] || port=0
-    if ! [[ "$port" =~ ^[0-9]{1,5}$ ]] || [ "$((10#$port))" -gt 65535 ]; then port=8080; fi
-    printf '%s' "$((10#$port))"
+web_deciding_files() {
+    # web_deciding_files UNIT ENV_FILE -> the drop-ins' files that set the web
+    # port or address, or could not be read: while there is one, ENV_FILE's
+    # values may not be the ones in use.
+    web_dropin_entries "$1" "$2" 2>/dev/null \
+        | awk -F '\037' '!seen[$4]++ { printf "%s%s", sep, $4; sep = " and " }'
 }
+
+check_web_dropins() {
+    # check_web_dropins UNIT ENV_FILE [ALSO]: stops, before any change, where a
+    # drop-in's web port or address could be read differently after the run.
+    # ALSO is another place such a setting may move to.
+    local kind name line file new older=0
+    if [ "$WEB_OLD_NAMES" -eq 1 ] || [ "$WEB_NO_LISTEN" -eq 1 ]; then older=1; fi
+    while IFS=$'\037' read -r kind name line file; do
+        case "$kind" in
+            env|file|blank) ;;
+            unread)
+                [ "$older" -eq 0 ] \
+                    || die "${file} cannot be checked, and it may set the web port or address, which this older release reads differently. Winterflow was not changed."
+                continue ;;
+            *) continue ;;
+        esac
+        new="WEB_${name#*_}"
+        if [ "$older" -eq 1 ]; then
+            die "${file} line ${line} sets ${name}, and this older release reads such a setting differently. Winterflow was not changed. Comment the line out for the install, and afterwards put it back under a name this release reads."
+        fi
+        [ "$kind" != blank ] \
+            || die "${file} line ${line} sets ${name} to nothing, which would clear what ${2} keeps. Winterflow was not changed. Remove that line and rerun."
+        [ "$kind" != env ] \
+            || die "${file} line ${line} sets ${name} in Environment=, which systemd ranks below ${2}. Winterflow was not changed. Move it as ${new} to a file loaded by EnvironmentFile=${3:-} and rerun."
+        [ "$name" = "$new" ] \
+            || die "${file} line ${line} sets ${name}, which ${2} would now override. Winterflow was not changed. Rename it to ${new} there and rerun."
+    done <<<"$(web_dropin_entries "$1" "$2")"
+}
+# --- end shared ---
 
 refuse_web_off() {
     # refuse_web_off FILE: WEB_PORT=0 switches the web UI off. An older
@@ -610,6 +726,22 @@ refuse_web_off() {
     # switch the UI on.
     [ "$WEB_OLD_NAMES" -eq 1 ] && [ -f "$1" ] && [ "$(web_env_port "$1")" -eq 0 ] || return 0
     die "${1} switches the web UI off (WEB_PORT=0), but this release cannot switch the web UI off: it would listen on a random port. Winterflow was not changed. Install a newer release, or set WEB_PORT there to a port from 1 to 65535, and rerun."
+}
+
+refuse_no_listen() {
+    # refuse_no_listen FILE: a program that knows no listen address name
+    # listens on every address, so a restricted one asked for or kept stops
+    # the run.
+    local addr name from="--listen"
+    [ "$WEB_NO_LISTEN" -eq 1 ] || return 0
+    addr="$WEB_LISTEN_ADDR"
+    for name in WEB_LISTEN_ADDR API_LISTEN_ADDR; do
+        case "$addr" in ''|0.0.0.0|::|'[::]') ;; *) break ;; esac
+        addr="$(web_env_bare "$(env_file_value "$1" "$name")")"
+        from="$1"
+    done
+    case "$addr" in ''|0.0.0.0|::|'[::]') return 0 ;; esac
+    die "This release cannot listen on one address: it would listen on every address, although ${from} asks for ${addr}. Winterflow was not changed. Install a newer release, or drop that address, and rerun."
 }
 
 rename_env_line() {
@@ -620,17 +752,25 @@ rename_env_line() {
     # file has no value.
     local f="$1" new="$2" old="$3" default="" v prev tmp
     [ "$WEB_OLD_NAMES" -eq 0 ] || default="${4:-}"
-    [ -n "$default" ] || grep -qE "^[[:space:]]*(${new}|${old})=" "$f" || return 0
+    [ -n "$default" ] || grep -qE "^[[:space:]]*(${new}|${old})[[:space:]]*=" "$f" || return 0
     v="$(web_env_value "$f" "$new" "$old")"
     prev="$(web_env_value "$f" "$old" "$new")"
     [ "$(web_env_bare "$v")" = "$(web_env_bare "$prev")" ] || warn "${f} sets ${new} and ${old} to different values: ${new} is kept"
     [ -n "$(web_env_bare "$v")" ] || v="${default:-$v}"
+    # An older program takes the text as it is: give it the port in use.
+    if [ "$WEB_OLD_NAMES" -eq 1 ] && [ "$new" = WEB_PORT ]; then v="$(web_env_port "$f")"; fi
     tmp="$(mktemp "${f}.XXXXXX")" || die "cannot write next to ${f}"
     WF_LINES="$(render_web_env "$new" "$old" "$v")" WF_COMMENT="$(web_compat_comment "$new")" \
-        awk -v new="${new}=" -v old="${old}=" '
+        awk -v new="$new" -v old="$old" '
         $0 == ENVIRON["WF_COMMENT"] { next }
-        { line = $0; sub(/^[ \t]+/, "", line) }
-        index(line, new) == 1 || index(line, old) == 1 {
+        {
+            name = ""
+            if (index($0, "=")) {
+                name = substr($0, 1, index($0, "=") - 1)
+                gsub(/^[ \t\r]+|[ \t\r]+$/, "", name)
+            }
+        }
+        name == new || name == old {
             if (!done) print ENVIRON["WF_LINES"]
             done = 1
             next
@@ -665,7 +805,13 @@ warn_kept_flags() {
 # --- Renderers (shared by install and --dry-run) ------------------------------
 
 render_env_file() {
-    local encryption_key="$1" compat="" listen="" nl=$'\n'
+    local encryption_key="$1" compat="" listen="" nl=$'\n' host=localhost
+    # With one address asked for, nothing else reaches the web UI.
+    case "$WEB_LISTEN_ADDR" in
+        ''|0.0.0.0|::|::1|127.*) ;;
+        *:*) host="[${WEB_LISTEN_ADDR}]" ;;
+        *) host="$WEB_LISTEN_ADDR" ;;
+    esac
     [ -z "$RELEASE_VERSION" ] || compat="$(render_legacy_jwt_secret "$encryption_key")"
     [ -z "$WEB_LISTEN_ADDR" ] || listen="$(render_web_env WEB_LISTEN_ADDR API_LISTEN_ADDR "$WEB_LISTEN_ADDR")"
     cat <<EOF
@@ -674,7 +820,7 @@ render_env_file() {
 
 LOG_LEVEL=info
 $(render_web_env WEB_PORT API_PORT "$WEB_PORT")${listen:+${nl}${listen}}
-WEB_URL=http://localhost:${WEB_PORT}
+WEB_URL=http://${host}:${WEB_PORT}
 
 # Generated at install time: the key alert notification channel URLs are
 # encrypted with. Rotating it means re-entering every channel URL.
@@ -789,9 +935,16 @@ on_host() {
 }
 
 render_first_run() {
-    # render_first_run FILE LAN_IP -> where to open the web UI. Read from the
-    # env file: a kept one may have another port than this run's options.
+    # render_first_run FILE LAN_IP [DECIDING] -> where to open the web UI. Read
+    # from the env file: a kept one may have another port than this run's
+    # options. DECIDING names the drop-ins' files that set the port or address
+    # (or could not be read): then no address is claimed.
     local port addr host
+    if [ -n "${3:-}" ]; then
+        echo "First run: the web UI's port and address are set in ${3} (a drop-in of the service), not only in ${1}."
+        echo "Open /register at the address set there and create the admin account."
+        return 0
+    fi
     port="$(web_env_port "$1")"
     addr="$(web_env_bare "$(web_env_value "$1" WEB_LISTEN_ADDR API_LISTEN_ADDR)")"
     if [ "$port" -eq 0 ]; then
@@ -823,7 +976,7 @@ main() {
             --binary)     BINARY_SRC="${2:?--binary needs a path}"; shift 2 ;;
             --version)    RELEASE_VERSION="${2:?--version needs a tag}"; shift 2 ;;
             --user)       SERVICE_USER="${2:?--user needs a name}"; USER_EXPLICIT=1; shift 2 ;;
-            --port)       WEB_PORT="${2:?--port needs a value}"; PORT_EXPLICIT=1; shift 2 ;;
+            --port)       WEB_PORT="$(plain_number "${2:?--port needs a value}")"; PORT_EXPLICIT=1; shift 2 ;;
             --listen)     WEB_LISTEN_ADDR="${2:?--listen needs an address}"
                           is_ip "$2" || die "--listen needs an IPv4 or IPv6 address, got: $2"
                           shift 2 ;;
@@ -997,6 +1150,8 @@ main() {
     [ -x "$BINARY_SRC" ] || die "binary is not executable: ${BINARY_SRC}"
     check_web_names "$BINARY_SRC"
     refuse_web_off "$ENV_FILE"
+    refuse_no_listen "$ENV_FILE"
+    check_web_dropins "$UNIT_FILE" "$ENV_FILE" " (or into ${ENV_FILE})"
 
     # --- Port -----------------------------------------------------------------
 
@@ -1010,7 +1165,7 @@ main() {
             case "$answer" in
                 ''|*[!0-9]*) warn "'${answer}' is not a port number (1-65535)" ;;
                 *) if [ "$answer" -ge 1 ] && [ "$answer" -le 65535 ]; then
-                       WEB_PORT="$answer"
+                       WEB_PORT="$(plain_number "$answer")"
                        break
                    fi
                    warn "port out of range (1-65535): ${answer}"
@@ -1079,6 +1234,9 @@ main() {
     log "Creating ${DATA_DIR} and ${CONFIG_DIR}"
     install -d -m 750 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$DATA_DIR"
     install -d -m 750 -o root -g "$SERVICE_GROUP" "$CONFIG_DIR"
+
+    # An older program finds its port and address whatever fails from here on.
+    if [ "$WEB_OLD_NAMES" -eq 1 ] && [ -f "$ENV_FILE" ]; then reconcile_web_names "$ENV_FILE"; fi
 
     log "Installing binary to ${BINARY_DEST}"
     install -m 755 -o root -g root "$BINARY_SRC" "$BINARY_DEST"
@@ -1155,7 +1313,8 @@ main() {
     fi
     echo "  config: ${ENV_FILE}, data: ${DATA_DIR}"
     echo
-    render_first_run "$ENV_FILE" "$lan_ip"
+    deciding="$(web_deciding_files "$UNIT_FILE" "$ENV_FILE")"
+    render_first_run "$ENV_FILE" "$lan_ip" "$deciding"
 }
 
 main "$@"

@@ -243,16 +243,22 @@ func (u *saveUndo) writing(rel string) error {
 		return nil
 	}
 	k := u.find(rel)
-	if k == nil {
-		return nil // a folder (keep), which the save can't write
+	if k == nil { // it was a folder, or a link (gitRestore)
+		if err := u.keep(rel); err != nil {
+			return err
+		}
+		if k = u.find(rel); k == nil {
+			return nil // a folder, which the save can't write
+		}
 	}
 	if k.touched {
-		// Only a file that the app made since the save removed the one there was
-		// is the app's.
-		if !k.gone || k.made != nil {
+		// It is the app's again if the app made one since the save removed it, or
+		// wrote to the save's.
+		if k.made == nil && !k.gone || k.made != nil && k.own() {
 			return nil
 		}
-		if now, err := u.root.Lstat(k.path); err != nil || !now.Mode().IsRegular() {
+		now, err := u.root.Lstat(k.path)
+		if err != nil || !now.Mode().IsRegular() || k.made != nil && sameWrite(now, k.made) {
 			return nil
 		}
 	}

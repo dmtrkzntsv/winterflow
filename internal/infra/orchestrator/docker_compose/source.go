@@ -3,7 +3,9 @@ package dockercompose
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +25,7 @@ import (
 const (
 	sourceDirRel  = "source"
 	sourceLockRel = ".winterflow/source.lock"
+	sourceMadeRel = ".winterflow/source.tmp" // a clone in the making (tempArtifacts)
 )
 
 // sourceSpec is the source configuration carried in the committed config
@@ -125,23 +128,41 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 
 	repo, err := git.PlainOpen(srcDir)
 	if err != nil {
-		if _, statErr := os.Stat(srcDir); statErr == nil {
-			// A half-cloned or foreign directory: start over.
-			if err := os.RemoveAll(srcDir); err != nil {
-				return "", err
-			}
-		}
 		cloneOpts := &git.CloneOptions{
-			URL:  spec.RepoURL,
-			Auth: auth,
+			URL:        spec.RepoURL,
+			Auth:       auth,
+			NoCheckout: true,
 		}
 		if spec.Branch != "" {
 			cloneOpts.ReferenceName = plumbing.NewBranchReferenceName(spec.Branch)
 			cloneOpts.SingleBranch = true
 		}
-		repo, err = git.PlainCloneContext(ctx, srcDir, false, cloneOpts)
-		if err != nil {
+		// Only the .git of a source/ that is there but does not open is
+		// replaced: the app's live data may be next to it.
+		made := filepath.Join(dir, sourceMadeRel)
+		if err := os.RemoveAll(made); err != nil {
+			return "", err
+		}
+		defer os.RemoveAll(made)
+		if _, err := git.PlainCloneContext(ctx, made, false, cloneOpts); err != nil {
 			return "", fmt.Errorf("clone %s: %w", spec.RepoURL, err)
+		}
+		// The files there, if any, are those of the last lock.
+		lock, _ := readSourceLock(dir)
+		if err := writeCheckoutMark(made, checkoutMark{Base: lock.SHA}); err != nil {
+			return "", err
+		}
+		if err := os.MkdirAll(srcDir, 0o755); err != nil {
+			return "", err
+		}
+		if err := os.RemoveAll(filepath.Join(srcDir, git.GitDirName)); err != nil {
+			return "", err
+		}
+		if err := os.Rename(filepath.Join(made, git.GitDirName), filepath.Join(srcDir, git.GitDirName)); err != nil {
+			return "", err
+		}
+		if repo, err = git.PlainOpen(srcDir); err != nil {
+			return "", err
 		}
 	} else {
 		err = repo.FetchContext(ctx, &git.FetchOptions{
@@ -164,30 +185,32 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 	}
 
 	// Idle fast path: nothing moved, worktree and lock already match — skip
-	// the (expensive) forced checkout and lock rewrite entirely.
-	if head, err := repo.Head(); err == nil && head.Hash().String() == target {
-		if lock, ok := readSourceLock(dir); ok && lock.SHA == target {
+	// the checkout and lock rewrite entirely.
+	lock, _ := readSourceLock(dir)
+	mark := filepath.Join(srcDir, checkoutMarkRel)
+	if head, err := repo.Head(); err == nil && head.Hash().String() == target && lock.SHA == target {
+		if _, err := os.Lstat(mark); errors.Is(err, fs.ErrNotExist) {
 			return target, nil
 		}
 	}
 
-	wt, err := repo.Worktree()
-	if err != nil {
-		return "", err
-	}
-	if err := wt.Checkout(&git.CheckoutOptions{Hash: plumbing.NewHash(target), Force: true}); err != nil {
+	hash := plumbing.NewHash(target)
+	if _, err := repo.CommitObject(hash); err != nil {
 		// A pinned commit (rollback) can predate the branch-narrowed history —
-		// retry once after a full fetch of all branches.
+		// look for it once with a full fetch of all branches.
 		ferr := repo.FetchContext(ctx, &git.FetchOptions{Auth: auth, Force: true, RefSpecs: []config.RefSpec{allHeadsRefSpec}})
 		if ferr != nil && ferr != git.NoErrAlreadyUpToDate {
 			return "", fmt.Errorf("checkout %s: %w", target, err)
 		}
-		if err := wt.Checkout(&git.CheckoutOptions{Hash: plumbing.NewHash(target), Force: true}); err != nil {
-			return "", fmt.Errorf("checkout %s: %w", target, err)
-		}
+	}
+	if err := checkoutSource(repo, srcDir, hash, lock.SHA); err != nil {
+		return "", sourceErr("checkout "+target, err)
 	}
 
 	if err := writeSourceLock(dir, target); err != nil {
+		return "", err
+	}
+	if err := os.Remove(mark); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
 	return target, nil

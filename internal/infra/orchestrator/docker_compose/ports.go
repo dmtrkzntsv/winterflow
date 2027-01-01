@@ -287,13 +287,21 @@ func (r *Repository) restorePorts(appID, dir string) error {
 	if err == nil {
 		return nil
 	}
-	if head, herr := gitHead(dir); herr == nil {
-		if rerr := gitRestore(dir, head); rerr != nil {
-			r.log.Warn("undo a refused rollback", "dir", dir, "error", rerr)
-		}
-		r.restoreSource(appID, dir)
-	}
+	r.undoRollback(appID, dir)
 	return fmt.Errorf("rollback: %w", err)
+}
+
+// undoRollback puts the worktree of a refused rollback back to HEAD, with
+// source/ at HEAD's lock.
+func (r *Repository) undoRollback(appID, dir string) {
+	head, err := gitHead(dir)
+	if err != nil {
+		return
+	}
+	if err := gitRestore(dir, head); err != nil {
+		r.log.Warn("undo a refused rollback", "dir", dir, "error", err)
+	}
+	r.restoreSource(appID, dir)
 }
 
 // exposedPorts is app.get's view of the expose entries with their host

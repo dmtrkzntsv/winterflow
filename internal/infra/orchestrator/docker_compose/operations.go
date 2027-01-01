@@ -119,7 +119,7 @@ func (r *Repository) save(app command.AppPayload, forDeploy bool) (string, []str
 				// No half-saved app is ever listed.
 				_ = os.RemoveAll(dir)
 			}
-			return "", nil, fmt.Errorf("sync source: %w", err)
+			return "", nil, sourceErr("sync source", err)
 		}
 	}
 
@@ -381,7 +381,8 @@ func (r *Repository) rollbackWithoutDeploy(appID, hash string) (string, error) {
 			_, err := r.ensureSource(context.Background(), dir, *spec, r.sourceTokenPlaintext(dir), lock.SHA)
 			unlockSource()
 			if err != nil {
-				return "", fmt.Errorf("restore source: %w", err)
+				r.undoRollback(appID, dir)
+				return "", sourceErr("restore source", err)
 			}
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -52,6 +53,7 @@ type fakeTunnels struct {
 	calls                        []string
 	sent                         port.DispatchInput
 	checkErr, claimErr, graceErr error
+	sendErr, graceCtx            error
 }
 
 func (f *fakeTunnels) note(what, serverID, appID string, hostnames []string) {
@@ -68,7 +70,8 @@ func (f *fakeTunnels) ClaimTunnel(_ context.Context, serverID, appID string, hos
 	return f.claimErr
 }
 
-func (f *fakeTunnels) EndGraceTunnel(_ context.Context, serverID, appID string, keep []string) error {
+func (f *fakeTunnels) EndGraceTunnel(ctx context.Context, serverID, appID string, keep []string) error {
+	f.graceCtx = ctx.Err()
 	f.note("grace", serverID, appID, keep)
 	return f.graceErr
 }
@@ -76,7 +79,7 @@ func (f *fakeTunnels) EndGraceTunnel(_ context.Context, serverID, appID string, 
 func (f *fakeTunnels) Dispatch(_ context.Context, in port.DispatchInput) (string, error) {
 	f.calls = append(f.calls, "send "+string(in.Type))
 	f.sent = in
-	return "req", nil
+	return "req", f.sendErr
 }
 
 func newTunnelUseCase() (*UseCase, *fakeTunnels) {
@@ -159,6 +162,33 @@ func TestRefusedCreateEndsTheGrace(t *testing.T) {
 				f.want(t)
 			}
 		})
+	}
+}
+
+// A create that failed before the agent had it gives its hostnames up too,
+// also when the request was cancelled meanwhile; an edit keeps them.
+func TestUnsentCreateEndsTheGrace(t *testing.T) {
+	broken := errors.New("redis is down")
+	for _, failing := range []string{"gate", "send"} {
+		for _, id := range []string{"", "app-1"} {
+			uc, f := newTunnelUseCase()
+			ctx, cancel := context.WithCancel(context.Background())
+			gate := func(context.Context) error { cancel(); return nil }
+			if failing == "gate" {
+				gate = func(context.Context) error { cancel(); return broken }
+			} else {
+				f.sendErr = broken
+			}
+			_, _, err := uc.SaveAppGated(ctx, "u", "srv-1", model.App{ID: id, Name: "demo"},
+				command.AppPayload{Config: []byte(tunnelConfig)}, false, nil, gate)
+			if !errors.Is(err, broken) {
+				t.Fatalf("%s: err = %v", failing, err)
+			}
+			ended := slices.ContainsFunc(f.calls, func(c string) bool { return strings.HasPrefix(c, "grace ") })
+			if ended != (id == "") || f.graceCtx != nil {
+				t.Errorf("%s, app %q: calls = %q, context %v", failing, id, f.calls, f.graceCtx)
+			}
+		}
 	}
 }
 

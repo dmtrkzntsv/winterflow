@@ -261,9 +261,10 @@ tunnel address.
 
 ### Checklist for a first run with a real account
 
-The built-in way has been tested against a stand-in for Cloudflare, not against
-Cloudflare itself. Run this once with a real account and a test domain, and
-report what differs.
+With a real account these worked: connecting with Cloudflare, renewing that
+access, publishing an app, and deleting it with its address, DNS record and
+tunnel. The rest has been tested against a stand-in for Cloudflare only. Run
+this once with a real account and a test domain, and report what differs.
 
 Items 4, 5, 8, 14 and 15 call Cloudflare's API. Set this up once, in bash, on
 your own computer. Type the token at the prompt: written into a command, it would stay

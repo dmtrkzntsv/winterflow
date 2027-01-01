@@ -16,7 +16,7 @@ const NO_ERRORS: FieldErrors = {};
 // follow every edit. stillCreating: a create outlived its wait (held: it is
 // the one this form would create again).
 export function useCreateForm(serverId: string, ready: AppEditorState) {
-  const { create, busy, error, stillCreating, heldNames, dismiss } = useCreateApp(serverId, ready.config.name.trim());
+  const { create, busy, error, stillCreating, heldNames, waiting, dismiss } = useCreateApp(serverId, ready.config.name.trim());
   const [tried, setTried] = useState(false);
   const form = useRef<HTMLDivElement>(null);
   const errors = useMemo(() => (tried ? editorErrors(ready) : NO_ERRORS), [tried, ready]);
@@ -34,7 +34,8 @@ export function useCreateForm(serverId: string, ready: AppEditorState) {
     void create(ready);
   };
 
-  // A create still running holds Create back for its name.
-  const held = heldNames.includes(ready.config.name.trim());
+  // A create still running holds Create back: this form's own, and any of
+  // its name.
+  const held = waiting || heldNames.includes(ready.config.name.trim());
   return { form, errors, invalid: Object.keys(errors).length > 0, busy, error, stillCreating: stillCreating !== "", held, submit };
 }

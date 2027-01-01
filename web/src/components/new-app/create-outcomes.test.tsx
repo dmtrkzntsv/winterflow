@@ -37,7 +37,7 @@ function setup() {
 
 // held is a create of name on server that outlived its wait as ref.
 function held(name: string, ref: string, server = "s1") {
-  const c = claimCreate(server, name, new Set(["old"]))!;
+  const c = claimCreate(server, name, "n1")!;
   holdCreate(c.slot, ref);
   return c;
 }
@@ -77,7 +77,7 @@ describe("CreateOutcomes", () => {
   it("doesn't take another server's app of that name for a create's", () => {
     setup();
     held("notes", "r1", "s2");
-    act(() => settleLateCreate("r1", { failed: false, error: "", list: [app("n1", "notes")] }));
+    act(() => settleLateCreate("r1", { failed: false, error: "", list: [app("n9", "notes")] }));
     openAction(toast.success);
     expect(screen.getByText("apps")).toBeInTheDocument();
   });
@@ -106,7 +106,7 @@ describe("CreateOutcomes", () => {
   it("doesn't read the list again when the form already looked, nor another server's", async () => {
     activeServerId = "s2";
     const { reconcile } = setup();
-    const c = claimCreate("s2", "notes", new Set())!;
+    const c = claimCreate("s2", "notes", "n2")!;
     act(() => deliverCreate(c, { failed: true, error: "boom", left: null }));
     held("blog", "r4");
     await act(async () => settleLateCreate("r4", { failed: true, error: "boom" }));

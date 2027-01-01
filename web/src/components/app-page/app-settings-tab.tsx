@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -13,17 +13,32 @@ import { Section } from "@/components/section";
 import type { App } from "@/context/apps-context-base";
 import { useApps } from "@/context/use-apps";
 import { useTemplatesApi } from "@/hooks/use-templates-api";
-import { saveAppDetails } from "@/lib/app-details-save";
+import { saveAppDetails, type AppDetailsInput } from "@/lib/app-details-save";
 import { stateFromDetail } from "@/lib/app-editor-io";
 import { DEFAULT_APP_COLOR, suggestAppLook } from "@/lib/app-look";
+import { isStaleApp } from "@/lib/app-saves";
 import { isManagedByTemplate } from "@/lib/templates";
 import { cn } from "@/lib/utils";
 
+type FormState = { stored: AppDetailsInput; form: AppDetailsInput; base: string | null };
+
+// withChanges is form with the fields that differ between two reads of the
+// app taken from the later one.
+function withChanges(form: AppDetailsInput, from: AppDetailsInput, to: AppDetailsInput): AppDetailsInput {
+  return {
+    name: to.name !== from.name ? to.name : form.name,
+    icon: to.icon !== from.icon ? to.icon : form.icon,
+    color: to.color !== from.color ? to.color : form.color,
+    description: to.description !== from.description ? to.description : form.description,
+  };
+}
+
 // GeneralSection edits how the app appears: name, icon, colour and
 // description, with one Save (see saveAppDetails for what each part does).
-// Name, icon and colour come from the app list at once; the description is
-// read from the app. An app a template manages changes its name only: the
-// rest is its template's (the API refuses its save).
+// Name, icon and colour come from the app list at once, then all of it from a
+// read of the app, which the save is based on. An app a template manages
+// changes its name only: the rest is its template's (the API refuses its
+// save).
 function GeneralSection({ app, ownership, running }: { app: App; ownership: Ownership; running: boolean }) {
   const deps = useApps();
   const { getApp, refresh } = deps;
@@ -32,67 +47,79 @@ function GeneralSection({ app, ownership, running }: { app: App; ownership: Owne
   const managed = ownership !== null && (ownership.instance !== null || ownership.loading || ownership.error !== "");
   const templateName = ownership?.instance?.template_name;
   const shown = { name: app.name, icon: app.icon ?? "", color: app.color || DEFAULT_APP_COLOR };
-  const [form, setForm] = useState({ ...shown, description: "" });
-  // The stored description: null until read.
-  const [description, setDescription] = useState<string | null>(null);
+  // base identifies the read stored is from: null until the app was read,
+  // while stored holds the list's fields.
+  const [{ stored, form, base }, setState] = useState<FormState>(() => {
+    const listed = { ...shown, description: "" };
+    return { stored: listed, form: listed, base: null };
+  });
+  const setForm = (change: (form: AppDetailsInput) => AppDetailsInput) => setState((s) => ({ ...s, form: change(s.form) }));
   const [readError, setReadError] = useState("");
   const [saving, setSaving] = useState(false);
+  // stale: a save was refused, as the app was changed elsewhere.
+  const [stale, setStale] = useState(false);
 
-  // When the app's saved name, icon or colour change (a rename made
-  // elsewhere, the list refreshed after a save), the form takes the fields
-  // that changed: a stale form must not revert them on the next Save, and a
-  // field that did not change keeps what the user typed (a rename that went
-  // through before a failed save of the rest).
-  const [seededFrom, setSeededFrom] = useState(shown);
-  if (JSON.stringify(seededFrom) !== JSON.stringify(shown)) {
-    setSeededFrom(shown);
-    setForm((f) => ({
-      name: shown.name !== seededFrom.name ? shown.name : f.name,
-      icon: shown.icon !== seededFrom.icon ? shown.icon : f.icon,
-      color: shown.color !== seededFrom.color ? shown.color : f.color,
-      description: f.description,
-    }));
-  }
+  // read reads the app's details. The form takes the fields that changed
+  // since its last read (a rename made elsewhere), so that the next Save
+  // doesn't revert them, and keeps what the user typed in the others; with
+  // reload it takes them all. Only the latest read lands.
+  const seq = useRef(0);
+  const read = useCallback(
+    async (reload = false) => {
+      const mine = ++seq.current;
+      setReadError("");
+      try {
+        const detail = await getApp(app.id);
+        if (mine !== seq.current) return;
+        const config = stateFromDetail(app.id, detail).config;
+        const next: AppDetailsInput = {
+          name: config.name || app.name,
+          icon: config.icon ?? "",
+          color: config.color || DEFAULT_APP_COLOR,
+          description: config.description ?? "",
+        };
+        setState((s) => ({ stored: next, form: reload ? next : withChanges(s.form, s.stored, next), base: detail.base ?? "" }));
+        setStale(false);
+      } catch (e) {
+        if (mine === seq.current) setReadError(e instanceof Error ? e.message : "the agent didn't answer");
+      }
+    },
+    [app.id, app.name, getApp],
+  );
 
-  const readDescription = useCallback(async () => {
-    setReadError("");
-    try {
-      const stored = stateFromDetail(app.id, await getApp(app.id)).config.description ?? "";
-      setDescription(stored);
-      setForm((f) => ({ ...f, description: stored }));
-    } catch (e) {
-      setReadError(e instanceof Error ? e.message : "the agent didn't answer");
-    }
-  }, [app.id, getApp]);
-
+  // Read at first and again when the listed details change, but not while
+  // saving: a save reads once it ended.
+  const busy = useRef(false);
   useEffect(() => {
-    void readDescription();
-  }, [readDescription]);
+    if (!busy.current) void read();
+  }, [read, shown.icon, shown.color]);
 
-  const before = { ...shown, description: description ?? "" };
-  const after = { ...form, description: description === null ? "" : form.description };
+  const unread = base === null;
   const dirty =
-    after.name.trim() !== before.name.trim() ||
-    after.icon !== before.icon ||
-    after.color !== before.color ||
-    after.description !== before.description;
-  const canSave = dirty && form.name.trim() !== "" && !saving;
+    form.name.trim() !== stored.name.trim() ||
+    form.icon !== stored.icon ||
+    form.color !== stored.color ||
+    form.description !== stored.description;
+  const canSave = dirty && form.name.trim() !== "" && !saving && !stale;
 
   const save = async () => {
     setSaving(true);
+    busy.current = true;
     try {
-      const result = await saveAppDetails(deps, app.id, before, after, running);
+      const result = await saveAppDetails(deps, app.id, base, stored, form, running);
       if (result.saved === "none") toast.success("App renamed");
       else if (result.saved === "deployed") toast.success("Saved");
       else toast.success("Saved", { description: "It goes live with the app's next deploy." });
       // The save is the new truth: the form is clean now, whether or not the
       // read that confirms it succeeds.
-      if (result.saved !== "none") {
-        if (description !== null) setDescription(after.description);
-        void readDescription();
-      }
+      setState((s) => ({ ...s, stored: s.form }));
+      await read();
     } catch (e) {
       const message = e instanceof Error ? e.message : "";
+      if (isStaleApp(message)) {
+        setStale(true);
+        return;
+      }
       if (isManagedByTemplate(message)) {
         toast.error("This app is managed by a template", {
           description: "Its icon, colour and description come from the template.",
@@ -101,7 +128,11 @@ function GeneralSection({ app, ownership, running }: { app: App; ownership: Owne
       } else {
         toast.error("Couldn't save", { description: message || undefined });
       }
+      // Part of it may have gone through (the rename, or a save whose deploy
+      // failed): the next Save starts from the app as it is now.
+      await read();
     } finally {
+      busy.current = false;
       setSaving(false);
     }
   };
@@ -142,16 +173,24 @@ function GeneralSection({ app, ownership, running }: { app: App; ownership: Owne
             id="app-description"
             className="max-sm:h-10"
             value={form.description}
-            placeholder={description === null && !readError ? "Loading…" : "Optional"}
-            disabled={managed || saving || description === null}
+            placeholder={unread && !readError ? "Loading…" : "Optional"}
+            disabled={managed || saving || unread}
             onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
           />
         </div>
         {readError ? (
           <InlineError>
             Couldn't read the description: {readError}.{" "}
-            <button type="button" className="min-h-10 underline underline-offset-4 sm:min-h-0" onClick={() => void readDescription()}>
+            <button type="button" className="min-h-10 underline underline-offset-4 sm:min-h-0" onClick={() => void read()}>
               Retry
+            </button>
+          </InlineError>
+        ) : null}
+        {stale ? (
+          <InlineError>
+            This app was changed meanwhile. Reload to see its current details — your changes here will be lost.{" "}
+            <button type="button" className="min-h-10 underline underline-offset-4 sm:min-h-0" onClick={() => void read(true)}>
+              Reload
             </button>
           </InlineError>
         ) : null}

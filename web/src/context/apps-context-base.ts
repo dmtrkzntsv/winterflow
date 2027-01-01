@@ -1,6 +1,7 @@
 import { createContext } from "react";
 
 import type { DeclaredCommand } from "@/lib/app-commands";
+import type { SaveCheck } from "@/lib/app-saves";
 import type { ContainerStatusWire } from "@/lib/app-status";
 import type { BackupHealth, BackupTargets, EffectiveBackup } from "@/lib/backups";
 import type { DeclaredVariable, ExposedPort, StorageVariable } from "@/types/app-config";
@@ -77,6 +78,17 @@ export class SaveFailedError extends Error {
   }
 }
 
+// SaveAppBody is a save-app request but the server's id: app.id present =
+// edit, absent = create. SaveCheck says what it was based on.
+export type SaveAppBody = {
+  draft?: boolean;
+  source?: unknown;
+  app: Record<string, unknown>;
+  config: unknown;
+  files: { name: string; content: string; encrypted: boolean }[];
+  variables: { name: string; content: string; encrypted: boolean }[];
+} & Partial<SaveCheck>;
+
 export type AppsContextValue = {
   apps: App[];
   // statusByApp maps app id -> latest container status code (live, in-memory).
@@ -115,23 +127,17 @@ export type AppsContextValue = {
     appId: string,
     opts?: { deleteVolumes?: boolean; deleteBackups?: boolean },
   ) => Promise<DeleteAppResult>;
-  rename: (appId: string, name: string) => Promise<void>;
+  // rename says which read of the app it was based on (AppDetailPayload's
+  // base) and resolves with the new one, "" from an agent that has none.
+  rename: (appId: string, name: string, base?: string) => Promise<string>;
   // saveApp dispatches app.save with the full payload (config + files +
-  // variables) and awaits the result. Upsert: app.id present = edit,
-  // absent = create. Resolves with the refreshed app list so callers can
+  // variables) and awaits the result. Resolves with the refreshed app list so callers can
   // locate a freshly created app (e.g. to navigate to it). A failure the
   // agent reports is a SaveFailedError; no result within timeoutMs (default:
   // waitFor's) a WaitTimeoutError, after which the list is still re-read
   // when the result arrives.
   saveApp: (
-    body: {
-      draft?: boolean;
-      source?: unknown;
-      app: Record<string, unknown>;
-      config: unknown;
-      files: { name: string; content: string; encrypted: boolean }[];
-      variables: { name: string; content: string; encrypted: boolean }[];
-    },
+    body: SaveAppBody,
     opts?: { timeoutMs?: number },
   ) => Promise<App[]>;
   // getPublicKey returns the server's ECIES public key for encrypting secrets.
@@ -175,6 +181,10 @@ export type AppDetailPayload = {
   // The commands the compose files declare (x-winterflow.commands), sorted
   // by name; absent from an older agent.
   commands?: DeclaredCommand[] | null;
+  // Identifies what an editor edits of the app: a save or rename made from
+  // this read sends it back, and is refused once the app was changed
+  // elsewhere. Absent from an older agent.
+  base?: string;
   revision: number;
   available_revisions: number[] | null;
 };

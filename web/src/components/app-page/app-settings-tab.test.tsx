@@ -14,6 +14,7 @@ vi.mock("sonner", () => ({ toast }));
 
 const APP: App = { id: "a1", serverId: "s1", name: "Shop", version: "3", icon: "", color: "#112233", createdAt: "" };
 const detail = {
+  base: "b1",
   app: {
     app_id: "a1",
     config: btoa(JSON.stringify({ name: "Shop", description: "Old", color: "#112233", files: [{ filename: "compose.yml" }], variables: [] })),
@@ -23,6 +24,12 @@ const detail = {
   revision: 1,
   available_revisions: null,
 };
+// stored is the app read with other fields, as it reads after a change.
+const stored = (fields: Record<string, unknown>, base: string) => ({
+  ...detail,
+  base,
+  app: { ...detail.app, config: btoa(JSON.stringify({ ...(JSON.parse(atob(detail.app.config)) as object), ...fields })) },
+});
 const ctx = { rename: vi.fn(), getApp: vi.fn(), getRevisions: vi.fn(), getPublicKey: vi.fn(), saveApp: vi.fn(), refresh: vi.fn() };
 const sse = fakeNotifications();
 
@@ -60,7 +67,7 @@ describe("AppSettingsTab", () => {
     ctx.getRevisions.mockResolvedValue({ current: "b", deployed: "b", revisions: [] });
     ctx.getPublicKey.mockResolvedValue("K");
     ctx.saveApp.mockResolvedValue([]);
-    ctx.rename.mockResolvedValue(undefined);
+    ctx.rename.mockResolvedValue("b2");
   });
 
   it("renames with one Save, without saving the app", async () => {
@@ -74,7 +81,7 @@ describe("AppSettingsTab", () => {
     await user.type(screen.getByRole("textbox", { name: "App name" }), "Store");
     await user.click(save);
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("App renamed"));
-    expect(ctx.rename).toHaveBeenCalledWith("a1", "Store");
+    expect(ctx.rename).toHaveBeenCalledWith("a1", "Store", "b1");
     expect(ctx.saveApp).not.toHaveBeenCalled();
   });
 
@@ -132,7 +139,11 @@ describe("AppSettingsTab", () => {
     const { rerender } = renderTab();
     await screen.findByDisplayValue("Old");
     // The rename lands and the list refreshes with it before the save fails.
-    ctx.rename.mockImplementation(async () => rerender({ ...APP, name: "Store" }));
+    ctx.rename.mockImplementation(async () => {
+      ctx.getApp.mockResolvedValue(stored({ name: "Store" }, "b2"));
+      rerender({ ...APP, name: "Store" });
+      return "b2";
+    });
     ctx.saveApp.mockRejectedValueOnce(new Error("agent offline"));
     await user.clear(screen.getByRole("textbox", { name: "App name" }));
     await user.type(screen.getByRole("textbox", { name: "App name" }), "Store");
@@ -143,8 +154,11 @@ describe("AppSettingsTab", () => {
     expect(await screen.findByLabelText("Custom colour")).toHaveValue("#ff0000");
     await user.keyboard("{Escape}");
     expect(screen.getByRole("textbox", { name: "App name" })).toHaveValue("Store");
-    // Still unsaved: Save is offered again.
-    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    // Still unsaved: Save is offered again, and its own rename doesn't make
+    // the form outdated.
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(ctx.saveApp).toHaveBeenCalledTimes(2));
+    expect(ctx.saveApp.mock.calls[1][0]).toMatchObject({ base: "b2", config: { name: "Store", color: "#ff0000" } });
   });
 
   it("keeps the change as a draft for a stopped app, and says when it goes live", async () => {
@@ -167,7 +181,7 @@ describe("AppSettingsTab", () => {
     expect(screen.getByRole("button", { name: "Change icon and colour" })).toBeDisabled();
     await user.type(screen.getByRole("textbox", { name: "App name" }), "!");
     await user.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(ctx.rename).toHaveBeenCalledWith("a1", "Shop!"));
+    await waitFor(() => expect(ctx.rename).toHaveBeenCalledWith("a1", "Shop!", "b1"));
     expect(ctx.saveApp).not.toHaveBeenCalled();
   });
 
@@ -198,7 +212,7 @@ describe("AppSettingsTab", () => {
     expect(screen.getByLabelText("Description")).toBeDisabled();
     await user.type(screen.getByRole("textbox", { name: "App name" }), "!");
     await user.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(ctx.rename).toHaveBeenCalledWith("a1", "Shop!"));
+    await waitFor(() => expect(ctx.rename).toHaveBeenCalledWith("a1", "Shop!", "b1"));
   });
 
   it("reports a refused save, and re-reads the list when a template took the app over", async () => {
@@ -212,11 +226,40 @@ describe("AppSettingsTab", () => {
   });
 
   it("re-seeds the form when the app's saved name changes elsewhere", async () => {
+    const user = userEvent.setup();
     const { rerender } = renderTab();
-    await screen.findByDisplayValue("Old");
+    const description = await screen.findByDisplayValue("Old");
+    await user.type(description, "!");
+    ctx.getApp.mockResolvedValue(stored({ name: "Store" }, "b2"));
     rerender({ ...APP, name: "Store" });
-    expect(screen.getByRole("textbox", { name: "App name" })).toHaveValue("Store");
+    expect(await screen.findByDisplayValue("Store")).toBe(screen.getByRole("textbox", { name: "App name" }));
+    // What the user typed stays, and is saved from the new read.
+    expect(description).toHaveValue("Old!");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(ctx.saveApp).toHaveBeenCalled());
+    expect(ctx.saveApp.mock.calls[0][0]).toMatchObject({ base: "b2", config: { name: "Store", description: "Old!" } });
+    expect(ctx.rename).not.toHaveBeenCalled();
+  });
+
+  it("keeps what the user typed when the app changed meanwhile, and offers to reload it", async () => {
+    const user = userEvent.setup();
+    renderTab();
+    await user.type(await screen.findByDisplayValue("Old"), "!");
+    // Changed elsewhere; the list doesn't say so yet.
+    ctx.getApp.mockResolvedValue(stored({ description: "Theirs" }, "b9"));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText(/This app was changed meanwhile/)).toBeInTheDocument();
+    expect(ctx.saveApp).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Description")).toHaveValue("Old!");
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+    expect(await screen.findByDisplayValue("Theirs")).toBeInTheDocument();
+    expect(screen.queryByText(/This app was changed meanwhile/)).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText("Description"), "!");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(ctx.saveApp).toHaveBeenCalledTimes(1));
+    expect(ctx.saveApp.mock.calls[0][0]).toMatchObject({ base: "b9", config: { description: "Theirs!" } });
   });
 
   it("starts a template from the app, and deletes it from the Danger zone", async () => {

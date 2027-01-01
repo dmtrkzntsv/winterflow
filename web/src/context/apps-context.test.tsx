@@ -291,7 +291,7 @@ describe("AppsProvider and the kept histories", () => {
   const history = { current: "c", deployed: "b", revisions: [] };
   const accepting = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
-    if (/control-app|rollback-app|rename-app|delete-app/.test(url)) return json(202, { data: { request_id: "r1" } });
+    if (/control-app|rollback-app|rename-app|delete-app|save-app/.test(url)) return json(202, { data: { request_id: "r1" } });
     return fetchMock(input);
   });
   beforeEach(() => {
@@ -345,6 +345,53 @@ describe("AppsProvider and the kept histories", () => {
       await readAppDetail(getApp, "a1", "3");
       expect(getApp, name).toHaveBeenCalledTimes(calls + 1);
     }
+  });
+
+  it("forgets the shared read after a failed save or rename too: the app may have changed", async () => {
+    const { result } = renderHook(() => useApps(), { wrapper });
+    await waitUntil(() => expect(result.current.loading).toBe(false));
+    const getApp = vi.fn(async () => ({ app: { app_id: "a1", config: "", files: [], variables: [] }, revision: 1, available_revisions: null }));
+    const commands: [string, () => Promise<unknown>][] = [
+      ["save", () => result.current.saveApp({ app: { id: "a1" }, config: {}, files: [], variables: [] })],
+      ["rename", () => result.current.rename("a1", "shop2")],
+    ];
+    for (const [name, run] of commands) {
+      waitFor.mockResolvedValue({ status: 1, error: "port is already allocated" });
+      await readAppDetail(getApp, "a1", "3");
+      await act(() => expect(run()).rejects.toThrow());
+      const calls = getApp.mock.calls.length;
+      await readAppDetail(getApp, "a1", "3");
+      expect(getApp, name).toHaveBeenCalledTimes(calls + 1);
+    }
+  });
+
+  it("sends what a save or a rename was based on, and answers the base after a rename", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (/save-app|rename-app/.test(String(input))) {
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return json(202, { data: { request_id: "r1" } });
+      }
+      return fetchMock(input);
+    });
+    const { result } = renderHook(() => useApps(), { wrapper });
+    await waitUntil(() => expect(result.current.loading).toBe(false));
+    const check = { base: "b1", save_id: "save-0002", after: ["save-0001"] };
+    const app = { config: {}, files: [], variables: [] };
+    await act(async () => {
+      await result.current.saveApp({ ...app, app: { id: "a1" }, ...check });
+      await result.current.saveApp({ ...app, app: { name: "web" }, new_app_id: "n1", save_id: "save-0003", after: [] });
+      waitFor.mockResolvedValue({ status: 0, payload: { app_id: "a1", name: "Store", base: "b2" } });
+      expect(await result.current.rename("a1", "Store", "b1")).toBe("b2");
+      waitFor.mockResolvedValue({ status: 0, payload: { app_id: "a1", name: "Store" } });
+      expect(await result.current.rename("a1", "Store", "")).toBe("");
+    });
+    expect(bodies[0]).toMatchObject(check);
+    expect(bodies[0]).not.toHaveProperty("new_app_id");
+    expect(bodies[1]).toMatchObject({ new_app_id: "n1", save_id: "save-0003", after: [] });
+    expect(bodies[1]).not.toHaveProperty("base");
+    expect(bodies[2]).toEqual({ app_id: "a1", name: "Store", base: "b1", server_id: "srv-1" });
+    expect(bodies[3]).not.toHaveProperty("base");
   });
 
   it("keeps the shared read across a start, a stop or a restart", async () => {
@@ -431,7 +478,7 @@ describe("AppsProvider failed deploys", () => {
       .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(WaitTimeoutError);
     expect((err as WaitTimeoutError).ref).toBe("save-1");
-    const c = claimCreate("srv-1", "web", new Set())!;
+    const c = claimCreate("srv-1", "web", "n1")!;
     holdCreate(c.slot, "save-1");
     const heard = vi.fn();
     const stop = onUnattendedCreate(heard);
@@ -449,7 +496,7 @@ describe("AppsProvider failed deploys", () => {
     await waitUntil(() => expect(result.current.loading).toBe(false));
     waitFor.mockRejectedValueOnce(new WaitTimeoutError());
     await result.current.saveApp({ app: { name: "web" }, config: {}, files: [], variables: [] }).catch(() => {});
-    const c = claimCreate("srv-1", "web", new Set())!;
+    const c = claimCreate("srv-1", "web", "n1")!;
     holdCreate(c.slot, "save-1");
     const heard = vi.fn();
     const stop = onUnattendedCreate(heard);

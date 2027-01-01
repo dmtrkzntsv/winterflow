@@ -39,6 +39,7 @@ import {
   type AppDetailPayload,
   type AppRevisions,
   type DeleteAppResult,
+  type SaveAppBody,
   type ControlAction,
 } from "./apps-context-base";
 
@@ -456,13 +457,15 @@ export function AppsProvider({ children }: { children: ReactNode }) {
   );
 
   const rename = useCallback(
-    async (appId: string, name: string) => {
-      await dispatchAndWait("rename-app", { app_id: appId, name });
+    async (appId: string, name: string, from?: string) => {
       // A rename is a commit (the name is in the app's config) the version
       // it is listed under may not show: a kept read would save the old
-      // name back.
+      // name back. Without an answer it may have gone through too.
+      const { payload } = await dispatchAndWait("rename-app", { app_id: appId, name, base: from || undefined }).finally(() =>
+        forgetAppDetail(appId),
+      );
       forgetRevisions(appId);
-      forgetAppDetail(appId);
+      return (payload as { base?: string } | undefined)?.base ?? "";
     },
     [dispatchAndWait],
   );
@@ -604,14 +607,8 @@ export function AppsProvider({ children }: { children: ReactNode }) {
   // saveApp dispatches app.save with the full payload (an upsert: app.id
   // present = edit, absent = create) and awaits its result.
   const saveApp = useCallback(
-    async (body: {
-      draft?: boolean;
-      source?: unknown;
-      app: Record<string, unknown>;
-      config: unknown;
-      files: { name: string; content: string; encrypted: boolean }[];
-      variables: { name: string; content: string; encrypted: boolean }[];
-    }, opts: { timeoutMs?: number } = {}) => {
+    async (body: SaveAppBody, opts: { timeoutMs?: number } = {}) => {
+      const appId = typeof body.app.id === "string" ? body.app.id : "";
       const { list } = await dispatchAndWait(
         "save-app",
         {
@@ -621,16 +618,23 @@ export function AppsProvider({ children }: { children: ReactNode }) {
           variables: body.variables,
           ...(body.source ? { source: body.source } : {}),
           ...(body.draft ? { draft: true } : {}),
+          base: body.base,
+          save_id: body.save_id,
+          after: body.after,
+          new_app_id: body.new_app_id,
         },
         { failure: SaveFailedError, timeoutMs: opts.timeoutMs },
-      );
-      if (typeof body.app.id === "string") {
+      ).finally(() => {
         // The app changed, and the version it is listed under may not have
-        // moved (the API stores none after a save): drop what was kept of it.
-        forgetRevisions(body.app.id);
-        forgetAppDetail(body.app.id);
+        // moved (the API stores none after a save): drop the read kept of
+        // it. A failed save may have changed it, and one refused as outdated
+        // says the read is.
+        if (appId) forgetAppDetail(appId);
+      });
+      if (appId) {
+        forgetRevisions(appId);
         // A deploy went through: the app no longer reads Failed.
-        if (!body.draft) clearDeployFailure(body.app.id);
+        if (!body.draft) clearDeployFailure(appId);
       }
       return list;
     },

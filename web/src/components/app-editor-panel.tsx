@@ -17,6 +17,7 @@ import {
   stateFromDetail,
 } from "@/lib/app-editor-io";
 import { readAppDetail, seedAppDetail } from "@/hooks/use-app-detail";
+import { appSaves, isStaleApp } from "@/lib/app-saves";
 import { focusFirstInvalid, type FieldErrors } from "@/lib/field-errors";
 import { appSub } from "@/lib/routes";
 import { isManagedByTemplate } from "@/lib/templates";
@@ -57,7 +58,8 @@ function cloudflareRefusal(state: AppEditorState, message: string): Refusal | nu
 // app back or deployed its draft, or an update pulled its source: the
 // editor then reads the app again, or, when it holds unsaved edits, says so
 // and blocks saving until Reload (a save from the old tree would silently
-// undo the change). onDirtyChange hears whether it holds unsaved edits (the
+// undo the change). A save the agent refuses because the app was changed
+// elsewhere ends the same way. onDirtyChange hears whether it holds unsaved edits (the
 // page asks before leaving them), and false when it goes.
 export function AppEditorPanel({
   appId,
@@ -98,8 +100,11 @@ export function AppEditorPanel({
   // triedDraft: the refused save was a draft's, whose rules the messages
   // then follow.
   const [triedDraft, setTriedDraft] = useState(false);
-  // stale: the app changed (History, an update) while this editor held edits.
+  // stale: the app changed (History, an update, someone elsewhere) while
+  // this editor held edits.
   const [stale, setStale] = useState(false);
+  // saves are this editor's since the read it shows.
+  const saves = useRef(appSaves({}));
   const root = useRef<HTMLDivElement>(null);
 
   // Only the latest read may land: an older answer arriving last must not
@@ -119,6 +124,7 @@ export function AppEditorPanel({
       // Only the latest read is shared: an older one landing last would
       // seed a tree a newer read has already replaced.
       if (version === undefined) seedAppDetail(appId, seed, detail);
+      saves.current = appSaves({ base: detail.base });
       const loaded = stateFromDetail(appId, detail);
       setState(loaded);
       setBaseline(JSON.stringify(loaded));
@@ -153,7 +159,7 @@ export function AppEditorPanel({
     setRefusal(null);
     try {
       const payload = await buildSavePayload(state, getPublicKey, appId);
-      const list = await saveApp({ ...payload, draft });
+      const list = await saveApp({ ...payload, ...saves.current.next(), draft });
       toast.success(draft ? "Draft saved — not deployed yet" : "App updated");
       // Read the saved app afresh, so masked secrets and server-side
       // normalization are reflected: the version the list holds may not
@@ -161,6 +167,10 @@ export function AppEditorPanel({
       await load(undefined, list.find((a) => a.id === appId)?.version);
     } catch (e) {
       const message = e instanceof Error ? e.message : "";
+      if (isStaleApp(message)) {
+        setStale(true);
+        return;
+      }
       if (isManagedByTemplate(message)) {
         // A template instance took the app over (the list was stale): its
         // Configuration is the instance's variables, shown once the list
@@ -272,8 +282,7 @@ export function AppEditorPanel({
           className="mb-6 flex flex-wrap items-center gap-3 rounded-lg border border-status-warn/50 bg-muted/40 px-4 py-3 text-sm"
         >
           <span className="mr-auto">
-            This app changed since you opened it (in History or by an update). Reload to see the current version — your
-            unsaved edits will be lost.
+            This app changed since you opened it. Reload to see the current version — your unsaved edits will be lost.
           </span>
           <Button size="sm" variant="outline" onClick={() => void load()}>
             Reload

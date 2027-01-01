@@ -266,14 +266,24 @@ func consoleInfo(cfg *config.ServerConfig) command.ConsoleInfo {
 	if cfg.GetWebPort().Port == 0 {
 		return command.ConsoleInfo{URLs: []string{}}
 	}
-	host, port, _ := net.SplitHostPort(cfg.GetWebListenAddr())
+	out := command.ConsoleInfo{Enabled: true, URLs: consoleURLs(cfg)}
 	if !cfg.WebTLS() {
-		return command.ConsoleInfo{Enabled: true, URLs: []string{consoleURL("http", host, port)}}
+		return out
 	}
 	// The server makes its certificate when it starts. One that can't be read
 	// is not worth failing for: the key is made already.
-	fingerprint, _ := cert.ConsoleFingerprint(cfg.GetHubCertDir())
-	return command.ConsoleInfo{Enabled: true, URLs: []string{consoleURL("https", host, port)}, Fingerprint: fingerprint}
+	out.Fingerprint, _ = cert.ConsoleFingerprint(cfg.GetHubCertDir())
+	return out
+}
+
+// consoleURLs are the addresses to open the local UI at.
+func consoleURLs(cfg *config.ServerConfig) []string {
+	scheme := "http"
+	if cfg.WebTLS() {
+		scheme = "https"
+	}
+	host, port, _ := net.SplitHostPort(cfg.GetWebListenAddr())
+	return []string{consoleURL(scheme, host, port)}
 }
 
 // consoleURL is the address to open for a UI that listens on host; for every

@@ -733,12 +733,11 @@ func sentence(s string) string {
 // winterflow API for a port. In standalone both listen in ONE process, so an
 // overlap is not a race to lose but a guaranteed silent half-start: caddy
 // takes whichever it binds first and the failure surfaces as a confusing
-// address-in-use much later. A connected server serves no web UI yet, so
-// nothing there holds the web port. It answers the problem's text, "" when
-// the ports differ.
+// address-in-use much later. The same goes for the local UI of a connected
+// server. It answers the problem's text, "" when the ports differ.
 func (m *Manager) portClash() string {
 	webPort := m.cfg.GetWebPort().Port
-	if !m.cfg.IsStandalone() || m.cfg.IsConnected() || webPort == 0 {
+	if !m.cfg.IsStandalone() || webPort == 0 {
 		return ""
 	}
 	for _, p := range []struct {

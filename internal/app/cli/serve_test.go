@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"io/fs"
@@ -94,6 +95,7 @@ func newServeEnv(t *testing.T, env map[string]string) serveEnv {
 		"HUB_PORT":           "1",
 		"WINTERFLOW_API_URL": "http://127.0.0.1:1",
 		"CATALOG_URL":        "",
+		"WEB_PORT":           "0", // never the real one
 	} {
 		t.Setenv(name, value)
 	}
@@ -105,6 +107,7 @@ func newServeEnv(t *testing.T, env map[string]string) serveEnv {
 }
 
 func (e serveEnv) database() string { return filepath.Join(e.dir, "winterflow.sqlite") }
+func (e serveEnv) console() string  { return filepath.Join(e.dir, "data", "console.sqlite") }
 
 // serveUntil runs the program until up answers true, stops it with SIGTERM as
 // systemd does, and answers its exit code.
@@ -141,36 +144,113 @@ func (e serveEnv) reports() bool {
 	return strings.Contains(string(raw), "ps --all --no-trunc")
 }
 
-// Without a web UI there is the agent alone: no database, no open port.
-func TestServeWithoutWeb(t *testing.T) {
-	port := freePort(t)
+// TestPortZeroOpensNothing: with WEB_PORT=0 there is the agent alone, connected
+// or not: no database and no open port.
+func TestPortZeroOpensNothing(t *testing.T) {
+	connected := map[string]string{"CLOUD_CONNECTED": "true", "AGENT_ID": "srv-1"}
 	for name, tt := range map[string]struct {
 		program Program
 		args    []string
 		env     map[string]string
 	}{
-		"web UI off":   {Winterflow, []string{"serve"}, map[string]string{"WEB_PORT": "0"}},
-		"connected":    {Winterflow, []string{"serve"}, map[string]string{"CLOUD_CONNECTED": "true", "WEB_PORT": port}},
-		"agent":        {Agent, nil, map[string]string{"WEB_PORT": port}},
-		"agent, named": {Agent, []string{"serve"}, map[string]string{"WEB_PORT": port}},
+		"standalone":   {Winterflow, []string{"serve"}, nil},
+		"connected":    {Winterflow, []string{"serve"}, connected},
+		"agent":        {Agent, nil, connected},
+		"agent, named": {Agent, []string{"serve"}, connected},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newServeEnv(t, tt.env)
+			t.Setenv("WEB_PORT", "0")
+			before := listeners(t)
 			code := e.serveUntil(t, tt.program, tt.args, func() bool {
 				if !e.reports() {
 					return false
 				}
-				if conn, err := net.Dial("tcp", "127.0.0.1:"+port); err == nil {
-					conn.Close()
-					t.Error("the web port is open")
+				if got := listeners(t); got != before {
+					t.Errorf("%d listening sockets, were %d", got, before)
 				}
 				return true
 			})
 			if code != 0 {
 				t.Errorf("exit code %d, want 0", code)
 			}
+			for _, file := range []string{e.database(), e.console(), filepath.Join(e.dir, "certs", "console.key")} {
+				if _, err := os.Stat(file); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("%s was made: %v", file, err)
+				}
+			}
+		})
+	}
+}
+
+// listeners counts this process's listening TCP sockets.
+func listeners(t *testing.T) int {
+	t.Helper()
+	own := map[string]bool{}
+	fds, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Skip("needs /proc")
+	}
+	for _, fd := range fds {
+		if link, err := os.Readlink("/proc/self/fd/" + fd.Name()); err == nil {
+			own[link] = true
+		}
+	}
+	n := 0
+	for _, table := range []string{"/proc/self/net/tcp", "/proc/self/net/tcp6"} {
+		raw, _ := os.ReadFile(table)
+		for _, line := range strings.Split(string(raw), "\n") {
+			if f := strings.Fields(line); len(f) > 9 && f[3] == "0A" && own["socket:["+f[9]+"]"] {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// A connected server answers on its web port, whatever the program is called,
+// and never opens the database of the standalone it may have been.
+func TestServeConnected(t *testing.T) {
+	for name, tt := range map[string]struct {
+		program Program
+		args    []string
+		tls     string
+	}{
+		"winterflow":                {Winterflow, []string{"serve"}, ""},
+		"agent":                     {Agent, nil, ""},
+		"agent, behind a TLS proxy": {Agent, nil, "off"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			port := freePort(t)
+			e := newServeEnv(t, map[string]string{"CLOUD_CONNECTED": "true", "AGENT_ID": "srv-1", "WEB_PORT": port,
+				"WEB_LISTEN_ADDR": "127.0.0.1", "WEB_TLS": tt.tls})
+			url := "https://127.0.0.1:" + port
+			if tt.tls == "off" {
+				url = "http://127.0.0.1:" + port
+			}
+			client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+			code := e.serveUntil(t, tt.program, tt.args, func() bool {
+				if !e.reports() {
+					return false
+				}
+				resp, err := client.Get(url + "/api/v1/server/get-servers")
+				if err != nil {
+					return false
+				}
+				resp.Body.Close()
+				if resp.StatusCode != http.StatusUnauthorized {
+					t.Errorf("get-servers = %d, want 401", resp.StatusCode)
+				}
+				return true
+			})
+			if code != 0 {
+				t.Errorf("exit code %d, want 0", code)
+			}
+			if _, err := os.Stat(e.console()); err != nil {
+				t.Errorf("no local database: %v", err)
+			}
 			if _, err := os.Stat(e.database()); !errors.Is(err, fs.ErrNotExist) {
-				t.Errorf("a database was made: %v", err)
+				t.Errorf("DATABASE_URL was opened: %v", err)
 			}
 		})
 	}

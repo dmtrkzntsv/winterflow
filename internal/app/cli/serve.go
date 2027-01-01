@@ -73,9 +73,6 @@ func serve(p Program, args []string, stderr io.Writer) int {
 	}
 	switch {
 	case cfg.IsConnected():
-		if !p.Connected {
-			log.Info("This server is connected to Winterflow cloud, so it runs without a local web UI.")
-		}
 		return runConnected(ctx, cfg, log)
 	case web.ReportWebEnv(cfg, log).Port == 0:
 		runWithoutWeb(ctx, cfg, log)
@@ -121,8 +118,9 @@ func runWithoutWeb(ctx context.Context, cfg *config.ServerConfig, log *logger.Lo
 }
 
 // runConnected is the agent of a server connected to Winterflow cloud: the
-// commands come over its stream to a hub, and the events go there. It returns
-// the exit code once ctx is done or the hub refused the server for good.
+// commands come over its stream to a hub, and the events go there. The local UI
+// runs beside it and sends it commands too. It returns the exit code once ctx
+// is done or the hub refused the server for good.
 func runConnected(ctx context.Context, cfg *config.ServerConfig, log *logger.Logger) int {
 	// Stable identity: AGENT_ID env > agent cert CommonName (the claimed
 	// server id) > an id persisted under the data dir. Never per-run.
@@ -158,6 +156,13 @@ func runConnected(ctx context.Context, cfg *config.ServerConfig, log *logger.Log
 	// Settings, tunnel and status events, and the source poller. What they
 	// send while the stream is down is skipped.
 	rt.Run(ctx)
+
+	consoleCtx, stopConsole := context.WithCancel(ctx)
+	consoleEnded := newConsole(cfg, rt, log).start(consoleCtx)
+	defer func() {
+		stopConsole()
+		<-consoleEnded
+	}()
 
 	// Status monitoring routine
 	go func() {

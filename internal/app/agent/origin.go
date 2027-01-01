@@ -9,9 +9,9 @@ import (
 )
 
 // localCommands says which commands the local UI of a connected server may send
-// (true), and which are the cloud's: it alone has the shared variables and the
-// Cloudflare connection, and the program is updated from there. A type that is
-// not listed is refused too.
+// (true), and which are the cloud's: it alone has the shared variables, the
+// Cloudflare connection and the apps of every server, and the program is updated
+// from there. A type that is not listed is refused too.
 var localCommands = map[command.Type]bool{
 	command.TypeAppSave:      true,
 	command.TypeAppGet:       true,
@@ -37,17 +37,15 @@ var localCommands = map[command.Type]bool{
 	command.TypeDomainCreate:   true,
 	command.TypeDomainDelete:   true,
 
-	command.TypeStorageList:         true,
-	command.TypeStorageTest:         true,
-	command.TypeStorageSave:         true,
-	command.TypeStorageDelete:       true,
-	command.TypeStorageOrphans:      true,
-	command.TypeStorageDeleteOrphan: true,
-	command.TypeBackupUpdate:        true,
-	command.TypeBackupPoints:        true,
-	command.TypeBackupRun:           true,
-	command.TypeBackupDeletePoint:   true,
-	command.TypeBackupRestore:       true,
+	command.TypeStorageList:       true,
+	command.TypeStorageTest:       true,
+	command.TypeStorageSave:       true,
+	command.TypeStorageDelete:     true,
+	command.TypeBackupUpdate:      true,
+	command.TypeBackupPoints:      true,
+	command.TypeBackupRun:         true,
+	command.TypeBackupDeletePoint: true,
+	command.TypeBackupRestore:     true,
 
 	command.TypeImageTags:   true,
 	command.TypeProcessList: true,
@@ -63,6 +61,10 @@ var localCommands = map[command.Type]bool{
 	command.TypeRecoveryCreate: true,
 	command.TypeRecoveryDelete: true,
 
+	// Backups of apps that are not on this server: the cloud knows whether one
+	// is another server's, or only hidden while its disk is missing.
+	command.TypeStorageOrphans:      false,
+	command.TypeStorageDeleteOrphan: false,
 	// The cloud raises its revision past the agent's and sends its own set, so
 	// one from here would erase the cloud's variables.
 	command.TypeVarsSync:    false,

@@ -72,6 +72,7 @@ func (r *Repository) StartApp(ctx context.Context, appID string) error {
 		return err
 	}
 	defer unlock()
+	r.logLocal(ctx, appID, "start")
 	end, err := r.beginOp(appID)
 	if err != nil {
 		return err
@@ -91,6 +92,7 @@ func (r *Repository) StopApp(ctx context.Context, appID string) error {
 		return err
 	}
 	defer unlock()
+	r.logLocal(ctx, appID, "stop")
 	if err := r.refuseDuringRestore(appID); err != nil {
 		return err
 	}
@@ -104,6 +106,7 @@ func (r *Repository) RestartApp(ctx context.Context, appID string) error {
 		return err
 	}
 	defer unlock()
+	r.logLocal(ctx, appID, "restart")
 	end, err := r.beginOp(appID)
 	if err != nil {
 		return err
@@ -123,6 +126,10 @@ func (r *Repository) UpdateApp(ctx context.Context, appID string) error {
 		return err
 	}
 	defer unlock()
+	if err := r.checkLocal(ctx, appID, localUpdate, nil); err != nil {
+		return err
+	}
+	r.logLocal(ctx, appID, "update")
 	end, err := r.beginOp(appID)
 	if err != nil {
 		return err
@@ -132,7 +139,7 @@ func (r *Repository) UpdateApp(ctx context.Context, appID string) error {
 		return fmt.Errorf("app %s not found", appID)
 	}
 	if r.appSourceSpec(r.appDataDir(appID)) != nil {
-		changed, _, err := r.refreshSourceWithoutDeploy(appID)
+		changed, _, err := r.refreshSourceWithoutDeploy(appID, command.IsLocalOrigin(ctx))
 		if err != nil {
 			return fmt.Errorf("refresh source: %w", err)
 		}
@@ -198,6 +205,10 @@ func (r *Repository) DeleteApp(ctx context.Context, appID string, deleteVolumes,
 	if err := r.CheckAppsFolder(); err != nil {
 		return DeleteResult{}, err
 	}
+	if err := r.checkLocal(ctx, appID, localDelete, nil); err != nil {
+		return DeleteResult{}, err
+	}
+	r.logLocal(ctx, appID, "delete")
 	if err := r.waitForRestore(ctx, appID); err != nil {
 		return DeleteResult{}, err
 	}
@@ -478,6 +489,9 @@ func (r *Repository) RenameAppChecked(ctx context.Context, appID, newName, base 
 		return "", err
 	}
 	defer unlockOp()
+	if err := r.checkLocal(ctx, appID, localRename, nil); err != nil {
+		return "", err
+	}
 	if err := r.refuseDuringRestore(appID); err != nil {
 		return "", err
 	}
@@ -507,11 +521,17 @@ func (r *Repository) RenameAppChecked(ctx context.Context, appID, newName, base 
 	if err != nil {
 		return "", fmt.Errorf("encode config: %w", err)
 	}
+	local := command.IsLocalOrigin(ctx)
+	if local { // before the name is written: it stays if the commit fails
+		if err := r.requireBase(appID); err != nil {
+			return "", err
+		}
+	}
 	if err := fsutil.WriteFile(filepath.Join(dir, configRel), updated, 0o644); err != nil {
 		return "", fmt.Errorf("write config: %w", err)
 	}
 	defer r.IndexChanged() // the new name stays if the commit fails
-	hash, err := gitCommitAll(dir, "rename to "+newName)
+	hash, err := gitCommitAll(dir, commitSubject("rename to "+newName, local))
 	if err != nil {
 		return "", fmt.Errorf("commit rename: %w", err)
 	}

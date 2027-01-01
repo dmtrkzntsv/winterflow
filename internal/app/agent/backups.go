@@ -81,8 +81,15 @@ func (d *Dispatcher) runBackup(ctx context.Context, in command.RunBackupRequest)
 }
 
 // restoreBackup waits for a restore request (backup.restore is a detached
-// command), bounded like runBackup.
+// command), bounded like runBackup. The scheduler does not know who asked, so
+// what the local UI may not restore is refused here.
 func (d *Dispatcher) restoreBackup(ctx context.Context, in command.RestoreBackupRequest) (command.RestoreBackupResponse, error) {
+	if command.IsLocalOrigin(ctx) {
+		d.log.Info("app control from the local UI", "app_id", in.AppID, "backup", in.Backup, "point", in.Point, "action", "restore", "origin", "local")
+		if err := d.orch.CheckLocalRestore(ctx, in.AppID, in.Backup); err != nil {
+			return command.RestoreBackupResponse{AppID: in.AppID, Backup: in.Backup}, err
+		}
+	}
 	return awaitOutcome(ctx, d.runWait, d.backups.Restore(in.AppID, in.Backup, in.Point),
 		func(o backup.Outcome) command.RestoreBackupResponse { return o.Restore },
 		command.RestoreBackupResponse{AppID: in.AppID, Backup: in.Backup, RestoredPoint: in.Point})

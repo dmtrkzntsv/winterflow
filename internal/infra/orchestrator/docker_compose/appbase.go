@@ -249,9 +249,9 @@ func (r *Repository) requireBase(appID string) error {
 	if err := os.Mkdir(filepath.Dir(path), 0o755); err == nil {
 		fsutil.SyncDir(r.appDataDir(appID))
 	} else if !errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("mark the app as changed on the server: %w", err)
+		return withoutDir(fmt.Errorf("mark the app as changed on the server: %w", err), r.appDataDir(appID))
 	}
-	return fsutil.WriteFile(path, nil, 0o644)
+	return withoutDir(fsutil.WriteFile(path, nil, 0o644), r.appDataDir(appID))
 }
 
 func (r *Repository) deletedAppsPath() string {

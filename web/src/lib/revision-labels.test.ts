@@ -39,6 +39,12 @@ describe("revisionLabel", () => {
     expect(revisionLabel(history, 99)).toBe("");
   });
 
+  it("says which versions were made in the local UI", () => {
+    const local = history.map((r) => ({ ...r, subject: r.subject + " (local UI)" }));
+    const labels = local.map((_, i) => revisionLabel(local, i, (d) => "@" + d.getTime() / 1000));
+    expect(labels).toEqual(history.map((_, i) => label(i) + " (local UI)"));
+  });
+
   it("writes the date with the time", () => {
     expect(whenLabel(new Date(1_789_000_000_000))).toMatch(/\d/);
   });

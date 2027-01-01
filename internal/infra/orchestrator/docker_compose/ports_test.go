@@ -248,7 +248,7 @@ func TestRemovedEntriesAndRollback(t *testing.T) {
 	if strings.Contains(string(raw), `"ports"`) {
 		t.Fatalf("config keeps an empty ports key: %s", raw)
 	}
-	if _, err := r.rollbackWithoutDeploy("app-1", v1); err != nil {
+	if _, err := r.rollbackWithoutDeploy("app-1", v1, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := portsOf(t, r, "app-1"); got["app:8080/http"].Host != 31000 || got["db:5432/tcp"].Host != 31001 {
@@ -262,7 +262,7 @@ func TestRemovedEntriesAndRollback(t *testing.T) {
 	if _, err := r.saveWithoutDeploy(exposePayload("app-2", exposeCompose, "")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.rollbackWithoutDeploy("app-1", v3); err != nil {
+	if _, err := r.rollbackWithoutDeploy("app-1", v3, false); err != nil {
 		t.Fatal(err)
 	}
 	mine, theirs := portsOf(t, r, "app-1"), portsOf(t, r, "app-2")
@@ -286,7 +286,7 @@ func TestRollbackRefusedByAPinAnotherAppHolds(t *testing.T) {
 		t.Fatal(err)
 	}
 	head, _ := gitHead(r.appDataDir("app-1"))
-	if _, err := r.rollbackWithoutDeploy("app-1", v1); !errors.Is(err, ErrPortTaken) {
+	if _, err := r.rollbackWithoutDeploy("app-1", v1, false); !errors.Is(err, ErrPortTaken) {
 		t.Fatalf("err = %v", err)
 	}
 	if now, _ := gitHead(r.appDataDir("app-1")); now != head {
@@ -348,7 +348,7 @@ func TestSourceUpdateAllocatesPorts(t *testing.T) {
 		t.Fatal(err)
 	}
 	commit("compose.yml", exposeCompose)
-	changed, _, err := r.refreshSourceWithoutDeploy("git-app")
+	changed, _, err := r.refreshSourceWithoutDeploy("git-app", false)
 	if err != nil || !changed {
 		t.Fatalf("refresh = %v %v", changed, err)
 	}
@@ -433,7 +433,7 @@ func TestRestartedAgentKeepsPortsAndPins(t *testing.T) {
 		}
 		fresh := NewRepository(r.cfg, r.log)
 		fresh.probePort = heldByOwnContainers
-		if _, err := fresh.rollbackWithoutDeploy("app-1", v1); err != nil {
+		if _, err := fresh.rollbackWithoutDeploy("app-1", v1, false); err != nil {
 			t.Fatal(err)
 		}
 		if got := portsOf(t, fresh, "app-1"); !reflect.DeepEqual(got, first) {
@@ -455,7 +455,7 @@ func TestRestartedAgentKeepsPortsAndPins(t *testing.T) {
 		}
 		fresh := NewRepository(r.cfg, r.log)
 		fresh.probePort = heldByOwnContainers
-		if _, err := fresh.rollbackWithoutDeploy("app-1", v1); !errors.Is(err, ErrPortTaken) {
+		if _, err := fresh.rollbackWithoutDeploy("app-1", v1, false); !errors.Is(err, ErrPortTaken) {
 			t.Fatalf("err = %v", err)
 		}
 	})

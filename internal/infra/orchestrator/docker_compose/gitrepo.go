@@ -114,6 +114,15 @@ func gitCommitAll(dir, subject string) (string, error) {
 	return hash.String(), nil
 }
 
+// commitSubject is the subject of a commit: one asked for in the local UI of a
+// server connected to the cloud says so in the app's history.
+func commitSubject(subject string, local bool) string {
+	if local {
+		subject += " (local UI)"
+	}
+	return subject
+}
+
 // gitHead returns the hash HEAD points at.
 func gitHead(dir string) (string, error) {
 	repo, err := git.PlainOpen(dir)

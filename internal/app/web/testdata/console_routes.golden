@@ -28,7 +28,6 @@ GET /api/v1/server/list-shared-variables
 GET /api/v1/sse
 GET /api/v1/storage/get-storages
 GET /api/v1/storage/list
-GET /api/v1/storage/list-orphans
 GET /api/v1/volume/list
 POST /api/v1/app/control-app
 POST /api/v1/app/delete-app
@@ -55,7 +54,6 @@ POST /api/v1/server/create-recovery-key
 POST /api/v1/server/delete-recovery-key
 POST /api/v1/server/update-settings
 POST /api/v1/storage/delete
-POST /api/v1/storage/delete-orphan
 POST /api/v1/storage/save
 POST /api/v1/storage/test
 POST /api/v1/volume/create

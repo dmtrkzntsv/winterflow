@@ -383,7 +383,7 @@ func TestRollbackDoesNotTakeAHeldPort(t *testing.T) {
 	r.TunnelApps()
 	v1, _ := gitHead(r.appDataDir("app-1"))
 	mustSave(t, r, "app-1", adminCompose, "")
-	if _, err := r.rollbackWithoutDeploy("app-1", v1); err != nil {
+	if _, err := r.rollbackWithoutDeploy("app-1", v1, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := portsOf(t, r, "app-1")["web:8080/http"].Host; got == 31000 {

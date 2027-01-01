@@ -76,7 +76,7 @@ func TestLocalRunnerRefusesCloudCommands(t *testing.T) {
 		command.TypeVolumeList: "", command.TypeVolumeCreate: "", command.TypeVolumeDelete: "",
 		command.TypeDomainList: "", command.TypeDomainCreate: "", command.TypeDomainDelete: "",
 		command.TypeStorageList: "", command.TypeStorageTest: "", command.TypeStorageSave: "", command.TypeStorageDelete: "",
-		command.TypeStorageOrphans: "", command.TypeStorageDeleteOrphan: "",
+		command.TypeStorageOrphans: cloud, command.TypeStorageDeleteOrphan: cloud,
 		command.TypeBackupUpdate: "", command.TypeBackupPoints: "", command.TypeBackupRun: "",
 		command.TypeBackupDeletePoint: "", command.TypeBackupRestore: "",
 		command.TypeImageTags: "", command.TypeProcessList: "",

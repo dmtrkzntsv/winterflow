@@ -218,7 +218,7 @@ func TestRollbackRepinsSource(t *testing.T) {
 	}
 
 	// Rollback to the first save: the source checkout must return to v1.
-	if _, err := r.rollbackWithoutDeploy("git-app", h1); err != nil {
+	if _, err := r.rollbackWithoutDeploy("git-app", h1, false); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(filepath.Join(dir, "source", "marker.txt")); string(got) != "v1\n" {
@@ -237,13 +237,13 @@ func TestRefreshSourceWithoutDeploy(t *testing.T) {
 	before, _ := gitCount(dir)
 
 	// No upstream change: no new commit.
-	changed, _, err := r.refreshSourceWithoutDeploy("git-app")
+	changed, _, err := r.refreshSourceWithoutDeploy("git-app", false)
 	if err != nil || changed {
 		t.Fatalf("no-change refresh: changed=%v err=%v", changed, err)
 	}
 
 	c2 := commit("f", "v2\n")
-	changed, sha, err := r.refreshSourceWithoutDeploy("git-app")
+	changed, sha, err := r.refreshSourceWithoutDeploy("git-app", false)
 	if err != nil || !changed || sha != c2 {
 		t.Fatalf("refresh after advance: changed=%v sha=%s err=%v", changed, sha, err)
 	}
@@ -398,7 +398,7 @@ func TestSourcePollCommitWaitsForTheAppLock(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		changed, _, err := r.refreshSourceWithoutDeploy("git-app")
+		changed, _, err := r.refreshSourceWithoutDeploy("git-app", false)
 		done <- result{changed, err}
 	}()
 	// The poll has synced the upstream (source.lock moved) and waits.

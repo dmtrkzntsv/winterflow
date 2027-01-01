@@ -85,13 +85,11 @@ var consoleRoutes = map[string]bool{
 	"GET /api/v1/server/list-shared-variables": true,
 	"POST /api/v1/server/update-settings":      true,
 
-	"POST /api/v1/storage/delete":        true,
-	"POST /api/v1/storage/delete-orphan": true,
-	"GET /api/v1/storage/get-storages":   true,
-	"GET /api/v1/storage/list":           true,
-	"GET /api/v1/storage/list-orphans":   true,
-	"POST /api/v1/storage/save":          true,
-	"POST /api/v1/storage/test":          true,
+	"POST /api/v1/storage/delete":      true,
+	"GET /api/v1/storage/get-storages": true,
+	"GET /api/v1/storage/list":         true,
+	"POST /api/v1/storage/save":        true,
+	"POST /api/v1/storage/test":        true,
 
 	"POST /api/v1/volume/create": true,
 	"POST /api/v1/volume/delete": true,

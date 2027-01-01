@@ -354,7 +354,7 @@ func TestStorageRedeploySkipsADraftSavedWhileItWaited(t *testing.T) {
 	time.Sleep(20 * time.Millisecond) // the redeploy passed its first check and waits
 	p := draftPayload("app-1")
 	p.Files[0].Content = []byte("services: {web: {image: nginx}}\n")
-	if _, _, err := r.save(command.SaveAppRequest{App: p, Draft: true}); err != nil { // the holder's draft commit
+	if _, _, err := r.save(command.SaveAppRequest{App: p, Draft: true}, false); err != nil { // the holder's draft commit
 		t.Fatal(err)
 	}
 	unlock()

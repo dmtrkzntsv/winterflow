@@ -218,8 +218,11 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 		}),
 		command.TypeAppDelete: handle(d, func(ctx context.Context, in command.DeleteAppRequest) (command.DeleteAppResponse, error) {
 			defer d.tunnel.Changed()
-			// DeleteApp refuses this too, but only after the Forget.
+			// DeleteApp refuses these two too, but only after the Forget.
 			if err := d.orch.CheckAppsFolder(); err != nil {
+				return command.DeleteAppResponse{AppID: in.AppID}, err
+			}
+			if err := d.orch.CheckLocalDelete(ctx, in.AppID); err != nil {
 				return command.DeleteAppResponse{AppID: in.AppID}, err
 			}
 			d.backups.Forget(in.AppID) // stop a backup of it before its volumes go

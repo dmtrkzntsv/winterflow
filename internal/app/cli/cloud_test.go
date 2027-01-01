@@ -318,7 +318,20 @@ func TestKeyOfTheEarlierConnection(t *testing.T) {
 		if code != http.StatusUnauthorized {
 			t.Errorf("the earlier connection's key = %d, want 401", code)
 		}
+		resp, err := http.Get("http://127.0.0.1:" + port + "/api/v1/auth/state")
+		if err != nil {
+			t.Fatal(err)
+		}
+		state, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || !bytes.Contains(state, []byte(`"usable_keys":false`)) {
+			t.Errorf("auth/state with only the earlier key: %s %v", state, err)
+		}
 		var out, errs bytes.Buffer
+		if code := recoveryKey(Agent, []string{"list", "--env-file", file}, &out, &errs); code != 0 || !strings.Contains(out.String(), "has no recovery keys") {
+			t.Errorf("list = %d %s%s", code, &out, &errs)
+		}
+		out.Reset()
 		if code := recoveryKey(Agent, []string{"--env-file", file}, &out, &errs); code != 0 {
 			t.Fatalf("recovery-key = %d %s", code, &errs)
 		}

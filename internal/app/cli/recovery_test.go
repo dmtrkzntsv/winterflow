@@ -147,6 +147,17 @@ func TestRecoveryKeyWithoutAServerID(t *testing.T) {
 	}
 }
 
+// agentCert makes the certificate of srv-1 in dir.
+func agentCert(t *testing.T, dir string) {
+	t.Helper()
+	if _, err := cert.EnsureHubPKI(dir, []string{"127.0.0.1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cert.IssueAgentCert(dir, dir, "srv-1"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Where the keys go, for each way a server has its settings.
 func TestRecoveryKeyFindsTheServer(t *testing.T) {
 	for name, tt := range map[string]struct {
@@ -173,6 +184,21 @@ func TestRecoveryKeyFindsTheServer(t *testing.T) {
 			write(t, systemEnvFile, "CLOUD_CONNECTED=true\nAGENT_ID=srv-1\n")
 			write(t, filepath.Join(serviceDir, "data", "x"), "")
 			return filepath.Join(serviceDir, "data"), nil
+		}},
+		"the certificate's name, not a leftover AGENT_ID": {Winterflow, func(t *testing.T) (string, []string) {
+			certs := t.TempDir()
+			agentCert(t, certs)
+			dir := t.TempDir()
+			write(t, systemEnvFile, "CLOUD_CONNECTED=true\nAGENT_ID=srv-0\nAGENT_DATA_DIR="+dir+"\nHUB_CERT_DIR="+certs+"\n")
+			return dir, nil
+		}},
+		// The service then has the certificate in the folder it runs in.
+		"no certificate folder in the settings": {Winterflow, func(t *testing.T) (string, []string) {
+			agentCert(t, serviceDir)
+			t.Chdir(t.TempDir())
+			dir := t.TempDir()
+			write(t, systemEnvFile, "CLOUD_CONNECTED=true\nAGENT_DATA_DIR="+dir+"\n")
+			return dir, nil
 		}},
 		"a file named, flags in any order": {Winterflow, func(t *testing.T) (string, []string) {
 			connectedServer(t, systemEnvFile, "")

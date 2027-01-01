@@ -202,7 +202,8 @@ func recoveryConfig(p Program, files []string) (*config.ServerConfig, error) {
 
 // applyForKeys makes the process see what recovery-key needs of the server as
 // its service does. A file need not name the data folder: the service then has
-// the default one.
+// the default one. Nor the certificate's: the service then looks for it in the
+// folder it runs in, where that is known here.
 func (s *settings) applyForKeys(here string) error {
 	values := map[string]string{}
 	for _, name := range []string{"AGENT_DATA_DIR", "HUB_CERT_DIR"} {
@@ -212,6 +213,9 @@ func (s *settings) applyForKeys(here string) error {
 			if _, ok := fullPath(value, s.base); !ok {
 				return fmt.Errorf("%s doesn't set %s, so which server it is about can't be told. Add a line %s=... with what the service uses, and run this again.", s.path, name, name)
 			}
+		}
+		if value == "" && name == "HUB_CERT_DIR" {
+			value, _ = fullPath(".", s.base)
 		}
 		full, err := s.location(name, value, here)
 		if err != nil {

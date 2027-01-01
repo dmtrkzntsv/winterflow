@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"winterflow/internal/infra/db/sqlite"
 	grpcagent "winterflow/internal/infra/transport/grpc/agent"
 	"winterflow/pkg/config"
 	"winterflow/pkg/logger"
@@ -253,6 +254,44 @@ func TestServeConnected(t *testing.T) {
 				t.Errorf("DATABASE_URL was opened: %v", err)
 			}
 		})
+	}
+}
+
+// A local UI that can't end now, here because it waits for its database, does not
+// hold up the agent's end.
+func TestStopDoesNotWaitForTheConsole(t *testing.T) {
+	e := newServeEnv(t, map[string]string{"CLOUD_CONNECTED": "true", "AGENT_ID": "srv-1", "WEB_PORT": freePort(t), "WEB_LISTEN_ADDR": "127.0.0.1", "WEB_TLS": "off"})
+	old := consoleWait
+	consoleWait = 20 * time.Millisecond
+	t.Cleanup(func() { consoleWait = old })
+	logs := captureLog(t)
+	// Held, it is waited for 5 s.
+	held, err := sqlite.Open(context.Background(), sqlite.Scheme+e.console(), sqlite.Hardy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	if _, err := held.Exec("CREATE TABLE x (y)"); err != nil {
+		t.Fatal(err)
+	}
+	opens := func() (n int) {
+		fds, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			t.Skip("needs /proc")
+		}
+		for _, fd := range fds {
+			if link, _ := os.Readlink("/proc/self/fd/" + fd.Name()); link == e.console() {
+				n++
+			}
+		}
+		return n
+	}
+	before := opens()
+	if code := e.serveUntil(t, Winterflow, []string{"serve"}, func() bool { return e.reports() && opens() > before }); code != 0 {
+		t.Errorf("exit code %d, want 0", code)
+	}
+	if !strings.Contains(logs(), "The local UI did not end in time.") {
+		t.Errorf("it waited for the local UI:\n%s", logs())
 	}
 }
 

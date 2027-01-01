@@ -22,6 +22,7 @@ import (
 	"winterflow/internal/infra/bootstrap"
 	"winterflow/internal/infra/recoverykeys"
 	"winterflow/internal/infra/transport/bus"
+	"winterflow/internal/infra/transport/grpc/proto"
 	membus "winterflow/internal/infra/transport/mem/bus"
 	"winterflow/pkg/cert"
 	"winterflow/pkg/config"
@@ -41,9 +42,11 @@ const (
 	consoleRetry    = 5 * time.Second
 	consoleRetryMax = 10 * time.Minute
 	// consoleSteady is how long the UI has to run before a failure is tried
-	// again quickly. It is longer than most of the core's own timers, so that
-	// a bug in one of them does not end the UI every few minutes for good.
-	consoleSteady = 2 * time.Hour
+	// again quickly, and consoleBugSteady the same for a panic: longer than
+	// most of the core's own timers, so that a bug in one of them does not end
+	// the UI every few minutes for good.
+	consoleSteady    = time.Minute
+	consoleBugSteady = 2 * time.Hour
 	// consoleStop bounds the requests' end, consoleClose the database's.
 	consoleStop  = 10 * time.Second
 	consoleClose = 3 * time.Second
@@ -53,7 +56,7 @@ const (
 // agent. Nothing that goes wrong with it ends the agent: it is a problem on the
 // board and is tried again. The API stays when only its listener broke. After a
 // panic it goes as a whole, since what was half done stays so, and the next
-// attempt makes a new one.
+// attempt makes a new one. The commands it sent to the agent go on.
 type console struct {
 	cfg *config.ServerConfig
 	rt  *agentruntime.Runtime
@@ -139,6 +142,31 @@ func (c *console) setOn(on bool) {
 // errConsoleBug: a part of it panicked.
 var errConsoleBug = errors.New("The local UI isn't running because of an error in Winterflow. It is started again by itself. The log has the details.")
 
+// steady says whether an attempt that ended with err ran long enough to begin
+// again with the shortest wait.
+func steady(ran time.Duration, err error) bool {
+	if errors.Is(err, errConsoleBug) {
+		return ran >= consoleBugSteady
+	}
+	return ran >= consoleSteady
+}
+
+// onAgent runs the local UI's commands for as long as the agent runs, whatever
+// becomes of the UI meanwhile: one that is cut can leave an app half stopped. A
+// command that did not begin before the UI ended doesn't any more.
+type onAgent struct {
+	ctx   context.Context // the agent's
+	agent appagent.CommandRunner
+}
+
+func (o onAgent) Dispatch(ctx context.Context, req *proto.RequestEnvelope) *proto.ResponseEnvelope {
+	if ctx.Err() != nil {
+		return &proto.ResponseEnvelope{RequestId: req.GetRequestId(), Type: req.GetType(), Base: &proto.BaseResponse{
+			ResponseCode: proto.ResponseCode_RESPONSE_CODE_SERVER_ERROR, Detail: "The local UI ended before this command started."}}
+	}
+	return o.agent.Dispatch(o.ctx, req)
+}
+
 // bug logs a panic.
 func (c *console) bug(p any, stack []byte) {
 	c.log.Error("the local UI panicked", "panic", p, "stack", string(stack))
@@ -160,7 +188,7 @@ func (c *console) run(ctx context.Context) {
 		if errors.Is(err, errConsoleBug) {
 			c.drop(err)
 		}
-		if time.Since(started) >= consoleSteady {
+		if steady(time.Since(started), err) {
 			wait = c.retry
 		}
 		select {
@@ -172,13 +200,14 @@ func (c *console) run(ctx context.Context) {
 	}
 }
 
-// drop ends the API and waits for its database to be closed, for a while: the
-// next one opens the same file.
+// drop ends the API with every connection to it, and waits for its database to
+// be closed, for a while: the next one opens the same file.
 func (c *console) drop(cause error) {
 	if c.api == nil {
 		return
 	}
 	c.api.cancel(cause)
+	_ = c.api.srv.Close()
 	select {
 	case <-c.api.deps.Console.Closed:
 	case <-time.After(consoleClose):
@@ -274,8 +303,10 @@ func (c *console) listenFailure(err error) string {
 }
 
 // wire builds the API, with a bridge that hands its commands to the agent. What
-// a failed or panicked attempt started ends with it.
+// a failed or panicked attempt started ends with it, but for the commands that
+// the agent runs already. Their answers go to the old bus, where nobody listens.
 func (c *console) wire(ctx context.Context, serverID string) (err error) {
+	agent := onAgent{ctx: ctx, agent: c.agent}
 	ctx, cancel := context.WithCancelCause(ctx)
 	ctx = guard.With(ctx, func(p any, stack []byte) {
 		c.bug(p, stack)
@@ -291,7 +322,7 @@ func (c *console) wire(ctx context.Context, serverID string) (err error) {
 		}
 	}()
 	b := membus.NewBus(c.log)
-	if err := appagent.NewInProcessBridge(b, c.cfg, c.agent, c.log).Start(ctx); err != nil {
+	if err := appagent.NewInProcessBridge(b, c.cfg, agent, c.log).Start(ctx); err != nil {
 		return err
 	}
 	deps, err := bootstrap.BootstrapConsole(ctx, bus.Bus(b), bootstrap.ConsoleInput{
@@ -336,8 +367,7 @@ func (c *console) serve(ctx context.Context, ln net.Listener) error {
 	for {
 		select {
 		case <-api.ctx.Done():
-			if ctx.Err() == nil { // a panic: nothing of it can be relied on
-				_ = api.srv.Close()
+			if ctx.Err() == nil { // a panic: run drops it
 				return context.Cause(api.ctx)
 			}
 			stop, cancel := context.WithTimeout(context.Background(), consoleStop)

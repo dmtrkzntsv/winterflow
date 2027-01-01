@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -26,6 +27,7 @@ import (
 	"winterflow/internal/infra/transport/bus"
 	"winterflow/internal/infra/transport/grpc/proto"
 	"winterflow/pkg/config"
+	"winterflow/pkg/guard"
 	"winterflow/pkg/logger"
 )
 
@@ -320,11 +322,6 @@ func TestConsoleRestartsAfterPanic(t *testing.T) {
 			e.ui.retry, e.ui.retryMax = 300*time.Millisecond, 300*time.Millisecond
 			agent := &panicking{}
 			e.ui.agent = agent
-			api := func() *consoleAPI {
-				e.ui.mu.Lock()
-				defer e.ui.mu.Unlock()
-				return e.ui.api
-			}
 			send := func(a *consoleAPI) {
 				if _, err := a.deps.CommandDispatcher.Dispatch(e.ctx, port.DispatchInput{AgentID: "srv-1", Type: typ}); err != nil {
 					t.Fatal(err)
@@ -332,7 +329,7 @@ func TestConsoleRestartsAfterPanic(t *testing.T) {
 			}
 			e.start()
 			e.waitFor("the local UI", func() bool { return e.info().Enabled })
-			first := api()
+			first := e.current()
 			session, err := first.deps.Authn.IssueSession(e.ctx, first.deps.Console.UserID, "test")
 			if err != nil {
 				t.Fatal(err)
@@ -350,7 +347,7 @@ func TestConsoleRestartsAfterPanic(t *testing.T) {
 			}
 			agent.fixed.Store(true)
 			e.waitFor("the local UI, again", func() bool { return e.info().Enabled && e.problem("console.running") == "" })
-			second := api()
+			second := e.current()
 			if second == first {
 				t.Fatal("the old one goes on")
 			}
@@ -366,6 +363,176 @@ func TestConsoleRestartsAfterPanic(t *testing.T) {
 			}
 			resp.Body.Close()
 		})
+	}
+}
+
+// current is the API that runs, nil for none.
+func (e *consoleEnv) current() *consoleAPI {
+	e.ui.mu.Lock()
+	defer e.ui.mu.Unlock()
+	return e.ui.api
+}
+
+// keptOpen is a connection to the local UI that made a request and is open
+// still. It answers a wait for its end.
+func (e *consoleEnv) keptOpen() (ended func()) {
+	e.t.Helper()
+	conn, err := net.Dial("tcp", "127.0.0.1:"+e.port)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.t.Cleanup(func() { conn.Close() })
+	_, _ = io.WriteString(conn, "GET /_/health HTTP/1.1\r\nHost: x\r\n\r\n")
+	r := bufio.NewReader(conn)
+	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+	resp, err := http.ReadResponse(r, nil)
+	if err != nil || resp.Close {
+		e.t.Fatalf("answer = %v, %v", resp, err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return func() {
+		e.t.Helper()
+		_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second)) // less than an idle one has
+		if _, err := r.ReadByte(); errors.Is(err, os.ErrDeadlineExceeded) {
+			e.t.Error("a connection to the API that ended is still open")
+		}
+	}
+}
+
+// After a panic nothing is left that answers from the closed database, wherever
+// it was.
+func TestConsolePanicClosesConnections(t *testing.T) {
+	t.Run("in a command", func(t *testing.T) {
+		e := newConsoleEnv(t, map[string]string{"WEB_TLS": "off"})
+		e.ui.agent = &panicking{}
+		e.start()
+		e.waitFor("the local UI", func() bool { return e.info().Enabled })
+		ended := e.keptOpen()
+		if _, err := e.current().deps.CommandDispatcher.Dispatch(e.ctx, port.DispatchInput{AgentID: "srv-1", Type: command.TypeAppsList}); err != nil {
+			t.Fatal(err)
+		}
+		ended()
+	})
+	t.Run("while it listens again", func(t *testing.T) {
+		e := newConsoleEnv(t, map[string]string{"WEB_TLS": "off"})
+		opened := make(chan net.Listener, 1)
+		var calls atomic.Int32
+		e.ui.listen = func(network, addr string) (net.Listener, error) {
+			if calls.Add(1) > 1 {
+				panic("bug")
+			}
+			l, err := net.Listen(network, addr)
+			opened <- l
+			return l, err
+		}
+		e.start()
+		e.waitFor("the local UI", func() bool { return e.info().Enabled })
+		ended := e.keptOpen()
+		(<-opened).Close()
+		ended()
+	})
+}
+
+// slowAgent has a command that takes until it is let go.
+type slowAgent struct {
+	began chan context.Context
+	letGo chan struct{}
+	done  chan struct{}
+	later atomic.Int32
+}
+
+func (s *slowAgent) Dispatch(ctx context.Context, req *proto.RequestEnvelope) *proto.ResponseEnvelope {
+	if command.Type(req.Type) == command.TypeAppDelete {
+		s.began <- ctx
+		<-s.letGo
+		defer close(s.done)
+	} else {
+		s.later.Add(1)
+	}
+	return &proto.ResponseEnvelope{RequestId: req.RequestId, Base: &proto.BaseResponse{}}
+}
+
+// A command that runs when the local UI breaks goes on to its end, under the
+// agent's context, and its late answer disturbs neither the old API nor the new.
+func TestConsolePanicLeavesCommandsAlone(t *testing.T) {
+	e := newConsoleEnv(t, map[string]string{"WEB_TLS": "off"})
+	agent := &slowAgent{began: make(chan context.Context, 1), letGo: make(chan struct{}), done: make(chan struct{})}
+	e.ui.agent = agent
+	e.start()
+	e.waitFor("the local UI", func() bool { return e.info().Enabled })
+	first := e.current()
+	send := func(a *consoleAPI, typ command.Type, answer func(port.CommandResult)) {
+		t.Helper()
+		if _, err := a.deps.CommandDispatcher.Dispatch(e.ctx, port.DispatchInput{AgentID: "srv-1", Type: typ, OnResult: answer}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(first, command.TypeAppDelete, func(port.CommandResult) { t.Error("the API that ended got an answer") })
+	ctx := <-agent.began
+	guard.Go(first.ctx, func() { panic("bug elsewhere") })
+	e.waitFor("a new local UI", func() bool { a := e.current(); return a != nil && a != first && e.info().Enabled })
+	if first.ctx.Err() == nil || ctx.Err() != nil {
+		t.Errorf("the API's context: %v, the command's: %v; want only the first ended", first.ctx.Err(), ctx.Err())
+	}
+	// The new one does not wait for the old one's command.
+	answered := make(chan struct{})
+	n := agent.later.Load()
+	send(e.current(), command.TypeVolumeList, func(port.CommandResult) { close(answered) })
+	select {
+	case <-answered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the new API's commands wait")
+	}
+	if agent.later.Load() == n {
+		t.Error("the agent did not get the new API's command")
+	}
+	second := e.current()
+	close(agent.letGo)
+	<-agent.done
+	time.Sleep(50 * time.Millisecond) // its answer is sent
+	if e.current() != second || strings.Count(e.logs.String(), "the local UI panicked") != 1 {
+		t.Errorf("the late answer did harm:\n%s", e.logs.String())
+	}
+}
+
+// What was still waiting when the local UI ended is not started, and the agent's
+// own end reaches what runs.
+func TestOnAgent(t *testing.T) {
+	agentCtx, stopAgent := context.WithCancel(context.Background())
+	uiCtx, stopUI := context.WithCancel(agentCtx)
+	agent := &slowAgent{began: make(chan context.Context, 1), letGo: make(chan struct{}), done: make(chan struct{})}
+	close(agent.letGo)
+	on := onAgent{ctx: agentCtx, agent: agent}
+	on.Dispatch(uiCtx, &proto.RequestEnvelope{Type: string(command.TypeAppDelete)})
+	ctx := <-agent.began
+	stopUI()
+	if ctx.Err() != nil {
+		t.Error("the command ends with the UI")
+	}
+	resp := on.Dispatch(uiCtx, &proto.RequestEnvelope{RequestId: "r-1", Type: string(command.TypeVolumeList)})
+	if agent.later.Load() != 0 || resp.RequestId != "r-1" || resp.Base.ResponseCode != proto.ResponseCode_RESPONSE_CODE_SERVER_ERROR {
+		t.Errorf("started %d after the UI's end, answer %v", agent.later.Load(), resp)
+	}
+	stopAgent()
+	if ctx.Err() == nil {
+		t.Error("the command does not end with the agent")
+	}
+}
+
+// Only a panic needs two good hours before the next failure counts as the first.
+func TestSteady(t *testing.T) {
+	other := errors.New("the port is taken")
+	for _, tt := range []struct {
+		ran  time.Duration
+		err  error
+		want bool
+	}{
+		{30 * time.Second, other, false}, {2 * time.Minute, other, true},
+		{2 * time.Minute, errConsoleBug, false}, {119 * time.Minute, errConsoleBug, false}, {3 * time.Hour, errConsoleBug, true},
+	} {
+		if got := steady(tt.ran, tt.err); got != tt.want {
+			t.Errorf("%s, then %v: %v, want %v", tt.ran, tt.err, got, tt.want)
+		}
 	}
 }
 

@@ -189,8 +189,8 @@ func runConnected(ctx context.Context, cfg *config.ServerConfig, log *logger.Log
 
 // consoleWait is how long the local UI may take to end. By itself it needs at
 // most consoleStop and consoleClose, but checking a big database, say, can't be
-// interrupted.
-const consoleWait = 15 * time.Second
+// interrupted. A variable for the test.
+var consoleWait = 15 * time.Second
 
 // waitForConsole waits for the local UI to end, but not for ever: it must not
 // hold up the agent's own end.

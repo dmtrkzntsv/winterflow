@@ -107,7 +107,7 @@ func onConsole(rt api.Route) bool { return consoleRoutes[rt.Method+" "+rt.Path] 
 // leaves out: every route not allowed above, every credential but the session
 // cookie, and any access from another origin, whatever CORS_ALLOW_ORIGINS says.
 // The caller listens, since a taken port must not end the agent, and limits the
-// connections (LimitConsole).
+// connections (LimitConsole), which also ends those whose visitor takes nothing.
 func NewConsoleServer(ctx context.Context, d *bootstrap.Deps) *http.Server {
 	s := Server{Logger: d.Log, Cfg: d.Cfg, Deps: d, Router: chi.NewRouter()}
 	s.Router.Use(bodyDeadline)
@@ -137,17 +137,15 @@ func NewConsoleServer(ctx context.Context, d *bootstrap.Deps) *http.Server {
 	}
 	s.serveUI()
 
+	var protocols http.Protocols
+	protocols.SetHTTP1(true)
 	return &http.Server{
 		Handler:           s.Router,
+		Protocols:         &protocols,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: consoleHeaderTimeout,
 		IdleTimeout:       consoleIdleTimeout,
 		MaxHeaderBytes:    consoleHeaderBytes,
-		HTTP2: &http.HTTP2Config{
-			MaxConcurrentStreams:          consoleStreams,
-			MaxReceiveBufferPerConnection: consoleBodyBuffer,
-			MaxReceiveBufferPerStream:     consoleBodyBuffer,
-		},
 		// Every browser that doesn't trust the certificate yet would
 		// otherwise leave a line in the log.
 		ErrorLog: slog.NewLogLogger(d.Log.Logger.Handler(), slog.LevelDebug),

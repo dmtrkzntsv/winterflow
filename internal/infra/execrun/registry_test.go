@@ -1641,14 +1641,16 @@ func TestTimeoutKillSkipsHelperForEndedProcess(t *testing.T) {
 	for range cap(h.g.helpers) {
 		h.g.helpers <- struct{}{}
 	}
+	// Every inspect reads the process ended: marked only after the start, a
+	// slow runner's timeout could come first, find it running and queue for
+	// a helper slot for good.
+	code := 0
+	h.eng.inspectHook = func(*fakeProc) dockerapi.ExecState {
+		return dockerapi.ExecState{Found: true, ExitCode: &code}
+	}
 	in := input("app-1", runA)
 	in.Limits.TimeoutSeconds = 5
 	h.start(t, in)
-	p := h.eng.proc(t, runA)
-	code := 0
-	h.eng.mu.Lock()
-	p.state = dockerapi.ExecState{Found: true, ExitCode: &code}
-	h.eng.mu.Unlock()
 	r := h.waitStatus(t, "app-1", runA, command.RunTimedOut)
 	if r.ExitCode == nil || *r.ExitCode != 0 {
 		t.Fatalf("record %+v", r)

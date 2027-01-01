@@ -26,14 +26,16 @@ const (
 	fileName = "recovery-keys.json"
 	// lockName is never replaced: every process locks the same file.
 	lockName = "recovery-keys.lock"
+	// tempPattern names the files written before they take fileName's place.
+	tempPattern = ".recovery-keys-*.tmp"
 
 	// maxFile bounds what is read. Create stops at half of it, so that what
 	// is written later always fits.
 	maxFile  = 1 << 20
 	lockWait = 5 * time.Second
-	// forgetAfter keeps a key just used: a sign-in made after the caller read
-	// its live sessions is not among them.
-	forgetAfter = time.Minute
+	// settled is how old a file must be for its stamp to tell it from the
+	// next one written. It is far more than any file system's clock tick.
+	settled = 2 * time.Second
 )
 
 var (
@@ -192,16 +194,51 @@ func (s *Store) Delete(id string) error {
 	return err
 }
 
-// Clear removes every key. It reads nothing, so a damaged file goes too.
+// Clear removes every key, and the temporary files a crash left. It reads
+// nothing, so a damaged file goes too.
 func (s *Store) Clear() error {
-	return s.locked(func() error {
-		if err := os.Remove(s.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
+	dir := filepath.Dir(s.path)
+	// Asked first, so that nothing is made where there is nothing to remove.
+	_, err := os.Lstat(s.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		var temps []string
+		if temps, err = tempFiles(dir); err == nil && len(temps) == 0 {
+			return nil
 		}
-		fsutil.SyncDir(filepath.Dir(s.path))
-		s.dropCache()
-		return nil
-	})
+	}
+	if err != nil {
+		return err
+	}
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	temps, err := tempFiles(dir)
+	errs := []error{err}
+	for _, path := range append(temps, s.path) {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	fsutil.SyncDir(dir)
+	s.dropCache()
+	return errors.Join(errs...)
+}
+
+// tempFiles are the files write makes before it renames them.
+func tempFiles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	var out []string
+	for _, e := range entries {
+		if ok, _ := filepath.Match(tempPattern, e.Name()); ok {
+			out = append(out, filepath.Join(dir, e.Name()))
+		}
+	}
+	return out, err
 }
 
 // Use signs in with the key whose hash this is: it marks the key used, then
@@ -254,7 +291,8 @@ func (s *Store) Use(hash string, session func(k Key) error) (left int, err error
 }
 
 // Exists reports whether the key that made a session is still in the file. It
-// is asked on every signed-in request: one stat while nothing changed.
+// is asked on every signed-in request: one stat while nothing changed, but for
+// the first seconds of a new file.
 func (s *Store) Exists(gen string) (bool, error) {
 	fi, err := os.Lstat(s.path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -279,29 +317,39 @@ func (s *Store) Exists(gen string) (bool, error) {
 		for _, k := range keys {
 			gens[k.Gen] = true
 		}
-		read = stampOf(fi)
+		// Another file as new as this one could have the same stamp.
+		if s.now().Sub(fi.ModTime()) >= settled {
+			read = stampOf(fi)
+		}
 		return nil
 	})
 	if err != nil {
 		return false, err
 	}
 	s.mu.Lock()
-	s.gens, s.cached = gens, read
+	s.gens, s.cached = nil, read
+	if read != (stamp{}) {
+		s.gens = gens
+	}
 	s.mu.Unlock()
 	return gens[gen], nil
 }
 
-// Forget drops the used keys that no live session came from, by Gen.
-func (s *Store) Forget(live map[string]bool) error {
+// Forget drops the used keys that no live session came from. live answers the
+// keys, by Gen, that have one. It runs under the lock, so that no sign-in comes
+// in between, and must not call the store; when it fails nothing changes.
+func (s *Store) Forget(live func() (map[string]bool, error)) error {
 	return s.locked(func() error {
 		keys, _, err := s.read()
 		if err != nil {
 			return err
 		}
-		n, before := len(keys), s.now().Add(-forgetAfter)
-		keys = slices.DeleteFunc(keys, func(k Key) bool {
-			return k.UsedAt != nil && !live[k.Gen] && k.UsedAt.Before(before)
-		})
+		gens, err := live()
+		if err != nil {
+			return err
+		}
+		n := len(keys)
+		keys = slices.DeleteFunc(keys, func(k Key) bool { return k.UsedAt != nil && !gens[k.Gen] })
 		if len(keys) == n {
 			return nil
 		}
@@ -429,7 +477,7 @@ func (s *Store) save(keys []Key) error {
 func (s *Store) write(data []byte) error {
 	// Two files written within one tick of the clock could look the same.
 	defer s.dropCache()
-	return fsutil.WriteFileOwned(s.path, data, 0o600, ".recovery-keys-*.tmp")
+	return fsutil.WriteFileOwned(s.path, data, 0o600, tempPattern)
 }
 
 func isHash(s string) bool {

@@ -47,6 +47,8 @@ func exists(t *testing.T, s *Store, gen string) bool {
 	return ok
 }
 
+func noSessions() (map[string]bool, error) { return nil, nil }
+
 func TestNoFileIsNoKeys(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
 	s := New(dir)
@@ -62,7 +64,7 @@ func TestNoFileIsNoKeys(t *testing.T) {
 	if err := s.Delete("k0"); !errors.Is(err, ErrNoKey) {
 		t.Errorf("delete: %v", err)
 	}
-	if err := errors.Join(s.Clear(), s.Forget(nil)); err != nil {
+	if err := errors.Join(s.Clear(), s.Forget(noSessions)); err != nil {
 		t.Error(err)
 	}
 	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
@@ -170,7 +172,7 @@ func TestLastKeyStaysUsableUntilAnotherExists(t *testing.T) {
 	}
 	// Forgetting never takes the key that still opens the server.
 	s.now = func() time.Time { return time.Now().Add(24 * time.Hour) }
-	if err := s.Forget(nil); err != nil || len(list(t, s)) != 1 {
+	if err := s.Forget(noSessions); err != nil || len(list(t, s)) != 1 {
 		t.Fatalf("forgot the last key: %v", err)
 	}
 	add(t, s, 1)
@@ -321,11 +323,77 @@ func TestExistsIsCached(t *testing.T) {
 	s := New(t.TempDir())
 	add(t, s, 0)
 	gen := list(t, s)[0].Gen
+	s.now = func() time.Time { return time.Now().Add(settled) }
 	exists(t, s, gen)
 	s.wait = 10 * time.Millisecond
 	defer hold(t, s.lockPath)()
 	if !exists(t, s, gen) {
 		t.Error("not there")
+	}
+}
+
+// Two files written within one tick of the clock can have the same size, time
+// and inode, so a file that new is read again each time.
+func TestExistsReadsANewFileAgain(t *testing.T) {
+	s := New(t.TempDir())
+	add(t, s, 0)
+	old := list(t, s)[0].Gen
+	before, err := os.Stat(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !exists(t, s, old) {
+		t.Fatal("not there")
+	}
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := strings.Repeat("0", len(old))
+	err = os.WriteFile(s.path, []byte(strings.Replace(string(data), old, next, 1)), 0o600)
+	if err := errors.Join(err, os.Chtimes(s.path, before.ModTime(), before.ModTime())); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(s.path)
+	if err != nil || stampOf(after) != stampOf(before) {
+		t.Fatalf("the stamp differs: %v", err)
+	}
+	if exists(t, s, old) || !exists(t, s, next) {
+		t.Error("the first file was remembered")
+	}
+}
+
+// A crash between making a temporary file and the rename leaves it behind,
+// hashes included, also when there was no key file yet.
+func TestClearRemovesWhatACrashLeft(t *testing.T) {
+	for _, withFile := range []bool{true, false} {
+		dir := t.TempDir()
+		s := New(dir)
+		if withFile {
+			add(t, s, 0)
+		}
+		for name, keep := range map[string]bool{".recovery-keys-123.tmp": false, ".recovery-keys-.tmp": false, "settings.json": true, ".other-1.tmp": true} {
+			path := filepath.Join(dir, name)
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if _, err := os.Lstat(path); (err == nil) != keep {
+					t.Errorf("key file %v, %s: %v", withFile, name, err)
+				}
+			}()
+		}
+		if withFile {
+			s.wait = 20 * time.Millisecond
+			release := hold(t, s.lockPath)
+			if err := s.Clear(); !errors.Is(err, ErrBusy) {
+				t.Errorf("cleared without the lock: %v", err)
+			}
+			release()
+		}
+		if err := s.Clear(); err != nil {
+			t.Error(err)
+		}
 	}
 }
 
@@ -365,8 +433,6 @@ func TestLockWaitIsBounded(t *testing.T) {
 
 func TestForget(t *testing.T) {
 	s := New(t.TempDir())
-	now := time.Now()
-	s.now = func() time.Time { return now }
 	for n := range 3 {
 		add(t, s, n)
 	}
@@ -375,13 +441,20 @@ func TestForget(t *testing.T) {
 	if err := errors.Join(errA, errB); err != nil {
 		t.Fatal(err)
 	}
-	live := map[string]bool{a.Gen: true}
-	// A sign-in made after the live sessions were read is not in them.
-	if err := s.Forget(live); err != nil || len(list(t, s)) != 3 {
-		t.Fatalf("forgot a key that was just used: %v", err)
+	boom := errors.New("no database")
+	if err := s.Forget(func() (map[string]bool, error) { return nil, boom }); !errors.Is(err, boom) || len(list(t, s)) != 3 {
+		t.Fatalf("forgot without knowing the sessions: %v", err)
 	}
-	now = now.Add(2 * forgetAfter)
-	if err := s.Forget(live); err != nil {
+	// No sign-in can come between reading the sessions and forgetting.
+	err := s.Forget(func() (map[string]bool, error) {
+		other := New(filepath.Dir(s.path))
+		other.wait = 20 * time.Millisecond
+		if _, _, err := open(other, 2); !errors.Is(err, ErrBusy) {
+			t.Errorf("signed in meanwhile: %v", err)
+		}
+		return map[string]bool{a.Gen: true}, nil
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if !exists(t, s, a.Gen) || exists(t, s, b.Gen) || len(list(t, s)) != 2 {
@@ -422,7 +495,7 @@ func TestBrokenFileIsAnError(t *testing.T) {
 			for op, err := range map[string]error{
 				"list": errList, "exists": errExists, "use": errUse,
 				"create": s.Create(Key{ID: "b", Hash: hashOf(2)}),
-				"delete": s.Delete("a"), "forget": s.Forget(nil),
+				"delete": s.Delete("a"), "forget": s.Forget(noSessions),
 			} {
 				if err == nil || errors.Is(err, ErrNoKey) {
 					t.Errorf("%s: %v", op, err)

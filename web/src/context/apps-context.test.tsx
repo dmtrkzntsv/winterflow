@@ -20,7 +20,9 @@ vi.mock("@/context/use-notifications", () => ({
   useNotifications: () => ({
     subscribe: (h: (typeof handlers)[number]) => {
       handlers.push(h);
-      return () => {};
+      return () => {
+        handlers.splice(handlers.indexOf(h), 1);
+      };
     },
     waitFor,
     connected: true,
@@ -113,6 +115,67 @@ describe("AppsProvider app list", () => {
     rerender();
     await waitUntil(() => expect(result.current.error).not.toBeNull());
     expect(result.current.apps).toEqual([]);
+  });
+});
+
+describe("AppsProvider and the app_list notice", () => {
+  const appOf = (id: string) => ({ id, server_id: "srv-1", name: id, version: "1", icon: "", color: "", created_at: "" });
+  const notify = (serverId: string) =>
+    act(() => {
+      for (const h of handlers) h({ type: "app_list", payload: { server_id: serverId } });
+    });
+  let stored: string[];
+  let agent: string[];
+  let reads: number;
+  beforeEach(() => {
+    waitFor.mockReset();
+    stored = ["a1"];
+    agent = ["a1"];
+    reads = 0;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/v1/app/refresh-apps")) return json(202, { data: { request_id: "list-9" } });
+      if (!url.includes("/api/v1/app/get-apps?")) return fetchMock(input);
+      reads++;
+      return json(200, { data: { apps: stored.map(appOf) } });
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("reads the list again, without a loading state, and only for the open server", async () => {
+    const loading: boolean[] = [];
+    const { result } = renderHook(
+      () => {
+        const apps = useApps();
+        loading.push(apps.loading);
+        return apps;
+      },
+      { wrapper },
+    );
+    await waitUntil(() => expect(result.current.apps).toHaveLength(1));
+    await waitUntil(() => expect(result.current.loading).toBe(false));
+    const before = reads;
+    loading.length = 0;
+    notify("srv-2");
+    expect(reads).toBe(before);
+    stored = ["a1", "a2"];
+    notify("srv-1");
+    await waitUntil(() => expect(result.current.apps.map((a) => a.id)).toEqual(["a1", "a2"]));
+    expect(reads).toBe(before + 1);
+    expect(loading).not.toContain(true);
+  });
+
+  // The agent's answer comes before the API has stored its lists.
+  it("reconcile answers an app the agent has and the stored list doesn't yet", async () => {
+    const { result } = renderHook(() => useApps(), { wrapper });
+    await waitUntil(() => expect(result.current.loading).toBe(false));
+    agent = ["a1", "a2"];
+    waitFor.mockResolvedValueOnce({ status: 0, payload: { apps: agent.map(appOf) } });
+    let list: { id: string; serverId: string }[] = [];
+    await act(async () => {
+      list = await result.current.reconcile();
+    });
+    expect(list.map((a) => [a.id, a.serverId])).toEqual([["a1", "srv-1"], ["a2", "srv-1"]]);
   });
 });
 

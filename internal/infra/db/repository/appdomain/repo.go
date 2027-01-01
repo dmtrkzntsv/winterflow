@@ -152,32 +152,68 @@ func (r *Repo) DeleteForApp(ctx context.Context, serverID, appID string) error {
 // actually serving, and the INSERT never collides: the first app keeps the
 // hostname among those that have it through the ingress, which leaves tunnel
 // hostnames out; only when none has does the first with it as a tunnel
-// hostname get the row.
-func (r *Repo) ReplaceForServer(ctx context.Context, serverID string, apps []model.App) error {
+// hostname get the row. An app in keep could not be read: its rows stay, and
+// come before every other app's.
+func (r *Repo) ReplaceForServer(ctx context.Context, serverID string, apps []model.App, keep []string) error {
 	sorted := make([]model.App, len(apps))
 	copy(sorted, apps)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].ID < sorted[j].ID })
 
-	var rows []insertParams
-	claimed := map[string]int{} // index into rows
-	for _, a := range sorted {
-		for _, row := range rowsFor(a.ID, serverID, a.Ingress) {
-			i, ok := claimed[row.Domain]
-			switch {
-			case !ok:
-				claimed[row.Domain] = len(rows)
-				rows = append(rows, row)
-			case rows[i].Via != "" && row.Via == "":
-				rows[i] = row
+	return r.tx.WithTx(ctx, func(ctx context.Context) error {
+		rows, err := r.keptRows(ctx, serverID, apps, keep)
+		if err != nil {
+			return err
+		}
+		kept := len(rows)
+		claimed := make(map[string]int, kept) // index into rows
+		for i, row := range rows {
+			claimed[row.Domain] = i
+		}
+		for _, a := range sorted {
+			for _, row := range rowsFor(a.ID, serverID, a.Ingress) {
+				i, ok := claimed[row.Domain]
+				switch {
+				case !ok:
+					claimed[row.Domain] = len(rows)
+					rows = append(rows, row)
+				case i >= kept && rows[i].Via != "" && row.Via == "":
+					rows[i] = row
+				}
 			}
 		}
-	}
-	return r.tx.WithTx(ctx, func(ctx context.Context) error {
 		if err := r.q.DeleteAppDomainsByServer(ctx, r.tx.Querier(ctx), serverID); err != nil {
 			return err
 		}
 		return r.insert(ctx, rows)
 	})
+}
+
+// keptRows returns the stored rows of the apps in keep that are not in apps.
+func (r *Repo) keptRows(ctx context.Context, serverID string, apps []model.App, keep []string) ([]insertParams, error) {
+	if len(keep) == 0 {
+		return nil, nil
+	}
+	unread := make(map[string]bool, len(keep))
+	for _, id := range keep {
+		unread[id] = true
+	}
+	for _, a := range apps {
+		delete(unread, a.ID)
+	}
+	stored, err := r.q.ListAppDomainsByServer(ctx, r.tx.Querier(ctx), serverID)
+	if err != nil {
+		return nil, err
+	}
+	var rows []insertParams
+	for _, row := range stored {
+		if unread[row.AppID] {
+			rows = append(rows, insertParams{
+				Domain: row.Domain, AppID: row.AppID, ServerID: row.ServerID, Kind: row.Kind, Ssl: row.Ssl,
+				UpstreamPort: row.UpstreamPort, Target: row.Target, Code: row.Code, Via: row.Via, UpdatedAt: row.UpdatedAt,
+			})
+		}
+	}
+	return rows, nil
 }
 
 func (r *Repo) insert(ctx context.Context, rows []insertParams) error {

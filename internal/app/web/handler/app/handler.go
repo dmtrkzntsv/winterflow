@@ -49,6 +49,9 @@ type Deps struct {
 	// CommandRuns is the API's command history (nil: the history route
 	// fails).
 	CommandRuns port.CommandRunRepository
+	// Lists follows the agents' lists (nil: answers and changes are stored
+	// as they are).
+	Lists port.ServerLists
 	// Tunnels claims the hostnames published through Cloudflare (nil: a
 	// save with one is refused).
 	Tunnels port.TunnelClaims
@@ -65,6 +68,7 @@ func NewHandler(d *Deps) *Handler {
 		Instances:               d.Instances,
 		Features:                d.Features,
 		CommandRuns:             d.CommandRuns,
+		Lists:                   d.Lists,
 		Tunnels:                 d.Tunnels,
 		Log:                     d.Logger,
 	})

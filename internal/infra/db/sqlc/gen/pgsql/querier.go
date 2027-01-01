@@ -223,6 +223,7 @@ type Querier interface {
 	GetServerFeature(ctx context.Context, arg GetServerFeatureParams) (bool, error)
 	// The hub the server was assigned to (NULL: none; no row: no server).
 	GetServerHub(ctx context.Context, serverID string) (*string, error)
+	GetServerIndexRev(ctx context.Context, serverID string) (ServerIndexRev, error)
 	GetServerSettings(ctx context.Context, serverID string) (ServerSetting, error)
 	GetServerSharedVariableByName(ctx context.Context, arg GetServerSharedVariableByNameParams) (SharedVariable, error)
 	GetServerVarsInfo(ctx context.Context, serverID string) (GetServerVarsInfoRow, error)
@@ -432,6 +433,12 @@ type Querier interface {
 	// inside RemoveMember's transaction, so two members removing each other
 	// concurrently cannot empty the org.
 	LockOrganizationMember(ctx context.Context, arg LockOrganizationMemberParams) (string, error)
+	// The revision each server's stored lists came from (server_index_revs).
+	// LockServerForIndex is the first statement of everything that writes the
+	// lists: it puts them in one order, and keeps the server from being deleted
+	// meanwhile. NO KEY, so that an insert of a row that names the server
+	// (a command run, made while its app is locked) does not wait for it.
+	LockServerForIndex(ctx context.Context, serverID string) (string, error)
 	// LockServerForProblems is the first statement of a reconcile and of a
 	// capabilities save: it holds the server row as their later writes would
 	// (their foreign keys), so a server delete, which locks that row first
@@ -484,6 +491,7 @@ type Querier interface {
 	MarkCommandRunLost(ctx context.Context, arg MarkCommandRunLostParams) (int64, error)
 	MarkEnrollmentFailed(ctx context.Context, enrollmentID string) error
 	MarkOAuthClientUsed(ctx context.Context, arg MarkOAuthClientUsedParams) error
+	MarkServerIndexDirty(ctx context.Context, serverID string) error
 	MarkStaleCommandResults(ctx context.Context, arg MarkStaleCommandResultsParams) (int64, error)
 	// A save the agent confirmed; a deleted or unlinked row stays as it is.
 	MarkTemplateInstanceSaved(ctx context.Context, arg MarkTemplateInstanceSavedParams) error
@@ -593,6 +601,7 @@ type Querier interface {
 	// TouchCloudflareReport takes a report that says what the stored one says.
 	TouchCloudflareReport(ctx context.Context, arg TouchCloudflareReportParams) error
 	TouchServerLastSeen(ctx context.Context, arg TouchServerLastSeenParams) error
+	UnhideApp(ctx context.Context, arg UnhideAppParams) error
 	UpdateAlertRule(ctx context.Context, arg UpdateAlertRuleParams) (int64, error)
 	// A catalog template's name and metadata in place, withdrawn_at cleared:
 	// 0 rows when a newer feed wrote it.
@@ -615,6 +624,7 @@ type Querier interface {
 	UpsertCommandRun(ctx context.Context, arg UpsertCommandRunParams) error
 	UpsertFeature(ctx context.Context, arg UpsertFeatureParams) error
 	UpsertServerDomain(ctx context.Context, arg UpsertServerDomainParams) error
+	UpsertServerIndexRev(ctx context.Context, arg UpsertServerIndexRevParams) error
 	// The server_settings mirror (each agent's settings file, as it answered).
 	UpsertServerSettings(ctx context.Context, arg UpsertServerSettingsParams) error
 	UpsertServerStorage(ctx context.Context, arg UpsertServerStorageParams) error

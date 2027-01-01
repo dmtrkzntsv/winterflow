@@ -102,6 +102,7 @@ func FromDeps(d *bootstrap.Deps) Deps {
 			Servers:                 d.ServerRepository,
 			Instances:               instanceLinks(d),
 			ServerSettings:          d.ServerSettingsRepository,
+			Lists:                   d.ServerLists,
 			Features:                d.ServerRepository,
 			Tunnels:                 d.TunnelClaims(),
 			Log:                     d.Log,

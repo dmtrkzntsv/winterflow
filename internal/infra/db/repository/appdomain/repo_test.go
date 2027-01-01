@@ -2,6 +2,7 @@ package appdomain
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"winterflow/internal/domain/model"
@@ -203,7 +204,7 @@ func TestDeleteForAppAndReplaceForServer(t *testing.T) {
 		{ID: app2, Name: "Two"},
 		{ID: app3, Name: "Three", Ingress: ingressOf(model.IngressDomain{Domain: "three.example.com", UpstreamPort: 83})},
 	}
-	if err := repo.ReplaceForServer(ctx, srv1, repApps); err != nil {
+	if err := repo.ReplaceForServer(ctx, srv1, repApps, nil); err != nil {
 		t.Fatal(err)
 	}
 	list = mustListServer(t, ctx, repo, srv1)
@@ -226,7 +227,7 @@ func TestReplaceForServerDedupsDuplicateDomain(t *testing.T) {
 		{ID: appZ, Name: "Zulu", Ingress: ingressOf(model.IngressDomain{Domain: "dup.example.com", UpstreamPort: 90})},
 		{ID: appA, Name: "Alpha", Ingress: ingressOf(model.IngressDomain{Domain: "dup.example.com", UpstreamPort: 91})},
 	}
-	if err := repo.ReplaceForServer(ctx, srv1, repApps); err != nil {
+	if err := repo.ReplaceForServer(ctx, srv1, repApps, nil); err != nil {
 		t.Fatalf("ReplaceForServer with duplicate domain returned error: %v", err)
 	}
 	list, err := repo.ListForServer(ctx, srv1)
@@ -263,7 +264,7 @@ func TestHostnamesAreUniquePerServer(t *testing.T) {
 		}
 	}
 	// A reconcile of one server leaves the other's row alone.
-	if err := repo.ReplaceForServer(ctx, srv1, nil); err != nil {
+	if err := repo.ReplaceForServer(ctx, srv1, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if claims := mustClaims(t, ctx, repo, srv2, []string{"shop.example.com"}, ""); len(claims) != 1 {
@@ -284,7 +285,7 @@ func TestAppDomainVia(t *testing.T) {
 		model.IngressDomain{Domain: "wiki.example.com", UpstreamPort: 3, Via: "x\x00"})
 	for name, write := range map[string]func() error{
 		"ReplaceForApp":    func() error { return repo.ReplaceForApp(ctx, app1, srv1, ing) },
-		"ReplaceForServer": func() error { return repo.ReplaceForServer(ctx, srv1, []model.App{{ID: app1, Ingress: ing}}) },
+		"ReplaceForServer": func() error { return repo.ReplaceForServer(ctx, srv1, []model.App{{ID: app1, Ingress: ing}}, nil) },
 	} {
 		if err := repo.DeleteForApp(ctx, srv1, app1); err != nil {
 			t.Fatal(err)
@@ -315,7 +316,7 @@ func TestReplaceForServerIngressWinsOverTunnel(t *testing.T) {
 			Redirects: []model.IngressRedirect{{Domain: "d.example.com", To: "https://a.example.com", Code: 301}}}},
 		{ID: appA, Ingress: ingressOf(host("a.example.com", model.ViaCloudflare), host("b.example.com", ""),
 			host("c.example.com", model.ViaCloudflare), host("d.example.com", model.ViaCloudflare))},
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	list := mustListServer(t, ctx, repo, srv1)
@@ -360,5 +361,40 @@ func TestReplaceForAppOtherServer(t *testing.T) {
 	mustReplace(t, ctx, repo, app1, srv2, ingressOf(model.IngressDomain{Domain: "b.example.com", UpstreamPort: 80}))
 	if got := mustListServer(t, ctx, repo, srv1); len(got[app1]) != 1 || got[app1][0].Domain != "a.example.com" {
 		t.Fatalf("the other server's hostnames = %+v", got)
+	}
+}
+
+// An app that could not be read keeps its hostnames as they are, also one a
+// listed app claims meanwhile.
+func TestKeptAppKeepsDomains(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	dbtest.SeedApp(t, d, appA, srv1, "Alpha")
+	dbtest.SeedApp(t, d, appZ, srv1, "Zulu")
+	dbtest.SeedApp(t, d, app1, srv1, "Gone")
+	mustReplace(t, ctx, repo, appZ, srv1, &model.Ingress{
+		Domains:   []model.IngressDomain{{Domain: "z.example.com", UpstreamPort: 8080, SSL: true}, {Domain: "t.example.com", UpstreamPort: 1, Via: model.ViaCloudflare}},
+		Redirects: []model.IngressRedirect{{Domain: "r.example.com", To: "https://z.example.com", Code: 301}},
+	})
+	mustReplace(t, ctx, repo, app1, srv1, ingressOf(model.IngressDomain{Domain: "gone.example.com", UpstreamPort: 1}))
+	before := mustListServer(t, ctx, repo, srv1)[appZ]
+
+	err := repo.ReplaceForServer(ctx, srv1, []model.App{{ID: appA, Ingress: ingressOf(
+		model.IngressDomain{Domain: "a.example.com", UpstreamPort: 1},
+		model.IngressDomain{Domain: "z.example.com", UpstreamPort: 1},
+	)}}, []string{appZ, appNew})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := mustListServer(t, ctx, repo, srv1)
+	if len(before) != 3 || !reflect.DeepEqual(got[appZ], before) {
+		t.Fatalf("kept app's rows = %+v, before %+v", got[appZ], before)
+	}
+	if len(got[appA]) != 1 || got[appA][0].Domain != "a.example.com" || len(got) != 2 {
+		t.Fatalf("rows = %+v", got)
+	}
+	target := dbtest.QueryString(t, d, "SELECT target FROM app_domains WHERE domain = 'r.example.com'")
+	if target != "https://z.example.com" {
+		t.Fatalf("redirect target = %q", target)
 	}
 }

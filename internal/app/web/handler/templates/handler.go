@@ -58,6 +58,9 @@ type Deps struct {
 	// Instances is the shared templates usecase (bootstrap.Deps.Instances);
 	// nil builds one from the fields above.
 	Instances *tuc.UseCase
+	// Lists follows the agents' lists (nil: answers and changes are stored
+	// as they are).
+	Lists port.ServerLists
 	// Tunnels claims the hostnames published through Cloudflare (nil: an
 	// instance with one is refused).
 	Tunnels port.TunnelClaims
@@ -93,6 +96,7 @@ func newUseCase(d *Deps) *tuc.UseCase {
 		ServerStorageRepository: d.ServerStorageRepository,
 		Servers:                 d.Servers,
 		Features:                d.Features,
+		Lists:                   d.Lists,
 		Tunnels:                 d.Tunnels,
 		Log:                     d.Logger,
 	})

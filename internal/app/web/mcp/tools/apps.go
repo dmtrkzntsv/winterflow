@@ -218,6 +218,10 @@ func (t *tools) listApps(ctx context.Context, in serverInput) *sdk.CallToolResul
 		out = append(out, listedApp{App: a, Status: t.appStatus(in.ServerID, a.ID)})
 	}
 	answer := map[string]any{"apps": out}
+	if len(listed.Unreadable) > 0 {
+		answer["unreadable"] = listed.Unreadable
+		answer["unreadable_note"] = "these apps are on the server, but its agent could not read their configuration"
+	}
 	if isTruncated(rec.Result) {
 		answer["truncated"] = true
 		answer["note"] = "the list was too large to keep whole: some apps are missing; see the Winterflow UI"

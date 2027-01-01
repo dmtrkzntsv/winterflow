@@ -41,6 +41,9 @@ WHERE apps.server_id = excluded.server_id;
 UPDATE apps SET missing_since = sqlc.arg(missing_since)
 WHERE server_id = sqlc.arg(server_id) AND app_id = sqlc.arg(app_id) AND missing_since IS NULL;
 
+-- name: UnhideApp :exec
+UPDATE apps SET missing_since = NULL WHERE server_id = ? AND app_id = ?;
+
 -- GetMissingAppServer is the other server of the same organization that
 -- still keeps the app as missing: the app has moved.
 -- name: GetMissingAppServer :one

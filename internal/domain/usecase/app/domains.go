@@ -19,14 +19,15 @@ func (uc *UseCase) ServerDomains(ctx context.Context, serverID string) ([]model.
 }
 
 // ListServerDomains dispatches domain.list to the server's agent. The result
-// reconciles the server_domains index and is delivered over SSE to userID
-// (none for the system's own sync when an agent comes online).
+// is delivered over SSE to userID (none for the system's own sync when an
+// agent comes online). As with RefreshApps, one with a revision has all the
+// lists read; an older agent's reconciles the server_domains index.
 func (uc *UseCase) ListServerDomains(ctx context.Context, userID, serverID string) (string, error) {
 	return uc.ListServerDomainsObserved(ctx, userID, serverID, nil)
 }
 
 // ListServerDomainsObserved is ListServerDomains with an observer on the
-// result (it runs after the index is reconciled).
+// result.
 func (uc *UseCase) ListServerDomainsObserved(ctx context.Context, userID, serverID string, observe Observer) (string, error) {
 	in := port.DispatchInput{
 		AgentID: serverID,
@@ -40,6 +41,9 @@ func (uc *UseCase) ListServerDomainsObserved(ctx context.Context, userID, server
 			var listed command.ListDomainsResponse
 			if err := json.Unmarshal(res.Payload, &listed); err != nil {
 				uc.log.Error("ListServerDomains: decode result", "error", err)
+				return
+			}
+			if uc.followed(userID, serverID, listed.IndexRev) {
 				return
 			}
 			rows := make([]model.RegisteredDomain, 0, len(listed.Domains))
@@ -78,7 +82,10 @@ func (uc *UseCase) CreateDomainObserved(ctx context.Context, userID, serverID st
 				uc.log.Error("CreateDomain: decode result", "error", err)
 				return
 			}
-			if err := uc.serverDomains.Upsert(context.Background(), serverID, created.Domain.RegisteredDomain); err != nil {
+			err := uc.changeLists(serverID, func(ctx context.Context) error {
+				return uc.serverDomains.Upsert(ctx, serverID, created.Domain.RegisteredDomain)
+			})
+			if err != nil {
 				uc.log.Error("CreateDomain: update index", "error", err, "server_id", serverID)
 			}
 		},
@@ -105,7 +112,8 @@ func (uc *UseCase) DeleteDomainObserved(ctx context.Context, userID, serverID, n
 			if !res.Success || uc.serverDomains == nil {
 				return
 			}
-			if err := uc.serverDomains.Delete(context.Background(), serverID, name); err != nil {
+			err := uc.changeLists(serverID, func(ctx context.Context) error { return uc.serverDomains.Delete(ctx, serverID, name) })
+			if err != nil {
 				uc.log.Error("DeleteDomain: update index", "error", err, "server_id", serverID)
 			}
 		},

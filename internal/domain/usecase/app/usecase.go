@@ -41,6 +41,9 @@ type UseCase struct {
 	// tunnels claims the hostnames published through Cloudflare (nil: every
 	// one is refused).
 	tunnels port.TunnelClaims
+	// lists follows the agents' lists (nil: every list answer and change is
+	// written to the stored lists as it is).
+	lists port.ServerLists
 	// readRunWait bounds ReadRun's wait for the agent.
 	readRunWait time.Duration
 	log         *logger.Logger
@@ -77,6 +80,10 @@ type Deps struct {
 	// Tunnels claims the hostnames published through a Cloudflare tunnel
 	// (nil: a save with one is refused).
 	Tunnels port.TunnelClaims
+	// Lists follows the agents' lists: a list an agent answers with a
+	// revision is left to it, and a confirmed change goes through it (nil:
+	// both are written as they are).
+	Lists port.ServerLists
 	// ReadRunWait bounds ReadRun's wait for exec.get's answer (0: 15 s).
 	ReadRunWait time.Duration
 	Log         *logger.Logger
@@ -95,6 +102,7 @@ func NewUseCase(d *Deps) *UseCase {
 		features:       d.Features,
 		runs:           d.CommandRuns,
 		tunnels:        d.Tunnels,
+		lists:          d.Lists,
 		readRunWait:    cmp.Or(d.ReadRunWait, readRunWait),
 		log:            d.Log,
 	}
@@ -115,22 +123,45 @@ func (uc *UseCase) ListDomains(ctx context.Context, serverID string) (map[string
 	return uc.domains.ListForServer(ctx, serverID)
 }
 
+// changeLists writes to the server's stored lists after its agent confirmed a
+// change, in the background of the request; fn's queries use the ctx it is
+// given (see port.ServerLists.Change).
+func (uc *UseCase) changeLists(serverID string, fn func(ctx context.Context) error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), mirrorTimeout)
+	defer cancel()
+	if uc.lists == nil {
+		return fn(ctx)
+	}
+	return uc.lists.Change(ctx, serverID, fn)
+}
+
+// followed hands a list answer that carries a revision to the follower of
+// the agents' lists, which reads and stores all three together; false when
+// the caller must store it. A user's own refresh has them read in any case.
+func (uc *UseCase) followed(userID, serverID string, rev *command.IndexRev) bool {
+	if rev == nil || uc.lists == nil {
+		return false
+	}
+	uc.lists.Refresh(serverID, *rev, userID != "")
+	return true
+}
+
 // RefreshApps dispatches apps.list to the server's agent (its filesystem is the
-// source of truth) and returns the request id. On the agent's result the DB
-// cache is reconciled (SyncApps: upsert reported, hide missing) and the
-// reconciled list is delivered to the user over SSE.
+// source of truth) and returns the request id. The agent's list is delivered
+// to the user over SSE. An agent whose list has a revision has all its lists
+// read and stored after it (an app_list notice follows); an older one's
+// reconciles the DB cache first (SyncApps: upsert reported, hide missing).
 func (uc *UseCase) RefreshApps(ctx context.Context, userID, serverID string) (string, error) {
 	return uc.RefreshAppsObserved(ctx, userID, serverID, nil)
 }
 
-// RefreshAppsObserved is RefreshApps with an observer on the result (it runs
-// after the DB cache is reconciled).
+// RefreshAppsObserved is RefreshApps with an observer on the result.
 func (uc *UseCase) RefreshAppsObserved(ctx context.Context, userID, serverID string, observe Observer) (string, error) {
 	in := port.DispatchInput{
 		AgentID: serverID,
 		UserID:  userID,
 		Type:    command.TypeAppsList,
-		Payload: command.ListAppsRequest{},
+		Payload: command.ListAppsRequest{Partial: true},
 		OnResult: func(res port.CommandResult) {
 			if !res.Success || len(res.Payload) == 0 {
 				return
@@ -140,11 +171,14 @@ func (uc *UseCase) RefreshAppsObserved(ctx context.Context, userID, serverID str
 				uc.log.Error("RefreshApps: decode result", "error", err)
 				return
 			}
-			if err := uc.repo.SyncApps(context.Background(), serverID, listed.Apps); err != nil {
+			if uc.followed(userID, serverID, listed.IndexRev) {
+				return
+			}
+			if err := uc.repo.SyncApps(context.Background(), serverID, listed.Apps, listed.Unreadable); err != nil {
 				uc.log.Error("RefreshApps: sync", "error", err, "server_id", serverID)
 			}
 			if uc.domains != nil {
-				if err := uc.domains.ReplaceForServer(context.Background(), serverID, listed.Apps); err != nil {
+				if err := uc.domains.ReplaceForServer(context.Background(), serverID, listed.Apps, listed.Unreadable); err != nil {
 					uc.log.Error("RefreshApps: sync domain rows", "error", err, "server_id", serverID)
 				}
 			}
@@ -192,14 +226,9 @@ func (uc *UseCase) DeleteAppObserved(ctx context.Context, userID, serverID, appI
 			if !res.Success {
 				return
 			}
-			if err := uc.repo.DeleteApp(context.Background(), serverID, appID); err != nil {
-				uc.log.Warn("DeleteApp: remove row; trying again", "error", err, "app_id", appID)
+			if err := uc.deleteRows(serverID, appID); err != nil {
+				uc.log.Warn("DeleteApp: remove rows; trying again", "error", err, "app_id", appID)
 				go uc.retryDelete(serverID, appID)
-			}
-			if uc.domains != nil {
-				if err := uc.domains.DeleteForApp(context.Background(), serverID, appID); err != nil {
-					uc.log.Error("DeleteApp: remove domain rows", "error", err, "app_id", appID)
-				}
 			}
 			if uc.instances != nil {
 				if err := uc.instances.RetireForApp(context.Background(), serverID, appID); err != nil {
@@ -210,6 +239,16 @@ func (uc *UseCase) DeleteAppObserved(ctx context.Context, userID, serverID, appI
 	}
 	Observe(&in, observe)
 	return uc.dispatcher.Dispatch(ctx, in)
+}
+
+// deleteRows removes an app the agent has deleted with its hostnames.
+func (uc *UseCase) deleteRows(serverID, appID string) error {
+	return uc.changeLists(serverID, func(ctx context.Context) error {
+		if err := uc.repo.DeleteApp(ctx, serverID, appID); err != nil || uc.domains == nil {
+			return err
+		}
+		return uc.domains.DeleteForApp(ctx, serverID, appID)
+	})
 }
 
 // deleteRetryPauses are the waits before each further try to delete an app's
@@ -223,14 +262,11 @@ func (uc *UseCase) retryDelete(serverID, appID string) {
 	var err error
 	for _, pause := range deleteRetryPauses {
 		time.Sleep(pause)
-		ctx, cancel := context.WithTimeout(context.Background(), mirrorTimeout)
-		err = uc.repo.DeleteApp(ctx, serverID, appID)
-		cancel()
-		if err == nil {
+		if err = uc.deleteRows(serverID, appID); err == nil {
 			return
 		}
 	}
-	uc.log.Error("DeleteApp: remove row", "error", err, "app_id", appID)
+	uc.log.Error("DeleteApp: remove rows", "error", err, "app_id", appID)
 }
 
 // RenameApp dispatches an app.rename to the agent and, on success, updates the
@@ -251,7 +287,8 @@ func (uc *UseCase) RenameAppObserved(ctx context.Context, userID, serverID, appI
 			if !res.Success {
 				return
 			}
-			if err := uc.repo.RenameApp(context.Background(), serverID, appID, name); err != nil {
+			err := uc.changeLists(serverID, func(ctx context.Context) error { return uc.repo.RenameApp(ctx, serverID, appID, name) })
+			if err != nil {
 				uc.log.Error("RenameApp: update row", "error", err, "app_id", appID)
 			}
 		},
@@ -347,7 +384,8 @@ func (uc *UseCase) RollbackAppObserved(ctx context.Context, userID, serverID, ap
 					if ing == nil {
 						return
 					}
-					if err := uc.domains.ReplaceForApp(context.Background(), appID, serverID, ing); err != nil {
+					err = uc.changeLists(serverID, func(ctx context.Context) error { return uc.domains.ReplaceForApp(ctx, appID, serverID, ing) })
+					if err != nil {
 						uc.log.Error("RollbackApp: update domain index", "error", err, "app_id", appID)
 					}
 				},
@@ -765,14 +803,22 @@ func (uc *UseCase) sendSave(ctx context.Context, userID string, s CheckedSave, o
 			if saved.AppID != "" {
 				persisted.ID = saved.AppID
 			}
-			if err := uc.repo.SaveApp(context.Background(), persisted); err != nil {
-				uc.log.Error("SaveApp: persist", "error", err, "app_id", persisted.ID)
-			}
-			if uc.domains != nil && ing != nil {
-				if err := uc.domains.ReplaceForApp(context.Background(), persisted.ID, serverID, ing); err != nil {
-					// Index only: reconcile heals it on the next apps.list.
-					uc.log.Error("SaveApp: update domain index", "error", err, "app_id", persisted.ID)
+			err := uc.changeLists(serverID, func(ctx context.Context) error {
+				// Each is a transaction of its own (a savepoint here), so
+				// one that fails does not undo the other.
+				if err := uc.repo.SaveApp(ctx, persisted); err != nil {
+					uc.log.Error("SaveApp: persist", "error", err, "app_id", persisted.ID)
 				}
+				if uc.domains != nil && ing != nil {
+					if err := uc.domains.ReplaceForApp(ctx, persisted.ID, serverID, ing); err != nil {
+						// Index only: reconcile heals it on the next apps.list.
+						uc.log.Error("SaveApp: update domain index", "error", err, "app_id", persisted.ID)
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				uc.log.Error("SaveApp: store", "error", err, "app_id", persisted.ID)
 			}
 		},
 	}

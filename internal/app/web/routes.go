@@ -172,6 +172,7 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		Features:                features,
 		Users:                   credentials,
 		CommandRuns:             history,
+		Lists:                   d.ServerLists,
 		Tunnels:                 d.TunnelClaims(),
 	})
 	dockerAPI := hdocker.NewHandler(&hdocker.Deps{
@@ -288,6 +289,7 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		Rollouts:                upgrades,
 		Features:                features,
 		Instances:               d.Instances,
+		Lists:                   d.ServerLists,
 		Tunnels:                 d.TunnelClaims(),
 	})
 	var publishing hcloudflare.Publishing

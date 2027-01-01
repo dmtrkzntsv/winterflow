@@ -31,6 +31,7 @@ type (
 
 	presenceRow   = sqlitegen.ListAppPresenceRow
 	missingParams = sqlitegen.MarkAppMissingParams
+	unhideParams  = sqlitegen.UnhideAppParams
 	holderParams  = sqlitegen.GetMissingAppServerParams
 )
 
@@ -43,6 +44,7 @@ type querier interface {
 	ListAppsByServer(ctx context.Context, db backend.DBTX, serverID string) ([]appRow, error)
 	ListAppPresence(ctx context.Context, db backend.DBTX, serverID string) ([]presenceRow, error)
 	MarkAppMissing(ctx context.Context, db backend.DBTX, p missingParams) error
+	UnhideApp(ctx context.Context, db backend.DBTX, p unhideParams) error
 	GetMissingAppServer(ctx context.Context, db backend.DBTX, p holderParams) (string, error)
 	GetApp(ctx context.Context, db backend.DBTX, appID string) (appRow, error)
 	GetAppServer(ctx context.Context, db backend.DBTX, appID string) (string, error)
@@ -223,13 +225,19 @@ func (r *Repo) RenameApp(ctx context.Context, serverID, appID, name string) erro
 // transaction. A missing app is hidden from every reader with its history
 // kept; it is deleted once it has been missing for missingKept. Its alert
 // states go at once (again at each sync, since an evaluator may have fired
-// one meanwhile): nothing would resolve them.
-func (r *Repo) SyncApps(ctx context.Context, serverID string, apps []model.App) error {
+// one meanwhile): nothing would resolve them. An app in keep is there but
+// could not be read: its row stays as it is, and is shown again if it was
+// hidden.
+func (r *Repo) SyncApps(ctx context.Context, serverID string, apps []model.App, keep []string) error {
 	return r.tx.WithTx(ctx, func(ctx context.Context) error {
-		keep := make(map[string]model.App, len(apps))
+		reported := make(map[string]model.App, len(apps))
 		for _, a := range apps {
 			a.ServerID = serverID
-			keep[a.ID] = a
+			reported[a.ID] = a
+		}
+		unread := make(map[string]bool, len(keep))
+		for _, id := range keep {
+			unread[id] = true
 		}
 		stored, err := r.q.ListAppPresence(ctx, r.tx.Querier(ctx), serverID)
 		if err != nil {
@@ -237,13 +245,13 @@ func (r *Repo) SyncApps(ctx context.Context, serverID string, apps []model.App) 
 		}
 		// One pass in app id order: apps rows are locked in that order, as
 		// the run history's writes lock them, so the two never deadlock.
-		ids := make([]string, 0, len(keep)+len(stored))
-		for id := range keep {
+		ids := make([]string, 0, len(reported)+len(stored))
+		for id := range reported {
 			ids = append(ids, id)
 		}
 		missing := make(map[string]*types.DateTime, len(stored))
 		for _, row := range stored {
-			if _, ok := keep[row.AppID]; !ok {
+			if _, ok := reported[row.AppID]; !ok {
 				ids = append(ids, row.AppID)
 				missing[row.AppID] = row.MissingSince
 			}
@@ -251,8 +259,17 @@ func (r *Repo) SyncApps(ctx context.Context, serverID string, apps []model.App) 
 		now := r.now()
 		sort.Strings(ids)
 		for _, id := range ids {
-			if a, ok := keep[id]; ok {
+			if a, ok := reported[id]; ok {
 				if err := r.upsertApp(ctx, a); err != nil {
+					return err
+				}
+				continue
+			}
+			if unread[id] {
+				if missing[id] == nil {
+					continue
+				}
+				if err := r.q.UnhideApp(ctx, r.tx.Querier(ctx), unhideParams{ServerID: serverID, AppID: id}); err != nil {
 					return err
 				}
 				continue

@@ -31,7 +31,8 @@ const (
 // indexSync fills one of a server's API indexes (server_domains,
 // server_storages, server_settings) when its agent comes online: a list
 // command dispatched for no user (the result reaches no SSE stream) whose
-// result replaces the index rows. The domain and storage syncs write
+// result replaces the index rows. An agent that answers a revision is left to
+// the listSync, which the answer starts. The domain and storage syncs write
 // nothing when their rows did not change; the settings sync rewrites its
 // one row every time, its updated_at saying when the agent last reported.
 //
@@ -90,13 +91,13 @@ func newIndexSync(ctx context.Context, what string, d port.CommandDispatcher, de
 }
 
 // newDomainSync fills server_domains through ListServerDomains.
-func newDomainSync(ctx context.Context, d port.CommandDispatcher, repo port.ServerDomainRepository, log *logger.Logger) *indexSync {
-	return newIndexSync(ctx, "registered domains", d, appuc.Deps{ServerDomainRepository: repo}, (*appuc.UseCase).ListServerDomains, log)
+func newDomainSync(ctx context.Context, d port.CommandDispatcher, repo port.ServerDomainRepository, lists port.ServerLists, log *logger.Logger) *indexSync {
+	return newIndexSync(ctx, "registered domains", d, appuc.Deps{ServerDomainRepository: repo, Lists: lists}, (*appuc.UseCase).ListServerDomains, log)
 }
 
 // newStorageSync fills server_storages through ListServerStorages.
-func newStorageSync(ctx context.Context, d port.CommandDispatcher, repo port.ServerStorageRepository, log *logger.Logger) *indexSync {
-	return newIndexSync(ctx, "storages", d, appuc.Deps{ServerStorageRepository: repo}, (*appuc.UseCase).ListServerStorages, log)
+func newStorageSync(ctx context.Context, d port.CommandDispatcher, repo port.ServerStorageRepository, lists port.ServerLists, log *logger.Logger) *indexSync {
+	return newIndexSync(ctx, "storages", d, appuc.Deps{ServerStorageRepository: repo, Lists: lists}, (*appuc.UseCase).ListServerStorages, log)
 }
 
 // errSyncSkipped settles a sync that is not needed.

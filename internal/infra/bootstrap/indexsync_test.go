@@ -96,7 +96,7 @@ func newTestIndexSync(t *testing.T, hub *fakeHub, retryDelay time.Duration) (*in
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	idx := &fakeIndex{}
-	s := newDomainSync(ctx, hub, idx, logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"}))
+	s := newDomainSync(ctx, hub, idx, nil, logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"}))
 	s.retryDelay = retryDelay
 	return s, idx
 }
@@ -275,7 +275,7 @@ func TestIndexSyncsFillBothIndexes(t *testing.T) {
 	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
 	agent := &listAnswerer{calls: map[command.Type]int{}}
 	domains, storages := &fakeIndex{}, &fakeStorageIndex{}
-	syncs := indexSyncs{newDomainSync(ctx, agent, domains, log), newStorageSync(ctx, agent, storages, log)}
+	syncs := indexSyncs{newDomainSync(ctx, agent, domains, nil, log), newStorageSync(ctx, agent, storages, nil, log)}
 
 	syncs.online("srv-1")
 	syncs.heartbeat("srv-1") // settled: no second round

@@ -35,6 +35,7 @@ import (
 	secretreqrepo "winterflow/internal/infra/db/repository/secretreq"
 	serverrepo "winterflow/internal/infra/db/repository/server"
 	serverdomainrepo "winterflow/internal/infra/db/repository/serverdomain"
+	serverindexrepo "winterflow/internal/infra/db/repository/serverindex"
 	serversettingsrepo "winterflow/internal/infra/db/repository/serversettings"
 	serverstoragerepo "winterflow/internal/infra/db/repository/serverstorage"
 	sharedvarrepo "winterflow/internal/infra/db/repository/sharedvar"
@@ -93,6 +94,9 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 	// Command history: the events sink stores the runs agents publish and
 	// catches up from an agent's history when a report shows a gap.
 	runs := newRunsSync(ctx, r.commandRun, dispatcher, newStatusFanout(r.server, nm, log), serverExists(r.server), log)
+	// The app, domain and storage lists follow the revision the agents
+	// report; every usecase that changes one goes through it.
+	lists := newListSync(ctx, r.serverIndex, conn.Tx, dispatcher, newStatusFanout(r.server, nm, log), serverExists(r.server), log)
 	// Agent settings: the watch keeps the copy current from the agents'
 	// events and makes each current answer's problems Inbox entries. Every
 	// user of the copy writes through settingsRepo, so the watch sees each
@@ -109,6 +113,7 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 		hourlyJob{name: "command results: sweep", run: results.Sweep},
 		hourlyJob{name: "secret requests: sweep", run: secrets.Sweep},
 		hourlyJob{name: "command history: forget idle servers", run: runs.prune},
+		hourlyJob{name: "server lists: forget idle servers", run: lists.prune},
 		hourlyJob{name: "agent settings: forget idle servers", run: settings.prune},
 	)
 	authServer := newAuthServer(r.authServer, tokens, conn, o, cfg, log)
@@ -134,17 +139,17 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 	// starts once commands can flow.
 	publishing := newCloudflare(r, conn, dispatcher, nm, o, cfg, log)
 	startEventsSubscriber(ctx, b, statusCache, r.server, nm, cfg, log, indexSyncs{
-		newDomainSync(ctx, dispatcher, r.serverDomain, log),
-		newStorageSync(ctx, dispatcher, r.serverStorage, log),
+		newDomainSync(ctx, dispatcher, r.serverDomain, lists, log),
+		newStorageSync(ctx, dispatcher, r.serverStorage, lists, log),
 		newSettingsSync(ctx, dispatcher, settingsRepo, r.server.ServerHasFeature, log),
-	}, vars, ms, latest, al.evaluator, runs, settings, publishing)
+	}, vars, ms, latest, al.evaluator, runs, lists, settings, publishing)
 
 	// The rollout queue is built here (one value for the routes and the
 	// worker) but its worker is NOT started: its first pass may claim a
 	// rollout whose lease expired and dispatch at once, which is lost while
 	// nothing consumes the request queue (standalone: the in-process bridge).
 	// Each topology calls StartRollouts once commands can flow.
-	instances := newInstances(r, dispatcher, publishing, statusCache, log)
+	instances := newInstances(r, dispatcher, lists, publishing, statusCache, log)
 	queue := newRollouts(r, instances, dispatcher, statusCache, nm, o.rolloutTiming, log)
 
 	// Distributed only: hubs ask the API whether a connecting agent's
@@ -171,6 +176,7 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 		AppDomainRepository:      r.appDomain,
 		ServerDomainRepository:   r.serverDomain,
 		ServerStorageRepository:  r.serverStorage,
+		ServerLists:              lists,
 		ServerSettingsRepository: settingsRepo,
 		SharedVariableRepository: r.sharedVar,
 		TemplateRepository:       r.template,
@@ -221,6 +227,7 @@ type repos struct {
 	appDomain      *appdomainrepo.Repo
 	serverDomain   *serverdomainrepo.Repo
 	serverStorage  *serverstoragerepo.Repo
+	serverIndex    *serverindexrepo.Repo
 	serverSettings *serversettingsrepo.Repo
 	metric         *metricrepo.Repo
 	sharedVar      *sharedvarrepo.Repo
@@ -266,6 +273,9 @@ func newRepos(conn *db.DB, log *logger.Logger) (repos, error) {
 		return r, err
 	}
 	if r.serverStorage, err = serverstoragerepo.New(conn.Tx, conn.Driver, log); err != nil {
+		return r, err
+	}
+	if r.serverIndex, err = serverindexrepo.New(conn.Tx, conn.Driver, r.app, r.appDomain, r.serverDomain, r.serverStorage); err != nil {
 		return r, err
 	}
 	if r.serverSettings, err = serversettingsrepo.New(conn.Tx, conn.Driver); err != nil {

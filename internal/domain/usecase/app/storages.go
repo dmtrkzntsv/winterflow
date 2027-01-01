@@ -98,8 +98,9 @@ func (uc *UseCase) ServerStorages(ctx context.Context, serverID string) ([]model
 }
 
 // ListServerStorages dispatches storage.list to the server's agent. The
-// result reconciles the server_storages index and is delivered over SSE to
-// userID. The system's own sync when an agent comes online (no user) only
+// result is delivered over SSE to userID. As with RefreshApps, one with a
+// revision has all the lists read; an older agent's reconciles the
+// server_storages index. The system's own sync when an agent comes online (no user) only
 // needs the registry, so the agent skips finding each storage's apps.
 func (uc *UseCase) ListServerStorages(ctx context.Context, userID, serverID string) (string, error) {
 	return uc.dispatcher.Dispatch(ctx, port.DispatchInput{
@@ -114,6 +115,9 @@ func (uc *UseCase) ListServerStorages(ctx context.Context, userID, serverID stri
 			var listed command.ListStoragesResponse
 			if err := json.Unmarshal(res.Payload, &listed); err != nil {
 				uc.log.Error("ListServerStorages: decode result", "error", err)
+				return
+			}
+			if uc.followed(userID, serverID, listed.IndexRev) {
 				return
 			}
 			rows := make([]model.StorageSummary, 0, len(listed.Storages))
@@ -155,7 +159,10 @@ func (uc *UseCase) SaveStorage(ctx context.Context, userID, serverID string, req
 				uc.log.Error("SaveStorage: decode result", "error", err)
 				return
 			}
-			if err := uc.serverStorages.Upsert(context.Background(), serverID, saved.Storage.Summary()); err != nil {
+			err := uc.changeLists(serverID, func(ctx context.Context) error {
+				return uc.serverStorages.Upsert(ctx, serverID, saved.Storage.Summary())
+			})
+			if err != nil {
 				uc.log.Error("SaveStorage: update index", "error", err, "server_id", serverID)
 			}
 		},
@@ -174,7 +181,8 @@ func (uc *UseCase) DeleteStorage(ctx context.Context, userID, serverID, name str
 			if !res.Success || uc.serverStorages == nil {
 				return
 			}
-			if err := uc.serverStorages.Delete(context.Background(), serverID, name); err != nil {
+			err := uc.changeLists(serverID, func(ctx context.Context) error { return uc.serverStorages.Delete(ctx, serverID, name) })
+			if err != nil {
 				uc.log.Error("DeleteStorage: update index", "error", err, "server_id", serverID)
 			}
 		},

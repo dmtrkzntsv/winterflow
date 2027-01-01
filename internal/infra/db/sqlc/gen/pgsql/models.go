@@ -424,6 +424,13 @@ type ServerFeature struct {
 	IsEnabled bool
 }
 
+type ServerIndexRev struct {
+	ServerID string
+	Epoch    int64
+	Seq      int64
+	Dirty    bool
+}
+
 type ServerProblem struct {
 	ServerID  string
 	ProblemID string

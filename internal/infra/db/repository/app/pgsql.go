@@ -39,6 +39,10 @@ func (pgsqlQuerier) MarkAppMissing(ctx context.Context, db backend.DBTX, p missi
 	return pgsqlgen.New(db).MarkAppMissing(ctx, pgsqlgen.MarkAppMissingParams(p))
 }
 
+func (pgsqlQuerier) UnhideApp(ctx context.Context, db backend.DBTX, p unhideParams) error {
+	return pgsqlgen.New(db).UnhideApp(ctx, pgsqlgen.UnhideAppParams(p))
+}
+
 func (pgsqlQuerier) GetMissingAppServer(ctx context.Context, db backend.DBTX, p holderParams) (string, error) {
 	return pgsqlgen.New(db).GetMissingAppServer(ctx, pgsqlgen.GetMissingAppServerParams(p))
 }

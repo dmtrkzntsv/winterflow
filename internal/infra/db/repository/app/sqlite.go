@@ -23,6 +23,10 @@ func (sqliteQuerier) MarkAppMissing(ctx context.Context, db backend.DBTX, p miss
 	return sqlitegen.New(db).MarkAppMissing(ctx, p)
 }
 
+func (sqliteQuerier) UnhideApp(ctx context.Context, db backend.DBTX, p unhideParams) error {
+	return sqlitegen.New(db).UnhideApp(ctx, p)
+}
+
 func (sqliteQuerier) GetMissingAppServer(ctx context.Context, db backend.DBTX, p holderParams) (string, error) {
 	return sqlitegen.New(db).GetMissingAppServer(ctx, p)
 }

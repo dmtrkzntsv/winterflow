@@ -123,6 +123,9 @@ export function AppsProvider({ children }: { children: ReactNode }) {
   // request_ids dispatched by this provider that should trigger a re-read of
   // the apps list when their result arrives over SSE.
   const pendingRefs = useRef<Set<string>>(new Set());
+  // Reads of the list overlap (a command's result and a notice come close
+  // together): the answer to an earlier read never replaces a later one's.
+  const listReads = useRef({ started: 0, shown: 0 });
 
   useEffect(() => {
     mounted.current = true;
@@ -189,8 +192,9 @@ export function AppsProvider({ children }: { children: ReactNode }) {
 
   // loadApps reads the DB-backed list synchronously (no agent hop). A failed
   // read keeps the last list of the same server and sets error: emptying it
-  // would close an open app's page, with its unsaved edits.
-  const loadApps = useCallback(async (): Promise<App[]> => {
+  // would close an open app's page, with its unsaved edits. A quiet read (a
+  // notice, nobody asked) shows neither a loading state nor an error.
+  const loadApps = useCallback(async ({ quiet = false } = {}): Promise<App[]> => {
     if (!isAuthenticated || !activeServerId) {
       if (mounted.current) {
         setApps([]);
@@ -199,7 +203,8 @@ export function AppsProvider({ children }: { children: ReactNode }) {
       }
       return [];
     }
-    if (mounted.current) {
+    const read = ++listReads.current.started;
+    if (mounted.current && !quiet) {
       setLoading(true);
       setError(null);
     }
@@ -214,16 +219,20 @@ export function AppsProvider({ children }: { children: ReactNode }) {
       const result = (await res.json()) as GetAppsResponse;
       if (!mounted.current) return [];
       const list = (result.data?.apps ?? []).map(toApp);
-      setApps(list);
+      if (read > listReads.current.shown) {
+        listReads.current.shown = read;
+        setApps(list);
+        setError(null);
+      }
       return list;
     } catch (e) {
       // A read of the server left meanwhile says nothing about this one.
-      if (!mounted.current || currentServer.current !== activeServerId) return [];
+      if (quiet || !mounted.current || currentServer.current !== activeServerId) return [];
       setApps((prev) => (prev.some((a) => a.serverId !== activeServerId) ? [] : prev));
       setError(e instanceof Error ? e.message : "Failed to load apps");
       return [];
     } finally {
-      if (mounted.current) setLoading(false);
+      if (mounted.current && !quiet) setLoading(false);
     }
   }, [isAuthenticated, activeServerId]);
 
@@ -293,19 +302,33 @@ export function AppsProvider({ children }: { children: ReactNode }) {
     void loadStatus();
   }, [loadStatus, connected]);
 
-  // reconcile is refresh that waits: the agent's list synced into the
-  // catalog, then read again (with the status).
+  // reconcile is refresh that waits for the agent's answer, then reads the
+  // catalog again (with the status). The API may store the agent's lists only
+  // after the answer (an app_list notice follows), so the answer's apps the
+  // catalog doesn't have yet are added.
   const reconcile = useCallback(async (): Promise<App[]> => {
     if (!activeServerId) throw new Error("No active server");
-    await dispatchCommand(
+    const answer = (await dispatchCommand(
       waitFor,
       `${base}/api/v1/app/refresh-apps?server_id=${encodeURIComponent(activeServerId)}`,
       { method: "POST" },
       { refOptional: true },
-    );
+    )) as { apps?: AppResponse[] | null } | undefined;
     const [list] = await Promise.all([loadApps(), loadStatus()]);
-    return list;
+    const stored = new Set(list.map((a) => a.id));
+    const extra = (answer?.apps ?? []).filter((a) => !stored.has(a.id));
+    return [...list, ...extra.map((a) => toApp({ ...a, server_id: activeServerId }))];
   }, [activeServerId, waitFor, loadApps, loadStatus]);
+
+  // The API stored the server's lists anew: read them without a loading
+  // state.
+  useEffect(() => {
+    return subscribe((n) => {
+      if (n.type !== "app_list") return;
+      const p = n.payload as { server_id?: string } | undefined;
+      if (p?.server_id && p.server_id === activeServerId) void loadApps({ quiet: true });
+    });
+  }, [subscribe, activeServerId, loadApps]);
 
   // Re-read the apps list when a dispatched command's result arrives over SSE.
   // The backend persists/reconciles the DB before publishing, so a plain

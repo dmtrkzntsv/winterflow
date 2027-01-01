@@ -58,7 +58,7 @@ type keptFile struct {
 	// moved: copy is the file itself (another name of it, or it was moved
 	// there), not a copy of it.
 	moved bool
-	link  string // where the link at path led; it has no copy
+	link  string // where the link at path led; it has no copy, as an empty folder
 	// touched says that the save wrote or removed it. Until then whatever is
 	// there is the app's.
 	touched bool
@@ -237,11 +237,15 @@ func (u *saveUndo) remove(rel string) error {
 	if err != nil {
 		return err
 	}
-	if u.created || info.IsDir() {
+	if u.created {
 		return os.Remove(path)
 	}
 	k := &keptFile{rel: rel, path: path, info: info, copy: filepath.Join(u.dir, undoDirRel, rel), moved: true, touched: true, gone: true}
-	if info.Mode().Type() == fs.ModeSymlink {
+	if info.IsDir() { // only an empty one goes
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+	} else if info.Mode().Type() == fs.ModeSymlink {
 		if k.link, err = os.Readlink(path); err != nil {
 			return err
 		}
@@ -360,7 +364,7 @@ var errTaken = errors.New("the app made another file there meanwhile")
 func (u *saveUndo) putBack(k *keptFile) error {
 	if k.gone {
 		if _, err := os.Lstat(k.path); err == nil {
-			if k.link == "" && sameContent(k.path, k.copy) { // the lock, which sourceUndo put back
+			if k.copy != "" && sameContent(k.path, k.copy) { // the lock, which sourceUndo put back
 				return os.Remove(k.copy)
 			}
 			return errTaken
@@ -374,6 +378,12 @@ func (u *saveUndo) putBack(k *keptFile) error {
 			return err
 		}
 		return os.Symlink(k.link, k.path)
+	}
+	if k.info.IsDir() {
+		if err := os.Mkdir(k.path, 0o755); err != nil {
+			return err
+		}
+		return ownAs(k.path, k.info)
 	}
 	if k.moved {
 		return os.Rename(k.copy, k.path)

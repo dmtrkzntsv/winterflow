@@ -705,3 +705,22 @@ func TestFailedSwitchLeavesTheIndex(t *testing.T) {
 		}
 	})
 }
+
+// Docker makes an empty folder in the place of a missing file it mounts: a
+// save that drops the file removes that, and one that fails puts it back.
+func TestFailedSavePutsAnEmptyFolderBack(t *testing.T) {
+	r, dir, _ := liveApp(t)
+	old := filepath.Join(dir, "old/gone.conf")
+	if err := os.Remove(old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(old, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	noCommits(t, dir)
+	unchangedBy(t, dir, func() {
+		if _, err := r.saveWithoutDeploy(edited(nil)); err == nil {
+			t.Fatal("saved")
+		}
+	})
+}

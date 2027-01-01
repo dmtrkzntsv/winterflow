@@ -118,3 +118,26 @@ func TestStoreReturnsCopies(t *testing.T) {
 		t.Fatalf("cached snapshot mutated through caller: %q", v)
 	}
 }
+
+func TestStoreReadReportsAFailure(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(dir)
+	if _, err := s.Read(); err != nil {
+		t.Errorf("before the first sync: %v", err)
+	}
+	path := filepath.Join(dir, "snapshot.json")
+	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s = NewStore(dir)
+	s.Current()
+	if _, err := s.Read(); err == nil {
+		t.Error("a damaged file reads as no variables")
+	}
+	if err := os.WriteFile(path, []byte(`{"revision":3}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Read(); err != nil || got.Revision != 3 {
+		t.Errorf("put right: %+v, %v", got, err)
+	}
+}

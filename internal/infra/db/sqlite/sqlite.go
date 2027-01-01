@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"modernc.org/sqlite" // registers the "sqlite" database/sql driver
@@ -33,13 +34,42 @@ var pragmas = []string{
 	"mmap_size(268435456)", // 256MB
 }
 
+// hardyPragmas are for Hardy. locking_mode=EXCLUSIVE, set before the WAL is
+// first read, keeps its index in memory instead of a mapped -shm file. So
+// nothing here may read the database before it: the driver runs the list in
+// alphabetical order, and journal_mode goes in through the parameter it
+// applies after the list. cache_size reads the database, so it is left out.
+var hardyPragmas = []string{
+	"busy_timeout(5000)",
+	"foreign_keys(1)",
+	"locking_mode(EXCLUSIVE)",
+	"mmap_size(0)",
+	"synchronous(NORMAL)",
+	"temp_store(memory)",
+}
+
+// Option changes how Open opens a database.
+type Option int
+
+// Hardy is for a database whose damage must not end the process. None of its
+// files are mapped into memory: reading a mapped file that became shorter, or
+// that the disk can't read, is a signal no code can catch. And the whole file
+// is checked before it is used, so that damage is an error (Corrupt) now and not
+// some day. The one connection has the database for itself until it is closed.
+const Hardy Option = 1
+
 // dsn builds the modernc.org/sqlite connection string for a (cleaned)
 // database file path: a file: URI (the path's '%', and defensively '?' and
 // '#', escaped, so none of them is taken for an escape, the query or a
 // fragment) followed by the pragmas.
-func dsn(path string) string {
+func dsn(path string, hardy bool) string {
 	q := url.Values{}
-	for _, p := range pragmas {
+	list := pragmas
+	if hardy {
+		list = hardyPragmas
+		q.Set("_journal_mode", "WAL")
+	}
+	for _, p := range list {
 		q.Add("_pragma", p)
 	}
 	return uri(path, q)
@@ -58,7 +88,7 @@ func uri(path string, q url.Values) string {
 // "sqlite://...wf.sqlite?_pragma=..." to the driver, which applied the
 // query; reading it as a file name instead would silently open a new, empty
 // database (an unclaimed instance) next to the real one.
-func Open(ctx context.Context, url string) (*sql.DB, error) {
+func Open(ctx context.Context, url string, opts ...Option) (*sql.DB, error) {
 	path, err := filePath(url)
 	if err != nil {
 		return nil, err
@@ -66,7 +96,8 @@ func Open(ctx context.Context, url string) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("failed to create database directory: %w", err)
 	}
-	db, err := sql.Open("sqlite", dsn(path))
+	hardy := slices.Contains(opts, Hardy)
+	db, err := sql.Open("sqlite", dsn(path, hardy))
 	if err != nil {
 		return nil, fmt.Errorf("failed to open SQLite database: %w", err)
 	}
@@ -79,7 +110,27 @@ func Open(ctx context.Context, url string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("failed to open SQLite database: %w", err)
 	}
+	if hardy {
+		if err := check(ctx, db); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("failed to check the SQLite database: %w", err)
+		}
+	}
 	return db, nil
+}
+
+// errDamaged: quick_check found something.
+var errDamaged = errors.New("the database is damaged")
+
+func check(ctx context.Context, db *sql.DB) error {
+	var found string
+	if err := db.QueryRowContext(ctx, "PRAGMA quick_check(1)").Scan(&found); err != nil {
+		return err
+	}
+	if found != "ok" {
+		return fmt.Errorf("%w: %s", errDamaged, found)
+	}
+	return nil
 }
 
 // OpenReadOnly opens an existing database to look something up, possibly as
@@ -115,6 +166,9 @@ func OpenReadOnly(ctx context.Context, rawURL string) (*sql.DB, error) {
 // Corrupt reports whether err says that the file is damaged or not a database
 // at all, rather than that it can't be opened or written right now.
 func Corrupt(err error) bool {
+	if errors.Is(err, errDamaged) {
+		return true
+	}
 	var e *sqlite.Error
 	if !errors.As(err, &e) {
 		return false

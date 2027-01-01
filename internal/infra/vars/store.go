@@ -6,6 +6,8 @@ package vars
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
@@ -20,6 +22,7 @@ type Store struct {
 	mu     sync.Mutex
 	cur    command.SyncVarsRequest
 	loaded bool
+	failed error // why the file could not be loaded
 }
 
 // NewStore keeps the snapshot at dir/snapshot.json. Nothing is read until
@@ -36,6 +39,18 @@ func (s *Store) Current() command.SyncVarsRequest {
 	defer s.mu.Unlock()
 	s.loadLocked()
 	return cloneSnapshot(s.cur)
+}
+
+// Read is Current for somebody who has to know that the file cannot be read or
+// parsed. It is then tried again each time.
+func (s *Store) Read() (command.SyncVarsRequest, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failed != nil {
+		s.loaded = false
+	}
+	s.loadLocked()
+	return cloneSnapshot(s.cur), s.failed
 }
 
 // cloneSnapshot copies the variable slices so callers cannot mutate the
@@ -64,15 +79,20 @@ func (s *Store) loadLocked() {
 	if s.loaded {
 		return
 	}
-	s.loaded = true
+	s.loaded, s.failed = true, nil
 	raw, err := os.ReadFile(s.path)
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
 		return
 	}
 	var snap command.SyncVarsRequest
-	if json.Unmarshal(raw, &snap) == nil {
-		s.cur = snap
+	if err == nil {
+		err = json.Unmarshal(raw, &snap)
 	}
+	if err != nil {
+		s.failed = err
+		return
+	}
+	s.cur = snap
 }
 
 // Apply stores snap unless it is older than the stored one, so a reconnect
@@ -93,6 +113,6 @@ func (s *Store) Apply(snap command.SyncVarsRequest) (bool, error) {
 	if err := fsutil.WriteFileAtomic(s.path, raw, 0o600, ".snapshot-*.tmp"); err != nil {
 		return false, err
 	}
-	s.cur = snap
+	s.cur, s.failed = snap, nil
 	return true, nil
 }

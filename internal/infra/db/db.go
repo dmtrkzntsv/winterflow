@@ -36,8 +36,9 @@ type DB struct {
 }
 
 // Open connects to DATABASE_URL (sqlite://<path> or postgres://...) and
-// applies pending migrations. DEBUG_SQL=true logs every statement.
-func Open(log *logger.Logger, url string) (*DB, error) {
+// applies pending migrations. DEBUG_SQL=true logs every statement. opts are for
+// SQLite only.
+func Open(log *logger.Logger, url string, opts ...sqlite.Option) (*DB, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), migrateTimeout)
 	defer cancel()
 
@@ -49,7 +50,7 @@ func Open(log *logger.Logger, url string) (*DB, error) {
 	switch {
 	case strings.HasPrefix(url, sqlite.Scheme):
 		driver = backend.SQLite
-		sqldb, err = sqlite.Open(ctx, url)
+		sqldb, err = sqlite.Open(ctx, url, opts...)
 		if err != nil {
 			return nil, fmt.Errorf("failed to setup SQLite: %w", err)
 		}

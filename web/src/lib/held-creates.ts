@@ -6,9 +6,11 @@ import type { App } from "@/context/apps-context-base";
 // (startCreateSync). A create that outlived its wait is still running on
 // the agent (on a standalone server every other command waits behind it),
 // so its slot stays claimed — across leaving the form — until its late
-// result arrives, the app appears in the list, or HELD_CREATE_CAP_MS passes
-// (the API forgets a pending command after 10 minutes; the cap is past
-// that).
+// result arrives or HELD_CREATE_CAP_MS passes (the API forgets a pending
+// command after 10 minutes; the cap is past that). The app being listed
+// doesn't end it: the agent lists a new app at its commit, before its first
+// deploy, which may still fail. Only a create whose request is unknown, so
+// that no result can be told to be its own, ends when its app is listed.
 //
 // A create's outcome is never lost with the form that sent it: it goes to
 // a create form open for that server (attendCreates), else to the shell's
@@ -18,7 +20,8 @@ export const HELD_CREATE_CAP_MS = 15 * 60_000;
 
 // PendingCreate is a create of name on serverId: appId is the id its form
 // gave the new app ("" for another tab's); late, it outlived its wait (ref is its command's
-// request id, "" when unknown); remote, another tab sent it.
+// request id, "" when unknown or no longer waited for); remote, another tab
+// sent it.
 export type PendingCreate = {
   slot: string;
   serverId: string;
@@ -85,15 +88,19 @@ export function releaseCreate(slot: string): boolean {
 // holdCreate keeps a create that outlived its wait claimed, at most
 // HELD_CREATE_CAP_MS; when the cap passes, the shell reads the agent's list
 // once (onCreateExpiry) before the name is freed, so an app that did land
-// is listed by then.
+// is listed by then. From then on no result is waited for (ref is dropped):
+// a form that is open takes the app being listed as the end.
 export function holdCreate(slot: string, ref: string): void {
   const e = entries.get(slot);
   if (!e || e.create.remote) return;
   clearTimeout(e.timer);
   const create = { ...e.create, ref, late: true };
   const timer = setTimeout(() => {
+    const expired = { ...create, ref: "" };
+    entries.set(slot, { create: expired });
+    changed();
     const done = () => {
-      if (entries.get(slot)?.create === create) releaseCreate(slot);
+      if (entries.get(slot)?.create === expired) releaseCreate(slot);
     };
     if (beforeExpiry) void beforeExpiry(create).catch(() => {}).finally(done);
     else done();

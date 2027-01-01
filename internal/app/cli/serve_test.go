@@ -277,3 +277,101 @@ func TestWaitForAgent(t *testing.T) {
 		t.Errorf("a failed stop: exit code %d, want 1", code)
 	}
 }
+
+// captureLog sends what the program logs, which goes to stdout, to a file.
+func captureLog(t *testing.T) (read func() string) {
+	t.Helper()
+	f, err := os.Create(filepath.Join(t.TempDir(), "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = f
+	t.Cleanup(func() { os.Stdout = old; f.Close() })
+	return func() string {
+		raw, _ := os.ReadFile(f.Name())
+		return string(raw)
+	}
+}
+
+// Without its settings or its data folder nobody knows whether the server is
+// connected, and started with the defaults anybody could claim it.
+func TestServeRefusesWhatItCannotRead(t *testing.T) {
+	for name, tt := range map[string]struct {
+		program Program
+		args    []string
+		setup   func(t *testing.T, e serveEnv)
+		want    string
+	}{
+		"data folder": {Winterflow, nil, func(t *testing.T, e serveEnv) { write(t, filepath.Join(e.dir, "data"), "") }, "can't be checked"},
+		"./.env":      {Winterflow, nil, func(t *testing.T, _ serveEnv) { write(t, ".env", brokenEnv) }, ".env is not a valid settings file"},
+		"./.env, with a good fallback": {Winterflow, nil, func(t *testing.T, _ serveEnv) {
+			write(t, ".env", brokenEnv)
+			write(t, systemEnvFile, "WF_TEST_FROM=system\n")
+		}, ".env is not a valid settings file"},
+		"the installer's file":             {Winterflow, nil, func(t *testing.T, _ serveEnv) { write(t, systemEnvFile, brokenEnv) }, "is not a valid settings file"},
+		"the installer's file, unreadable": {Winterflow, nil, func(t *testing.T, _ serveEnv) { write(t, filepath.Join(systemEnvFile, "x"), "") }, "is a directory"},
+		"named file":                       {Winterflow, []string{"--env-file", "my.env"}, func(t *testing.T, _ serveEnv) { write(t, "my.env", brokenEnv) }, "my.env is not a valid settings file"},
+		"named file, agent":                {Agent, []string{"--env-file", "my.env"}, func(t *testing.T, _ serveEnv) { write(t, "my.env", brokenEnv) }, "my.env is not a valid settings file"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newServeEnv(t, map[string]string{"WEB_PORT": "0"})
+			tt.setup(t, e)
+			logs := captureLog(t)
+			var out lockedBuffer
+			done := make(chan int, 1)
+			go func() { done <- Main(tt.program, append([]string{"serve"}, tt.args...), &out, &out) }()
+			select {
+			case code := <-done:
+				if code != 1 {
+					t.Errorf("exit code %d, want 1", code)
+				}
+			case <-time.After(3 * time.Second):
+				t.Error("it started")
+				_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+				<-done
+			}
+			if got := logs() + out.String(); !strings.Contains(got, tt.want) || strings.Contains(got, secret) {
+				t.Errorf("want %q and no secret in:\n%s", tt.want, got)
+			}
+			if _, err := os.Stat(e.database()); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("a database was made: %v", err)
+			}
+		})
+	}
+}
+
+// The agent is always connected: it goes on with the process's own settings.
+func TestAgentServesWithABrokenEnvFile(t *testing.T) {
+	e := newServeEnv(t, nil)
+	write(t, ".env", brokenEnv)
+	logs := captureLog(t)
+	if code := e.serveUntil(t, Agent, nil, e.reports); code != 0 {
+		t.Errorf("exit code %d, want 0", code)
+	}
+	if strings.Contains(logs(), secret) {
+		t.Errorf("the secret is in the log:\n%s", logs())
+	}
+}
+
+// The service user may not be allowed to read the env file, and systemd takes
+// lines godotenv does not. Those services start with what systemd loaded.
+func TestServiceStartsWithoutReadingItsEnvFile(t *testing.T) {
+	for name, setup := range map[string]func(t *testing.T){
+		"broken":     func(t *testing.T) { write(t, systemEnvFile, brokenEnv) },
+		"unreadable": func(t *testing.T) { write(t, filepath.Join(systemEnvFile, "x"), "") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newServeEnv(t, map[string]string{"WEB_PORT": "0"})
+			asSystemdService(t)
+			setup(t)
+			logs := captureLog(t)
+			if code := e.serveUntil(t, Winterflow, []string{"serve"}, e.reports); code != 0 {
+				t.Errorf("exit code %d, want 0", code)
+			}
+			if got := logs(); !strings.Contains(got, "the settings systemd loaded from it are used") || strings.Contains(got, secret) {
+				t.Errorf("want the line that says so and no secret in:\n%s", got)
+			}
+		})
+	}
+}

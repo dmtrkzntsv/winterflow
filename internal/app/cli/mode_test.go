@@ -3,9 +3,13 @@ package cli
 import (
 	"bytes"
 	"errors"
+	"io"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -21,7 +25,7 @@ func cleanEnv(t *testing.T) {
 	for _, name := range []string{
 		"CLOUD_CONNECTED", "AGENT_DATA_DIR", "HUB_CERT_DIR", "DATABASE_URL", "AGENT_ID", "LOG_LEVEL",
 		"WEB_PORT", "API_PORT", "WEB_LISTEN_ADDR", "API_LISTEN_ADDR", "INGRESS_HTTP_PORT", "INGRESS_HTTPS_PORT",
-		"WF_TEST_FROM",
+		"WF_TEST_FROM", "INVOCATION_ID", "SYSTEMD_EXEC_PID",
 	} {
 		t.Setenv(name, "") // restores the value after the test
 		os.Unsetenv(name)
@@ -72,22 +76,31 @@ func TestConnected(t *testing.T) {
 			for name, content := range tt.files {
 				write(t, filepath.Join(dir, name), content)
 			}
-			if got := connected(tt.program, config.NewServerConfig("standalone")); got != tt.want {
-				t.Errorf("connected = %v, want %v", got, tt.want)
+			if got, err := connected(tt.program, config.NewServerConfig("standalone")); got != tt.want || err != nil {
+				t.Errorf("connected = %v, %v, want %v", got, err, tt.want)
 			}
 		})
 	}
 }
 
-// A data folder that can't be looked into may be a connected server's, which
-// must never come up as one that anybody can claim.
+// A data folder that can't be looked into may be a standalone's or a connected
+// server's. Taken for the first anybody could claim it, for the second it
+// would lose its web UI. Where something else decides, it does not matter.
 func TestConnectedUnreadableDataFolder(t *testing.T) {
 	cleanEnv(t)
 	file := filepath.Join(t.TempDir(), "file")
 	write(t, file, "")
 	t.Setenv("AGENT_DATA_DIR", file)
-	if !connected(Winterflow, config.NewServerConfig("standalone")) {
-		t.Error("not connected, though hub.json could not be looked for")
+	cfg := config.NewServerConfig("standalone")
+	if got, err := connected(Winterflow, cfg); got || err == nil {
+		t.Errorf("connected = %v, %v, want an error", got, err)
+	}
+	if got, err := connected(Agent, cfg); !got || err != nil {
+		t.Errorf("agent: connected = %v, %v", got, err)
+	}
+	t.Setenv("CLOUD_CONNECTED", "true")
+	if got, err := connected(Winterflow, cfg); !got || err != nil {
+		t.Errorf("CLOUD_CONNECTED: connected = %v, %v", got, err)
 	}
 }
 
@@ -107,7 +120,10 @@ func TestNewConfig(t *testing.T) {
 		cleanEnv(t)
 		t.Setenv("AGENT_DATA_DIR", t.TempDir())
 		t.Setenv("CLOUD_CONNECTED", tt.env)
-		cfg := newConfig(tt.program)
+		cfg, err := newConfig(tt.program)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if cfg.IsConnected() != tt.connected || cfg.GetReleaseAsset() != tt.asset {
 			t.Errorf("%s, CLOUD_CONNECTED=%q: connected %v, asset %q; want %v, %q", tt.program.Name, tt.env,
 				cfg.IsConnected(), cfg.GetReleaseAsset(), tt.connected, tt.asset)
@@ -185,6 +201,19 @@ func TestConnectRefusesStandaloneInUse(t *testing.T) {
 		{name: "an app in the folder named", program: Winterflow, want: inUseText,
 			setup: func(t *testing.T, dir string) { app(t, filepath.Join(dir, "other")) },
 			args:  []string{"--data-dir", "other"}},
+		{name: "an app in the configured folder, another one named", program: Winterflow, setup: app, want: inUseText,
+			args: []string{"--data-dir", "other"}},
+		{name: "a data folder that can't be read", program: Winterflow, want: "already in use can't be checked",
+			setup: func(t *testing.T, dir string) {
+				write(t, filepath.Join(dir, "file"), "")
+				t.Setenv("AGENT_DATA_DIR", filepath.Join(dir, "file"))
+			}},
+		{name: "a named folder that can't be read", program: Winterflow, want: "already in use can't be checked",
+			setup: func(t *testing.T, dir string) { write(t, filepath.Join(dir, "file"), "") },
+			args:  []string{"--data-dir", "file"}},
+		{name: "connected, another folder named", program: Winterflow, want: passed,
+			setup: func(t *testing.T, dir string) { app(t, dir); write(t, filepath.Join(dir, "hub.json"), "{}") },
+			args:  []string{"--data-dir", "other"}},
 		{name: "an empty apps folder", program: Winterflow, want: passed,
 			setup: func(t *testing.T, dir string) {
 				if err := os.MkdirAll(filepath.Join(dir, "apps-data"), 0o755); err != nil {
@@ -239,5 +268,85 @@ func TestConnectReadsTheEnvFile(t *testing.T) {
 	var stderr bytes.Buffer
 	if code := Main(Winterflow, []string{"connect"}, &bytes.Buffer{}, &stderr); code != 1 || stderr.String() != inUseText {
 		t.Errorf("exit code %d, stderr %q", code, &stderr)
+	}
+}
+
+// enroll makes a new agent.key before it asks for a certificate, and the old
+// one opens the stored secrets.
+func TestRefusedConnectWritesNothing(t *testing.T) {
+	cleanEnv(t)
+	t.Chdir(t.TempDir())
+	api := httptest.NewServer(http.NotFoundHandler())
+	defer api.Close()
+	file := filepath.Join(t.TempDir(), "file")
+	write(t, file, "")
+	t.Setenv("AGENT_DATA_DIR", file)
+	certs := t.TempDir()
+	write(t, filepath.Join(certs, "agent.key"), "old")
+	var stderr bytes.Buffer
+	code := Main(Winterflow, []string{"connect", "--cert-dir", certs, "--env-out", filepath.Join(certs, "env"), "--url", api.URL}, io.Discard, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "can't be checked") {
+		t.Errorf("exit code %d, stderr %q", code, &stderr)
+	}
+	if key, _ := os.ReadFile(filepath.Join(certs, "agent.key")); string(key) != "old" {
+		t.Error("agent.key was replaced")
+	}
+	if entries, _ := os.ReadDir(certs); len(entries) != 1 {
+		t.Errorf("files written: %v", entries)
+	}
+}
+
+const secret = "s3cretvalue"
+
+// brokenEnv is a line godotenv refuses with an error that quotes it.
+const brokenEnv = "WF_TEST_FROM=broken\nENCRYPTION KEY " + secret + "\n"
+
+func TestConnectHidesTheSettings(t *testing.T) {
+	cleanEnv(t)
+	t.Chdir(t.TempDir())
+	write(t, systemEnvFile, brokenEnv)
+	var stdout, stderr bytes.Buffer
+	if code := Main(Winterflow, []string{"connect"}, &stdout, &stderr); code != 1 {
+		t.Errorf("exit code %d, want 1", code)
+	}
+	if got := stdout.String() + stderr.String(); strings.Contains(got, secret) || !strings.Contains(got, systemEnvFile+" is not a valid settings file") {
+		t.Errorf("output = %q", got)
+	}
+}
+
+// asSystemdService makes the process look like the main process of a system
+// unit with the installer's env file.
+func asSystemdService(t *testing.T) {
+	t.Helper()
+	old := getppid
+	t.Cleanup(func() { getppid = old })
+	getppid = func() int { return 1 }
+	t.Setenv("INVOCATION_ID", "0123456789abcdef0123456789abcdef")
+	t.Setenv("SYSTEMD_EXEC_PID", strconv.Itoa(os.Getpid()))
+	if os.Getenv("AGENT_DATA_DIR") == "" {
+		t.Setenv("AGENT_DATA_DIR", t.TempDir())
+	}
+}
+
+func TestSettingsGiven(t *testing.T) {
+	for name, tt := range map[string]struct {
+		change func(t *testing.T)
+		want   bool
+	}{
+		"a system service":                {func(*testing.T) {}, true},
+		"before systemd 248":              {func(t *testing.T) { t.Setenv("SYSTEMD_EXEC_PID", "") }, true},
+		"from a shell in a session":       {func(t *testing.T) { getppid = func() int { return 4242 }; t.Setenv("SYSTEMD_EXEC_PID", "4242") }, false},
+		"a session's process left alone":  {func(t *testing.T) { t.Setenv("SYSTEMD_EXEC_PID", "4242") }, false},
+		"another init, as in a container": {func(t *testing.T) { t.Setenv("INVOCATION_ID", ""); t.Setenv("SYSTEMD_EXEC_PID", "") }, false},
+		"a unit without an env file":      {func(t *testing.T) { t.Setenv("AGENT_DATA_DIR", "") }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cleanEnv(t)
+			asSystemdService(t)
+			tt.change(t)
+			if got := settingsGiven(); got != tt.want {
+				t.Errorf("settingsGiven = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }

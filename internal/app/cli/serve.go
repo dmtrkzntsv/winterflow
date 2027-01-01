@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/signal"
@@ -37,24 +38,37 @@ func serve(p Program, args []string, stderr io.Writer) int {
 		return 2
 	}
 
+	given := settingsGiven()
 	err := loadEnv(p, *envFile)
 	log := logger.NewLogger(logger.LoggerConfiguration{
 		LogLevel: os.Getenv("LOG_LEVEL"),
 		Service:  p.Name,
 	})
-	if err != nil {
-		if *envFile != "" {
-			log.Error("failed to load env file", "file", *envFile, "error", err)
-			return 1
-		}
+	switch {
+	case err == nil:
+	case *envFile != "":
+		log.Error("failed to load env file", "file", *envFile, "error", err)
+		return 1
+	case p == Agent || errors.Is(err, fs.ErrNotExist):
 		log.Info(none)
+	case given:
+		log.Warn("The settings file can't be read, so the settings systemd loaded from it are used.", "error", err)
+	default:
+		// The file may say that this server is connected to the cloud. With
+		// the defaults instead, anybody could claim it.
+		log.Error("The settings file can't be read, so Winterflow doesn't start.", "error", err)
+		return 1
 	}
 	log.Info("Service starting", "pid", os.Getpid(), "version", version.GetVersion())
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	cfg := newConfig(p)
+	cfg, err := newConfig(p)
+	if err != nil {
+		log.Error("Whether this server is connected to Winterflow cloud can't be checked, so Winterflow doesn't start.", "error", err)
+		return 1
+	}
 	switch {
 	case cfg.IsConnected():
 		if !p.Connected {

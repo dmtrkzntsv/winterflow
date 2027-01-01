@@ -53,6 +53,17 @@ func ResolveAgentID(cfg *config.ServerConfig, log *logger.Logger) string {
 	return id
 }
 
+// ConnectedServerID is the id a connected server was enrolled under: AGENT_ID,
+// which enrolling writes to the env file, else the certificate's name, else
+// "". Unlike ResolveAgentID it never makes one up and never reads the
+// persisted one: the cloud knows no server by that.
+func ConnectedServerID(cfg *config.ServerConfig) string {
+	if id := strings.TrimSpace(os.Getenv("AGENT_ID")); id != "" {
+		return id
+	}
+	return certCommonName(cfg.GetAgentCertPath())
+}
+
 // certCommonName reads the CommonName from a PEM certificate, "" on any
 // failure (missing file, unparseable, empty CN).
 func certCommonName(certPath string) string {

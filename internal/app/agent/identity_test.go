@@ -92,3 +92,24 @@ func TestResolveAgentIDPersistsGeneratedID(t *testing.T) {
 		t.Fatalf("cert should win once present, got %q", got)
 	}
 }
+
+// Only what enrolling wrote counts. An id the agent once made for itself is
+// one the cloud never heard of.
+func TestConnectedServerID(t *testing.T) {
+	cfg := identityEnv(t)
+	old := filepath.Join(cfg.GetAgentDataDir(), agentIDFile)
+	if err := os.WriteFile(old, []byte("made-up"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ConnectedServerID(cfg); got != "" {
+		t.Errorf("neither variable nor certificate: %q, want none", got)
+	}
+	writeAgentCert(t, cfg, "cn-id")
+	if got := ConnectedServerID(cfg); got != "cn-id" {
+		t.Errorf("certificate: %q, want cn-id", got)
+	}
+	t.Setenv("AGENT_ID", " enrolled-id ")
+	if got := ConnectedServerID(cfg); got != "enrolled-id" {
+		t.Errorf("AGENT_ID: %q, want enrolled-id", got)
+	}
+}

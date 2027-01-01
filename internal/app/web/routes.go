@@ -39,17 +39,13 @@ import (
 	"winterflow/internal/infra/bootstrap"
 )
 
-func (s *Server) registerRoutes() {
+// newGuards builds the rate limiters, one set per server.
+func newGuards() api.Guards {
 	// Login and register are the API's only password-priced requests —
 	// throttle them per client IP so credential floods answer 429 instead of
 	// burning CPU. One limiter is shared by both.
 	authLimiter := ratelimit.New(5, 10)
 
-	// authMW resolves Bearer, Basic (token as password) or the session
-	// cookie; OAuth tokens are refused here (they are for /mcp only).
-	authMW := authn.Middleware(s.Deps.Authn, authn.Options{})
-	// No role guard: every org member may do everything; server-addressed
-	// handlers still check the caller's org owns the server.
 	enrollLimiter := ratelimit.New(5, 30)
 	// Starting an enrollment stores a row: about 3 a minute per IP, burst 5.
 	enrollStartLimiter := ratelimit.New(0.05, 5)
@@ -60,7 +56,7 @@ func (s *Server) registerRoutes() {
 	// provider share its egress IPs. 10 calls a second, burst 30. The
 	// secret link page's routes share it (per user, too).
 	mcpUserLimiter := userlimit.New(10, 30)
-	guards := api.Guards{AuthLimit: authLimiter.Middleware, EnrollLimit: enrollLimiter.Middleware,
+	return api.Guards{AuthLimit: authLimiter.Middleware, EnrollLimit: enrollLimiter.Middleware,
 		EnrollStartLimit: enrollStartLimiter.Middleware,
 		// The OAuth endpoints' clients read JSON errors cross-origin, so
 		// their limiters answer in that format (the token endpoint shares
@@ -68,7 +64,15 @@ func (s *Server) registerRoutes() {
 		OAuthRegisterLimit: oauthRegisterLimiter.MiddlewareWith(hauthserver.TooManyRegistrations),
 		OAuthTokenLimit:    authLimiter.MiddlewareWith(hauthserver.TooManyTokenRequests),
 		UserLimit:          mcpUserLimiter.Middleware}
-	routes := routeTable(s.Deps, guards)
+}
+
+func (s *Server) registerRoutes() {
+	// authMW resolves Bearer, Basic (token as password) or the session
+	// cookie; OAuth tokens are refused here (they are for /mcp only).
+	authMW := authn.Middleware(s.Deps.Authn, authn.Options{})
+	// No role guard: every org member may do everything; server-addressed
+	// handlers still check the caller's org owns the server.
+	routes := routeTable(s.Deps, newGuards())
 	if s.Deps.Enrollment == nil {
 		// Standalone: agents do not enroll by code and there are no hubs to
 		// join or move between; the routes answer 404.
@@ -83,7 +87,11 @@ func (s *Server) registerRoutes() {
 		routes = slices.DeleteFunc(routes, func(rt api.Route) bool { return rt.Path == hagenthub.HubPath })
 	}
 	api.Register(s.Router, routes, authMW)
+	s.serveUI()
+}
 
+// serveUI answers what is no API route.
+func (s *Server) serveUI() {
 	// Serve the embedded SPA for everything the API doesn't claim (history-mode
 	// fallback). A source build without `make web-build` embeds only the
 	// committed placeholder; the server then stays API-only.
@@ -270,6 +278,10 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 	if d.Rollouts != nil {
 		reloads, upgrades, rollouts = d.Rollouts, d.Rollouts, d.Rollouts
 	}
+	var snapshot func() (svuc.Snapshot, error)
+	if d.Console != nil {
+		snapshot = d.Console.Vars
+	}
 	sharedVarsAPI := hsharedvars.NewHandler(&hsharedvars.Deps{
 		Logger:              d.Log,
 		Repo:                d.SharedVariableRepository,
@@ -279,6 +291,7 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		NotificationManager: d.NotificationManager,
 		StatusCache:         d.StatusCache,
 		Reloads:             reloads,
+		Snapshot:            snapshot,
 	})
 
 	templatesAPI := htemplates.NewHandler(&htemplates.Deps{

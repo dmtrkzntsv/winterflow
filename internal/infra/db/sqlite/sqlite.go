@@ -5,13 +5,15 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 
-	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
+	"modernc.org/sqlite" // registers the "sqlite" database/sql driver
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // Scheme prefixes a SQLite DATABASE_URL: sqlite://<path>.
@@ -108,6 +110,17 @@ func OpenReadOnly(ctx context.Context, rawURL string) (*sql.DB, error) {
 		return nil, fmt.Errorf("failed to open SQLite database: %w", err)
 	}
 	return db, nil
+}
+
+// Corrupt reports whether err says that the file is damaged or not a database
+// at all, rather than that it can't be opened or written right now.
+func Corrupt(err error) bool {
+	var e *sqlite.Error
+	if !errors.As(err, &e) {
+		return false
+	}
+	code := e.Code() & 0xff // the rest only says more about it
+	return code == sqlite3.SQLITE_CORRUPT || code == sqlite3.SQLITE_NOTADB
 }
 
 // filePath is the (cleaned) file a sqlite:// URL names.

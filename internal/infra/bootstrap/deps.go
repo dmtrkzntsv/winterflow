@@ -130,4 +130,7 @@ type Deps struct {
 	// Revoker tells the hubs to drop a deleted server's agent. Nil until
 	// the bus implementation is wired (distributed) and in standalone.
 	Revoker port.Revoker
+	// Console is set only in the local UI of a connected server
+	// (BootstrapConsole).
+	Console *Console
 }

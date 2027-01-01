@@ -128,3 +128,21 @@ func TestOpenFailsOnUnwritableDir(t *testing.T) {
 		t.Fatal("Open succeeded under a regular file")
 	}
 }
+
+func TestCorrupt(t *testing.T) {
+	dir := t.TempDir()
+	garbage := filepath.Join(dir, "garbage.sqlite")
+	if err := os.WriteFile(garbage, []byte(strings.Repeat("not a database. ", 512)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(context.Background(), Scheme+garbage); !Corrupt(err) {
+		t.Errorf("garbage: %v, want it to read as damaged", err)
+	}
+	_, err := Open(context.Background(), Scheme+dir)
+	if err == nil || Corrupt(err) {
+		t.Errorf("a folder: %v, want another error", err)
+	}
+	if Corrupt(nil) {
+		t.Error("nil reads as damaged")
+	}
+}

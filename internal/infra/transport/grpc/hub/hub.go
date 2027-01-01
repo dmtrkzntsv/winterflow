@@ -153,14 +153,20 @@ func (h *Hub) StartBusBridge(ctx context.Context) error {
 		return fmt.Errorf("HUB_PUBLIC_ADDR must be host:port (got %q)", h.publicAddr)
 	}
 	queue := h.cfg.HubRequestQueue(hubID)
-	bus.SubscribeJSON(ctx, h.bus, queue, h.log, func(cmd bus.CommandMessage) {
+	err := bus.SubscribeJSON(ctx, h.bus, queue, h.log, func(cmd bus.CommandMessage) {
 		h.dispatchToAgent(cmd)
 	})
-	bus.SubscribeJSON(ctx, h.bus, h.cfg.GetHubBroadcastChannel(), h.log, func(msg bus.HubBroadcast) {
+	if err != nil {
+		return err
+	}
+	err = bus.SubscribeJSON(ctx, h.bus, h.cfg.GetHubBroadcastChannel(), h.log, func(msg bus.HubBroadcast) {
 		if msg.Type == bus.HubBroadcastRevoked && msg.ServerID != "" {
 			h.revoke(msg.ServerID)
 		}
 	})
+	if err != nil {
+		return err
+	}
 	go h.reapStaleAgents(ctx)
 	h.log.Info("hub bus bridge started", "request_queue", queue)
 	return nil

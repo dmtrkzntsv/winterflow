@@ -74,8 +74,8 @@ func BootstrapAPI(ctx context.Context, log *logger.Logger, cfg *config.ServerCon
 // result to the dispatcher, which routes it to the originating user's SSE.
 // Bus-agnostic: both topologies use it (Redis in distributed, mem in
 // standalone).
-func startResponseSubscriber(ctx context.Context, b bus.Bus, dispatcher *dispatch.Manager, cfg *config.ServerConfig, log *logger.Logger) {
-	bus.SubscribeJSON(ctx, b, cfg.GetBusResponseQueue(), log, func(ntf model.Notification) {
+func startResponseSubscriber(ctx context.Context, b bus.Bus, dispatcher *dispatch.Manager, cfg *config.ServerConfig, log *logger.Logger) error {
+	return bus.SubscribeJSON(ctx, b, cfg.GetBusResponseQueue(), log, func(ntf model.Notification) {
 		dispatcher.HandleResult(ntf)
 	})
 }

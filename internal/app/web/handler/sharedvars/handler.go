@@ -26,6 +26,9 @@ type Deps struct {
 	StatusCache         *status.Cache
 	// Reloads is the rollout queue (nil: reload requests fail).
 	Reloads svuc.ReloadQueue
+	// Snapshot, when set, answers the two lists instead of Repo: the local UI
+	// of a connected server shows what the cloud last sent its agent.
+	Snapshot func() (svuc.Snapshot, error)
 }
 
 type Handler struct {
@@ -33,6 +36,8 @@ type Handler struct {
 	users   webutil.OrgResolver
 	servers webutil.ServerAccess
 	log     *logger.Logger
+
+	snapshot func() (svuc.Snapshot, error)
 }
 
 // NewHandler wires the usecase. With zero Deps (route documentation) it
@@ -50,7 +55,7 @@ func NewHandler(d *Deps) *Handler {
 	if d.StatusCache != nil { // a nil *status.Cache must not become a non-nil interface
 		deps.Revisions = d.StatusCache
 	}
-	return &Handler{uc: svuc.New(&deps), users: d.Users, servers: access, log: d.Logger}
+	return &Handler{uc: svuc.New(&deps), users: d.Users, servers: access, log: d.Logger, snapshot: d.Snapshot}
 }
 
 // callerOrg resolves the caller and their org, writing 401/400 itself.
@@ -96,9 +101,24 @@ func (h *Handler) fail(w http.ResponseWriter, err error, what string) {
 	}
 }
 
+// readSnapshot reads the agent's snapshot; false means that w has the error.
+func (h *Handler) readSnapshot(w http.ResponseWriter) (svuc.Snapshot, bool) {
+	snap, err := h.snapshot()
+	if err != nil {
+		h.fail(w, err, "read the shared variables")
+	}
+	return snap, err == nil
+}
+
 func (h *Handler) ListOrg(w http.ResponseWriter, r *http.Request) {
 	_, orgID, ok := h.callerOrg(w, r)
 	if !ok {
+		return
+	}
+	if h.snapshot != nil {
+		if snap, ok := h.readSnapshot(w); ok {
+			webutil.Success(w, "", snap.OrgVariables())
+		}
 		return
 	}
 	out, err := h.uc.ListOrg(r.Context(), orgID)
@@ -162,6 +182,12 @@ func (h *Handler) ListServer(w http.ResponseWriter, r *http.Request) {
 	}
 	serverID := r.URL.Query().Get("server_id")
 	if !h.serverAccess(w, r, userID, serverID) {
+		return
+	}
+	if h.snapshot != nil {
+		if snap, ok := h.readSnapshot(w); ok {
+			webutil.Success(w, "", snap.ServerVariables())
+		}
 		return
 	}
 	out, err := h.uc.ListServer(r.Context(), serverID)

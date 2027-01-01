@@ -307,6 +307,10 @@ func (r *Repository) withStale(apps []command.AppStatus) ([]command.AppStatus, i
 	return apps, rev
 }
 
+// SharedSnapshot is the last shared-variables snapshot the cloud sent, empty
+// before the first. Its secrets are ciphertext.
+func (r *Repository) SharedSnapshot() command.SyncVarsRequest { return r.vars.Current() }
+
 // SyncVars stores a vars.sync snapshot (an older revision is ignored),
 // reports the secrets it cannot decrypt and recomputes which apps are
 // stale. It renders nothing: running apps keep their values until a

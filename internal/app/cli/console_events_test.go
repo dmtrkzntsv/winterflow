@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -356,6 +357,11 @@ func TestNewStreamGetsTheState(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := hub.NewHub(log, cfg, b, allowHub{})
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = h.Shutdown(ctx)
+	})
 	var once sync.Once
 	got := map[bus.EventKind]bool{}
 	e.serveUntil(t, Agent, nil, func() bool {
@@ -364,7 +370,11 @@ func TestNewStreamGetsTheState(t *testing.T) {
 		}
 		once.Do(func() { // the first state has gone nowhere
 			time.Sleep(200 * time.Millisecond)
-			go func() { _ = h.ListenAndServe(ctx) }()
+			l, err := net.Listen("tcp", "127.0.0.1:"+cfg.GetHubPort())
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() { _ = h.Serve(l) }()
 		})
 		for {
 			select {

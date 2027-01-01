@@ -3,7 +3,9 @@ package dockercompose
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
 
 	"winterflow/pkg/crypto"
+	"winterflow/pkg/fsutil"
 )
 
 // A git-sourced app keeps its upstream clone under source/ (gitignored from
@@ -23,6 +26,7 @@ import (
 const (
 	sourceDirRel  = "source"
 	sourceLockRel = ".winterflow/source.lock"
+	sourceMadeRel = ".winterflow/source.tmp" // a clone in the making (tempArtifacts)
 )
 
 // sourceSpec is the source configuration carried in the committed config
@@ -73,12 +77,12 @@ func readSourceLock(dir string) (sourceLock, bool) {
 	return l, true
 }
 
-func writeSourceLock(dir, sha string) error {
+func writeSourceLock(root *os.Root, sha string) error {
 	raw, _ := json.Marshal(sourceLock{SHA: sha})
-	if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(sourceLockRel)), 0o755); err != nil {
+	if err := root.MkdirAll(filepath.Dir(sourceLockRel), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, sourceLockRel), raw, 0o644)
+	return replaceFile(root, sourceLockRel, raw, 0o644)
 }
 
 // sourceAuth builds transport credentials for http(s) upstreams. Tokens use
@@ -95,8 +99,9 @@ func sourceAuth(repoURL, token string) *githttp.BasicAuth {
 // (half-open connection, misbehaving proxy) must never wedge the agent's
 // command pipeline — in standalone the whole request queue is drained by one
 // goroutine, so an unbounded hang here would silently kill app management
-// until restart.
-const sourceSyncTimeout = 5 * time.Minute
+// until restart. A first checkout has as long again: it starts over when it is
+// cut off, so a slow clone must not use up its time.
+var sourceSyncTimeout = 5 * time.Minute
 
 // allHeadsRefSpec fetches every branch; used only as a fallback when a pinned
 // commit isn't reachable from the configured branch alone.
@@ -115,39 +120,99 @@ func branchRefSpec(branch string) config.RefSpec {
 // use, fetched after. It checks out `pin` when given (rollback), else the
 // branch head, writes the lock, and returns the checked-out SHA. When the
 // worktree already sits at the target with the lock in place it returns
-// without touching anything — the poller must be free on the idle path.
-func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSpec, token, pin string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, sourceSyncTimeout)
+// without touching anything — the poller must be free on the idle path. With
+// undo it records there what it does, for the caller to take back or forget,
+// and also puts back the files that are missing.
+func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSpec, token, pin string, undo *sourceUndo) (string, error) {
+	parent := ctx
+	ctx, cancel := context.WithTimeout(parent, sourceSyncTimeout)
 	defer cancel()
 
 	srcDir := filepath.Join(dir, sourceDirRel)
 	auth := sourceAuth(spec.RepoURL, token)
-
-	repo, err := git.PlainOpen(srcDir)
+	if undo != nil && undo.err != nil {
+		return "", undo.err
+	}
+	app, err := os.OpenRoot(dir)
 	if err != nil {
-		if _, statErr := os.Stat(srcDir); statErr == nil {
-			// A half-cloned or foreign directory: start over.
-			if err := os.RemoveAll(srcDir); err != nil {
-				return "", err
-			}
-		}
+		return "", err
+	}
+	defer app.Close()
+	if err := checkClone(app); err != nil {
+		return "", err
+	}
+	if err := r.settleKept(app); err != nil {
+		return "", fmt.Errorf("prepare %s: %w", sourceDirRel, err)
+	}
+	// Where source/ is: a rollback has written its revision's lock already.
+	lock, _ := readSourceLock(dir)
+	if undo != nil {
+		lock = undo.lockWas()
+	}
+
+	// Without a source/ it is made whole beside its place, and has it only
+	// when all of it is on the disk: one sync then does for all the files.
+	fresh, at := false, srcDir
+	repo, err := openRepo(dir)
+	cloned := err != nil
+	if cloned {
 		cloneOpts := &git.CloneOptions{
-			URL:  spec.RepoURL,
-			Auth: auth,
+			URL:        spec.RepoURL,
+			Auth:       auth,
+			NoCheckout: true,
 		}
 		if spec.Branch != "" {
 			cloneOpts.ReferenceName = plumbing.NewBranchReferenceName(spec.Branch)
 			cloneOpts.SingleBranch = true
 		}
-		repo, err = git.PlainCloneContext(ctx, srcDir, false, cloneOpts)
-		if err != nil {
+		// Only the .git of a source/ that is there but does not open is
+		// replaced: the app's live data may be next to it.
+		made := filepath.Join(dir, sourceMadeRel)
+		if err := app.RemoveAll(sourceMadeRel); err != nil {
+			return "", err
+		}
+		defer app.RemoveAll(sourceMadeRel)
+		if _, err := git.PlainCloneContext(ctx, made, false, cloneOpts); err != nil {
 			return "", fmt.Errorf("clone %s: %w", spec.RepoURL, err)
+		}
+		if _, err := app.Lstat(sourceDirRel); errors.Is(err, fs.ErrNotExist) {
+			fresh, at = true, made
+		}
+		// The files there, if any, are those of the last lock, or of a
+		// checkout that was cut off.
+		mark, ok := readCheckoutMark(srcDir)
+		if !ok && !fresh {
+			mark.Base = lock.SHA
+		}
+		root, err := openSource(made)
+		if err != nil {
+			return "", err
+		}
+		err = writeCheckoutMark(root, mark)
+		_ = root.Close()
+		if err != nil {
+			return "", err
+		}
+		if !fresh {
+			if err := undo.takeClone(app); err != nil {
+				return "", err
+			}
+			if err := app.Rename(filepath.Join(sourceMadeRel, git.GitDirName), filepath.Join(sourceDirRel, git.GitDirName)); err != nil {
+				return "", err
+			}
+			if undo != nil {
+				undo.moved = true
+			}
+		}
+		if repo, err = git.PlainOpen(at); err != nil {
+			return "", err
 		}
 	} else {
 		err = repo.FetchContext(ctx, &git.FetchOptions{
-			Auth:     auth,
-			Force:    true,
-			RefSpecs: []config.RefSpec{branchRefSpec(spec.Branch)},
+			RemoteURL: spec.RepoURL, // not the clone's: the app may have edited its config
+			Auth:      auth,
+			Force:     true,
+			RefSpecs:  []config.RefSpec{branchRefSpec(spec.Branch)},
 		})
 		if err != nil && err != git.NoErrAlreadyUpToDate {
 			return "", fmt.Errorf("fetch %s: %w", spec.RepoURL, err)
@@ -164,30 +229,48 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 	}
 
 	// Idle fast path: nothing moved, worktree and lock already match — skip
-	// the (expensive) forced checkout and lock rewrite entirely.
-	if head, err := repo.Head(); err == nil && head.Hash().String() == target {
-		if lock, ok := readSourceLock(dir); ok && lock.SHA == target {
+	// the checkout and lock rewrite entirely.
+	mark := filepath.Join(at, checkoutMarkRel)
+	if head, err := repo.Head(); err == nil && undo == nil && head.Hash().String() == target && lock.SHA == target {
+		if _, err := os.Lstat(mark); errors.Is(err, fs.ErrNotExist) {
 			return target, nil
 		}
 	}
 
-	wt, err := repo.Worktree()
-	if err != nil {
-		return "", err
-	}
-	if err := wt.Checkout(&git.CheckoutOptions{Hash: plumbing.NewHash(target), Force: true}); err != nil {
+	hash := plumbing.NewHash(target)
+	if _, err := repo.CommitObject(hash); err != nil {
 		// A pinned commit (rollback) can predate the branch-narrowed history —
-		// retry once after a full fetch of all branches.
-		ferr := repo.FetchContext(ctx, &git.FetchOptions{Auth: auth, Force: true, RefSpecs: []config.RefSpec{allHeadsRefSpec}})
+		// look for it once with a full fetch of all branches.
+		ferr := repo.FetchContext(ctx, &git.FetchOptions{RemoteURL: spec.RepoURL, Auth: auth, Force: true, RefSpecs: []config.RefSpec{allHeadsRefSpec}})
 		if ferr != nil && ferr != git.NoErrAlreadyUpToDate {
 			return "", fmt.Errorf("checkout %s: %w", target, err)
 		}
-		if err := wt.Checkout(&git.CheckoutOptions{Hash: plumbing.NewHash(target), Force: true}); err != nil {
-			return "", fmt.Errorf("checkout %s: %w", target, err)
+	}
+	if cloned { // cut off for the time that took, it would start over each time
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(parent, sourceSyncTimeout)
+		defer cancel()
+	}
+	if err := checkoutSource(ctx, repo, at, hash, lock.SHA, editorFiles(ctx, dir), !fresh, undo); err != nil {
+		return "", sourceErr("checkout "+target, err)
+	}
+	if fresh {
+		if err := fsutil.SyncFS(at); err != nil {
+			return "", fmt.Errorf("sync %s: %w", sourceDirRel, err)
 		}
+		if err := app.Rename(sourceMadeRel, sourceDirRel); err != nil {
+			return "", err
+		}
+		if undo != nil {
+			undo.made = true
+		}
+		fsutil.SyncDir(dir)
 	}
 
-	if err := writeSourceLock(dir, target); err != nil {
+	if err := writeSourceLock(app, target); err != nil {
+		return "", err
+	}
+	if err := app.Remove(filepath.Join(sourceDirRel, checkoutMarkRel)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
 	return target, nil

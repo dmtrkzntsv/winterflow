@@ -273,9 +273,33 @@ func (r *Repository) applyExpose(appID, dir string, config []byte, spec xwinterf
 	return r.syncPorts(appID, dir, spec.Expose, prev, pins)
 }
 
+// reindexPorts puts an app's ports in the index back to those of its
+// config.json, after a change that was undone.
+func (r *Repository) reindexPorts(appID, dir string) {
+	r.portMu.Lock()
+	defer r.portMu.Unlock()
+	if r.portIndex == nil {
+		return // read from the configs when it is needed
+	}
+	ports, err := r.readPorts(dir)
+	if err != nil {
+		r.log.Warn("undo a refused change: read ports", "app_id", appID, "error", err)
+		return
+	}
+	for host, o := range r.portIndex {
+		if o.appID == appID {
+			delete(r.portIndex, host)
+		}
+	}
+	for id, p := range ports {
+		if _, taken := r.portIndex[p.Host]; !taken {
+			r.portIndex[p.Host] = portOwner{appID: appID, entry: id}
+		}
+	}
+}
+
 // restorePorts re-syncs the ports of a revision a rollback just restored
-// into dir. On a refusal the worktree goes back to HEAD (with source/ at
-// HEAD's lock): nothing of the rollback is committed.
+// into dir.
 func (r *Repository) restorePorts(appID, dir string) error {
 	spec, err := r.appSpec(dir)
 	if err == nil {
@@ -284,16 +308,10 @@ func (r *Repository) restorePorts(appID, dir string) error {
 			err = r.syncPorts(appID, dir, spec.Expose, restored, pinnedOnly(restored))
 		}
 	}
-	if err == nil {
-		return nil
+	if err != nil {
+		return fmt.Errorf("rollback: %w", err)
 	}
-	if head, herr := gitHead(dir); herr == nil {
-		if rerr := gitRestore(dir, head); rerr != nil {
-			r.log.Warn("undo a refused rollback", "dir", dir, "error", rerr)
-		}
-		r.restoreSource(appID, dir)
-	}
-	return fmt.Errorf("rollback: %w", err)
+	return nil
 }
 
 // exposedPorts is app.get's view of the expose entries with their host

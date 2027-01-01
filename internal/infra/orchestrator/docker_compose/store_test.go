@@ -54,7 +54,7 @@ func TestWriteAppStoreLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	store, err := r.writeAppStore(dir, storePayload(pub, t))
+	store, err := r.writeAppStore(dir, storePayload(pub, t), noUndo(dir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestWriteAppStorePlaceholderKeepsCiphertext(t *testing.T) {
 	dir := filepath.Join(r.cfg.GetAppsDataDir(), "app-1")
 	_ = os.MkdirAll(dir, 0o755)
 
-	first, err := r.writeAppStore(dir, storePayload(pub, t))
+	first, err := r.writeAppStore(dir, storePayload(pub, t), noUndo(dir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestWriteAppStorePlaceholderKeepsCiphertext(t *testing.T) {
 	p := storePayload(pub, t)
 	p.Variables[1].Content = []byte(command.EncryptedPlaceholder)
 	p.Files[1].Content = []byte(command.EncryptedPlaceholder)
-	second, err := r.writeAppStore(dir, p)
+	second, err := r.writeAppStore(dir, p, noUndo(dir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestWriteAppStoreRemovesStalePlainFiles(t *testing.T) {
 	p.Config = []byte(`{"name":"demo","files":[{"filename":"compose.yml","is_encrypted":false},{"filename":"extra.conf","is_encrypted":false}],"variables":[]}`)
 	p.Files = append(p.Files[:1], command.ContentItem{Name: "extra.conf", Content: []byte("x")})
 	p.Variables = nil
-	if _, err := r.writeAppStore(dir, p); err != nil {
+	if _, err := r.writeAppStore(dir, p, noUndo(dir)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "extra.conf")); err != nil {
@@ -149,7 +149,7 @@ func TestWriteAppStoreRemovesStalePlainFiles(t *testing.T) {
 	p2.Config = []byte(`{"name":"demo","files":[{"filename":"compose.yml","is_encrypted":false}],"variables":[]}`)
 	p2.Files = p2.Files[:1]
 	p2.Variables = nil
-	if _, err := r.writeAppStore(dir, p2); err != nil {
+	if _, err := r.writeAppStore(dir, p2, noUndo(dir)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "extra.conf")); !os.IsNotExist(err) {
@@ -164,7 +164,7 @@ func TestWriteAppStoreRejectsPathTraversal(t *testing.T) {
 
 	p := storePayload(pub, t)
 	p.Files = []command.ContentItem{{Name: "../escape.txt", Content: []byte("nope")}}
-	if _, err := r.writeAppStore(dir, p); err == nil {
+	if _, err := r.writeAppStore(dir, p, noUndo(dir)); err == nil {
 		t.Fatal("expected error for path traversal filename")
 	}
 }
@@ -174,7 +174,7 @@ func TestMaterializeSecrets(t *testing.T) {
 	dir := filepath.Join(r.cfg.GetAppsDataDir(), "app-1")
 	_ = os.MkdirAll(dir, 0o755)
 
-	store, err := r.writeAppStore(dir, storePayload(pub, t))
+	store, err := r.writeAppStore(dir, storePayload(pub, t), noUndo(dir))
 	if err != nil {
 		t.Fatal(err)
 	}

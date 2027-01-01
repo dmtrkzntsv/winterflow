@@ -15,7 +15,12 @@ import (
 // settings.json written at the defaults as the agent's first start does.
 func newTestRepo(t *testing.T) *Repository {
 	t.Helper()
-	t.Setenv("AGENT_DATA_DIR", t.TempDir())
+	return newTestRepoIn(t, t.TempDir())
+}
+
+func newTestRepoIn(t *testing.T, dataDir string) *Repository {
+	t.Helper()
+	t.Setenv("AGENT_DATA_DIR", dataDir)
 	r := NewRepository(
 		config.NewServerConfig("standalone"),
 		logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"}),
@@ -50,4 +55,21 @@ func setSetting(t *testing.T, r *Repository, section, raw string) {
 	if err := os.WriteFile(settingsPath(r), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// noUndo is the undo of a change that is not taken back.
+func noUndo(dir string) *saveUndo { return &saveUndo{dir: dir, root: rootT(dir), created: true} }
+
+func rootT(dir string) *os.Root {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		panic(err)
+	}
+	return root
+}
+
+// gitCommitAll is that of an app without its agent.
+func gitCommitAll(dir, subject string) (string, error) {
+	r := Repository{log: logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})}
+	return r.gitCommitAll(dir, subject)
 }

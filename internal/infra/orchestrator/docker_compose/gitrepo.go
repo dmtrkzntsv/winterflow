@@ -1,8 +1,11 @@
 package dockercompose
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -64,10 +67,19 @@ var neverCommitted = func() []gitignore.Pattern {
 	return out
 }()
 
+// isGitSourced reports whether the app in dir has its files from a repository.
+func isGitSourced(dir string) bool {
+	raw, _ := os.ReadFile(filepath.Join(dir, configRel))
+	_, gitSourced := ownSource(raw)
+	return gitSourced
+}
+
 // gitCommitAll stages everything (honoring .gitignore and neverCommitted)
-// and commits. A clean worktree is a no-op that returns the current HEAD
+// and commits; of source/ with a clone only the editor's files, and no folder
+// that the agent can't read and that has no committed file (guardFiles).
+// A clean worktree is a no-op that returns the current HEAD
 // hash, so callers can commit unconditionally after a save.
-func gitCommitAll(dir, subject string) (string, error) {
+func (r *Repository) gitCommitAll(dir, subject string) (string, error) {
 	if err := ensureIgnored(dir); err != nil {
 		return "", fmt.Errorf("guard .gitignore: %w", err)
 	}
@@ -80,6 +92,15 @@ func gitCommitAll(dir, subject string) (string, error) {
 		return "", err
 	}
 	wt.Excludes = append(wt.Excludes, neverCommitted...)
+	files, err := guardFiles(repo, wt, dir)
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		for folder := range files.unread {
+			r.log.Warn("a folder of an app can't be read and is left out of its history", "dir", dir, "folder", folder)
+		}
+	}()
 	if err := wt.AddWithOptions(&git.AddOptions{All: true}); err != nil {
 		return "", err
 	}
@@ -191,81 +212,169 @@ func (r *Repository) commitCount(appID, dir string) (int, error) {
 	return count, nil
 }
 
-// gitTracked reports whether commit hash has the file rel.
-func gitTracked(dir, hash, rel string) bool {
+// committedSource is the upstream commit named by the lock in the app's last
+// commit, or by the one on the disk when that commit has none. It is cached by
+// HEAD: every poll asks.
+func (r *Repository) committedSource(appID, dir string) string {
+	head, err := gitHead(dir)
+	if err == nil {
+		r.versionMu.Lock()
+		e, ok := r.sourceCache[appID]
+		r.versionMu.Unlock()
+		if !ok || e.head != head {
+			lock, _ := gitSourceLock(dir, head)
+			e = sourceEntry{head: head, sha: lock.SHA}
+			r.versionMu.Lock()
+			r.sourceCache[appID] = e
+			r.versionMu.Unlock()
+		}
+		if e.sha != "" {
+			return e.sha
+		}
+	}
+	lock, _ := readSourceLock(dir)
+	return lock.SHA
+}
+
+// gitSourceLock reads the source lock commit hash has.
+func gitSourceLock(dir, hash string) (sourceLock, bool) {
+	var lock sourceLock
 	repo, err := git.PlainOpen(dir)
 	if err != nil {
-		return false
+		return lock, false
 	}
 	c, err := repo.CommitObject(plumbing.NewHash(hash))
 	if err != nil {
-		return false
+		return lock, false
 	}
-	_, err = c.File(filepath.ToSlash(rel))
-	return err == nil
+	f, err := c.File(sourceLockRel)
+	if err != nil {
+		return lock, false
+	}
+	raw, err := f.Contents()
+	return lock, err == nil && json.Unmarshal([]byte(raw), &lock) == nil && lock.SHA != ""
 }
 
 // gitRestore makes the worktree match the tree of the given commit: files in
 // the target tree are (re)written, and files tracked at HEAD but absent from
-// the target are deleted. Untracked/ignored files (e.g. .env.secrets) are left
-// alone. It does NOT commit — the caller commits the restored tree so history
-// stays linear.
-func gitRestore(dir, hash string) error {
+// the target are deleted. A file that has the commit's content already, and
+// untracked/ignored ones (e.g. .env.secrets) are left alone, and so is what is
+// in source/ with a clone, whatever the commits have of it (sourceown.go).
+// What it changes is in undo, for the caller to take back. It does NOT commit:
+// the caller commits the restored tree so history stays linear.
+func gitRestore(dir, hash string, undo *saveUndo) error {
 	repo, err := git.PlainOpen(dir)
 	if err != nil {
 		return err
 	}
-	target, err := repo.CommitObject(plumbing.NewHash(hash))
+	now, then, err := readRevisions(repo, dir, hash)
 	if err != nil {
 		return fmt.Errorf("resolve commit %s: %w", hash, err)
 	}
-	targetTree, err := target.Tree()
-	if err != nil {
-		return err
-	}
-
-	targetFiles := map[string]struct{}{}
-	if err := targetTree.Files().ForEach(func(f *object.File) error {
-		targetFiles[f.Name] = struct{}{}
-		return nil
-	}); err != nil {
+	if err := checkEditorFiles(repo, dir, now, then); err != nil {
 		return err
 	}
 
 	// Delete files tracked at HEAD that the target tree doesn't have.
-	if head, err := repo.Head(); err == nil {
-		if headCommit, err := repo.CommitObject(head.Hash()); err == nil {
-			if headTree, err := headCommit.Tree(); err == nil {
-				if err := headTree.Files().ForEach(func(f *object.File) error {
-					if _, keep := targetFiles[f.Name]; !keep {
-						if err := os.Remove(filepath.Join(dir, f.Name)); err != nil && !os.IsNotExist(err) {
-							return err
-						}
-					}
-					return nil
-				}); err != nil {
-					return err
-				}
+	for _, name := range slices.Sorted(maps.Keys(now.files)) {
+		if now.has(name) && !then.has(name) && now.files[name].Mode != filemode.Submodule {
+			if err := undo.remove(name); err != nil && !os.IsNotExist(err) {
+				return err
 			}
 		}
 	}
+	// Then, as a link that went can have led to a folder's files.
+	var write []string
+	for _, name := range slices.Sorted(maps.Keys(then.files)) {
+		if entry := then.files[name]; then.has(name) && entry.Mode != filemode.Submodule && !undo.committedAt(repo, name, entry) {
+			write = append(write, name)
+			if entry.Mode == filemode.Symlink || undo.isLink(name) {
+				continue // it takes the place of what is there (undo.remove)
+			}
+			if err := undo.keep(name); err != nil {
+				return err
+			}
+		}
+	}
+	for _, name := range write { // not what a link leads to
+		if then.files[name].Mode != filemode.Symlink && undo.isLink(name) {
+			if err := undo.remove(name); err != nil {
+				return err
+			}
+		}
+	}
+	// Written after this too, by the ports and the commit.
+	if err := undo.own(configRel, gitignoreRel); err != nil {
+		return err
+	}
+	for _, name := range write {
+		if err := writeCommitted(repo, name, then.files[name], undo); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
-	// Write the target tree's files.
-	return targetTree.Files().ForEach(func(f *object.File) error {
-		content, err := f.Contents()
+// committedAt reports whether the file name is as a commit has it. A file may
+// be executable where the commit's is not.
+func (u *saveUndo) committedAt(repo *git.Repository, name string, entry object.TreeEntry) bool {
+	if entry.Mode == filemode.Symlink {
+		to, err := os.Readlink(filepath.Join(u.dir, name))
+		if err == nil && filepath.IsAbs(to) { // as go-git commits it
+			to, err = filepath.Rel(u.dir, to)
+			to = "/" + to
+		}
+		return err == nil && plumbing.ComputeHash(plumbing.BlobObject, []byte(to)) == entry.Hash
+	}
+	if u.isLink(name) {
+		return false
+	}
+	path, err := inFolder(u.dir, name)
+	if err != nil {
+		return false
+	}
+	f, info, err := openRegular(u.root, path, os.O_RDONLY)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	// The size first: a database can be large.
+	if want, err := repo.Storer.EncodedObjectSize(entry.Hash); err != nil || want != info.Size() {
+		return false
+	}
+	h := plumbing.NewHasher(plumbing.BlobObject, info.Size())
+	if _, err := io.Copy(h, f); err != nil || h.Sum() != entry.Hash {
+		return false
+	}
+	return entry.Mode != filemode.Executable || info.Mode()&0o100 != 0
+}
+
+// writeCommitted writes a file of one of the app's commits into its folder.
+func writeCommitted(repo *git.Repository, name string, entry object.TreeEntry, undo *saveUndo) error {
+	blob, err := repo.BlobObject(entry.Hash)
+	if err != nil {
+		return err
+	}
+	content, err := blob.Reader()
+	if err != nil {
+		return err
+	}
+	defer content.Close()
+	if entry.Mode == filemode.Symlink {
+		to, err := io.ReadAll(content)
 		if err != nil {
 			return err
 		}
-		dst := filepath.Join(dir, f.Name)
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return err
+		if filepath.IsAbs(string(to)) { // go-git commits it as from the app's folder
+			return undo.symlink(filepath.Join(undo.dir, string(to)), name)
 		}
-		mode := os.FileMode(0o644)
-		if f.Mode == filemode.Executable {
-			mode = 0o755
-		}
-		return os.WriteFile(dst, []byte(content), mode)
-	})
+		return undo.symlink(string(to), name)
+	}
+	mode := os.FileMode(0o644)
+	if entry.Mode == filemode.Executable {
+		mode = 0o755
+	}
+	return undo.write(name, mode, content)
 }
 
 func firstLine(s string) string {

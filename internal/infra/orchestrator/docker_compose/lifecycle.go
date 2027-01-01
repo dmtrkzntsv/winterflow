@@ -442,7 +442,7 @@ func (r *Repository) RenameApp(ctx context.Context, appID, newName string) error
 	if err := fsutil.WriteFile(filepath.Join(dir, configRel), updated, 0o644); err != nil {
 		return fmt.Errorf("write config: %w", err)
 	}
-	hash, err := gitCommitAll(dir, "rename to "+newName)
+	hash, err := r.gitCommitAll(dir, "rename to "+newName)
 	if err != nil {
 		return fmt.Errorf("commit rename: %w", err)
 	}

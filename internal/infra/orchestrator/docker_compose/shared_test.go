@@ -190,7 +190,7 @@ func TestRefsCacheFollowsHeadAndSourceLock(t *testing.T) {
 		t.Fatalf("cache not used: %v", refs)
 	}
 	// A moved source.lock is part of the key: rescanned.
-	if err := writeSourceLock(dir, "abc123"); err != nil {
+	if err := writeSourceLock(rootT(dir), "abc123"); err != nil {
 		t.Fatal(err)
 	}
 	if refs := r.appRefs("app-1"); !refs["SECOND"] || refs["FIRST"] {

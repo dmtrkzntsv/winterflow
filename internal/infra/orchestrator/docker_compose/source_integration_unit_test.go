@@ -67,10 +67,10 @@ func TestSaveSourceAppPinsLockInCommit(t *testing.T) {
 	}
 	// The lock must be part of the save commit: mutate it, restore the commit,
 	// and expect the pinned value back.
-	if err := writeSourceLock(dir, "0000000000000000000000000000000000000000"); err != nil {
+	if err := writeSourceLock(rootT(dir), "0000000000000000000000000000000000000000"); err != nil {
 		t.Fatal(err)
 	}
-	if err := gitRestore(dir, hash); err != nil {
+	if err := gitRestore(dir, hash, noUndo(dir)); err != nil {
 		t.Fatal(err)
 	}
 	lock, _ = readSourceLock(dir)

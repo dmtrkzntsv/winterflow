@@ -5,15 +5,18 @@ import (
 	"crypto/ecdsa"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"winterflow/pkg/cert"
 	"winterflow/pkg/crypto"
+	"winterflow/pkg/fsutil"
 )
 
 // keptKey is a key that was set aside together with its certificate, as the
@@ -49,21 +52,53 @@ func keptKeys(path string) ([]keptKey, error) {
 	}
 	var kept []keptKey
 	for _, file := range files {
-		key, err := loadKey(file)
-		if errors.Is(err, fs.ErrPermission) {
-			return nil, err // it may be the one
-		}
 		crt := certBeside(path, strings.TrimPrefix(file, path))
-		if err != nil || !cert.IsFor(crt, &key.PublicKey) {
+		if _, err := os.Lstat(crt); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		raw, err := os.ReadFile(file)
+		raw, err := readKept(file)
 		if err != nil {
-			return nil, err
+			return nil, err // it may be the one
+		}
+		key, err := parseKey(raw)
+		if err != nil || !cert.IsFor(crt, &key.PublicKey) {
+			continue
 		}
 		kept = append(kept, keptKey{file, raw, key})
 	}
 	return kept, nil
+}
+
+// uidOf is a variable for the tests, which can't give files away.
+var uidOf = func(fi fs.FileInfo) uint32 {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0
+	}
+	return st.Uid
+}
+
+// readKept reads a key that was set aside. It becomes the service's, so when
+// root enrolls it must not be a file the service could not have read: it has
+// to be a file, no link, of root or of the folder's owner.
+func readKept(path string) ([]byte, error) {
+	f, err := fsutil.OpenRegular(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.Stat(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	if uid := uidOf(fi); uid != 0 && uid != uidOf(dir) {
+		return nil, fmt.Errorf("%s belongs neither to root nor to the owner of its folder", path)
+	}
+	return io.ReadAll(f)
 }
 
 // certBeside is the certificate of the key at path, set aside with suffix.
@@ -71,21 +106,19 @@ func certBeside(path, suffix string) string {
 	return filepath.Join(filepath.Dir(path), "agent.crt"+suffix)
 }
 
-// opens counts the secrets that the key in file opens.
-func (s sealed) opens(file string) (n int) {
-	for _, text := range s.texts {
-		if _, err := crypto.DecryptWithPrivateKey(file, text); err == nil {
-			n++
-		}
-	}
-	return n
+// openedBy reports whether the key opens a stored secret.
+func (s sealed) openedBy(key *ecdsa.PrivateKey) bool {
+	return slices.ContainsFunc(s.texts, func(text string) bool {
+		_, err := crypto.Decrypt(key, text)
+		return err == nil
+	})
 }
 
 // pick is the kept key that opens a stored secret, the last one in use first;
 // nil when none does.
 func (s sealed) pick(kept []keptKey) *keptKey {
 	for i := range kept {
-		if s.opens(kept[i].path) > 0 {
+		if s.openedBy(kept[i].key) {
 			return &kept[i]
 		}
 	}
@@ -116,7 +149,7 @@ func rightKey(o options, path string, key *ecdsa.PrivateKey) (agentKey, error) {
 	}
 	stored, err := sealedData(o)
 	other := stored.pick(others)
-	if stored.opens(path) > 0 {
+	if stored.openedBy(key) {
 		if other != nil {
 			fmt.Fprintf(o.out, "Using the key %s. Some of the stored secrets open only with %s.\n", path, other.path)
 		}

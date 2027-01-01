@@ -106,16 +106,17 @@ func MoveNew(from, to string) error {
 // Variables for the tests, which don't run as root.
 var (
 	geteuid = os.Geteuid
-	lchown  = os.Lchown
+	fchown  = (*os.File).Chown
 )
 
 // MatchOwner gives what root just made the owner of its folder, so that the
 // service that owns the folder can read it. Anybody else's files are theirs.
-func MatchOwner(path string) error {
+// It takes the open file, since that user can put another under its name.
+func MatchOwner(f *os.File) error {
 	if geteuid() != 0 {
 		return nil
 	}
-	fi, err := os.Stat(filepath.Dir(path))
+	fi, err := os.Stat(filepath.Dir(f.Name()))
 	if err != nil {
 		return err
 	}
@@ -123,7 +124,7 @@ func MatchOwner(path string) error {
 	if !ok {
 		return nil
 	}
-	return lchown(path, int(st.Uid), int(st.Gid))
+	return fchown(f, int(st.Uid), int(st.Gid))
 }
 
 // MkdirAll is os.MkdirAll, with MatchOwner for every folder it makes.
@@ -142,7 +143,30 @@ func MkdirAll(dir string, perm os.FileMode) error {
 		}
 		return err
 	}
-	return MatchOwner(dir)
+	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return MatchOwner(f)
+}
+
+// OpenRegular opens a file for reading, and nothing else: no link is followed
+// and no pipe waited for.
+func OpenRegular(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err == nil && !fi.Mode().IsRegular() {
+		err = &fs.PathError{Op: "open", Path: path, Err: errors.New("not a regular file")}
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 // commit fills the open temp file f, fsyncs and closes it, renames it to

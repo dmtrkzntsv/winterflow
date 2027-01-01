@@ -375,7 +375,7 @@ func writeFile(path string, data []byte, mode os.FileMode) error {
 		tmp.Close()
 		return err
 	}
-	if err := matchOwner(name); err != nil {
+	if err := matchOwner(tmp); err != nil {
 		tmp.Close()
 		return err
 	}

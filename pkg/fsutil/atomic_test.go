@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -146,11 +147,11 @@ func TestMoveNew(t *testing.T) {
 }
 
 func TestMatchOwner(t *testing.T) {
-	euid, chown := geteuid, lchown
-	t.Cleanup(func() { geteuid, lchown = euid, chown })
+	euid, chown := geteuid, fchown
+	t.Cleanup(func() { geteuid, fchown = euid, chown })
 	var got []string
-	lchown = func(path string, uid, gid int) error {
-		got = append(got, fmt.Sprintf("%s %d", path, uid))
+	fchown = func(f *os.File, uid, gid int) error {
+		got = append(got, fmt.Sprintf("%s %d", f.Name(), uid))
 		return nil
 	}
 	dir := t.TempDir()
@@ -173,7 +174,34 @@ func TestMatchOwner(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("owners given: %v, want %v", got, want)
 	}
-	if err := MatchOwner(filepath.Join(dir, "gone", "file")); err == nil {
-		t.Error("no error without the folder")
+	f, err := os.Create(filepath.Join(deep, "file"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := MatchOwner(f); err != nil || len(got) != 3 || got[2] != fmt.Sprintf("%s %d", f.Name(), me) {
+		t.Errorf("a file: %v, %v", got, err)
+	}
+}
+
+func TestOpenRegular(t *testing.T) {
+	dir := t.TempDir()
+	file, link, pipe := filepath.Join(dir, "file"), filepath.Join(dir, "link"), filepath.Join(dir, "pipe")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.Symlink(file, link), syscall.Mkfifo(pipe, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	f, err := OpenRegular(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	for _, path := range []string{link, pipe, dir} {
+		if f, err := OpenRegular(path); err == nil {
+			f.Close()
+			t.Errorf("%s was opened", path)
+		}
 	}
 }

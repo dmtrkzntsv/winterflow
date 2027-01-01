@@ -454,7 +454,8 @@ func TestEnrollMatchesTheOwner(t *testing.T) {
 	match := matchOwner
 	t.Cleanup(func() { matchOwner = match })
 	matched := map[string]bool{}
-	matchOwner = func(path string) error {
+	matchOwner = func(f *os.File) error {
+		path := f.Name()
 		raw, err := os.ReadFile(path)
 		if err != nil || filepath.Dir(path) != dir {
 			t.Errorf("%s: %v", path, err)

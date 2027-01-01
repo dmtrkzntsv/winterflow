@@ -144,7 +144,15 @@ var (
 
 // loadKey reads a key the API signs and secrets are sealed for.
 func loadKey(path string) (*ecdsa.PrivateKey, error) {
-	key, err := agentsig.LoadKey(path)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return parseKey(raw)
+}
+
+func parseKey(raw []byte) (*ecdsa.PrivateKey, error) {
+	key, err := agentsig.ParseKey(raw)
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +201,7 @@ func installKey(path string, key []byte, replace bool, now time.Time) error {
 	defer os.Remove(tmp.Name()) // gone once it has its name
 	_, err = tmp.Write(key)
 	if err == nil {
-		err = matchOwner(tmp.Name())
+		err = matchOwner(tmp)
 	}
 	if err == nil {
 		err = tmp.Sync()
@@ -228,17 +236,16 @@ func installKey(path string, key []byte, replace bool, now time.Time) error {
 // setAside moves the key at path to path.old-<time>, with -2, -3, ... after it
 // when that is taken, and answers the name; "" when there is no key.
 func setAside(path string, now time.Time) (string, error) {
-	fi, err := os.Lstat(path)
-	if errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		return "", nil
-	}
-	if err != nil {
+	} else if err != nil {
 		return "", err
 	}
-	if fi.Mode().IsRegular() {
-		// Somebody may have put it there readable for all. Not being allowed to
-		// change that is no reason to stop.
-		_ = os.Chmod(path, 0o600)
+	// Somebody may have put it there readable for all. Not being allowed to
+	// change that is no reason to stop.
+	if f, err := fsutil.OpenRegular(path); err == nil {
+		_ = f.Chmod(0o600)
+		f.Close()
 	}
 	base := path + ".old-" + now.UTC().Format("20060102T150405Z")
 	for n, name := 2, base; ; n++ {

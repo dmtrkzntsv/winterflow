@@ -54,7 +54,7 @@ func DecryptWithPrivateKey(keyPath, encryptedBase64 string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrPrivateKey, err)
 	}
-	return decrypt(priv, encryptedBase64)
+	return Decrypt(priv, encryptedBase64)
 }
 
 // Encrypt encrypts plaintext for the agent whose EC (P-256) public key is
@@ -119,7 +119,8 @@ func decodePayload(encryptedBase64 string) ([]byte, error) {
 	return encryptedData, nil
 }
 
-func decrypt(ecKey *ecdsa.PrivateKey, encryptedBase64 string) (string, error) {
+// Decrypt is DecryptWithPrivateKey for a P-256 key already read.
+func Decrypt(ecKey *ecdsa.PrivateKey, encryptedBase64 string) (string, error) {
 	encryptedData, err := decodePayload(encryptedBase64)
 	if err != nil {
 		return "", err

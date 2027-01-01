@@ -175,7 +175,7 @@ func (s *HubStore) saveLocked(host, port string, fps []string, pinned bool, at t
 		tmp.Close()
 		return fmt.Errorf("write hub.json: %w", err)
 	}
-	if err := matchOwner(name); err != nil {
+	if err := matchOwner(tmp); err != nil {
 		tmp.Close()
 		return fmt.Errorf("write hub.json: %w", err)
 	}

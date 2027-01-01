@@ -9,11 +9,13 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"io/fs"
 	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -317,6 +319,68 @@ func TestEnrollKeptKeyThatCantBeRead(t *testing.T) {
 		code, err := run(context.Background(), opts(url, dir, &bytes.Buffer{}))
 		if code != ExitError || err == nil || !strings.Contains(err.Error(), kept) || atomic.LoadInt32(&s.starts) != 0 {
 			t.Errorf("a key in place %v: code=%d err=%v", inPlace, code, err)
+		}
+	}
+}
+
+// Root enrolling by hand must not be led to another file by the user that owns
+// the folder.
+func TestEnrollKeptKeyThatIsNoFileOfTheService(t *testing.T) {
+	for name, swap := range map[string]func(t *testing.T, kept string){
+		"a link": func(t *testing.T, kept string) {
+			if err := os.Rename(kept, kept+".real"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(kept+".real", kept); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a pipe": func(t *testing.T, kept string) {
+			if err := os.Remove(kept); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(kept, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, url := server(t, "claimed")
+			dir := t.TempDir()
+			makeKey(t, dir, firstTime, true)
+			kept := filepath.Join(dir, "agent.key"+firstTime)
+			swap(t, kept)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			code, err := run(ctx, opts(url, dir, &bytes.Buffer{}))
+			if code != ExitError || err == nil || !strings.Contains(err.Error(), kept) || atomic.LoadInt32(&s.starts) != 0 {
+				t.Errorf("code=%d err=%v", code, err)
+			}
+			if _, err := os.Lstat(filepath.Join(dir, "agent.key")); err == nil {
+				t.Error("it was copied")
+			}
+		})
+	}
+}
+
+func TestReadKeptOwner(t *testing.T) {
+	uid := uidOf
+	t.Cleanup(func() { uidOf = uid })
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agent.key"+firstTime)
+	write(t, path, "key")
+	for _, tt := range []struct {
+		file, folder uint32
+		ok           bool
+	}{{5, 5, true}, {0, 5, true}, {6, 5, false}, {5, 0, false}} {
+		uidOf = func(fi fs.FileInfo) uint32 {
+			if fi.IsDir() {
+				return tt.folder
+			}
+			return tt.file
+		}
+		if raw, err := readKept(path); (err == nil) != tt.ok || tt.ok && string(raw) != "key" {
+			t.Errorf("file of %d in a folder of %d: %q, %v", tt.file, tt.folder, raw, err)
 		}
 	}
 }

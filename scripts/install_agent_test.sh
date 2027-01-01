@@ -219,7 +219,7 @@ if [ "\$2" = --help ]; then
 fi
 while [ \$# -gt 0 ]; do case "\$1" in --env-out) out="\$2"; shift 2 ;; --cert-dir) dir="\$2"; shift 2 ;; --data-dir) data="\$2"; shift 2 ;; *) shift ;; esac; done
 echo "CODE: ABC123"
-if [ -f "$r/old-release" ] || [ ! -f "\$dir/agent.key" ]; then echo made-by-enroll > "\$dir/agent.key"; fi
+if [ -f "$r/old-release" ] || [ ! -f "\$dir/agent.key" ]; then echo "made-by-enroll \$\$" > "\$dir/agent.key"; fi
 if [ "$code" = 0 ]; then printf '%s' '$content' > "\$out"; printf '{"host":"hub-01.winterflow.dev","port":"50051","fingerprints":[]}' > "\$data/hub.json"; : > "\$dir/agent.crt"; fi
 exit $code
 STUB
@@ -391,6 +391,27 @@ STUB
         [ "$case" != other-key ] || { [ "$(cat "$d/certs/agent.key")" = put-back ] && pass "old release: a key put back is unchanged" || fail "old release: a key put back is unchanged" "replaced"; }
         rm -rf "$r"
     done
+
+    # A release that keeps keys may have put one back: that is never noted as
+    # one that opens nothing.
+    r="$(mktemp -d)"
+    run_install "$r" 2 "$good"
+    [ "$RUN_STATUS" -ne 0 ] && [ -f "$r/var/lib/winterflow/certs/agent.key" ] && pass "new release, no code entered: a key is there" || fail "new release, no code entered: a key is there" "status $RUN_STATUS"
+    : > "$r/old-release"
+    run_install "$r" 0 "$good"
+    [ "$RUN_STATUS" -ne 0 ] && pass "its key is not for an old release to replace" || fail "its key is not for an old release to replace" "status 0"
+    rm -rf "$r"
+
+    # Root writes the note where the service user can't put a link in its way.
+    r="$(mktemp -d)"
+    : > "$r/old-release"
+    mkdir -p "$r/var/lib/winterflow/certs"
+    echo untouched > "$r/victim"
+    ln -s "$r/victim" "$r/var/lib/winterflow/certs/agent.key.unclaimed"
+    run_install "$r" 2 "$good"
+    [ "$(cat "$r/victim")" = untouched ] && pass "the note follows no link of the service user" || fail "the note follows no link of the service user" "$(cat "$r/victim")"
+    [ -f "$r/etc/winterflow/agent.key.unclaimed" ] && pass "the note is in the config folder" || fail "the note is in the config folder" "missing"
+    rm -rf "$r"
 
     # --binary with a bare name is the file in this folder, for the check too,
     # whatever program of that name is in PATH.

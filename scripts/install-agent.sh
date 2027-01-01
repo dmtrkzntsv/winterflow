@@ -95,6 +95,8 @@ SERVICE_NAME="winterflow-agent"
 BINARY_DEST="${INSTALL_ROOT}/usr/local/bin/winterflow-agent"
 CONFIG_DIR="${INSTALL_ROOT}/etc/winterflow"
 ENV_FILE="${CONFIG_DIR}/agent.env"
+# Root writes it, so not in a folder of the service user: see note_unclaimed_key.
+UNCLAIMED_KEY="${CONFIG_DIR}/agent.key.unclaimed"
 DATA_DIR="${INSTALL_ROOT}/var/lib/winterflow"
 CERT_DIR="${DATA_DIR}/certs"
 ENROLL_ENV="${CERT_DIR}/enroll.env"
@@ -129,7 +131,7 @@ sysd_ver=""
 
 # Temp dir for a downloaded release binary; cleaned up on exit.
 WORK_DIR=""
-# 1 once an enrollment starts where no key was: see note_unclaimed_key.
+# 1 once an old release enrolls where no key was: see note_unclaimed_key.
 MAKES_KEY=0
 trap 'note_unclaimed_key; [ -n "$WORK_DIR" ] && rm -rf "$WORK_DIR"' EXIT
 
@@ -508,6 +510,7 @@ has_key() {
 }
 
 key_sum() {
+    [ ! -L "${CERT_DIR}/agent.key" ] || return 1
     sha256sum 2>/dev/null < "${CERT_DIR}/agent.key"
 }
 
@@ -518,13 +521,13 @@ note_unclaimed_key() {
     local sum
     if [ "$MAKES_KEY" -eq 0 ] || agent_enrolled || [ ! -f "${CERT_DIR}/agent.key" ]; then return 0; fi
     sum="$(key_sum)" || return 0
-    printf '%s\n' "$sum" > "${CERT_DIR}/agent.key.unclaimed" 2>/dev/null || true
+    printf '%s\n' "$sum" 2>/dev/null > "$UNCLAIMED_KEY" || true
 }
 
 unclaimed_key() {
     local sum
-    if [ ! -f "${CERT_DIR}/agent.key.unclaimed" ] || agent_enrolled; then return 1; fi
-    sum="$(key_sum)" && [ "$sum" = "$(cat "${CERT_DIR}/agent.key.unclaimed")" ]
+    if [ ! -f "$UNCLAIMED_KEY" ] || agent_enrolled; then return 1; fi
+    sum="$(key_sum)" && [ "$sum" = "$(cat "$UNCLAIMED_KEY")" ]
 }
 
 needs_key() {
@@ -867,7 +870,7 @@ main() {
         systemctl daemon-reload
         log "Removed service and binary."
         if [ "$PURGE" -eq 1 ]; then
-            rm -f "$ENV_FILE"
+            rm -f "$ENV_FILE" "$UNCLAIMED_KEY"
             if [ -f "${CONFIG_DIR}/winterflow.env" ]; then
                 # A standalone install shares these directories: leave its
                 # config, data and user alone, remove only the agent's files.
@@ -1143,7 +1146,7 @@ main() {
         stop_unit
         die "runuser or setpriv (util-linux) is required to enroll as '${SERVICE_USER}'; ${SERVICE_NAME} is installed but disabled and stopped"
     else
-        if ! has_key || unclaimed_key; then MAKES_KEY=1; fi
+        if { ! has_key || unclaimed_key; } && ! release_keeps_key; then MAKES_KEY=1; fi
         enroll_agent || enroll_status=$?
     fi
     case "$enroll_status" in

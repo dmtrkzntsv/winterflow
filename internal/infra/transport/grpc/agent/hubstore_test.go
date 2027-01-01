@@ -12,7 +12,7 @@ func TestHubStoreMatchesTheOwner(t *testing.T) {
 	match := matchOwner
 	t.Cleanup(func() { matchOwner = match })
 	var matched string
-	matchOwner = func(path string) error { matched = path; return nil }
+	matchOwner = func(f *os.File) error { matched = f.Name(); return nil }
 	dir := t.TempDir()
 	if err := NewHubStore(dir).Save("hub.example.com", "1", nil); err != nil {
 		t.Fatal(err)

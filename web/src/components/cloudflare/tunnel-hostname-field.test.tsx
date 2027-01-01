@@ -72,6 +72,17 @@ describe("TunnelHostnameField", () => {
     expect(domain()).toHaveValue("lab.example.com");
   });
 
+  it("shows https:// in front, and drops it from a pasted address", async () => {
+    const user = userEvent.setup();
+    render(<Harness initial="" />);
+    expect(screen.getByText("https://")).toBeInTheDocument();
+    await user.click(name());
+    await user.paste("https://Blog.lab.example.com/");
+    expect(value()).toBe("blog.lab.example.com");
+    expect(name()).toHaveValue("blog");
+    expect(domain()).toHaveValue("lab.example.com");
+  });
+
   it("shows an address on an unlisted domain as text, keeping the field while it is typed in", async () => {
     const user = userEvent.setup();
     render(<Harness initial="blog.example.net" />);

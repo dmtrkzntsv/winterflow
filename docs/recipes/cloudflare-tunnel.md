@@ -62,6 +62,10 @@ the name empty to use the domain itself. The form for a new app has the same
 fields. The form for a template has one row under **Addresses** for each web
 port the app exposes: fill in the rows you want.
 
+People open the app at `https://`. Cloudflare also answers plain `http://`
+unless you turn on **SSL/TLS → Edge Certificates → Always Use HTTPS** for the
+domain at Cloudflare; Winterflow does not change that setting.
+
 Publishing starts when the app is created, or when you save, also as a draft.
 The address is set up while the app is still being deployed (but see
 [Known limits](#known-limits) for the first one on a standalone server). If it is Live

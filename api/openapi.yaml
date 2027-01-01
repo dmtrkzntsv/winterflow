@@ -8062,6 +8062,7 @@ paths:
           enum:
           - google
           - github
+          - cloudflare
           - apple
           - oidc
           type: string
@@ -8102,6 +8103,7 @@ paths:
           enum:
           - google
           - github
+          - cloudflare
           - apple
           - oidc
           type: string
@@ -8160,6 +8162,7 @@ paths:
           enum:
           - google
           - github
+          - cloudflare
           - apple
           - oidc
           type: string
@@ -10790,6 +10793,7 @@ components:
           enum:
           - google
           - github
+          - cloudflare
           - apple
           - oidc
           type: string
@@ -13219,6 +13223,7 @@ components:
           enum:
           - google
           - github
+          - cloudflare
           - apple
           - oidc
           type: string
@@ -13654,6 +13659,7 @@ components:
           enum:
           - google
           - github
+          - cloudflare
           - apple
           - oidc
           type: string

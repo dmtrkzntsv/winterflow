@@ -142,7 +142,9 @@ type Querier interface {
 	EmailTaken(ctx context.Context, email string) (bool, error)
 	// EmailTaken for a user adding a password: a password account's email, or
 	// the email another user's linked sign-in provider vouched for (the user's
-	// own identities do not count).
+	// own identities do not count). Cloudflare never says whether an address is
+	// verified, so its identity does not count against a user who holds the
+	// address through another provider.
 	EmailTakenByOther(ctx context.Context, arg EmailTakenByOtherParams) (bool, error)
 	EndDispatchedSecretRequests(ctx context.Context, now *types.DateTime) (int64, error)
 	ExpireSecretRequests(ctx context.Context, now *types.DateTime) (int64, error)

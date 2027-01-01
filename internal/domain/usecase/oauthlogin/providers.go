@@ -24,14 +24,14 @@ type Client interface {
 	Exchange(ctx context.Context, code, codeVerifier, redirectURI string, now time.Time) (model.ProviderTokens, error)
 	// Identify says who the exchange's tokens belong to: an OpenID
 	// provider's ID token, its signature, issuer, audience, expiry and nonce
-	// checked; GitHub's REST API read with the access token.
+	// checked; GitHub's or Cloudflare's API read with the access token.
 	Identify(ctx context.Context, toks model.ProviderTokens, nonce string, now time.Time) (model.ProviderClaims, error)
 	UserInfo(ctx context.Context, accessToken string) (model.ProviderClaims, error)
 }
 
 // Provider is one configured sign-in provider: its slot id
-// (model.ProviderGoogle, ProviderGitHub, ProviderApple, ProviderOIDC), the button label and
-// the protocol client.
+// (model.ProviderGoogle, ProviderGitHub, ProviderCloudflare,
+// ProviderApple, ProviderOIDC), the button label and the protocol client.
 type Provider struct {
 	ID     string
 	Name   string
@@ -43,7 +43,7 @@ type Provider struct {
 // after it is switched off).
 func knownProvider(id string) bool {
 	switch id {
-	case model.ProviderGoogle, model.ProviderGitHub, model.ProviderApple, model.ProviderOIDC:
+	case model.ProviderGoogle, model.ProviderGitHub, model.ProviderCloudflare, model.ProviderApple, model.ProviderOIDC:
 		return true
 	}
 	return false

@@ -48,6 +48,7 @@ describe("providerName", () => {
   it("prefers the instance's name, then a known one, then the id", () => {
     expect(providerName("oidc", [{ id: "oidc", name: "Acme SSO" }])).toBe("Acme SSO");
     expect(providerName("google")).toBe("Google");
+    expect(providerName("cloudflare")).toBe("Cloudflare");
     expect(providerName("other")).toBe("other");
   });
 });

@@ -93,7 +93,7 @@ func (c *ServerConfig) GetAllowedOrigins() string {
 }
 
 // IsAuthSupported reports whether an OPTIONAL sign-in provider ("google",
-// "github", "apple", "oidc") has every variable it needs, in either topology. The
+// "github", "cloudflare", "apple", "oidc") has every variable it needs, in either topology. The
 // local email+password provider is always on and never consulted here.
 func (c *ServerConfig) IsAuthSupported(a string) bool {
 	switch a {
@@ -102,6 +102,9 @@ func (c *ServerConfig) IsAuthSupported(a string) bool {
 		return gcid != "" && gcs != ""
 	case "github":
 		id, secret := c.GetGitHubAuth()
+		return id != "" && secret != ""
+	case "cloudflare":
+		id, secret := c.GetCloudflareAuth()
 		return id != "" && secret != ""
 	case "apple":
 		a := c.GetAppleAuth()
@@ -133,6 +136,12 @@ func (c *ServerConfig) GetGoogleAuth() (clientID string, clientSecret string) {
 // (a GitHub OAuth app's).
 func (c *ServerConfig) GetGitHubAuth() (clientID string, clientSecret string) {
 	return strings.TrimSpace(os.Getenv("AUTH_GITHUB_CLIENT_ID")), os.Getenv("AUTH_GITHUB_CLIENT_SECRET")
+}
+
+// GetCloudflareAuth reads AUTH_CLOUDFLARE_CLIENT_ID and
+// AUTH_CLOUDFLARE_CLIENT_SECRET (an OAuth client registered at Cloudflare).
+func (c *ServerConfig) GetCloudflareAuth() (clientID string, clientSecret string) {
+	return strings.TrimSpace(os.Getenv("AUTH_CLOUDFLARE_CLIENT_ID")), strings.TrimSpace(os.Getenv("AUTH_CLOUDFLARE_CLIENT_SECRET"))
 }
 
 // AppleAuth is Sign in with Apple's configuration: the Services ID

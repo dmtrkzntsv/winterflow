@@ -147,7 +147,7 @@ export default function UserIdentitiesPage() {
         ) : unavailable ? (
           <div className="space-y-1 rounded-xl border border-dashed p-4 text-sm text-muted-foreground">
             <p className="font-medium text-foreground">Not available on this server</p>
-            <p>No sign-in provider (Google, Apple or single sign-on) can be linked here.</p>
+            <p>No sign-in provider (such as Google, GitHub or Cloudflare) can be linked here.</p>
           </div>
         ) : error ? (
           <ListPlaceholder loading={false} failed={error} onRetry={() => void refresh()} />

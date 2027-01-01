@@ -43,7 +43,7 @@ as a hardened systemd service:
 - caps the service's CPU and memory so orchestration bursts cannot
   overheat a small fanless box. Your app containers are not limited.
 
-All options: `--port`, `--user`, `--version`, resource caps, `--dry-run`,
+All options: `--port`, `--listen`, `--user`, `--version`, resource caps, `--dry-run`,
 `--uninstall`, `--purge` — see `bash install.sh --help`.
 
 **Requirements:** Linux with systemd. Docker is installed for you if missing.

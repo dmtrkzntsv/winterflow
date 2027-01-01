@@ -114,7 +114,7 @@ R2_PROJECT="winterflow"
 REDIS_USER="redis"
 
 WEB_URL=""
-API_PORT=""
+WEB_PORT=""
 HUB_PUBLIC_ADDR=""
 # The hub address the last run recorded (empty on a first install): a
 # changed hub id retires the old id's certificates. RETIRE_HUB_IDS are the
@@ -126,7 +126,7 @@ HUB_CAPACITY=""
 REDIS_BIND=""
 REDIS_HOSTS=""
 WEB_URL_SET=0
-API_PORT_SET=0
+WEB_PORT_SET=0
 HUB_ADDR_SET=0
 CAPACITY_SET=0
 REDIS_BIND_SET=0
@@ -337,6 +337,31 @@ render_legacy_jwt_secret() {
 }
 # --- end shared ---
 
+# --- shared: web-port-names ---
+# WEB_PORT and WEB_LISTEN_ADDR were called API_PORT and API_LISTEN_ADDR.
+# Newer releases read both, the new name first; older ones know only the old.
+# A pinned (--version) install may run such a release, so it writes the old
+# line too, with the same value.
+web_env_value() {
+    # web_env_value FILE NEW OLD -> NEW's value in FILE, else OLD's. The last
+    # line wins; an empty value, quoted or not, counts as unset, as in the API.
+    local v
+    v="$(sed -n "s/^$2=//p" "$1" | tail -n 1)"
+    case "${v//[[:space:]]/}" in
+        ''|'""'|"''") v="$(sed -n "s/^$3=//p" "$1" | tail -n 1)" ;;
+    esac
+    printf '%s' "$v"
+}
+web_compat_comment() {
+    printf '# read only by releases before the %s rename; safe to remove after upgrading' "$1"
+}
+render_web_env() {
+    # render_web_env NEW OLD VALUE -> NEW=VALUE, and OLD=VALUE when pinned.
+    printf '%s=%s\n' "$1" "$3"
+    [ -z "$RELEASE_VERSION" ] || printf '%s\n%s=%s\n' "$(web_compat_comment "$1")" "$2" "$3"
+}
+# --- end shared ---
+
 # --- Kept state (/etc/winterflow/control-plane.env) ---------------------------
 
 env_file_value() {
@@ -388,8 +413,9 @@ load_state() {
     if [ "$WEB_URL_SET" -eq 0 ]; then
         v="$(state_value WEB_URL)"; [ -z "$v" ] || WEB_URL="$v"
     fi
-    if [ "$API_PORT_SET" -eq 0 ]; then
-        v="$(state_value API_PORT)"; [ -z "$v" ] || API_PORT="$v"
+    if [ "$WEB_PORT_SET" -eq 0 ]; then
+        # Kept as API_PORT before the rename; written back as WEB_PORT.
+        [ ! -f "$STATE_FILE" ] || WEB_PORT="$(web_env_value "$STATE_FILE" WEB_PORT API_PORT)"
     fi
     PREV_HUB_ADDR="$(state_value HUB_PUBLIC_ADDR)"
     RETIRE_HUB_IDS="$(state_value RETIRE_HUB_IDS)"
@@ -413,9 +439,9 @@ load_state() {
 check_settings() {
     valid_web_url "$WEB_URL" || die "web URL must be https:// (http:// only for localhost), got: ${WEB_URL}"
     WEB_URL="${WEB_URL%/}"
-    valid_port "$API_PORT" || die "invalid API port: ${API_PORT}"
+    valid_port "$WEB_PORT" || die "invalid API port: ${WEB_PORT}"
     valid_hub_addr "$HUB_PUBLIC_ADDR" || die "hub address must be host:port (a DNS name or IPv4), got: ${HUB_PUBLIC_ADDR}"
-    [ "$API_PORT" != "${HUB_PUBLIC_ADDR##*:}" ] || die "the API port and the hub port must differ (both ${API_PORT})"
+    [ "$WEB_PORT" != "${HUB_PUBLIC_ADDR##*:}" ] || die "the API port and the hub port must differ (both ${WEB_PORT})"
     valid_capacity "$HUB_CAPACITY" || die "hub capacity must be a positive number, got: ${HUB_CAPACITY}"
 }
 
@@ -566,7 +592,7 @@ POSTGRES_PASSWORD=$(shown "$POSTGRES_PASSWORD")
 REDIS_PASSWORD=$(shown "$REDIS_PASSWORD")
 ENCRYPTION_KEY=$(shown "$ENCRYPTION_KEY")
 WEB_URL=${WEB_URL}
-API_PORT=${API_PORT}
+WEB_PORT=${WEB_PORT}
 HUB_PUBLIC_ADDR=${HUB_PUBLIC_ADDR}
 HUB_CAPACITY=${HUB_CAPACITY}
 REDIS_BIND=${REDIS_BIND}
@@ -582,10 +608,10 @@ render_api_env() {
 # WinterFlow API (written by install-control-plane.sh from
 # ${STATE_FILE}; a rerun rewrites it). See .env.example in the repo.
 LOG_LEVEL=info
-# The API listens on 127.0.0.1:${API_PORT} only; your Caddy proxies
+# The API listens on 127.0.0.1:${WEB_PORT} only; your Caddy proxies
 # ${WEB_URL} to it.
-API_LISTEN_ADDR=127.0.0.1
-API_PORT=${API_PORT}
+$(render_web_env WEB_LISTEN_ADDR API_LISTEN_ADDR 127.0.0.1)
+$(render_web_env WEB_PORT API_PORT "$WEB_PORT")
 WEB_URL=${WEB_URL}
 CORS_ALLOW_ORIGINS=$(url_origin "$WEB_URL")
 ENCRYPTION_KEY=$(shown "$ENCRYPTION_KEY")${compat:+${nl}${compat}}
@@ -840,9 +866,9 @@ render_finish() {
     local hub_port="${HUB_PUBLIC_ADDR##*:}"
     cat <<EOF
 Next steps (this installer does not touch Caddy or the firewall):
-  1. Proxy your Caddy to 127.0.0.1:${API_PORT}, e.g.
+  1. Proxy your Caddy to 127.0.0.1:${WEB_PORT}, e.g.
        $(url_host "$WEB_URL") {
-           reverse_proxy 127.0.0.1:${API_PORT} {
+           reverse_proxy 127.0.0.1:${WEB_PORT} {
                header_up X-Forwarded-For {client_ip}
            }
        }
@@ -1203,10 +1229,10 @@ ask_settings() {
             warn "'${answer}' is not an https:// URL (http:// only for localhost)"
         done
     fi
-    if [ "$API_PORT_SET" -eq 0 ]; then
+    if [ "$WEB_PORT_SET" -eq 0 ]; then
         while :; do
-            answer="$(ask "API port (Caddy proxies to it)" "$API_PORT")"
-            if valid_port "$answer"; then API_PORT="$answer"; break; fi
+            answer="$(ask "API port (Caddy proxies to it)" "$WEB_PORT")"
+            if valid_port "$answer"; then WEB_PORT="$answer"; break; fi
             warn "'${answer}' is not a port number"
         done
     fi
@@ -1235,7 +1261,7 @@ main() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --web-url)    WEB_URL="${2:?--web-url needs a URL}"; WEB_URL_SET=1; shift 2 ;;
-            --port)       API_PORT="${2:?--port needs a port}"; API_PORT_SET=1; shift 2 ;;
+            --port)       WEB_PORT="${2:?--port needs a port}"; WEB_PORT_SET=1; shift 2 ;;
             --hub-addr)   HUB_PUBLIC_ADDR="${2:?--hub-addr needs host:port}"; HUB_ADDR_SET=1; shift 2 ;;
             --capacity)   HUB_CAPACITY="${2:?--capacity needs a number}"; CAPACITY_SET=1; shift 2 ;;
             --redis-bind) valid_ip "${2:?--redis-bind needs an address}" || die "--redis-bind needs an IP address, got: $2"
@@ -1293,7 +1319,7 @@ main() {
 
     load_state
     WEB_URL="${WEB_URL:-https://${FQDN}}"
-    API_PORT="${API_PORT:-8080}"
+    WEB_PORT="${WEB_PORT:-8080}"
     HUB_PUBLIC_ADDR="${HUB_PUBLIC_ADDR:-${FQDN}:50051}"
     HUB_CAPACITY="${HUB_CAPACITY:-1000}"
     CPU_QUOTA="$(default_cpu_quota)"
@@ -1361,7 +1387,7 @@ main() {
     if [ ! -t 0 ] && [ "$ASSUME_YES" -eq 0 ]; then
         echo
         log "Piped install (no terminal on stdin): using defaults, no questions."
-        echo "    web UI ${WEB_URL}, API port ${API_PORT}, hub ${HUB_PUBLIC_ADDR} (capacity ${HUB_CAPACITY});"
+        echo "    web UI ${WEB_URL}, API port ${WEB_PORT}, hub ${HUB_PUBLIC_ADDR} (capacity ${HUB_CAPACITY});"
         echo "    PostgreSQL and Redis are installed if missing. Pass options to change them (see --help)."
         echo
         ASSUME_YES=1

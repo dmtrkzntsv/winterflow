@@ -72,6 +72,10 @@ root needed), `--uninstall`.
   writes the API's and the hub's file anew, so keep settings of your own, such
   as the `CLOUDFLARE_OAUTH_*` ones, in a file of theirs
   ([how](recipes/cloudflare-tunnel.md#connect-with-cloudflare-instead-of-a-token)).
+  The API's port and address are `WEB_PORT` and `WEB_LISTEN_ADDR` there; they
+  were `API_PORT` and `API_LISTEN_ADDR`, which a rerun renames with the same
+  values. An install pinned with `--version` writes both, since an older
+  release reads only the old names.
 - Postgres role and database `winterflow`, created only if absent; the global
   Postgres configuration is not changed.
 - A dedicated Redis instance, `redis-server@winterflow`, config

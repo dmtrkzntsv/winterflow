@@ -45,7 +45,11 @@
 #                    repo build.
 #   --user NAME      Run the service as NAME instead of asking. Created as a
 #                    system user if it does not exist. Must not be root.
-#   --port PORT      API port (default: 8080).
+#   --port PORT      Web UI port (default: 8080).
+#   --listen ADDR    Address the web UI listens on, an IPv4 or IPv6 address
+#                    such as 127.0.0.1 for a proxy on this machine (default:
+#                    all interfaces). An existing config file is kept: change
+#                    WEB_PORT and WEB_LISTEN_ADDR there instead.
 #   --cpu-quota PCT  CPU cap for the service in percent of one core (default:
 #                    (cores-1)*100, min 100). Keeps orchestration work from
 #                    saturating the box; app containers are not affected.
@@ -83,8 +87,9 @@ GITHUB_REPO="dmtrkzntsv/winterflow"
 SERVICE_USER="winterflow"
 SERVICE_GROUP="winterflow"
 USER_EXPLICIT=0
-API_PORT="8080"
+WEB_PORT="8080"
 PORT_EXPLICIT=0
+WEB_LISTEN_ADDR="" # every interface
 CPU_QUOTA=""
 MEMORY_MAX=""
 BINARY_SRC=""
@@ -449,6 +454,36 @@ default_memory_max() {
 }
 # --- end shared ---
 
+is_ipv4() {
+    # Four decimal octets, without leading zeros (Go refuses those).
+    local octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+    [[ "$1" =~ ^${octet}(\.${octet}){3}$ ]]
+}
+
+is_ip() {
+    # An IPv4 or IPv6 address and nothing else: no brackets, port, zone or
+    # name. It goes into an env file, so the whole string is matched (grep
+    # would accept a good line beside an injected one).
+    local LC_ALL=C a="$1" part n=0 parts
+    ! is_ipv4 "$a" || return 0
+    [[ "$a" == *:* && "$a" =~ ^[0-9A-Fa-f:.]+$ ]] || return 1
+    if [[ "$a" == *.* ]]; then
+        # An IPv4 tail stands for the last two groups.
+        is_ipv4 "${a##*:}" || return 1
+        a="${a%:*}:0:0"
+    fi
+    # At most one "::", and no single ":" at either end.
+    case "$a" in *:::*|*::*::*) return 1 ;; esac
+    [[ "$a" != :* || "$a" == ::* ]] && [[ "$a" != *: || "$a" == *:: ]] || return 1
+    IFS=: read -ra parts <<<"$a"
+    for part in "${parts[@]}"; do
+        [ -n "$part" ] || continue
+        [[ "$part" =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1
+        n=$((n + 1))
+    done
+    if [[ "$a" == *::* ]]; then [ "$n" -le 7 ]; else [ "$n" -eq 8 ]; fi
+}
+
 release_asset_name() {
     # winterflow-{os}-{arch}: the standalone GitHub release asset.
     detect_platform
@@ -513,18 +548,88 @@ reconcile_encryption_key() {
     log "Updated ENCRYPTION_KEY in ${f} (value kept)"
 }
 
+# --- shared: web-port-names ---
+# WEB_PORT and WEB_LISTEN_ADDR were called API_PORT and API_LISTEN_ADDR.
+# Newer releases read both, the new name first; older ones know only the old.
+# A pinned (--version) install may run such a release, so it writes the old
+# line too, with the same value.
+web_env_value() {
+    # web_env_value FILE NEW OLD -> NEW's value in FILE, else OLD's. The last
+    # line wins; an empty value, quoted or not, counts as unset, as in the API.
+    local v
+    v="$(sed -n "s/^$2=//p" "$1" | tail -n 1)"
+    case "${v//[[:space:]]/}" in
+        ''|'""'|"''") v="$(sed -n "s/^$3=//p" "$1" | tail -n 1)" ;;
+    esac
+    printf '%s' "$v"
+}
+web_compat_comment() {
+    printf '# read only by releases before the %s rename; safe to remove after upgrading' "$1"
+}
+render_web_env() {
+    # render_web_env NEW OLD VALUE -> NEW=VALUE, and OLD=VALUE when pinned.
+    printf '%s=%s\n' "$1" "$3"
+    [ -z "$RELEASE_VERSION" ] || printf '%s\n%s=%s\n' "$(web_compat_comment "$1")" "$2" "$3"
+}
+# --- end shared ---
+
+rename_env_line() {
+    # rename_env_line FILE NEW OLD: in a kept env file OLD's line becomes
+    # NEW, in place and with its value. When both are set NEW wins, as in the
+    # API. A pinned (--version) install keeps OLD too, with the same value;
+    # an unpinned one drops it.
+    local f="$1" new="$2" old="$3" v prev tmp
+    grep -qE "^(${new}|${old})=" "$f" || return 0
+    v="$(web_env_value "$f" "$new" "$old")"
+    prev="$(web_env_value "$f" "$old" "$new")"
+    [ "$v" = "$prev" ] || warn "${f} sets ${new} and ${old} to different values: ${new} is kept"
+    tmp="$(mktemp "${f}.XXXXXX")" || die "cannot write next to ${f}"
+    WF_LINES="$(render_web_env "$new" "$old" "$v")" WF_COMMENT="$(web_compat_comment "$new")" \
+        awk -v new="${new}=" -v old="${old}=" '
+        $0 == ENVIRON["WF_COMMENT"] { next }
+        index($0, new) == 1 || index($0, old) == 1 {
+            if (!done) print ENVIRON["WF_LINES"]
+            done = 1
+            next
+        }
+        { print }
+    ' "$f" > "$tmp" || { rm -f "$tmp"; die "cannot rewrite ${f}"; }
+    if cmp -s "$tmp" "$f"; then
+        rm -f "$tmp"
+        return 0
+    fi
+    # Written in place: the file keeps its mode and owner.
+    cat "$tmp" > "$f"
+    rm -f "$tmp"
+    log "Updated ${new} in ${f} (value kept)"
+}
+
+reconcile_web_names() {
+    rename_env_line "$1" WEB_PORT API_PORT
+    rename_env_line "$1" WEB_LISTEN_ADDR API_LISTEN_ADDR
+}
+
+warn_kept_flags() {
+    # warn_kept_flags FILE: a kept env file is not changed by the options.
+    [ "$PORT_EXPLICIT" -eq 0 ] \
+        || warn "--port ${WEB_PORT} is not applied: ${1} is kept; set WEB_PORT there and restart the service"
+    [ -z "$WEB_LISTEN_ADDR" ] \
+        || warn "--listen ${WEB_LISTEN_ADDR} is not applied: ${1} is kept; set WEB_LISTEN_ADDR there and restart the service"
+}
+
 # --- Renderers (shared by install and --dry-run) ------------------------------
 
 render_env_file() {
-    local encryption_key="$1" compat="" nl=$'\n'
+    local encryption_key="$1" compat="" listen="" nl=$'\n'
     [ -z "$RELEASE_VERSION" ] || compat="$(render_legacy_jwt_secret "$encryption_key")"
+    [ -z "$WEB_LISTEN_ADDR" ] || listen="$(render_web_env WEB_LISTEN_ADDR API_LISTEN_ADDR "$WEB_LISTEN_ADDR")"
     cat <<EOF
 # WinterFlow standalone configuration.
 # Loaded by systemd (EnvironmentFile); see .env.example in the repo for all options.
 
 LOG_LEVEL=info
-API_PORT=${API_PORT}
-WEB_URL=http://localhost:${API_PORT}
+$(render_web_env WEB_PORT API_PORT "$WEB_PORT")${listen:+${nl}${listen}}
+WEB_URL=http://localhost:${WEB_PORT}
 
 # Generated at install time: the key alert notification channel URLs are
 # encrypted with. Rotating it means re-entering every channel URL.
@@ -540,7 +645,7 @@ HUB_CERT_DIR=${DATA_DIR}/data/hub-certs
 # 80/443. Turn it on, and set its Let's Encrypt email and request limits,
 # in the web UI: Settings -> Server -> Domains. Only its ports are set here
 # (the unit already grants CAP_NET_BIND_SERVICE for 80/443); winterflow
-# stays on API_PORT above, and the ports must not equal it. Backups,
+# stays on WEB_PORT above, and the ports must not equal it. Backups,
 # monitoring and app ports are in Settings -> Server -> Agent.
 #INGRESS_HTTP_PORT=80
 #INGRESS_HTTPS_PORT=443
@@ -630,13 +735,47 @@ WantedBy=multi-user.target
 EOF
 }
 
+render_first_run() {
+    # render_first_run FILE LAN_IP -> where to open the web UI. Read from the
+    # env file: a kept one may have another port than this run's options.
+    local port addr host
+    port="$(web_env_value "$1" WEB_PORT API_PORT | tr -d "\"'[:space:]")"
+    addr="$(web_env_value "$1" WEB_LISTEN_ADDR API_LISTEN_ADDR | tr -d "\"'[:space:]")"
+    # An unusable port is 8080 for the service too.
+    if ! [[ "$port" =~ ^[0-9]{1,5}$ ]] || [ "$((10#$port))" -gt 65535 ]; then port=8080; fi
+    if [ "$((10#$port))" -eq 0 ]; then
+        echo "The web UI is switched off (WEB_PORT=0 in ${1})."
+        return 0
+    fi
+    case "$addr" in
+        ''|0.0.0.0|::) host="${2:-localhost}" ;;
+        *) host="$addr" ;;
+    esac
+    case "$host" in *:*) host="[${host}]" ;; esac
+    echo "First run: open http://${host}:${port}/register"
+    case "$addr" in
+        ''|0.0.0.0|::)
+            if [ -n "$2" ]; then
+                echo "(or http://localhost:${port}/register on this machine) and create"
+                echo "the admin account."
+            else
+                echo "and create the admin account."
+            fi ;;
+        127.*|::1|localhost) echo "on this machine and create the admin account." ;;
+        *) echo "and create the admin account." ;;
+    esac
+}
+
 main() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --binary)     BINARY_SRC="${2:?--binary needs a path}"; shift 2 ;;
             --version)    RELEASE_VERSION="${2:?--version needs a tag}"; shift 2 ;;
             --user)       SERVICE_USER="${2:?--user needs a name}"; USER_EXPLICIT=1; shift 2 ;;
-            --port)       API_PORT="${2:?--port needs a value}"; PORT_EXPLICIT=1; shift 2 ;;
+            --port)       WEB_PORT="${2:?--port needs a value}"; PORT_EXPLICIT=1; shift 2 ;;
+            --listen)     WEB_LISTEN_ADDR="${2:?--listen needs an address}"
+                          is_ip "$2" || die "--listen needs an IPv4 or IPv6 address, got: $2"
+                          shift 2 ;;
             --cpu-quota)  CPU_QUOTA="${2:?--cpu-quota needs a value}"; shift 2 ;;
             --memory-max) MEMORY_MAX="${2:?--memory-max needs a value}"; shift 2 ;;
             --yes)        ASSUME_YES=1; shift ;;
@@ -651,10 +790,10 @@ main() {
     validate_user_name "$SERVICE_USER"
     resolve_group
 
-    case "$API_PORT" in
-        ''|*[!0-9]*) die "--port must be a number, got: ${API_PORT}" ;;
+    case "$WEB_PORT" in
+        ''|*[!0-9]*) die "--port must be a number, got: ${WEB_PORT}" ;;
     esac
-    [ "$API_PORT" -ge 1 ] && [ "$API_PORT" -le 65535 ] || die "--port out of range: ${API_PORT}"
+    [ "$WEB_PORT" -ge 1 ] && [ "$WEB_PORT" -le 65535 ] || die "--port out of range: ${WEB_PORT}"
 
     # Default CPU quota: leave one core of headroom so orchestration bursts
     # (docker compose, git) cannot pin every core and spike temperatures.
@@ -761,7 +900,7 @@ main() {
     if [ ! -t 0 ] && [ "$ASSUME_YES" -eq 0 ]; then
         echo
         log "Piped install (no terminal on stdin): using defaults, no questions."
-        echo "    port ${API_PORT}, service user '${SERVICE_USER}', Docker installed if missing"
+        echo "    port ${WEB_PORT}, service user '${SERVICE_USER}', Docker installed if missing"
         echo
         echo "    To customize:            ... | sudo bash -s -- --port 9090 --user me"
         echo "    For interactive prompts: curl -fsSLO https://raw.githubusercontent.com/${GITHUB_REPO}/main/scripts/install.sh"
@@ -813,11 +952,11 @@ main() {
         echo "Which port should the WinterFlow web UI listen on? You will open"
         echo "http://<this-machine>:<port> in the browser to manage your apps."
         while :; do
-            answer="$(ask "Port" "$API_PORT")"
+            answer="$(ask "Port" "$WEB_PORT")"
             case "$answer" in
                 ''|*[!0-9]*) warn "'${answer}' is not a port number (1-65535)" ;;
                 *) if [ "$answer" -ge 1 ] && [ "$answer" -le 65535 ]; then
-                       API_PORT="$answer"
+                       WEB_PORT="$answer"
                        break
                    fi
                    warn "port out of range (1-65535): ${answer}"
@@ -895,6 +1034,8 @@ main() {
     if [ -f "$ENV_FILE" ]; then
         log "Keeping existing config ${ENV_FILE}"
         reconcile_encryption_key "$ENV_FILE"
+        reconcile_web_names "$ENV_FILE"
+        warn_kept_flags "$ENV_FILE"
     else
         log "Writing ${ENV_FILE}"
         encryption_key="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
@@ -960,13 +1101,7 @@ main() {
     fi
     echo "  config: ${ENV_FILE}, data: ${DATA_DIR}"
     echo
-    echo "First run: open http://${lan_ip:-localhost}:${API_PORT}/register"
-    if [ -n "$lan_ip" ]; then
-        echo "(or http://localhost:${API_PORT}/register on this machine) and create"
-        echo "the admin account."
-    else
-        echo "and create the admin account."
-    fi
+    render_first_run "$ENV_FILE" "$lan_ip"
 }
 
 main "$@"

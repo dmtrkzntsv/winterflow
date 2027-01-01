@@ -43,7 +43,7 @@ assert_contains "piped install announces non-interactive defaults" "$src" "using
 assert_contains "piped --purge refuses to default to yes" "$src" "refusing to purge without a terminal to confirm on"
 
 out_pipe="$(cat "$INSTALL_SH" | bash -s -- --dry-run 2>&1)" || fail "piped dry-run exits 0" "exit $?"
-assert_contains "piped: env file rendered" "$out_pipe" "API_PORT=8080"
+assert_contains "piped: env file rendered" "$out_pipe" "WEB_PORT=8080"
 assert_contains "piped: unit rendered" "$out_pipe" "User=winterflow"
 
 out_pipe_help="$(cat "$INSTALL_SH" | bash -s -- --help 2>&1)" || fail "piped --help exits 0" "exit $?"
@@ -112,7 +112,7 @@ assert_contains "--help documents the service user prompt" "$(bash "$INSTALL_SH"
 out="$(bash "$INSTALL_SH" --dry-run --port 9090 --cpu-quota 250 --memory-max 1G 2>&1)" \
     || fail "dry-run exits 0" "exit $?"
 
-assert_contains "env: api port applied" "$out" "API_PORT=9090"
+assert_contains "env: web port applied" "$out" "WEB_PORT=9090"
 assert_contains "env: sqlite database" "$out" "DATABASE_URL=sqlite:///var/lib/winterflow/winterflow.sqlite"
 assert_contains "env: encryption key placeholder (not generated in dry-run)" "$out" "ENCRYPTION_KEY=<generated-at-install-time>"
 assert_not_contains "env: no legacy JWT_SECRET" "$out" "JWT_SECRET"
@@ -170,7 +170,9 @@ assert_not_contains "unit: never runs as root" "$out" "User=root"
 # --- Dry run defaults ---------------------------------------------------------
 
 out_default="$(bash "$INSTALL_SH" --dry-run 2>&1)" || fail "default dry-run exits 0" "exit $?"
-assert_contains "default port 8080" "$out_default" "API_PORT=8080"
+assert_contains "default port 8080" "$out_default" "WEB_PORT=8080"
+assert_not_contains "default: no old port name" "$out_default" "API_PORT"
+assert_not_contains "default: every interface, no address line" "$out_default" "LISTEN_ADDR"
 # Default memory cap = half of RAM, clamped to 512M..2G (sized to the box:
 # Raspberry Pi-class boards get a real cap, big hosts don't over-reserve).
 mem_kb="$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)"
@@ -256,6 +258,119 @@ else
 fi
 rm -rf "$mig_tmp"
 assert_contains "rerun reconciles a kept env file" "$(cat "$INSTALL_SH")" 'reconcile_encryption_key "$ENV_FILE"'
+
+# --- Web port and address -----------------------------------------------------
+
+assert_contains "--help documents --listen" "$help_out" "--listen ADDR"
+assert_contains "--help: --listen defaults to all interfaces" "$help_out" "all interfaces"
+
+for a in 127.0.0.1 0.0.0.0 192.168.1.10 255.255.255.255 :: ::1 fe80::1 2001:DB8::a:1 1:2:3:4:5:6:7:8 1:2:3:4:5:6:7:: ::ffff:10.0.0.1; do
+    o="$(bash "$INSTALL_SH" --dry-run --listen "$a" 2>&1)" || fail "--listen $a accepted" "exit $?: $o"
+    [ "$(grep -xF "WEB_LISTEN_ADDR=$a" <<<"$o")" ] && pass "--listen $a written" || fail "--listen $a written" "$(grep LISTEN <<<"$o")"
+    assert_not_contains "--listen $a: no old name" "$o" "API_LISTEN_ADDR"
+done
+for a in "" localhost example.com 256.1.1.1 999.9.9.9 1.2.3 1.2.3.4.5 01.2.3.4 1.2.3.4:80 '[::1]' 127.0.0.1/8 ' 127.0.0.1' '127.0.0.1 ' \
+    : ::: 1::2::3 :1:2:3:4:5:6:7 1:2:3:4:5:6:7: 1:2:3:4:5:6:7 1:2:3:4:5:6:7:8:9 1:2:3:4:5:6:7::8 12345::1 fe80::1%eth0 ::1.2.3 1.2.3.4::1 \
+    ::g $'127.0.0.1\nLD_PRELOAD=/x' $'::1\nLD_PRELOAD=/x' '$(id)' '*'; do
+    o="$(bash "$INSTALL_SH" --dry-run --listen "$a" 2>&1)" && fail "--listen $(printf %q "$a") refused" "exit 0" || pass "--listen $(printf %q "$a") refused"
+    assert_contains "--listen $(printf %q "$a"): says why" "$o" "--listen needs"
+    assert_not_contains "--listen $(printf %q "$a"): nothing rendered" "$o" "###"
+done
+
+# A pinned release may know only the old names, so it gets both.
+port_comment="# read only by releases before the WEB_PORT rename; safe to remove after upgrading"
+listen_comment="# read only by releases before the WEB_LISTEN_ADDR rename; safe to remove after upgrading"
+o="$(bash "$INSTALL_SH" --dry-run --version v0.1.0 --port 9090 --listen 127.0.0.1 2>&1)"
+[[ "$o" == *$'\nWEB_PORT=9090\n'"$port_comment"$'\nAPI_PORT=9090\n'* ]] \
+    && pass "pinned: both port names, same value" || fail "pinned: both port names, same value" "$o"
+grep -xqF "WEB_LISTEN_ADDR=127.0.0.1" <<<"$o" && grep -xqF "API_LISTEN_ADDR=127.0.0.1" <<<"$o" \
+    && pass "pinned: both address names, same value" || fail "pinned: both address names, same value" "$o"
+o="$(bash "$INSTALL_SH" --dry-run --version v0.1.0 2>&1)"
+assert_not_contains "pinned without --listen: no address line" "$o" "LISTEN_ADDR"
+
+# A rerun renames the lines of a kept file. On its own, as above: the real
+# rerun path needs root.
+web_tmp="$(mktemp -d)"
+eval "$(awk '$0 == "# --- shared: web-port-names ---" {on=1} on {print} on && $0 == "# --- end shared ---" {on=0}' "$INSTALL_SH")"
+for fn in rename_env_line reconcile_web_names render_first_run warn_kept_flags; do
+    eval "$(sed -n "/^${fn}() {\$/,/^}\$/p" "$INSTALL_SH")"
+done
+if declare -F web_env_value render_web_env rename_env_line reconcile_web_names render_first_run warn_kept_flags >/dev/null; then
+    log() { :; }; warn() { echo "warning: $*" >&2; }; die() { echo "die: $*" >&2; return 1; }
+    # renamed NAME VERSION CONTENT WANT: the file after a run, and after another.
+    renamed() {
+        local f="$web_tmp/web.env" got
+        printf '%s\n' "$3" > "$f"
+        RELEASE_VERSION="$2" reconcile_web_names "$f" 2>"$web_tmp/warn"
+        got="$(cat "$f")"
+        [ "$got" = "$4" ] && pass "web names: $1" || fail "web names: $1" "$got"
+        RELEASE_VERSION="$2" reconcile_web_names "$f" 2>"$web_tmp/warn2"
+        [ "$(cat "$f")" = "$4" ] && [ ! -s "$web_tmp/warn2" ] && pass "web names: $1, again" \
+            || fail "web names: $1, again" "$(cat "$f" "$web_tmp/warn2")"
+    }
+    old=$'# mine: API_PORT stays\nLOG_LEVEL=info\nAPI_PORT=9000\nWEB_URL=http://localhost:9000\nAPI_LISTEN_ADDR=127.0.0.1\nX=a\\b $c'
+    new="$(sed 's/^API_PORT=/WEB_PORT=/; s/^API_LISTEN_ADDR=/WEB_LISTEN_ADDR=/' <<<"$old")"
+    both="$(awk -v p="$port_comment" -v l="$listen_comment" '{ print }
+        /^WEB_PORT=/ { print p; print "API_PORT=9000" }
+        /^WEB_LISTEN_ADDR=/ { print l; print "API_LISTEN_ADDR=127.0.0.1" }' <<<"$new")"
+    renamed "old names renamed in place, the rest kept" "" "$old" "$new"
+    renamed "a current file is unchanged" "" "$new" "$new"
+    renamed "pinned writes both" v0.1.0 "$old" "$both"
+    renamed "pinned over new names only adds the old" v0.1.0 "$new" "$both"
+    renamed "unpinned drops the old" "" "$both" "$new"
+    renamed "neither name adds nothing" v0.1.0 "A=1" "A=1"
+    renamed "an empty new name takes the old" "" $'WEB_PORT=\nAPI_PORT=9000' "WEB_PORT=9000"
+    renamed "a quoted empty new name takes the old" "" $'WEB_PORT=""\nAPI_PORT=9000' "WEB_PORT=9000"
+    renamed "an empty address stays empty" "" "API_LISTEN_ADDR=" "WEB_LISTEN_ADDR="
+    [ ! -s "$web_tmp/warn" ] && pass "web names: nothing to warn about" || fail "web names: nothing to warn about" "$(cat "$web_tmp/warn")"
+    renamed "different values, the new one wins" "" $'API_PORT=9000\nWEB_PORT=9001' "WEB_PORT=9001"
+    assert_contains "web names: different values are said" "$(cat "$web_tmp/warn")" "WEB_PORT is kept"
+    renamed "pinned, different values, both get the new one" v0.1.0 $'WEB_PORT=9001\nAPI_PORT=9000' \
+        "$(printf 'WEB_PORT=9001\n%s\nAPI_PORT=9001' "$port_comment")"
+    assert_contains "web names: pinned, different values are said" "$(cat "$web_tmp/warn")" "WEB_PORT is kept"
+
+    printf 'API_PORT=9000\n' > "$web_tmp/mode.env"; chmod 640 "$web_tmp/mode.env"
+    before="$(stat -c '%a %u %g %i' "$web_tmp/mode.env")"
+    RELEASE_VERSION="" reconcile_web_names "$web_tmp/mode.env"
+    [ "$(stat -c '%a %u %g %i' "$web_tmp/mode.env")" = "$before" ] && pass "web names: mode and owner kept" \
+        || fail "web names: mode and owner kept" "$(stat -c '%a %u %g %i' "$web_tmp/mode.env")"
+    [ -z "$(ls "$web_tmp" | grep 'env\.')" ] && pass "web names: no temp file left" || fail "web names: no temp file left" "$(ls "$web_tmp")"
+
+    # The final address is the file's: a kept file ignores --port.
+    # first CONTENT [LAN_IP] -> what the installer says last.
+    first() { printf '%s\n' "$1" > "$web_tmp/first.env"; WEB_PORT=7777 render_first_run "$web_tmp/first.env" "${2-192.168.1.5}"; }
+    assert_contains "first run: old names only" "$(first API_PORT=9000)" "http://192.168.1.5:9000/register"
+    assert_contains "first run: old names only, this machine" "$(first API_PORT=9000)" "http://localhost:9000/register"
+    assert_contains "first run: new name wins" "$(first $'WEB_PORT=9001\nAPI_PORT=9000')" "http://192.168.1.5:9001/register"
+    assert_contains "first run: quoted value" "$(first 'WEB_PORT="9001"')" "http://192.168.1.5:9001/register"
+    assert_contains "first run: no port line" "$(first A=1)" "http://192.168.1.5:8080/register"
+    assert_contains "first run: unusable port" "$(first WEB_PORT=abc)" "http://192.168.1.5:8080/register"
+    assert_contains "first run: no LAN address" "$(first WEB_PORT=9000 "")" "http://localhost:9000/register"
+    assert_contains "first run: wildcard address" "$(first $'WEB_PORT=9000\nWEB_LISTEN_ADDR=0.0.0.0')" "http://192.168.1.5:9000/register"
+    o="$(first $'API_PORT=9000\nAPI_LISTEN_ADDR=127.0.0.1')"
+    assert_contains "first run: loopback" "$o" "http://127.0.0.1:9000/register"
+    assert_contains "first run: loopback, only from here" "$o" "on this machine"
+    assert_not_contains "first run: loopback, no LAN address" "$o" "192.168.1.5"
+    assert_contains "first run: IPv6 loopback" "$(first WEB_LISTEN_ADDR=::1)" "http://[::1]:8080/register"
+    o="$(first WEB_LISTEN_ADDR=10.0.0.9)"
+    assert_contains "first run: one address" "$o" "http://10.0.0.9:8080/register"
+    assert_not_contains "first run: one address, not localhost" "$o" "localhost"
+    o="$(first WEB_PORT=0)"
+    assert_contains "first run: switched off" "$o" "WEB_PORT=0"
+    assert_not_contains "first run: switched off, no address" "$o" "http://"
+
+    # --port and --listen don't change a kept file; the run says so.
+    o="$(WEB_PORT=9090 PORT_EXPLICIT=1 WEB_LISTEN_ADDR=127.0.0.1 warn_kept_flags /etc/x.env 2>&1)"
+    assert_contains "kept file: --port is not applied" "$o" "--port 9090 is not applied"
+    assert_contains "kept file: --listen is not applied" "$o" "--listen 127.0.0.1 is not applied"
+    o="$(WEB_PORT=8080 PORT_EXPLICIT=0 WEB_LISTEN_ADDR="" warn_kept_flags /etc/x.env 2>&1)"
+    [ -z "$o" ] && pass "kept file: nothing said without the flags" || fail "kept file: nothing said without the flags" "$o"
+else
+    fail "web names: helpers found" "not defined in $INSTALL_SH"
+fi
+rm -rf "$web_tmp"
+assert_contains "rerun renames the web names" "$src" 'reconcile_web_names "$ENV_FILE"'
+assert_contains "the final address comes from the env file" "$src" 'render_first_run "$ENV_FILE"'
 
 # --- the Cloudflare tunnel connector ------------------------------------------
 

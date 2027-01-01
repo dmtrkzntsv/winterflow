@@ -378,7 +378,6 @@ func (r *Repository) sweepStorage(ctx context.Context, st store.Store, days int)
 	if err != nil {
 		return err
 	}
-	// A folder is swept only when its app is known not to be here.
 	if err := r.CheckAppsFolder(); err != nil {
 		return err
 	}
@@ -400,6 +399,14 @@ func (r *Repository) sweepStorage(ctx context.Context, st store.Store, days int)
 			} else {
 				left++
 			}
+		}
+		// A folder is swept only when its app is known not to be here, and
+		// the apps' disk may have gone since the last one.
+		if err := r.CheckAppsFolder(); err != nil {
+			return errors.Join(append(errs, err)...)
+		}
+		if r.appExists(f.appID) {
+			continue
 		}
 		if err := deleteKeys(ctx, st, old); err != nil {
 			errs = append(errs, fmt.Errorf("app %s: %w", f.appID, err))

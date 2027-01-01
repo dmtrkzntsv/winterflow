@@ -290,14 +290,18 @@ type PlannedBackup struct {
 	recipe.EffectiveBackup
 }
 
+// ErrNoBackupPlan: the apps folder itself could not be read, which says
+// nothing about any app.
+var ErrNoBackupPlan = errors.New("the apps folder can't be read")
+
 // BackupPlan reads every app's effective backups (file reads only: the
 // scheduler calls it when something changed, never on a timer). An app
-// whose backups can't be read is left out and named in the error;
-// ErrAppsFolderMissing says nothing about any app.
+// whose backups can't be read is left out and named in the error; one that is
+// ErrNoBackupPlan says nothing about any app.
 func (r *Repository) BackupPlan() ([]PlannedBackup, error) {
 	entries, err := r.appFolders()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrNoBackupPlan, err)
 	}
 	var (
 		out      []PlannedBackup

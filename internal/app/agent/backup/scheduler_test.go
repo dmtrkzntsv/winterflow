@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1458,15 +1459,16 @@ func TestRunEndNudgesTheStatusReporterOnce(t *testing.T) {
 	}
 }
 
-// lostEngine has lost its apps folder while lost is set.
+// lostEngine can't read its apps folder (err) while lost is set.
 type lostEngine struct {
 	*fakeEngine
 	lost atomic.Bool
+	err  error
 }
 
 func (e *lostEngine) BackupPlan() ([]dockercompose.PlannedBackup, error) {
 	if e.lost.Load() {
-		return nil, dockercompose.ErrAppsFolderMissing
+		return nil, fmt.Errorf("%w: %w", dockercompose.ErrNoBackupPlan, e.err)
 	}
 	return e.fakeEngine.BackupPlan()
 }
@@ -1474,7 +1476,13 @@ func (e *lostEngine) BackupPlan() ([]dockercompose.PlannedBackup, error) {
 // Without the apps folder nothing runs and nothing recorded is dropped; a
 // Reload once it is back goes on from there.
 func TestLostAppsFolderKeepsTheState(t *testing.T) {
-	e := &lostEngine{fakeEngine: newEngine(planned("app-1", "db", recipe.TypeSQLite, true, "5m"))}
+	for name, err := range map[string]error{"missing": dockercompose.ErrAppsFolderMissing, "unreadable": syscall.EIO} {
+		t.Run(name, func(t *testing.T) { lostAppsFolderKeepsTheState(t, err) })
+	}
+}
+
+func lostAppsFolderKeepsTheState(t *testing.T, err error) {
+	e := &lostEngine{err: err, fakeEngine: newEngine(planned("app-1", "db", recipe.TypeSQLite, true, "5m"))}
 	s, clock := startOn(t, e, t.TempDir())
 	idle(t, clock)
 	s.mu.Lock()

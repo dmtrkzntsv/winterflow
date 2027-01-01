@@ -466,7 +466,7 @@ func (r *Repository) ListApps(ctx context.Context) (apps []model.App, unreadable
 		dir := r.appDataDir(appID)
 		_, raw, err := r.readAppConfig(dir)
 		if errors.Is(err, fs.ErrNotExist) {
-			if _, herr := gitHead(dir); herr != nil {
+			if _, herr := gitHead(dir); noCommit(herr) {
 				continue // never committed: no app (yet), e.g. a clone in progress
 			}
 		}

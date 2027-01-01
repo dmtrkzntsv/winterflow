@@ -115,7 +115,9 @@ func (r *Repository) OnAppsFolderBack(fn func()) {
 // first mark's id gets a new one, in both, so the folder it may be mounted
 // over, marked when it was all there was, is told from it. The folder's own
 // comes first: the first mark alone would turn a server without apps into one
-// whose disk is gone. Only a folder known to be the apps' is marked (see
+// whose disk is gone. A first mark that can't be replaced gives the folder its
+// id instead: two ids would read as a lost disk once the last app is deleted.
+// Only a folder known to be the apps' is marked (see
 // knownGood). Where a mark can't be written the server works as without them.
 func (r *Repository) markAppsFolderLocked(f appsfolder.Folder) {
 	firstPath := appsfolder.FirstMarkPath(r.cfg)
@@ -132,12 +134,18 @@ func (r *Repository) markAppsFolderLocked(f appsfolder.Folder) {
 		_, _ = rand.Read(b[:])
 		id = hex.EncodeToString(b[:])
 	}
+	writeOwn := func(id string) error {
+		return fsutil.WriteFile(filepath.Join(r.cfg.GetAppsDataDir(), appsfolder.MarkName), []byte(id+"\n"), 0o644)
+	}
 	var err error
 	if own != id {
-		err = fsutil.WriteFile(filepath.Join(r.cfg.GetAppsDataDir(), appsfolder.MarkName), []byte(id+"\n"), 0o644)
+		err = writeOwn(id)
 	}
 	if err == nil && first != id {
 		err = fsutil.WriteFileAtomic(firstPath, []byte(id+"\n"), 0o644, ".apps-folder-*")
+		if err != nil && first != "" {
+			err = writeOwn(first)
+		}
 	}
 	if err != nil {
 		r.folder.markFailed = true

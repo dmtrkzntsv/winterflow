@@ -116,6 +116,12 @@ func gitHead(dir string) (string, error) {
 	return head.Hash().String(), nil
 }
 
+// noCommit reports whether err, from gitHead, says that the folder has
+// no repository or no commit yet, rather than that it could not be read.
+func noCommit(err error) bool {
+	return errors.Is(err, git.ErrRepositoryNotExists) || errors.Is(err, plumbing.ErrReferenceNotFound)
+}
+
 // gitLog returns the app's history, newest first.
 func gitLog(dir string) ([]commitInfo, error) {
 	repo, err := git.PlainOpen(dir)

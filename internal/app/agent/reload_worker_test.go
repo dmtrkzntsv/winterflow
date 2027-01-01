@@ -28,6 +28,7 @@ type fakeReloader struct {
 	skip     map[string]bool
 	stopped  map[string]bool
 	gone     map[string]bool
+	lost     error // the apps folder can't be read
 	lookups  int
 	block    chan struct{}
 	started  chan string
@@ -41,6 +42,12 @@ func (f *fakeReloader) AppExists(appID string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return !f.gone[appID]
+}
+
+func (f *fakeReloader) CheckAppsFolder() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lost
 }
 
 func (f *fakeReloader) ReloadCandidates(ctx context.Context, req command.ReloadVarsRequest) ([]string, error) {
@@ -438,5 +445,27 @@ func TestReloadWorkerEndsWaitsOnForgetFailureAndStop(t *testing.T) {
 	cancel()
 	if o := awaitReload(t, waiting); !errors.Is(o.Err, context.Canceled) {
 		t.Fatalf("stopped = %+v", o)
+	}
+}
+
+// While the apps folder can't be read no app is known to be gone: a waited
+// one hears the error, alone or merged into a bulk batch.
+func TestReloadWorkerWithoutTheAppsFolder(t *testing.T) {
+	lost := errors.New("the folder is missing")
+	for name, bulk := range map[string]bool{"alone": false, "in a bulk batch": true} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeReloader{gone: map[string]bool{"a": true}, lost: lost}
+			w := NewReloadWorker(f, func(bus.EventKind, []byte) error { return nil }, testLog())
+			if bulk {
+				w.Enqueue(command.ReloadVarsRequest{Names: []string{"X"}})
+			}
+			ch := w.EnqueueApp("a")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go w.Run(ctx)
+			if o := awaitReload(t, ch); o.Skipped || !errors.Is(o.Err, lost) {
+				t.Fatalf("outcome = %+v", o)
+			}
+		})
 	}
 }

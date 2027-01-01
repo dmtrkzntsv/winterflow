@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	git "github.com/go-git/go-git/v5"
+
 	"winterflow/internal/domain/command"
 )
 
@@ -507,5 +509,137 @@ func TestNoCommandRecreatesTheAppsFolder(t *testing.T) {
 	}
 	if _, err := r.SaveApp(ctx, exposePayload("app-1", exposeCompose, "")); !errors.Is(err, ErrAppsFolderMissing) {
 		t.Fatalf("save: %v", err)
+	}
+}
+
+// With the first mark there but no longer replaceable, the folder gets that
+// mark's id: a new one would leave two ids, and the server in the error state
+// once its last app is deleted.
+func TestFolderTakesTheFirstMarkThatCannotBeReplaced(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may write anywhere")
+	}
+	for name, spoil := range map[string]func(mark string) error{
+		"gone":      os.Remove,
+		"another's": func(mark string) error { return os.WriteFile(mark, []byte("another"), 0o644) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newTestRepo(t)
+			recordCompose(r)
+			mustSave(t, r, "app-1", exposeCompose, "")
+			want, _ := readMarkFiles(t, r)
+			if err := spoil(filepath.Join(r.cfg.GetAppsDataDir(), ".mark")); err != nil {
+				t.Fatal(err)
+			}
+			certs := r.cfg.GetHubCertDir()
+			if err := os.Chmod(certs, 0o555); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(certs, 0o755) })
+			r = restart(r)
+			if beside, inside := readMarkFiles(t, r); beside != want || inside != want {
+				t.Fatalf("marks = %q and %q, want %q", beside, inside, want)
+			}
+			if err := r.removeAppDir("app-1"); err != nil {
+				t.Fatal(err)
+			}
+			if apps, _, err := r.ListApps(context.Background()); err != nil || len(apps) != 0 {
+				t.Fatalf("list without the last app = %v %v", apps, err)
+			}
+		})
+	}
+}
+
+// The data folder is made as before the epoch was kept in it.
+func TestDataFolderMode(t *testing.T) {
+	root := t.TempDir()
+	like := filepath.Join(root, "like")
+	if err := os.Mkdir(like, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.Stat(like)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := filepath.Join(root, "data")
+	t.Setenv("AGENT_DATA_DIR", data)
+	t.Setenv("HUB_CERT_DIR", t.TempDir())
+	newTestRepoIn(t)
+	got, err := os.Stat(data)
+	if err != nil || got.Mode() != want.Mode() {
+		t.Fatalf("data folder = %v %v, want %v", got.Mode(), err, want.Mode())
+	}
+}
+
+// An app without a configuration whose repository does not read may have one.
+func TestListAppsNamesAnUnreadableRepository(t *testing.T) {
+	r := newTestRepo(t)
+	mustSave(t, r, "app-1", exposeCompose, "")
+	dir := r.appDataDir("app-1")
+	if err := os.Remove(filepath.Join(dir, configRel)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".git", "config"), []byte("[core\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A first save in progress: a repository without a commit.
+	fresh := r.appDataDir("app-new")
+	if err := os.Mkdir(fresh, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.PlainInit(fresh, false); err != nil {
+		t.Fatal(err)
+	}
+	apps, unreadable, err := r.ListApps(context.Background())
+	if err != nil || len(apps) != 0 || !slices.Equal(unreadable, []string{"app-1"}) {
+		t.Fatalf("list = %v %v %v", apps, unreadable, err)
+	}
+}
+
+// Any error reading the folder, not only a missing one, says so.
+func TestBackupPlanOfAnUnreadableFolder(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may read anything")
+	}
+	r := newTestRepo(t)
+	dir := r.cfg.GetAppsDataDir()
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	if _, err := r.BackupPlan(); !errors.Is(err, ErrNoBackupPlan) || !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("plan: %v", err)
+	}
+}
+
+func TestReloadWithoutTheAppsFolder(t *testing.T) {
+	r := newTestRepo(t)
+	mustSave(t, r, "app-1", exposeCompose, "")
+	unmount(t, r)
+	if _, skipped, err := r.ReloadSharedVars(context.Background(), "app-1"); skipped || !errors.Is(err, ErrAppsFolderMissing) {
+		t.Fatalf("reload: skipped %v, %v", skipped, err)
+	}
+}
+
+// The apps' disk goes away while a sweep runs: nothing more is deleted.
+func TestSweepStopsWhenTheAppsFolderGoes(t *testing.T) {
+	b := newBackupRepo(t)
+	old := b.clock.Add(-300 * 24 * time.Hour)
+	for _, app := range []string{"gone-1", "gone-2"} {
+		putObject(t, b.disk, app+"/.deleted", `{"deleted_at":"`+old.Format(time.RFC3339)+`"}`, old)
+		putObject(t, b.disk, app+"/db/x.bin", "x", old)
+	}
+	deleted := b.fail(failingStore{failDelete: func(keys []string) error {
+		if keys[0] == "gone-1/.deleted" { // the first folder is done
+			unmount(t, b.Repository)
+		}
+		return nil
+	}})
+	problems := b.SweepDeleted(context.Background())
+	if len(problems) != 1 || !strings.Contains(problems[0], ErrAppsFolderMissing.Error()) {
+		t.Fatalf("problems = %v", problems)
+	}
+	if !slices.Equal(*deleted, []string{"gone-1/db/x.bin", "gone-1/.deleted"}) {
+		t.Fatalf("deleted = %v", *deleted)
 	}
 }

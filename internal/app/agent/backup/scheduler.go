@@ -488,7 +488,7 @@ func (s *Scheduler) refresh() {
 	now := s.clock.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if errors.Is(err, dockercompose.ErrAppsFolderMissing) {
+	if errors.Is(err, dockercompose.ErrNoBackupPlan) {
 		// Nothing can run, and no app in the plan says nothing about the
 		// apps. Whoever sees the folder back calls Reload.
 		s.plan = nil

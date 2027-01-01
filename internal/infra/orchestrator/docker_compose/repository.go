@@ -260,6 +260,10 @@ func NewRepository(cfg *config.ServerConfig, log *logger.Logger) *Repository {
 	r.runningProjects = r.composeProjectsUp
 	r.redeploy = r.deploy
 	r.index.changes = make(chan struct{}, 1)
+	// Before the epoch is kept in it: that write would make it 0700.
+	if err := os.MkdirAll(cfg.GetAgentDataDir(), 0o755); err != nil {
+		log.Warn("create the data folder", "path", cfg.GetAgentDataDir(), "error", err)
+	}
 	r.index.rev.Epoch = nextIndexEpoch(filepath.Join(cfg.GetAgentDataDir(), "index-epoch"), time.Now(), log)
 	// The apps folder is made here only: a save never makes it again.
 	r.startAppsFolder()

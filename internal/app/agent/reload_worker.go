@@ -19,6 +19,8 @@ type Reloader interface {
 	ReloadCandidates(ctx context.Context, req command.ReloadVarsRequest) ([]string, error)
 	// AppExists reports whether the app is on this server (no fork).
 	AppExists(appID string) bool
+	// CheckAppsFolder is an error while AppExists can't tell.
+	CheckAppsFolder() error
 	// ReloadSharedVars reloads one app. skipped reports an app that was no
 	// longer running when its turn came: nothing was done, nothing failed.
 	ReloadSharedVars(ctx context.Context, appID string) (names []string, skipped bool, err error)
@@ -258,10 +260,20 @@ func (w *ReloadWorker) resolve(ctx context.Context, b reloadBatch) []string {
 		if w.r.AppExists(id) {
 			out = append(out, id)
 		} else {
-			deliver(w.takeWaiters(id), ReloadOutcome{Skipped: true})
+			deliver(w.takeWaiters(id), w.leftOut())
 		}
 	}
 	return out
+}
+
+// leftOut is the outcome of a waited app that is not picked: skipped, or the
+// error while the apps folder can't be read and nobody knows whether it is
+// there.
+func (w *ReloadWorker) leftOut() ReloadOutcome {
+	if err := w.r.CheckAppsFolder(); err != nil {
+		return ReloadOutcome{Err: err}
+	}
+	return ReloadOutcome{Skipped: true}
 }
 
 // candidates resolves a batch to app ids, in request order, without
@@ -305,7 +317,7 @@ func (w *ReloadWorker) candidates(ctx context.Context, b reloadBatch) []string {
 	// waited one is skipped.
 	for id := range b.apps {
 		if !seen[id] {
-			deliver(w.takeWaiters(id), ReloadOutcome{Skipped: true})
+			deliver(w.takeWaiters(id), w.leftOut())
 		}
 	}
 	return out

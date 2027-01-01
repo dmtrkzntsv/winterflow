@@ -241,6 +241,30 @@ func (r *Repository) forgetPorts(appID string) {
 	}
 }
 
+// reindexPorts has the index follow the app's config in dir again, after an
+// undone save. A port another app took meanwhile stays that app's.
+func (r *Repository) reindexPorts(appID, dir string) {
+	r.portMu.Lock()
+	defer r.portMu.Unlock()
+	if r.portIndex == nil {
+		return // read from the configs when it is needed
+	}
+	for host, o := range r.portIndex {
+		if o.appID == appID {
+			delete(r.portIndex, host)
+		}
+	}
+	ports, err := r.readPorts(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		r.log.Warn("undo a refused save: read ports", "dir", dir, "error", err)
+	}
+	for id, p := range ports {
+		if _, taken := r.portIndex[p.Host]; !taken {
+			r.portIndex[p.Host] = portOwner{appID: appID, entry: id}
+		}
+	}
+}
+
 // probeListen reports whether port is free on bind by listening there for
 // a moment: a program or a container's docker-proxy already holding it
 // makes it fail.

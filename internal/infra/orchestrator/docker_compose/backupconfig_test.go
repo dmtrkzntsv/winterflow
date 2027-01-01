@@ -52,11 +52,11 @@ x-winterflow:
 // saveConfig saves app appID with compose and the given config blob.
 func saveConfig(t *testing.T, r *Repository, appID, compose, config string) ([]string, error) {
 	t.Helper()
-	_, warnings, err := r.save(command.AppPayload{
+	_, warnings, err := r.save(command.SaveAppRequest{App: command.AppPayload{
 		AppID:  appID,
 		Config: []byte(config),
 		Files:  []command.ContentItem{{Name: "compose.yml", Content: []byte(compose)}},
-	}, "", true)
+	}})
 	return warnings, err
 }
 
@@ -148,10 +148,10 @@ func TestSaveRefusesInvalidBackups(t *testing.T) {
 	}
 	// A file the refused save added doesn't survive it (it would be loaded by
 	// the next deploy and committed by the next save).
-	_, _, err = r.save(command.AppPayload{AppID: "app-1", Config: []byte(plainConfig),
+	_, _, err = r.save(command.SaveAppRequest{App: command.AppPayload{AppID: "app-1", Config: []byte(plainConfig),
 		Files: []command.ContentItem{
 			{Name: "compose.yml", Content: []byte(backupCompose)},
-			{Name: "compose.override.yml", Content: []byte(strings.Replace(backupCompose, "volume: data", "volume: gone", 1))}}}, "", true)
+			{Name: "compose.override.yml", Content: []byte(strings.Replace(backupCompose, "volume: data", "volume: gone", 1))}}}})
 	if err == nil {
 		t.Fatal("an invalid override file was saved")
 	}
@@ -508,11 +508,11 @@ func TestSaveRefusedRepinsSource(t *testing.T) {
 	r := newTestRepo(t)
 	up, commit := newUpstream(t)
 	c1 := commit("compose.yml", backupCompose)
-	if _, _, err := r.save(sourcePayload(up, ""), "", true); err != nil {
+	if _, _, err := r.save(command.SaveAppRequest{App: sourcePayload(up, "")}); err != nil {
 		t.Fatal(err)
 	}
 	commit("compose.yml", strings.Replace(backupCompose, "volume: data", "volume: gone", 1))
-	if _, _, err := r.save(sourcePayload(up, ""), "", true); err == nil {
+	if _, _, err := r.save(command.SaveAppRequest{App: sourcePayload(up, "")}); err == nil {
 		t.Fatal("upstream with invalid backups was saved")
 	}
 	dir := r.appDataDir("git-app")

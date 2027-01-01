@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -103,6 +106,72 @@ const sourceSyncTimeout = 5 * time.Minute
 // that is there: source/ and its lock are as they were.
 var errSourceFetch = errors.New("fetch")
 
+// sourceError is a failed clone or fetch. Its text never quotes the
+// credentials of the repository's address, so the cause, which may, is only
+// in the text and not unwrapped.
+type sourceError struct {
+	text string
+	kind error // errSourceFetch, or nil
+}
+
+func (e *sourceError) Error() string { return e.text }
+func (e *sourceError) Unwrap() error { return e.kind }
+
+// newSourceError says what (clone or fetch) failed for the repository. go-git
+// and net/url quote the address and pieces of it in their errors.
+func newSourceError(what string, kind error, repoURL, token string, cause error) error {
+	userinfo, shown := splitUserinfo(repoURL)
+	e := &sourceError{text: what + " " + shown + ": ", kind: kind}
+	if _, err := url.Parse(repoURL); err != nil && strings.Contains(repoURL, "://") {
+		e.text += "the address is not a valid URL"
+		return e
+	}
+	text := strings.ReplaceAll(cause.Error(), repoURL, shown)
+	text = urlUserinfo.ReplaceAllString(text, "://")
+	secrets := []string{token}
+	if userinfo != "" {
+		user, password, _ := strings.Cut(userinfo, ":")
+		if password == "" && user != "git" { // a token in place of the user
+			password = user
+		}
+		plain, _ := url.PathUnescape(password)
+		secrets = append(secrets, password, plain)
+	}
+	for _, s := range secrets {
+		if s != "" {
+			text = strings.ReplaceAll(text, s, "***")
+		}
+	}
+	e.text += text
+	return e
+}
+
+// urlUserinfo is the credentials part of a URL within a text.
+var urlUserinfo = regexp.MustCompile(`://[^\s"']*@`)
+
+// redactedURL is a repository's address without its credentials: all up to
+// the last @, so a password that was not escaped goes too.
+func redactedURL(repoURL string) string {
+	_, shown := splitUserinfo(repoURL)
+	return shown
+}
+
+// splitUserinfo takes the credentials out of a repository's address; a path
+// on this server has none.
+func splitUserinfo(repoURL string) (userinfo, shown string) {
+	scheme, rest := "", repoURL
+	if i := strings.Index(repoURL, "://"); i >= 0 {
+		scheme, rest = repoURL[:i+3], repoURL[i+3:]
+	} else if strings.HasPrefix(repoURL, "/") || strings.HasPrefix(repoURL, ".") {
+		return "", repoURL
+	}
+	i := strings.LastIndex(rest, "@")
+	if i < 0 {
+		return "", repoURL
+	}
+	return rest[:i], scheme + rest[i+1:]
+}
+
 // allHeadsRefSpec fetches every branch; used only as a fallback when a pinned
 // commit isn't reachable from the configured branch alone.
 const allHeadsRefSpec = config.RefSpec("+refs/heads/*:refs/remotes/origin/*")
@@ -118,9 +187,11 @@ func branchRefSpec(branch string) config.RefSpec {
 
 // ensureSource makes {dir}/source a checkout of the upstream: cloned on first
 // use, fetched after. It checks out `pin` when given (rollback), else the
-// branch head, writes the lock, and returns the checked-out SHA. When the
-// worktree already sits at the target with the lock in place it returns
-// without touching anything — the poller must be free on the idle path.
+// branch head, writes the lock, and returns the checked-out SHA. A pin the
+// clone already has needs no network: after the repository's address was
+// changed, the earlier repository may be gone. When the worktree already sits
+// at the target with the lock in place it returns without touching anything —
+// the poller must be free on the idle path.
 func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSpec, token, pin string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, sourceSyncTimeout)
 	defer cancel()
@@ -146,17 +217,23 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 		}
 		repo, err = git.PlainCloneContext(ctx, srcDir, false, cloneOpts)
 		if err != nil {
-			return "", fmt.Errorf("clone %s: %w", spec.RepoURL, err)
+			return "", newSourceError("clone", nil, spec.RepoURL, token, err)
 		}
-	} else {
+	} else if pin == "" || !hasCommit(repo, pin) {
+		// From the configured address, which a save may have changed since
+		// the clone was made. A fetch that fails changes nothing here.
 		err = repo.FetchContext(ctx, &git.FetchOptions{
-			Auth:     auth,
-			Force:    true,
-			RefSpecs: []config.RefSpec{branchRefSpec(spec.Branch)},
+			RemoteURL: spec.RepoURL,
+			Auth:      auth,
+			Force:     true,
+			RefSpecs:  []config.RefSpec{branchRefSpec(spec.Branch)},
 		})
 		if err != nil && err != git.NoErrAlreadyUpToDate {
-			return "", fmt.Errorf("%w %s: %w", errSourceFetch, spec.RepoURL, err)
+			return "", newSourceError("fetch", errSourceFetch, spec.RepoURL, token, err)
 		}
+	}
+	if err := setOrigin(repo, spec.RepoURL); err != nil {
+		return "", fmt.Errorf("record the repository's address: %w", err)
 	}
 
 	target := pin
@@ -183,7 +260,7 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 	if err := wt.Checkout(&git.CheckoutOptions{Hash: plumbing.NewHash(target), Force: true}); err != nil {
 		// A pinned commit (rollback) can predate the branch-narrowed history —
 		// retry once after a full fetch of all branches.
-		ferr := repo.FetchContext(ctx, &git.FetchOptions{Auth: auth, Force: true, RefSpecs: []config.RefSpec{allHeadsRefSpec}})
+		ferr := repo.FetchContext(ctx, &git.FetchOptions{RemoteURL: spec.RepoURL, Auth: auth, Force: true, RefSpecs: []config.RefSpec{allHeadsRefSpec}})
 		if ferr != nil && ferr != git.NoErrAlreadyUpToDate {
 			return "", fmt.Errorf("checkout %s: %w", target, err)
 		}
@@ -196,6 +273,26 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 		return "", err
 	}
 	return target, nil
+}
+
+// hasCommit reports whether the clone has the commit.
+func hasCommit(repo *git.Repository, sha string) bool {
+	_, err := repo.CommitObject(plumbing.NewHash(sha))
+	return err == nil
+}
+
+// setOrigin keeps the clone's own remote at the address it is fetched from.
+func setOrigin(repo *git.Repository, repoURL string) error {
+	cfg, err := repo.Config()
+	if err != nil {
+		return err
+	}
+	origin := cfg.Remotes[git.DefaultRemoteName]
+	if origin == nil || slices.Equal(origin.URLs, []string{repoURL}) {
+		return nil
+	}
+	origin.URLs = []string{repoURL}
+	return repo.SetConfig(cfg)
 }
 
 // sourceTokenPlaintext decrypts the stored repo token; empty when absent or

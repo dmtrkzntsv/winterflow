@@ -447,8 +447,18 @@ func TestLateEditOfDeletedApp(t *testing.T) {
 func TestCreateRetryAfterDelete(t *testing.T) {
 	r, _ := baseRepo(t)
 	saveOK(t, r, command.SaveAppRequest{App: filePayload("a"), Create: true, SaveID: save1})
+	var listedAtDown *bool
+	r.runCompose = func(context.Context, string, []string) error {
+		ids, _ := r.readDeletedApps()
+		listed := slices.Contains(ids, "app-1")
+		listedAtDown = &listed
+		return nil
+	}
 	if _, err := r.DeleteApp(context.Background(), "app-1", false, false); err != nil {
 		t.Fatal(err)
+	}
+	if listedAtDown == nil || !*listedAtDown {
+		t.Fatal("the app was stopped for its deletion before its id was kept")
 	}
 	info, err := os.Stat(r.deletedAppsPath())
 	if err != nil || info.Mode().Perm() != 0o600 {
@@ -701,5 +711,201 @@ func TestGitSaveOffline(t *testing.T) {
 	}
 	if headOf(t, r, "git-app") != head {
 		t.Fatal("a refused save was committed")
+	}
+}
+
+// A delete that overtakes the create: the app's folder was never made.
+func TestCreateAfterDeleteOfMissingApp(t *testing.T) {
+	r, _ := baseRepo(t)
+	if _, err := r.DeleteApp(context.Background(), "app-1", false, false); err != nil {
+		t.Fatal(err)
+	}
+	wantErr(t, "late create", checkedSave(r, command.SaveAppRequest{App: filePayload("a"), Create: true, SaveID: save1}), goneText)
+	if r.appExists("app-1") {
+		t.Fatal("the app was made")
+	}
+}
+
+// A retry that is refused before its commit changes nothing, so the next one,
+// which names it, is still the same editor's.
+func TestRetryAfterRefusedRetry(t *testing.T) {
+	up, commit := newUpstream(t)
+	commit("compose.yml", "services: {}\n")
+	invalid := filePayload("b")
+	invalid.Files[0].Content = []byte("services: {}\nx-winterflow: {nonsense: 1}\n")
+	pinned := exposePayload("app-1", exposeCompose, `"ports":{"app:8080/http":{"host":31005,"pinned":true}}`)
+	fetch := sourcePayload(up+"-gone", "")
+	fetch.AppID = "app-1"
+	for name, refused := range map[string]command.AppPayload{"invalid block": invalid, "taken pin": pinned, "failed fetch": fetch} {
+		for _, create := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, create %v", name, create), func(t *testing.T) {
+				r, fail := baseRepo(t)
+				other := exposePayload("other", exposeCompose, `"ports":{"app:8080/http":{"host":31005,"pinned":true}}`)
+				saveOK(t, r, command.SaveAppRequest{App: other})
+				in := command.SaveAppRequest{Create: create}
+				if !create {
+					saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
+					in.Base = baseOf(t, r, "app-1")
+				}
+				send := func(p command.AppPayload, id, after string) error {
+					in.App, in.SaveID, in.After = p, id, after
+					return checkedSave(r, in)
+				}
+				*fail = true
+				if err := send(filePayload("one"), save1, ""); err == nil {
+					t.Fatal("the deploy did not fail")
+				}
+				*fail = false
+				err := send(refused, save2, save1)
+				if err == nil || errors.Is(err, ErrStaleApp) || errors.Is(err, errAppCreated) {
+					t.Fatalf("second save: %v", err)
+				}
+				if err := send(filePayload("three"), save3, save2); err != nil {
+					t.Fatalf("third save: %v", err)
+				}
+				if got := textOf(t, r); got != "three" {
+					t.Fatalf("text = %q", got)
+				}
+			})
+		}
+	}
+}
+
+// Only a save accepted through after takes the record over: one with the
+// right base that is refused must not displace another editor's.
+func TestRefusedSaveKeepsAnotherEditorsRecord(t *testing.T) {
+	r, fail := baseRepo(t)
+	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
+	old := baseOf(t, r, "app-1")
+	*fail = true
+	if err := checkedSave(r, command.SaveAppRequest{App: filePayload("mine"), Base: old, SaveID: save1}); err == nil {
+		t.Fatal("the deploy did not fail")
+	}
+	*fail = false
+	bad := filePayload("x")
+	bad.Files[0].Content = []byte("services: {}\nx-winterflow: {nonsense: 1}\n")
+	if err := checkedSave(r, command.SaveAppRequest{App: bad, Base: baseOf(t, r, "app-1"), SaveID: "other-001"}); err == nil {
+		t.Fatal("an invalid block was saved")
+	}
+	saveOK(t, r, command.SaveAppRequest{App: filePayload("mine too"), Base: old, SaveID: save2, After: save1})
+}
+
+// The newer save put the content back, so the older one's base fits again.
+func TestDelayedOlderSaveRefusedAfterARevert(t *testing.T) {
+	r, _ := baseRepo(t)
+	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
+	old := baseOf(t, r, "app-1")
+	saveOK(t, r, command.SaveAppRequest{App: filePayload("a"), Base: old, SaveID: save2, After: save1})
+	if baseOf(t, r, "app-1") != old {
+		t.Fatal("the revert changed the base")
+	}
+	wantErr(t, "older", checkedSave(r, command.SaveAppRequest{App: filePayload("older"), Base: old, SaveID: save1}), command.StaleAppText)
+	wantErr(t, "older create", checkedSave(r, command.SaveAppRequest{App: filePayload("older"), Create: true, SaveID: save1}), createdText)
+	if got := textOf(t, r); got != "a" {
+		t.Fatalf("text = %q", got)
+	}
+}
+
+// A save that fails while it writes or commits leaves the app as it was, its
+// ports too.
+func TestFailedWriteIsUndone(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may write anywhere")
+	}
+	r, _ := baseRepo(t)
+	first := exposePayload("app-1", exposeCompose, `"ports":{"app:8080/http":{"host":31005,"pinned":true}}`)
+	saveOK(t, r, command.SaveAppRequest{App: first})
+	old, dir := baseOf(t, r, "app-1"), r.appDataDir("app-1")
+	next := exposePayload("app-1", exposeCompose, `"ports":{"app:8080/http":{"host":31006,"pinned":true}}`)
+
+	// A file below another file can't be written; the others are by then.
+	broken := next
+	broken.Files = append(slices.Clone(next.Files), command.ContentItem{Name: "compose.yml/x", Content: []byte("x")})
+	if err := checkedSave(r, command.SaveAppRequest{App: broken, Base: old, SaveID: save1}); err == nil || !strings.Contains(err.Error(), "write app store") {
+		t.Fatalf("err = %v", err)
+	}
+	if baseOf(t, r, "app-1") != old {
+		t.Fatal("a failed write changed the app")
+	}
+
+	objects := func(mode os.FileMode) {
+		_ = filepath.WalkDir(filepath.Join(dir, ".git", "objects"), func(path string, d fs.DirEntry, _ error) error {
+			if d.IsDir() {
+				return os.Chmod(path, mode)
+			}
+			return nil
+		})
+	}
+	objects(0o500)
+	t.Cleanup(func() { objects(0o700) })
+	if err := checkedSave(r, command.SaveAppRequest{App: next, Base: old, SaveID: save1}); err == nil || !strings.Contains(err.Error(), "commit") {
+		t.Fatalf("err = %v", err)
+	}
+	if baseOf(t, r, "app-1") != old {
+		t.Fatal("a failed commit changed the app")
+	}
+	if got := r.portIndex[31005]; got.appID != "app-1" || r.portIndex[31006].appID != "" {
+		t.Fatalf("port index: %v", r.portIndex)
+	}
+	objects(0o700)
+	saveOK(t, r, command.SaveAppRequest{App: next, Base: old, SaveID: save2, After: save1})
+	if r.portIndex[31006].appID != "app-1" {
+		t.Fatalf("port index: %v", r.portIndex)
+	}
+}
+
+// An app whose repository can't be read keeps its files, whatever failed.
+func TestUndoKeepsFilesItCannotCompare(t *testing.T) {
+	r, _ := baseRepo(t)
+	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
+	dir := r.appDataDir("app-1")
+	if err := os.WriteFile(filepath.Join(dir, ".git", "HEAD"), []byte("garbage"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.undoSave("app-1", dir, false, []string{configRel, "a.txt"})
+	for _, rel := range []string{configRel, "a.txt"} {
+		if _, err := os.Stat(filepath.Join(dir, rel)); err != nil {
+			t.Errorf("%s: %v", rel, err)
+		}
+	}
+}
+
+func TestGetAppGivesUpWhenBusy(t *testing.T) {
+	r, _ := baseRepo(t)
+	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
+	r.busyWait = 20 * time.Millisecond
+	unlock, err := r.lockApp(context.Background(), "app-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if _, err := r.GetApp(context.Background(), "app-1"); !errors.Is(err, ErrAppBusy) {
+		t.Fatalf("err = %v, want ErrAppBusy", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := r.GetApp(ctx, "app-1"); errors.Is(err, ErrAppBusy) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled: %v", err)
+	}
+}
+
+// A refused save that put a folder where the app has a file leaves the file.
+func TestUndoBringsBackAFileReplacedByAFolder(t *testing.T) {
+	r, _ := baseRepo(t)
+	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
+	old := baseOf(t, r, "app-1")
+	p := filePayload("b")
+	p.Files[0].Content = []byte("services: {}\nx-winterflow: {nonsense: 1}\n")
+	for i := range p.Files {
+		if p.Files[i].Name == "a.txt" {
+			p.Files[i].Name = "a.txt/b"
+		}
+	}
+	p.Config = []byte(strings.ReplaceAll(string(p.Config), "a.txt", "a.txt/b"))
+	if err := checkedSave(r, command.SaveAppRequest{App: p, Base: old}); err == nil {
+		t.Fatal("an invalid block was saved")
+	}
+	if got := textOf(t, r); got != "a" || baseOf(t, r, "app-1") != old {
+		t.Fatalf("text = %q", got)
 	}
 }

@@ -197,10 +197,6 @@ func (r *Repository) DeleteApp(ctx context.Context, appID string, deleteVolumes,
 	}
 	// Decided before anything is removed: sweep only an app this agent has.
 	exists := r.appExists(appID)
-	// Nor is anything of it removed while its id can't be kept (removeAppDir).
-	if _, err := r.readDeletedApps(); err != nil && exists {
-		return DeleteResult{}, err
-	}
 	res := DeleteResult{VolumesDeleted: deleteVolumes && exists, BackupsDeleted: deleteBackups && exists}
 	var backupStorages []string
 	appName := appID
@@ -218,6 +214,15 @@ func (r *Repository) DeleteApp(ctx context.Context, appID string, deleteVolumes,
 		}
 		appName = r.appName(r.appDataDir(appID), appID)
 	}
+	// On the list before anything goes, so nothing is removed while the id
+	// can't be kept, and a save that arrives late is refused also after a
+	// crash in between. An app that isn't here too: this delete may have
+	// overtaken the save that creates it.
+	id := filepath.Base(appID)
+	listed, err := r.addDeletedApp(id)
+	if err != nil {
+		return DeleteResult{}, err
+	}
 	// Its commands are stopped before its containers and volumes go; the
 	// registry is closed to it only once the delete went through
 	// (forgetApp).
@@ -234,7 +239,10 @@ func (r *Repository) DeleteApp(ctx context.Context, appID string, deleteVolumes,
 	if err := removeAppSymlink(r.cfg.GetAppsDir(), appID); err != nil {
 		r.log.Warn("delete: symlink removal failed, continuing", "app_id", appID, "error", err)
 	}
-	if err := r.removeAppDir(appID); err != nil {
+	if untouched, err := r.removeAppDir(appID); err != nil {
+		if untouched && listed {
+			r.dropDeletedApp(id) // the app is whole, and can be saved again
+		}
 		res.BackupsDeleted = false // nothing of the backups was touched
 		return res, fmt.Errorf("remove app dir: %w", err)
 	}
@@ -261,6 +269,9 @@ func (r *Repository) GetApp(ctx context.Context, appID string) (command.GetAppRe
 	defer cancel()
 	unlock, err := r.lockApp(waitCtx, appID)
 	if err != nil {
+		if ctx.Err() == nil {
+			err = appBusyError{appID: appID}
+		}
 		return resp, err
 	}
 	defer unlock()

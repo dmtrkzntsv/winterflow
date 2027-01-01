@@ -198,18 +198,26 @@ func (r *Repository) commitCount(appID, dir string) (int, error) {
 	return count, nil
 }
 
-// gitTracked reports whether commit hash has the file rel.
-func gitTracked(dir, hash, rel string) bool {
+// gitFiles are the files of commit hash.
+func gitFiles(dir, hash string) (map[string]bool, error) {
 	repo, err := git.PlainOpen(dir)
 	if err != nil {
-		return false
+		return nil, err
 	}
 	c, err := repo.CommitObject(plumbing.NewHash(hash))
 	if err != nil {
-		return false
+		return nil, err
 	}
-	_, err = c.File(filepath.ToSlash(rel))
-	return err == nil
+	files, err := c.Files()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	err = files.ForEach(func(f *object.File) error {
+		out[filepath.FromSlash(f.Name)] = true
+		return nil
+	})
+	return out, err
 }
 
 // gitRestore makes the worktree match the tree of the given commit: files in

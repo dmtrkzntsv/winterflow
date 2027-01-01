@@ -437,20 +437,13 @@ func (r *Repository) AppGone(appID string) bool {
 
 // removeAppDir removes an app's folder, announced (OnAppDelete) in one step
 // with it, so no report reads the app in between. It takes no context: the
-// app's containers are gone by then, whoever still waits for the delete.
-func (r *Repository) removeAppDir(appID string) error {
+// app's containers are gone by then, whoever still waits for the delete. With
+// an error, untouched says that nothing of the folder was removed.
+func (r *Repository) removeAppDir(appID string) (untouched bool, err error) {
 	unlock, _ := r.lockApp(context.Background(), appID)
 	defer unlock()
 	dir := r.appDataDir(appID)
 	git := filepath.Join(dir, ".git")
-	// On the list before anything goes: a save that arrives late must be
-	// refused also after a crash in between.
-	id, added := filepath.Base(appID), false
-	if _, err := os.Stat(dir); err == nil {
-		if added, err = r.addDeletedApp(id); err != nil {
-			return err
-		}
-	}
 	history := countEntries(git)
 	defer r.IndexChanged() // also when only a part could be removed
 	if r.onAppDelete != nil {
@@ -459,12 +452,9 @@ func (r *Repository) removeAppDir(appID string) error {
 	// The history goes first: an app that has one but no configuration is
 	// listed as unreadable, and a delete cut short must not leave that.
 	if err := os.RemoveAll(git); err != nil {
-		if added && countEntries(git) == history {
-			r.dropDeletedApp(id) // nothing was removed: the app is whole
-		}
-		return err
+		return countEntries(git) == history, err
 	}
-	return os.RemoveAll(dir)
+	return false, os.RemoveAll(dir)
 }
 
 // countEntries counts the files and folders in dir, itself included.

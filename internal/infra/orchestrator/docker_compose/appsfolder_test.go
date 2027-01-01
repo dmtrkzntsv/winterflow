@@ -286,7 +286,7 @@ func TestListAppsAfterAPartialDelete(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
-			if err := r.removeAppDir("app-1"); err == nil {
+			if _, err := r.removeAppDir("app-1"); err == nil {
 				t.Fatal("the delete went through")
 			}
 			apps, unreadable, err := r.ListApps(context.Background())
@@ -540,7 +540,7 @@ func TestFolderTakesTheFirstMarkThatCannotBeReplaced(t *testing.T) {
 			if beside, inside := readMarkFiles(t, r); beside != want || inside != want {
 				t.Fatalf("marks = %q and %q, want %q", beside, inside, want)
 			}
-			if err := r.removeAppDir("app-1"); err != nil {
+			if _, err := r.removeAppDir("app-1"); err != nil {
 				t.Fatal(err)
 			}
 			if apps, _, err := r.ListApps(context.Background()); err != nil || len(apps) != 0 {

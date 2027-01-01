@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"winterflow/internal/domain/command"
@@ -43,7 +44,7 @@ func (r *Repository) SaveAppResult(ctx context.Context, app command.AppPayload, 
 // operation lock for the whole run (check, save and compose up), giving up
 // after the busy wait.
 func (r *Repository) SaveAppChecked(ctx context.Context, in command.SaveAppRequest) (string, []string, error) {
-	app, draft := in.App, in.Draft
+	app := in.App
 	unlock, err := r.lockForMutation(ctx, app.AppID)
 	if err != nil {
 		return "", nil, err
@@ -54,15 +55,19 @@ func (r *Repository) SaveAppChecked(ctx context.Context, in command.SaveAppReque
 		return "", nil, err
 	}
 	defer end()
-	if err := r.checkSave(in); err != nil {
+	viaAfter, err := r.checkSave(in)
+	if err != nil {
 		return "", nil, err
 	}
-	hash, warnings, err := r.save(app, in.SaveID, !draft)
+	hash, warnings, err := r.save(in)
 	if err != nil {
+		if viaAfter {
+			r.keepLastSave(in)
+		}
 		return hash, warnings, err
 	}
 	r.appCommitted()
-	if draft {
+	if in.Draft {
 		return hash, warnings, nil
 	}
 	if err := r.composeUp(ctx, app.AppID); err != nil {
@@ -99,22 +104,23 @@ func (r *Repository) markDeployed(appID, sha string) {
 // commit, materialize secrets and shared variables, and fix the symlink.
 // Split out so the full persistence path is testable without Docker.
 func (r *Repository) saveWithoutDeploy(app command.AppPayload) (string, error) {
-	hash, _, err := r.save(app, "", true)
+	hash, _, err := r.save(command.SaveAppRequest{App: app})
 	return hash, err
 }
 
 // save is saveWithoutDeploy with the warnings of the save: backup settings
 // dropped because the compose file no longer has their backup, a source that
-// could not be fetched. saveID is recorded once the save is committed, so
-// its editor can correct it when what follows fails. forDeploy
-// also renders the shared variables: a draft deploys nothing, so its shared
-// files (and stale flag) stay as deployed.
+// could not be fetched. The save is recorded once it is committed
+// (recordSave), so its editor can correct it when what follows fails. Shared
+// variables are rendered too, but not for a draft: it deploys nothing, so its
+// shared files (and stale flag) stay as deployed.
 //
 // A git-sourced app's upstream is synced first, before the app's lock is
 // taken (the clone or fetch can take minutes and must not hold up the other
 // writers of the app's files); the files are then written and committed in one
 // step under it.
-func (r *Repository) save(app command.AppPayload, saveID string, forDeploy bool) (string, []string, error) {
+func (r *Repository) save(in command.SaveAppRequest) (string, []string, error) {
+	app := in.App
 	// The pins the save carries: without a ports key, the stored ones stay.
 	pins, pinsSent, err := model.ParsePorts(app.Config)
 	if err != nil {
@@ -164,8 +170,17 @@ func (r *Repository) save(app command.AppPayload, saveID string, forDeploy bool)
 	// From here on a list can show the save, one that fails too: refused it
 	// is undone, and one that fails after its commit stays.
 	defer r.IndexChanged()
+	undo := func() {
+		restoreSource := r.undoSave(app.AppID, dir, created, savedPaths(app))
+		unlock()
+		locked = false
+		if restoreSource {
+			r.restoreSource(app.AppID, dir)
+		}
+	}
 	store, err := r.writeAppStore(dir, app)
 	if err != nil {
+		undo()
 		return "", nil, fmt.Errorf("write app store: %w", err)
 	}
 
@@ -178,12 +193,7 @@ func (r *Repository) save(app command.AppPayload, saveID string, forDeploy bool)
 		err = r.applyExpose(app.AppID, dir, app.Config, spec, prevPorts, pins)
 	}
 	if err != nil {
-		restoreSource := r.undoSave(dir, created, savedPaths(app))
-		unlock()
-		locked = false
-		if restoreSource {
-			r.restoreSource(app.AppID, dir)
-		}
+		undo()
 		return "", nil, err
 	}
 	if sourceWarning != "" {
@@ -193,11 +203,12 @@ func (r *Repository) save(app command.AppPayload, saveID string, forDeploy bool)
 	name := r.appName(dir, app.AppID)
 	hash, err := gitCommitAll(dir, "save "+name)
 	if err != nil {
+		undo()
 		return "", nil, fmt.Errorf("commit: %w", err)
 	}
-	r.recordSave(app.AppID, dir, saveID)
+	r.recordSave(dir, in)
 
-	if forDeploy {
+	if !in.Draft {
 		err = r.materializeForDeploy(dir, store)
 	} else if err = r.materializeSecrets(dir, store); err != nil {
 		err = fmt.Errorf("materialize secrets: %w", err)
@@ -275,7 +286,7 @@ func (r *Repository) syncSourceForSave(dir string, app command.AppPayload, spec 
 	}
 	r.log.Warn("source fetch failed, saving with the commit on the server", "app_id", app.AppID, "sha", lock.SHA, "error", err)
 	return fmt.Sprintf("The repository could not be fetched, so the app was saved with the commit already on the server (%.8s). %s",
-		lock.SHA, command.ExternalSentence("The error was", strings.ReplaceAll(err.Error(), spec.RepoURL, "the repository"))), nil
+		lock.SHA, command.ExternalSentence("The error was", strings.ReplaceAll(err.Error(), redactedURL(spec.RepoURL), "the repository"))), nil
 }
 
 // restoreSource puts source/ back at the commit the app's lock (restored by
@@ -317,32 +328,56 @@ func savedPaths(app command.AppPayload) []string {
 // the files the save wrote (written) that the last commit doesn't have are
 // removed. A folder this save created (created) is removed whole, so no
 // half-saved app is ever listed; a folder that existed before (even without
-// a commit yet) only loses what the save wrote. It reports whether a
+// a commit yet) only loses what the save wrote. One whose last commit can't
+// be read is left as it is: nothing says which files were there before. The
+// app's ports in the index follow its restored config. It reports whether a
 // git-sourced app's source/ is to go back to the restored lock
 // (restoreSource, which is network work: the caller does it once it has
 // released the app's lock), since the save moved it to the new upstream head.
-func (r *Repository) undoSave(dir string, created bool, written []string) (restoreSource bool) {
+func (r *Repository) undoSave(appID, dir string, created bool, written []string) (restoreSource bool) {
+	defer r.reindexPorts(appID, dir)
 	if created {
 		if err := os.RemoveAll(dir); err != nil {
 			r.log.Warn("undo a refused save", "dir", dir, "error", err)
 		}
 		return false
 	}
-	head, headErr := gitHead(dir)
-	if headErr == nil {
-		if err := gitRestore(dir, head); err != nil {
-			r.log.Warn("undo a refused save", "dir", dir, "error", err)
-		}
+	head, err := gitHead(dir)
+	committed := err == nil
+	tracked := map[string]bool{}
+	if committed {
+		tracked, err = gitFiles(dir, head)
+	} else if noCommit(err) {
+		err = nil
+	}
+	if err != nil {
+		r.log.Warn("a refused save could not be undone", "dir", dir, "error", err)
+		return false
 	}
 	for _, rel := range written {
-		if headErr == nil && gitTracked(dir, head, rel) {
+		if tracked[rel] {
 			continue
 		}
-		if err := os.Remove(filepath.Join(dir, rel)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			r.log.Warn("undo a refused save", "file", rel, "error", err)
+		paths := []string{rel}
+		// A tracked file the save replaced with a folder: the folder is in
+		// the way of restoring it.
+		if parent := filepath.Dir(rel); tracked[parent] {
+			paths = append(paths, parent)
+		}
+		for _, path := range paths {
+			if err := os.Remove(filepath.Join(dir, path)); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+				r.log.Warn("undo a refused save", "file", path, "error", err)
+			}
 		}
 	}
-	return headErr == nil
+	if !committed {
+		return false
+	}
+	if err := gitRestore(dir, head); err != nil {
+		r.log.Warn("undo a refused save", "dir", dir, "error", err)
+		return false
+	}
+	return true
 }
 
 // Revisions returns the app's git history (newest first) and the current HEAD.

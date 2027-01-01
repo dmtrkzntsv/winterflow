@@ -1,39 +1,31 @@
 package cli
 
 import (
-	"bytes"
 	"errors"
-	"io"
 	"io/fs"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 
-	"winterflow/internal/infra/db"
-	"winterflow/internal/infra/db/dbtest"
 	"winterflow/pkg/config"
 )
 
 // cleanEnv unsets what decides the mode and what an env file of these tests
-// sets, and points the installed service's files away from this machine's own.
+// sets, and points the installed service's file away from this machine's own.
 func cleanEnv(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{
 		"CLOUD_CONNECTED", "AGENT_DATA_DIR", "HUB_CERT_DIR", "DATABASE_URL", "AGENT_ID", "LOG_LEVEL",
 		"WEB_PORT", "API_PORT", "WEB_LISTEN_ADDR", "API_LISTEN_ADDR", "INGRESS_HTTP_PORT", "INGRESS_HTTPS_PORT",
-		"WF_TEST_FROM", "INVOCATION_ID", "SYSTEMD_EXEC_PID",
+		"WINTERFLOW_API_URL", "PGHOST", "WF_TEST_FROM", "INVOCATION_ID", "SYSTEMD_EXEC_PID",
 	} {
 		t.Setenv(name, "") // restores the value after the test
 		os.Unsetenv(name)
 	}
-	oldSystem, oldAgent, oldDir := systemEnvFile, agentEnvFile, serviceDir
-	t.Cleanup(func() { systemEnvFile, agentEnvFile, serviceDir = oldSystem, oldAgent, oldDir })
-	etc := t.TempDir()
-	systemEnvFile, agentEnvFile, serviceDir = filepath.Join(etc, "winterflow.env"), filepath.Join(etc, "agent.env"), t.TempDir()
+	oldSystem, oldDir := systemEnvFile, serviceDir
+	t.Cleanup(func() { systemEnvFile, serviceDir = oldSystem, oldDir })
+	systemEnvFile, serviceDir = filepath.Join(t.TempDir(), "winterflow.env"), t.TempDir()
 }
 
 func write(t *testing.T, path, content string) {
@@ -224,161 +216,10 @@ func TestEnvFile(t *testing.T) {
 	}
 }
 
-const inUseText = "Connecting a server that is already in use is not available yet.\n"
-
-func TestConnectRefusesStandaloneInUse(t *testing.T) {
-	// enroll itself stops at its missing flags, after the check.
-	const passed = "--cert-dir and --env-out are required"
-	app := func(t *testing.T, dir string) {
-		write(t, filepath.Join(dir, "apps-data", "a1", ".winterflow", "config.json"), "{}")
-	}
-	user := func(t *testing.T, _ string) {
-		url := dbtest.URL(t)
-		t.Setenv("DATABASE_URL", url)
-		d, err := db.Open(dbtest.Log, url)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer d.Shutdown()
-		dbtest.Exec(t, d, `INSERT INTO users (user_id, name) VALUES (?, 'A')`, dbtest.ID(1))
-	}
-	for _, tt := range []struct {
-		name    string
-		program Program
-		setup   func(t *testing.T, dir string)
-		args    []string
-		want    string
-	}{
-		{name: "new server", program: Winterflow, want: passed},
-		{name: "an app", program: Winterflow, setup: app, want: inUseText},
-		{name: "an app in the folder named", program: Winterflow, want: inUseText,
-			setup: func(t *testing.T, dir string) { app(t, filepath.Join(dir, "other")) },
-			args:  []string{"--data-dir", "other"}},
-		{name: "an app in the configured folder, another one named", program: Winterflow, setup: app, want: inUseText,
-			args: []string{"--data-dir", "other"}},
-		{name: "a data folder that can't be read", program: Winterflow, want: "already in use can't be checked",
-			setup: func(t *testing.T, dir string) {
-				write(t, filepath.Join(dir, "file"), "")
-				t.Setenv("AGENT_DATA_DIR", filepath.Join(dir, "file"))
-			}},
-		{name: "a named folder that can't be read", program: Winterflow, want: "already in use can't be checked",
-			setup: func(t *testing.T, dir string) { write(t, filepath.Join(dir, "file"), "") },
-			args:  []string{"--data-dir", "file"}},
-		{name: "another folder named", program: Winterflow, want: "DATABASE_URL", args: []string{"--data-dir", "other"}},
-		{name: "connected, another folder named", program: Winterflow, want: "DATABASE_URL",
-			setup: func(t *testing.T, dir string) { write(t, filepath.Join(dir, "hub.json"), "{}") },
-			args:  []string{"--data-dir", "other"}},
-		{name: "settings that say connected, another folder named with an app", program: Winterflow, want: inUseText,
-			setup: func(t *testing.T, dir string) {
-				app(t, filepath.Join(dir, "other"))
-				t.Setenv("CLOUD_CONNECTED", "true")
-			},
-			args: []string{"--data-dir", "other"}},
-		{name: "another folder named, connected itself", program: Winterflow, want: passed,
-			setup: func(t *testing.T, dir string) { write(t, filepath.Join(dir, "other", "hub.json"), "{}") },
-			args:  []string{"--data-dir", "other"}},
-		{name: "another folder and its database named", program: Winterflow, want: passed,
-			setup: func(t *testing.T, _ string) { t.Setenv("DATABASE_URL", dbtest.URL(t)) },
-			args:  []string{"--data-dir", "other"}},
-		{name: "another folder and its database with a user named", program: Winterflow, want: inUseText, setup: user,
-			args: []string{"--data-dir", "other"}},
-		{name: "an empty apps folder", program: Winterflow, want: passed,
-			setup: func(t *testing.T, dir string) {
-				if err := os.MkdirAll(filepath.Join(dir, "apps-data"), 0o755); err != nil {
-					t.Fatal(err)
-				}
-			}},
-		{name: "the apps' disk is not mounted", program: Winterflow, want: "The apps folder is missing",
-			setup: func(t *testing.T, dir string) { write(t, filepath.Join(dir, "apps-folder.mark"), "id\n") }},
-		{name: "a user", program: Winterflow, want: inUseText, setup: user},
-		{name: "a database without users", program: Winterflow, want: passed,
-			setup: func(t *testing.T, _ string) { t.Setenv("DATABASE_URL", dbtest.URL(t)) }},
-		{name: "an unreadable database", program: Winterflow, want: "can't be checked",
-			setup: func(t *testing.T, dir string) {
-				write(t, filepath.Join(dir, "winterflow.sqlite"), strings.Repeat("not a database ", 100))
-			}},
-		{name: "settings that can't be read", program: Winterflow, want: "settings file can't be read",
-			setup: func(t *testing.T, _ string) { write(t, filepath.Join(systemEnvFile, "x"), "") }},
-		{name: "in use, but connected", program: Winterflow, want: passed,
-			setup: func(t *testing.T, dir string) { app(t, dir); t.Setenv("CLOUD_CONNECTED", "true") }},
-		{name: "the agent", program: Agent, want: passed, setup: app},
-		{name: "a wrong flag", program: Winterflow, want: "flag provided but not defined", setup: app, args: []string{"--nope"}},
-	} {
-		for _, command := range []string{"connect", "enroll"} {
-			t.Run(tt.name+" "+command, func(t *testing.T) {
-				cleanEnv(t)
-				dir := t.TempDir()
-				t.Chdir(dir)
-				t.Setenv("AGENT_DATA_DIR", dir)
-				t.Setenv("HUB_CERT_DIR", dir)
-				if tt.setup != nil {
-					tt.setup(t, dir)
-				}
-				var stdout, stderr bytes.Buffer
-				if code := Main(tt.program, append([]string{command}, tt.args...), &stdout, &stderr); code != 1 {
-					t.Errorf("exit code %d, want 1", code)
-				}
-				if got := stderr.String(); !strings.Contains(got, tt.want) || tt.want == inUseText && got != inUseText {
-					t.Errorf("stderr = %q, want %q", got, tt.want)
-				}
-			})
-		}
-	}
-}
-
-// The env file of the installed service names the folders the check reads.
-func TestConnectReadsTheEnvFile(t *testing.T) {
-	cleanEnv(t)
-	t.Chdir(t.TempDir())
-	data := t.TempDir()
-	write(t, filepath.Join(data, "apps-data", "a1", ".winterflow", "config.json"), "{}")
-	write(t, systemEnvFile, "AGENT_DATA_DIR="+data+"\n")
-	var stderr bytes.Buffer
-	if code := Main(Winterflow, []string{"connect"}, &bytes.Buffer{}, &stderr); code != 1 || stderr.String() != inUseText {
-		t.Errorf("exit code %d, stderr %q", code, &stderr)
-	}
-}
-
-func TestRefusedConnectWritesNothing(t *testing.T) {
-	cleanEnv(t)
-	t.Chdir(t.TempDir())
-	api := httptest.NewServer(http.NotFoundHandler())
-	defer api.Close()
-	file := filepath.Join(t.TempDir(), "file")
-	write(t, file, "")
-	t.Setenv("AGENT_DATA_DIR", file)
-	certs := t.TempDir()
-	write(t, filepath.Join(certs, "agent.key"), "old")
-	var stderr bytes.Buffer
-	code := Main(Winterflow, []string{"connect", "--cert-dir", certs, "--env-out", filepath.Join(certs, "env"), "--url", api.URL}, io.Discard, &stderr)
-	if code != 1 || !strings.Contains(stderr.String(), "can't be checked") {
-		t.Errorf("exit code %d, stderr %q", code, &stderr)
-	}
-	if key, _ := os.ReadFile(filepath.Join(certs, "agent.key")); string(key) != "old" {
-		t.Error("agent.key was replaced")
-	}
-	if entries, _ := os.ReadDir(certs); len(entries) != 1 {
-		t.Errorf("files written: %v", entries)
-	}
-}
-
 const secret = "s3cretvalue"
 
 // brokenEnv is a line godotenv refuses with an error that quotes it.
 const brokenEnv = "WF_TEST_FROM=broken\nENCRYPTION KEY " + secret + "\n"
-
-func TestConnectHidesTheSettings(t *testing.T) {
-	cleanEnv(t)
-	t.Chdir(t.TempDir())
-	write(t, systemEnvFile, brokenEnv)
-	var stdout, stderr bytes.Buffer
-	if code := Main(Winterflow, []string{"connect"}, &stdout, &stderr); code != 1 {
-		t.Errorf("exit code %d, want 1", code)
-	}
-	if got := stdout.String() + stderr.String(); strings.Contains(got, secret) || !strings.Contains(got, systemEnvFile+" is not a valid settings file") {
-		t.Errorf("output = %q", got)
-	}
-}
 
 // asSystemdService makes the process look like the main process of a system
 // unit with the installer's env file.

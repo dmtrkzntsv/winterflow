@@ -133,17 +133,73 @@ func TestMoveNew(t *testing.T) {
 	if err := MoveNew(link, link+"2"); err != nil {
 		t.Errorf("a link: %v", err)
 	}
-	// A folder can't be linked, as no file can on some filesystems.
-	d := filepath.Join(dir, "d")
-	if err := os.Mkdir(d, 0o700); err != nil {
+}
+
+// Not every filesystem can rename without replacing, or has hard links.
+func TestMoveNewWithoutTheSystemsHelp(t *testing.T) {
+	oldMove, oldLink := moveNoReplace, link
+	t.Cleanup(func() { moveNoReplace, link = oldMove, oldLink })
+	refused := func(string, string) error { return syscall.EINVAL }
+	dir := t.TempDir()
+	from, to := filepath.Join(dir, "from"), filepath.Join(dir, "to")
+	check := func(name string, wantErr error, atFrom, atTo string) {
+		t.Helper()
+		if err := os.WriteFile(from, []byte("new"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := MoveNew(from, to); !errors.Is(err, wantErr) {
+			t.Errorf("%s: err = %v, want %v", name, err, wantErr)
+		}
+		a, _ := os.ReadFile(from)
+		b, _ := os.ReadFile(to)
+		if string(a) != atFrom || string(b) != atTo {
+			t.Errorf("%s: from %q, to %q", name, a, b)
+		}
+	}
+	moveNoReplace = refused
+	check("links only", nil, "", "new")
+	check("links only, onto a file", fs.ErrExist, "new", "new")
+	_ = os.Remove(to)
+	link = func(string, string) error {
+		// Somebody makes the file just then.
+		if err := os.WriteFile(to, []byte("theirs"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return syscall.EPERM
+	}
+	check("neither", syscall.EPERM, "new", "theirs")
+}
+
+func TestRewrite(t *testing.T) {
+	dir := t.TempDir()
+	path, link := filepath.Join(dir, "file"), filepath.Join(dir, "link")
+	if err := errors.Join(os.WriteFile(path, []byte("a"), 0o600), os.Chmod(path, 0o640), os.Symlink(path, link)); err != nil {
 		t.Fatal(err)
 	}
-	if err := MoveNew(d, b); !errors.Is(err, fs.ErrExist) {
-		t.Errorf("without links, onto a file: %v", err)
+	add := func(raw []byte) ([]byte, error) { return append(slices.Clone(raw), 'b'), nil }
+	check := func(name, want string, err error, wantErr bool) {
+		t.Helper()
+		raw, _ := os.ReadFile(path)
+		fi, statErr := os.Stat(path)
+		if (err != nil) != wantErr || string(raw) != want || statErr != nil || fi.Mode().Perm() != 0o640 {
+			t.Errorf("%s: %v, content %q, %v", name, err, raw, fi.Mode())
+		}
+		if entries, _ := os.ReadDir(dir); len(entries) != 2 {
+			t.Errorf("%s: left behind: %v", name, entries)
+		}
 	}
-	if err := MoveNew(d, d+"2"); err != nil {
-		t.Errorf("without links: %v", err)
-	}
+	check("only checked", "a", CheckRewrite(path, add), false)
+	check("written", "ab", Rewrite(path, add), false)
+	check("a link", "ab", Rewrite(link, add), true)
+	check("a link, only checked", "ab", CheckRewrite(link, add), true)
+	refuse := func([]byte) ([]byte, error) { return nil, errors.New("no") }
+	check("refused", "ab", CheckRewrite(path, refuse), true)
+	chown := fchown
+	t.Cleanup(func() { fchown = chown })
+	fchown = func(*os.File, int, int) error { return syscall.EPERM }
+	check("the owner can't be kept", "ab", CheckRewrite(path, add), true)
+	same := func(raw []byte) ([]byte, error) { return raw, nil }
+	check("nothing to change", "ab", CheckRewrite(path, same), false)
 }
 
 func TestMatchOwner(t *testing.T) {

@@ -4,6 +4,7 @@
 package fsutil
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -82,25 +83,29 @@ func CheckWritable(dir string) error {
 	return os.Remove(f.Name())
 }
 
+// Variables for the tests: what MoveNew tries, in this order.
+var (
+	moveNoReplace = renameNoReplace
+	link          = os.Link
+)
+
 // MoveNew renames a file to a name nothing has, and answers fs.ErrExist when
-// something does: unlike a rename it never replaces a file.
+// something does: unlike a rename it never replaces a file, also not one that
+// is made meanwhile. Where the system can't promise that it is an error.
 func MoveNew(from, to string) error {
-	err := os.Link(from, to)
-	if errors.Is(err, fs.ErrExist) {
+	err := moveNoReplace(from, to)
+	if err == nil || errors.Is(err, fs.ErrExist) {
 		return err
 	}
-	if err == nil {
-		if err := os.Remove(from); err != nil {
-			_ = os.Remove(to)
-			return err
-		}
-		return nil
+	// Some filesystems can't do that, others have no hard links.
+	if err := link(from, to); err != nil {
+		return err
 	}
-	// Some filesystems have no hard links.
-	if _, err := os.Lstat(to); err == nil {
-		return &fs.PathError{Op: "rename", Path: to, Err: fs.ErrExist}
+	if err := os.Remove(from); err != nil {
+		_ = os.Remove(to)
+		return err
 	}
-	return os.Rename(from, to)
+	return nil
 }
 
 // Variables for the tests, which don't run as root.
@@ -153,8 +158,10 @@ func MkdirAll(dir string, perm os.FileMode) error {
 
 // OpenRegular opens a file for reading, and nothing else: no link is followed
 // and no pipe waited for.
-func OpenRegular(path string) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+func OpenRegular(path string) (*os.File, error) { return openRegular(path, os.O_RDONLY) }
+
+func openRegular(path string, mode int) (*os.File, error) {
+	f, err := os.OpenFile(path, mode|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -190,27 +197,59 @@ func Absent(path string) error {
 // Rewrite replaces the content of the file at path by what edit makes of it,
 // and keeps its owner and mode. It follows no link.
 func Rewrite(path string, edit func([]byte) ([]byte, error)) error {
-	old, err := OpenRegular(path)
-	if err != nil {
+	tmp, err := rewritten(path, edit)
+	if err != nil || tmp == "" {
 		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	SyncDir(filepath.Dir(path))
+	return nil
+}
+
+// CheckRewrite is Rewrite without its last step: it reports why that would
+// fail and changes nothing.
+func CheckRewrite(path string, edit func([]byte) ([]byte, error)) error {
+	tmp, err := rewritten(path, edit)
+	if err != nil || tmp == "" {
+		return err
+	}
+	return os.Remove(tmp)
+}
+
+// rewritten makes the file that Rewrite puts in place of the one at path, and
+// answers its name, "" when edit changes nothing.
+func rewritten(path string, edit func([]byte) ([]byte, error)) (string, error) {
+	old, err := openRegular(path, os.O_RDONLY)
+	if err != nil {
+		return "", err
 	}
 	defer old.Close()
 	fi, err := old.Stat()
 	if err != nil {
-		return err
+		return "", err
 	}
-	raw, err := io.ReadAll(old)
-	if err == nil {
-		raw, err = edit(raw)
-	}
+	was, err := io.ReadAll(old)
 	if err != nil {
-		return err
+		return "", err
 	}
+	raw, err := edit(was)
+	if err != nil || bytes.Equal(raw, was) {
+		return "", err
+	}
+	// A file made immutable can't be replaced either.
+	w, err := openRegular(path, os.O_WRONLY)
+	if err != nil {
+		return "", err
+	}
+	w.Close()
 	f, err := os.CreateTemp(filepath.Dir(path), ".rewrite-*")
 	if err != nil {
-		return err
+		return "", err
 	}
-	err = commit(f, path, func(f *os.File) error {
+	err = fillSynced(f, func(f *os.File) error {
 		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
 			if err := fchown(f, int(st.Uid), int(st.Gid)); err != nil {
 				return err
@@ -224,20 +263,15 @@ func Rewrite(path string, edit func([]byte) ([]byte, error)) error {
 	})
 	if err != nil {
 		_ = os.Remove(f.Name())
+		return "", err
 	}
-	return err
+	return f.Name(), nil
 }
 
 // commit fills the open temp file f, fsyncs and closes it, renames it to
 // path and fsyncs path's folder. The caller removes f on an error.
 func commit(f *os.File, path string, fill func(*os.File) error) error {
-	err := fill(f)
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
+	err := fillSynced(f, fill)
 	if err == nil {
 		err = os.Rename(f.Name(), path)
 	}
@@ -246,6 +280,18 @@ func commit(f *os.File, path string, fill func(*os.File) error) error {
 	}
 	SyncDir(filepath.Dir(path))
 	return nil
+}
+
+// fillSynced fills the open temp file f, fsyncs and closes it.
+func fillSynced(f *os.File, fill func(*os.File) error) error {
+	err := fill(f)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // SyncDir fsyncs a folder so the renames and removals in it are durable.

@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -286,13 +287,6 @@ func TestEnrollAlreadyEnrolled(t *testing.T) {
 	}
 }
 
-func TestEnrollRejectsHTTPURL(t *testing.T) {
-	var out bytes.Buffer
-	if code, err := run(context.Background(), opts("http://api.example.com", t.TempDir(), &out)); code != ExitError || err == nil {
-		t.Fatalf("code=%d err=%v", code, err)
-	}
-}
-
 func TestEnrollTransientErrorRetries(t *testing.T) {
 	s := &script{t: t, statuses: []string{"claimed"}, fail502: 1}
 	srv := httptest.NewServer(s.handler())
@@ -304,10 +298,31 @@ func TestEnrollTransientErrorRetries(t *testing.T) {
 	}
 }
 
-func TestMainRequiresFlags(t *testing.T) {
-	var o, e bytes.Buffer
-	if Main(nil, t.TempDir(), &o, &e) != ExitError {
-		t.Fatal("want error")
+func TestParse(t *testing.T) {
+	folders := []string{"--cert-dir", "c", "--data-dir", "d", "--env-out", "e"}
+	for _, tt := range []struct {
+		args         []string
+		fromSettings bool
+		want         string // the error; "" for none
+	}{
+		{args: folders},
+		{args: folders[:4], want: "--env-out are required"},
+		{args: folders[2:], want: "required"},
+		{args: slices.Concat(folders[:2], folders[4:]), want: "required"},
+		{args: append([]string{"--env-file", "f"}, folders...), want: "not defined"},
+		{args: append([]string{"--url", "http://api.example.com"}, folders...), want: "must be https"},
+		{args: append([]string{"x"}, folders...), want: "unexpected argument"},
+		{args: []string{"--help"}, want: "new-key"}, // installers look for it before they let a release enroll
+		{fromSettings: true},
+		{args: []string{"--env-file", "f"}, fromSettings: true},
+		{args: []string{"--env-file", ""}, fromSettings: true, want: "no file named"},
+		{args: []string{"now", "--env-file", "f"}, fromSettings: true, want: "unexpected argument"},
+	} {
+		var stderr bytes.Buffer
+		_, err := Parse(tt.args, tt.fromSettings, &stderr)
+		if (err == nil) != (tt.want == "") || !strings.Contains(stderr.String(), tt.want) || err == nil && stderr.Len() > 0 {
+			t.Errorf("%q, settings %v: %v\n%s", tt.args, tt.fromSettings, err, &stderr)
+		}
 	}
 }
 

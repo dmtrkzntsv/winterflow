@@ -28,6 +28,7 @@ import (
 
 	grpcagent "winterflow/internal/infra/transport/grpc/agent"
 	"winterflow/pkg/cert"
+	"winterflow/pkg/config"
 	"winterflow/pkg/fsutil"
 )
 
@@ -39,13 +40,17 @@ const (
 	ExitAlreadyEnrolled = 3
 )
 
-const defaultURL = "https://api.winterflow.dev"
+// PollEvery is how often Run asks whether the code was claimed. A variable for
+// the tests.
+var PollEvery = 3 * time.Second
 
 // maxTransient bounds consecutive transient failures of one call.
 const maxTransient = 40
 
 type options struct {
-	url, certDir, envOut, hostname string
+	url, certDir, hostname string
+	// envOut receives the agent's environment lines, "" for nowhere.
+	envOut string
 	// dataDir is the agent's AGENT_DATA_DIR: hub.json (the hub and the
 	// trusted hub certificates) goes there, which also says that the server
 	// is connected.
@@ -61,23 +66,66 @@ type options struct {
 	out       io.Writer
 }
 
-// Main runs the subcommand and returns the process exit code. dataDir is the
-// agent's data directory when args name none.
-func Main(args []string, dataDir string, stdout, stderr io.Writer) int {
-	o := options{}
-	fs := newFlags(&o, stderr)
-	if err := fs.Parse(args); err != nil {
-		return ExitError
+// Command is one command line of enroll or connect.
+type Command struct {
+	URL, CertDir, DataDir string
+	// EnvFile is the settings file to take the folders from, "" for the one
+	// that is found.
+	EnvFile string
+
+	o options
+}
+
+// Parse reads the command line of a program whose settings file names the
+// folders (fromSettings), or of one that must be given them. An error, which
+// --help is too, has been written to stderr.
+func Parse(args []string, fromSettings bool, stderr io.Writer) (Command, error) {
+	var c Command
+	fs := flag.NewFlagSet("enroll", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	host, _ := os.Hostname()
+	folder, envOut := " (required)", " (required)"
+	if fromSettings {
+		folder, envOut = " (default, and only choice: the one in the settings file)", ""
+		fs.Func("env-file", "the settings `file` of the service to connect (default: the installed service's, or ./.env)", func(v string) error {
+			if v == "" { // an unset variable in a script
+				return errors.New("no file named")
+			}
+			c.EnvFile = v
+			return nil
+		})
 	}
-	if o.certDir == "" || o.envOut == "" {
-		fmt.Fprintln(stderr, "enroll: --cert-dir and --env-out are required")
-		return ExitError
+	fs.StringVar(&c.URL, "url", config.DefaultWinterflowAPIURL, "Winterflow API URL")
+	fs.StringVar(&c.CertDir, "cert-dir", "", "directory for agent.key, agent.crt and ca.crt"+folder)
+	fs.StringVar(&c.DataDir, "data-dir", "", "the agent's data directory (AGENT_DATA_DIR), receiving hub.json"+folder)
+	fs.StringVar(&c.o.envOut, "env-out", "", "file receiving the agent's environment lines"+envOut)
+	fs.StringVar(&c.o.hostname, "hostname", host, "name shown next to the code")
+	fs.BoolVar(&c.o.newKey, "new-key", false, "make a new agent.key: the secrets stored on this server can't be read any more; the old key is kept as agent.key.old-<time>")
+	fs.BoolVar(&c.o.yes, "yes", false, "don't ask before --new-key makes the new key")
+	err := fs.Parse(args)
+	if err != nil {
+		return c, err
 	}
-	if o.dataDir == "" {
-		o.dataDir = dataDir
+	switch {
+	case fs.NArg() > 0: // the flags after it were not read
+		err = fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	case !fromSettings && (c.CertDir == "" || c.DataDir == "" || c.o.envOut == ""):
+		err = errors.New("--cert-dir, --data-dir and --env-out are required")
+	default:
+		c.URL, err = checkURL(c.URL)
 	}
+	if err != nil {
+		fmt.Fprintln(stderr, "enroll:", err)
+	}
+	return c, err
+}
+
+// Run enrolls and returns the process exit code.
+func (c Command) Run(stdout, stderr io.Writer) int {
+	o := c.o
+	o.url, o.certDir, o.dataDir = c.URL, c.CertDir, c.DataDir
 	o.out, o.in, o.terminal = stdout, os.Stdin, term.IsTerminal(int(os.Stdin.Fd()))
-	o.pollEvery = 3 * time.Second
+	o.pollEvery = PollEvery
 	o.sleep = ctxSleep
 	o.backoff = func(n int) time.Duration {
 		d := time.Duration(1<<min(n, 5)) * time.Second
@@ -90,28 +138,6 @@ func Main(args []string, dataDir string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "enroll:", err)
 	}
 	return code
-}
-
-func newFlags(o *options, stderr io.Writer) *flag.FlagSet {
-	fs := flag.NewFlagSet("enroll", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	host, _ := os.Hostname()
-	fs.StringVar(&o.url, "url", defaultURL, "Winterflow API URL")
-	fs.StringVar(&o.certDir, "cert-dir", "", "directory for agent.key, agent.crt and ca.crt (required)")
-	fs.StringVar(&o.envOut, "env-out", "", "file receiving the agent's environment lines (required)")
-	fs.StringVar(&o.hostname, "hostname", host, "name shown next to the code")
-	fs.StringVar(&o.dataDir, "data-dir", "", "the agent's data directory (AGENT_DATA_DIR), receiving hub.json (default: the configured one)")
-	fs.BoolVar(&o.newKey, "new-key", false, "make a new agent.key: the secrets stored on this server can't be read any more; the old key is kept as agent.key.old-<time>")
-	fs.BoolVar(&o.yes, "yes", false, "don't ask before --new-key makes the new key")
-	return fs
-}
-
-// Folders are the --cert-dir and the --data-dir that args give, "" for none.
-// An error means that Main would refuse args or only print its help.
-func Folders(args []string) (certDir, dataDir string, err error) {
-	o := options{}
-	err = newFlags(&o, io.Discard).Parse(args)
-	return o.certDir, o.dataDir, err
 }
 
 func checkURL(raw string) (string, error) {
@@ -137,10 +163,6 @@ func checkURL(raw string) (string, error) {
 }
 
 func run(ctx context.Context, o options) (int, error) {
-	base, err := checkURL(o.url)
-	if err != nil {
-		return ExitError, err
-	}
 	certPath := filepath.Join(o.certDir, "agent.crt")
 	// The certificate a standalone signed itself is no enrollment.
 	if _, err := os.Stat(certPath); err == nil && !cert.SelfSigned(certPath) {
@@ -162,8 +184,7 @@ func run(ctx context.Context, o options) (int, error) {
 	if err != nil {
 		return ExitError, err
 	}
-	o.url = base
-	c := newClient(base)
+	c := newClient(o.url)
 
 	var res codeResult
 	if err := withRetry(ctx, o, func() (err error) { res, err = c.start(ctx, csr, o.hostname); return }); err != nil {
@@ -279,12 +300,12 @@ func checkFolders(o options) error {
 	if err := fsutil.MkdirAll(o.certDir, 0o755); err != nil {
 		return err
 	}
-	for _, dir := range []string{o.certDir, filepath.Dir(o.envOut)} {
-		if err := fsutil.CheckWritable(dir); err != nil {
+	if o.envOut != "" {
+		if err := fsutil.CheckWritable(filepath.Dir(o.envOut)); err != nil {
 			return err
 		}
 	}
-	return nil
+	return fsutil.CheckWritable(o.certDir)
 }
 
 func store(o options, st statusResult, key agentKey) error {
@@ -319,9 +340,11 @@ func store(o options, st statusResult, key agentKey) error {
 	if err := writeFile(filepath.Join(o.certDir, "ca.crt"), []byte(st.CACertificate), 0o644); err != nil {
 		return err
 	}
-	env := fmt.Sprintf("HUB_HOST=%s\nHUB_PORT=%s\nAGENT_ID=%s\nWINTERFLOW_API_URL=%s\n", host, port, st.ServerID, strings.TrimRight(o.url, "/"))
-	if err := writeFile(o.envOut, []byte(env), 0o600); err != nil {
-		return err
+	env := fmt.Sprintf("HUB_HOST=%s\nHUB_PORT=%s\nAGENT_ID=%s\nWINTERFLOW_API_URL=%s\n", host, port, st.ServerID, o.url)
+	if o.envOut != "" {
+		if err := writeFile(o.envOut, []byte(env), 0o600); err != nil {
+			return err
+		}
 	}
 	// The hub and the certificates the API trusts for it (atomic, 0600),
 	// replacing any state of an earlier enrollment: the agent is pinned

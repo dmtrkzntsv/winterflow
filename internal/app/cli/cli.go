@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 
-	"winterflow/internal/app/agent/enroll"
 	backupcli "winterflow/internal/app/backup/cli"
 	"winterflow/pkg/version"
 )
@@ -40,7 +39,7 @@ Usage:
 
 Commands:
   serve     run the server%[2]s (flags: -env-file PATH)
-  connect   connect this server to Winterflow cloud (also: enroll)
+  connect   connect this server to Winterflow cloud (also: enroll; flags: %[1]s connect -help)
   version   print the build version
   help      show this help
 `
@@ -77,23 +76,10 @@ func dispatch(p Program, args []string, stdout, stderr io.Writer, serve func(Pro
 		// may read the config or make a logger before it.
 		return backupcli.Main(args, stdout, stderr)
 	case "connect", "enroll":
-		dataDir, ok := prepareConnect(p, args, stderr)
-		if !ok {
-			return 1
-		}
-		code := enroll.Main(args, dataDir, stdout, stderr)
 		if p.Connected {
-			return code
+			return enrollAgent(args, stdout, stderr)
 		}
-		// Enrolled already may mean that the last run ended before this.
-		done := code == enroll.ExitOK
-		if code == enroll.ExitAlreadyEnrolled {
-			done, _ = hasHubFile(dataDir)
-		}
-		if done {
-			noteConnected(dataDir, stdout, stderr)
-		}
-		return code
+		return connect(args, stdout, stderr)
 	case "version", "-v", "--version":
 		fmt.Fprintln(stdout, version.GetVersion())
 		return 0

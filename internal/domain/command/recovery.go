@@ -32,7 +32,7 @@ var errRecoveryID = errors.New("A recovery key's id must be 8 to 64 letters, dig
 type RecoveryKey struct {
 	ID        string    `json:"id"`
 	Label     string    `json:"label"`
-	MadeBy    string    `json:"made_by" description:"The email of the user who made it, or cli for one made on the server."`
+	MadeBy    string    `json:"made_by" description:"The email of the user who made it (the user id when the account has none), or cli for one made on the server."`
 	CreatedAt time.Time `json:"created_at"`
 	// UsedAt is when the key was last signed in with, nil when never.
 	UsedAt *time.Time `json:"used_at" description:"When somebody last signed in with it; null when nobody did."`

@@ -269,6 +269,61 @@ func TestRecoveryKeyNamesSudo(t *testing.T) {
 	}
 }
 
+// The command it names does what was asked for.
+func TestRecoveryKeySudoRepeatsTheFlags(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may do everything")
+	}
+	cleanEnv(t)
+	file := filepath.Join(t.TempDir(), "my server's.env")
+	connectedServer(t, file, "")
+	if err := os.Chmod(file, 0); err != nil {
+		t.Fatal(err)
+	}
+	quoted := "'" + strings.ReplaceAll(file, "'", `'\''`) + "'"
+	for _, tt := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--label", "$(id) x", "--env-file", file}, "sudo winterflow recovery-key --env-file " + quoted + " --label '$(id) x'\n"},
+		{[]string{"--label", "", "--env-file", file}, "sudo winterflow recovery-key --env-file " + quoted + " --label ''\n"},
+		{[]string{"list", "--env-file", file}, "sudo winterflow recovery-key --env-file " + quoted + " list\n"},
+		{[]string{"--env-file", file, "delete", "abc; ls"}, "sudo winterflow recovery-key --env-file " + quoted + " delete 'abc; ls'\n"},
+		{[]string{"--env-file", file, "delete", "--", "-abc"}, "sudo winterflow recovery-key --env-file " + quoted + " delete -- -abc\n"},
+	} {
+		if code, _, errs := recovery(t, Winterflow, tt.args...); code != 1 || !strings.HasSuffix(errs, tt.want) {
+			t.Errorf("%q: %d, %s\nwant %s", tt.args, code, errs, tt.want)
+		}
+	}
+}
+
+// A standalone's file may be left over from before the agent was installed.
+func TestRecoveryKeyNamesTheOtherFile(t *testing.T) {
+	cleanEnv(t)
+	write(t, systemEnvFile, "AGENT_DATA_DIR="+t.TempDir()+"\n")
+	hint := "--env-file " + agentEnvFile
+	if code, _, errs := recovery(t, Winterflow); code != 1 || strings.Contains(errs, hint) {
+		t.Errorf("without the agent's file: %d, %s", code, errs)
+	}
+	dir := connectedServer(t, agentEnvFile, "")
+	os.Unsetenv("AGENT_DATA_DIR")
+	code, _, errs := recovery(t, Winterflow)
+	if code != 1 || !strings.Contains(errs, "not connected") || !strings.Contains(errs, systemEnvFile) || !strings.Contains(errs, hint) {
+		t.Errorf("with it: %d, %s", code, errs)
+	}
+	os.Unsetenv("AGENT_DATA_DIR")
+	if code, _, errs := recovery(t, Winterflow, "--env-file", agentEnvFile); code != 0 {
+		t.Errorf("as told: %d, %s", code, errs)
+	}
+	if keys, err := recoverykeys.New(dir).List(); err != nil || len(keys) != 1 {
+		t.Errorf("keys = %+v, %v", keys, err)
+	}
+	os.Unsetenv("AGENT_DATA_DIR")
+	if _, _, errs := recovery(t, Winterflow, "--env-file", systemEnvFile); strings.Contains(errs, hint) {
+		t.Errorf("a file named on purpose: %s", errs)
+	}
+}
+
 func TestConsoleURL(t *testing.T) {
 	for addr, want := range map[string]string{
 		"127.0.0.1": "https://127.0.0.1:7000", "::1": "https://[::1]:7000", "box.example.test": "https://box.example.test:7000",

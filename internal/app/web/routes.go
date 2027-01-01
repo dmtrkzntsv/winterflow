@@ -208,6 +208,10 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		CommandDispatcher: d.CommandDispatcher, ServerSettings: d.ServerSettingsRepository,
 		Features: features, Log: d.Log,
 	})
+	var identities server.Identities
+	if d.SignIns != nil {
+		identities = d.SignIns
+	}
 	serversAPI := server.NewHandler(&server.Deps{
 		Logger:           d.Log,
 		ServerRepository: d.ServerRepository,
@@ -219,6 +223,7 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		Enrollment:       claimer,
 		Settings:         agentUC,
 		RecoveryKeys:     agentUC,
+		Identities:       identities,
 	})
 	monitoringAPI := monitoring.NewHandler(&monitoring.Deps{
 		Logger:      d.Log,

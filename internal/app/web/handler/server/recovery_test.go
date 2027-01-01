@@ -25,6 +25,16 @@ func (c credentials) GetCredentials(context.Context, string) (model.Credentials,
 	return model.Credentials{Email: c.email}, c.err
 }
 
+// identities are a user's linked provider accounts.
+type identities struct {
+	all []model.Identity
+	err error
+}
+
+func (i identities) Identities(context.Context, string) ([]model.Identity, error) {
+	return i.all, i.err
+}
+
 // failingDispatcher fails after the command may have gone out.
 type failingDispatcher struct{}
 
@@ -71,15 +81,30 @@ func TestRecoveryKeyRoutes(t *testing.T) {
 	if w := create(serverID); w.Code != http.StatusServiceUnavailable {
 		t.Errorf("no user lookup: %d %s", w.Code, w.Body)
 	}
+	noPassword := credentials{err: model.ErrorUserNotFound}
+	h.users, h.identities = noPassword, identities{err: errors.New("database is down")}
+	if w := create(serverID); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("no identity lookup: %d %s", w.Code, w.Body)
+	}
 	if len(d.all) != 0 {
 		t.Fatalf("%d refused commands were sent", len(d.all))
 	}
 
-	for want, users := range map[string]port.UserService{
-		"a@example.test": credentials{email: "a@example.test"},
-		userID:           credentials{err: model.ErrorUserNotFound}, // signs in through a provider only
+	cloudflare := model.Identity{Provider: model.ProviderCloudflare, Email: "cf@example.test"}
+	for _, tt := range []struct {
+		users  credentials
+		linked []model.Identity
+		want   string
+	}{
+		{credentials{email: "a@example.test"}, []model.Identity{{Provider: model.ProviderGoogle, Email: "g@example.test"}}, "a@example.test"},
+		// Cloudflare does not say whether an address is verified.
+		{noPassword, []model.Identity{cloudflare, {Provider: model.ProviderApple}, {Provider: model.ProviderGitHub, Email: "gh@example.test"}}, "gh@example.test"},
+		{noPassword, []model.Identity{{Provider: model.ProviderApple}, cloudflare}, "cf@example.test"},
+		{noPassword, []model.Identity{{Provider: model.ProviderApple}}, userID},
+		{noPassword, nil, userID},
 	} {
-		h.users = users
+		h.users, h.identities = tt.users, identities{all: tt.linked}
+		want := tt.want
 		if w := create(serverID); w.Code != http.StatusAccepted {
 			t.Fatalf("create: %d %s", w.Code, w.Body)
 		}

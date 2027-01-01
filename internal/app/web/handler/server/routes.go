@@ -64,13 +64,16 @@ func (h *Handler) Routes(api.Guards) []api.Route {
 			Description: "The client makes the key and sends only `hash`, its SHA-256 as 64 lower-case hex characters. `id` is " +
 				"the client's too (8 to 64 letters, digits and dashes): the same id and hash again makes no second key, the " +
 				"same id with another hash is refused. `label` is one line of at most 100 bytes and may be empty. A 400 means " +
-				"nothing was sent; after a 503 it may have been, so send the same request again.",
+				"nothing was sent; after a 503 it may have been, so send the same request again, but " +
+				"not later than that: once the key was deleted, or used and forgotten, the same request makes it work again.",
 			Request: CreateRecoveryKeyRequest{}, Accepted: true, Result: command.RecoveryCreateResponse{},
 			Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusServiceUnavailable},
 		},
 		{
 			Method: http.MethodPost, Path: "/api/v1/server/delete-recovery-key", Handler: h.DeleteRecoveryKey, Auth: api.User,
 			Summary: "Delete a connected server's recovery key", Tag: "server",
+			Description: "Ends the sessions the key opened too. Sent again, the result is a failure saying that there is no " +
+				"such key. A 400 means nothing was sent; after a 503 it may have been.",
 			Request: DeleteRecoveryKeyRequest{}, Accepted: true, Result: command.RecoveryDeleteResponse{},
 			Errors: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusServiceUnavailable},
 		},

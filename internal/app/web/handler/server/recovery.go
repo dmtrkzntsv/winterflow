@@ -18,6 +18,12 @@ type RecoveryKeys interface {
 	DeleteRecoveryKey(ctx context.Context, userID, serverID, id string) (string, error)
 }
 
+// Identities lists a user's linked provider accounts, oldest first
+// (*oauthlogin.Service).
+type Identities interface {
+	Identities(ctx context.Context, userID string) ([]model.Identity, error)
+}
+
 // CreateRecoveryKeyRequest is the body of POST
 // /api/v1/server/create-recovery-key. It has no made_by: the API sets it.
 type CreateRecoveryKeyRequest struct {
@@ -50,7 +56,7 @@ func (h *Handler) CreateRecoveryKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.dispatchRecovery(w, r, req.ServerID, "create the recovery key", func(userID, serverID string) (string, error) {
-		madeBy, err := h.emailOrID(r.Context(), userID)
+		madeBy, err := h.keyMaker(r.Context(), userID)
 		if err != nil {
 			return "", err
 		}
@@ -100,15 +106,34 @@ func (h *Handler) dispatchRecovery(w http.ResponseWriter, r *http.Request, serve
 	util.Accepted(w, what+" dispatched", accepted{RequestID: reqID})
 }
 
-// emailOrID names the user: by email, or by id for an account without a
-// password, which has no email of its own.
-func (h *Handler) emailOrID(ctx context.Context, userID string) (string, error) {
+// keyMaker names the user who makes a key: the account's email; without a
+// password it has none, and then a linked identity's. Cloudflare does not say
+// whether an address is verified, so its comes last. The id is for a user with
+// no address at all.
+func (h *Handler) keyMaker(ctx context.Context, userID string) (string, error) {
 	creds, err := h.users.GetCredentials(ctx, userID)
 	if err != nil && !errors.Is(err, model.ErrorUserNotFound) {
 		return "", err
 	}
-	if creds.Email == "" {
+	if creds.Email != "" {
+		return creds.Email, nil
+	}
+	if h.identities == nil {
 		return userID, nil
 	}
-	return creds.Email, nil
+	linked, err := h.identities.Identities(ctx, userID)
+	if err != nil {
+		return "", err
+	}
+	name := userID
+	for _, id := range linked {
+		switch {
+		case id.Email == "":
+		case id.Provider != model.ProviderCloudflare:
+			return id.Email, nil
+		case name == userID:
+			name = id.Email
+		}
+	}
+	return name, nil
 }

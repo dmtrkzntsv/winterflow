@@ -5785,7 +5785,8 @@ paths:
         digits and dashes): the same id and hash again makes no second key, the same
         id with another hash is refused. `label` is one line of at most 100 bytes
         and may be empty. A 400 means nothing was sent; after a 503 it may have been,
-        so send the same request again.'
+        so send the same request again, but not later than that: once the key was
+        deleted, or used and forgotten, the same request makes it work again.'
       operationId: serverCreateRecoveryKey
       requestBody:
         content:
@@ -5844,6 +5845,9 @@ paths:
         $ref: '#/components/schemas/RecoveryCreateResponse'
   /api/v1/server/delete-recovery-key:
     post:
+      description: Ends the sessions the key opened too. Sent again, the result is
+        a failure saying that there is no such key. A 400 means nothing was sent;
+        after a 503 it may have been.
       operationId: serverDeleteRecoveryKey
       requestBody:
         content:
@@ -12369,8 +12373,8 @@ components:
         label:
           type: string
         made_by:
-          description: The email of the user who made it, or cli for one made on the
-            server.
+          description: The email of the user who made it (the user id when the account
+            has none), or cli for one made on the server.
           type: string
         still_opens:
           description: Whether it still opens the server. A used key does not, except

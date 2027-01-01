@@ -97,12 +97,35 @@ func recoveryKey(p Program, args []string, stdout, stderr io.Writer) int {
 	case err == nil:
 		return 0
 	case errors.Is(err, fs.ErrPermission) && os.Geteuid() != 0:
-		again := strings.Join(append([]string{"sudo", p.Name, "recovery-key"}, words...), " ")
-		fmt.Fprintf(stderr, "This needs root: %v. Run it again with: %s\n", err, again)
+		fmt.Fprintf(stderr, "This needs root: %v. Run it again with: %s\n", err, withSudo(p, flags, words))
 	default:
 		fmt.Fprintln(stderr, err)
 	}
 	return 1
+}
+
+// withSudo is the command that was typed, for root to run.
+func withSudo(p Program, flags *flag.FlagSet, words []string) string {
+	out := []string{"sudo", p.Name, "recovery-key"}
+	flags.Visit(func(f *flag.Flag) { out = append(out, "--"+f.Name, shellWord(f.Value.String())) })
+	for _, w := range words {
+		if strings.HasPrefix(w, "-") {
+			out = append(out, "--")
+		}
+		out = append(out, shellWord(w))
+	}
+	return strings.Join(out, " ")
+}
+
+// shellWord quotes s where a shell would not take it as it is.
+func shellWord(s string) string {
+	special := func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && !strings.ContainsRune("-_./:@%+,=", r)
+	}
+	if s != "" && !strings.ContainsFunc(s, special) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // recoveryConfig loads the first of files that is there and answers the
@@ -145,7 +168,13 @@ func recoveryConfig(p Program, files []string) (*config.ServerConfig, error) {
 	case err != nil:
 		return nil, fmt.Errorf("Whether this server is connected to Winterflow cloud can't be checked: %w", err)
 	case !isConnected:
-		return nil, fmt.Errorf("This server is not connected to Winterflow cloud (settings: %s), so it has no recovery keys. Sign in to it with your password.", file)
+		other := ""
+		for _, name := range files {
+			if _, err := os.Lstat(name); err == nil && name != file {
+				other = fmt.Sprintf(" There is %[1]s too: if this server runs with that one, run this again with --env-file %[1]s.", name)
+			}
+		}
+		return nil, fmt.Errorf("This server is not connected to Winterflow cloud (settings: %s), so it has no recovery keys. Sign in to it with your password.%s", file, other)
 	}
 	// Never made here: a wrong path would get a key that opens nothing.
 	if fi, err := os.Stat(dataDir); errors.Is(err, fs.ErrNotExist) || err == nil && !fi.IsDir() {

@@ -40,10 +40,10 @@ function newForm() {
 }
 
 // leftBehind is the app a failed create left (the agent commits it before
-// compose up), from the agent's list read again; null when it left none or
-// the list can't be read.
-export async function leftBehind(reconcile: () => Promise<App[]>, create: PendingCreate): Promise<App | null> {
-  return appOf(await reconcile().catch(() => []), create) ?? null;
+// compose up), from the agent's list read again, or from listed (the apps
+// shown now) when that can't be read; null when it left none.
+export async function leftBehind(reconcile: () => Promise<App[]>, create: PendingCreate, listed: () => App[]): Promise<App | null> {
+  return appOf(await reconcile().catch(listed), create) ?? null;
 }
 
 // appOf is a create's app in list: undefined when the list doesn't show it
@@ -113,6 +113,8 @@ export function useCreateApp(serverId: string, name = "") {
   );
   // live: the form is open; current: the name it holds.
   const live = useRef(true);
+  const shown = useRef(apps);
+  shown.current = apps;
   const current = useRef(name);
   current.current = name;
   useEffect(() => {
@@ -135,7 +137,7 @@ export function useCreateApp(serverId: string, name = "") {
   // holds another app), a toast does.
   const explain = useRef<(c: PendingCreate, outcome: CreateOutcome) => Promise<void>>(async () => {});
   explain.current = async (c, outcome) => {
-    const left = outcome.left !== undefined ? outcome.left : await leftBehind(reconcile, c);
+    const left = outcome.left !== undefined ? outcome.left : await leftBehind(reconcile, c, () => shown.current);
     const existed = isAppCreated(outcome.error);
     if (left && !existed) noteDeployFailure(left.id, outcome.error);
     if (!waitingOn(c)) {
@@ -179,10 +181,13 @@ export function useCreateApp(serverId: string, name = "") {
     [serverId, navigate],
   );
 
-  // A slow create appeared (the list is re-read when its answer comes):
-  // its name is free again, and it opens (the newest, when several did).
+  // A slow create whose result can't come (its request is unknown, or the
+  // cap passed) appeared: its name is free again, and it opens (the newest,
+  // when several did). One with a request waits for its result: the agent
+  // lists an app at its commit, while its first deploy still runs and may
+  // fail.
   useEffect(() => {
-    const appeared = held.filter((c) => c.late && !c.remote && appOf(apps, c));
+    const appeared = held.filter((c) => c.late && !c.remote && !c.ref && appOf(apps, c));
     const mine = appeared.filter((c) => releaseCreate(c.slot));
     const newest = mine.filter(waitingOn).at(-1);
     for (const c of mine) {
@@ -197,9 +202,11 @@ export function useCreateApp(serverId: string, name = "") {
 
   const create = async (state: AppEditorState) => {
     const name = state.config.name.trim();
-    // A slow create freed at its cap may be listed only now.
+    // A slow create freed at its cap may be listed only now; one still
+    // held keeps its id, so nothing is sent beside it.
     const { late: slow, appId } = form.current!;
-    if (slow && slow !== name && apps.some((a) => a.id === appId)) form.current = newForm();
+    const running = pendingCreates().some((c) => c.appId === appId);
+    if (slow && slow !== name && !running && apps.some((a) => a.id === appId)) form.current = newForm();
     const mine = form.current!;
     const c = claimCreate(serverId, name, mine.appId);
     if (!c) return;

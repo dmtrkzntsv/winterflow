@@ -1,8 +1,10 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/backend"
 	"winterflow/internal/infra/db/dbtest"
+	"winterflow/pkg/logger"
 )
 
 var (
@@ -656,5 +659,52 @@ func TestKeptAppIsNotHidden(t *testing.T) {
 	}
 	if got := dbtest.QueryString(t, d, "SELECT CAST(COUNT(*) AS VARCHAR) FROM apps WHERE app_id = '"+unknown+"'"); got != "0" {
 		t.Fatalf("an unknown app was made (%s rows)", got)
+	}
+}
+
+// What the log says of apps this database can't store: each once for as long
+// as it is there, and nothing on SQLite, which stores any id.
+func TestSyncAppsLeavesOutIDsItCannotStore(t *testing.T) {
+	repo, d := newRepo(t)
+	dbtest.SeedServer(t, d, org2, srv2)
+	ctx := dbtest.Ctx(t)
+	var log bytes.Buffer
+	repo.log = &logger.Logger{Logger: slog.New(slog.NewTextHandler(&log, nil))}
+	bak, old := model.App{ID: appA + ".bak", Name: "bak"}, model.App{ID: "old", Name: "old"}
+	a := model.App{ID: appA, Name: "a"}
+	stored, lines := 3, []int{0, 0, 0, 0, 0, 0}
+	if d.Driver == backend.Postgres {
+		stored, lines = 1, []int{1, 0, 1, 1, 0, 1}
+	}
+	for i, step := range []struct {
+		server string
+		apps   []model.App
+	}{
+		{srv1, []model.App{bak, a}},
+		{srv1, []model.App{bak, a}},
+		{srv1, []model.App{bak, a, old}},
+		{srv2, []model.App{{ID: "old", Name: "theirs"}}}, // on SQLite srv1 has it
+		{srv1, []model.App{a}},
+		{srv1, []model.App{a, bak}}, // back again
+	} {
+		log.Reset()
+		if err := repo.SyncApps(ctx, step.server, step.apps, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(log.String(), "can't be stored"); got != lines[i] {
+			t.Errorf("step %d: %d lines, want %d: %s", i, got, lines[i], log.String())
+		}
+		if i == 2 && len(mustList(t, ctx, repo, srv1)) != stored {
+			t.Errorf("apps = %+v", mustList(t, ctx, repo, srv1))
+		}
+	}
+	if len(repo.leftOut[srv2]) != lines[0] {
+		t.Errorf("left out = %v", repo.leftOut)
+	}
+	if err := repo.SyncApps(ctx, srv2, nil, nil); err != nil || len(repo.leftOut) != lines[0] {
+		t.Errorf("left out = %v, %v", repo.leftOut, err)
+	}
+	if _, err := repo.GetApp(ctx, "no-such"); !errors.Is(err, model.ErrAppNotFound) {
+		t.Errorf("an id that names nothing: %v", err)
 	}
 }

@@ -104,9 +104,9 @@ describe("useCreateApp", () => {
     expect(GIT_CREATE_WAIT_MS).toBe(570_000);
   });
 
-  it("keeps a create that outlived its wait claimed until the app appears, then opens it", async () => {
+  it("keeps a create of an unknown request claimed until the app appears, then opens it", async () => {
     const user = userEvent.setup();
-    const saveApp = vi.fn<SaveApp>(async () => Promise.reject(timeout()));
+    const saveApp = vi.fn<SaveApp>(async () => Promise.reject(timeout("")));
     const { rerender, tree, reconcile } = setup(saveApp);
     await user.click(screen.getByRole("button", { name: "create" }));
     expect(await screen.findByText("still shop")).toBeInTheDocument();
@@ -124,6 +124,100 @@ describe("useCreateApp", () => {
     expect(screen.getByText("still shop")).toBeInTheDocument();
     rerender(tree([app("old", "blog"), app("n1", "shop")]));
     expect(await screen.findByText("app n1")).toBeInTheDocument();
+  });
+
+  // The agent lists a new app at its commit, before its first deploy ends.
+  describe("a slow create listed while it still deploys", () => {
+    const listed = [app("old", "blog"), app("n1", "shop")];
+
+    async function deploying(holding = "") {
+      const user = userEvent.setup();
+      const saveApp = vi.fn<SaveApp>(async () => Promise.reject(timeout("r1")));
+      const view = setup(saveApp, named("shop"), holding);
+      await user.click(screen.getByRole("button", { name: "create" }));
+      await screen.findByText("still shop");
+      view.rerender(view.tree(listed));
+      return { ...view, user, saveApp };
+    }
+
+    it("still reads as creating, and can't be sent again", async () => {
+      const { user, saveApp } = await deploying();
+      expect(screen.getByText("still shop")).toBeInTheDocument();
+      expect(screen.getByText("waiting true")).toBeInTheDocument();
+      expect(toast.success).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: "create" }));
+      expect(saveApp).toHaveBeenCalledTimes(1);
+    });
+
+    it("sends nothing under another name either", async () => {
+      const { user, saveApp, rerender, tree } = await deploying("shop");
+      newUUID.mockReturnValue("n2");
+      rerender(tree(listed, true, "store"));
+      await user.click(screen.getByRole("button", { name: "create" }));
+      expect(saveApp).toHaveBeenCalledTimes(1);
+      expect(screen.getByText("waiting true")).toBeInTheDocument();
+    });
+
+    it("opens with its failure noted when the deploy then fails", async () => {
+      const { reconcile, noteDeployFailure } = await deploying();
+      reconcile.mockResolvedValueOnce(listed);
+      await act(async () => settleLateCreate("r1", { failed: true, error: "port is already allocated" }));
+      expect(await screen.findByText("app n1")).toBeInTheDocument();
+      expect(noteDeployFailure).toHaveBeenCalledWith("n1", "port is already allocated");
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+
+    it("notes the failure on the listed app when the agent's list can't be read", async () => {
+      const { reconcile, noteDeployFailure } = await deploying();
+      reconcile.mockRejectedValueOnce(new Error("agent busy"));
+      await act(async () => settleLateCreate("r1", { failed: true, error: "port is already allocated" }));
+      expect(await screen.findByText("app n1")).toBeInTheDocument();
+      expect(noteDeployFailure).toHaveBeenCalledWith("n1", "port is already allocated");
+    });
+
+    it("opens, told once, when the deploy then goes through", async () => {
+      await deploying();
+      act(() => settleLateCreate("r1", { failed: false, error: "", list: listed }));
+      expect(await screen.findByText("app n1")).toBeInTheDocument();
+      expect(toast.success).toHaveBeenCalledTimes(1);
+      expect(pendingCreates()).toEqual([]);
+    });
+
+    it.each([
+      { end: "a failure", outcome: { failed: true, error: "port is already allocated" } },
+      { end: "a success", outcome: { failed: false, error: "", list: listed } },
+    ])("hands $end to the shell, once, when the form was closed", async ({ outcome }) => {
+      const { rerender, tree } = await deploying();
+      const unattended = vi.fn();
+      onUnattendedCreate(unattended);
+      rerender(tree(listed, false));
+      act(() => settleLateCreate("r1", outcome));
+      expect(unattended).toHaveBeenCalledTimes(1);
+      expect(unattended).toHaveBeenCalledWith(expect.objectContaining({ name: "shop" }), outcome);
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(pendingCreates()).toEqual([]);
+    });
+  });
+
+  it("opens the listed app at the cap when its result was missed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const saveApp = vi.fn<SaveApp>(async () => Promise.reject(timeout("r1")));
+      const { rerender, tree } = setup(saveApp);
+      onCreateExpiry(async () => {});
+      act(() => screen.getByRole("button", { name: "create" }).click());
+      await screen.findByText("still shop");
+      rerender(tree([app("n1", "shop")]));
+      act(() => vi.advanceTimersByTime(HELD_CREATE_CAP_MS - 1000));
+      expect(screen.getByText("still shop")).toBeInTheDocument();
+      await act(async () => vi.advanceTimersByTime(1000));
+      expect(await screen.findByText("app n1")).toBeInTheDocument();
+      expect(toast.success).toHaveBeenCalledTimes(1);
+      expect(pendingCreates()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("sends one id for the new app as long as the form is open, and names every earlier try", async () => {

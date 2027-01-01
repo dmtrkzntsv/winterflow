@@ -227,7 +227,7 @@ func (r *Repository) UpdateBackups(ctx context.Context, appID string, overrides 
 	if err := r.writeOverrides(dir, kept); err != nil {
 		return resp, err
 	}
-	hash, err := gitCommitAll(dir, "update backups")
+	hash, err := r.gitCommitAll(dir, "update backups")
 	if err != nil {
 		// Leave the working tree as it was: compose and the next deploy read
 		// it, and must not apply settings the caller was told failed.

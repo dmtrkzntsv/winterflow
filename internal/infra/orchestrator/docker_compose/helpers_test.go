@@ -59,7 +59,19 @@ func setSetting(t *testing.T, r *Repository, section, raw string) {
 	}
 }
 
-// removeIn removes files of the app folder dir for writeAppStore.
-func removeIn(dir string) func(rel string) error {
-	return func(rel string) error { return os.Remove(filepath.Join(dir, rel)) }
+// noUndo is the undo of a change that is not taken back.
+func noUndo(dir string) *saveUndo { return &saveUndo{dir: dir, root: rootT(dir), created: true} }
+
+func rootT(dir string) *os.Root {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		panic(err)
+	}
+	return root
+}
+
+// gitCommitAll is that of an app without its agent.
+func gitCommitAll(dir, subject string) (string, error) {
+	r := Repository{log: logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})}
+	return r.gitCommitAll(dir, subject)
 }

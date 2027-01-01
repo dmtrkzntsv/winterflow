@@ -17,12 +17,12 @@ function Landing() {
   return <p>app {useParams().appId}</p>;
 }
 
-function setup() {
+function setup(apps: App[] = []) {
   const reconcile = vi.fn(async () => [] as App[]);
   const noteDeployFailure = vi.fn();
   render(
     <MemoryRouter initialEntries={["/elsewhere"]}>
-      <AppsContext.Provider value={{ reconcile, noteDeployFailure } as unknown as AppsContextValue}>
+      <AppsContext.Provider value={{ apps, reconcile, noteDeployFailure } as unknown as AppsContextValue}>
         <CreateOutcomes />
         <Routes>
           <Route path="/elsewhere" element={<p>elsewhere</p>} />
@@ -114,6 +114,15 @@ describe("CreateOutcomes", () => {
     await act(async () => settleLateCreate("r3", { failed: true, error: "pull access denied" }));
     expect(noteDeployFailure).not.toHaveBeenCalled();
     expect(toast.error).toHaveBeenCalledWith("notes couldn't be created", { description: "pull access denied" });
+  });
+
+  it("notes a late failure on the app already listed when the agent's list can't be read", async () => {
+    const { reconcile, noteDeployFailure } = setup([app("n1", "notes")]);
+    reconcile.mockRejectedValueOnce(new Error("agent busy"));
+    held("notes", "r3");
+    await act(async () => settleLateCreate("r3", { failed: true, error: "port is already allocated" }));
+    expect(noteDeployFailure).toHaveBeenCalledWith("n1", "port is already allocated");
+    expect(toast.error).toHaveBeenCalledWith("notes couldn't start", expect.anything());
   });
 
   it("doesn't read the list again when the form already looked, nor another server's", async () => {

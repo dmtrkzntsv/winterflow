@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -564,6 +565,102 @@ func TestDeletedAppsList(t *testing.T) {
 	}
 	if raw, _ := os.ReadFile(r.deletedAppsPath()); string(raw) != "{" {
 		t.Fatalf("the broken list was replaced: %s", raw)
+	}
+}
+
+// failListWrites has the next writes of the list of deleted apps fail, one for
+// each error that is not nil.
+func failListWrites(t *testing.T, errs ...error) {
+	was := writeDeletedApps
+	writeDeletedApps = func(path string, data []byte, perm fs.FileMode, pattern string) error {
+		if len(errs) > 0 {
+			err := errs[0]
+			errs = errs[1:]
+			if err != nil {
+				return &fs.PathError{Op: "write", Path: path, Err: err}
+			}
+		}
+		return was(path, data, perm, pattern)
+	}
+	t.Cleanup(func() { writeDeletedApps = was })
+}
+
+// On a full disk an app can be deleted, which is how one makes room. Its id is
+// kept once it is gone.
+func TestDeleteOnAFullDisk(t *testing.T) {
+	for name, c := range map[string]struct {
+		errs   []error
+		goes   bool
+		listed []string
+		warns  int
+	}{
+		"full":           {[]error{syscall.ENOSPC}, true, []string{"app-1"}, 0},
+		"over the quota": {[]error{syscall.EDQUOT}, true, []string{"app-1"}, 0},
+		"still full":     {[]error{syscall.ENOSPC, syscall.ENOSPC}, true, nil, 1},
+		"broken later":   {[]error{syscall.ENOSPC, syscall.EIO}, true, nil, 1},
+		"broken":         {[]error{syscall.EIO}, false, nil, 0},
+		"read-only":      {[]error{syscall.EROFS}, false, nil, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, _ := baseRepo(t)
+			calls := recordCompose(r)
+			saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
+			*calls = nil
+			failListWrites(t, c.errs...)
+			res, err := r.DeleteApp(context.Background(), "app-1", false, false)
+			if (err == nil) != c.goes || r.appExists("app-1") == c.goes || (len(*calls) > 0) != c.goes {
+				t.Fatalf("err = %v, calls %v", err, *calls)
+			}
+			if ids, err := r.readDeletedApps(); err != nil || !slices.Equal(ids, c.listed) {
+				t.Errorf("ids = %v, %v", ids, err)
+			}
+			if len(res.Warnings) != c.warns {
+				t.Errorf("warnings = %q", res.Warnings)
+			}
+			for _, w := range res.Warnings {
+				if strings.Contains(w, r.cfg.GetAgentDataDir()) {
+					t.Errorf("the path is in %q", w)
+				}
+			}
+		})
+	}
+}
+
+// One that fails then leaves the id as any other does: not on the list while
+// the app is whole, and on it with a part gone.
+func TestFailedDeleteOnAFullDisk(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may remove anything")
+	}
+	for _, whole := range []bool{true, false} {
+		r, _ := baseRepo(t)
+		saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
+		git := filepath.Join(r.appDataDir("app-1"), ".git")
+		var dirs []string
+		_ = filepath.WalkDir(git, func(path string, d fs.DirEntry, _ error) error {
+			if d.IsDir() && (whole || !strings.Contains(path, "refs")) {
+				dirs = append(dirs, path)
+			}
+			return nil
+		})
+		chmod := func(mode os.FileMode) {
+			for _, d := range dirs {
+				_ = os.Chmod(d, mode)
+			}
+		}
+		chmod(0o500)
+		t.Cleanup(func() { chmod(0o700) })
+		failListWrites(t, syscall.ENOSPC)
+		if _, err := r.DeleteApp(context.Background(), "app-1", false, false); err == nil {
+			t.Fatal("the delete went through")
+		}
+		var want []string
+		if !whole {
+			want = []string{"app-1"}
+		}
+		if ids, err := r.readDeletedApps(); err != nil || !slices.Equal(ids, want) {
+			t.Errorf("whole %v: ids = %v, %v", whole, ids, err)
+		}
 	}
 }
 

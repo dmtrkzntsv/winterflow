@@ -84,7 +84,7 @@ func TestSavedExposeEntriesGetPortsFromTheRange(t *testing.T) {
 	}
 	// Committed: redeploys and rollbacks keep them.
 	head, _ := gitHead(r.appDataDir("app-1"))
-	if err := gitRestore(testLog(), r.appDataDir("app-1"), head); err != nil {
+	if err := gitRestore(r.appDataDir("app-1"), head, noUndo(r.appDataDir("app-1"))); err != nil {
 		t.Fatal(err)
 	}
 	if got := portsOf(t, r, "app-1"); !reflect.DeepEqual(got, want) {

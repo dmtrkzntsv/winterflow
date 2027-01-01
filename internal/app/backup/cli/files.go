@@ -214,12 +214,9 @@ func walk(s source, exclude []string, warn func(string), fn func(entry) error) e
 
 // agentTemp reports whether p is one of the agent's own temporary files in an
 // app's folder, for a mount of that folder: what it keeps while a save may
-// still be undone, which may be secrets (the orchestrator's tempArtifacts and
-// besideArtifacts).
+// still be undone, which may be secrets (the orchestrator's tempArtifacts).
 func agentTemp(p string) bool {
-	base := filepath.Base(p)
-	return strings.HasPrefix(base, ".winterflow-undo-") ||
-		strings.HasSuffix(base, ".tmp") && filepath.Base(filepath.Dir(p)) == ".winterflow"
+	return strings.HasSuffix(p, ".tmp") && filepath.Base(filepath.Dir(p)) == ".winterflow"
 }
 
 func kindOf(m fs.FileMode) string {

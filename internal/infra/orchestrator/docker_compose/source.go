@@ -3,6 +3,7 @@ package dockercompose
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -98,6 +99,10 @@ func sourceAuth(repoURL, token string) *githttp.BasicAuth {
 // until restart.
 const sourceSyncTimeout = 5 * time.Minute
 
+// errSourceFetch marks an upstream that could not be fetched into a clone
+// that is there: source/ and its lock are as they were.
+var errSourceFetch = errors.New("fetch")
+
 // allHeadsRefSpec fetches every branch; used only as a fallback when a pinned
 // commit isn't reachable from the configured branch alone.
 const allHeadsRefSpec = config.RefSpec("+refs/heads/*:refs/remotes/origin/*")
@@ -150,7 +155,7 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 			RefSpecs: []config.RefSpec{branchRefSpec(spec.Branch)},
 		})
 		if err != nil && err != git.NoErrAlreadyUpToDate {
-			return "", fmt.Errorf("fetch %s: %w", spec.RepoURL, err)
+			return "", fmt.Errorf("%w %s: %w", errSourceFetch, spec.RepoURL, err)
 		}
 	}
 

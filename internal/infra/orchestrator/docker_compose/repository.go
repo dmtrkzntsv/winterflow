@@ -16,7 +16,10 @@
 //	  .env.secrets, source/      --   gitignored deploy artifacts
 //	  .env.shared(.secrets)      --   gitignored, rendered shared variables
 //	  .winterflow/storage.env    --   gitignored: referenced WF_STORAGE_ values
+//	  .winterflow/last-save.json --   gitignored: the last save's id and base (0600)
+//	  .winterflow/base-required  --   gitignored: changed in the local UI (see appbase.go)
 //	apps-data/.mark              -- says this is the apps folder (see appsfolder.go)
+//	deleted-apps.json            -- ids of the newest deleted apps (0600)
 //	storages/{name}.json         -- registered storages (0600, secret encrypted)
 //	backups/state.json           -- the backup scheduler's state
 //	backups/tmp/                 -- restore downloads (removed after each restore)
@@ -60,6 +63,9 @@ type Repository struct {
 	// lists the API mirrors. Both locks are leaf locks.
 	folder folderState
 	index  indexState
+
+	// deletedMu serializes the writers of deleted-apps.json; a leaf lock.
+	deletedMu sync.Mutex
 
 	// sourceChecks remembers when each git-sourced app's upstream was last
 	// polled, so RefreshDueSources honors per-app intervals across ticks.

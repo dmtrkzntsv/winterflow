@@ -441,17 +441,37 @@ func (r *Repository) AppGone(appID string) bool {
 func (r *Repository) removeAppDir(appID string) error {
 	unlock, _ := r.lockApp(context.Background(), appID)
 	defer unlock()
+	dir := r.appDataDir(appID)
+	git := filepath.Join(dir, ".git")
+	// On the list before anything goes: a save that arrives late must be
+	// refused also after a crash in between.
+	id, added := filepath.Base(appID), false
+	if _, err := os.Stat(dir); err == nil {
+		if added, err = r.addDeletedApp(id); err != nil {
+			return err
+		}
+	}
+	history := countEntries(git)
 	defer r.IndexChanged() // also when only a part could be removed
 	if r.onAppDelete != nil {
 		r.onAppDelete(appID)
 	}
 	// The history goes first: an app that has one but no configuration is
 	// listed as unreadable, and a delete cut short must not leave that.
-	dir := r.appDataDir(appID)
-	if err := os.RemoveAll(filepath.Join(dir, ".git")); err != nil {
+	if err := os.RemoveAll(git); err != nil {
+		if added && countEntries(git) == history {
+			r.dropDeletedApp(id) // nothing was removed: the app is whole
+		}
 		return err
 	}
 	return os.RemoveAll(dir)
+}
+
+// countEntries counts the files and folders in dir, itself included.
+func countEntries(dir string) int {
+	n := 0
+	_ = filepath.WalkDir(dir, func(string, fs.DirEntry, error) error { n++; return nil })
+	return n
 }
 
 // SetHeldPorts replaces the ports that may not be given out, each with the

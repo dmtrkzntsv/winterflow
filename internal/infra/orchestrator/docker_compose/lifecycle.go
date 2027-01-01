@@ -1,6 +1,7 @@
 package dockercompose
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -196,6 +197,10 @@ func (r *Repository) DeleteApp(ctx context.Context, appID string, deleteVolumes,
 	}
 	// Decided before anything is removed: sweep only an app this agent has.
 	exists := r.appExists(appID)
+	// Nor is anything of it removed while its id can't be kept (removeAppDir).
+	if _, err := r.readDeletedApps(); err != nil && exists {
+		return DeleteResult{}, err
+	}
 	res := DeleteResult{VolumesDeleted: deleteVolumes && exists, BackupsDeleted: deleteBackups && exists}
 	var backupStorages []string
 	appName := appID
@@ -246,8 +251,19 @@ func (r *Repository) DeleteApp(ctx context.Context, appID string, deleteVolumes,
 // values are masked with the "<encrypted>" placeholder (ciphertext never
 // leaves the agent either); the editor sends the placeholder back on save and
 // the stored ciphertext is preserved.
+//
+// It reads under the app's file lock, so the answer and its base are one
+// state of the app, never half of a save. The wait is bounded like a
+// mutator's: a rollback may hold the lock while it fetches the upstream.
 func (r *Repository) GetApp(ctx context.Context, appID string) (command.GetAppResponse, error) {
 	var resp command.GetAppResponse
+	waitCtx, cancel := context.WithTimeout(ctx, cmp.Or(max(r.busyWait, 0), appBusyWait))
+	defer cancel()
+	unlock, err := r.lockApp(waitCtx, appID)
+	if err != nil {
+		return resp, err
+	}
+	defer unlock()
 	dir := r.appDataDir(appID)
 	if !r.appExists(appID) {
 		return resp, fmt.Errorf("app %s not found", appID)
@@ -316,6 +332,9 @@ func (r *Repository) GetApp(ctx context.Context, appID string) (command.GetAppRe
 	}
 
 	resp.App = payload
+	if resp.Base, err = r.appBase(dir); err != nil {
+		return command.GetAppResponse{}, err
+	}
 	files := r.appComposeFiles(dir)
 	cfg, err := r.appBackups(dir, files)
 	if err != nil {
@@ -413,25 +432,37 @@ func encryptedNames(cfg []byte) (vars map[string]bool, files map[string]bool) {
 // commit) and swaps the symlink. The compose project name is id-based, so no
 // restart is needed.
 func (r *Repository) RenameApp(ctx context.Context, appID, newName string) error {
+	_, err := r.RenameAppChecked(ctx, appID, newName, "")
+	return err
+}
+
+// RenameAppChecked is RenameApp, refused when base is not the app's (""
+// compares nothing). It answers the app's base after the rename.
+func (r *Repository) RenameAppChecked(ctx context.Context, appID, newName, base string) (string, error) {
 	// The operation lock (held for the whole rename) comes first, then the
 	// file lock the other writers of the committed files share.
 	unlockOp, err := r.lockForMutation(ctx, appID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer unlockOp()
 	if err := r.refuseDuringRestore(appID); err != nil {
-		return err
+		return "", err
 	}
 	unlock, err := r.lockApp(ctx, appID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer unlock()
 	dir := r.appDataDir(appID)
+	if base != "" {
+		if err := r.checkRename(dir, base); err != nil {
+			return "", err
+		}
+	}
 	cfg, _, err := r.readAppConfig(dir)
 	if err != nil {
-		return fmt.Errorf("read config: %w", err)
+		return "", fmt.Errorf("read config: %w", err)
 	}
 	// A rename changes nothing that runs: an app deployed at the previous
 	// HEAD stays deployed at the new one (it would otherwise read as having
@@ -442,15 +473,15 @@ func (r *Repository) RenameApp(ctx context.Context, appID, newName string) error
 	cfg["name"] = newName
 	updated, err := json.Marshal(cfg)
 	if err != nil {
-		return fmt.Errorf("encode config: %w", err)
+		return "", fmt.Errorf("encode config: %w", err)
 	}
 	if err := fsutil.WriteFile(filepath.Join(dir, configRel), updated, 0o644); err != nil {
-		return fmt.Errorf("write config: %w", err)
+		return "", fmt.Errorf("write config: %w", err)
 	}
 	defer r.IndexChanged() // the new name stays if the commit fails
 	hash, err := gitCommitAll(dir, "rename to "+newName)
 	if err != nil {
-		return fmt.Errorf("commit rename: %w", err)
+		return "", fmt.Errorf("commit rename: %w", err)
 	}
 	if wasDeployed {
 		r.markDeployed(appID, hash)
@@ -458,5 +489,10 @@ func (r *Repository) RenameApp(ctx context.Context, appID, newName string) error
 	if _, err := ensureAppSymlink(r.cfg.GetAppsDir(), "apps-data", appID, newName); err != nil {
 		r.log.Warn("failed to update app symlink", "app_id", appID, "error", err)
 	}
-	return nil
+	next, err := r.appBase(dir)
+	if err != nil {
+		// Renamed all the same; the next read answers it.
+		r.log.Warn("read the app's base after a rename", "app_id", appID, "error", err)
+	}
+	return next, nil
 }

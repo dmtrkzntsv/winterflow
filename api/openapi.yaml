@@ -10605,6 +10605,8 @@ components:
           type: string
         backups_error:
           type: string
+        base:
+          type: string
         commands:
           items:
             $ref: '#/components/schemas/DeclaredCommand'
@@ -12202,6 +12204,8 @@ components:
     RenameAppResponse:
       properties:
         app_id:
+          type: string
+        base:
           type: string
         name:
           type: string

@@ -82,14 +82,45 @@ type SaveAppRequest struct {
 	// Draft commits the changes without deploying them; the commit sits ahead
 	// of the deployed mark until explicitly deployed.
 	Draft bool `json:"draft,omitempty"`
+	// Base is the GetAppResponse.Base this save was made from: the agent
+	// refuses it (StaleAppText) once the app differs. Without one, from a
+	// control plane that predates it, the save is not compared until the app
+	// was first changed on the server itself.
+	Base string `json:"base,omitempty"`
+	// SaveID is this save's own random id (^[A-Za-z0-9-]{8,64}$). After is
+	// the same editor's previous one: a save with an old Base is accepted
+	// when After is the app's last save and the app is as that one left it
+	// (its deploy failed, or its answer was lost).
+	SaveID string `json:"save_id,omitempty"`
+	After  string `json:"after,omitempty"`
+	// Unchecked is the control plane's own save: it is compared with nothing.
+	Unchecked bool `json:"unchecked,omitempty"`
+	// Create: the app must not exist yet, unless After is its last save.
+	Create bool `json:"create,omitempty"`
 }
 
-// Validate checks the app id, that the config blob is a JSON object, and
-// refuses user variables named like storage variables (WF_STORAGE_,
+// FeatureAppBase: app.get answers a base, and app.save and app.rename refuse
+// one the app no longer has.
+const FeatureAppBase = "app_base"
+
+// StaleAppText is the whole text of the refusal of an edit whose base the app
+// no longer has.
+const StaleAppText = "This app was changed meanwhile. Reload and try again."
+
+// saveIDRE is the shape of a caller-made save id (a UUID in practice).
+var saveIDRE = regexp.MustCompile(`^[A-Za-z0-9-]{8,64}$`)
+
+// Validate checks the app id, the shape of the save ids, that the config blob
+// is a JSON object, and refuses user variables named like storage variables (WF_STORAGE_,
 // WF_BACKUP_): those only come from storages.
 func (r SaveAppRequest) Validate() error {
 	if err := validateAppID(r.App.AppID); err != nil {
 		return err
+	}
+	for _, id := range []string{r.SaveID, r.After} {
+		if id != "" && !saveIDRE.MatchString(id) {
+			return fmt.Errorf("invalid save id %q", id)
+		}
 	}
 	if err := model.CheckConfigObject(r.App.Config); err != nil {
 		return err
@@ -120,6 +151,10 @@ func (r GetAppRequest) Validate() error { return validateAppID(r.AppID) }
 
 type GetAppResponse struct {
 	App AppPayload `json:"app"`
+	// Base identifies what an editor edits of the app: a save or rename made
+	// from this answer carries it. Backup settings have BackupsBase. Empty
+	// from an agent without FeatureAppBase.
+	Base string `json:"base,omitempty"`
 	// StorageVariables are the WF_STORAGE_ variables the app's compose files
 	// reference: shown read-only in the Variables panel, never with values.
 	StorageVariables []StorageVariable `json:"storage_variables,omitempty"`
@@ -361,6 +396,8 @@ type DeleteAppResponse struct {
 type RenameAppRequest struct {
 	AppID string `json:"app_id"`
 	Name  string `json:"name"`
+	// Base is as in SaveAppRequest.
+	Base string `json:"base,omitempty"`
 }
 
 func (r RenameAppRequest) Validate() error { return validateAppID(r.AppID) }
@@ -368,6 +405,8 @@ func (r RenameAppRequest) Validate() error { return validateAppID(r.AppID) }
 type RenameAppResponse struct {
 	AppID string `json:"app_id"`
 	Name  string `json:"name"`
+	// Base is the app's base after the rename.
+	Base string `json:"base,omitempty"`
 }
 
 // --- app.logs -----------------------------------------------------------------

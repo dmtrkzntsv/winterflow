@@ -41,6 +41,7 @@ func HostCapabilities(diskPath string) map[string]string {
 // on one it cannot use, the commands answer why. exec_env adds variables
 // and secrets for a run, exec.run events and exec.history. settings_server
 // means the agent knows the backups, monitoring, ports and ingress settings.
+// app_base means it answers and checks the base of an edit.
 // tunnel means it runs the Cloudflare tunnel connector, on the platforms
 // cloudflared has an image for. ingress is whether the proxy runs at registration.
 func Features(ingressEnabled bool) map[string]bool {
@@ -63,6 +64,7 @@ func featuresOn(arch string, ingressEnabled bool) map[string]bool {
 		command.FeatureExecEnv:  true,
 
 		command.FeatureSettingsServer: true,
+		command.FeatureAppBase:        true,
 	}
 	if TunnelSupported(arch) {
 		features[command.FeatureTunnel] = true

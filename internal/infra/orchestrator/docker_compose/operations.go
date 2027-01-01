@@ -33,9 +33,17 @@ func (r *Repository) SaveAppDraft(ctx context.Context, app command.AppPayload) (
 }
 
 // SaveAppResult is SaveApp (or, draft, SaveAppDraft) with the save's
-// warnings. It holds the app's operation lock for the whole run (save and
-// compose up), giving up after the busy wait.
+// warnings.
 func (r *Repository) SaveAppResult(ctx context.Context, app command.AppPayload, draft bool) (string, []string, error) {
+	return r.SaveAppChecked(ctx, command.SaveAppRequest{App: app, Draft: draft})
+}
+
+// SaveAppChecked is the whole app.save: refused when it was based on an old
+// read or would bring a deleted app back (checkSave). It holds the app's
+// operation lock for the whole run (check, save and compose up), giving up
+// after the busy wait.
+func (r *Repository) SaveAppChecked(ctx context.Context, in command.SaveAppRequest) (string, []string, error) {
+	app, draft := in.App, in.Draft
 	unlock, err := r.lockForMutation(ctx, app.AppID)
 	if err != nil {
 		return "", nil, err
@@ -46,7 +54,10 @@ func (r *Repository) SaveAppResult(ctx context.Context, app command.AppPayload, 
 		return "", nil, err
 	}
 	defer end()
-	hash, warnings, err := r.save(app, !draft)
+	if err := r.checkSave(in); err != nil {
+		return "", nil, err
+	}
+	hash, warnings, err := r.save(app, in.SaveID, !draft)
 	if err != nil {
 		return hash, warnings, err
 	}
@@ -88,12 +99,14 @@ func (r *Repository) markDeployed(appID, sha string) {
 // commit, materialize secrets and shared variables, and fix the symlink.
 // Split out so the full persistence path is testable without Docker.
 func (r *Repository) saveWithoutDeploy(app command.AppPayload) (string, error) {
-	hash, _, err := r.save(app, true)
+	hash, _, err := r.save(app, "", true)
 	return hash, err
 }
 
 // save is saveWithoutDeploy with the warnings of the save: backup settings
-// dropped because the compose file no longer has their backup. forDeploy
+// dropped because the compose file no longer has their backup, a source that
+// could not be fetched. saveID is recorded once the save is committed, so
+// its editor can correct it when what follows fails. forDeploy
 // also renders the shared variables: a draft deploys nothing, so its shared
 // files (and stale flag) stay as deployed.
 //
@@ -101,7 +114,7 @@ func (r *Repository) saveWithoutDeploy(app command.AppPayload) (string, error) {
 // taken (the clone or fetch can take minutes and must not hold up the other
 // writers of the app's files); the files are then written and committed in one
 // step under it.
-func (r *Repository) save(app command.AppPayload, forDeploy bool) (string, []string, error) {
+func (r *Repository) save(app command.AppPayload, saveID string, forDeploy bool) (string, []string, error) {
 	// The pins the save carries: without a ports key, the stored ones stay.
 	pins, pinsSent, err := model.ParsePorts(app.Config)
 	if err != nil {
@@ -113,8 +126,9 @@ func (r *Repository) save(app command.AppPayload, forDeploy bool) (string, []str
 	dir := r.appDataDir(app.AppID)
 	_, statErr := os.Stat(dir)
 	created := errors.Is(statErr, fs.ErrNotExist) // this save creates the app's folder
+	sourceWarning := ""
 	if spec := payloadSourceSpec(app.Config); spec != nil {
-		if err := r.syncSourceForSave(dir, app, *spec); err != nil {
+		if sourceWarning, err = r.syncSourceForSave(dir, app, *spec); err != nil {
 			if created {
 				// No half-saved app is ever listed.
 				_ = os.RemoveAll(dir)
@@ -172,12 +186,16 @@ func (r *Repository) save(app command.AppPayload, forDeploy bool) (string, []str
 		}
 		return "", nil, err
 	}
+	if sourceWarning != "" {
+		warnings = append([]string{sourceWarning}, warnings...)
+	}
 
 	name := r.appName(dir, app.AppID)
 	hash, err := gitCommitAll(dir, "save "+name)
 	if err != nil {
 		return "", nil, fmt.Errorf("commit: %w", err)
 	}
+	r.recordSave(app.AppID, dir, saveID)
 
 	if forDeploy {
 		err = r.materializeForDeploy(dir, store)
@@ -225,7 +243,11 @@ func payloadSourceSpec(config []byte) *sourceSpec {
 // lock is taken, on the source's own (see lockSource), with the token the
 // payload carries (the stored one for the placeholder) as writeAppStore will
 // store it.
-func (r *Repository) syncSourceForSave(dir string, app command.AppPayload, spec sourceSpec) error {
+//
+// When the fetch fails (no internet) and the app already runs from this
+// repository and branch, the save goes on with the commit it has, and warning
+// says so.
+func (r *Repository) syncSourceForSave(dir string, app command.AppPayload, spec sourceSpec) (warning string, err error) {
 	token := ""
 	if app.Source != nil {
 		ct := string(app.Source.Token)
@@ -235,12 +257,25 @@ func (r *Repository) syncSourceForSave(dir string, app command.AppPayload, spec 
 		token = r.decryptSourceToken(ct)
 	}
 	if err := makeAppDir(dir); err != nil {
-		return err
+		return "", err
 	}
 	unlock, _ := r.lockSource(context.Background(), app.AppID)
 	defer unlock()
-	_, err := r.ensureSource(context.Background(), dir, spec, token, "")
-	return err
+	_, err = r.ensureSource(context.Background(), dir, spec, token, "")
+	if !errors.Is(err, errSourceFetch) {
+		return "", err
+	}
+	stored := r.appSourceSpec(dir)
+	if stored == nil || stored.RepoURL != spec.RepoURL || stored.Branch != spec.Branch {
+		return "", err
+	}
+	lock, ok := readSourceLock(dir)
+	if head, herr := gitHead(filepath.Join(dir, sourceDirRel)); !ok || herr != nil || head != lock.SHA {
+		return "", err
+	}
+	r.log.Warn("source fetch failed, saving with the commit on the server", "app_id", app.AppID, "sha", lock.SHA, "error", err)
+	return fmt.Sprintf("The repository could not be fetched, so the app was saved with the commit already on the server (%.8s). %s",
+		lock.SHA, command.ExternalSentence("The error was", strings.ReplaceAll(err.Error(), spec.RepoURL, "the repository"))), nil
 }
 
 // restoreSource puts source/ back at the commit the app's lock (restored by

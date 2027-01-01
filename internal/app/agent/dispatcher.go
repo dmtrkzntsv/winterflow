@@ -169,7 +169,7 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 	return map[command.Type]handlerFunc{
 		command.TypeAppSave: handle(d, func(ctx context.Context, in command.SaveAppRequest) (command.SaveAppResponse, error) {
 			defer d.tunnel.Changed()
-			hash, warnings, err := d.orch.SaveAppResult(ctx, in.App, in.Draft)
+			hash, warnings, err := d.orch.SaveAppChecked(ctx, in)
 			resp := command.SaveAppResponse{AppID: in.App.AppID, Revision: hash, Warnings: warnings}
 			if err == nil {
 				resp.Warnings = append(resp.Warnings, d.reloadIngress(ctx)...)
@@ -238,12 +238,13 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 		}),
 		command.TypeAppRename: handle(d, func(ctx context.Context, in command.RenameAppRequest) (command.RenameAppResponse, error) {
 			defer d.tunnel.Changed()
-			if err := d.orch.RenameApp(ctx, in.AppID, in.Name); err != nil {
+			base, err := d.orch.RenameAppChecked(ctx, in.AppID, in.Name, in.Base)
+			if err != nil {
 				return command.RenameAppResponse{AppID: in.AppID, Name: in.Name}, err
 			}
 			d.reloadIngress(ctx)
 			d.backups.Reload()
-			return command.RenameAppResponse{AppID: in.AppID, Name: in.Name}, nil
+			return command.RenameAppResponse{AppID: in.AppID, Name: in.Name, Base: base}, nil
 		}),
 		command.TypeAppLogs: handle(d, func(ctx context.Context, in command.GetLogsRequest) (command.GetLogsResponse, error) {
 			return d.orch.GetLogs(ctx, in)

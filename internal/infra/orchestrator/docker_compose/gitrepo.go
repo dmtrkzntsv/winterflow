@@ -41,11 +41,12 @@ func gitEnsure(dir string) error {
 }
 
 // derivedArtifacts are the files a deploy derives in the app folder (some
-// hold plaintext secrets). They never belong in the app's history: the
-// .gitignore lists them, and every commit excludes them (neverCommitted)
-// whatever .gitignore says — a rollback restores an old .gitignore that may
-// not list them.
-var derivedArtifacts = []string{envSecretsRel, envSharedRel, envSharedSecretsRel, deployedRel, runRel, storageEnvRel, composeOverrideRel}
+// hold plaintext secrets) and the agent's own notes about the app. They never
+// belong in the app's history: the .gitignore lists them, and every commit
+// excludes them (neverCommitted) whatever .gitignore says — a rollback
+// restores an old .gitignore that may not list them.
+var derivedArtifacts = []string{envSecretsRel, envSharedRel, envSharedSecretsRel, deployedRel, runRel, storageEnvRel, composeOverrideRel,
+	lastSaveRel, baseRequiredRel}
 
 // tempArtifacts are the temp files of the agent's own atomic writes in
 // .winterflow/ (fsutil.WriteFile's config.json.tmp): a crash mid-write

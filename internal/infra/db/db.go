@@ -76,7 +76,8 @@ func Open(log *logger.Logger, url string) (*DB, error) {
 }
 
 // HasUser reports whether the database at url has a user. It only reads: a
-// database that is not there is not made (it has none), nor one migrated.
+// database that is not there is not made (it has none, unless a link says that
+// it should be there), nor one migrated.
 func HasUser(ctx context.Context, url string) (bool, error) {
 	var (
 		sqldb  *sql.DB
@@ -89,7 +90,7 @@ func HasUser(ctx context.Context, url string) (bool, error) {
 		tables = `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'users'`
 		sqldb, done, err = sqlite.OpenReadOnly(ctx, url)
 		if errors.Is(err, fs.ErrNotExist) {
-			return false, nil
+			return false, sqlite.Absent(url)
 		}
 	case strings.HasPrefix(url, pgsql.Scheme):
 		tables = `SELECT count(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'users'`

@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"winterflow/pkg/fsutil"
+
 	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
 )
 
@@ -93,7 +95,8 @@ func OpenReadOnly(ctx context.Context, rawURL string) (db *sql.DB, done func(), 
 	if err != nil {
 		return nil, nil, err
 	}
-	if _, err := os.Stat(path); err != nil {
+	// SQLite keeps the -wal beside the file itself, not beside a link to it.
+	if path, err = filepath.EvalSymlinks(path); err != nil {
 		return nil, nil, err
 	}
 	q := url.Values{"mode": {"ro"}, "immutable": {"1"}}
@@ -128,6 +131,16 @@ func OpenReadOnly(ctx context.Context, rawURL string) (db *sql.DB, done func(), 
 		return nil, nil, fmt.Errorf("failed to open SQLite database: %w", err)
 	}
 	return db, func() { _ = db.Close(); remove() }, nil
+}
+
+// Absent is nil when the database a sqlite:// URL names isn't there and nothing
+// says that it should be, as fsutil.Absent.
+func Absent(url string) error {
+	path, err := filePath(url)
+	if err != nil {
+		return err
+	}
+	return fsutil.Absent(path)
 }
 
 // snapshot copies the database at path and its -wal into dir, and answers the
@@ -228,7 +241,7 @@ func filePath(url string) (string, error) {
 		return "", fmt.Errorf("invalid connection string: path is empty")
 	}
 	if strings.ContainsAny(raw, "?#") {
-		return "", fmt.Errorf("sqlite path must not contain '?' or '#' (query parameters are not supported): %s", raw)
+		return "", fmt.Errorf("sqlite path must not contain '?' or '#' (query parameters are not supported)")
 	}
 	return filepath.Clean(raw), nil
 }

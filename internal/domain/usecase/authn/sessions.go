@@ -20,13 +20,34 @@ const (
 
 // IssueSession signs the user in: a new session token for the browser.
 func (u *UseCase) IssueSession(ctx context.Context, userID, userAgent string) (string, error) {
+	return u.IssueNamedSession(ctx, userID, "", userAgent)
+}
+
+// IssueNamedSession is IssueSession with the name of what opened the session,
+// which Authenticate answers with it.
+func (u *UseCase) IssueNamedSession(ctx context.Context, userID, name, userAgent string) (string, error) {
 	now := u.now()
 	exp := now.Add(SessionTTL)
 	_, raw, err := u.issue(ctx, model.AccessToken{
-		UserID: userID, Kind: model.TokenSession, Scope: model.ScopeFull, UserAgent: userAgent,
+		UserID: userID, Kind: model.TokenSession, Scope: model.ScopeFull, Name: name, UserAgent: userAgent,
 		CreatedAt: now, LastUsedAt: now, ExpiresAt: &exp,
 	})
 	return raw, err
+}
+
+// LiveSessionNames are the names of the user's sessions that still authenticate.
+func (u *UseCase) LiveSessionNames(ctx context.Context, userID string) (map[string]bool, error) {
+	sessions, err := u.repo.ListByUser(ctx, userID, model.TokenSession)
+	if err != nil {
+		return nil, err
+	}
+	now, names := u.now(), map[string]bool{}
+	for _, t := range sessions {
+		if t.Name != "" && t.IsLive(now) {
+			names[t.Name] = true
+		}
+	}
+	return names, nil
 }
 
 // RevokeSessions signs the user out everywhere; PATs and OAuth grants are

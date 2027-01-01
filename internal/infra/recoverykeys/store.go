@@ -81,10 +81,17 @@ type Store struct {
 	wait     time.Duration
 	now      func() time.Time
 
-	// mu guards the cache of Exists only; the file is guarded by the lock file.
+	// mu guards the cache of summary only; the file is guarded by the lock file.
 	mu     sync.Mutex
 	cached stamp
+	last   *summary
+}
+
+// summary is what is asked often: every key by its Gen, and whether any still
+// opens the server.
+type summary struct {
 	gens   map[string]bool
+	usable bool
 }
 
 // stamp tells one written file from another.
@@ -302,20 +309,32 @@ func (s *Store) Use(hash string, session func(k Key) error) (left int, err error
 // is asked on every signed-in request: one stat while nothing changed, but for
 // the first seconds of a new file.
 func (s *Store) Exists(gen string) (bool, error) {
+	sum, err := s.summary()
+	return err == nil && sum.gens[gen], err
+}
+
+// Usable reports whether any key still opens the server, at the cost of Exists:
+// anybody may ask the sign-in page.
+func (s *Store) Usable() (bool, error) {
+	sum, err := s.summary()
+	return err == nil && sum.usable, err
+}
+
+func (s *Store) summary() (summary, error) {
 	fi, err := os.Lstat(s.path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+		return summary{}, nil
 	}
 	if err != nil {
-		return false, err
+		return summary{}, err
 	}
 	s.mu.Lock()
-	gens, cached := s.gens, s.cached
+	last, cached := s.last, s.cached
 	s.mu.Unlock()
-	if gens != nil && cached == stampOf(fi) {
-		return gens[gen], nil
+	if last != nil && cached == stampOf(fi) {
+		return *last, nil
 	}
-	gens = map[string]bool{}
+	sum := summary{gens: map[string]bool{}}
 	var read stamp
 	err = s.locked(func() error {
 		keys, fi, err := s.read()
@@ -323,7 +342,8 @@ func (s *Store) Exists(gen string) (bool, error) {
 			return err
 		}
 		for _, k := range keys {
-			gens[k.Gen] = true
+			sum.gens[k.Gen] = true
+			sum.usable = sum.usable || k.UsedAt == nil
 		}
 		// Another file as new as this one could have the same stamp.
 		if s.now().Sub(fi.ModTime()) >= settled {
@@ -332,15 +352,15 @@ func (s *Store) Exists(gen string) (bool, error) {
 		return nil
 	})
 	if err != nil {
-		return false, err
+		return summary{}, err
 	}
 	s.mu.Lock()
-	s.gens, s.cached = nil, read
+	s.last, s.cached = nil, read
 	if read != (stamp{}) {
-		s.gens = gens
+		s.last = &sum
 	}
 	s.mu.Unlock()
-	return gens[gen], nil
+	return sum, nil
 }
 
 // Forget drops the used keys that no live session came from. live answers the
@@ -367,7 +387,7 @@ func (s *Store) Forget(live func() (map[string]bool, error)) error {
 
 func (s *Store) dropCache() {
 	s.mu.Lock()
-	s.gens = nil
+	s.last = nil
 	s.mu.Unlock()
 }
 

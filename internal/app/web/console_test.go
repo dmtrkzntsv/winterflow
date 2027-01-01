@@ -29,6 +29,7 @@ import (
 	"winterflow/pkg/config"
 	"winterflow/pkg/crypto"
 	"winterflow/pkg/logger"
+	"winterflow/pkg/util"
 )
 
 const consoleServer = "11111111-1111-7111-8111-111111111111"
@@ -44,6 +45,11 @@ type console struct {
 // certificate folder.
 func newConsole(t *testing.T, prepare func(certs string)) *console {
 	t.Helper()
+	return newConsoleLogging(t, prepare, logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error"}))
+}
+
+func newConsoleLogging(t *testing.T, prepare func(certs string), log *logger.Logger) *console {
+	t.Helper()
 	data, certs := t.TempDir(), t.TempDir()
 	t.Setenv("AGENT_DATA_DIR", data)
 	t.Setenv("HUB_CERT_DIR", certs)
@@ -51,7 +57,6 @@ func newConsole(t *testing.T, prepare func(certs string)) *console {
 		prepare(certs)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error"})
 	cfg := config.NewServerConfig("connected")
 	b := membus.NewBus(log)
 	// The agent itself: its files are all these tests look at. It deploys
@@ -89,10 +94,15 @@ func newConsole(t *testing.T, prepare func(certs string)) *console {
 }
 
 func (c *console) do(method, path, body string, header http.Header) *httptest.ResponseRecorder {
+	return c.doFrom("192.0.2.1:1234", method, path, body, header)
+}
+
+func (c *console) doFrom(addr, method, path, body string, header http.Header) *httptest.ResponseRecorder {
 	// An event stream that should have been refused would not end.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	req := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
+	req.RemoteAddr = addr
 	for name, values := range header {
 		req.Header[name] = values
 	}
@@ -104,7 +114,8 @@ func (c *console) do(method, path, body string, header http.Header) *httptest.Re
 // signedIn are the headers of a browser with a session.
 func (c *console) signedIn(t *testing.T) http.Header {
 	t.Helper()
-	raw, err := c.deps.Authn.IssueSession(context.Background(), c.deps.Console.UserID, "test")
+	hash, _ := recoverykeys.Hash(c.key(t, util.GenerateID()))
+	raw, _, err := c.deps.Console.Sessions.SignIn(context.Background(), hash, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,6 +290,8 @@ func TestConnectedNeverClaimable(t *testing.T) {
 							switch {
 							case open[route]:
 								want = http.StatusOK
+							case rec.Code == http.StatusTooManyRequests && route == "POST "+recoverPath:
+								want = rec.Code // tried more than ten times by now
 							case consoleRoutes[route]:
 							case rec.Code == http.StatusMethodNotAllowed: // the path has another method
 								want = rec.Code
@@ -335,6 +348,20 @@ func TestConnectedNeverClaimable(t *testing.T) {
 	}
 }
 
+// usedKey adds a recovery key and answers what its sessions are named.
+func usedKey(t *testing.T, deps *bootstrap.Deps) string {
+	t.Helper()
+	keys := deps.Console.Keys
+	if err := keys.Create(recoverykeys.Key{ID: "old", Hash: strings.Repeat("0", 64)}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := keys.List()
+	if err != nil || len(list) != 1 {
+		t.Fatalf("keys = %v, %v", list, err)
+	}
+	return list[0].Gen
+}
+
 // oldTokens leaves a database in the data folder that holds tokens which must
 // not work (any more), and answers them.
 func oldTokens(t *testing.T) map[string]string {
@@ -349,9 +376,10 @@ func oldTokens(t *testing.T) map[string]string {
 		t.Fatal(err)
 	}
 	user := deps.Console.UserID
-	session, err1 := deps.Authn.IssueSession(ctx, user, "test")
+	gen := usedKey(t, deps)
+	session, err1 := deps.Authn.IssueNamedSession(ctx, user, gen, "test")
 	err2 := deps.Authn.RevokeSessions(ctx, user)
-	_, pat, err3 := deps.Authn.CreatePAT(ctx, user, "old", nil)
+	_, pat, err3 := deps.Authn.CreatePAT(ctx, user, gen, nil)
 	oauth, err4 := deps.Authn.IssueOAuthAccess(ctx, user, "", time.Hour)
 	if err := errors.Join(err1, err2, err3, err4); err != nil {
 		t.Fatal(err)

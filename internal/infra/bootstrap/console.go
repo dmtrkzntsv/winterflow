@@ -74,8 +74,13 @@ type Console struct {
 	ServerID string
 	// UserID is the account every session belongs to. It has no password and
 	// no address.
-	UserID     string
-	Keys       *recoverykeys.Store
+	UserID string
+	// Name is the machine's host name.
+	Name string
+	Keys *recoverykeys.Store
+	// Sessions signs in with a key. It is the only thing that authenticates
+	// a request here: Deps.Authn does not look at the keys.
+	Sessions   *KeySessions
 	Vars       func() (sharedvars.Snapshot, error)
 	CloudState func() CloudState
 	// Closed is closed once the database is, after ctx's end. Until then it
@@ -111,7 +116,10 @@ func BootstrapConsole(ctx context.Context, b bus.Bus, in ConsoleInput) (*Deps, e
 		cancel()
 		_ = conn.Shutdown()
 	})
-	deps.Console = &Console{ServerID: in.ServerID, UserID: userID, Keys: in.Keys, Vars: in.Vars, CloudState: in.CloudState, Closed: closed}
+	sessions := &KeySessions{tokens: deps.Authn, keys: in.Keys, userID: userID}
+	startHourlyMaintenance(ctx, in.Log, hourlyJob{name: "recovery keys: forget those whose sessions ended", run: sessions.Forget})
+	hostname, _ := os.Hostname()
+	deps.Console = &Console{ServerID: in.ServerID, UserID: userID, Name: hostname, Keys: in.Keys, Sessions: sessions, Vars: in.Vars, CloudState: in.CloudState, Closed: closed}
 	return deps, nil
 }
 

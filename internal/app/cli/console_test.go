@@ -23,7 +23,9 @@ import (
 	agentruntime "winterflow/internal/app/agent/runtime"
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/port"
+	"winterflow/internal/infra/bootstrap"
 	"winterflow/internal/infra/db/sqlite"
+	"winterflow/internal/infra/recoverykeys"
 	"winterflow/internal/infra/transport/bus"
 	"winterflow/internal/infra/transport/grpc/proto"
 	"winterflow/pkg/config"
@@ -330,7 +332,7 @@ func TestConsoleRestartsAfterPanic(t *testing.T) {
 			e.start()
 			e.waitFor("the local UI", func() bool { return e.info().Enabled })
 			first := e.current()
-			session, err := first.deps.Authn.IssueSession(e.ctx, first.deps.Console.UserID, "test")
+			session, err := keySession(e.ctx, first.deps)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -351,7 +353,7 @@ func TestConsoleRestartsAfterPanic(t *testing.T) {
 			if second == first {
 				t.Fatal("the old one goes on")
 			}
-			if _, err := second.deps.Authn.Authenticate(e.ctx, session); err != nil {
+			if _, err := second.deps.Console.Sessions.Authenticate(e.ctx, session); err != nil {
 				t.Errorf("the session is gone: %v", err)
 			}
 			n := agent.calls.Load()
@@ -594,6 +596,16 @@ func TestConsoleReportsWebEnv(t *testing.T) {
 	}
 }
 
+// keySession signs in with a new recovery key.
+func keySession(ctx context.Context, deps *bootstrap.Deps) (string, error) {
+	hash := strings.Repeat("0", 64)
+	if err := deps.Console.Keys.Create(recoverykeys.Key{ID: "test", Hash: hash}); err != nil {
+		return "", err
+	}
+	raw, _, err := deps.Console.Sessions.SignIn(ctx, hash, "test")
+	return raw, err
+}
+
 // Variables that can't be read are an error, not an empty list.
 func TestConsoleUnreadableVariables(t *testing.T) {
 	e := newConsoleEnv(t, map[string]string{"WEB_TLS": "off"})
@@ -603,7 +615,7 @@ func TestConsoleUnreadableVariables(t *testing.T) {
 	e.ui.mu.Lock()
 	deps := e.ui.api.deps
 	e.ui.mu.Unlock()
-	session, err := deps.Authn.IssueSession(e.ctx, deps.Console.UserID, "test")
+	session, err := keySession(e.ctx, deps)
 	if err != nil {
 		t.Fatal(err)
 	}

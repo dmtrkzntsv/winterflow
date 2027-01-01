@@ -18,6 +18,7 @@ package authn
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -41,7 +42,8 @@ type Authenticator interface {
 type Options struct {
 	// AllowOAuth admits OAuth (wfo_) tokens; only the /mcp chain sets it.
 	AllowOAuth bool
-	// SessionsOnly refuses every token but a browser's session.
+	// SessionsOnly refuses every token but a browser's session, and that one
+	// too unless the cookie brought it.
 	SessionsOnly bool
 	// Challenge, when set, is sent as WWW-Authenticate on every 401.
 	Challenge string
@@ -55,24 +57,24 @@ type Options struct {
 }
 
 // Middleware authenticates every request it wraps, answering 401 (no
-// credential, or one that does not authenticate) or 403 (a cookie-borne
-// unsafe request without the CSRF header) itself.
+// credential, or one that does not authenticate), 403 (a cookie-borne
+// unsafe request without the CSRF header) or 503 (model.ErrAuthUnavailable)
+// itself.
 func Middleware(a Authenticator, opts Options) func(http.Handler) http.Handler {
 	refuse := func(w http.ResponseWriter, status int) {
+		msg := "unauthorized"
+		switch status {
+		case http.StatusForbidden:
+			msg = "forbidden"
+		case http.StatusServiceUnavailable:
+			msg = model.ErrAuthUnavailable.Error()
+		}
 		if !opts.RawErrors {
-			if status == http.StatusUnauthorized {
-				webutil.Unauthorized(w)
-			} else {
-				webutil.Forbidden(w)
-			}
+			webutil.ErrorStatus(w, status, msg)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
-		msg := "unauthorized"
-		if status == http.StatusForbidden {
-			msg = "forbidden"
-		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 	}
 	var unauthorized http.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -88,11 +90,15 @@ func Middleware(a Authenticator, opts Options) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			deny := func() { unauthorized.ServeHTTP(w, r) }
 			raw, byCookie := Credential(r)
-			if raw == "" {
+			if raw == "" || opts.SessionsOnly && !byCookie {
 				deny()
 				return
 			}
 			p, err := a.Authenticate(r.Context(), raw)
+			if errors.Is(err, model.ErrAuthUnavailable) {
+				refuse(w, http.StatusServiceUnavailable)
+				return
+			}
 			if err != nil {
 				deny()
 				return

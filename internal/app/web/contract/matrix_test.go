@@ -22,6 +22,9 @@ type probe struct {
 	// TestForeignServer skips its own-server control (later probes need
 	// the server); TestServerRoutes covers the success path.
 	consumesServer bool
+	// console marks a route that only the local UI of a connected server
+	// has, where TestConsoleRecover covers it.
+	console bool
 }
 
 func sq(id string) url.Values            { return url.Values{"server_id": {id}} }
@@ -202,6 +205,7 @@ var probes = map[string]probe{
 
 	"POST /api/v1/auth/register": {malformed: bad("POST", "/api/v1/auth/register")},
 	"POST /api/v1/auth/login":    {malformed: bad("POST", "/api/v1/auth/login")},
+	"POST /api/v1/auth/recover":  {malformed: bad("POST", "/api/v1/auth/recover"), console: true},
 	"GET /auth/oauth/{provider}/start": {malformed: call{Method: http.MethodGet, Path: "/auth/oauth/oidc/start",
 		Query: url.Values{"mode": {"bogus"}}, Invalid: true}},
 	"GET /auth/oauth/{provider}/callback":  {malformed: call{Method: http.MethodGet, Path: "/auth/oauth/oidc/callback", Invalid: true}},
@@ -474,7 +478,7 @@ func TestMalformed(t *testing.T) {
 	e := newEnv(t)
 	owner := e.claim(t)
 	for key, p := range probes {
-		if p.malformed.Path == "" {
+		if p.malformed.Path == "" || p.console {
 			continue
 		}
 		t.Run(key, func(t *testing.T) {

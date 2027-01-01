@@ -37,6 +37,9 @@ func TestRouteTableMatchesRouter(t *testing.T) {
 		if rt.Tag == "enroll" {
 			continue // mounted only where an enrollment usecase is wired
 		}
+		if rt.Path == recoverPath {
+			continue // only on the local UI of a connected server
+		}
 		table = append(table, rt.Method+" "+rt.Path)
 	}
 	sort.Strings(walked)

@@ -46,8 +46,9 @@ var consoleRoutes = map[string]bool{
 	"POST /api/v1/app/save-app":             true,
 	"POST /api/v1/app/update-backups":       true,
 
-	"POST /api/v1/auth/logout": true,
-	"GET /api/v1/auth/state":   true,
+	"POST /api/v1/auth/logout":  true,
+	"POST /api/v1/auth/recover": true,
+	"GET /api/v1/auth/state":    true,
 
 	"POST /api/v1/domain/create":     true,
 	"POST /api/v1/domain/delete":     true,
@@ -127,7 +128,7 @@ func NewConsoleServer(ctx context.Context, d *bootstrap.Deps) *http.Server {
 			off = append(off, rt)
 		}
 	}
-	api.Register(s.Router, on, authn.Middleware(d.Authn, authn.Options{SessionsOnly: true}))
+	api.Register(s.Router, on, authn.Middleware(d.Console.Sessions, authn.Options{SessionsOnly: true}))
 	for _, rt := range off {
 		if allowed[rt.Path] {
 			s.Router.MethodFunc(rt.Method, rt.Path, refuseCloudRoute)

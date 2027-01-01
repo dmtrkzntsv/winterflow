@@ -70,7 +70,8 @@ func newConsoleEnv(t *testing.T) *consoleEnv {
 			return err != nil
 		})
 	})
-	session, err := deps.Authn.IssueSession(ctx, deps.Console.UserID, "test")
+	_, hash := newRecoveryKey(t, deps, "env")
+	session, _, err := deps.Console.Sessions.SignIn(ctx, hash, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,9 +79,43 @@ func newConsoleEnv(t *testing.T) *consoleEnv {
 		handler: web.NewConsoleServer(ctx, deps).Handler}
 }
 
+// newRecoveryKey adds a key to the server.
+func newRecoveryKey(t *testing.T, deps *bootstrap.Deps, id string) (key, hash string) {
+	t.Helper()
+	key, err := recoverykeys.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, _ = recoverykeys.Hash(key)
+	if err := deps.Console.Keys.Create(recoverykeys.Key{ID: id, Hash: hash}); err != nil {
+		t.Fatal(err)
+	}
+	return key, hash
+}
+
+// TestConsoleRecover is the contract of the one route that the suite's other
+// servers don't have.
+func TestConsoleRecover(t *testing.T) {
+	e := newConsoleEnv(t)
+	if rec := e.do(probes["POST /api/v1/auth/recover"].malformed); rec.Code != http.StatusBadRequest {
+		t.Errorf("a malformed body = %d %s", rec.Code, rec.Body)
+	}
+	key, _ := newRecoveryKey(t, e.deps, "typed")
+	body, _ := json.Marshal(map[string]string{"key": key})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/recover", bytes.NewReader(body))
+	req.Header.Set(authn.CSRFHeader, "1")
+	rec := httptest.NewRecorder()
+	record(e.handler).ServeHTTP(rec, req) // for the coverage guard
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"data":{"keys_left":1}`) {
+		t.Errorf("sign-in = %d %s", rec.Code, rec.Body)
+	}
+}
+
 func (e *consoleEnv) do(k call) *httptest.ResponseRecorder {
 	var body []byte
-	if k.Body != nil {
+	if text, ok := k.Body.(string); ok {
+		body = []byte(text)
+	} else if k.Body != nil {
 		body, _ = json.Marshal(k.Body)
 	}
 	req := httptest.NewRequest(k.Method, k.Path+"?"+k.Query.Encode(), bytes.NewReader(body))

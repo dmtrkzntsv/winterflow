@@ -23,6 +23,7 @@ import (
 	"winterflow/internal/app/web/handler/notification"
 	hoauthlogin "winterflow/internal/app/web/handler/oauthlogin"
 	horg "winterflow/internal/app/web/handler/org"
+	hrecovery "winterflow/internal/app/web/handler/recovery"
 	hrollouts "winterflow/internal/app/web/handler/rollouts"
 	hsecretreq "winterflow/internal/app/web/handler/secretreq"
 	"winterflow/internal/app/web/handler/server"
@@ -86,6 +87,8 @@ func (s *Server) registerRoutes() {
 	if s.Deps.AgentHub == nil {
 		routes = slices.DeleteFunc(routes, func(rt api.Route) bool { return rt.Path == hagenthub.HubPath })
 	}
+	// Only a connected server's local UI is signed in to with a recovery key.
+	routes = slices.DeleteFunc(routes, func(rt api.Route) bool { return rt.Path == hrecovery.Path })
 	api.Register(s.Router, routes, authMW)
 	s.serveUI()
 }
@@ -132,13 +135,39 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 	if d.SignIns != nil {
 		signIns, providers = d.SignIns, d.SignIns
 	}
+	// Whoever signs in at a connected server's local UI does it with a key.
+	var (
+		recoverySessions hrecovery.Sessions
+		recoveryState    func() hauth.RecoveryState
+		afterSignOut     func(context.Context)
+	)
+	if c := d.Console; c != nil {
+		recoverySessions = c.Sessions
+		recoveryState = func() hauth.RecoveryState {
+			// When the keys can't be read, signing in says so.
+			usable, err := c.Keys.Usable()
+			return hauth.RecoveryState{UsableKeys: usable || err != nil, ServerName: c.Name}
+		}
+		// A used key stays listed until its sessions have ended. This only
+		// saves the wait for the hourly job.
+		afterSignOut = func(ctx context.Context) {
+			if err := c.Sessions.Forget(ctx); err != nil {
+				d.Log.Warn("the recovery keys could not be cleaned up after a sign-out", "error", err)
+			}
+		}
+	}
+	recoveryAPI := hrecovery.NewHandler(&hrecovery.Deps{Logger: d.Log, Cfg: d.Cfg, Sessions: recoverySessions})
 	authAPI := hauth.NewHandler(&hauth.Deps{
 		Logger: d.Log, Cfg: d.Cfg, Users: d.UserService, Sessions: d.Authn, AfterSignIn: afterSignIn,
+		AfterSignOut: afterSignOut, Recovery: recoveryState,
 		Providers: providers, OAuthServer: d.AuthServer.Enabled(),
 	})
 	authServerAPI := hauthserver.NewHandler(&hauthserver.Deps{Logger: d.Log, Server: d.AuthServer})
 	var sessionAuth authn.Authenticator
-	if d.Authn != nil {
+	switch {
+	case d.Console != nil:
+		sessionAuth = d.Console.Sessions
+	case d.Authn != nil:
 		sessionAuth = d.Authn
 	}
 	oauthLoginAPI := hoauthlogin.NewHandler(&hoauthlogin.Deps{
@@ -349,6 +378,7 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		hubJoinAPI.Routes(g),
 		agentHubAPI.Routes(g),
 		authAPI.Routes(g),
+		recoveryAPI.Routes(g),
 		oauthLoginAPI.Routes(g),
 		authServerAPI.Routes(g),
 		notificationAPI.Routes(g),

@@ -324,6 +324,28 @@ func TestOtherProcessSeesChange(t *testing.T) {
 	}
 }
 
+func TestUsable(t *testing.T) {
+	s := New(t.TempDir())
+	want := func(want bool, when string) {
+		t.Helper()
+		if got, err := s.Usable(); err != nil || got != want {
+			t.Errorf("%s: %v, %v; want %v", when, got, err, want)
+		}
+	}
+	want(false, "no file")
+	add(t, s, 0)
+	want(true, "a new key")
+	if _, _, err := open(s, 0); err != nil {
+		t.Fatal(err)
+	}
+	want(true, "the last key, signed in with")
+	add(t, s, 1)
+	if err := s.Delete("k1"); err != nil {
+		t.Fatal(err)
+	}
+	want(false, "only a used key")
+}
+
 // Exists runs on every signed-in request: nothing but a stat, and no lock,
 // while the file is the same.
 func TestExistsIsCached(t *testing.T) {

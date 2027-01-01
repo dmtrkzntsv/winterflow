@@ -2492,6 +2492,78 @@ paths:
       summary: 'Sign out: revoke the presenting session and clear the cookie'
       tags:
       - auth
+  /api/v1/auth/recover:
+    post:
+      description: 'Only the local UI of a server connected to Winterflow cloud serves
+        this, and there the cookie is the only credential; anywhere else it is a 404.
+        A key works once, but the server''s last one until another exists. One 401
+        answers every key that opens nothing. A 503 says that the keys or the sessions
+        can''t be read or written at the moment. Must send `X-Winterflow-Request:
+        1` (403 without).'
+      operationId: authRecover
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecoverRequest'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    $ref: '#/components/schemas/RecoverResponse'
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Not Found
+        "429":
+          content:
+            text/plain:
+              schema:
+                type: string
+          description: Too Many Requests
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Service Unavailable
+      summary: Sign in to a connected server's local UI with a recovery key; sets
+        the wf_session cookie
+      tags:
+      - auth
   /api/v1/auth/register:
     post:
       description: 'Must send `X-Winterflow-Request: 1` (403 without).'
@@ -12349,6 +12421,18 @@ components:
       - app_id
       - hostname
       type: object
+    RecoverRequest:
+      properties:
+        key:
+          type: string
+      type: object
+    RecoverResponse:
+      properties:
+        keys_left:
+          type: integer
+      required:
+      - keys_left
+      type: object
     RecoveryCreateResponse:
       properties:
         id:
@@ -12406,6 +12490,16 @@ components:
       required:
       - keys
       - console
+      type: object
+    RecoveryState:
+      properties:
+        server_name:
+          type: string
+        usable_keys:
+          type: boolean
+      required:
+      - usable_keys
+      - server_name
       type: object
     RegisterRequest:
       properties:
@@ -13654,6 +13748,10 @@ components:
           type:
           - array
           - "null"
+        recovery:
+          anyOf:
+          - type: "null"
+          - $ref: '#/components/schemas/RecoveryState'
         registration_enabled:
           type: boolean
       required:
@@ -13661,6 +13759,7 @@ components:
       - registration_enabled
       - providers
       - oauth_server
+      - recovery
       type: object
     StatusResponse:
       properties:

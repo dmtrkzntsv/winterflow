@@ -44,6 +44,7 @@ POST /api/v1/app/run-backup
 POST /api/v1/app/save-app
 POST /api/v1/app/update-backups
 POST /api/v1/auth/logout
+POST /api/v1/auth/recover
 POST /api/v1/domain/create
 POST /api/v1/domain/delete
 POST /api/v1/network/create

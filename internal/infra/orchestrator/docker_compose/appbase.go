@@ -2,7 +2,6 @@ package dockercompose
 
 import (
 	"cmp"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -47,12 +46,12 @@ var (
 )
 
 // lastSave is what lastSaveRel holds: the save's id, the app's base right
-// after its commit, and the save it came after: the same editor's previous
-// one, which must not be applied any more should it still arrive.
+// after its commit, and its editor's earlier saves as it named them: none of
+// them may be applied any more should it still arrive.
 type lastSave struct {
-	SaveID string `json:"save_id"`
-	Digest string `json:"digest"`
-	After  string `json:"after,omitempty"`
+	SaveID string   `json:"save_id"`
+	Digest string   `json:"digest"`
+	After  []string `json:"after,omitempty"`
 }
 
 // appBase identifies what an editor edits of the app in dir: its config (no
@@ -120,24 +119,23 @@ func canonical(v any) string {
 
 // checkSave refuses a save that must not be applied to the app as it is now.
 // The caller holds the app's operation lock, which every writer of the app
-// takes, and has touched nothing yet. viaAfter says that the save is accepted
-// only as the one after its editor's previous save (keepLastSave).
-func (r *Repository) checkSave(in command.SaveAppRequest) (viaAfter bool, err error) {
+// takes, and has touched nothing yet.
+func (r *Repository) checkSave(in command.SaveAppRequest) error {
 	// Without the apps folder every app would look deleted.
 	if err := r.CheckAppsFolder(); err != nil {
-		return false, err
+		return err
 	}
 	dir := r.appDataDir(in.App.AppID)
 	exists, err := appStored(dir)
 	if err != nil {
-		return false, err
+		return err
 	}
 	deleted, err := r.readDeletedApps()
 	if err != nil && !exists {
-		return false, err // it may be one of them
+		return err // it may be one of them
 	}
 	if slices.Contains(deleted, filepath.Base(in.App.AppID)) {
-		return false, errAppGone
+		return errAppGone
 	}
 	refused := ErrStaleApp
 	if in.Create {
@@ -146,33 +144,33 @@ func (r *Repository) checkSave(in command.SaveAppRequest) (viaAfter bool, err er
 	last := readLastSave(dir)
 	switch {
 	case in.Unchecked:
-		return false, nil
-	case !exists && (in.Base != "" || in.After != "" && !in.Create):
-		return false, errAppGone
+		return nil
+	case !exists && (in.Base != "" || len(in.After) > 0 && !in.Create):
+		return errAppGone
 	case !exists:
-		return false, nil
-	case in.SaveID != "" && in.SaveID == last.After:
+		return nil
+	case in.SaveID != "" && slices.Contains(last.After, in.SaveID):
 		// Its editor has replaced it, perhaps with the content its base had.
-		return false, refused
-	case !in.Create && in.Base == "" && in.After == "":
+		return refused
+	case !in.Create && in.Base == "" && len(in.After) == 0:
 		if _, err := os.Stat(filepath.Join(dir, baseRequiredRel)); !errors.Is(err, fs.ErrNotExist) {
-			return false, errBaseRequired
+			return errBaseRequired
 		}
-		return false, nil
+		return nil
 	}
 	base, err := r.appBase(dir)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if !in.Create && in.Base == base {
-		return false, nil
+		return nil
 	}
-	// The editor's previous save went through without the editor knowing,
-	// and nothing changed the app since.
-	if in.After != "" && in.After == last.SaveID && base == last.Digest {
-		return true, nil
+	// One of the editor's earlier saves went through without the editor
+	// knowing, and nothing changed the app since.
+	if last.SaveID != "" && slices.Contains(in.After, last.SaveID) && base == last.Digest {
+		return nil
 	}
-	return false, refused
+	return refused
 }
 
 // checkRename refuses a rename of the app in dir whose base is an old one.
@@ -230,39 +228,11 @@ func (r *Repository) recordSave(dir string, in command.SaveAppRequest) {
 	}
 	base, err := r.appBase(dir)
 	if err == nil {
-		err = writeLastSave(dir, lastSave{SaveID: in.SaveID, Digest: base, After: in.After})
+		raw, _ := json.Marshal(lastSave{SaveID: in.SaveID, Digest: base, After: in.After})
+		err = fsutil.WriteFile(filepath.Join(dir, lastSaveRel), raw, 0o600)
 	}
 	if err != nil {
 		r.log.Warn("the save could not be recorded", "app_id", in.App.AppID, "error", err)
-	}
-}
-
-func writeLastSave(dir string, l lastSave) error {
-	raw, _ := json.Marshal(l)
-	return fsutil.WriteFile(filepath.Join(dir, lastSaveRel), raw, 0o600)
-}
-
-// keepLastSave puts a failed save that was accepted through After in the
-// place of the one it came after, when it left the app as it was: its
-// editor's next save names this one. Never for a save accepted for its base,
-// which may be another editor's.
-func (r *Repository) keepLastSave(in command.SaveAppRequest) {
-	if in.SaveID == "" {
-		return
-	}
-	unlock, _ := r.lockApp(context.Background(), in.App.AppID)
-	defer unlock()
-	dir := r.appDataDir(in.App.AppID)
-	last := readLastSave(dir)
-	if last.SaveID != in.After {
-		return // it was committed, and recorded
-	}
-	base, err := r.appBase(dir)
-	if err == nil && base == last.Digest {
-		err = writeLastSave(dir, lastSave{SaveID: in.SaveID, Digest: base, After: in.After})
-	}
-	if err != nil {
-		r.log.Warn("the failed save could not be recorded", "app_id", in.App.AppID, "error", err)
 	}
 }
 

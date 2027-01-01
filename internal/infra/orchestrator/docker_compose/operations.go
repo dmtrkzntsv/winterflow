@@ -55,15 +55,11 @@ func (r *Repository) SaveAppChecked(ctx context.Context, in command.SaveAppReque
 		return "", nil, err
 	}
 	defer end()
-	viaAfter, err := r.checkSave(in)
-	if err != nil {
+	if err := r.checkSave(in); err != nil {
 		return "", nil, err
 	}
 	hash, warnings, err := r.save(in)
 	if err != nil {
-		if viaAfter {
-			r.keepLastSave(in)
-		}
 		return hash, warnings, err
 	}
 	r.appCommitted()

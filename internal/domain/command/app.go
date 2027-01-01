@@ -87,15 +87,16 @@ type SaveAppRequest struct {
 	// control plane that predates it, the save is not compared until the app
 	// was first changed on the server itself.
 	Base string `json:"base,omitempty"`
-	// SaveID is this save's own random id (^[A-Za-z0-9-]{8,64}$). After is
-	// the same editor's previous one: a save with an old Base is accepted
-	// when After is the app's last save and the app is as that one left it
-	// (its deploy failed, or its answer was lost).
-	SaveID string `json:"save_id,omitempty"`
-	After  string `json:"after,omitempty"`
+	// SaveID is this save's own random id (^[A-Za-z0-9-]{8,64}$). After are
+	// the ids of the same editor's earlier saves since it read the app,
+	// whatever became of them, at most MaxSaveAfter: a save with an old Base
+	// is accepted when the app's last save is one of them and the app is as
+	// that one left it (its deploy failed, or its answer was lost).
+	SaveID string   `json:"save_id,omitempty"`
+	After  []string `json:"after,omitempty"`
 	// Unchecked is the control plane's own save: it is compared with nothing.
 	Unchecked bool `json:"unchecked,omitempty"`
-	// Create: the app must not exist yet, unless After is its last save.
+	// Create: the app must not exist yet, unless After has its last save.
 	Create bool `json:"create,omitempty"`
 }
 
@@ -107,6 +108,9 @@ const FeatureAppBase = "app_base"
 // no longer has.
 const StaleAppText = "This app was changed meanwhile. Reload and try again."
 
+// MaxSaveAfter bounds the earlier saves a save names.
+const MaxSaveAfter = 50
+
 // saveIDRE is the shape of a caller-made save id (a UUID in practice).
 var saveIDRE = regexp.MustCompile(`^[A-Za-z0-9-]{8,64}$`)
 
@@ -117,8 +121,14 @@ func (r SaveAppRequest) Validate() error {
 	if err := validateAppID(r.App.AppID); err != nil {
 		return err
 	}
-	for _, id := range []string{r.SaveID, r.After} {
-		if id != "" && !saveIDRE.MatchString(id) {
+	if r.SaveID != "" && !saveIDRE.MatchString(r.SaveID) {
+		return fmt.Errorf("invalid save id %q", r.SaveID)
+	}
+	if len(r.After) > MaxSaveAfter {
+		return fmt.Errorf("at most %d earlier saves can be named", MaxSaveAfter)
+	}
+	for _, id := range r.After {
+		if !saveIDRE.MatchString(id) {
 			return fmt.Errorf("invalid save id %q", id)
 		}
 	}

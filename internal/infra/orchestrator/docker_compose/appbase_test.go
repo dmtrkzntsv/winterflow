@@ -272,8 +272,8 @@ func TestRetryAfterFailedDeploy(t *testing.T) {
 	}
 	*fail = false
 	wantErr(t, "no after", checkedSave(r, command.SaveAppRequest{App: filePayload("c"), Base: old, SaveID: save2}), command.StaleAppText)
-	wantErr(t, "unknown after", checkedSave(r, command.SaveAppRequest{App: filePayload("c"), Base: old, SaveID: save2, After: save3}), command.StaleAppText)
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("c"), Base: old, SaveID: save2, After: save1})
+	wantErr(t, "unknown after", checkedSave(r, command.SaveAppRequest{App: filePayload("c"), Base: old, SaveID: save2, After: []string{save3}}), command.StaleAppText)
+	saveOK(t, r, command.SaveAppRequest{App: filePayload("c"), Base: old, SaveID: save2, After: []string{save1}})
 	if got := textOf(t, r); got != "c" {
 		t.Fatalf("text = %q", got)
 	}
@@ -281,15 +281,16 @@ func TestRetryAfterFailedDeploy(t *testing.T) {
 	if err := r.RenameApp(context.Background(), "app-1", "other"); err != nil {
 		t.Fatal(err)
 	}
-	wantErr(t, "renamed since", checkedSave(r, command.SaveAppRequest{App: filePayload("d"), Base: old, SaveID: save3, After: save2}), command.StaleAppText)
+	wantErr(t, "renamed since", checkedSave(r, command.SaveAppRequest{App: filePayload("d"), Base: old, SaveID: save3, After: []string{save2}}), command.StaleAppText)
 }
 
 func TestDelayedOlderSaveRefused(t *testing.T) {
 	r, _ := baseRepo(t)
 	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
 	old := baseOf(t, r, "app-1")
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("newer"), Base: old, SaveID: save2, After: save1})
+	saveOK(t, r, command.SaveAppRequest{App: filePayload("newer"), Base: old, SaveID: save2, After: []string{save1}})
 	wantErr(t, "older", checkedSave(r, command.SaveAppRequest{App: filePayload("older"), Base: old, SaveID: save1}), command.StaleAppText)
+	wantErr(t, "older, second", checkedSave(r, command.SaveAppRequest{App: filePayload("older"), Base: old, SaveID: save2, After: []string{save1}}), command.StaleAppText)
 	if got := textOf(t, r); got != "newer" {
 		t.Fatalf("text = %q", got)
 	}
@@ -411,7 +412,7 @@ func TestLateEditOfDeletedApp(t *testing.T) {
 	// Never here (or removed by hand), so only the folder says so.
 	for name, in := range map[string]command.SaveAppRequest{
 		"base":  {App: filePayload("x"), Base: strings.Repeat("0", 64), SaveID: save1},
-		"after": {App: filePayload("x"), After: save1, SaveID: save2},
+		"after": {App: filePayload("x"), After: []string{save1}, SaveID: save2},
 	} {
 		wantErr(t, name, checkedSave(r, in), goneText)
 		if r.appExists("app-1") || len(*calls) != 0 {
@@ -466,7 +467,7 @@ func TestCreateRetryAfterDelete(t *testing.T) {
 	}
 	r = newTestRepoIn(t)
 	calls := recordCompose(r)
-	for _, after := range []string{"", save1} {
+	for _, after := range [][]string{nil, {save1}} {
 		err := checkedSave(r, command.SaveAppRequest{App: filePayload("b"), Create: true, SaveID: save2, After: after})
 		wantErr(t, "retry", err, goneText)
 	}
@@ -483,8 +484,8 @@ func TestCreateTwice(t *testing.T) {
 	}
 	*fail = false
 	wantErr(t, "again", checkedSave(r, command.SaveAppRequest{App: filePayload("b"), Create: true, SaveID: save2}), createdText)
-	wantErr(t, "after another", checkedSave(r, command.SaveAppRequest{App: filePayload("b"), Create: true, SaveID: save2, After: save3}), createdText)
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("b"), Create: true, SaveID: save2, After: save1})
+	wantErr(t, "after another", checkedSave(r, command.SaveAppRequest{App: filePayload("b"), Create: true, SaveID: save2, After: []string{save3}}), createdText)
+	saveOK(t, r, command.SaveAppRequest{App: filePayload("b"), Create: true, SaveID: save2, After: []string{save1}})
 	if got := textOf(t, r); got != "b" {
 		t.Fatalf("text = %q", got)
 	}
@@ -496,18 +497,18 @@ func TestCreateTwice(t *testing.T) {
 	if err := r.RenameApp(context.Background(), "app-1", "other"); err != nil {
 		t.Fatal(err)
 	}
-	wantErr(t, "changed", checkedSave(r, command.SaveAppRequest{App: filePayload("c"), Create: true, SaveID: save3, After: save2}), createdText)
+	wantErr(t, "changed", checkedSave(r, command.SaveAppRequest{App: filePayload("c"), Create: true, SaveID: save3, After: []string{save2}}), createdText)
 
 	// The first one never arrived.
 	p := filePayload("x")
 	p.AppID = "app-2"
-	saveOK(t, r, command.SaveAppRequest{App: p, Create: true, SaveID: save2, After: save1})
+	saveOK(t, r, command.SaveAppRequest{App: p, Create: true, SaveID: save2, After: []string{save1}})
 	// What a crash left of a first create is listed as no app, and is none.
 	p.AppID = "app-3"
 	if err := os.MkdirAll(filepath.Join(r.appDataDir("app-3"), sourceDirRel), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	saveOK(t, r, command.SaveAppRequest{App: p, Create: true, SaveID: save2, After: save1})
+	saveOK(t, r, command.SaveAppRequest{App: p, Create: true, SaveID: save2, After: []string{save1}})
 }
 
 func TestDeletedAppsList(t *testing.T) {
@@ -726,9 +727,9 @@ func TestCreateAfterDeleteOfMissingApp(t *testing.T) {
 	}
 }
 
-// A retry that is refused before its commit changes nothing, so the next one,
-// which names it, is still the same editor's.
-func TestRetryAfterRefusedRetry(t *testing.T) {
+// What became of the saves in between does not matter: each later one names
+// all of them, and nobody else changed the app.
+func TestRetryAfterARetryThatDidNotCommit(t *testing.T) {
 	up, commit := newUpstream(t)
 	commit("compose.yml", "services: {}\n")
 	invalid := filePayload("b")
@@ -736,7 +737,27 @@ func TestRetryAfterRefusedRetry(t *testing.T) {
 	pinned := exposePayload("app-1", exposeCompose, `"ports":{"app:8080/http":{"host":31005,"pinned":true}}`)
 	fetch := sourcePayload(up+"-gone", "")
 	fetch.AppID = "app-1"
-	for name, refused := range map[string]command.AppPayload{"invalid block": invalid, "taken pin": pinned, "failed fetch": fetch} {
+	refused := func(p command.AppPayload) func(*testing.T, *Repository, func(command.AppPayload) error) {
+		return func(t *testing.T, _ *Repository, send func(command.AppPayload) error) {
+			if err := send(p); err == nil || errors.Is(err, ErrStaleApp) || errors.Is(err, errAppCreated) {
+				t.Fatalf("second save: %v", err)
+			}
+		}
+	}
+	for name, second := range map[string]func(*testing.T, *Repository, func(command.AppPayload) error){
+		"invalid block": refused(invalid),
+		"taken pin":     refused(pinned),
+		"failed fetch":  refused(fetch),
+		"lost":          func(*testing.T, *Repository, func(command.AppPayload) error) {},
+		"busy": func(t *testing.T, r *Repository, send func(command.AppPayload) error) {
+			defer r.lockAppOp("app-1")()
+			r.busyWait = 20 * time.Millisecond
+			if err := send(filePayload("two")); !errors.Is(err, ErrAppBusy) {
+				t.Fatalf("second save: %v, want ErrAppBusy", err)
+			}
+			r.busyWait = 0
+		},
+	} {
 		for _, create := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, create %v", name, create), func(t *testing.T) {
 				r, fail := baseRepo(t)
@@ -747,21 +768,22 @@ func TestRetryAfterRefusedRetry(t *testing.T) {
 					saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
 					in.Base = baseOf(t, r, "app-1")
 				}
-				send := func(p command.AppPayload, id, after string) error {
+				send := func(p command.AppPayload, id string, after ...string) error {
 					in.App, in.SaveID, in.After = p, id, after
 					return checkedSave(r, in)
 				}
 				*fail = true
-				if err := send(filePayload("one"), save1, ""); err == nil {
+				if err := send(filePayload("one"), save1); err == nil {
 					t.Fatal("the deploy did not fail")
 				}
 				*fail = false
-				err := send(refused, save2, save1)
-				if err == nil || errors.Is(err, ErrStaleApp) || errors.Is(err, errAppCreated) {
-					t.Fatalf("second save: %v", err)
-				}
-				if err := send(filePayload("three"), save3, save2); err != nil {
+				second(t, r, func(p command.AppPayload) error { return send(p, save2, save1) })
+				if err := send(filePayload("three"), save3, save1, save2); err != nil {
 					t.Fatalf("third save: %v", err)
+				}
+				// The second one was only late.
+				if err := send(filePayload("two"), save2, save1); !errors.Is(err, ErrStaleApp) && !errors.Is(err, errAppCreated) {
+					t.Fatalf("late second save: %v", err)
 				}
 				if got := textOf(t, r); got != "three" {
 					t.Fatalf("text = %q", got)
@@ -771,8 +793,7 @@ func TestRetryAfterRefusedRetry(t *testing.T) {
 	}
 }
 
-// Only a save accepted through after takes the record over: one with the
-// right base that is refused must not displace another editor's.
+// A save that is refused is not recorded: another editor's record stays.
 func TestRefusedSaveKeepsAnotherEditorsRecord(t *testing.T) {
 	r, fail := baseRepo(t)
 	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
@@ -787,19 +808,21 @@ func TestRefusedSaveKeepsAnotherEditorsRecord(t *testing.T) {
 	if err := checkedSave(r, command.SaveAppRequest{App: bad, Base: baseOf(t, r, "app-1"), SaveID: "other-001"}); err == nil {
 		t.Fatal("an invalid block was saved")
 	}
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("mine too"), Base: old, SaveID: save2, After: save1})
+	saveOK(t, r, command.SaveAppRequest{App: filePayload("mine too"), Base: old, SaveID: save2, After: []string{save1}})
 }
 
-// The newer save put the content back, so the older one's base fits again.
+// A newer save put the content back, so the older ones' base fits again.
 func TestDelayedOlderSaveRefusedAfterARevert(t *testing.T) {
 	r, _ := baseRepo(t)
 	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
 	old := baseOf(t, r, "app-1")
-	saveOK(t, r, command.SaveAppRequest{App: filePayload("a"), Base: old, SaveID: save2, After: save1})
+	saveOK(t, r, command.SaveAppRequest{App: filePayload("b"), Base: old, SaveID: save2, After: []string{save1}})
+	saveOK(t, r, command.SaveAppRequest{App: filePayload("a"), Base: old, SaveID: save3, After: []string{save1, save2}})
 	if baseOf(t, r, "app-1") != old {
 		t.Fatal("the revert changed the base")
 	}
 	wantErr(t, "older", checkedSave(r, command.SaveAppRequest{App: filePayload("older"), Base: old, SaveID: save1}), command.StaleAppText)
+	wantErr(t, "older, second", checkedSave(r, command.SaveAppRequest{App: filePayload("older"), Base: old, SaveID: save2, After: []string{save1}}), command.StaleAppText)
 	wantErr(t, "older create", checkedSave(r, command.SaveAppRequest{App: filePayload("older"), Create: true, SaveID: save1}), createdText)
 	if got := textOf(t, r); got != "a" {
 		t.Fatalf("text = %q", got)
@@ -848,7 +871,7 @@ func TestFailedWriteIsUndone(t *testing.T) {
 		t.Fatalf("port index: %v", r.portIndex)
 	}
 	objects(0o700)
-	saveOK(t, r, command.SaveAppRequest{App: next, Base: old, SaveID: save2, After: save1})
+	saveOK(t, r, command.SaveAppRequest{App: next, Base: old, SaveID: save2, After: []string{save1}})
 	if r.portIndex[31006].appID != "app-1" {
 		t.Fatalf("port index: %v", r.portIndex)
 	}

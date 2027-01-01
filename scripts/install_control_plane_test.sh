@@ -732,7 +732,25 @@ STUB
     printf '%s\n' "$loads" > "$dd/override.conf"; echo WEB_PORT=8080 > "$own"
     api_program "$r6" new; run_cp "$r6"; names_after "a new name in a drop-in's file" "$new_names"
     assert_contains "drop-in: a new name in a file: the address above is not claimed" "$RUN_OUT" "proxy Caddy to what is set there"
+    stops "an empty new name" new "$loads" "WEB_LISTEN_ADDR=" "${own} line 1 sets WEB_LISTEN_ADDR to nothing"
+    stops "older: a specifier" old $'[Service]\nEnvironmentFile=/etc/%i.env' "" "/etc/%i.env"
     rm -rf "$dd" "$own"
+    dd="$r6/run/systemd/system/service.d"; mkdir -p "$dd"
+    stops "a runtime drop-in for all services" new $'[Service]\nEnvironment=API_PORT=1' "" "${dd}/override.conf line 2"
+    rm -rf "$dd" "$own"
+
+    # A downgrade writes the port in use, even when it fails afterwards.
+    for p in 70000:8080 009001:9001; do
+        api_program "$r6" new; run_cp "$r6"
+        sed -i "s/^WEB_PORT=.*/WEB_PORT=${p%:*}/" "$r6/etc/winterflow/control-plane-api.env"
+        : > "$r6/pki-fail"; api_program "$r6" old; run_cp "$r6"; rm "$r6/pki-fail"
+        grep -qx "API_PORT=${p#*:}" "$r6/etc/winterflow/control-plane-api.env" \
+            && pass "failed downgrade, WEB_PORT=${p%:*}: the port in use" || fail "failed downgrade, WEB_PORT=${p%:*}: the port in use" "$(web_names "$r6")"
+    done
+    run_cp "$r6" --port 09001
+    [ "$RUN_STATUS" -eq 0 ] && grep -qx "API_PORT=9001" "$r6/etc/winterflow/control-plane-api.env" \
+        && pass "--port with a leading zero is written normalised" || fail "--port with a leading zero is written normalised" "$(web_names "$r6") $RUN_OUT"
+    run_cp "$r6" --port 8080
 
     before="$(cat "$r6/etc/winterflow"/*.env)"
     api_program "$r6" new; rm "$r6/r2/winterflow-api-linux-amd64"; run_cp "$r6" --port 9999

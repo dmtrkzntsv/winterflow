@@ -612,7 +612,53 @@ STUB
     rm -f "$own"; chmod 000 "$dd/override.conf"
     real; started "unreadable drop-in" "WEB_PORT=9000 "
     assert_contains "real: unreadable drop-in is said" "$R_OUT" "cannot read ${dd}/override.conf"
-    rm -rf "$dd"
+    chmod 600 "$dd/override.conf"
+
+    # A new name set to nothing would clear what the env file keeps.
+    for set in 'WEB_LISTEN_ADDR=' ' WEB_LISTEN_ADDR = ""' "WEB_PORT=''"; do
+        stops "empty in a file, '$set'" new "API_LISTEN_ADDR=127.0.0.1" "$loads" "$set" "${own} line 1 sets WEB_"
+        assert_contains "drop-in: empty in a file, '$set': says" "$R_OUT" "to nothing"
+    done
+    # What cannot be checked stops an older program only.
+    spec=$'[Service]\nEnvironmentFile=/etc/%N-extra.env'
+    gone=$'[Service]\nEnvironmentFile=/etc/winterflow-gone.env'
+    stops "older: a specifier" old "WEB_PORT=9000" "$spec" "" "/etc/%N-extra.env"
+    stops "older: a required file that is not there" old "WEB_PORT=9000" "$gone" "" "/etc/winterflow-gone.env"
+    stops "no address name: a specifier" deaf "WEB_PORT=9000" "$spec" "" "/etc/%N-extra.env"
+    goes "a specifier, current program" new "WEB_PORT=9000" "$spec" ""
+    assert_contains "drop-in: a specifier, current program: warns" "$R_OUT" "cannot follow /etc/%N-extra.env"
+    printf '%s\n' "$loads" > "$dd/override.conf"; echo LOG_LEVEL=debug > "$own"; chmod 000 "$own"
+    printf 'WEB_PORT=9000\nENCRYPTION_KEY=abc\n' > "$envf"; before="$(cat "$envf")"
+    release old; real
+    [ "$R_STATUS" -ne 0 ] && [ "$(cat "$envf")" = "$before" ] && [ ! -e "$web_tmp/at-start.env" ] \
+        && pass "drop-in: older: unreadable file: stops" || fail "drop-in: older: unreadable file: stops" "status $R_STATUS: $R_OUT"
+    rm -f "$own"; rm -rf "$dd"
+
+    # Every folder systemd takes drop-ins from, for this unit and all services.
+    for d in etc run usr/local/lib usr/lib; do
+        for u in winterflow.service.d service.d; do
+            [ "$d/$u" != etc/winterflow.service.d ] || continue
+            dd="$root/$d/systemd/system/$u"; mkdir -p "$dd"
+            stops "$d/$u" new "API_PORT=8080" $'[Service]\nEnvironment=WEB_PORT=0' "" "${dd}/override.conf line 2"
+            rm -rf "$dd"
+        done
+    done
+
+    # A downgrade writes the port in use, not the text of the file.
+    for p in 70000:8080 abc:8080 009001:9001 '"+9001":9001'; do
+        printf 'WEB_PORT=%s\nENCRYPTION_KEY=abc\n' "${p%:*}" > "$envf"
+        release old; real; started "downgrade, WEB_PORT=${p%:*}" "WEB_PORT=${p#*:} API_PORT=${p#*:} "
+    done
+
+    # A fresh --listen address is where the UI is reached.
+    for a in 10.0.0.9:10.0.0.9 'fd00::9:[fd00::9]' 127.0.0.1:localhost ::1:localhost 0.0.0.0:localhost ::/localhost; do
+        case "$a" in ::/*) addr="::"; want=localhost ;; 'fd00::9:'*) addr=fd00::9; want='[fd00::9]' ;; ::1:*) addr=::1; want=localhost ;; *) addr="${a%%:*}"; want="${a#*:}" ;; esac
+        release new; fresh; real --port 9000 --listen "$addr"
+        grep -qxF "WEB_URL=http://${want}:9000" "$envf" && pass "fresh --listen $addr: WEB_URL" || fail "fresh --listen $addr: WEB_URL" "$(grep WEB_URL "$envf"; echo "$R_OUT")"
+    done
+    printf 'WEB_PORT=9000\nWEB_URL=https://flow.example.com\nENCRYPTION_KEY=abc\n' > "$envf"
+    real --listen 10.0.0.9
+    grep -qxF "WEB_URL=https://flow.example.com" "$envf" && pass "kept WEB_URL stays" || fail "kept WEB_URL stays" "$(cat "$envf")"
 
     # A scratch root never costs this machine anything.
     mkdir -p "$root/var/log/journal/m.winterflow" "$root/run/log/journal/m.winterflow"

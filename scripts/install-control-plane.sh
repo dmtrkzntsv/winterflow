@@ -362,6 +362,26 @@ web_env_value() {
     esac
     printf '%s' "$v"
 }
+plain_number() {
+    # plain_number VALUE -> a number without a + and leading zeros, as the
+    # service reads it; anything else unchanged.
+    if [[ "$1" =~ ^\+?0*([0-9]+)$ ]]; then printf '%s' "${BASH_REMATCH[1]}"; else printf '%s' "$1"; fi
+}
+web_env_bare() {
+    # web_env_bare VALUE -> without quotes and blanks, as the service reads it.
+    printf '%s' "$1" | tr -d "\"'[:space:]"
+}
+web_env_port() {
+    # web_env_port FILE -> the port the service uses, 0 for none. An absent
+    # or unusable one is 8080 for the service too.
+    local port
+    port="$(web_env_bare "$(web_env_value "$1" WEB_PORT API_PORT)")"
+    # However 0 is spelled, the service reads it as 0.
+    ! [[ "$port" =~ ^[+-]?0+$ ]] || port=0
+    port="$(plain_number "$port")"
+    if ! [[ "$port" =~ ^[0-9]{1,5}$ ]] || [ "$port" -gt 65535 ]; then port=8080; fi
+    printf '%s' "$port"
+}
 web_compat_comment() {
     printf '# read only by releases before the %s rename; safe to remove after upgrading' "$1"
 }
@@ -453,6 +473,7 @@ check_settings() {
     valid_web_url "$WEB_URL" || die "web URL must be https:// (http:// only for localhost), got: ${WEB_URL}"
     WEB_URL="${WEB_URL%/}"
     valid_port "$WEB_PORT" || die "invalid API port: ${WEB_PORT}"
+    WEB_PORT="$((10#$WEB_PORT))"
     valid_hub_addr "$HUB_PUBLIC_ADDR" || die "hub address must be host:port (a DNS name or IPv4), got: ${HUB_PUBLIC_ADDR}"
     [ "$WEB_PORT" != "${HUB_PUBLIC_ADDR##*:}" ] || die "the API port and the hub port must differ (both ${WEB_PORT})"
     valid_capacity "$HUB_CAPACITY" || die "hub capacity must be a positive number, got: ${HUB_CAPACITY}"
@@ -902,10 +923,11 @@ web_dropin_entries() {
     # web_dropin_entries UNIT ENV_FILE: every place the unit's drop-ins set the
     # web port or address, as "kind, name, line, file" separated by \037. kind
     # is env for an Environment= line, file for a file an EnvironmentFile=
-    # names, unread for what cannot be read (said here).
-    local unit="$1" main="$2" conf path f n text word s=$'\037'
+    # names (blank when it sets nothing), unread for what cannot be read (said
+    # here). The folders are all systemd takes a unit's drop-ins from.
+    local unit="${1##*/}" main="$2" conf path f n text word kind found s=$'\037'
     local names='(WEB_PORT|API_PORT|WEB_LISTEN_ADDR|API_LISTEN_ADDR)'
-    for conf in "$unit".d/*.conf; do
+    for conf in "${INSTALL_ROOT}"{/etc,/run,/usr/local/lib,/usr/lib}/systemd/system/{"$unit",service}.d/*.conf; do
         [ -e "$conf" ] || continue
         if [ ! -r "$conf" ]; then
             warn "cannot read ${conf}: check it and the files it names for the web port and address"
@@ -920,6 +942,9 @@ web_dropin_entries() {
             done < <(grep -oE "([^[:space:]\"']|\"[^\"]*\"|'[^']*')+" <<<"${text#*=}" || true)
         done < <(grep -nE '^[[:space:]]*Environment[[:space:]]*=' "$conf" || true)
         while IFS= read -r path; do
+            # A leading - makes the file optional.
+            found=0
+            [ "${path#-}" = "$path" ] || found=1
             path="${path#-}"
             [ -n "$path" ] || continue
             case "$path" in
@@ -927,7 +952,9 @@ web_dropin_entries() {
                      printf 'unread%s%s%s\n' "$s" "$s$s" "$path"
                      continue ;;
             esac
+            [ "${INSTALL_ROOT}${path}" != "$main" ] || continue
             while IFS= read -r f; do
+                found=1
                 if [ "$f" = "$main" ] || [ ! -f "$f" ]; then continue; fi
                 if [ ! -r "$f" ]; then
                     warn "cannot read ${f}: check it for the web port and address"
@@ -936,9 +963,16 @@ web_dropin_entries() {
                 fi
                 while IFS=: read -r n text; do
                     [[ "$text" =~ ^[[:space:]]*${names} ]] || continue
-                    printf 'file%s%s%s%s%s%s\n' "$s" "${BASH_REMATCH[1]}" "$s" "$n" "$s" "$f"
+                    word="${BASH_REMATCH[1]}"
+                    kind=file
+                    [[ ! "$text" =~ =[[:space:]]*(\"\"|\'\')?[[:space:]]*$ ]] || kind=blank
+                    printf '%s%s%s%s%s%s%s\n' "$kind" "$s" "$word" "$s" "$n" "$s" "$f"
                 done < <(grep -nE "^[[:space:]]*${names}[[:space:]]*=" "$f" || true)
             done < <(compgen -G "${INSTALL_ROOT}${path}" || true)
+            if [ "$found" -eq 0 ]; then
+                warn "cannot read ${path}, named in ${conf}: check it for the web port and address"
+                printf 'unread%s%s%s\n' "$s" "$s$s" "$path"
+            fi
         done < <(sed -n '/^[[:space:]]*EnvironmentFile[[:space:]]*=/{s/^[^=]*=[[:space:]]*//;s/[[:space:]]*$//;p;}' "$conf")
     done
 }
@@ -955,13 +989,23 @@ check_web_dropins() {
     # check_web_dropins UNIT ENV_FILE [ALSO]: stops, before any change, where a
     # drop-in's web port or address could be read differently after the run.
     # ALSO is another place such a setting may move to.
-    local kind name line file new
+    local kind name line file new older=0
+    if [ "$WEB_OLD_NAMES" -eq 1 ] || [ "$WEB_NO_LISTEN" -eq 1 ]; then older=1; fi
     while IFS=$'\037' read -r kind name line file; do
-        case "$kind" in env|file) ;; *) continue ;; esac
+        case "$kind" in
+            env|file|blank) ;;
+            unread)
+                [ "$older" -eq 0 ] \
+                    || die "${file} cannot be checked, and it may set the web port or address, which this older release reads differently. Winterflow was not changed."
+                continue ;;
+            *) continue ;;
+        esac
         new="WEB_${name#*_}"
-        if [ "$WEB_OLD_NAMES" -eq 1 ] || [ "$WEB_NO_LISTEN" -eq 1 ]; then
+        if [ "$older" -eq 1 ]; then
             die "${file} line ${line} sets ${name}, and this older release reads such a setting differently. Winterflow was not changed. Comment the line out for the install, and afterwards put it back under a name this release reads."
         fi
+        [ "$kind" != blank ] \
+            || die "${file} line ${line} sets ${name} to nothing, which would clear what ${2} keeps. Winterflow was not changed. Remove that line and rerun."
         [ "$kind" != env ] \
             || die "${file} line ${line} sets ${name} in Environment=, which systemd ranks below ${2}. Winterflow was not changed. Move it as ${new} to a file loaded by EnvironmentFile=${3:-} and rerun."
         [ "$name" = "$new" ] \
@@ -980,6 +1024,11 @@ keep_old_web_names() {
         read -r new old def <<<"$pair"
         v="$(web_env_value "$API_ENV_FILE" "$new" "$old")"
         [ -n "$v" ] || v="$def"
+        # The port in use, not the text; the API is never switched off here.
+        if [ "$new" = WEB_PORT ]; then
+            v="$(web_env_port "$API_ENV_FILE")"
+            [ "$v" != 0 ] || v="$def"
+        fi
         [ "$(env_file_value "$API_ENV_FILE" "$old")" = "$v" ] \
             || lines+="$(web_compat_comment "$new")"$'\n'"${old}=${v}"$'\n'
     done

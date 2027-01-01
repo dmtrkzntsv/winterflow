@@ -302,7 +302,7 @@ assert_not_contains "dry run, new program: no old name" "$(bash "$INSTALL_SH" --
 # reruns are further down.
 eval "$(awk '$0 == "# --- shared: web-port-names ---" {on=1} on {print} on && $0 == "# --- end shared ---" {on=0}' "$INSTALL_SH")"
 eval "$(awk '$0 == "# --- shared: env-file ---" {on=1} on {print} on && $0 == "# --- end shared ---" {on=0}' "$INSTALL_SH")"
-for fn in plain_number reconcile_encryption_key web_env_port rename_env_line reconcile_web_names render_first_run warn_kept_flags; do
+for fn in plain_number reconcile_encryption_key web_env_bare web_env_port rename_env_line reconcile_web_names render_first_run warn_kept_flags; do
     eval "$(sed -n "/^${fn}() {\$/,/^}\$/p" "$INSTALL_SH")"
 done
 if declare -F web_env_value render_web_env rename_env_line reconcile_web_names render_first_run warn_kept_flags >/dev/null; then
@@ -538,85 +538,81 @@ STUB
     [ "$R_STATUS" -ne 0 ] && [ ! -e "$envf" ] && pass "real: no listen address, fresh --listen: refused" || fail "real: no listen address, fresh --listen: refused" "status $R_STATUS: $R_OUT"
     real --binary "$web_tmp/deaf-bin"; started "no listen address, none asked for" "WEB_PORT=8080 API_PORT=8080 "
 
-    # Operators keep their own settings in drop-ins, which the installer's new
-    # names would override.
+    # A downgrade writes the names both versions read before the binary is
+    # replaced: a failed or interrupted run leaves no program without them.
+    cp "$bin/install" "$web_tmp/install.stub"
+    sed -i "2i case \"\\\$*\" in */usr/local/bin/winterflow) cp '$envf' '$web_tmp/at-install.env' ;; esac" "$bin/install"
+    printf 'WEB_PORT=9000\nWEB_LISTEN_ADDR=127.0.0.1\nENCRYPTION_KEY=abc\n' > "$envf"
+    release old; real
+    [ "$(grep -cE '^(WEB|API)_(PORT|LISTEN_ADDR)=' "$web_tmp/at-install.env")" = 4 ] \
+        && pass "real: downgrade writes both names before the binary" || fail "real: downgrade writes both names before the binary" "$(cat "$web_tmp/at-install.env")"
+    printf 'API_PORT=9000\nENCRYPTION_KEY=abc\n' > "$envf"
+    release new; real
+    [ "$(grep -c '^API_PORT=' "$web_tmp/at-install.env")" = 1 ] \
+        && pass "real: upgrade keeps the old name until the binary is replaced" || fail "real: upgrade keeps the old name until the binary is replaced" "$(cat "$web_tmp/at-install.env")"
+    cp "$web_tmp/install.stub" "$bin/install"
+
+    # Operators keep their own settings in drop-ins of the unit. Which setting
+    # would win is never worked out: the run stops.
     dd="$root/etc/systemd/system/winterflow.service.d"; own="$root/etc/winterflow-own.env"
     mkdir -p "$dd"
-    printf '[Service]\n# EnvironmentFile=/etc/nothing\nEnvironmentFile=-/etc/winterflow-own.env\n' > "$dd/override.conf"
-    # dropin_refused NAME LINE NUMBER OLD
-    dropin_refused() {
-        printf '# API_PORT=1 in a comment\n; API_PORT=1\n%s\n' "$2" > "$own"
-        printf 'API_PORT=9000\nENCRYPTION_KEY=abc\n' > "$envf"; before="$(cat "$envf")"
+    loads=$'[Service]\nEnvironmentFile=-/etc/winterflow-own.env'
+    # dropin NAME PROGRAM MAIN DROPIN OWN: a run with these files: R_OUT, R_STATUS.
+    dropin() {
+        printf '%s\nENCRYPTION_KEY=abc\n' "$3" > "$envf"; before="$(cat "$envf")"
+        printf '%s\n' "$4" > "$dd/override.conf"; printf '%s\n' "$5" > "$own"
         echo installed-before > "$root/usr/local/bin/winterflow"
-        release new; real
+        real --binary "$web_tmp/$2-bin"
+    }
+    # stops NAME PROGRAM MAIN DROPIN OWN WANT: nothing changed, output says WANT.
+    stops() {
+        local name="$1" want="$6"; dropin "$@"
         [ "$R_STATUS" -ne 0 ] && [ "$(cat "$envf")" = "$before" ] && [ ! -e "$web_tmp/at-start.env" ] \
             && [ "$(cat "$root/usr/local/bin/winterflow")" = installed-before ] \
-            && pass "real: drop-in $1: refused, nothing changed" || fail "real: drop-in $1: refused, nothing changed" "status $R_STATUS: $R_OUT"
-        assert_contains "real: drop-in $1: names file and line" "$R_OUT" "${own} line 3 sets $3"
+            && pass "drop-in: $name: stops" || fail "drop-in: $name: stops" "status $R_STATUS: $R_OUT"
+        assert_contains "drop-in: $name: says" "$R_OUT" "$want"
     }
-    dropin_refused "old port name" "API_PORT=9001" API_PORT
-    dropin_refused "old address name, blanks" "  API_LISTEN_ADDR = 10.0.0.2" API_LISTEN_ADDR
-    release old; real; started "drop-in old names, old program" "WEB_PORT=9000 API_PORT=9000 "
-    printf 'WEB_PORT=9001\nAPI_PORT=9001\n' > "$own"
-    release new; real; started "drop-in sets both names" "WEB_PORT=9000 "
-    printf '# API_PORT=9001\nWEB_PORT=9001\n' > "$own"
-    real; started "drop-in renamed" "WEB_PORT=9000 "
-    printf 'API_PORT=9001\n' > "$own"; chmod 000 "$own"
-    real; started "unreadable drop-in env file" "WEB_PORT=9000 "
+    conf="${dd}/override.conf"
+    stops "old name in a file" new "API_PORT=9000" "$loads" $'# API_PORT=1\n; API_PORT=1\n API_PORT = 9001' "${own} line 3 sets API_PORT"
+    assert_contains "drop-in: old name in a file: what to do" "$R_OUT" "Rename it to WEB_PORT"
+    stops "old address in a file" new "WEB_PORT=9000" "$loads" "API_LISTEN_ADDR=10.0.0.2" "${own} line 1 sets API_LISTEN_ADDR"
+    stops "both names in a file" new "WEB_PORT=9000" "$loads" $'WEB_PORT=9001\nAPI_PORT=9001' "${own} line 2 sets API_PORT"
+    stops "Environment= off switch over a file with the old name" new "API_PORT=8080" $'[Service]\nEnvironment=WEB_PORT=0' "" "${conf} line 2 sets WEB_PORT"
+    assert_contains "drop-in: Environment=: what to do" "$R_OUT" "EnvironmentFile="
+    stops "Environment= old name" new "WEB_PORT=9000" $'[Service]\nEnvironment="LOG_LEVEL=debug" "API_PORT=9001"' "" "${conf} line 2 sets API_PORT"
+    stops "older: new name in a file" old "WEB_PORT=9000" "$loads" "WEB_PORT=9001" "${own} line 1 sets WEB_PORT"
+    assert_contains "drop-in: older: what to do" "$R_OUT" "Comment the line out"
+    stops "older: old name in a file" old "WEB_PORT=9000" "$loads" "API_PORT=0" "${own} line 1 sets API_PORT"
+    stops "older: a wider address over a loopback one" old "WEB_LISTEN_ADDR=127.0.0.1" "$loads" "API_LISTEN_ADDR=0.0.0.0" "${own} line 1 sets API_LISTEN_ADDR"
+    stops "older: Environment= off switch, no port in the file" old "A=1" $'[Service]\nEnvironment=WEB_PORT=0' "" "${conf} line 2 sets WEB_PORT"
+    stops "older: Environment= old port, no port in the file" old "A=1" $'[Service]\nEnvironment=API_PORT=9001' "" "${conf} line 2 sets API_PORT"
+    stops "older: a reset, then Environment=" old "WEB_PORT=9000" $'[Service]\nEnvironmentFile=\nEnvironment=WEB_PORT=0' "" "${conf} line 3 sets WEB_PORT"
+    stops "no address name" deaf "WEB_PORT=9000" "$loads" "WEB_LISTEN_ADDR=0.0.0.0" "${own} line 1 sets WEB_LISTEN_ADDR"
+
+    # goes NAME PROGRAM MAIN DROPIN OWN: the run goes through.
+    goes() {
+        local name="$1"; dropin "$@"
+        [ "$R_STATUS" -eq 0 ] && pass "drop-in: $name: installs" || fail "drop-in: $name: installs" "status $R_STATUS: $R_OUT"
+    }
+    goes "nothing of the web in it" old "WEB_PORT=9000" "$loads" $'# WEB_PORT=1\nLOG_LEVEL=debug'
+    assert_contains "drop-in: nothing of the web: address from the main file" "$R_OUT" "http://192.168.1.5:9000/register"
+    # The address at the end is never taken from the main file when a drop-in decides.
+    for set in WEB_PORT=9001 WEB_PORT=0 WEB_LISTEN_ADDR=127.0.0.1; do
+        goes "new name in a file, $set" new "WEB_PORT=9000" "$loads" "$set"
+        assert_not_contains "drop-in: $set: no address from the main file" "$R_OUT" "/register on"
+        assert_not_contains "drop-in: $set: no URL" "$R_OUT" "http://"
+        assert_contains "drop-in: $set: says which file decides" "$R_OUT" "set in ${own}"
+    done
+    # What cannot be read is said, and the run goes on.
+    printf '%s\n' "$loads" > "$dd/override.conf"; printf 'API_PORT=9001\n' > "$own"; chmod 000 "$own"
+    printf 'WEB_PORT=9000\nENCRYPTION_KEY=abc\n' > "$envf"
+    release new; real; started "unreadable drop-in env file" "WEB_PORT=9000 "
     assert_contains "real: unreadable drop-in env file is said" "$R_OUT" "cannot read ${own}"
+    assert_not_contains "real: unreadable drop-in env file: no URL" "$R_OUT" "http://"
     rm -f "$own"; chmod 000 "$dd/override.conf"
     real; started "unreadable drop-in" "WEB_PORT=9000 "
     assert_contains "real: unreadable drop-in is said" "$R_OUT" "cannot read ${dd}/override.conf"
-    rm -f "$dd/override.conf"
-    # Environment= never beats the env file, before or after the rename.
-    printf '[Service]\nEnvironment="LOG_LEVEL=debug" "API_PORT=9001"\n' > "$dd/env.conf"
-    real; started "drop-in Environment=" "WEB_PORT=9000 "
-    assert_contains "real: drop-in Environment= is said" "$R_OUT" "${dd}/env.conf"
-    rm -f "$dd/env.conf"
-
-    # The way down: an older program reads only the old names, and one with
-    # no address name reads no address at all.
-    printf '[Service]\nEnvironmentFile=-/etc/winterflow-own.env\n' > "$dd/override.conf"
-    new_main=$'WEB_PORT=9000\nENCRYPTION_KEY=abc'
-    # dg_refused NAME BIN MAIN OWN WANT [ARGS]: nothing changed, output says WANT.
-    dg_refused() {
-        local name="$1" b="$2" want="$5"
-        printf '%s\n' "$3" > "$envf"; before="$(cat "$envf")"; printf '%s\n' "$4" > "$own"; shift 5
-        echo installed-before > "$root/usr/local/bin/winterflow"
-        real --binary "$web_tmp/$b-bin" "$@"
-        [ "$R_STATUS" -ne 0 ] && [ "$(cat "$envf")" = "$before" ] && [ ! -e "$web_tmp/at-start.env" ] \
-            && [ "$(cat "$root/usr/local/bin/winterflow")" = installed-before ] \
-            && pass "downgrade: $name: refused" || fail "downgrade: $name: refused" "status $R_STATUS: $R_OUT"
-        assert_contains "downgrade: $name: says" "$R_OUT" "$want"
-    }
-    # dg_started NAME BIN MAIN OWN WANT_NAMES
-    dg_started() {
-        printf '%s\n' "$3" > "$envf"; printf '%s\n' "$4" > "$own"
-        real --binary "$web_tmp/$2-bin"; started "downgrade: $1" "$5"
-    }
-    dg_refused "drop-in new port only" old "$new_main" $'# mine\nWEB_PORT=9001' "${own} line 2 sets WEB_PORT"
-    assert_contains "downgrade: drop-in new port only: the line to add" "$R_OUT" "API_PORT=9001"
-    dg_refused "drop-in new address only" old "$new_main" "WEB_LISTEN_ADDR = 127.0.0.1" "API_LISTEN_ADDR=127.0.0.1"
-    dg_refused "drop-in old name differs" old "$new_main" $'WEB_PORT=9001\nAPI_PORT=9002' "${own} line 1 sets WEB_PORT"
-    dg_refused "drop-in switches the UI off" old "$new_main" $'WEB_PORT=0\nAPI_PORT=0' "cannot switch the web UI off"
-    dg_refused "drop-in switches the UI off, old name" old "$new_main" "API_PORT=0" "cannot switch the web UI off"
-    dg_started "drop-in has both names" old "$new_main" $'WEB_PORT=9001\nAPI_PORT=9001' "WEB_PORT=9000 API_PORT=9000 "
-    dg_started "drop-in turns the UI back on" old $'WEB_PORT=0\nENCRYPTION_KEY=abc' $'WEB_PORT=9001\nAPI_PORT=9001' "WEB_PORT=0 API_PORT=0 "
-    for b in deaf; do
-        dg_refused "no address name, drop-in new name" $b "$new_main" "WEB_LISTEN_ADDR=127.0.0.1" "listen on every address"
-        dg_refused "no address name, drop-in old name" $b "$new_main" "API_LISTEN_ADDR=10.0.0.2" "listen on every address"
-        dg_started "no address name, wildcard address" $b "$new_main" $'WEB_LISTEN_ADDR=0.0.0.0\nAPI_LISTEN_ADDR=0.0.0.0' "WEB_PORT=9000 API_PORT=9000 "
-    done
-    rm -f "$own"
-    # Environment= lines of a drop-in, which lose to the env file.
-    printf '[Service]\nEnvironment="WEB_LISTEN_ADDR=127.0.0.1"\n' > "$dd/override.conf"
-    dg_refused "Environment= new address only" old "$new_main" "" "${dd}/override.conf line 2 sets WEB_LISTEN_ADDR"
-    dg_refused "no address name, Environment= address" deaf "$new_main" "" "listen on every address"
-    printf '[Service]\nEnvironment=WEB_LISTEN_ADDR=127.0.0.1 API_LISTEN_ADDR=127.0.0.1\n' > "$dd/override.conf"
-    dg_started "Environment= both names" old "$new_main" "" "WEB_PORT=9000 API_PORT=9000 "
-    printf '[Service]\nEnvironment=WEB_PORT=0\n' > "$dd/override.conf"
-    dg_started "Environment= off switch loses to the file" old "$new_main" "" "WEB_PORT=9000 API_PORT=9000 "
-    rm -rf "$dd"; rm -f "$own"
+    rm -rf "$dd"
 
     # A scratch root never costs this machine anything.
     mkdir -p "$root/var/log/journal/m.winterflow" "$root/run/log/journal/m.winterflow"

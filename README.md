@@ -82,11 +82,17 @@ service, keeping your config and data. Pin a specific release with
 `--version v0.1.0` (versions are semver, `vMAJOR.MINOR.PATCH`).
 
 `API_PORT` and `API_LISTEN_ADDR` are now `WEB_PORT` and `WEB_LISTEN_ADDR`, and
-the installer renames them in its config file. If you set the old names in a
-file of your own, loaded by a systemd drop-in of `winterflow`, the rerun stops
-before changing Winterflow and names the file and the line to rename. Going back
-to a release from before the rename, the rerun stops the same way when such a
-file sets only a new name, and names the line to add.
+the installer renames them in its config file. If a systemd drop-in of
+`winterflow` sets the port or address, in an `Environment=` line or a file it
+loads with `EnvironmentFile=`, the rerun may stop before changing Winterflow and
+name the file and the line:
+
+- An old name: rename it to the new one.
+- An `Environment=` line: systemd ranks the config file above it, so move the
+  setting to a file loaded by `EnvironmentFile=`, or into the config file.
+- Going back to a release from before the rename: any such setting stops the
+  rerun. Comment it out for the install and put it back afterwards under the
+  names that release reads (`API_PORT`, `API_LISTEN_ADDR`).
 
 Upgrading from a release that used JWT sign-in? See [docs/upgrading-auth.md](docs/upgrading-auth.md).
 Upgrading from a release that read backup, monitoring, app port or ingress

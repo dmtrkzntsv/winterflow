@@ -712,27 +712,27 @@ STUB
     [ "$(stat -c %a "$r6/etc/winterflow/control-plane-api.env")" = 600 ] && pass "failed downgrade: api env 0600" || fail "failed downgrade: api env 0600" "$(stat -c %a "$r6/etc/winterflow/control-plane-api.env")"
     rm "$r6/pki-fail"; run_cp "$r6"; names_after "downgrade, rerun" "$both_names"
 
-    # An operator's drop-in with the old names stops the run before any change.
-    dd="$r6/etc/systemd/system/winterflow-api.service.d"; mkdir -p "$dd"
-    printf '[Service]\nEnvironmentFile=/etc/winterflow-own.env\n' > "$dd/override.conf"
-    printf '# mine\nAPI_LISTEN_ADDR=0.0.0.0\n' > "$r6/etc/winterflow-own.env"
-    api_program "$r6" new
-    before="$(cat "$r6/etc/winterflow"/*.env)"; bin_before="$(cat "$r6/usr/local/bin/winterflow-api")"
-    run_cp "$r6"
-    [ "$RUN_STATUS" -ne 0 ] && [ "$(cat "$r6/etc/winterflow"/*.env)" = "$before" ] && [ "$(cat "$r6/usr/local/bin/winterflow-api")" = "$bin_before" ] \
-        && pass "drop-in old name: refused, nothing changed" || fail "drop-in old name: refused, nothing changed" "status $RUN_STATUS: $RUN_OUT"
-    assert_contains "drop-in old name: names file and line" "$RUN_OUT" "$r6/etc/winterflow-own.env line 2 sets API_LISTEN_ADDR"
-    # The way down: an older API does not read a drop-in's new names.
-    printf 'WEB_LISTEN_ADDR=10.0.0.5\n' > "$r6/etc/winterflow-own.env"
-    api_program "$r6" old
-    before="$(cat "$r6/etc/winterflow"/*.env)"; bin_before="$(cat "$r6/usr/local/bin/winterflow-api")"
-    run_cp "$r6"
-    [ "$RUN_STATUS" -ne 0 ] && [ "$(cat "$r6/etc/winterflow"/*.env)" = "$before" ] && [ "$(cat "$r6/usr/local/bin/winterflow-api")" = "$bin_before" ] \
-        && pass "downgrade: drop-in new address: refused" || fail "downgrade: drop-in new address: refused" "status $RUN_STATUS: $RUN_OUT"
-    assert_contains "downgrade: drop-in new address: the line to add" "$RUN_OUT" "API_LISTEN_ADDR=10.0.0.5"
-    printf 'WEB_LISTEN_ADDR=10.0.0.5\nAPI_LISTEN_ADDR=10.0.0.5\n' > "$r6/etc/winterflow-own.env"
-    run_cp "$r6"; names_after "downgrade, drop-in has both names" "$both_names"
-    rm -rf "$dd" "$r6/etc/winterflow-own.env"
+    # A drop-in's web settings stop the run where they would be read otherwise.
+    dd="$r6/etc/systemd/system/winterflow-api.service.d"; own="$r6/etc/winterflow-own.env"; mkdir -p "$dd"
+    # stops NAME PROGRAM DROPIN OWN WANT: nothing changed, output says WANT.
+    stops() {
+        printf '%s\n' "$3" > "$dd/override.conf"; printf '%s\n' "$4" > "$own"; api_program "$r6" "$2"
+        before="$(cat "$r6/etc/winterflow"/*.env)"; bin_before="$(cat "$r6/usr/local/bin/winterflow-api")"
+        run_cp "$r6"
+        [ "$RUN_STATUS" -ne 0 ] && [ "$(cat "$r6/etc/winterflow"/*.env)" = "$before" ] && [ "$(cat "$r6/usr/local/bin/winterflow-api")" = "$bin_before" ] \
+            && pass "drop-in: $1: stops" || fail "drop-in: $1: stops" "status $RUN_STATUS: $RUN_OUT"
+        assert_contains "drop-in: $1: says" "$RUN_OUT" "$5"
+    }
+    loads=$'[Service]\nEnvironmentFile=/etc/winterflow-own.env'
+    stops "old name" new "$loads" $'# mine\nAPI_LISTEN_ADDR=0.0.0.0' "${own} line 2 sets API_LISTEN_ADDR"
+    stops "Environment= new name" new $'[Service]\nEnvironment=WEB_PORT=9001' "" "${dd}/override.conf line 2 sets WEB_PORT"
+    assert_not_contains "drop-in: Environment=: not into the installer's file" "$RUN_OUT" "or into"
+    stops "older: a wider address over the loopback one" old "$loads" "API_LISTEN_ADDR=0.0.0.0" "${own} line 1 sets API_LISTEN_ADDR"
+    stops "older: new name" old "$loads" "WEB_LISTEN_ADDR=10.0.0.5" "${own} line 1 sets WEB_LISTEN_ADDR"
+    printf '%s\n' "$loads" > "$dd/override.conf"; echo WEB_PORT=8080 > "$own"
+    api_program "$r6" new; run_cp "$r6"; names_after "a new name in a drop-in's file" "$new_names"
+    assert_contains "drop-in: a new name in a file: the address above is not claimed" "$RUN_OUT" "proxy Caddy to what is set there"
+    rm -rf "$dd" "$own"
 
     before="$(cat "$r6/etc/winterflow"/*.env)"
     api_program "$r6" new; rm "$r6/r2/winterflow-api-linux-amd64"; run_cp "$r6" --port 9999

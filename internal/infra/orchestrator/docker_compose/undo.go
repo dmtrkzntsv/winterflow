@@ -41,9 +41,9 @@ const (
 // of a save that did not get to the files outside source/.
 type saveUndo struct {
 	dir     string
-	root    *os.Root // dir, nil until there is one
-	created bool     // the save makes the app's folder: it goes as a whole
-	files   []*keptFile
+	root    *os.Root    // dir, nil until there is one
+	created bool        // the save makes the app's folder: it goes as a whole
+	files   []*keptFile // one of each rel, and each with a copy of its own
 	// made are the folders that were not there.
 	made  []string
 	noGit bool // nor was .git
@@ -170,6 +170,26 @@ func (u *saveUndo) find(rel string) *keptFile {
 	return u.files[i]
 }
 
+// drop forgets k, as another entry takes its place.
+func (u *saveUndo) drop(k *keptFile) {
+	u.files = slices.DeleteFunc(u.files, func(other *keptFile) bool { return other == k })
+}
+
+// copyRel is where the copy of the file rel goes: the same place each time,
+// and none that the copy of another file has, also where the filesystem takes
+// two spellings of a name for one.
+func (u *saveUndo) copyRel(rel string) string {
+	if k := u.find(rel); k != nil && k.copy != "" {
+		return k.copy
+	}
+	name := filepath.Join(undoDirRel, rel)
+	at := name
+	for n := 2; slices.ContainsFunc(u.files, func(k *keptFile) bool { return strings.EqualFold(k.copy, at) }); n++ {
+		at = fmt.Sprintf("%s~%d", name, n)
+	}
+	return at
+}
+
 // writing is called right before the save writes the file rel: it has what the
 // app wrote there since keep, too.
 func (u *saveUndo) writing(rel string) error {
@@ -177,8 +197,18 @@ func (u *saveUndo) writing(rel string) error {
 		return nil
 	}
 	k := u.find(rel)
-	if k == nil || k.touched {
+	if k == nil {
 		return nil // a folder (keep), which the save can't write
+	}
+	if k.touched {
+		// Only a file that the app made since the save removed the one there was
+		// is the app's.
+		if !k.gone || k.made != nil {
+			return nil
+		}
+		if now, err := u.root.Lstat(k.path); err != nil || !now.Mode().IsRegular() {
+			return nil
+		}
 	}
 	if ok, err := u.refresh(k); !ok || err != nil {
 		return err
@@ -205,7 +235,8 @@ func (u *saveUndo) writing(rel string) error {
 	k.touched = true
 	// In the order they were written: of two copies of one file, the later one
 	// has the app's last content and is to be put back last.
-	u.files = append(slices.DeleteFunc(u.files, func(other *keptFile) bool { return other == k }), k)
+	u.drop(k)
+	u.files = append(u.files, k)
 	return nil
 }
 
@@ -364,7 +395,7 @@ func (u *saveUndo) copyOf(rel string) (*keptFile, error) {
 	if !info.Mode().IsRegular() {
 		return nil, nil
 	}
-	k.info, k.copy = info, filepath.Join(undoDirRel, rel)
+	k.info, k.copy = info, u.copyRel(rel)
 	if err := u.root.MkdirAll(filepath.Dir(k.copy), 0o700); err != nil {
 		return nil, fmt.Errorf("prepare the save: %w", pathless(err))
 	}
@@ -392,6 +423,8 @@ func (u *saveUndo) copyOf(rel string) (*keptFile, error) {
 
 // remove takes a file away for a save, as os.Remove does, but so that it can
 // come back: by a rename, which needs no right to read it and keeps its owner.
+// What undo has of the file already is replaced, unless what goes is the
+// save's own.
 func (u *saveUndo) remove(rel string) error {
 	// A link itself goes, not what it leads to.
 	dir, err := inFolder(u.dir, filepath.Dir(rel))
@@ -406,7 +439,20 @@ func (u *saveUndo) remove(rel string) error {
 	if u.created {
 		return u.root.Remove(path)
 	}
-	k := &keptFile{rel: rel, path: path, info: info, copy: filepath.Join(undoDirRel, rel), moved: true, touched: true, gone: true}
+	had := u.find(rel)
+	if had != nil && had.touched {
+		if !had.gone && had.path != path { // it was written by a link, which the app made since
+			return fmt.Errorf("%s: %w", rel, errTaken)
+		}
+		if had.isMade(info) {
+			if err := u.root.Remove(path); err != nil {
+				return err
+			}
+			had.gone, had.made = true, nil
+			return nil
+		}
+	}
+	k := &keptFile{rel: rel, path: path, info: info, moved: true, touched: true, gone: true}
 	if info.IsDir() { // only an empty one goes
 		if err := u.root.Remove(path); err != nil {
 			return err
@@ -419,6 +465,7 @@ func (u *saveUndo) remove(rel string) error {
 			return err
 		}
 	} else {
+		k.copy = u.copyRel(rel)
 		if err := u.root.MkdirAll(filepath.Dir(k.copy), 0o700); err != nil {
 			return err
 		}
@@ -436,6 +483,12 @@ func (u *saveUndo) remove(rel string) error {
 			k.touched, k.gone = true, true
 		}
 	}
+	if had != nil {
+		if had.copy != "" && had.copy != k.copy {
+			_ = u.root.Remove(had.copy)
+		}
+		u.drop(had)
+	}
 	u.files = append(u.files, k)
 	return nil
 }
@@ -449,7 +502,14 @@ func (u *saveUndo) symlink(to, rel string) error {
 	}
 	path := filepath.Join(dir, filepath.Base(rel))
 	if err := u.remove(rel); errors.Is(err, fs.ErrNotExist) {
-		u.files = append(u.files, &keptFile{rel: rel, path: path, touched: true})
+		had := u.find(rel)
+		if had != nil && had.touched && !had.gone {
+			return fmt.Errorf("%s: %w", rel, errTaken) // the app took away what the save wrote
+		}
+		if had == nil || !had.touched {
+			u.drop(had)
+			u.files = append(u.files, &keptFile{rel: rel, path: path, touched: true})
+		}
 	} else if err != nil {
 		return err
 	}
@@ -511,7 +571,18 @@ func (u *saveUndo) restore() error {
 			removeDir(u.root, rel) // not with the app's files in it, nor a file
 		}
 	}
+	// Folders go back before what was in them, the outer ones, which went
+	// last, first.
+	var folders, files []*keptFile
 	for _, k := range u.files {
+		if k.gone && k.info != nil && k.info.IsDir() {
+			folders = append(folders, k)
+		} else {
+			files = append(files, k)
+		}
+	}
+	slices.Reverse(folders)
+	for _, k := range append(folders, files...) {
 		switch {
 		case k.info == nil:
 		case !k.touched:
@@ -552,10 +623,10 @@ func (u *saveUndo) putBack(k *keptFile) error {
 	}
 	if k.gone {
 		if now != nil {
-			if k.link == "" && !k.info.IsDir() && sameContent(u.root, k.path, k.copy) { // the lock, which sourceUndo put back
-				return u.root.Remove(k.copy)
-			}
 			if !k.isMade(now) {
+				if k.link == "" && !k.info.IsDir() && sameContent(u.root, k.path, k.copy) {
+					return u.root.Remove(k.copy)
+				}
 				return errTaken
 			}
 			if err := u.root.Remove(k.path); err != nil {

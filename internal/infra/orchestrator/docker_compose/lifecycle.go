@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/compose/xwinterflow"
@@ -164,6 +165,10 @@ type DeleteResult struct {
 	BackupsDeleted bool
 }
 
+// deleteDockerBound is how long a delete may take to stop the app's commands and
+// to remove its containers and volumes, all together.
+const deleteDockerBound = 10 * time.Minute
+
 // DeleteApp stops the app's containers and removes its folder and symlink.
 // The git history goes with the folder — deletion is final. With
 // deleteVolumes it also removes the app's compose-owned volumes; cleanup
@@ -227,21 +232,28 @@ func (r *Repository) DeleteApp(ctx context.Context, appID string, deleteVolumes,
 	// Its commands are stopped before its containers and volumes go; the
 	// registry is closed to it only once the delete went through
 	// (forgetApp).
-	r.stopAppRuns(ctx, appID)
-	downErr := r.composeDown(ctx, appID, deleteVolumes)
+	// A docker that hangs must not hold the app for good.
+	bound := cmp.Or(r.deleteBound, deleteDockerBound)
+	dctx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	r.stopAppRuns(dctx, appID)
+	downErr := r.composeDown(dctx, appID, deleteVolumes)
 	if downErr != nil {
 		// Best-effort stop; continue with removal so a broken deployment can
 		// still be deleted.
 		r.log.Warn("delete: compose down failed, continuing", "app_id", appID, "error", downErr)
 	}
 	if res.VolumesDeleted {
-		res.Warnings = append(res.Warnings, r.sweepAppVolumes(ctx, appID, downErr != nil)...)
+		res.Warnings = append(res.Warnings, r.sweepAppVolumes(dctx, appID, downErr != nil)...)
 	}
 	// Cut short, the steps above may have left containers running, which
 	// nobody would find again without the app.
-	if err := ctx.Err(); err != nil {
+	if err := dctx.Err(); err != nil {
 		if listed || r.appWhole(id) {
 			r.dropDeletedApp(id) // the app is whole, and can be saved again
+		}
+		if ctx.Err() == nil {
+			return DeleteResult{}, fmt.Errorf("Docker did not remove the app's containers and volumes within %s, so the app was kept. Delete it again: %w", bound, err)
 		}
 		return DeleteResult{}, fmt.Errorf("The delete was interrupted before the app was removed. Delete it again: %w", err)
 	}

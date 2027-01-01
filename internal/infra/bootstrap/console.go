@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -75,7 +76,7 @@ type Console struct {
 	// UserID is the account every session belongs to. It has no password and
 	// no address.
 	UserID string
-	// Name is the machine's host name.
+	// Name is the machine's host name, without a domain.
 	Name string
 	Keys *recoverykeys.Store
 	// Sessions signs in with a key. It is the only thing that authenticates
@@ -86,6 +87,13 @@ type Console struct {
 	// Closed is closed once the database is, after ctx's end. Until then it
 	// can't be opened again.
 	Closed <-chan struct{}
+}
+
+// firstLabel is the host's name without its domain: the sign-in page tells it to
+// anybody.
+func firstLabel(host string) string {
+	label, _, _ := strings.Cut(host, ".")
+	return label
 }
 
 // BootstrapConsole wires the API of a connected server's local UI beside its
@@ -116,10 +124,10 @@ func BootstrapConsole(ctx context.Context, b bus.Bus, in ConsoleInput) (*Deps, e
 		cancel()
 		_ = conn.Shutdown()
 	})
-	sessions := &KeySessions{tokens: deps.Authn, keys: in.Keys, userID: userID}
+	sessions := &KeySessions{tokens: deps.Authn, keys: in.Keys, userID: userID, log: in.Log}
 	startHourlyMaintenance(ctx, in.Log, hourlyJob{name: "recovery keys: forget those whose sessions ended", run: sessions.Forget})
 	hostname, _ := os.Hostname()
-	deps.Console = &Console{ServerID: in.ServerID, UserID: userID, Name: hostname, Keys: in.Keys, Sessions: sessions, Vars: in.Vars, CloudState: in.CloudState, Closed: closed}
+	deps.Console = &Console{ServerID: in.ServerID, UserID: userID, Name: firstLabel(hostname), Keys: in.Keys, Sessions: sessions, Vars: in.Vars, CloudState: in.CloudState, Closed: closed}
 	return deps, nil
 }
 

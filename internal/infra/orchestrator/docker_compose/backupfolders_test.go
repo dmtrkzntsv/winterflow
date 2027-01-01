@@ -78,6 +78,25 @@ func TestDeleteAppSettlesBackups(t *testing.T) {
 	}
 }
 
+// Settling the backups may take longer than docker may.
+func TestDeleteBoundSparesTheBackups(t *testing.T) {
+	b := newBackupRepo(t)
+	b.runCompose = func(context.Context, string, []string) error { return nil }
+	if _, err := b.run(t, "database", command.PointScheduled); err != nil {
+		t.Fatal(err)
+	}
+	b.deleteBound = 300 * time.Millisecond
+	open := b.Repository.openStorage
+	b.Repository.openStorage = func(s model.Storage, secret string) (store.Store, error) {
+		time.Sleep(400 * time.Millisecond)
+		return open(s, secret)
+	}
+	res, err := b.DeleteApp(context.Background(), "app-1", false, true)
+	if err != nil || !res.BackupsDeleted || len(res.Warnings) != 0 || len(b.stored(t)) != 0 {
+		t.Fatalf("delete = %+v, %v, stored %v", res, err, b.stored(t))
+	}
+}
+
 // A storage that fails is a warning: the app is deleted anyway.
 func TestDeleteAppBackupWarnings(t *testing.T) {
 	b := newBackupRepo(t)

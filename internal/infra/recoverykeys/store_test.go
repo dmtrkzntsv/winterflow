@@ -1,6 +1,7 @@
 package recoverykeys
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -34,7 +35,7 @@ func list(t *testing.T, s *Store) []Key {
 // open signs in with key n and answers what the session got and the keys left.
 func open(s *Store, n int) (Key, int, error) {
 	var got Key
-	left, err := s.Use(hashOf(n), func(k Key) error { got = k; return nil })
+	left, err := s.Use(context.Background(), hashOf(n), func(k Key) error { got = k; return nil })
 	return got, left, err
 }
 
@@ -233,7 +234,7 @@ func TestDeleteRacesUse(t *testing.T) {
 	release := make(chan struct{})
 	used := make(chan error, 1)
 	go func() {
-		_, err := server.Use(hashOf(0), func(k Key) error {
+		_, err := server.Use(context.Background(), hashOf(0), func(k Key) error {
 			in <- k.Gen
 			<-release
 			return nil
@@ -283,18 +284,41 @@ func TestFailedSessionKeepsOrWastesKey(t *testing.T) {
 	boom := errors.New("no session")
 	fail := func(Key) error { return boom }
 	// A key that is not the last is wasted: marked before the session.
-	if _, err := s.Use(hashOf(0), fail); !errors.Is(err, boom) {
+	if _, err := s.Use(context.Background(), hashOf(0), fail); !errors.Is(err, boom) {
 		t.Fatalf("use: %v", err)
 	}
 	if _, _, err := open(s, 0); !errors.Is(err, ErrNoKey) {
 		t.Errorf("the wasted key: %v", err)
 	}
 	// The last one is kept.
-	if _, err := s.Use(hashOf(1), fail); !errors.Is(err, boom) {
+	if _, err := s.Use(context.Background(), hashOf(1), fail); !errors.Is(err, boom) {
 		t.Fatalf("use: %v", err)
 	}
 	if _, _, err := open(s, 1); err != nil {
 		t.Errorf("the last key: %v", err)
+	}
+}
+
+// Whoever left while the file was busy gets no session, so their key stays.
+func TestAbandonedUseKeepsTheKey(t *testing.T) {
+	s := New(t.TempDir())
+	add(t, s, 0)
+	add(t, s, 1)
+	release := hold(t, s.lockPath)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error)
+	go func() {
+		_, err := s.Use(ctx, hashOf(0), func(Key) error { return ctx.Err() })
+		done <- err
+	}()
+	time.Sleep(50 * time.Millisecond) // it waits for the lock
+	cancel()
+	release()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Errorf("use = %v, want it canceled", err)
+	}
+	if _, _, err := open(s, 0); err != nil {
+		t.Errorf("the key afterwards: %v", err)
 	}
 }
 

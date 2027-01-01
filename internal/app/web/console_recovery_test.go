@@ -250,6 +250,42 @@ func TestDeletedKeyEndsItsSessions(t *testing.T) {
 	}
 }
 
+// streamRecorder is a recorder that may be read while the handler still writes.
+type streamRecorder struct {
+	mu  sync.Mutex
+	rec *httptest.ResponseRecorder
+}
+
+func (s *streamRecorder) Header() http.Header { return s.rec.Header() }
+
+func (s *streamRecorder) WriteHeader(code int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rec.WriteHeader(code)
+}
+
+func (s *streamRecorder) Write(b []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rec.Write(b)
+}
+
+func (s *streamRecorder) Flush() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rec.Flush()
+}
+
+// sent is the status that went out, 0 before the first flush.
+func (s *streamRecorder) sent() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.rec.Flushed {
+		return 0
+	}
+	return s.rec.Code
+}
+
 func TestDeletedKeyEndsTheStream(t *testing.T) {
 	c := newConsole(t, nil)
 	in := session(t, c.recover(c.key(t, "a")))
@@ -259,7 +295,7 @@ func TestDeletedKeyEndsTheStream(t *testing.T) {
 		req := httptest.NewRequestWithContext(ctx, "GET", "/api/v1/sse", nil)
 		req.Header["Cookie"] = in["Cookie"]
 		ended := make(chan struct{})
-		rec := httptest.NewRecorder()
+		rec := &streamRecorder{rec: httptest.NewRecorder()}
 		go func() {
 			defer close(ended)
 			c.http.ServeHTTP(rec, req)
@@ -273,8 +309,8 @@ func TestDeletedKeyEndsTheStream(t *testing.T) {
 			}
 		}
 		time.Sleep(90 * time.Second)
-		if !open() || rec.Code != http.StatusOK {
-			t.Fatalf("the stream ended: %d", rec.Code)
+		if code := rec.sent(); !open() || code != http.StatusOK {
+			t.Fatalf("the stream ended or never began: %d", code)
 		}
 		if err := c.deps.Console.Keys.Delete("a"); err != nil {
 			t.Fatal(err)
@@ -438,6 +474,7 @@ func TestUnreadableKeysAreNo401(t *testing.T) {
 func TestRecoveryState(t *testing.T) {
 	c := newConsole(t, nil)
 	host, _ := os.Hostname()
+	host, _, _ = strings.Cut(host, ".")
 	usable := func() bool {
 		t.Helper()
 		var out struct {
@@ -512,10 +549,11 @@ func TestKeysAreNotLogged(t *testing.T) {
 	}), &slog.HandlerOptions{Level: slog.LevelDebug}))}
 	c := newConsoleLogging(t, nil, log)
 	good := c.key(t, "a")
-	c.key(t, "b")
+	spare := c.key(t, "b")
 	wrong, _ := recoverykeys.Generate()
 	answers := ""
 	try := func(key string) { answers += c.recover(key).Body.String() }
+	in := session(t, c.recover(spare))
 	try(wrong)
 	try(good)
 	try(good)
@@ -527,12 +565,22 @@ func TestKeysAreNotLogged(t *testing.T) {
 		t.Fatal(err)
 	}
 	try(last)
+	for range 3 {
+		rec := c.do("GET", aRoute, "", in)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("with a session = %d", rec.Code)
+		}
+		answers += rec.Body.String()
+	}
 	mu.Lock()
 	defer mu.Unlock()
+	if n := strings.Count(buf.String(), "a session can't be checked"); n != 1 {
+		t.Errorf("the cause of the 503s is logged %d times, want once:\n%s", n, buf.String())
+	}
 	if !strings.Contains(buf.String(), recoverPath) {
 		t.Fatalf("the log has no request:\n%s", buf.String())
 	}
-	for _, key := range []string{good, wrong, last} {
+	for _, key := range []string{good, spare, wrong, last} {
 		hash, _ := recoverykeys.Hash(key)
 		for _, text := range []string{key, key[4:], strings.ReplaceAll(key, "-", ""), hash} {
 			if strings.Contains(buf.String(), text) || strings.Contains(answers, text) {

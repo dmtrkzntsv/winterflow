@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -79,7 +80,7 @@ func TestRecoveryKeyListAndDelete(t *testing.T) {
 		}
 	}
 	use := func(hash string) {
-		if _, err := store.Use(strings.Repeat(hash, 64), func(recoverykeys.Key) error { return nil }); err != nil {
+		if _, err := store.Use(context.Background(), strings.Repeat(hash, 64), func(recoverykeys.Key) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}

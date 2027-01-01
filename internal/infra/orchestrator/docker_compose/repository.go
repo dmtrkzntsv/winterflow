@@ -111,6 +111,8 @@ type Repository struct {
 	opMu     sync.Mutex
 	opLocks  map[string]chan struct{}
 	busyWait time.Duration
+	// deleteBound is deleteDockerBound; tests shorten it.
+	deleteBound time.Duration
 
 	// restores holds the apps a restore is running on (see beginRestore):
 	// each entry's channel is closed when that restore ends.
@@ -243,6 +245,7 @@ func NewRepository(cfg *config.ServerConfig, log *logger.Logger) *Repository {
 		stale:            make(map[string][]string),
 		opLocks:          make(map[string]chan struct{}),
 		busyWait:         appBusyWait,
+		deleteBound:      deleteDockerBound,
 		storages:         storages.NewRegistry(filepath.Join(cfg.GetAgentDataDir(), "storages")),
 		storageLimits:    defaultStorageLimits,
 		openStorage:      store.Open,

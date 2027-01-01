@@ -1,6 +1,7 @@
 package recoverykeys
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -259,11 +260,12 @@ func tempFiles(dir string) ([]string, error) {
 // Use signs in with the key whose hash this is: it marks the key used, then
 // calls session, and answers how many keys still open the server. The mark
 // stays when session fails, so a key never opens two sessions; the server's
-// last usable key is the exception and stays usable.
+// last usable key is the exception and stays usable. Once ctx has ended no key is
+// marked.
 //
 // session runs under the lock that every reader and writer of the keys waits
 // for: it must be short and must not call the store.
-func (s *Store) Use(hash string, session func(k Key) error) (left int, err error) {
+func (s *Store) Use(ctx context.Context, hash string, session func(k Key) error) (left int, err error) {
 	ran := false
 	err = s.locked(func() error {
 		ran = true
@@ -283,6 +285,10 @@ func (s *Store) Use(hash string, session func(k Key) error) (left int, err error
 		}
 		if at < 0 {
 			return ErrNoKey
+		}
+		// Whoever waited and left would get no session for their key.
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		now := s.now().UTC()
 		if others > 0 {

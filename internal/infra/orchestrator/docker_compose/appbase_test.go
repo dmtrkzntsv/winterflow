@@ -653,6 +653,35 @@ func TestInterruptedDeleteKeepsTheApp(t *testing.T) {
 	}
 }
 
+// A docker that hangs holds neither the app nor its delete for good, and the
+// delete does not go on without it.
+func TestDeleteGivesUpOnDocker(t *testing.T) {
+	r, _ := baseRepo(t)
+	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
+	compose := r.runCompose
+	r.deleteBound = 50 * time.Millisecond
+	r.runCompose = func(ctx context.Context, _ string, _ []string) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Second):
+			return errors.New("nobody gave up")
+		}
+	}
+	res, err := r.DeleteApp(context.Background(), "app-1", true, true)
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "within 50ms") || res.VolumesDeleted || res.BackupsDeleted {
+		t.Errorf("delete = %+v, %v; want it given up", res, err)
+	}
+	if !r.appExists("app-1") {
+		t.Fatal("the app is gone")
+	}
+	if ids, err := r.readDeletedApps(); err != nil || len(ids) != 0 {
+		t.Errorf("deleted apps = %v, %v", ids, err)
+	}
+	r.runCompose = compose
+	saveOK(t, r, command.SaveAppRequest{App: filePayload("b")})
+}
+
 // The id of an app that an earlier delete left whole, in a crash before anything
 // was removed, goes off the list with the next delete that fails too. That of an
 // app that is gone, or of which a part is, stays.

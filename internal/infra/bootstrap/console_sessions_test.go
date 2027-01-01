@@ -33,7 +33,7 @@ func TestKeySessionsWithABusyDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys := recoverykeys.New(t.TempDir())
-	s := &KeySessions{tokens: authn.New(repo, nil), keys: keys, userID: user.ID}
+	s := &KeySessions{tokens: authn.New(repo, nil), keys: keys, userID: user.ID, log: dbtest.Log}
 	hash := func(c string) string { return strings.Repeat(c, 64) }
 	add := func(c string) {
 		t.Helper()
@@ -126,5 +126,32 @@ func TestKeySessionsTakeOnlySessions(t *testing.T) {
 	}
 	if _, err := deps.Console.Sessions.Authenticate(ctx, pat); !errors.Is(err, model.ErrUnauthorized) {
 		t.Errorf("a PAT = %v", err)
+	}
+}
+
+// The same text is due once a minute, and nothing is kept for longer.
+func TestThrottle(t *testing.T) {
+	var th throttle
+	at := time.Unix(1_000_000, 0)
+	for _, step := range []struct {
+		after time.Duration
+		text  string
+		want  bool
+	}{{0, "a", true}, {0, "a", false}, {0, "b", true}, {59 * time.Second, "a", false}, {time.Second, "a", true}, {0, "a", false}} {
+		at = at.Add(step.after)
+		if got := th.due(step.text, at); got != step.want {
+			t.Errorf("%s at %s = %v", step.text, at.UTC().Format(time.TimeOnly), got)
+		}
+	}
+	if len(th.last) != 1 {
+		t.Errorf("kept = %v", th.last)
+	}
+}
+
+func TestFirstLabel(t *testing.T) {
+	for host, want := range map[string]string{"box": "box", "box.example.test": "box", "": ""} {
+		if got := firstLabel(host); got != want {
+			t.Errorf("%q = %q, want %q", host, got, want)
+		}
 	}
 }

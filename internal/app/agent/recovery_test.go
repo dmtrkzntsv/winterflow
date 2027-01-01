@@ -90,7 +90,7 @@ func TestRecoveryCommands(t *testing.T) {
 	// The last key still opens the server after its use; the UI can say so.
 	use := func(n int) {
 		t.Helper()
-		if _, err := store.Use(recoveryHash(n), func(recoverykeys.Key) error { return nil }); err != nil {
+		if _, err := store.Use(context.Background(), recoveryHash(n), func(recoverykeys.Key) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}

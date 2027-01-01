@@ -55,7 +55,8 @@ type Runtime struct {
 // sweep is done, at most a minute). Goroutines that only queue or wait may
 // already run, as may backups and monitoring, which sends its samples to
 // sink. sink takes every event the agent sends by itself (status, reload
-// outcomes, command runs); an error means the event was not delivered.
+// outcomes, command runs); an error means the event was not delivered, nil only
+// that sink took it (see appagent.EventSink).
 func New(ctx context.Context, cfg *config.ServerConfig, sink appagent.EventSink, log *logger.Logger) *Runtime {
 	orchestrator := dockercompose.NewRepository(cfg, log)
 	// Settings first: a first start copies the old env options into

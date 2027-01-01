@@ -12,11 +12,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"winterflow/internal/infra/db/sqlite"
@@ -143,6 +145,36 @@ func (e serveEnv) serveUntil(t *testing.T, p Program, args []string, up func() b
 func (e serveEnv) reports() bool {
 	raw, _ := os.ReadFile(e.calls)
 	return strings.Contains(string(raw), "ps --all --no-trunc")
+}
+
+// A hub that takes the agent and drops it again does not have the state sent
+// each time, but the last stream always gets it, and the first at once.
+func TestAnnouncesAreSpaced(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		start := time.Now()
+		var at []time.Duration
+		call := spaced(ctx, 10*time.Second, func() { at = append(at, time.Since(start)) })
+		for range 13 { // at 0 s, 1 s, ... 12 s
+			call()
+			synctest.Wait()
+			time.Sleep(time.Second)
+		}
+		time.Sleep(time.Minute)
+		call() // long after the last one
+		call()
+		time.Sleep(time.Minute)
+		if want := []time.Duration{0, 10 * time.Second, 20 * time.Second, 73 * time.Second, 83 * time.Second}; !slices.Equal(at, want) {
+			t.Errorf("called at %v, want %v", at, want)
+		}
+		call()
+		call()
+		cancel()
+		time.Sleep(time.Minute)
+		if len(at) != 6 {
+			t.Errorf("called %d times, want none after the end", len(at))
+		}
+	})
 }
 
 // TestPortZeroOpensNothing: with WEB_PORT=0 there is the agent alone, connected

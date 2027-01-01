@@ -17,9 +17,18 @@ const fanoutQueue = 64
 // that is slow, hangs or fails delays neither the other nor the sender.
 //
 // A full queue drops its oldest event. Of a state (isState) only the newest
-// waits, and it is never dropped, so a receiver that was slow does not stay on
-// an old one. What a receiver refused is not kept for it: Runtime.Announce
-// sends the state again once it is back.
+// waits, and the queue never drops it, so a receiver that was slow does not stay
+// on an old one. A newer state goes to the end of the queue: behind a receiver
+// that stays slower than the other events come, it can wait for long.
+//
+// That holds up to the receiver's sink. The cloud's sends on the stream and
+// waits for it, so a cloud that is connected gets every state the queue gives
+// out. The local UI's never waits: it puts the event on the bus, whose buffer
+// drops the newest one when it is full, a state too. The next report, at most a
+// minute later, makes up for that.
+//
+// What a receiver refused is not kept for it: Runtime.Announce sends the state
+// again once it is back.
 type Fanout struct {
 	receivers []*fanoutReceiver
 }

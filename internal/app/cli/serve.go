@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -144,7 +145,7 @@ func runConnected(ctx context.Context, cfg *config.ServerConfig, log *logger.Log
 	// Incoming hub commands are executed by the runtime's dispatcher.
 	agent.SetDispatcher(rt.Dispatcher)
 	if cfg.GetWebPort().Port != 0 {
-		agent.SetOnStream(rt.Announce)
+		agent.SetOnStream(spaced(ctx, announceGap, rt.Announce))
 	}
 
 	// Supervise the connection: connect, register, stream, and reconnect with
@@ -186,6 +187,43 @@ func runConnected(ctx context.Context, cfg *config.ServerConfig, log *logger.Log
 
 	log.Info("Agent is running", "agent_id", agentID)
 	return waitForAgent(ctx, ended, agent.Stop, log)
+}
+
+// announceGap is the least time between two announces that new streams cause: a
+// hub that accepts the agent and drops it again would otherwise cost a docker
+// ps and a tunnel pass each second.
+const announceGap = 10 * time.Second
+
+// spaced has f called at most once every gap: a call that comes too early is made
+// up for by one at the end of the gap, so f always runs after the last call.
+// The first is not delayed. Nothing is made up for once ctx is done.
+func spaced(ctx context.Context, gap time.Duration, f func()) func() {
+	var mu sync.Mutex
+	var last time.Time
+	waiting := false
+	return func() {
+		mu.Lock()
+		if waiting {
+			mu.Unlock()
+			return
+		}
+		if early := gap - time.Since(last); !last.IsZero() && early > 0 {
+			waiting = true
+			mu.Unlock()
+			time.AfterFunc(early, func() {
+				mu.Lock()
+				waiting, last = false, time.Now()
+				mu.Unlock()
+				if ctx.Err() == nil {
+					f()
+				}
+			})
+			return
+		}
+		last = time.Now()
+		mu.Unlock()
+		f()
+	}
 }
 
 // newConnected is the agent's runtime and the local UI beside it. The events go

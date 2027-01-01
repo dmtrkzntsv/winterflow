@@ -19,6 +19,7 @@ import (
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/infra/transport/bus"
+	grpcagent "winterflow/internal/infra/transport/grpc/agent"
 	"winterflow/internal/infra/transport/grpc/hub"
 	"winterflow/internal/infra/transport/grpc/proto"
 	membus "winterflow/internal/infra/transport/mem/bus"
@@ -233,43 +234,66 @@ func (e *consoleEnv) ask(a *consoleAPI, typ command.Type, payload any) port.Comm
 	}
 }
 
-// Each side hears the answers to its own commands alone.
+// Each side hears the answers to its own commands alone: the cloud over the
+// agent's stream to a hub, the local UI on its own bus.
 func TestReplyGoesToAsker(t *testing.T) {
-	e := newConsoleEnv(t, map[string]string{"WEB_TLS": "off"})
+	e := newConsoleEnv(t, map[string]string{"WEB_TLS": "off", "HUB_PORT": freePort(t), "HUB_PUBLIC_ADDR": "hub.example.com:50051"})
+	h := newTestHub(t)
+	if err := h.StartBusBridge(h.ctx); err != nil {
+		t.Fatal(err)
+	}
+	h.serve()
+	cloudAnswers := h.subscribe(h.cfg.GetBusResponseQueue())
+	agent := grpcagent.NewAgent(e.ui.log, e.ui.cfg, "srv-1")
+	agent.SetDispatcher(e.rt.Dispatcher)
+	ended := make(chan struct{})
+	ctx, stop := context.WithCancel(e.ctx)
+	go func() { defer close(ended); _ = agent.Run(ctx) }()
+	t.Cleanup(func() { stop(); <-ended })
+
 	e.start()
 	e.waitFor("the local UI", func() bool { return e.info().Enabled })
+	e.waitFor("the stream", agent.IsStreamActive)
 	a := e.current()
-	answers := e.results(a)
-	resp := e.rt.Dispatcher.Dispatch(e.ctx, &proto.RequestEnvelope{RequestId: "asked-by-the-cloud",
-		Base: &proto.BaseMessage{AgentId: "srv-1"}, Type: string(command.TypeSettingsGet), Payload: []byte(`{}`)})
-	if resp.RequestId != "asked-by-the-cloud" || resp.Base.ResponseCode != proto.ResponseCode_RESPONSE_CODE_SUCCESS {
-		t.Errorf("the cloud's answer: %+v", resp)
+	localAnswers := e.results(a)
+
+	ask := func(id string) {
+		t.Helper()
+		if err := h.bus.Publish(h.ctx, h.cfg.HubRequestQueue(h.cfg.GetHubID()), bus.CommandMessage{
+			AgentID: "srv-1", RequestID: id, Type: string(command.TypeSettingsGet), Payload: []byte(`{}`)}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	// Were the cloud's answer on the bus, it would be there before this one.
+	// until answers what came up to the answer to id, that one included.
+	until := func(answers <-chan bus.Message, id string) (got string) {
+		t.Helper()
+		for timeout := time.After(15 * time.Second); !strings.Contains(got, id); {
+			select {
+			case m := <-answers:
+				got += m.Payload + "\n"
+			case <-timeout:
+				t.Fatalf("no answer to %s in %q", id, got)
+			}
+		}
+		return got
+	}
+	ask("asked-by-the-cloud-1")
+	cloud := until(cloudAnswers, "asked-by-the-cloud-1")
+	if !strings.Contains(cloud, "retention_days") {
+		t.Errorf("the cloud's answer: %s", cloud)
+	}
+	// Were the cloud's answer on the local bus, it would be there before this
+	// one, and this one at the hub before the cloud's next.
 	id, err := a.deps.CommandDispatcher.Dispatch(e.ctx, port.DispatchInput{AgentID: "srv-1", Type: command.TypeSettingsGet, Payload: command.SettingsGetRequest{}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for timeout := time.After(15 * time.Second); ; {
-		var m bus.Message
-		select {
-		case m = <-answers:
-		case <-timeout:
-			t.Fatal("no answer for the local UI")
-		}
-		if strings.Contains(m.Payload, "asked-by-the-cloud") {
-			t.Errorf("the local UI got the cloud's answer: %s", m.Payload)
-		}
-		if strings.Contains(m.Payload, id) {
-			break
-		}
+	if local := until(localAnswers, id); strings.Contains(local, "asked-by-the-cloud") {
+		t.Errorf("the local UI got the cloud's answer: %s", local)
 	}
-	e.cloud.mu.Lock()
-	defer e.cloud.mu.Unlock()
-	for kind := range e.cloud.kinds {
-		if kind != bus.EventServerMetrics { // the monitor runs from the start
-			t.Errorf("the cloud got a %s", kind)
-		}
+	ask("asked-by-the-cloud-2")
+	if cloud := until(cloudAnswers, "asked-by-the-cloud-2"); strings.Contains(cloud, id) {
+		t.Errorf("the cloud got the local UI's answer: %s", cloud)
 	}
 }
 
@@ -335,12 +359,18 @@ func (allowHub) Authorize(context.Context, string, string) (bus.AgentVerdict, st
 	return bus.VerdictAllowed, "", nil
 }
 
-// What the agent sent while it had no stream to a hub, it sends again as soon as
-// there is one, not with the next interval of up to a minute.
-func TestNewStreamGetsTheState(t *testing.T) {
-	e := newServeEnv(t, map[string]string{"CLOUD_CONNECTED": "true", "AGENT_ID": "srv-1", "WEB_PORT": freePort(t),
-		"WEB_LISTEN_ADDR": "127.0.0.1", "WEB_TLS": "off", "HUB_PORT": freePort(t), "HUB_PUBLIC_ADDR": "hub.example.com:50051"})
-	write(t, e.calls+".ok", "")
+// testHub is a real hub on the port the environment names, with a certificate
+// for srv-1, and the bus between it and the cloud's API.
+type testHub struct {
+	*hub.Hub
+	t   *testing.T
+	ctx context.Context
+	cfg *config.ServerConfig
+	bus bus.Bus
+}
+
+func newTestHub(t *testing.T) *testHub {
+	t.Helper()
 	cfg := config.NewServerConfig("distributed")
 	if _, err := cert.EnsureHubPKI(cfg.GetHubCertDir(), []string{"127.0.0.1"}); err != nil {
 		t.Fatal(err)
@@ -352,16 +382,41 @@ func TestNewStreamGetsTheState(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	b := membus.NewBus(log)
-	events, _, err := b.Subscribe(ctx, cfg.GetBusEventsQueue())
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := hub.NewHub(log, cfg, b, allowHub{})
+	h := &testHub{Hub: hub.NewHub(log, cfg, b, allowHub{}), t: t, ctx: ctx, cfg: cfg, bus: b}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = h.Shutdown(ctx)
 	})
+	return h
+}
+
+func (h *testHub) subscribe(channel string) <-chan bus.Message {
+	h.t.Helper()
+	msgs, _, err := h.bus.Subscribe(h.ctx, channel)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return msgs
+}
+
+func (h *testHub) serve() {
+	h.t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:"+h.cfg.GetHubPort())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	go func() { _ = h.Serve(l) }()
+}
+
+// What the agent sent while it had no stream to a hub, it sends again as soon as
+// there is one, not with the next interval of up to a minute.
+func TestNewStreamGetsTheState(t *testing.T) {
+	e := newServeEnv(t, map[string]string{"CLOUD_CONNECTED": "true", "AGENT_ID": "srv-1", "WEB_PORT": freePort(t),
+		"WEB_LISTEN_ADDR": "127.0.0.1", "WEB_TLS": "off", "HUB_PORT": freePort(t), "HUB_PUBLIC_ADDR": "hub.example.com:50051"})
+	write(t, e.calls+".ok", "")
+	hb := newTestHub(t)
+	events := hb.subscribe(hb.cfg.GetBusEventsQueue())
 	var once sync.Once
 	got := map[bus.EventKind]bool{}
 	e.serveUntil(t, Agent, nil, func() bool {
@@ -370,11 +425,7 @@ func TestNewStreamGetsTheState(t *testing.T) {
 		}
 		once.Do(func() { // the first state has gone nowhere
 			time.Sleep(200 * time.Millisecond)
-			l, err := net.Listen("tcp", "127.0.0.1:"+cfg.GetHubPort())
-			if err != nil {
-				t.Fatal(err)
-			}
-			go func() { _ = h.Serve(l) }()
+			hb.serve()
 		})
 		for {
 			select {

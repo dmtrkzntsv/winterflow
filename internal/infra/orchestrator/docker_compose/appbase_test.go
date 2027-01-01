@@ -618,6 +618,41 @@ func TestFailedDeleteTakesTheIDOut(t *testing.T) {
 	dirs = nil
 }
 
+// A delete whose context ends while the containers are stopped leaves the app as
+// it is, to be saved or deleted again: they may still run.
+func TestInterruptedDeleteKeepsTheApp(t *testing.T) {
+	r, _ := baseRepo(t)
+	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
+	compose := r.runCompose
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r.runCompose = func(ctx context.Context, dir string, args []string) error {
+		if slices.Contains(args, "down") {
+			cancel()
+			return ctx.Err()
+		}
+		return compose(ctx, dir, args)
+	}
+	res, err := r.DeleteApp(ctx, "app-1", true, true)
+	if !errors.Is(err, context.Canceled) || res.VolumesDeleted || res.BackupsDeleted {
+		t.Errorf("delete = %+v, %v; want it interrupted", res, err)
+	}
+	if !r.appExists("app-1") {
+		t.Fatal("the app is gone")
+	}
+	if links, err := os.ReadDir(r.cfg.GetAppsDir()); err != nil || len(links) != 1 {
+		t.Errorf("its link is gone: %v, %v", links, err)
+	}
+	if ids, err := r.readDeletedApps(); err != nil || len(ids) != 0 {
+		t.Errorf("deleted apps = %v, %v", ids, err)
+	}
+	r.runCompose = compose
+	saveOK(t, r, command.SaveAppRequest{App: filePayload("b")})
+	if _, err := r.DeleteApp(context.Background(), "app-1", false, false); err != nil || r.appExists("app-1") {
+		t.Errorf("deleted again: %v", err)
+	}
+}
+
 func TestGetAppReadsOneState(t *testing.T) {
 	r, _ := baseRepo(t)
 	payload := func(v string) command.AppPayload {

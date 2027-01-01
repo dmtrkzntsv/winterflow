@@ -179,7 +179,8 @@ type DeleteResult struct {
 // see ErrAppDeleted), for at most restoreWaitForDelete and ctx: the delete
 // never runs beside the helper swapping the app's data. If the restore is
 // still running then, the delete fails with ErrRestoring and can be retried.
-// The app's operation lock is taken first (a restore never takes it, so the
+// A delete whose ctx ends before the app's folder is touched fails, and the app
+// stays. The app's operation lock is taken first (a restore never takes it, so the
 // wait below cannot deadlock on it).
 func (r *Repository) DeleteApp(ctx context.Context, appID string, deleteVolumes, deleteBackups bool) (DeleteResult, error) {
 	unlock, err := r.lockForMutation(ctx, appID)
@@ -235,6 +236,14 @@ func (r *Repository) DeleteApp(ctx context.Context, appID string, deleteVolumes,
 	}
 	if res.VolumesDeleted {
 		res.Warnings = append(res.Warnings, r.sweepAppVolumes(ctx, appID, downErr != nil)...)
+	}
+	// Cut short, the steps above may have left containers running, which
+	// nobody would find again without the app.
+	if err := ctx.Err(); err != nil {
+		if listed {
+			r.dropDeletedApp(id) // the app is whole, and can be saved again
+		}
+		return DeleteResult{}, fmt.Errorf("The delete was interrupted before the app was removed. Delete it again: %w", err)
 	}
 	if err := removeAppSymlink(r.cfg.GetAppsDir(), appID); err != nil {
 		r.log.Warn("delete: symlink removal failed, continuing", "app_id", appID, "error", err)

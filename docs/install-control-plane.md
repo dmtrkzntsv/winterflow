@@ -291,12 +291,28 @@ agent's certificate, picks a hub for it and the installer starts the service.
 
 Rerunning the installer on an enrolled machine keeps its enrollment. After
 removing a server in the UI, connect the machine again with `--reenroll`
-(the Remove-server dialog shows the command); the old certificate and
-settings are kept beside the new ones as `*.old-<timestamp>`:
+(the Remove-server dialog shows the command). The machine keeps its key,
+`agent.key`, so the secrets stored on it (of its apps and storages) still work;
+the old certificate and settings are kept beside the new ones as
+`*.old-<timestamp>`:
 
 ```sh
 curl -fsSL https://get.winterflow.dev/agent | sudo bash -s -- --url https://app.example.com --reenroll
 ```
+
+Back up `/var/lib/winterflow/certs/agent.key`: nothing else opens those secrets.
+When it is lost or damaged and the machine has apps, storages or shared secrets,
+enrolling stops and says what can't be read. Put the key back, or add
+`--new-key` (and `--yes` in a piped run) to go on with a new one; then enter the
+secrets again. An old key that is still there is kept as
+`agent.key.old-<timestamp>`.
+
+Installers of earlier releases moved the key aside when they re-enrolled. If
+one of them stops with "agent.key is missing", rename the newest
+`agent.key.old-<timestamp>` in that folder to `agent.key` and rerun the current
+installer. Releases up to v0.1.1 replace the key when they enroll, so the
+installer refuses to enroll with them (`--version`) on a machine that has a key
+or stored data.
 
 ## Owner to-dos
 

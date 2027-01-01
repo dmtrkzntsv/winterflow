@@ -19,7 +19,7 @@ import (
 )
 
 // cleanEnv unsets what decides the mode and what an env file of these tests
-// sets, and points the system's env file away from this machine's own.
+// sets, and points the installed service's files away from this machine's own.
 func cleanEnv(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{
@@ -30,9 +30,10 @@ func cleanEnv(t *testing.T) {
 		t.Setenv(name, "") // restores the value after the test
 		os.Unsetenv(name)
 	}
-	old := systemEnvFile
-	t.Cleanup(func() { systemEnvFile = old })
-	systemEnvFile = filepath.Join(t.TempDir(), "winterflow.env")
+	oldSystem, oldAgent, oldDir := systemEnvFile, agentEnvFile, serviceDir
+	t.Cleanup(func() { systemEnvFile, agentEnvFile, serviceDir = oldSystem, oldAgent, oldDir })
+	etc := t.TempDir()
+	systemEnvFile, agentEnvFile, serviceDir = filepath.Join(etc, "winterflow.env"), filepath.Join(etc, "agent.env"), t.TempDir()
 }
 
 func write(t *testing.T, path, content string) {
@@ -160,7 +161,7 @@ func TestEnvFile(t *testing.T) {
 				chosen = filepath.Join(t.TempDir(), "chosen.env")
 				write(t, chosen, "WF_TEST_FROM=chosen\n")
 			}
-			err := loadEnv(tt.program, chosen)
+			_, err := loadEnv(tt.program, chosen)
 			if errors.Is(err, fs.ErrNotExist) != tt.missing || !tt.missing && err != nil {
 				t.Errorf("loadEnv = %v, want missing %v", err, tt.missing)
 			}
@@ -271,8 +272,6 @@ func TestConnectReadsTheEnvFile(t *testing.T) {
 	}
 }
 
-// enroll makes a new agent.key before it asks for a certificate, and the old
-// one opens the stored secrets.
 func TestRefusedConnectWritesNothing(t *testing.T) {
 	cleanEnv(t)
 	t.Chdir(t.TempDir())

@@ -341,6 +341,35 @@ func TestServeRefusesWhatItCannotRead(t *testing.T) {
 	}
 }
 
+// The units have systemd load the installer's file, not a ./.env in the data
+// folder, which alone may say that the server is connected.
+func TestServiceStopsAtItsOwnBrokenEnvFile(t *testing.T) {
+	for name, system := range map[string]string{"good": "WF_TEST_FROM=system\n", "broken": brokenEnv} {
+		t.Run("installer's file "+name, func(t *testing.T) {
+			newServeEnv(t, map[string]string{"WEB_PORT": "0"})
+			asSystemdService(t)
+			write(t, ".env", brokenEnv)
+			write(t, systemEnvFile, system)
+			logs := captureLog(t)
+			done := make(chan int, 1)
+			go func() { done <- Main(Winterflow, []string{"serve"}, io.Discard, io.Discard) }()
+			select {
+			case code := <-done:
+				if code != 1 {
+					t.Errorf("exit code %d, want 1", code)
+				}
+			case <-time.After(3 * time.Second):
+				t.Error("it started")
+				_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+				<-done
+			}
+			if got := logs(); !strings.Contains(got, ".env is not a valid settings file") || !strings.Contains(got, "-env-file") {
+				t.Errorf("log:\n%s", got)
+			}
+		})
+	}
+}
+
 // The agent is always connected: it goes on with the process's own settings.
 func TestAgentServesWithABrokenEnvFile(t *testing.T) {
 	e := newServeEnv(t, nil)
@@ -369,7 +398,7 @@ func TestServiceStartsWithoutReadingItsEnvFile(t *testing.T) {
 			if code := e.serveUntil(t, Winterflow, []string{"serve"}, e.reports); code != 0 {
 				t.Errorf("exit code %d, want 0", code)
 			}
-			if got := logs(); !strings.Contains(got, "the settings systemd loaded from it are used") || strings.Contains(got, secret) {
+			if got := logs(); !strings.Contains(got, "the settings systemd loaded are used") || strings.Contains(got, secret) {
 				t.Errorf("want the line that says so and no secret in:\n%s", got)
 			}
 		})

@@ -39,7 +39,7 @@ func serve(p Program, args []string, stderr io.Writer) int {
 	}
 
 	given := settingsGiven()
-	err := loadEnv(p, *envFile)
+	loaded, err := loadEnv(p, *envFile)
 	log := logger.NewLogger(logger.LoggerConfiguration{
 		LogLevel: os.Getenv("LOG_LEVEL"),
 		Service:  p.Name,
@@ -51,12 +51,14 @@ func serve(p Program, args []string, stderr io.Writer) int {
 		return 1
 	case p == Agent || errors.Is(err, fs.ErrNotExist):
 		log.Info(none)
-	case given:
-		log.Warn("The settings file can't be read, so the settings systemd loaded from it are used.", "error", err)
+	case given && loaded != ownEnvFile:
+		// The units of install.sh and ship have systemd load that file.
+		log.Warn("The settings file can't be read, so the settings systemd loaded are used.", "error", err)
 	default:
 		// The file may say that this server is connected to the cloud. With
-		// the defaults instead, anybody could claim it.
-		log.Error("The settings file can't be read, so Winterflow doesn't start.", "error", err)
+		// the defaults instead, anybody could claim it. That holds under
+		// systemd too for ./.env, which the units don't load.
+		log.Error("The settings file can't be read, so Winterflow doesn't start. Fix it, or name another one with -env-file.", "error", err)
 		return 1
 	}
 	log.Info("Service starting", "pid", os.Getpid(), "version", version.GetVersion())

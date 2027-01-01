@@ -69,6 +69,16 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode, pattern string)
 	return nil
 }
 
+// CheckWritable reports why no file can be made in dir, nil when one can.
+func CheckWritable(dir string) error {
+	f, err := os.CreateTemp(dir, ".check-*")
+	if err != nil {
+		return err
+	}
+	_ = f.Close()
+	return os.Remove(f.Name())
+}
+
 // commit fills the open temp file f, fsyncs and closes it, renames it to
 // path and fsyncs path's folder. The caller removes f on an error.
 func commit(f *os.File, path string, fill func(*os.File) error) error {

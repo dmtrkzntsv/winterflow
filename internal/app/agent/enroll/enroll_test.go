@@ -121,7 +121,7 @@ func (s *script) handler() http.Handler {
 }
 
 func opts(url, dir string, out *bytes.Buffer) options {
-	return options{url: url, certDir: dir, envOut: filepath.Join(dir, "agent.env"), hostname: "box",
+	return options{url: url, certDir: dir, dataDir: dir, envOut: filepath.Join(dir, "agent.env"), hostname: "box",
 		pollEvery: time.Millisecond, sleep: func(context.Context, time.Duration) {}, backoff: func(int) time.Duration { return 0 }, out: out}
 }
 
@@ -142,10 +142,9 @@ func TestEnrollHappyPath(t *testing.T) {
 		}
 	}
 	env, _ := os.ReadFile(filepath.Join(dir, "agent.env"))
-	for _, l := range []string{"HUB_HOST=hub-01.winterflow.dev", "HUB_PORT=50051", "AGENT_ID=srv-1", "WINTERFLOW_API_URL=" + srv.URL} {
-		if !strings.Contains(string(env), l+"\n") {
-			t.Fatalf("env missing %q: %s", l, env)
-		}
+	// Installers already out there refuse any other line.
+	if want := "HUB_HOST=hub-01.winterflow.dev\nHUB_PORT=50051\nAGENT_ID=srv-1\nWINTERFLOW_API_URL=" + srv.URL + "\n"; string(env) != want {
+		t.Fatalf("env = %q, want %q", env, want)
 	}
 	if !strings.Contains(out.String(), "AAAAAA") || !strings.Contains(out.String(), "9 codes left") || !strings.Contains(out.String(), "Connected as srv-1") {
 		t.Fatalf("output: %s", out.String())
@@ -307,7 +306,7 @@ func TestEnrollTransientErrorRetries(t *testing.T) {
 
 func TestMainRequiresFlags(t *testing.T) {
 	var o, e bytes.Buffer
-	if Main(nil, &o, &e) != ExitError {
+	if Main(nil, t.TempDir(), &o, &e) != ExitError {
 		t.Fatal("want error")
 	}
 }

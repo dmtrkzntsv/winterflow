@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"winterflow/pkg/fsutil"
 )
 
 // HubStore keeps the hub the API last named for this server in
@@ -47,6 +49,19 @@ func HubFilePath(dataDir string) string { return filepath.Join(dataDir, "hub.jso
 
 func NewHubStore(dataDir string) *HubStore {
 	return &HubStore{path: HubFilePath(dataDir)}
+}
+
+// CheckWritable reports why hub.json can't be written, nil when it can. It
+// makes the folder when it is missing.
+func (s *HubStore) CheckWritable() error {
+	if fi, err := os.Stat(s.path); err == nil && fi.IsDir() {
+		return fmt.Errorf("%s is a folder", s.path)
+	}
+	dir := filepath.Dir(s.path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return fsutil.CheckWritable(dir)
 }
 
 // loadLocked reads hub.json into memory unless it is already there. A file

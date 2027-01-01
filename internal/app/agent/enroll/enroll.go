@@ -1,16 +1,13 @@
 // Package enroll implements the `enroll` command, also called `connect`:
-// it generates the agent key, shows a code the user enters in the web app,
-// and stores the certificate the API signs once the code is claimed.
+// it asks for a certificate for the agent key (made when there is none), shows
+// a code the user enters in the web app, and stores the certificate the API
+// signs once the code is claimed.
 package enroll
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
 	"flag"
@@ -27,7 +24,10 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/term"
+
 	grpcagent "winterflow/internal/infra/transport/grpc/agent"
+	"winterflow/pkg/fsutil"
 )
 
 // Exit codes.
@@ -46,17 +46,23 @@ const maxTransient = 40
 type options struct {
 	url, certDir, envOut, hostname string
 	// dataDir is the agent's AGENT_DATA_DIR: hub.json (the hub and the
-	// trusted hub certificates) goes there. Empty skips it (the agent then
-	// checks the CA and the hub marker only until its first ask).
-	dataDir   string
+	// trusted hub certificates) goes there, which also says that the server
+	// is connected.
+	dataDir string
+	// newKey makes a new agent.key; yes does it without asking.
+	newKey, yes bool
+	// in is where the answer to a question is read, if it is a terminal.
+	in        io.Reader
+	terminal  bool
 	pollEvery time.Duration
 	sleep     func(context.Context, time.Duration)
 	backoff   func(attempt int) time.Duration
 	out       io.Writer
 }
 
-// Main runs the subcommand and returns the process exit code.
-func Main(args []string, stdout, stderr io.Writer) int {
+// Main runs the subcommand and returns the process exit code. dataDir is the
+// agent's data directory when args name none.
+func Main(args []string, dataDir string, stdout, stderr io.Writer) int {
 	o := options{}
 	fs := newFlags(&o, stderr)
 	if err := fs.Parse(args); err != nil {
@@ -66,7 +72,10 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "enroll: --cert-dir and --env-out are required")
 		return ExitError
 	}
-	o.out = stdout
+	if o.dataDir == "" {
+		o.dataDir = dataDir
+	}
+	o.out, o.in, o.terminal = stdout, os.Stdin, term.IsTerminal(int(os.Stdin.Fd()))
 	o.pollEvery = 3 * time.Second
 	o.sleep = ctxSleep
 	o.backoff = func(n int) time.Duration {
@@ -90,7 +99,9 @@ func newFlags(o *options, stderr io.Writer) *flag.FlagSet {
 	fs.StringVar(&o.certDir, "cert-dir", "", "directory for agent.key, agent.crt and ca.crt (required)")
 	fs.StringVar(&o.envOut, "env-out", "", "file receiving the agent's environment lines (required)")
 	fs.StringVar(&o.hostname, "hostname", host, "name shown next to the code")
-	fs.StringVar(&o.dataDir, "data-dir", "", "the agent's data directory (AGENT_DATA_DIR), receiving hub.json")
+	fs.StringVar(&o.dataDir, "data-dir", "", "the agent's data directory (AGENT_DATA_DIR), receiving hub.json (default: the configured one)")
+	fs.BoolVar(&o.newKey, "new-key", false, "make a new agent.key: the secrets stored on this server can't be read any more; the old key is kept as agent.key.old-<time>")
+	fs.BoolVar(&o.yes, "yes", false, "don't ask before --new-key makes the new key")
 	return fs
 }
 
@@ -134,11 +145,15 @@ func run(ctx context.Context, o options) (int, error) {
 		fmt.Fprintf(o.out, "Already enrolled (%s exists); nothing changed.\n", certPath)
 		return ExitAlreadyEnrolled, nil
 	}
-	if err := os.MkdirAll(o.certDir, 0o755); err != nil {
+	key, err := chooseKey(ctx, o)
+	if err != nil {
 		return ExitError, err
 	}
-	csrKeyPath := filepath.Join(o.certDir, "agent.key")
-	csr, err := generateKey(csrKeyPath, o.hostname)
+	// A code can be claimed only once, so find out now what can't be written.
+	if err := checkFolders(o); err != nil {
+		return ExitError, err
+	}
+	csr, err := key.request(o.hostname)
 	if err != nil {
 		return ExitError, err
 	}
@@ -178,7 +193,7 @@ func run(ctx context.Context, o options) (int, error) {
 			fmt.Fprintln(o.out, "This server was added but the certificate wasn't collected in time. Remove it in Winterflow and run the installer again.")
 			return ExitError, nil
 		case "claimed":
-			if err := store(o, st, csrKeyPath); err != nil {
+			if err := store(o, st, key); err != nil {
 				return ExitError, err
 			}
 			fmt.Fprintf(o.out, "Connected as %s\n", st.ServerID)
@@ -228,32 +243,6 @@ func printCode(w io.Writer, r codeResult) {
 	fmt.Fprintf(w, "\n%s\n|  Enter this code in Winterflow:  %-8s|\n|%-42s|\n%s\n\n", line, r.Code, info, line)
 }
 
-// generateKey writes a fresh P-256 key (0600) and returns its PEM CSR.
-func generateKey(path, hostname string) (string, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return "", err
-	}
-	der, err := x509.MarshalECPrivateKey(key)
-	if err != nil {
-		return "", err
-	}
-	if err := writeFile(path, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600); err != nil {
-		return "", err
-	}
-	cn := hostname
-	if cn == "" {
-		cn = "winterflow-agent"
-	}
-	csrDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
-		Subject: pkixName(cn),
-	}, key)
-	if err != nil {
-		return "", err
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER})), nil
-}
-
 var (
 	hostRe     = regexp.MustCompile(`^[A-Za-z0-9.:-]+$`)
 	serverIDRe = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
@@ -276,13 +265,33 @@ func checkServerValues(host, port, serverID string) error {
 	return nil
 }
 
-func store(o options, st statusResult, keyPath string) error {
+// checkFolders makes the folders store writes in, where they are missing, and
+// checks that it can.
+func checkFolders(o options) error {
+	if err := grpcagent.NewHubStore(o.dataDir).CheckWritable(); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(o.certDir, 0o755); err != nil {
+		return err
+	}
+	for _, dir := range []string{o.certDir, filepath.Dir(o.envOut)} {
+		if err := fsutil.CheckWritable(dir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func store(o options, st statusResult, key agentKey) error {
 	if st.Certificate == "" || st.CACertificate == "" || st.ServerID == "" {
 		return errors.New("the server returned an incomplete certificate")
 	}
-	keyPEM, err := os.ReadFile(keyPath)
-	if err != nil {
-		return err
+	keyPEM := key.fresh
+	if keyPEM == nil {
+		var err error
+		if keyPEM, err = os.ReadFile(key.path); err != nil {
+			return err
+		}
 	}
 	if _, err := tls.X509KeyPair([]byte(st.Certificate), keyPEM); err != nil {
 		return fmt.Errorf("the returned certificate does not match this agent's key: %w", err)
@@ -309,11 +318,14 @@ func store(o options, st statusResult, keyPath string) error {
 	if err := writeFile(o.envOut, []byte(env), 0o600); err != nil {
 		return err
 	}
-	if o.dataDir != "" {
-		// The hub and the certificates the API trusts for it (atomic, 0600),
-		// replacing any state of an earlier enrollment: the agent is pinned
-		// (an empty set later trusts no hub) only when the set is not empty.
-		if err := grpcagent.NewHubStore(o.dataDir).Reset(host, port, st.HubFingerprints); err != nil {
+	// The hub and the certificates the API trusts for it (atomic, 0600),
+	// replacing any state of an earlier enrollment: the agent is pinned
+	// (an empty set later trusts no hub) only when the set is not empty.
+	if err := grpcagent.NewHubStore(o.dataDir).Reset(host, port, st.HubFingerprints); err != nil {
+		return err
+	}
+	if key.fresh != nil {
+		if err := installKey(key.path, key.fresh, o.newKey, time.Now()); err != nil {
 			return err
 		}
 	}
@@ -363,8 +375,6 @@ func writeFile(path string, data []byte, mode os.FileMode) error {
 	}
 	return os.Rename(name, path)
 }
-
-func pkixName(cn string) pkix.Name { return pkix.Name{CommonName: cn} }
 
 func signalContext() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, os.Interrupt)

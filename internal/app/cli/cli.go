@@ -77,10 +77,11 @@ func dispatch(p Program, args []string, stdout, stderr io.Writer, serve func(Pro
 		// may read the config or make a logger before it.
 		return backupcli.Main(args, stdout, stderr)
 	case "connect", "enroll":
-		if !mayConnect(p, args, stderr) {
+		dataDir, ok := prepareConnect(p, args, stderr)
+		if !ok {
 			return 1
 		}
-		return enroll.Main(args, stdout, stderr)
+		return enroll.Main(args, dataDir, stdout, stderr)
 	case "version", "-v", "--version":
 		fmt.Fprintln(stdout, version.GetVersion())
 		return 0

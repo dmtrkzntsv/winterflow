@@ -153,6 +153,12 @@ func main() {
 	settings := appagent.NewSettingsService(orchestrator.Settings(), ingressManager, monitor, board, log)
 	dispatcher.SetSettings(settings)
 	go settings.Run(ctx, sink)
+	// The Cloudflare tunnel: made before any command can give out a port,
+	// since it holds the ones a tunnel hostname may still lead to.
+	tunnel := appagent.WireTunnel(cfg, orchestrator, dispatcher, board, log)
+	if tunnel != nil {
+		go tunnel.Run(ctx, sink)
+	}
 	agent.SetDispatcher(dispatcher)
 
 	// Supervise the connection: connect, register, stream, and reconnect with
@@ -172,7 +178,7 @@ func main() {
 
 	// Auto-update for git-sourced apps: polls upstreams on each app's own
 	// interval and redeploys on new commits.
-	go appagent.RunSourcePoller(ctx, orchestrator, appagent.AfterSourceUpdate(ctx, backups.Reload, ingressManager, log), log)
+	go appagent.RunSourcePoller(ctx, orchestrator, appagent.AfterSourceUpdate(ctx, backups.Reload, ingressManager, tunnel, log), log)
 
 	// Status monitoring routine
 	go func() {

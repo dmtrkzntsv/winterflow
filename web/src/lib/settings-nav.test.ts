@@ -24,6 +24,7 @@ describe("settingsSections", () => {
           ["Profile", "/settings/organization"],
           ["Members", "/settings/members"],
           ["Shared variables", "/settings/variables"],
+          ["Cloudflare", "/settings/cloudflare"],
           ["Notifications", "/settings/notifications"],
         ],
       ],

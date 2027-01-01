@@ -26,6 +26,7 @@ import (
 	apprepo "winterflow/internal/infra/db/repository/app"
 	appdomainrepo "winterflow/internal/infra/db/repository/appdomain"
 	authserverrepo "winterflow/internal/infra/db/repository/authserver"
+	cloudflarerepo "winterflow/internal/infra/db/repository/cloudflare"
 	cmdresultrepo "winterflow/internal/infra/db/repository/cmdresult"
 	commandrunrepo "winterflow/internal/infra/db/repository/commandrun"
 	metricrepo "winterflow/internal/infra/db/repository/metric"
@@ -128,18 +129,22 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 	vars := newVarsSync(ctx, dispatcher, sharedvars.Deps{
 		Repo: r.sharedVar, Servers: r.server, Notifications: nm, Revisions: statusCache, Log: log,
 	}, log)
+	// Publishing through Cloudflare: one value for the routes, the app
+	// saves, the agents' reports and the worker, which StartCloudflare
+	// starts once commands can flow.
+	publishing := newCloudflare(r, conn, dispatcher, nm, o, cfg, log)
 	startEventsSubscriber(ctx, b, statusCache, r.server, nm, cfg, log, indexSyncs{
 		newDomainSync(ctx, dispatcher, r.serverDomain, log),
 		newStorageSync(ctx, dispatcher, r.serverStorage, log),
 		newSettingsSync(ctx, dispatcher, settingsRepo, r.server.ServerHasFeature, log),
-	}, vars, ms, latest, al.evaluator, runs, settings)
+	}, vars, ms, latest, al.evaluator, runs, settings, publishing)
 
 	// The rollout queue is built here (one value for the routes and the
 	// worker) but its worker is NOT started: its first pass may claim a
 	// rollout whose lease expired and dispatch at once, which is lost while
 	// nothing consumes the request queue (standalone: the in-process bridge).
 	// Each topology calls StartRollouts once commands can flow.
-	instances := newInstances(r, dispatcher, statusCache, log)
+	instances := newInstances(r, dispatcher, publishing, statusCache, log)
 	queue := newRollouts(r, instances, dispatcher, statusCache, nm, o.rolloutTiming, log)
 
 	// Distributed only: hubs ask the API whether a connecting agent's
@@ -172,6 +177,7 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 		CatalogRepository:        r.template,
 		Instances:                instances,
 		Rollouts:                 queue,
+		Cloudflare:               publishing,
 		CommandResults:           results,
 		CommandRunRepository:     r.commandRun,
 		SecretRequestRepository:  r.secretReq,
@@ -227,6 +233,7 @@ type repos struct {
 	cmdResult      *cmdresultrepo.Repo
 	commandRun     *commandrunrepo.Repo
 	secretReq      *secretreqrepo.Repo
+	cloudflare     *cloudflarerepo.Repo
 }
 
 func newRepos(conn *db.DB, log *logger.Logger) (repos, error) {
@@ -292,6 +299,9 @@ func newRepos(conn *db.DB, log *logger.Logger) (repos, error) {
 		return r, err
 	}
 	if r.commandRun, err = commandrunrepo.New(conn.Tx, conn.Driver, log); err != nil {
+		return r, err
+	}
+	if r.cloudflare, err = cloudflarerepo.New(conn.Tx, conn.Driver, log); err != nil {
 		return r, err
 	}
 	r.secretReq, err = secretreqrepo.New(conn.Tx, conn.Driver)

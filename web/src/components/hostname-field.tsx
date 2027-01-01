@@ -33,6 +33,8 @@ type Props = {
   // error is the hostname's own message (editorErrors): it marks the input
   // invalid and sits under the row, before the live check's hints.
   error?: string;
+  // boxed false leaves the row's border to the caller (AddressRow).
+  boxed?: boolean;
   // footer goes last in the row's box (the row's other messages).
   footer?: ReactNode;
   children: ReactNode;
@@ -57,6 +59,7 @@ export function HostnameField({
   onRegistration,
   onReturn,
   error,
+  boxed = true,
   footer,
   children,
 }: Props) {
@@ -122,7 +125,7 @@ export function HostnameField({
   const hintId = `${rowId}-hint`;
   const describedBy = [error ? errorId(rowId) : "", issue || shown?.registration ? hintId : ""].filter(Boolean).join(" ");
   return (
-    <div className="rounded-md border p-3">
+    <div className={boxed ? "rounded-md border p-3" : undefined}>
       <div className={rowClassName}>
         <Input
           ref={input}

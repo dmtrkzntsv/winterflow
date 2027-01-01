@@ -63,9 +63,10 @@ type sourceInput struct {
 }
 
 type ingressDomainInput struct {
-	Domain       string `json:"domain" jsonschema:"the hostname; a domain registered on the server (list_domains) must cover it"`
+	Domain       string `json:"domain" jsonschema:"the hostname; without via, a domain registered on the server (list_domains) must cover it"`
 	Expose       string `json:"expose,omitempty" jsonschema:"the http expose entry it routes to, <service>:<port> from x-winterflow.expose"`
 	UpstreamPort int    `json:"upstream_port,omitempty" jsonschema:"or: a host port the compose file publishes itself (exactly one of expose and upstream_port)"`
+	Via          string `json:"via,omitempty" jsonschema:"cloudflare: publish the hostname through the connected Cloudflare account (list_cloudflare_domains) instead of the server's own ingress; keep it when get_app shows it"`
 }
 
 type ingressRedirectInput struct {
@@ -144,6 +145,7 @@ func (t *tools) apps(s *sdk.Server) {
 		readOnly, t.getApp)
 	add(s, "save_app", "Create or change an app and deploy it (or only save it, with draft), waiting for the outcome. "+
 		"Send the app's full state: files, variables and ingress left out are removed (call get_app first when editing). "+
+		"A hostname get_app shows with via: \"cloudflare\" is sent back with it. "+
 		"A secret variable or file is sent only as <encrypted>, which keeps the value the app already stores under that "+
 		"name (a new app or a renamed secret has none); new secret values come from the user through request_secrets, then "+
 		"secrets_from: <request_id>. Answers the agent's result and the app's latest container status. Every answer "+
@@ -345,6 +347,10 @@ func (t *tools) saveApp(ctx context.Context, in saveAppInput) *sdk.CallToolResul
 	if strings.TrimSpace(in.Name) == "" {
 		return webmcp.ErrorText("name is required")
 	}
+	// Before a secret request is claimed.
+	if fail := t.checkVia(ctx, in); fail != nil {
+		return fail
+	}
 	start := time.Now()
 	var (
 		fill map[string]string
@@ -421,6 +427,45 @@ func (t *tools) saveApp(ctx context.Context, in saveAppInput) *sdk.CallToolResul
 		appID = assigned
 	}
 	return withAppID(t.withStatus(rec, in.ServerID, appID), appID)
+}
+
+// checkVia refuses an edit that has a hostname the app publishes through
+// Cloudflare without via, as a domain or a redirect: a client that rebuilt the
+// ingress and dropped the field would take the site off Cloudflare without
+// anybody asking for it. In the UI leaving it out is a choice.
+func (t *tools) checkVia(ctx context.Context, in saveAppInput) *sdk.CallToolResult {
+	if in.AppID == "" || in.Ingress == nil || t.Cloudflare == nil {
+		return nil
+	}
+	var plain []string
+	for _, d := range in.Ingress.Domains {
+		if d.Via == "" {
+			plain = append(plain, strings.ToLower(strings.TrimSpace(d.Domain)))
+		}
+	}
+	for _, r := range in.Ingress.Redirects {
+		plain = append(plain, strings.ToLower(strings.TrimSpace(r.Domain)))
+	}
+	if len(plain) == 0 {
+		return nil
+	}
+	claimed, err := t.Cloudflare.ClaimedBy(ctx, in.ServerID, in.AppID)
+	if err != nil {
+		return t.fail(err, "read the app's Cloudflare hostnames")
+	}
+	for _, c := range claimed {
+		switch {
+		case !slices.Contains(plain, c.Hostname):
+		case c.Served:
+			return webmcp.ErrorText(c.Hostname + ` is published through Cloudflare: send it in domains with via: "cloudflare", or use another hostname. ` +
+				"Only the user can move it off Cloudflare, in the Winterflow UI. Nothing was saved.")
+		default:
+			return webmcp.ErrorText(c.Hostname + ` was saved to go through Cloudflare, but that save has not reached its server: send it in domains with ` +
+				`via: "cloudflare" to publish it, or use another hostname. To use it without Cloudflare, the user saves the app in the ` +
+				"Winterflow UI or releases the address in Settings, Cloudflare. Nothing was saved.")
+		}
+	}
+	return nil
 }
 
 // withAppID adds the app's id to a dispatched save's answer (unchanged
@@ -537,7 +582,7 @@ func buildSave(in saveAppInput, fill map[string]string) (model.App, command.AppP
 	case in.Ingress != nil:
 		ing := model.Ingress{Domains: []model.IngressDomain{}, Redirects: []model.IngressRedirect{}}
 		for _, d := range in.Ingress.Domains {
-			ing.Domains = append(ing.Domains, model.IngressDomain{Domain: strings.TrimSpace(d.Domain), Expose: d.Expose, UpstreamPort: d.UpstreamPort})
+			ing.Domains = append(ing.Domains, model.IngressDomain{Domain: strings.TrimSpace(d.Domain), Expose: d.Expose, UpstreamPort: d.UpstreamPort, Via: d.Via})
 		}
 		for _, r := range in.Ingress.Redirects {
 			ing.Redirects = append(ing.Redirects, model.IngressRedirect{Domain: strings.TrimSpace(r.Domain), Path: r.Path, To: r.To, Code: r.Code})

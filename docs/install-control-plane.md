@@ -68,7 +68,10 @@ root needed), `--uninstall`.
   the services' homes. It is separate from the agent's `/var/lib/winterflow`.
 - `/etc/winterflow/control-plane.env` (generated Postgres and Redis
   passwords and the JWT secret; root only, back it up),
-  `control-plane-api.env` and `control-plane-hub.env`.
+  `control-plane-api.env` and `control-plane-hub.env`. Every run
+  writes the API's and the hub's file anew, so keep settings of your own, such
+  as the `CLOUDFLARE_OAUTH_*` ones, in a file of theirs
+  ([how](recipes/cloudflare-tunnel.md#connect-with-cloudflare-instead-of-a-token)).
 - Postgres role and database `winterflow`, created only if absent; the global
   Postgres configuration is not changed.
 - A dedicated Redis instance, `redis-server@winterflow`, config
@@ -114,6 +117,10 @@ and units, and restarts the services. A changed `--hub-addr` reissues the hub
 certificate (the CA is kept) and, once the new one is trusted, retires the
 old hub id's certificates (`winterflow-api hub-retire`); a retire that fails
 only warns and is retried on the next run. Pass `--version vX.Y.Z` to pin a release.
+
+Upgrade the control plane before the agents. An API that is older than an agent
+ignores the events it does not know and logs a warning for each; the agent's
+Cloudflare Tunnel report comes every minute.
 
 ### Upgrading to this version
 

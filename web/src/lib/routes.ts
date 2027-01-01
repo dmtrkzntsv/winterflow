@@ -11,6 +11,7 @@ export type OrgSettingsSection =
   | "organization"
   | "members"
   | "variables"
+  | "cloudflare"
   | "notifications"
   | "password"
   | "tokens"

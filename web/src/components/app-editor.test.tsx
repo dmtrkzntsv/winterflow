@@ -1,13 +1,17 @@
 import { useState } from "react";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppEditor } from "@/components/app-editor";
+import { NotificationsContext } from "@/context/notifications-context-base";
 import { emptyEditorState, newGitSource } from "@/lib/app-editor-io";
 import type { FieldErrors } from "@/lib/field-errors";
+import { connection, notConnected, publications } from "@/test/cloudflare";
 import { fakeAPI } from "@/test/fake-api";
+import { flushPending } from "@/test/flush";
+import { quietNotifications } from "@/test/notifications";
 import type { AppEditorState } from "@/types/app-config";
 
 let servers: { activeServer: { id: string; features?: Record<string, boolean> } | null; loading: boolean };
@@ -258,5 +262,102 @@ describe("AppEditor", () => {
     expect(screen.queryByLabelText("Redirect to")).not.toBeInTheDocument();
     rerender(<Harness initial={redirectState()} errors={REDIRECT_ERR} refused={2} />);
     expect(screen.getByLabelText("Redirect to")).toBeInTheDocument();
+  });
+});
+
+describe("AppEditor through Cloudflare Tunnel", () => {
+  const QUIET = "People reach the app on the port its compose file publishes.";
+  const TUNNEL = { activeServer: { id: "s1", features: { tunnel: true } }, loading: false };
+  const API = { "/api/v1/cloudflare/get-connection": connection(), "/api/v1/cloudflare/get-publications": publications() };
+  const editor = (initial: AppEditorState) => (
+    <NotificationsContext.Provider value={quietNotifications}>
+      <Harness initial={initial} />
+    </NotificationsContext.Provider>
+  );
+  const renderEditor = (initial: AppEditorState) => render(editor(initial));
+
+  it("has the Domains section with ingress off once an account is connected", async () => {
+    servers = TUNNEL;
+    const api = fakeAPI(API);
+    renderEditor(emptyEditorState());
+    expect(await screen.findByRole("heading", { name: "Domains" })).toBeInTheDocument();
+    expect(screen.queryByText(QUIET)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Add address" }));
+    expect(screen.getByRole("combobox", { name: /^Reached through/ })).toHaveDisplayValue("Cloudflare Tunnel");
+    expect(api.calls.map((c) => c.path)).toEqual(["/api/v1/cloudflare/get-connection"]);
+  });
+
+  it("points to the Cloudflare settings beside the quiet line without an account", async () => {
+    servers = TUNNEL;
+    fakeAPI({ "/api/v1/cloudflare/get-connection": notConnected() });
+    renderEditor(emptyEditorState());
+    expect(await screen.findByText(QUIET)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /connect Cloudflare/ })).toHaveAttribute("href", "/settings/cloudflare");
+    expect(screen.queryByRole("heading", { name: "Domains" })).not.toBeInTheDocument();
+  });
+
+  it("says nothing of Cloudflare on a server without the feature", () => {
+    servers = { activeServer: { id: "s1", features: {} }, loading: false };
+    const api = fakeAPI({});
+    renderEditor(emptyEditorState());
+    expect(screen.getByText(QUIET)).toBeInTheDocument();
+    expect(screen.queryByText(/Cloudflare/)).not.toBeInTheDocument();
+    expect(api.calls).toEqual([]);
+  });
+
+  it("says so, with a way to try again, when the account can't be read with ingress off", async () => {
+    servers = TUNNEL;
+    let answer: unknown = new Error("boom");
+    fakeAPI({ "/api/v1/cloudflare/get-connection": () => answer });
+    renderEditor(emptyEditorState());
+    expect(await screen.findByText(/Couldn't read the Cloudflare domains/)).toBeInTheDocument();
+    expect(screen.getByText(QUIET)).toBeInTheDocument();
+    answer = connection();
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("heading", { name: "Domains" })).toBeInTheDocument();
+  });
+
+  it("keeps an unsaved row in sight when the account goes away", async () => {
+    servers = TUNNEL;
+    let answer = connection();
+    fakeAPI({ "/api/v1/cloudflare/get-connection": () => answer });
+    renderEditor(emptyEditorState());
+    await userEvent.click(await screen.findByRole("button", { name: "Add address" }));
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: /^Reached through/ }), "This server's ingress");
+    answer = notConnected();
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    await flushPending();
+    expect(screen.getByLabelText("Hostname")).toBeInTheDocument();
+  });
+
+  it("keeps an unsaved row in sight when the server loses the feature", async () => {
+    servers = TUNNEL;
+    fakeAPI(API);
+    const { rerender } = renderEditor(emptyEditorState());
+    await userEvent.click(await screen.findByRole("button", { name: "Add address" }));
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: /^Reached through/ }), "This server's ingress");
+    servers = { activeServer: { id: "s1", features: {} }, loading: false };
+    rerender(editor(emptyEditorState()));
+    expect(screen.getByLabelText("Hostname")).toBeInTheDocument();
+  });
+
+  it("says a new address is published with the save, also of a draft", async () => {
+    servers = TUNNEL;
+    fakeAPI({ ...API, "/api/v1/cloudflare/check-hostname": { usable: true, reason: "" } });
+    renderEditor(emptyEditorState());
+    await userEvent.click(await screen.findByRole("button", { name: "Add address" }));
+    expect(screen.queryByText(/Publishing starts/)).not.toBeInTheDocument();
+    await userEvent.type(screen.getByRole("textbox", { name: "Name" }), "blog");
+    expect(await screen.findByText("Publishing starts when you save, also as a draft.")).toBeInTheDocument();
+  });
+
+  it("shows a redirect that is in the way of a Cloudflare address, with ingress off", async () => {
+    servers = TUNNEL;
+    fakeAPI(API);
+    const s = redirectState();
+    s.config.ingress!.domains = [{ id: "d1", domain: "old.example.com", upstream_port: 80, ssl: true, via: "cloudflare" }];
+    renderEditor(s);
+    await userEvent.click(await screen.findByRole("button", { name: "Advanced" }));
+    expect(screen.getByLabelText("Redirect hostname")).toHaveValue("old.example.com");
   });
 });

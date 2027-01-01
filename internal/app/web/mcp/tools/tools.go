@@ -66,6 +66,9 @@ type Deps struct {
 	// Credentials names the signed-in user in a run's record (their
 	// email); nil: no name.
 	Credentials credentialReader
+	// Cloudflare answers the connected account's domains and an app's
+	// claims on them.
+	Cloudflare Cloudflare
 }
 
 // credentialReader reads a user's email (the user service).
@@ -100,6 +103,7 @@ func FromDeps(d *bootstrap.Deps) Deps {
 			Instances:               instanceLinks(d),
 			ServerSettings:          d.ServerSettingsRepository,
 			Features:                d.ServerRepository,
+			Tunnels:                 d.TunnelClaims(),
 			Log:                     d.Log,
 		}),
 		Dispatcher: d.CommandDispatcher,
@@ -112,6 +116,7 @@ func FromDeps(d *bootstrap.Deps) Deps {
 		PATs:           pats(d),
 		ConnectedApps:  connectedApps(d),
 		Credentials:    credentials(d),
+		Cloudflare:     cloudflarePublishing(d),
 	}
 }
 
@@ -171,7 +176,7 @@ func New(d Deps) webmcp.Register {
 	}
 	t := &tools{Deps: d}
 	t.secrets = secretreq.New(secretreq.Deps{Repo: d.SecretRequests, Orgs: d.Users, Servers: d.Servers, Now: d.Now})
-	return webmcp.Compose(t.servers, t.apps, t.domains, t.docker, t.sharedVars, t.results, t.secretTools, t.exec)
+	return webmcp.Compose(t.servers, t.apps, t.domains, t.cloudflare, t.docker, t.sharedVars, t.results, t.secretTools, t.exec)
 }
 
 // handler is a tool's body: its result, never a transport error.

@@ -5,8 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppEditorPanel } from "@/components/app-editor-panel";
 import { AppsContext, type App, type AppDetailPayload, type AppsContextValue } from "@/context/apps-context-base";
+import { NotificationsContext } from "@/context/notifications-context-base";
 import { forgetAppDetails, readAppDetail } from "@/hooks/use-app-detail";
+import { connection, publications } from "@/test/cloudflare";
+import { fakeAPI } from "@/test/fake-api";
 import { flushPending } from "@/test/flush";
+import { quietNotifications } from "@/test/notifications";
 
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
@@ -562,5 +566,170 @@ describe("AppEditorPanel", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(name).toHaveFocus();
     expect(saveApp).not.toHaveBeenCalled();
+  });
+});
+
+describe("AppEditorPanel with a Cloudflare address", () => {
+  const BLOG = { domain: "blog.example.com", upstream_port: 8080, ssl: true, via: "cloudflare" };
+  const renderTunnel = (saveApp: AppsContextValue["saveApp"], ingress: unknown, check = { usable: true, reason: "" }) => {
+    toast.success.mockReset();
+    toast.error.mockReset();
+    servers = { activeServer: { id: "s1", features: { tunnel: true } }, loading: false };
+    fakeAPI({
+      "/api/v1/cloudflare/get-connection": connection(),
+      "/api/v1/cloudflare/get-publications": publications(),
+      "/api/v1/cloudflare/check-hostname": check,
+    });
+    const value = { apps: [], getApp: vi.fn(async () => withStored(ingress)), saveApp, getPublicKey: vi.fn(async () => "K"), refresh: vi.fn() };
+    render(
+      <MemoryRouter>
+        <NotificationsContext.Provider value={quietNotifications}>
+          <AppsContext.Provider value={value as unknown as AppsContextValue}>
+            <AppEditorPanel appId="a1" />
+          </AppsContext.Provider>
+        </NotificationsContext.Provider>
+      </MemoryRouter>,
+    );
+    return userEvent.setup();
+  };
+  const save = () => screen.getByRole("button", { name: "Save & redeploy" });
+  const refuse = (message: string) =>
+    vi.fn<AppsContextValue["saveApp"]>(async () => {
+      throw new Error(message);
+    });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("is not dirty from opening it, with ingress off, and saves an edited name", async () => {
+    const saveApp = vi.fn<AppsContextValue["saveApp"]>(async () => []);
+    const user = renderTunnel(saveApp, { domains: [BLOG], redirects: [] });
+    const name = await screen.findByRole("textbox", { name: "Name" });
+    expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
+    await user.type(name, "2");
+    await user.click(save());
+    await waitFor(() => expect(saveApp).toHaveBeenCalled());
+    expect(saveApp.mock.calls[0][0].config).toMatchObject({ ingress: { domains: [{ ...BLOG, domain: "blog2.example.com" }] } });
+  });
+
+  it("keeps a refusal that names an address at its field until it is edited", async () => {
+    const message = 'blog2.example.com is already published by the app "Shop". Remove it there first.';
+    const user = renderTunnel(refuse(message), { domains: [BLOG], redirects: [] });
+    const name = await screen.findByRole("textbox", { name: "Name" });
+    await user.type(name, "2");
+    await user.click(save());
+    await waitFor(() => expect(name).toHaveFocus());
+    expect(name).toHaveAccessibleDescription(message);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(save()).toBeEnabled();
+    await user.type(name, "3");
+    expect(screen.queryByText(message)).not.toBeInTheDocument();
+  });
+
+  it("shows at the row that an app of this server has the hostname through ingress", async () => {
+    const message = 'domain already in use: blog2.example.com is already used by app "Shop" on this server';
+    const user = renderTunnel(refuse(message), { domains: [BLOG], redirects: [] }, {
+      usable: false,
+      reason: 'blog2.example.com is already used by the app "Shop" on this server. Remove it there first.',
+    });
+    const name = await screen.findByRole("textbox", { name: "Name" });
+    await user.type(name, "2");
+    expect(await screen.findByText(/Remove it there first/)).toBeInTheDocument();
+    await user.click(save());
+    await waitFor(() => expect(name).toHaveFocus());
+    expect(name).toHaveAccessibleDescription('blog2.example.com is already used by app "Shop" on this server');
+    expect(screen.getAllByText(/is already used by/)).toHaveLength(1);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("finds its row among several hostnames in use, and leaves an ingress row's to the toast", async () => {
+    const used = 'domain already in use: a.example.com is already used by app "Shop" on this server';
+    const both = `${used}; blog2.example.com is already used by app "Shop" on this server`;
+    const saveApp = refuse(both);
+    const user = renderTunnel(saveApp, { domains: [BLOG], redirects: [] });
+    const name = await screen.findByRole("textbox", { name: "Name" });
+    await user.type(name, "2");
+    await user.click(save());
+    await waitFor(() => expect(name).toHaveAccessibleDescription(/^a\.example\.com is .*; blog2\.example\.com is/));
+    saveApp.mockRejectedValue(new Error(used));
+    await user.click(save());
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Failed to update app", { description: used }));
+  });
+
+  it("keeps a refusal about the account in the form, focused", async () => {
+    const message = "The Cloudflare account is being disconnected. Connect it again to publish on its domains.";
+    const user = renderTunnel(refuse(message), { domains: [BLOG], redirects: [] });
+    await user.type(await screen.findByRole("textbox", { name: "Name" }), "2");
+    await user.click(save());
+    const alert = await screen.findByText(message);
+    await waitFor(() => expect(document.activeElement).toContainElement(alert));
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("reports any other failure as before", async () => {
+    const user = renderTunnel(refuse("port is already allocated"), { domains: [BLOG], redirects: [] });
+    await user.type(await screen.findByRole("textbox", { name: "Name" }), "2");
+    await user.click(save());
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Failed to update app", { description: "port is already allocated" }));
+  });
+
+  it("checks an edited or new address with ingress off, but not a stored ingress row left alone", async () => {
+    const saveApp = vi.fn<AppsContextValue["saveApp"]>(async () => []);
+    const user = renderTunnel(saveApp, { domains: [{ domain: "shop.example.com", upstream_port: 0, ssl: true }], redirects: [] });
+    await user.click(await screen.findByRole("button", { name: "Add address" }));
+    await user.type(await screen.findByRole("textbox", { name: "Name" }), "blog");
+    await user.click(save());
+    expect(saveApp).not.toHaveBeenCalled();
+    const ports = screen.getAllByLabelText("Host port");
+    expect(ports[0]).not.toHaveAttribute("aria-invalid");
+    expect(ports[1]).toHaveAttribute("aria-invalid", "true");
+    await user.type(ports[1], "8080");
+    await user.click(save());
+    await waitFor(() => expect(saveApp).toHaveBeenCalled());
+  });
+
+  it("after a save shows the new address's status, and nothing more about the old one", async () => {
+    const ingress = { domains: [{ ...BLOG, domain: "old.example.com" }], redirects: [] as unknown[] };
+    const saveApp = vi.fn<AppsContextValue["saveApp"]>(async () => {
+      ingress.domains = [BLOG];
+      return [];
+    });
+    const user = renderTunnel(saveApp, ingress);
+    await user.click(await screen.findByRole("button", { name: "Remove old.example.com" }));
+    expect(screen.getByText(/old\.example\.com stops working once you save/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Add address" }));
+    await user.type(screen.getByRole("textbox", { name: "Name" }), "blog");
+    await user.type(screen.getByLabelText("Host port"), "8080");
+    expect(screen.queryByText("Live")).not.toBeInTheDocument();
+    await user.click(save());
+    expect(await screen.findByText("Live")).toBeInTheDocument();
+    expect(screen.queryByText(/old\.example\.com/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/People will reach the app at/)).not.toBeInTheDocument();
+  });
+
+  it("shows the redirects a removed ingress address leaves behind, with ingress off", async () => {
+    const saveApp = vi.fn<AppsContextValue["saveApp"]>(async () => []);
+    const user = renderTunnel(saveApp, {
+      domains: [{ domain: "shop.example.com", upstream_port: 8080, ssl: true }],
+      redirects: [{ domain: "shop.example.com", path: "/old", to: "https://example.org", code: 301 }],
+    });
+    await user.click(await screen.findByRole("button", { name: "Remove shop.example.com" }));
+    await user.click(save());
+    expect(saveApp).not.toHaveBeenCalled();
+    const host = await screen.findByLabelText("Redirect hostname");
+    expect(host).toHaveAttribute("aria-invalid", "true");
+    await user.click(screen.getByRole("button", { name: /Remove redirect/ }));
+    await user.click(save());
+    await waitFor(() => expect(saveApp).toHaveBeenCalled());
+  });
+
+  it("refuses a redirect on a Cloudflare address where it stands", async () => {
+    const saveApp = vi.fn<AppsContextValue["saveApp"]>(async () => []);
+    const user = renderTunnel(saveApp, {
+      domains: [{ domain: "blog.example.com", upstream_port: 8080, ssl: true }],
+      redirects: [{ domain: "blog.example.com", path: "/old", to: "https://example.org", code: 301 }],
+    });
+    await user.selectOptions(await screen.findByRole("combobox", { name: /^Reached through/ }), "Cloudflare Tunnel");
+    await user.click(save());
+    expect(saveApp).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Redirect hostname")).toHaveAccessibleDescription(/Redirects don't work on an address reached through Cloudflare Tunnel/);
   });
 });

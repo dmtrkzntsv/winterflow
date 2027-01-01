@@ -162,7 +162,7 @@ describe("ingress rows", () => {
     await user.click(screen.getByRole("button", { name: "Remove shop.other.app" }));
     expect(screen.queryByLabelText("Hostname")).not.toBeInTheDocument();
     expect(screen.queryByText(/No domain on this server covers/)).not.toBeInTheDocument();
-    expect(screen.getByText(/Add a hostname to send web traffic/)).toBeInTheDocument();
+    expect(screen.getByText(/Add an address to send web traffic/)).toBeInTheDocument();
   });
 
   it("re-checks an uncovered hostname when the user comes back to the tab", async () => {
@@ -276,9 +276,9 @@ describe("ingress rows", () => {
     render(<Harness ingress={{ domains: [], redirects: [] }} />);
     const ingress = () => JSON.parse(screen.getByTestId("ingress").textContent ?? "{}") as AppIngress;
 
-    await user.click(screen.getByRole("button", { name: /Add hostname/ }));
+    await user.click(screen.getByRole("button", { name: /Add address/ }));
     await user.type(screen.getByLabelText("Hostname"), "example.com");
-    await user.type(screen.getByLabelText("Port"), "8088");
+    await user.type(screen.getByLabelText("Host port"), "8088");
     await user.click(screen.getByRole("button", { name: /Add redirect/ }));
     await user.type(screen.getByLabelText("Redirect hostname"), "x.tunnel.example.com");
     await user.type(screen.getByLabelText("Redirect to"), "https://example.com");
@@ -291,7 +291,7 @@ describe("ingress rows", () => {
     expect(ingress().redirects).toMatchObject([
       { domain: "x.tunnel.example.com", path: "", to: "https://example.com", code: 301 },
     ]);
-    await user.clear(screen.getByLabelText("Port"));
+    await user.clear(screen.getByLabelText("Host port"));
     expect(ingress().domains[0].upstream_port).toBe("");
   });
 
@@ -330,7 +330,7 @@ describe("ingress rows: messages", () => {
     const host = screen.getByLabelText("Hostname");
     expect(host).toHaveAttribute("aria-invalid", "true");
     expect(host).toHaveAccessibleDescription("Use a lowercase hostname like app.example.com.");
-    expect(screen.getByLabelText("Port")).toHaveAccessibleDescription("Enter a port from 1 to 65535.");
+    expect(screen.getByLabelText("Host port")).toHaveAccessibleDescription("Enter a port from 1 to 65535.");
   });
 
   it("shows a redirect hostname's message under its row", () => {

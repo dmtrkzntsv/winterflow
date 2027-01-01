@@ -2,9 +2,11 @@ package model
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -28,15 +30,18 @@ type Ingress struct {
 // expose entries (<service>:<port> of x-winterflow.expose, proxied to the
 // host port the agent allocated for it), UpstreamPort a host port the
 // compose file publishes itself (ideally bound to 127.0.0.1). Exactly one
-// is set. SSL no longer decides anything for the proxy: TLS follows the
-// registered domain covering the hostname (see RegisteredDomain). It still
-// picks the auto/off mode when the agent first registers existing
-// hostnames, and the link scheme on app cards.
+// is set. Via says how the hostname is reached: "" through the server's
+// ingress, ViaCloudflare through the server's Cloudflare tunnel (a tunnel
+// hostname, which the ingress leaves out). SSL no longer decides anything
+// for the proxy: TLS follows the registered domain covering the hostname (see
+// RegisteredDomain). It still picks the auto/off mode when the agent first
+// registers existing hostnames, and the link scheme on app cards.
 type IngressDomain struct {
 	Domain       string `json:"domain"`
 	Expose       string `json:"expose,omitempty"`
 	UpstreamPort int    `json:"upstream_port,omitempty"`
 	SSL          bool   `json:"ssl"`
+	Via          string `json:"via,omitempty"`
 }
 
 // exposeTargetRe is an expose target: a compose service name and a port.
@@ -95,9 +100,17 @@ func (i *Ingress) Validate() error {
 		return nil
 	}
 
+	tunnel := map[string]bool{}
 	for _, d := range i.Domains {
 		if err := claim(d.Domain, "domain"); err != nil {
 			return err
+		}
+		switch d.Via {
+		case "":
+		case ViaCloudflare:
+			tunnel[d.Domain] = true
+		default:
+			return fmt.Errorf("domain %q: via %q is not %q or empty", d.Domain, d.Via, ViaCloudflare)
 		}
 		switch {
 		case d.Expose != "" && d.UpstreamPort != 0:
@@ -112,6 +125,10 @@ func (i *Ingress) Validate() error {
 	}
 
 	for _, r := range i.Redirects {
+		// Before claim: a domain redirect would otherwise read as a duplicate.
+		if tunnel[r.Domain] {
+			return errors.New("redirects are not available on a Cloudflare tunnel hostname")
+		}
 		u, err := url.Parse(r.To)
 		if err != nil || !u.IsAbs() || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return fmt.Errorf("redirect for %q: target %q must be an absolute http(s) URL", r.Domain, r.To)
@@ -166,6 +183,31 @@ func (i *Ingress) DomainNames() []string {
 	return out
 }
 
+// ProxyDomainNames is DomainNames without the tunnel hostnames: the ones
+// that belong to the server's ingress.
+func (i *Ingress) ProxyDomainNames() []string {
+	tunnel := i.TunnelDomainNames()
+	var out []string
+	for _, name := range i.DomainNames() {
+		if !slices.Contains(tunnel, strings.ToLower(name)) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// TunnelDomainNames returns the tunnel hostnames, lower-cased, in declaration
+// order.
+func (i *Ingress) TunnelDomainNames() []string {
+	var out []string
+	for _, d := range i.Domains {
+		if d.Via == ViaCloudflare {
+			out = append(out, strings.ToLower(d.Domain))
+		}
+	}
+	return out
+}
+
 // ParseIngress extracts the optional "ingress" key from an app config blob.
 // (nil, nil) when the key is absent — the feature is untouched and every
 // caller must no-op.
@@ -193,4 +235,5 @@ type AppDomainInfo struct {
 	Domain string `json:"domain"`
 	SSL    bool   `json:"ssl"`
 	Kind   string `json:"kind"` // "route" | "redirect"
+	Via    string `json:"via,omitempty"`
 }

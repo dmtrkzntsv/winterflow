@@ -10,18 +10,22 @@
 // The symmetric key is derived by ECDH between the ephemeral key and the
 // agent's key, taking SHA-256 of the 32-byte big-endian X coordinate of the
 // shared point, used as an AES-256-GCM key. This mirrors v1 exactly so existing
-// secrets and the browser implementation interoperate.
+// secrets and the browser implementation interoperate. The API encrypts the same
+// way (Encrypt) what it sends a server itself.
 package crypto
 
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"os"
@@ -34,18 +38,61 @@ const (
 	gcmTagLen    = 16
 )
 
+// ErrPrivateKey: the private key could not be read, which says nothing about
+// the payload.
+var ErrPrivateKey = errors.New("read private key")
+
 // DecryptWithPrivateKey decrypts a base64 ECIES payload using the EC (P-256)
-// private key at keyPath. Returns the plaintext.
+// private key at keyPath. Returns the plaintext; ErrPrivateKey without a
+// usable key.
 func DecryptWithPrivateKey(keyPath, encryptedBase64 string) (string, error) {
 	keyData, err := os.ReadFile(keyPath)
 	if err != nil {
-		return "", fmt.Errorf("read private key: %w", err)
+		return "", fmt.Errorf("%w: %w", ErrPrivateKey, err)
 	}
 	priv, err := parseECPrivateKey(keyData)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %w", ErrPrivateKey, err)
 	}
 	return decrypt(priv, encryptedBase64)
+}
+
+// Encrypt encrypts plaintext for the agent whose EC (P-256) public key is
+// publicKey: the base64 of the uncompressed point, as
+// PublicKeyPointFromCertPath answers it. It is what the browser does.
+func Encrypt(publicKey, plaintext string) (string, error) {
+	point, err := base64.StdEncoding.DecodeString(publicKey)
+	if err != nil {
+		return "", fmt.Errorf("decode public key: %w", err)
+	}
+	pub, err := ecdh.P256().NewPublicKey(point)
+	if err != nil {
+		return "", fmt.Errorf("public key: %w", err)
+	}
+	ephemeral, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		return "", fmt.Errorf("generate ephemeral key: %w", err)
+	}
+	shared, err := ephemeral.ECDH(pub) // the X coordinate, 32 bytes
+	if err != nil {
+		return "", fmt.Errorf("derive shared secret: %w", err)
+	}
+	keyHash := sha256.Sum256(shared)
+	blockCipher, err := aes.NewCipher(keyHash[:])
+	if err != nil {
+		return "", fmt.Errorf("create AES cipher: %w", err)
+	}
+	gcm, err := cipher.NewGCM(blockCipher)
+	if err != nil {
+		return "", fmt.Errorf("create AES-GCM: %w", err)
+	}
+	payload := append(make([]byte, 0, rawPubKeyLen+ivLen+len(plaintext)+gcmTagLen), ephemeral.PublicKey().Bytes()...)
+	payload = append(payload, make([]byte, ivLen)...)
+	iv := payload[rawPubKeyLen:]
+	if _, err := rand.Read(iv); err != nil {
+		return "", fmt.Errorf("generate IV: %w", err)
+	}
+	return base64.StdEncoding.EncodeToString(gcm.Seal(payload, iv, []byte(plaintext), nil)), nil
 }
 
 // CheckCiphertext reports whether s has the wire format's shape: standard

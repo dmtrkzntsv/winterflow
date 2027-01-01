@@ -67,6 +67,7 @@ vi.mock("@/pages/server-settings", () => ({
 }));
 vi.mock("@/pages/settings-notifications", () => ({ default: () => <p>notifications page</p> }));
 vi.mock("@/pages/settings-shared-variables", () => ({ default: () => <p>shared variables page</p> }));
+vi.mock("@/pages/settings-cloudflare", () => ({ default: () => <p>cloudflare page</p> }));
 vi.mock("@/pages/user-password", () => ({ default: () => <p>password page</p> }));
 vi.mock("@/pages/user-tokens", () => ({ default: () => <p>tokens page</p> }));
 vi.mock("@/pages/user-identities", () => ({ default: () => <p>identities page</p> }));
@@ -137,6 +138,7 @@ describe("route table", () => {
     ["/settings/organization", "org page organization"],
     ["/settings/members", "org page members"],
     ["/settings/variables", "shared variables page"],
+    ["/settings/cloudflare", "cloudflare page"],
     ["/settings/notifications", "notifications page"],
     ["/settings/password", "password page"],
     ["/settings/tokens", "tokens page"],
@@ -158,6 +160,11 @@ describe("route table", () => {
   it("opens Domains for an ingress problem", async () => {
     renderAt(problemPath("s1", "ingress"));
     expect(await screen.findByText("server domains")).toBeInTheDocument();
+  });
+
+  it("opens the Cloudflare page for a tunnel problem", async () => {
+    renderAt(problemPath("s1", "tunnel"));
+    expect(await screen.findByText("cloudflare page")).toBeInTheDocument();
   });
 
   it("keeps the alert e-mails' deep links as they are", async () => {

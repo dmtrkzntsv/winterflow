@@ -32,6 +32,7 @@ import {
   ServerGeneralPage,
   ServerStoragesPage,
 } from "@/pages/server-settings";
+import SettingsCloudflarePage from "@/pages/settings-cloudflare";
 import NotificationsSettingsPage from "@/pages/settings-notifications";
 import OAuthAuthorizePage from "@/pages/oauth-authorize";
 import SecretRequestPage from "@/pages/secret-request";
@@ -96,6 +97,7 @@ export const appRoutes: RouteObject[] = [
       { path: "organization", element: <OrgMembersPage section="organization" /> },
       { path: "members", element: <OrgMembersPage section="members" /> },
       { path: "variables", element: <SharedVariablesSettingsPage /> },
+      { path: "cloudflare", element: <SettingsCloudflarePage /> },
       { path: "notifications", element: <NotificationsSettingsPage /> },
       { path: "password", element: <UserPasswordPage /> },
       { path: "tokens", element: <UserTokensPage /> },

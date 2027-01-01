@@ -29,7 +29,8 @@ type Dispatcher struct {
 	backups   Backups
 	processes Processes
 	settings  *SettingsService
-	runWait   time.Duration // bound of a backup.run / backup.restore
+	tunnel    *TunnelService // nil: not on this platform
+	runWait   time.Duration  // bound of a backup.run / backup.restore
 	// reloadWait bounds a single-app vars.reload.
 	reloadWait time.Duration
 	log        *logger.Logger
@@ -75,10 +76,22 @@ var errNoSettings = errors.New("settings are not available on this agent")
 // error.
 func (d *Dispatcher) SetSettings(s *SettingsService) { d.settings = s }
 
-// reloadIngress rebuilds the proxy config after a mutation. Warnings are
-// returned for responses that carry them (app.save, domain.create/delete)
-// and logged either way.
+// errNoTunnel answers tunnel.set on a dispatcher without a tunnel service.
+var errNoTunnel = errors.New("Cloudflare Tunnel is not available on this server")
+
+// SetTunnel wires tunnel.set and the reports of tunnel hostnames
+// (standalone and agent do where TunnelSupported, before the first command
+// can arrive); without it tunnel.set answers an error.
+func (d *Dispatcher) SetTunnel(s *TunnelService) { d.tunnel = s }
+
+// reloadIngress rebuilds the proxy config after a mutation, and has the
+// tunnel hostnames reported. Warnings are returned for responses that carry
+// them (app.save, domain.create/delete) and logged either way. A command that
+// changes an app's files calls d.tunnel.Changed itself too, since it may fail
+// after they were committed; WireTunnel has the commit itself reported, before
+// the deploy.
 func (d *Dispatcher) reloadIngress(ctx context.Context) []string {
+	d.tunnel.Changed()
 	warnings := d.ingress.Reload(ctx)
 	for _, w := range warnings {
 		d.log.Warn("ingress", "warning", w)
@@ -152,6 +165,7 @@ func handle[Req any, Resp any](d *Dispatcher, fn func(context.Context, Req) (Res
 func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 	return map[command.Type]handlerFunc{
 		command.TypeAppSave: handle(d, func(ctx context.Context, in command.SaveAppRequest) (command.SaveAppResponse, error) {
+			defer d.tunnel.Changed()
 			hash, warnings, err := d.orch.SaveAppResult(ctx, in.App, in.Draft)
 			resp := command.SaveAppResponse{AppID: in.App.AppID, Revision: hash, Warnings: warnings}
 			if err == nil {
@@ -187,6 +201,7 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 				err = fmt.Errorf("unknown control action %q", in.Action)
 			}
 			if in.Action == command.ControlUpdate {
+				defer d.tunnel.Changed()
 				// A git-sourced app's compose file may have moved: its
 				// backups and its http expose ports with it (the ports
 				// move at the source commit, before the deploy that may
@@ -197,6 +212,7 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 			return command.ControlAppResponse{AppID: in.AppID, Action: in.Action}, err
 		}),
 		command.TypeAppDelete: handle(d, func(ctx context.Context, in command.DeleteAppRequest) (command.DeleteAppResponse, error) {
+			defer d.tunnel.Changed()
 			d.backups.Forget(in.AppID) // stop a backup of it before its volumes go
 			res, err := d.orch.DeleteApp(ctx, in.AppID, in.DeleteVolumes, in.DeleteBackups)
 			d.backups.Forget(in.AppID) // and drop what a reload meanwhile read back
@@ -212,10 +228,12 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 			if d.reloads != nil {
 				d.reloads.Forget(in.AppID)
 			}
+			d.tunnel.Forget(in.AppID)
 			d.reloadIngress(ctx)
 			return resp, nil
 		}),
 		command.TypeAppRename: handle(d, func(ctx context.Context, in command.RenameAppRequest) (command.RenameAppResponse, error) {
+			defer d.tunnel.Changed()
 			if err := d.orch.RenameApp(ctx, in.AppID, in.Name); err != nil {
 				return command.RenameAppResponse{AppID: in.AppID, Name: in.Name}, err
 			}
@@ -236,6 +254,7 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 			}, err
 		}),
 		command.TypeAppRollback: handle(d, func(ctx context.Context, in command.RollbackAppRequest) (command.RollbackAppResponse, error) {
+			defer d.tunnel.Changed()
 			newHead, err := d.orch.Rollback(ctx, in.AppID, in.Hash)
 			d.backups.Reload() // the restored revision has its own backups
 			if err != nil {
@@ -368,6 +387,12 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 				return command.SettingsResponse{}, errNoSettings
 			}
 			return d.settings.Save(in)
+		}),
+		command.TypeTunnelSet: handle(d, func(ctx context.Context, in command.TunnelSetRequest) (command.TunnelSetResponse, error) {
+			if d.tunnel == nil {
+				return command.TunnelSetResponse{}, errNoTunnel
+			}
+			return command.TunnelSetResponse{}, d.tunnel.Set(ctx, in)
 		}),
 
 		command.TypeAgentUpdate: handle(d, func(ctx context.Context, in command.UpdateAgentRequest) (command.UpdateAgentResponse, error) {

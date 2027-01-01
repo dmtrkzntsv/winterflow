@@ -41,7 +41,17 @@ const (
 	// restored Inbox events: read the history again (Payload is
 	// InboxPayload).
 	NotificationInbox NotificationType = "inbox"
+	// NotificationCloudflare tells the organization that its Cloudflare
+	// connection or what is published through it changed: read it again
+	// (Payload is CloudflarePayload).
+	NotificationCloudflare NotificationType = "cloudflare"
 )
+
+// CloudflarePayload is the payload of a cloudflare notification: the server
+// whose publications changed, or none after a change of the connection.
+type CloudflarePayload struct {
+	ServerID string `json:"server_id"`
+}
 
 // InboxPayload is the payload of an inbox notification: how many events
 // were archived or restored.

@@ -162,6 +162,11 @@ func TestParity(t *testing.T) {
 	})
 	rec("list rollouts", p.get(t, "/api/v1/rollout/get-rollouts", rq)).expect(t, http.StatusOK)
 
+	rec("cloudflare connection", p.get(t, "/api/v1/cloudflare/get-connection", nil)).expect(t, http.StatusOK)
+	rec("cloudflare publications", p.get(t, "/api/v1/cloudflare/get-publications", q)).expect(t, http.StatusOK)
+	rec("cloudflare hostname", p.get(t, "/api/v1/cloudflare/check-hostname",
+		url.Values{"server_id": {sid}, "hostname": {"blog.example.com"}})).expect(t, http.StatusOK)
+
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false) // keep "<id-1>" readable in the golden file

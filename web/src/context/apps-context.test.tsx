@@ -12,7 +12,8 @@ import { claimCreate, holdCreate, onUnattendedCreate, pendingCreates } from "@/l
 import { DEPLOY_FAILURE_PREFIX, FAILED_ELSEWHERE, FAILURE_TTL_MS } from "@/lib/deploy-failures";
 
 vi.mock("@/context/use-auth", () => ({ useAuth: () => ({ isAuthenticated: true }) }));
-vi.mock("@/context/use-servers", () => ({ useServers: () => ({ activeServerId: "srv-1" }) }));
+let activeServerId = "srv-1";
+vi.mock("@/context/use-servers", () => ({ useServers: () => ({ activeServerId }) }));
 const waitFor = vi.fn();
 const handlers: ((n: { type: string; ref?: string; payload?: unknown }) => void)[] = [];
 vi.mock("@/context/use-notifications", () => ({
@@ -71,6 +72,47 @@ describe("AppsProvider commands", () => {
     const { result } = renderHook(() => useApps(), { wrapper });
     await waitUntil(() => expect(result.current.loading).toBe(false));
     await expect(result.current.control("a1", "start")).rejects.toThrow("Request failed: 502");
+  });
+});
+
+describe("AppsProvider app list", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    activeServerId = "srv-1";
+  });
+  const appOn = (serverId: string) => ({ id: `app-of-${serverId}`, server_id: serverId, name: "web", version: "1", icon: "", color: "", created_at: "" });
+  const serve = (failing: () => boolean) =>
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (!url.includes("/api/v1/app/get-apps?")) return fetchMock(input);
+      return failing() ? json(503, {}) : json(200, { data: { apps: [appOn(new URL(url, "http://x").searchParams.get("server_id")!)] } });
+    });
+
+  it("keeps the last list when reading it again fails, and says so", async () => {
+    let down = false;
+    serve(() => down);
+    const { result } = renderHook(() => useApps(), { wrapper });
+    await waitUntil(() => expect(result.current.apps).toHaveLength(1));
+    const { apps } = result.current;
+    down = true;
+    await act(() => result.current.refresh());
+    expect(result.current.apps).toBe(apps);
+    expect(result.current.error).toBe("Failed to load apps: 503");
+    down = false;
+    await act(() => result.current.refresh());
+    expect(result.current.error).toBeNull();
+  });
+
+  it("doesn't show one server's apps on another whose list can't be read", async () => {
+    let down = false;
+    serve(() => down);
+    const { result, rerender } = renderHook(() => useApps(), { wrapper });
+    await waitUntil(() => expect(result.current.apps).toHaveLength(1));
+    down = true;
+    activeServerId = "srv-2";
+    rerender();
+    await waitUntil(() => expect(result.current.error).not.toBeNull());
+    expect(result.current.apps).toEqual([]);
   });
 });
 
@@ -159,6 +201,26 @@ describe("AppsProvider apps", () => {
     const { result } = renderHook(() => useApps(), { wrapper });
     await waitUntil(() => expect(result.current.apps).toHaveLength(2));
     expect(result.current.apps.map((a) => a.templateId)).toEqual(["t1", undefined]);
+  });
+
+  it("drops a deleted app also when the read after the delete fails", async () => {
+    const app = { server_id: "srv-1", name: "shop", version: "1", icon: "", color: "", created_at: "" };
+    let deleted = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/v1/app/get-apps?"))
+          return deleted ? json(500, {}) : json(200, { data: { apps: [{ ...app, id: "a1" }, { ...app, id: "a2" }] } });
+        if (url.includes("delete-app")) deleted = true;
+        return json(202, { data: { request_id: "r1" } });
+      }),
+    );
+    const { result } = renderHook(() => useApps(), { wrapper });
+    await waitUntil(() => expect(result.current.apps).toHaveLength(2));
+    waitFor.mockResolvedValueOnce({ status: 0, payload: {} });
+    await act(() => result.current.remove("a1"));
+    expect(result.current.apps.map((a) => a.id)).toEqual(["a2"]);
   });
 });
 

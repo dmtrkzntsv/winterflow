@@ -374,3 +374,23 @@ func TestSettingsSaveOffBridge(t *testing.T) {
 		t.Error("settings.get stays on the bridge and the stream")
 	}
 }
+
+func TestExternalSentence(t *testing.T) {
+	for in, want := range map[string]string{
+		"boom":            "It failed: boom.",
+		"Boom. ":          "It failed: Boom.",
+		"see https://x/":  "It failed: see.",
+		"see: https://x/": "It failed: see.",
+		"":                "It failed.",
+		"https://x/":      "It failed.",
+	} {
+		if got := ExternalSentence("It failed", in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+	// Whole, it passes ExternalText unchanged.
+	long := ExternalSentence("It failed", strings.Repeat("\u00e9 ", 400))
+	if len(long) > MaxExternalTextBytes || !strings.HasSuffix(long, ".") || ExternalText(long) != long {
+		t.Errorf("%d bytes: %q", len(long), long)
+	}
+}

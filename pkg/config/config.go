@@ -24,14 +24,64 @@ func (c *ServerConfig) GetLogLevel() string {
 	return os.Getenv("LOG_LEVEL")
 }
 
-func (c *ServerConfig) GetApiPort() string {
-	return os.Getenv("API_PORT")
+// The web port and address were called API_PORT and API_LISTEN_ADDR; installed
+// env files still have those names, so they are read when the new one is empty.
+const (
+	envWebPort          = "WEB_PORT"
+	envOldWebPort       = "API_PORT"
+	envWebListenAddr    = "WEB_LISTEN_ADDR"
+	envOldWebListenAddr = "API_LISTEN_ADDR"
+
+	defaultWebPort = 8080
+)
+
+// WebPort is where the web UI and its API listen.
+type WebPort struct {
+	Port    int    // 0: the UI is off
+	Problem string // why a set value is not used, "" when fine
 }
 
-// GetApiListenAddr is the address the HTTP API listens on: API_LISTEN_ADDR
-// (an IP or host; empty = every interface) joined with API_PORT.
-func (c *ServerConfig) GetApiListenAddr() string {
-	return net.JoinHostPort(strings.TrimSpace(os.Getenv("API_LISTEN_ADDR")), c.GetApiPort())
+// renamedEnv reads a renamed variable: the name the value came from and the
+// value. An empty value counts as unset under either name.
+func renamedEnv(name, old string) (string, string) {
+	if v := strings.TrimSpace(os.Getenv(name)); v != "" {
+		return name, v
+	}
+	return old, strings.TrimSpace(os.Getenv(old))
+}
+
+// GetWebPort is WEB_PORT, 8080 when unset or unusable.
+func (c *ServerConfig) GetWebPort() WebPort {
+	name, v := renamedEnv(envWebPort, envOldWebPort)
+	if v == "" {
+		return WebPort{Port: defaultWebPort}
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 || n > 65535 {
+		// The value is not quoted: a misplaced line could put a secret here.
+		return WebPort{Port: defaultWebPort, Problem: fmt.Sprintf("%s is not a port from 0 to 65535, so %d is used.", name, defaultWebPort)}
+	}
+	return WebPort{Port: n}
+}
+
+// GetWebListenAddr is the address the web server listens on: WEB_LISTEN_ADDR
+// (an IP or host; empty = every interface) joined with the web port.
+func (c *ServerConfig) GetWebListenAddr() string {
+	_, host := renamedEnv(envWebListenAddr, envOldWebListenAddr)
+	return net.JoinHostPort(host, strconv.Itoa(c.GetWebPort().Port))
+}
+
+// WebEnvWarnings names each variable that is set under both its new and its
+// old name with different values, where the new name wins.
+func (c *ServerConfig) WebEnvWarnings() []string {
+	var out []string
+	for _, p := range [][2]string{{envWebPort, envOldWebPort}, {envWebListenAddr, envOldWebListenAddr}} {
+		v, old := strings.TrimSpace(os.Getenv(p[0])), strings.TrimSpace(os.Getenv(p[1]))
+		if v != "" && old != "" && v != old {
+			out = append(out, fmt.Sprintf("%s and %s are both set and differ, so %s is used.", p[0], p[1], p[0]))
+		}
+	}
+	return out
 }
 
 func (c *ServerConfig) GetWebURL() string {

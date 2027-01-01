@@ -1,0 +1,163 @@
+// Package runtime is the agent itself, the same in every program that has
+// one: the Docker Compose orchestrator, the ingress, settings, app commands,
+// reloads, backups, monitoring and the tunnel, wired once. Who sends the
+// commands and where the events go is the program's business: it dispatches
+// through Runtime.Dispatcher and gives New a sink.
+package runtime
+
+import (
+	"context"
+	"os"
+	goruntime "runtime"
+	"time"
+
+	appagent "winterflow/internal/app/agent"
+	"winterflow/internal/app/agent/backup"
+	"winterflow/internal/infra/agentsettings"
+	ingresscaddy "winterflow/internal/infra/ingress/caddy"
+	dockercompose "winterflow/internal/infra/orchestrator/docker_compose"
+	"winterflow/internal/infra/sysmetrics"
+	"winterflow/pkg/config"
+	"winterflow/pkg/crypto"
+	"winterflow/pkg/logger"
+)
+
+// statusInterval is the time between two apps.status reports.
+const statusInterval = 30 * time.Second
+
+// Runtime is a wired agent. Everything in it ends with the context given to
+// New and Run; there is nothing to stop or wait for.
+type Runtime struct {
+	Dispatcher   *appagent.Dispatcher
+	Orchestrator *dockercompose.Repository
+	// Board holds the agent's settings problems; everything that reports
+	// one gets this board.
+	Board *agentsettings.Board
+
+	cfg      *config.ServerConfig
+	log      *logger.Logger
+	sink     appagent.EventSink
+	ingress  *ingresscaddy.Manager
+	backups  *backup.Scheduler
+	status   *appagent.StatusSnapshot
+	settings *appagent.SettingsService
+	tunnel   *appagent.TunnelService // nil: not on this platform
+	// ingressAtStart is the ingress feature: whether the proxy ran once New
+	// was done. Later switches reach the API through the settings.
+	ingressAtStart bool
+}
+
+// New wires everything and returns once commands may be served (the exec
+// sweep is done, at most a minute). Goroutines that only queue or wait may
+// already run, as may backups and monitoring, which sends its samples to
+// sink. sink takes every event the agent sends by itself (status, reload
+// outcomes, command runs); an error means the event was not delivered.
+func New(ctx context.Context, cfg *config.ServerConfig, sink appagent.EventSink, log *logger.Logger) *Runtime {
+	orchestrator := dockercompose.NewRepository(cfg, log)
+	// Settings first: a first start copies the old env options into
+	// settings.json before anything reads or saves one.
+	orchestrator.Settings().Init(os.LookupEnv)
+	board := agentsettings.NewBoard(log)
+	// The ingress manager owns the embedded reverse proxy, which follows the
+	// ingress settings for the agent's lifetime; what it can't do is
+	// reported on the board, never fatal.
+	ingressManager := ingresscaddy.NewManager(cfg, board, log)
+	ingressManager.Start(ctx, orchestrator.Settings().Load().Values.Ingress)
+
+	// App commands talk to the Docker daemon's unix socket; the runs a
+	// previous agent left live are swept (at most a minute, instant with
+	// none) before any command can arrive. The feature exec says this agent
+	// knows the exec commands; without a usable endpoint they answer why.
+	// Each change of a run is queued as an exec.run event and sent through
+	// the sink, from before the sweep on, so the sweep's don't fill the
+	// queue. Those a gRPC agent has no stream for yet are dropped; the new
+	// epoch in the first status report makes the API read the history
+	// instead.
+	execEvents := appagent.NewExecEvents(log)
+	orchestrator.OnExecChange(execEvents.Publish)
+	go execEvents.Run(ctx, sink)
+	orchestrator.EnableExec(ctx)
+
+	// Shared-variable reloads run on their own goroutine, never inside a
+	// command handler: vars.reload only queues work.
+	reloads := appagent.NewReloadWorker(orchestrator, sink, log)
+	go reloads.Run(ctx)
+	dispatcher := appagent.NewDispatcher(orchestrator, ingressManager, log).WithReloads(reloads)
+	// Backups run on their own goroutine too, started below.
+	backups := backup.New(orchestrator, cfg.GetAgentDataDir(), log)
+	dispatcher.SetBackups(backups)
+	// The snapshot carries each app's backup health too and lets the metrics
+	// reporter reuse the status reporter's `docker ps` instead of running its
+	// own.
+	status := appagent.NewStatusSnapshot(appagent.WithBackupHealth(orchestrator, backups))
+	// The processes tab reads /proc on request; the snapshot names each
+	// container's app. Command lines of containers running a command given
+	// a secret are hidden.
+	procs := sysmetrics.NewProcesses("/", goruntime.NumCPU())
+	procs.HideContainers(orchestrator.ExecSecretContainers)
+	dispatcher.SetProcesses(appagent.NewProcessLister(procs, status))
+
+	// Resource metrics: a server.metrics event every 60 s (procfs/cgroupfs
+	// reads, no forks) plus the disk scan, as the monitoring settings say;
+	// a save switches them while the agent runs.
+	monitor := appagent.NewMonitor(cfg.GetAgentDataDir(), status, orchestrator, sink, board, log)
+	monitor.Start(ctx, orchestrator.Settings().Load().Values.Monitoring)
+
+	// Settings saves apply at once. Only now, with the proxy and the
+	// monitor started, may one be served: their Start sets what they run,
+	// which an earlier save would lose.
+	settings := appagent.NewSettingsService(orchestrator.Settings(), ingressManager, monitor, board, log)
+	dispatcher.SetSettings(settings)
+	// The Cloudflare tunnel: made before any command can give out a port,
+	// since it holds the ones a tunnel hostname may still lead to.
+	tunnel := appagent.WireTunnel(cfg, orchestrator, dispatcher, board, log)
+	// After the tunnel, whose hooks are set on the orchestrator the backups
+	// use.
+	go appagent.RunBackups(ctx, orchestrator, backups, log)
+
+	return &Runtime{
+		Dispatcher: dispatcher, Orchestrator: orchestrator, Board: board,
+		cfg: cfg, log: log, sink: sink,
+		ingress: ingressManager, backups: backups, status: status, settings: settings, tunnel: tunnel,
+		ingressAtStart: ingressManager.Status().Running,
+	}
+}
+
+// Run starts what talks upstream (settings service, tunnel, status reporter,
+// source poller) and returns. Call it once the command path is up: the API
+// answers the first events with commands, which would be lost before that.
+func (r *Runtime) Run(ctx context.Context) {
+	// The service sends agent.settings on every change and once a minute.
+	go r.settings.Run(ctx, r.sink)
+	if r.tunnel != nil {
+		go r.tunnel.Run(ctx, r.sink)
+	}
+	// Periodic apps-status push: feeds the API's status cache (its liveness
+	// pulse too) and the SSE live-status pipeline. A report the sink does
+	// not take is skipped.
+	go appagent.RunStatusReporter(ctx, r.status, r.sink, statusInterval, r.backups.Changed(), r.log)
+	// Auto-update for git-sourced apps: polls upstreams on each app's own
+	// interval and redeploys on new commits.
+	go appagent.RunSourcePoller(ctx, r.Orchestrator, appagent.AfterSourceUpdate(ctx, r.backups.Reload, r.ingress, r.tunnel, r.log), r.log)
+}
+
+// Capabilities are the host's facts (platform, hardware, outbound IP), the
+// Go version and public_key, the agent's EC public key, which the API hands
+// to the browser to encrypt app secrets with. They are read at each call: a
+// new standalone makes its key only when it registers, after New.
+func (r *Runtime) Capabilities() map[string]string {
+	caps := appagent.HostCapabilities(r.cfg.GetAgentDataDir())
+	caps["go_version"] = goruntime.Version()
+	// From the key itself, so it outlives a lost certificate.
+	if point, err := crypto.PublicKeyPointFromKeyPath(r.cfg.GetAgentKeyPath()); err == nil {
+		caps["public_key"] = point
+	} else {
+		r.log.Warn("failed to export agent public key", "error", err)
+	}
+	return caps
+}
+
+// Features are the features this agent reports when it registers.
+func (r *Runtime) Features() map[string]bool {
+	return appagent.Features(r.ingressAtStart)
+}

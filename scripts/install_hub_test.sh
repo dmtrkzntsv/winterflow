@@ -215,6 +215,12 @@ assert_contains "rerun keeps settings: redis" "$out_rerun" "REDIS_ADDR=kept-redi
 assert_not_contains "rerun masks the kept password" "$out_rerun" "keptpw987654321"
 assert_contains "rerun keeps the redis user" "$out_rerun" "REDIS_USERNAME=hub:hub-kept.example.com"
 assert_contains "rerun keeps the redis password (hidden)" "$out_rerun" "REDIS_PASSWORD=<hidden>"
+cp "$rerun/etc/winterflow/hub.env" "$tmp/hub.env.plain"
+sed -i 's/^\([A-Z_]*\)=/ \1 = /' "$rerun/etc/winterflow/hub.env"
+out_blank="$(WF_INSTALL_ROOT="$rerun" bash "$SCRIPT" --dry-run 2>&1)" || fail "blanks before =: rerun exits 0" "exit $?: $out_blank"
+assert_contains "blanks before =: capacity kept" "$out_blank" "HUB_CAPACITY=42"
+assert_contains "blanks before =: redis user kept" "$out_blank" "REDIS_USERNAME=hub:hub-kept.example.com"
+cp "$tmp/hub.env.plain" "$rerun/etc/winterflow/hub.env"
 out_flag="$(WF_INSTALL_ROOT="$rerun" bash "$SCRIPT" --dry-run --capacity 7 2>&1)"
 assert_contains "rerun: a flag overrides a kept setting" "$out_flag" "HUB_CAPACITY=7"
 WF_INSTALL_ROOT="$rerun" bash "$SCRIPT" --dry-run --public-addr other.example.com:50052 >/dev/null 2>&1 \

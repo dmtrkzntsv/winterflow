@@ -180,8 +180,26 @@ func PublicKeyPointFromCertPath(certPath string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("certificate does not hold an EC public key")
 	}
+	return encodePoint(pub), nil
+}
+
+// PublicKeyPointFromKeyPath answers the same point from the private key (PEM)
+// itself, so it needs no certificate.
+func PublicKeyPointFromKeyPath(keyPath string) (string, error) {
+	pemData, err := os.ReadFile(keyPath)
+	if err != nil {
+		return "", fmt.Errorf("read private key: %w", err)
+	}
+	key, err := parseECPrivateKey(pemData)
+	if err != nil {
+		return "", err
+	}
+	return encodePoint(&key.PublicKey), nil
+}
+
+func encodePoint(pub *ecdsa.PublicKey) string {
 	point := elliptic.Marshal(pub.Curve, pub.X, pub.Y) //nolint:staticcheck // uncompressed point form is the wire contract
-	return base64.StdEncoding.EncodeToString(point), nil
+	return base64.StdEncoding.EncodeToString(point)
 }
 
 func parseECPrivateKey(pemData []byte) (*ecdsa.PrivateKey, error) {

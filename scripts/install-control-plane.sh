@@ -114,7 +114,7 @@ R2_PROJECT="winterflow"
 REDIS_USER="redis"
 
 WEB_URL=""
-API_PORT=""
+WEB_PORT=""
 HUB_PUBLIC_ADDR=""
 # The hub address the last run recorded (empty on a first install): a
 # changed hub id retires the old id's certificates. RETIRE_HUB_IDS are the
@@ -126,7 +126,7 @@ HUB_CAPACITY=""
 REDIS_BIND=""
 REDIS_HOSTS=""
 WEB_URL_SET=0
-API_PORT_SET=0
+WEB_PORT_SET=0
 HUB_ADDR_SET=0
 CAPACITY_SET=0
 REDIS_BIND_SET=0
@@ -337,20 +337,78 @@ render_legacy_jwt_secret() {
 }
 # --- end shared ---
 
+# --- shared: web-port-names ---
+# WEB_PORT and WEB_LISTEN_ADDR were called API_PORT and API_LISTEN_ADDR.
+# Newer programs read both, the new name first; older ones know only the old,
+# and without it they would listen on a random port on every interface. So
+# the program about to be installed decides, pinned or not: one that does not
+# contain the new name gets the old line too, with the same value.
+WEB_OLD_NAMES=0
+WEB_NO_LISTEN=0
+check_web_names() {
+    # check_web_names PROGRAM: sets WEB_OLD_NAMES. Both programs read both
+    # variables, so one name stands for the two. Also sets WEB_NO_LISTEN: a
+    # program with neither address name listens on every address.
+    if LC_ALL=C grep -aqF WEB_PORT "$1"; then WEB_OLD_NAMES=0; else WEB_OLD_NAMES=1; fi
+    if LC_ALL=C grep -aqF -e WEB_LISTEN_ADDR -e API_LISTEN_ADDR "$1"; then WEB_NO_LISTEN=0; else WEB_NO_LISTEN=1; fi
+}
+web_env_value() {
+    # web_env_value FILE NEW OLD -> NEW's value in FILE, else OLD's. The last
+    # line wins; an empty value, quoted or not, counts as unset, as in the API.
+    local v
+    v="$(env_file_value "$1" "$2")"
+    case "${v//[[:space:]]/}" in
+        ''|'""'|"''") v="$(env_file_value "$1" "$3")" ;;
+    esac
+    printf '%s' "$v"
+}
+plain_number() {
+    # plain_number VALUE -> a number without a + and leading zeros, as the
+    # service reads it; anything else unchanged.
+    if [[ "$1" =~ ^\+?0*([0-9]+)$ ]]; then printf '%s' "${BASH_REMATCH[1]}"; else printf '%s' "$1"; fi
+}
+web_env_bare() {
+    # web_env_bare VALUE -> without quotes and blanks, as the service reads it.
+    printf '%s' "$1" | tr -d "\"'[:space:]"
+}
+web_env_port() {
+    # web_env_port FILE -> the port the service uses, 0 for none. An absent
+    # or unusable one is 8080 for the service too.
+    local port
+    port="$(web_env_bare "$(web_env_value "$1" WEB_PORT API_PORT)")"
+    # However 0 is spelled, the service reads it as 0.
+    ! [[ "$port" =~ ^[+-]?0+$ ]] || port=0
+    port="$(plain_number "$port")"
+    if ! [[ "$port" =~ ^[0-9]{1,5}$ ]] || [ "$port" -gt 65535 ]; then port=8080; fi
+    printf '%s' "$port"
+}
+web_compat_comment() {
+    printf '# read only by releases before the %s rename; safe to remove after upgrading' "$1"
+}
+render_web_env() {
+    # render_web_env NEW OLD VALUE -> NEW=VALUE, and OLD=VALUE for an older
+    # program.
+    printf '%s=%s\n' "$1" "$3"
+    [ "$WEB_OLD_NAMES" -eq 0 ] || printf '%s\n%s=%s\n' "$(web_compat_comment "$1")" "$2" "$3"
+}
+# --- end shared ---
+
 # --- Kept state (/etc/winterflow/control-plane.env) ---------------------------
 
+# --- shared: env-file ---
 env_file_value() {
     # env_file_value FILE KEY -> KEY's value in FILE (last one wins), empty
-    # when absent. Parsed, never sourced.
+    # when absent. Parsed, never sourced. As systemd reads an EnvironmentFile:
+    # blanks around the name and the value are dropped.
     [ -f "$1" ] || return 0
-    sed -n "s/^$2=//p" "$1" | tail -n 1
+    sed -n "/^[[:space:]]*$2[[:space:]]*=/{s/^[^=]*=[[:space:]]*//;s/[[:space:]]*\$//;p;}" "$1" | tail -n 1
 }
+# --- end shared ---
 
 state_value() {
     # state_value KEY -> the kept value (last one wins), empty when absent.
     # The file is parsed, never sourced: each value is validated by its user.
-    [ -f "$STATE_FILE" ] || return 0
-    sed -n "s/^$1=//p" "$STATE_FILE" | tail -n 1
+    env_file_value "$STATE_FILE" "$1"
 }
 
 load_state() {
@@ -388,8 +446,9 @@ load_state() {
     if [ "$WEB_URL_SET" -eq 0 ]; then
         v="$(state_value WEB_URL)"; [ -z "$v" ] || WEB_URL="$v"
     fi
-    if [ "$API_PORT_SET" -eq 0 ]; then
-        v="$(state_value API_PORT)"; [ -z "$v" ] || API_PORT="$v"
+    if [ "$WEB_PORT_SET" -eq 0 ]; then
+        # Kept as API_PORT before the rename; written back as WEB_PORT.
+        [ ! -f "$STATE_FILE" ] || WEB_PORT="$(web_env_value "$STATE_FILE" WEB_PORT API_PORT)"
     fi
     PREV_HUB_ADDR="$(state_value HUB_PUBLIC_ADDR)"
     RETIRE_HUB_IDS="$(state_value RETIRE_HUB_IDS)"
@@ -413,9 +472,10 @@ load_state() {
 check_settings() {
     valid_web_url "$WEB_URL" || die "web URL must be https:// (http:// only for localhost), got: ${WEB_URL}"
     WEB_URL="${WEB_URL%/}"
-    valid_port "$API_PORT" || die "invalid API port: ${API_PORT}"
+    valid_port "$WEB_PORT" || die "invalid API port: ${WEB_PORT}"
+    WEB_PORT="$((10#$WEB_PORT))"
     valid_hub_addr "$HUB_PUBLIC_ADDR" || die "hub address must be host:port (a DNS name or IPv4), got: ${HUB_PUBLIC_ADDR}"
-    [ "$API_PORT" != "${HUB_PUBLIC_ADDR##*:}" ] || die "the API port and the hub port must differ (both ${API_PORT})"
+    [ "$WEB_PORT" != "${HUB_PUBLIC_ADDR##*:}" ] || die "the API port and the hub port must differ (both ${WEB_PORT})"
     valid_capacity "$HUB_CAPACITY" || die "hub capacity must be a positive number, got: ${HUB_CAPACITY}"
 }
 
@@ -566,7 +626,7 @@ POSTGRES_PASSWORD=$(shown "$POSTGRES_PASSWORD")
 REDIS_PASSWORD=$(shown "$REDIS_PASSWORD")
 ENCRYPTION_KEY=$(shown "$ENCRYPTION_KEY")
 WEB_URL=${WEB_URL}
-API_PORT=${API_PORT}
+WEB_PORT=${WEB_PORT}
 HUB_PUBLIC_ADDR=${HUB_PUBLIC_ADDR}
 HUB_CAPACITY=${HUB_CAPACITY}
 REDIS_BIND=${REDIS_BIND}
@@ -582,10 +642,10 @@ render_api_env() {
 # WinterFlow API (written by install-control-plane.sh from
 # ${STATE_FILE}; a rerun rewrites it). See .env.example in the repo.
 LOG_LEVEL=info
-# The API listens on 127.0.0.1:${API_PORT} only; your Caddy proxies
+# The API listens on 127.0.0.1:${WEB_PORT} only; your Caddy proxies
 # ${WEB_URL} to it.
-API_LISTEN_ADDR=127.0.0.1
-API_PORT=${API_PORT}
+$(render_web_env WEB_LISTEN_ADDR API_LISTEN_ADDR 127.0.0.1)
+$(render_web_env WEB_PORT API_PORT "$WEB_PORT")
 WEB_URL=${WEB_URL}
 CORS_ALLOW_ORIGINS=$(url_origin "$WEB_URL")
 ENCRYPTION_KEY=$(shown "$ENCRYPTION_KEY")${compat:+${nl}${compat}}
@@ -840,9 +900,9 @@ render_finish() {
     local hub_port="${HUB_PUBLIC_ADDR##*:}"
     cat <<EOF
 Next steps (this installer does not touch Caddy or the firewall):
-  1. Proxy your Caddy to 127.0.0.1:${API_PORT}, e.g.
+  1. Proxy your Caddy to 127.0.0.1:${WEB_PORT}, e.g.
        $(url_host "$WEB_URL") {
-           reverse_proxy 127.0.0.1:${API_PORT} {
+           reverse_proxy 127.0.0.1:${WEB_PORT} {
                header_up X-Forwarded-For {client_ip}
            }
        }
@@ -853,6 +913,128 @@ EOF
 }
 
 # --- Install steps ------------------------------------------------------------
+
+# --- shared: drop-ins ---
+# Operators keep their own settings in drop-ins of the unit. Which of them
+# wins over the installer's env file is not worked out (systemd ranks them by
+# directive, order and resets): where one could be read differently, the run
+# stops.
+web_dropin_entries() {
+    # web_dropin_entries UNIT ENV_FILE: every place the unit's drop-ins set the
+    # web port or address, as "kind, name, line, file" separated by \037. kind
+    # is env for an Environment= line, file for a file an EnvironmentFile=
+    # names (blank when it sets nothing), unread for what cannot be read (said
+    # here). The folders are all systemd takes a unit's drop-ins from.
+    local unit="${1##*/}" main="$2" conf path f n text word kind found s=$'\037'
+    local names='(WEB_PORT|API_PORT|WEB_LISTEN_ADDR|API_LISTEN_ADDR)'
+    for conf in "${INSTALL_ROOT}"{/etc,/run,/usr/local/lib,/usr/lib}/systemd/system/{"$unit",service}.d/*.conf; do
+        [ -e "$conf" ] || continue
+        if [ ! -r "$conf" ]; then
+            warn "cannot read ${conf}: check it and the files it names for the web port and address"
+            printf 'unread%s%s%s\n' "$s" "$s$s" "$conf"
+            continue
+        fi
+        while IFS=: read -r n text; do
+            while IFS= read -r word; do
+                word="${word//[\"\']/}"
+                [[ "$word" =~ ^${names}= ]] || continue
+                printf 'env%s%s%s%s%s%s\n' "$s" "${BASH_REMATCH[1]}" "$s" "$n" "$s" "$conf"
+            done < <(grep -oE "([^[:space:]\"']|\"[^\"]*\"|'[^']*')+" <<<"${text#*=}" || true)
+        done < <(grep -nE '^[[:space:]]*Environment[[:space:]]*=' "$conf" || true)
+        while IFS= read -r path; do
+            # A leading - makes the file optional.
+            found=0
+            [ "${path#-}" = "$path" ] || found=1
+            path="${path#-}"
+            [ -n "$path" ] || continue
+            case "$path" in
+                *%*) warn "cannot follow ${path} in ${conf}: check it for the web port and address"
+                     printf 'unread%s%s%s\n' "$s" "$s$s" "$path"
+                     continue ;;
+            esac
+            [ "${INSTALL_ROOT}${path}" != "$main" ] || continue
+            while IFS= read -r f; do
+                found=1
+                if [ "$f" = "$main" ] || [ ! -f "$f" ]; then continue; fi
+                if [ ! -r "$f" ]; then
+                    warn "cannot read ${f}: check it for the web port and address"
+                    printf 'unread%s%s%s\n' "$s" "$s$s" "$f"
+                    continue
+                fi
+                while IFS=: read -r n text; do
+                    [[ "$text" =~ ^[[:space:]]*${names} ]] || continue
+                    word="${BASH_REMATCH[1]}"
+                    kind=file
+                    [[ ! "$text" =~ =[[:space:]]*(\"\"|\'\')?[[:space:]]*$ ]] || kind=blank
+                    printf '%s%s%s%s%s%s%s\n' "$kind" "$s" "$word" "$s" "$n" "$s" "$f"
+                done < <(grep -nE "^[[:space:]]*${names}[[:space:]]*=" "$f" || true)
+            done < <(compgen -G "${INSTALL_ROOT}${path}" || true)
+            if [ "$found" -eq 0 ]; then
+                warn "cannot read ${path}, named in ${conf}: check it for the web port and address"
+                printf 'unread%s%s%s\n' "$s" "$s$s" "$path"
+            fi
+        done < <(sed -n '/^[[:space:]]*EnvironmentFile[[:space:]]*=/{s/^[^=]*=[[:space:]]*//;s/[[:space:]]*$//;p;}' "$conf")
+    done
+}
+
+web_deciding_files() {
+    # web_deciding_files UNIT ENV_FILE -> the drop-ins' files that set the web
+    # port or address, or could not be read: while there is one, ENV_FILE's
+    # values may not be the ones in use.
+    web_dropin_entries "$1" "$2" 2>/dev/null \
+        | awk -F '\037' '!seen[$4]++ { printf "%s%s", sep, $4; sep = " and " }'
+}
+
+check_web_dropins() {
+    # check_web_dropins UNIT ENV_FILE [ALSO]: stops, before any change, where a
+    # drop-in's web port or address could be read differently after the run.
+    # ALSO is another place such a setting may move to.
+    local kind name line file new older=0
+    if [ "$WEB_OLD_NAMES" -eq 1 ] || [ "$WEB_NO_LISTEN" -eq 1 ]; then older=1; fi
+    while IFS=$'\037' read -r kind name line file; do
+        case "$kind" in
+            env|file|blank) ;;
+            unread)
+                [ "$older" -eq 0 ] \
+                    || die "${file} cannot be checked, and it may set the web port or address, which this older release reads differently. Winterflow was not changed."
+                continue ;;
+            *) continue ;;
+        esac
+        new="WEB_${name#*_}"
+        if [ "$older" -eq 1 ]; then
+            die "${file} line ${line} sets ${name}, and this older release reads such a setting differently. Winterflow was not changed. Comment the line out for the install, and afterwards put it back under a name this release reads."
+        fi
+        [ "$kind" != blank ] \
+            || die "${file} line ${line} sets ${name} to nothing, which would clear what ${2} keeps. Winterflow was not changed. Remove that line and rerun."
+        [ "$kind" != env ] \
+            || die "${file} line ${line} sets ${name} in Environment=, which systemd ranks below ${2}. Winterflow was not changed. Move it as ${new} to a file loaded by EnvironmentFile=${3:-} and rerun."
+        [ "$name" = "$new" ] \
+            || die "${file} line ${line} sets ${name}, which ${2} would now override. Winterflow was not changed. Rename it to ${new} there and rerun."
+    done <<<"$(web_dropin_entries "$1" "$2")"
+}
+# --- end shared ---
+
+keep_old_web_names() {
+    # Before an older API replaces the installed one: add the old names to the
+    # file it has, so a run that fails before the file is written anew leaves
+    # an API that still finds its port and address.
+    local pair new old def v lines=""
+    [ "$WEB_OLD_NAMES" -eq 1 ] && [ -f "$API_ENV_FILE" ] || return 0
+    for pair in "WEB_LISTEN_ADDR API_LISTEN_ADDR 127.0.0.1" "WEB_PORT API_PORT ${WEB_PORT}"; do
+        read -r new old def <<<"$pair"
+        v="$(web_env_value "$API_ENV_FILE" "$new" "$old")"
+        [ -n "$v" ] || v="$def"
+        # The port in use, not the text; the API is never switched off here.
+        if [ "$new" = WEB_PORT ]; then
+            v="$(web_env_port "$API_ENV_FILE")"
+            [ "$v" != 0 ] || v="$def"
+        fi
+        [ "$(env_file_value "$API_ENV_FILE" "$old")" = "$v" ] \
+            || lines+="$(web_compat_comment "$new")"$'\n'"${old}=${v}"$'\n'
+    done
+    [ -n "$lines" ] || return 0
+    put_file "$API_ENV_FILE" 600 root root < <(cat "$API_ENV_FILE"; printf '\n%s' "$lines")
+}
 
 put_file() {
     # put_file DEST MODE OWNER GROUP < CONTENT — write atomically with the
@@ -941,11 +1123,6 @@ run_pki() {
     chmod 600 "$PKI_DIR"/*.key
 }
 
-env_value() {
-    # env_value FILE KEY — the value of KEY=... in an env file.
-    sed -n "s/^$2=//p" "$1" | tail -n 1
-}
-
 api_cmd() {
     # api_cmd ARGS... — winterflow-api ARGS as the API user with the API's
     # database, CA dir and Redis (the admin user, which manages the hubs'
@@ -955,12 +1132,12 @@ api_cmd() {
     # password would show in /proc/<pid>/cmdline.
     API_STATUS=0
     API_OUT="$(
-        DATABASE_URL="$(env_value "$API_ENV_FILE" DATABASE_URL)"
-        HUB_CERT_DIR="$(env_value "$API_ENV_FILE" HUB_CERT_DIR)"
-        REDIS_ADDR="$(env_value "$API_ENV_FILE" REDIS_ADDR)"
-        REDIS_PASSWORD="$(env_value "$API_ENV_FILE" REDIS_PASSWORD)"
-        REDIS_TLS="$(env_value "$API_ENV_FILE" REDIS_TLS)"
-        REDIS_CA_CERT_PATH="$(env_value "$API_ENV_FILE" REDIS_CA_CERT_PATH)"
+        DATABASE_URL="$(env_file_value "$API_ENV_FILE" DATABASE_URL)"
+        HUB_CERT_DIR="$(env_file_value "$API_ENV_FILE" HUB_CERT_DIR)"
+        REDIS_ADDR="$(env_file_value "$API_ENV_FILE" REDIS_ADDR)"
+        REDIS_PASSWORD="$(env_file_value "$API_ENV_FILE" REDIS_PASSWORD)"
+        REDIS_TLS="$(env_file_value "$API_ENV_FILE" REDIS_TLS)"
+        REDIS_CA_CERT_PATH="$(env_file_value "$API_ENV_FILE" REDIS_CA_CERT_PATH)"
         export DATABASE_URL HUB_CERT_DIR REDIS_ADDR REDIS_PASSWORD REDIS_TLS REDIS_CA_CERT_PATH
         runuser -u "$API_USER" -- "$API_DEST" "$@" 2>&1
     )" || API_STATUS=$?
@@ -1203,10 +1380,10 @@ ask_settings() {
             warn "'${answer}' is not an https:// URL (http:// only for localhost)"
         done
     fi
-    if [ "$API_PORT_SET" -eq 0 ]; then
+    if [ "$WEB_PORT_SET" -eq 0 ]; then
         while :; do
-            answer="$(ask "API port (Caddy proxies to it)" "$API_PORT")"
-            if valid_port "$answer"; then API_PORT="$answer"; break; fi
+            answer="$(ask "API port (Caddy proxies to it)" "$WEB_PORT")"
+            if valid_port "$answer"; then WEB_PORT="$answer"; break; fi
             warn "'${answer}' is not a port number"
         done
     fi
@@ -1235,7 +1412,7 @@ main() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --web-url)    WEB_URL="${2:?--web-url needs a URL}"; WEB_URL_SET=1; shift 2 ;;
-            --port)       API_PORT="${2:?--port needs a port}"; API_PORT_SET=1; shift 2 ;;
+            --port)       WEB_PORT="${2:?--port needs a port}"; WEB_PORT_SET=1; shift 2 ;;
             --hub-addr)   HUB_PUBLIC_ADDR="${2:?--hub-addr needs host:port}"; HUB_ADDR_SET=1; shift 2 ;;
             --capacity)   HUB_CAPACITY="${2:?--capacity needs a number}"; CAPACITY_SET=1; shift 2 ;;
             --redis-bind) valid_ip "${2:?--redis-bind needs an address}" || die "--redis-bind needs an IP address, got: $2"
@@ -1293,7 +1470,7 @@ main() {
 
     load_state
     WEB_URL="${WEB_URL:-https://${FQDN}}"
-    API_PORT="${API_PORT:-8080}"
+    WEB_PORT="${WEB_PORT:-8080}"
     HUB_PUBLIC_ADDR="${HUB_PUBLIC_ADDR:-${FQDN}:50051}"
     HUB_CAPACITY="${HUB_CAPACITY:-1000}"
     CPU_QUOTA="$(default_cpu_quota)"
@@ -1361,7 +1538,7 @@ main() {
     if [ ! -t 0 ] && [ "$ASSUME_YES" -eq 0 ]; then
         echo
         log "Piped install (no terminal on stdin): using defaults, no questions."
-        echo "    web UI ${WEB_URL}, API port ${API_PORT}, hub ${HUB_PUBLIC_ADDR} (capacity ${HUB_CAPACITY});"
+        echo "    web UI ${WEB_URL}, API port ${WEB_PORT}, hub ${HUB_PUBLIC_ADDR} (capacity ${HUB_CAPACITY});"
         echo "    PostgreSQL and Redis are installed if missing. Pass options to change them (see --help)."
         echo
         ASSUME_YES=1
@@ -1380,6 +1557,11 @@ main() {
     command -v runuser >/dev/null 2>&1 || die "runuser (util-linux) is required"
     ensure_packages
     download_binaries
+    check_web_names "${WORK_DIR}/winterflow-api-linux-${RELEASE_ARCH}"
+    # The API is always told to listen on 127.0.0.1 only.
+    [ "$WEB_NO_LISTEN" -eq 0 ] \
+        || die "This release cannot listen on one address: the API would listen on every address instead of 127.0.0.1. Winterflow was not changed. Install a newer release and rerun."
+    check_web_dropins "$API_UNIT" "$API_ENV_FILE"
 
     # --- Kept secrets ---------------------------------------------------------
 
@@ -1401,6 +1583,7 @@ main() {
     install -d -m 750 -o "$API_USER" -g "$API_USER" "$API_HOME"
     install -d -m 750 -o "$HUB_USER" -g "$HUB_USER" "$HUB_HOME"
 
+    keep_old_web_names
     log "Installing ${API_DEST} and ${HUB_DEST}"
     install -m 755 -o root -g root "${WORK_DIR}/winterflow-api-linux-${RELEASE_ARCH}" "$API_DEST"
     install -m 755 -o root -g root "${WORK_DIR}/winterflow-hub-linux-${RELEASE_ARCH}" "$HUB_DEST"
@@ -1456,6 +1639,8 @@ main() {
 
     echo
     render_finish
+    w="$(web_deciding_files "$API_UNIT" "$API_ENV_FILE")"
+    [ -z "$w" ] || warn "${w} (a drop-in of winterflow-api) sets the API's port or address: proxy Caddy to what is set there, not to the address above"
     echo
     echo "Logs:   journalctl ${journal_flags}-u winterflow-api -u winterflow-hub -f"
     echo "Kept:   ${STATE_FILE} (secrets), ${PKI_DIR} (the CA): back them up with the database."

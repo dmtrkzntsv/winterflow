@@ -281,6 +281,16 @@ STUB
     [ "$(stat -c %a "$1" 2>/dev/null)" = 600 ] && pass "reenroll: env backup is 0600" || fail "reenroll: env backup is 0600" "$(stat -c %a "$1" 2>/dev/null)"
     rm -rf "$r2"
 
+    # systemd drops blanks around a name: a hand-edited line still counts.
+    sed -i 's/^HUB_HOST=/ HUB_HOST = /' "$envf"
+    RUN_STATUS=0
+    RUN_OUT="$(PATH="$r1/stubs:$PATH" WF_INSTALL_ROOT="$r1" DOCKER_DAEMON_JSON="$r1/etc/docker/daemon.json" bash "$SCRIPT" --yes --user "$me" --binary "$r1/fake/agent" </dev/null 2>&1)" || RUN_STATUS=$?
+    [ "$RUN_STATUS" -eq 0 ] && pass "blanks before =: HUB_HOST found" || fail "blanks before =: HUB_HOST found" "status $RUN_STATUS: $RUN_OUT"
+    : > "$r1/var/lib/winterflow/certs/agent.crt"
+    run_install "$r1" 0 "$good" --reenroll
+    n="$(grep -cE '^[[:space:]]*HUB_HOST[[:space:]]*=' "$envf")"
+    [ "$n" = 1 ] && pass "blanks before =: reenroll drops the old line" || fail "blanks before =: reenroll drops the old line" "$(cat "$envf")"
+
     # Rerun where agent.env lost its hub: an error, the unit stays off.
     grep -v '^HUB_HOST=' "$envf" > "$envf.new" && mv "$envf.new" "$envf"
     : > "$r1/calls"

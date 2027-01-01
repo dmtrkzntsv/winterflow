@@ -72,6 +72,10 @@ root needed), `--uninstall`.
   writes the API's and the hub's file anew, so keep settings of your own, such
   as the `CLOUDFLARE_OAUTH_*` ones, in a file of theirs
   ([how](recipes/cloudflare-tunnel.md#connect-with-cloudflare-instead-of-a-token)).
+  The API's port and address are `WEB_PORT` and `WEB_LISTEN_ADDR` there; they
+  were `API_PORT` and `API_LISTEN_ADDR`, which a rerun renames with the same
+  values. When the installed release is too old to know the new names, the
+  installer writes both.
 - Postgres role and database `winterflow`, created only if absent; the global
   Postgres configuration is not changed.
 - A dedicated Redis instance, `redis-server@winterflow`, config
@@ -123,6 +127,20 @@ ignores the events it does not know and logs a warning for each; the agent's
 Cloudflare Tunnel report comes every minute.
 
 ### Upgrading to this version
+
+The API's `API_PORT` and `API_LISTEN_ADDR` are now `WEB_PORT` and
+`WEB_LISTEN_ADDR`, and the new names win wherever they are set. The installer
+renames them in its own files. If a drop-in of `winterflow-api` (`systemctl edit
+winterflow-api`) sets the port or address, in an `Environment=` line or a file it
+loads with `EnvironmentFile=`, the rerun may stop before changing Winterflow and
+name the file and the line:
+
+- An old name: rename it to the new one.
+- An `Environment=` line: systemd ranks the installer's file above it, so move
+  the setting to a file of your own loaded by `EnvironmentFile=`.
+- Going back to a release from before the rename: any such setting stops the
+  rerun. Comment it out for the install and put it back afterwards under the
+  names that release reads (`API_PORT`, `API_LISTEN_ADDR`).
 
 Rerun `install-control-plane.sh` and every `install-hub.sh` before agents
 update. Hub certificates now carry a `winterflow-hub:<id>` URI name, which

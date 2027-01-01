@@ -90,6 +90,33 @@ func TestPublicKeyPointFromCertMatchesKey(t *testing.T) {
 	}
 }
 
+// The point from the key is the certificate's, and needs no certificate.
+func TestPublicKeyPointFromKeyPath(t *testing.T) {
+	dir := t.TempDir()
+	keyPath, certPath, _ := writeKeyAndCert(t, dir)
+	want, err := PublicKeyPointFromCertPath(certPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(certPath); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := PublicKeyPointFromKeyPath(keyPath); err != nil || got != want {
+		t.Fatalf("point = %q, %v; want %q", got, err, want)
+	}
+
+	if _, err := PublicKeyPointFromKeyPath(filepath.Join(dir, "none.key")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("missing key: %v", err)
+	}
+	bad := filepath.Join(dir, "bad.key")
+	if err := os.WriteFile(bad, []byte("not a key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PublicKeyPointFromKeyPath(bad); err == nil {
+		t.Error("a damaged key gave a point")
+	}
+}
+
 func TestDecryptRejectsShortPayload(t *testing.T) {
 	dir := t.TempDir()
 	keyPath, _, _ := writeKeyAndCert(t, dir)

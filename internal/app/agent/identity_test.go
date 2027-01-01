@@ -52,7 +52,7 @@ func writeAgentCert(t *testing.T, cfg *config.ServerConfig, cn string) {
 func TestSameConnection(t *testing.T) {
 	cfg := identityEnv(t)
 	writeAgentCert(t, cfg, "srv-1")
-	same := SameConnection(cfg)
+	same := SameConnection(cfg, KeyOwner(cfg))
 	if !same() {
 		t.Error("nothing changed")
 	}
@@ -86,5 +86,31 @@ func TestConnectedServerID(t *testing.T) {
 	t.Setenv("AGENT_ID", " enrolled-id ")
 	if got := ConnectedServerID(cfg); got != "enrolled-id" {
 		t.Errorf("AGENT_ID: %q, want enrolled-id", got)
+	}
+}
+
+// The id of the keys is the certificate's, whatever AGENT_ID line was left
+// behind, and a process keeps the one it started with.
+func TestKeyOwner(t *testing.T) {
+	cfg := identityEnv(t)
+	late := KeyOwner(cfg)
+	if got := late(); got != "" {
+		t.Errorf("no id known: %q", got)
+	}
+	t.Setenv("AGENT_ID", " srv-0 ")
+	if got := KeyOwner(cfg)(); got != "srv-0" {
+		t.Errorf("no certificate: %q, want srv-0", got)
+	}
+	writeAgentCert(t, cfg, "srv-1")
+	old := KeyOwner(cfg)
+	writeAgentCert(t, cfg, "srv-2")
+	if got := old(); got != "srv-1" {
+		t.Errorf("after another enrollment: %q, want srv-1", got)
+	}
+	if got := KeyOwner(cfg)(); got != "srv-2" {
+		t.Errorf("after the restart: %q, want srv-2", got)
+	}
+	if got := late(); got != "srv-2" {
+		t.Errorf("known late: %q, want srv-2", got)
 	}
 }

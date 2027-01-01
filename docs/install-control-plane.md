@@ -314,11 +314,20 @@ the old certificate and settings are kept beside the new ones as
 curl -fsSL https://get.winterflow.dev/agent | sudo bash -s -- --url https://app.example.com --reenroll
 ```
 
-A server that was removed in the UI goes on by itself: its apps, backups and
-local UI keep working, and its log says every hour that it was removed.
-Connecting it again removes its recovery keys and signs everybody out of the
-local UI, since the server may have another owner now. When you connect it with
-`winterflow connect` instead of the installer, restart the service afterwards.
+A server that the cloud no longer accepts goes on by itself: its apps, backups
+and local UI keep working, and its log says so every hour. What to do depends on
+the reason:
+
+- It was refused by mistake, for example because the control plane came back
+  from an older backup: restart the service, which tries again.
+- It was removed: connect it again with the installer as above, or, on a server
+  that runs `winterflow` itself, with `winterflow connect --reenroll`, and then
+  restart the service. Until the restart the running service keeps its earlier
+  connection. Until the code is entered `winterflow connect` changes nothing,
+  while the installer has stopped the service by then.
+
+Connecting a server again removes its recovery keys and signs everybody out of
+the local UI, since the server may have another owner now.
 
 Back up `/var/lib/winterflow/certs/agent.key`: nothing else opens those secrets.
 When it is lost or damaged and the machine has apps, storages or shared secrets,

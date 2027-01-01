@@ -37,7 +37,17 @@ func enrollAgent(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%s has the certificate of a standalone Winterflow. Connect that server with: winterflow connect\n", cmd.CertDir)
 		return enroll.ExitError
 	}
-	return cmd.Run(stdout, stderr)
+	// What can't be read is no reason to keep quiet.
+	_, err = os.Lstat(filepath.Join(cmd.CertDir, cert.AgentCertFile))
+	before := !errors.Is(err, fs.ErrNotExist)
+	if hub, err := hasHubFile(cmd.DataDir); hub || err != nil {
+		before = true
+	}
+	code := cmd.Run(stdout, stderr)
+	if code == enroll.ExitOK && before {
+		fmt.Fprintln(stdout, "A Winterflow that is running keeps its earlier connection until you restart it.")
+	}
+	return code
 }
 
 // connect connects the server that one settings file describes: which server
@@ -69,6 +79,9 @@ func connect(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "%s in %s was left as it is. If this server was connected to %s, it has to say so.\n", apiURLName, s.path, cmd.URL)
 			lines = lines[:n-1]
 		}
+		if len(lines) == 0 { // nothing was left to do
+			return code
+		}
 	default:
 		return code
 	}
@@ -77,7 +90,7 @@ func connect(args []string, stdout, stderr io.Writer) int {
 			s.path, err, s.restart(), strings.Join(lines, "\n    "))
 		return enroll.ExitError
 	}
-	fmt.Fprintf(stdout, "%s says that this server is connected.\nNow %s. Until then, a Winterflow that was running before still serves its old web UI, where anybody who can reach it can register.\n", s.path, s.restart())
+	fmt.Fprintf(stdout, "%s says that this server is connected.\nNow %s. Until then, a Winterflow that was running before keeps its earlier connection, or else its old web UI, where anybody who can reach it can register.\n", s.path, s.restart())
 	return code
 }
 

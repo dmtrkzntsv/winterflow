@@ -71,7 +71,7 @@ func newConsoleLogging(t *testing.T, prepare func(certs string), log *logger.Log
 		t.Fatal(err)
 	}
 	deps, err := bootstrap.BootstrapConsole(ctx, b, bootstrap.ConsoleInput{
-		Cfg: cfg, ServerID: consoleServer, Keys: recoverykeys.New(data), Log: log,
+		Cfg: cfg, ServerID: consoleServer, Keys: recoverykeys.New(data, recoverykeys.Of(consoleServer)), Log: log,
 		CloudState: func() model.CloudState { return model.CloudState{State: model.CloudConnected} },
 		Vars: func() (sharedvars.Snapshot, error) {
 			in, err := orchestrator.SharedSnapshot()
@@ -372,7 +372,7 @@ func oldTokens(t *testing.T) map[string]string {
 	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error"})
 	cfg := config.NewServerConfig("connected")
 	deps, err := bootstrap.BootstrapConsole(ctx, membus.NewBus(log), bootstrap.ConsoleInput{
-		Cfg: cfg, ServerID: consoleServer, Keys: recoverykeys.New(cfg.GetAgentDataDir()), Log: log})
+		Cfg: cfg, ServerID: consoleServer, Keys: recoverykeys.New(cfg.GetAgentDataDir(), recoverykeys.Of(consoleServer)), Log: log})
 	if err != nil {
 		t.Fatal(err)
 	}

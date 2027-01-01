@@ -651,3 +651,54 @@ func TestConnectSettingsThatCantBeChangedAnyMore(t *testing.T) {
 		t.Errorf("server %q", id)
 	}
 }
+
+// A server that was removed in the cloud keeps its valid certificate. connect
+// says how to go on, and --reenroll does it. The process that runs meanwhile
+// does not notice, and both commands say so.
+func TestConnectARemovedServer(t *testing.T) {
+	const earlier = "keeps its earlier connection"
+	cleanEnv(t)
+	t.Chdir(t.TempDir())
+	url, dir := claimedAPI(t), t.TempDir()
+	write(t, systemEnvFile, serverSettings(dir))
+	if code, stdout, stderr := connectAt(url); code != 0 {
+		t.Fatalf("exit code %d: %s%s", code, stdout, stderr)
+	}
+	addApp(t, dir+"/data")
+	crt := filepath.Join(dir, "certs", "agent.crt")
+	old, err := os.ReadFile(crt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := connectAt(url)
+	if code != 3 || !strings.Contains(stdout, "--reenroll") || strings.Contains(stdout, "restart") {
+		t.Errorf("without the flag: exit code %d: %s%s", code, stdout, stderr)
+	}
+	if raw, _ := os.ReadFile(crt); !bytes.Equal(raw, old) {
+		t.Error("without the flag the certificate was replaced")
+	}
+	code, stdout, stderr = connectAt(url, "--reenroll")
+	if code != 0 || !strings.Contains(stdout, earlier) || !strings.Contains(stdout, "restart") {
+		t.Errorf("exit code %d: %s%s", code, stdout, stderr)
+	}
+	if raw, _ := os.ReadFile(crt); bytes.Equal(raw, old) {
+		t.Error("the certificate is still the old one")
+	}
+
+	// The agent's own command, for its first connection and for another.
+	agent := t.TempDir()
+	enroll := func(more ...string) string {
+		var out, errs bytes.Buffer
+		args := append([]string{"enroll", "--url", url, "--cert-dir", agent, "--data-dir", agent, "--env-out", filepath.Join(agent, "env")}, more...)
+		if code := Main(Agent, args, &out, &errs); code != 0 {
+			t.Fatalf("enroll = %d: %s%s", code, &out, &errs)
+		}
+		return out.String()
+	}
+	if out := enroll(); strings.Contains(out, earlier) {
+		t.Errorf("the first time:\n%s", out)
+	}
+	if out := enroll("--reenroll"); !strings.Contains(out, earlier) || !strings.Contains(out, "restart") {
+		t.Errorf("another time:\n%s", out)
+	}
+}

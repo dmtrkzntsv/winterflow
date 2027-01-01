@@ -43,7 +43,7 @@ func (e serveEnv) cloudState(t *testing.T, port string) func() map[string]string
 		t.Fatal(err)
 	}
 	hash, _ := recoverykeys.Hash(key)
-	if err := recoverykeys.New(filepath.Join(e.dir, "data")).Create(recoverykeys.Key{ID: "test", Hash: hash}); err != nil {
+	if err := recoverykeys.New(filepath.Join(e.dir, "data"), recoverykeys.Of("srv-1")).Create(recoverykeys.Key{ID: "test", Hash: hash}); err != nil {
 		t.Fatal(err)
 	}
 	body, _ := json.Marshal(map[string]string{"key": key})
@@ -272,5 +272,60 @@ func TestRefusalIsRepeatedInTheLog(t *testing.T) {
 		if code := <-done; code != 0 {
 			t.Errorf("exit code %d, want 0", code)
 		}
+	})
+}
+
+// Connected again by hand, a server may keep the AGENT_ID line of its earlier
+// connection. A key that the old process made under that id while the new
+// certificate came still opens nothing after the restart, and one that the
+// command line makes does.
+func TestKeyOfTheEarlierConnection(t *testing.T) {
+	port := freePort(t)
+	e := newServeEnv(t, map[string]string{"CLOUD_CONNECTED": "true", "AGENT_ID": "srv-0", "WEB_PORT": port,
+		"WEB_LISTEN_ADDR": "127.0.0.1", "WEB_TLS": "off"})
+	newTestHub(t) // makes the certificate of srv-1
+	data, certs := filepath.Join(e.dir, "data"), filepath.Join(e.dir, "certs")
+	old, err := recoverykeys.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, _ := recoverykeys.Hash(old)
+	if err := recoverykeys.New(data, recoverykeys.Of("srv-0")).Create(recoverykeys.Key{ID: "late", Hash: hash}); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "server.env")
+	write(t, file, "CLOUD_CONNECTED=true\nAGENT_ID=srv-0\nAGENT_DATA_DIR="+data+"\nHUB_CERT_DIR="+certs+"\n")
+	var made string
+	signIn := func(key string) int {
+		body, _ := json.Marshal(map[string]string{"key": key})
+		req, err := http.NewRequest("POST", "http://127.0.0.1:"+port+"/api/v1/auth/recover", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Winterflow-Request", "1")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return 0
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}
+	e.serveUntil(t, Agent, nil, func() bool {
+		code := signIn(old)
+		if code == 0 || code == http.StatusServiceUnavailable {
+			return false
+		}
+		if code != http.StatusUnauthorized {
+			t.Errorf("the earlier connection's key = %d, want 401", code)
+		}
+		var out, errs bytes.Buffer
+		if code := recoveryKey(Agent, []string{"--env-file", file}, &out, &errs); code != 0 {
+			t.Fatalf("recovery-key = %d %s", code, &errs)
+		}
+		made = keyRE.FindString(out.String())
+		if code := signIn(made); code != http.StatusOK {
+			t.Errorf("the key made here = %d, want 200", code)
+		}
+		return true
 	})
 }

@@ -34,7 +34,7 @@ func recovery(t *testing.T, p Program, args ...string) (code int, stdout, stderr
 func connectedServer(t *testing.T, path, more string) string {
 	t.Helper()
 	dir := t.TempDir()
-	write(t, path, "CLOUD_CONNECTED=true\nAGENT_DATA_DIR="+dir+"\n"+more)
+	write(t, path, "CLOUD_CONNECTED=true\nAGENT_ID=srv-1\nAGENT_DATA_DIR="+dir+"\n"+more)
 	return dir
 }
 
@@ -50,7 +50,7 @@ func TestRecoveryKeyMakesAKey(t *testing.T) {
 			t.Errorf("the output lacks %q:\n%s", want, out)
 		}
 	}
-	keys, err := recoverykeys.New(dir).List()
+	keys, err := recoverykeys.New(dir, recoverykeys.Of("srv-1")).List()
 	if err != nil || len(keys) != 1 {
 		t.Fatalf("keys = %+v, %v", keys, err)
 	}
@@ -70,7 +70,7 @@ func TestRecoveryKeyListAndDelete(t *testing.T) {
 	if code, out, errs := recovery(t, Winterflow, "list"); code != 0 || !strings.Contains(out, "no recovery keys") {
 		t.Errorf("an empty list: %d\n%s%s", code, out, errs)
 	}
-	store := recoverykeys.New(dir)
+	store := recoverykeys.New(dir, recoverykeys.Of("srv-1"))
 	for _, k := range []recoverykeys.Key{
 		{ID: "used-key-1", Hash: strings.Repeat("a", 64), MadeBy: "a@example.test"},
 		{ID: "free-key-2", Hash: strings.Repeat("b", 64), Label: "phone\x1b[2J\nx", MadeBy: "cli", CreatedAt: time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)},
@@ -131,6 +131,22 @@ func TestRecoveryKeySaysTheUIIsOff(t *testing.T) {
 	}
 }
 
+// A key is made for a server id. Where neither the certificate nor the settings
+// tell it, whatever the environment of the command says, none is made.
+func TestRecoveryKeyWithoutAServerID(t *testing.T) {
+	cleanEnv(t)
+	dir := t.TempDir()
+	write(t, systemEnvFile, "CLOUD_CONNECTED=true\nAGENT_DATA_DIR="+dir+"\n")
+	t.Setenv("AGENT_ID", "srv-of-this-shell")
+	code, out, errs := recovery(t, Winterflow)
+	if code != 1 || out != "" || !strings.Contains(errs, recoverykeys.ErrNoServer.Error()) {
+		t.Errorf("exit code %d\n%s%s", code, out, errs)
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+		t.Errorf("made %v, %v", left, err)
+	}
+}
+
 // Where the keys go, for each way a server has its settings.
 func TestRecoveryKeyFindsTheServer(t *testing.T) {
 	for name, tt := range map[string]struct {
@@ -140,7 +156,7 @@ func TestRecoveryKeyFindsTheServer(t *testing.T) {
 		"the installer's file": {Winterflow, func(t *testing.T) (string, []string) { return connectedServer(t, systemEnvFile, ""), nil }},
 		"the agent's file, without hub.json": {Winterflow, func(t *testing.T) (string, []string) {
 			dir := t.TempDir()
-			write(t, agentEnvFile, "AGENT_DATA_DIR="+dir+"\n")
+			write(t, agentEnvFile, "AGENT_ID=srv-1\nAGENT_DATA_DIR="+dir+"\n")
 			return dir, nil
 		}},
 		"the agent's own program": {Agent, func(t *testing.T) (string, []string) {
@@ -150,11 +166,11 @@ func TestRecoveryKeyFindsTheServer(t *testing.T) {
 		"hub.json": {Winterflow, func(t *testing.T) (string, []string) {
 			dir := t.TempDir()
 			write(t, filepath.Join(dir, "hub.json"), "{}")
-			write(t, systemEnvFile, "AGENT_DATA_DIR="+dir+"\n")
+			write(t, systemEnvFile, "AGENT_ID=srv-1\nAGENT_DATA_DIR="+dir+"\n")
 			return dir, nil
 		}},
 		"no data folder in the settings": {Winterflow, func(t *testing.T) (string, []string) {
-			write(t, systemEnvFile, "CLOUD_CONNECTED=true\n")
+			write(t, systemEnvFile, "CLOUD_CONNECTED=true\nAGENT_ID=srv-1\n")
 			write(t, filepath.Join(serviceDir, "data", "x"), "")
 			return filepath.Join(serviceDir, "data"), nil
 		}},
@@ -166,7 +182,7 @@ func TestRecoveryKeyFindsTheServer(t *testing.T) {
 		"a relative folder in a file named": {Winterflow, func(t *testing.T) (string, []string) {
 			here := t.TempDir()
 			t.Chdir(here)
-			write(t, filepath.Join(here, "my.env"), "CLOUD_CONNECTED=true\nAGENT_DATA_DIR=mine\n")
+			write(t, filepath.Join(here, "my.env"), "CLOUD_CONNECTED=true\nAGENT_ID=srv-1\nAGENT_DATA_DIR=mine\n")
 			write(t, filepath.Join(here, "mine", "x"), "")
 			return filepath.Join(here, "mine"), []string{"--env-file", "my.env"}
 		}},
@@ -184,7 +200,7 @@ func TestRecoveryKeyFindsTheServer(t *testing.T) {
 			if code, _, errs := recovery(t, tt.program, args...); code != 0 {
 				t.Fatalf("exit code %d, %s", code, errs)
 			}
-			if keys, err := recoverykeys.New(dir).List(); err != nil || len(keys) != 1 {
+			if keys, err := recoverykeys.New(dir, recoverykeys.Of("srv-1")).List(); err != nil || len(keys) != 1 {
 				t.Errorf("keys = %+v, %v", keys, err)
 			}
 		})
@@ -317,7 +333,7 @@ func TestRecoveryKeyNamesTheOtherFile(t *testing.T) {
 	if code, _, errs := recovery(t, Winterflow, "--env-file", agentEnvFile); code != 0 {
 		t.Errorf("as told: %d, %s", code, errs)
 	}
-	if keys, err := recoverykeys.New(dir).List(); err != nil || len(keys) != 1 {
+	if keys, err := recoverykeys.New(dir, recoverykeys.Of("srv-1")).List(); err != nil || len(keys) != 1 {
 		t.Errorf("keys = %+v, %v", keys, err)
 	}
 	os.Unsetenv("AGENT_DATA_DIR")
@@ -444,7 +460,7 @@ func TestRecoveryKeyNeverGuessesTheServer(t *testing.T) {
 				t.Errorf("exit code %d, want 1 and %q\n%s%s", code, tt.want, out, errs)
 			}
 			for _, dir := range dirs {
-				if keys, err := recoverykeys.New(dir).List(); err != nil || len(keys) != 0 {
+				if keys, err := recoverykeys.New(dir, recoverykeys.Of("srv-1")).List(); err != nil || len(keys) != 0 {
 					t.Errorf("keys in %s: %+v, %v", dir, keys, err)
 				}
 			}

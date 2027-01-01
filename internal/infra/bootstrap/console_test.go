@@ -38,7 +38,7 @@ func testConsole(t *testing.T, serverID string) (ConsoleInput, string) {
 	t.Setenv("AGENT_DATA_DIR", data)
 	t.Setenv("HUB_CERT_DIR", t.TempDir())
 	return ConsoleInput{
-		Cfg: config.NewServerConfig("connected"), ServerID: serverID, Keys: recoverykeys.New(data),
+		Cfg: config.NewServerConfig("connected"), ServerID: serverID, Keys: recoverykeys.New(data, recoverykeys.Of(serverID)),
 		Vars: func() (sharedvars.Snapshot, error) { return sharedvars.Snapshot{}, nil },
 		Log:  logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error"}),
 	}, filepath.Join(data, ConsoleDBFile)

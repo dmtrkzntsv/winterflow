@@ -21,7 +21,6 @@ import (
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/usecase/sharedvars"
 	"winterflow/internal/infra/bootstrap"
-	"winterflow/internal/infra/recoverykeys"
 	"winterflow/internal/infra/transport/bus"
 	"winterflow/internal/infra/transport/grpc/proto"
 	membus "winterflow/internal/infra/transport/mem/bus"
@@ -349,7 +348,7 @@ func (c *console) wire(ctx context.Context, serverID string) (err error) {
 		return err
 	}
 	deps, err := bootstrap.BootstrapConsole(ctx, bus.Bus(b), bootstrap.ConsoleInput{
-		Cfg: c.cfg, ServerID: serverID, Keys: recoverykeys.New(c.cfg.GetAgentDataDir()), CloudState: c.cloud, Log: c.log,
+		Cfg: c.cfg, ServerID: serverID, Keys: c.rt.RecoveryKeys, CloudState: c.cloud, Log: c.log,
 		Vars: func() (sharedvars.Snapshot, error) {
 			in, err := c.rt.Orchestrator.SharedSnapshot()
 			return sharedvars.SnapshotOf(serverID, in), err

@@ -52,7 +52,7 @@ func noSessions() (map[string]bool, error) { return nil, nil }
 
 func TestNoFileIsNoKeys(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
-	s := New(dir)
+	s := New(dir, Of("srv-1"))
 	if keys := list(t, s); len(keys) != 0 {
 		t.Fatalf("keys: %d", len(keys))
 	}
@@ -78,7 +78,7 @@ func TestNoFileIsNoKeys(t *testing.T) {
 }
 
 func TestCreate(t *testing.T) {
-	s := New(t.TempDir())
+	s := New(t.TempDir(), Of("srv-1"))
 	used := time.Now()
 	in := Key{ID: "a", Label: "phone", Hash: hashOf(0), MadeBy: "someone", Gen: "chosen", UsedAt: &used, HeldAt: &used}
 	if err := s.Create(in); err != nil {
@@ -115,7 +115,7 @@ func TestCreate(t *testing.T) {
 }
 
 func TestKeyOpensOnce(t *testing.T) {
-	s := New(t.TempDir())
+	s := New(t.TempDir(), Of("srv-1"))
 	add(t, s, 0)
 	add(t, s, 1)
 	k, left, err := open(s, 0)
@@ -138,15 +138,15 @@ func TestKeyOpensOnce(t *testing.T) {
 
 func TestTwoSignInsOneKey(t *testing.T) {
 	dir := t.TempDir()
-	add(t, New(dir), 0)
-	add(t, New(dir), 1)
+	add(t, New(dir, Of("srv-1")), 0)
+	add(t, New(dir, Of("srv-1")), 1)
 	var wg sync.WaitGroup
 	errs := make([]error, 8)
 	for i := range errs {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, _, errs[i] = open(New(dir), 0)
+			_, _, errs[i] = open(New(dir, Of("srv-1")), 0)
 		}()
 	}
 	wg.Wait()
@@ -165,7 +165,7 @@ func TestTwoSignInsOneKey(t *testing.T) {
 }
 
 func TestLastKeyStaysUsableUntilAnotherExists(t *testing.T) {
-	s := New(t.TempDir())
+	s := New(t.TempDir(), Of("srv-1"))
 	add(t, s, 0)
 	first, left, err := open(s, 0)
 	if err != nil || left != 1 {
@@ -203,7 +203,7 @@ func TestLastKeyStaysUsableUntilAnotherExists(t *testing.T) {
 }
 
 func TestUsedKeysDoNotCount(t *testing.T) {
-	s := New(t.TempDir())
+	s := New(t.TempDir(), Of("srv-1"))
 	for n := range MaxUsable {
 		add(t, s, n)
 	}
@@ -227,7 +227,7 @@ func TestUsedKeysDoNotCount(t *testing.T) {
 
 func TestDeleteRacesUse(t *testing.T) {
 	dir := t.TempDir()
-	server, cli := New(dir), New(dir)
+	server, cli := New(dir, Of("srv-1")), New(dir, Of("srv-1"))
 	add(t, server, 0)
 	add(t, server, 1)
 	in, deleted := make(chan string), make(chan error, 1)
@@ -260,7 +260,7 @@ func TestDeleteRacesUse(t *testing.T) {
 }
 
 func TestRecreatedIDIsAnotherKey(t *testing.T) {
-	s := New(t.TempDir())
+	s := New(t.TempDir(), Of("srv-1"))
 	add(t, s, 0)
 	old := list(t, s)[0].Gen
 	if !exists(t, s, old) {
@@ -278,7 +278,7 @@ func TestRecreatedIDIsAnotherKey(t *testing.T) {
 }
 
 func TestFailedSessionKeepsOrWastesKey(t *testing.T) {
-	s := New(t.TempDir())
+	s := New(t.TempDir(), Of("srv-1"))
 	add(t, s, 0)
 	add(t, s, 1)
 	boom := errors.New("no session")
@@ -301,7 +301,7 @@ func TestFailedSessionKeepsOrWastesKey(t *testing.T) {
 
 // Whoever left while the file was busy gets no session, so their key stays.
 func TestAbandonedUseKeepsTheKey(t *testing.T) {
-	s := New(t.TempDir())
+	s := New(t.TempDir(), Of("srv-1"))
 	add(t, s, 0)
 	add(t, s, 1)
 	release := hold(t, s.lockPath)
@@ -324,7 +324,7 @@ func TestAbandonedUseKeepsTheKey(t *testing.T) {
 
 func TestOtherProcessSeesChange(t *testing.T) {
 	dir := t.TempDir()
-	server, cli := New(dir), New(dir)
+	server, cli := New(dir, Of("srv-1")), New(dir, Of("srv-1"))
 	add(t, cli, 0)
 	gen := list(t, server)[0].Gen
 	if !exists(t, server, gen) {
@@ -349,7 +349,7 @@ func TestOtherProcessSeesChange(t *testing.T) {
 }
 
 func TestUsable(t *testing.T) {
-	s := New(t.TempDir())
+	s := New(t.TempDir(), Of("srv-1"))
 	want := func(want bool, when string) {
 		t.Helper()
 		if got, err := s.Usable(); err != nil || got != want {
@@ -373,7 +373,7 @@ func TestUsable(t *testing.T) {
 // Exists runs on every signed-in request: nothing but a stat, and no lock,
 // while the file is the same.
 func TestExistsIsCached(t *testing.T) {
-	s := New(t.TempDir())
+	s := New(t.TempDir(), Of("srv-1"))
 	add(t, s, 0)
 	gen := list(t, s)[0].Gen
 	s.now = func() time.Time { return time.Now().Add(settled) }
@@ -388,7 +388,7 @@ func TestExistsIsCached(t *testing.T) {
 // Two files written within one tick of the clock can have the same size, time
 // and inode, so a file that new is read again each time.
 func TestExistsReadsANewFileAgain(t *testing.T) {
-	s := New(t.TempDir())
+	s := New(t.TempDir(), Of("srv-1"))
 	add(t, s, 0)
 	old := list(t, s)[0].Gen
 	before, err := os.Stat(s.path)
@@ -421,7 +421,7 @@ func TestExistsReadsANewFileAgain(t *testing.T) {
 func TestClearRemovesWhatACrashLeft(t *testing.T) {
 	for _, withFile := range []bool{true, false} {
 		dir := t.TempDir()
-		s := New(dir)
+		s := New(dir, Of("srv-1"))
 		if withFile {
 			add(t, s, 0)
 		}
@@ -464,7 +464,7 @@ func hold(t *testing.T, path string) (release func()) {
 }
 
 func TestLockWaitIsBounded(t *testing.T) {
-	s := New(t.TempDir())
+	s := New(t.TempDir(), Of("srv-1"))
 	add(t, s, 0)
 	s.wait = 50 * time.Millisecond
 	release := hold(t, s.lockPath)
@@ -485,7 +485,7 @@ func TestLockWaitIsBounded(t *testing.T) {
 }
 
 func TestForget(t *testing.T) {
-	s := New(t.TempDir())
+	s := New(t.TempDir(), Of("srv-1"))
 	for n := range 3 {
 		add(t, s, n)
 	}
@@ -500,7 +500,7 @@ func TestForget(t *testing.T) {
 	}
 	// No sign-in can come between reading the sessions and forgetting.
 	err := s.Forget(func() (map[string]bool, error) {
-		other := New(filepath.Dir(s.path))
+		other := New(filepath.Dir(s.path), Of("srv-1"))
 		other.wait = 20 * time.Millisecond
 		if _, _, err := open(other, 2); !errors.Is(err, ErrBusy) {
 			t.Errorf("signed in meanwhile: %v", err)
@@ -532,7 +532,7 @@ func TestBrokenFileIsAnError(t *testing.T) {
 		"a folder":   "",
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := New(t.TempDir())
+			s := New(t.TempDir(), Of("srv-1"))
 			add(t, s, 1)
 			exists(t, s, "g") // something is cached
 			if name == "a folder" {
@@ -590,7 +590,7 @@ func TestNothingPlantedIsFollowed(t *testing.T) {
 		func(p string) error { return syscall.Mkfifo(p, 0o600) },
 	} {
 		for _, name := range []string{"recovery-keys.json", "recovery-keys.lock"} {
-			s := New(t.TempDir())
+			s := New(t.TempDir(), Of("srv-1"))
 			if err := plant(filepath.Join(filepath.Dir(s.path), name)); err != nil {
 				t.Fatal(err)
 			}
@@ -604,7 +604,7 @@ func TestNothingPlantedIsFollowed(t *testing.T) {
 		}
 	}
 	// Temporary files are made new, under names of their own.
-	s := New(t.TempDir())
+	s := New(t.TempDir(), Of("srv-1"))
 	add(t, s, 0)
 	entries, err := os.ReadDir(filepath.Dir(s.path))
 	if err != nil || len(entries) != 2 {
@@ -621,7 +621,7 @@ func TestFileModeAndOwner(t *testing.T) {
 			root = false // a root that may not give files away
 		}
 	}
-	s := New(dir)
+	s := New(dir, Of("srv-1"))
 	add(t, s, 0)
 	add(t, s, 1)
 	for _, path := range []string{s.path, s.lockPath} {
@@ -647,4 +647,82 @@ func TestFileModeAndOwner(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A key belongs to the server id it was made under. Under another one, or
+// without one, it is not there; but it stays in the file, which a process from
+// before the server was connected again may still use.
+func TestKeysOfAnotherServerID(t *testing.T) {
+	dir := t.TempDir()
+	before, after := New(dir, Of("srv-1")), New(dir, Of("srv-2"))
+	for n := range MaxUsable {
+		add(t, before, n)
+	}
+	old, _, err := open(before, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nothing := func(when string) {
+		t.Helper()
+		if keys := list(t, after); len(keys) != 0 {
+			t.Errorf("%s: %d keys are listed", when, len(keys))
+		}
+		if ok, err := after.Usable(); ok || err != nil {
+			t.Errorf("%s: usable = %v, %v", when, ok, err)
+		}
+		if exists(t, after, old.Gen) {
+			t.Errorf("%s: its sessions live on", when)
+		}
+		if _, _, err := open(after, 1); !errors.Is(err, ErrNoKey) {
+			t.Errorf("%s: use = %v", when, err)
+		}
+		if err := after.Delete("k1"); !errors.Is(err, ErrNoID) {
+			t.Errorf("%s: delete = %v", when, err)
+		}
+	}
+	nothing("another id")
+
+	// Neither their number, ids and hashes nor the last one's use concern it.
+	add(t, after, 1)
+	if k, left, err := open(after, 1); err != nil || left != 1 || k.HeldAt == nil || k.UsedAt != nil {
+		t.Errorf("the only key of its own: %+v, %d, %v", k, left, err)
+	}
+	if err := after.Forget(noSessions); err != nil {
+		t.Fatal(err)
+	}
+	if err := after.Delete("k1"); err != nil {
+		t.Errorf("delete = %v", err)
+	}
+	if got := len(list(t, before)); got != MaxUsable || !exists(t, before, old.Gen) {
+		t.Errorf("the earlier id has %d keys left, its session: %v", got, exists(t, before, old.Gen))
+	}
+
+	// A key that names no server.
+	raw, err := os.ReadFile(before.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stripped := strings.ReplaceAll(string(raw), `"server_id":"srv-1"`, `"server_id":""`)
+	if stripped == string(raw) {
+		t.Fatal("the file names no server")
+	}
+	if err := os.WriteFile(before.path, []byte(stripped), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nothing("no id")
+
+	// Nor does a server whose id isn't known have any, and it gets none.
+	unknown := New(dir, Of(""))
+	if ok, err := unknown.Usable(); ok || err != nil || exists(t, unknown, old.Gen) {
+		t.Errorf("no id anywhere: usable = %v, %v", ok, err)
+	}
+	if _, _, err := open(unknown, 1); !errors.Is(err, ErrNoKey) {
+		t.Errorf("no id anywhere: use = %v", err)
+	}
+	if err := unknown.Create(Key{ID: "x", Hash: hashOf(99)}); !errors.Is(err, ErrNoServer) {
+		t.Errorf("create = %v", err)
+	}
+	if keys := list(t, unknown); len(keys) != 0 {
+		t.Errorf("no id anywhere: %d keys are listed", len(keys))
+	}
 }

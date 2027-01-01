@@ -59,6 +59,9 @@ type options struct {
 	dataDir string
 	// newKey makes a new agent.key; yes does it without asking.
 	newKey, yes bool
+	// reenroll goes on although the server is enrolled. What is there stays in
+	// use until the new certificate is renamed over the old one.
+	reenroll bool
 	// connected: see Command.
 	connected bool
 	// in is where the answer to a question is read, if it is a terminal.
@@ -107,6 +110,7 @@ func Parse(args []string, fromSettings bool, stderr io.Writer) (Command, error) 
 	fs.StringVar(&c.DataDir, "data-dir", "", "the agent's data directory (AGENT_DATA_DIR), receiving hub.json"+folder)
 	fs.StringVar(&c.o.envOut, "env-out", "", "file receiving the agent's environment lines"+envOut)
 	fs.StringVar(&c.o.hostname, "hostname", host, "name shown next to the code")
+	fs.BoolVar(&c.o.reenroll, "reenroll", false, "connect a server again that was removed in Winterflow: once the code is entered it gets a new certificate, and its recovery keys and the sign-ins to its local UI are removed; agent.key stays")
 	fs.BoolVar(&c.o.newKey, "new-key", false, "make a new agent.key: the secrets stored on this server can't be read any more; the old key is kept as agent.key.old-<time>")
 	fs.BoolVar(&c.o.yes, "yes", false, "don't ask before --new-key makes the new key")
 	err := fs.Parse(args)
@@ -179,13 +183,13 @@ func run(ctx context.Context, o options) (int, error) {
 		if err := fsutil.Absent(certPath); err != nil {
 			return ExitError, err
 		}
-	case errors.Is(err, cert.ErrDamaged) && o.connected:
-		return ExitError, fmt.Errorf("%s is damaged, so this server can't be identified any more. To get a new certificate, rename that file to agent.crt.old, remove the server in Winterflow and run this again. The apps and the key stay.", certPath)
+	case errors.Is(err, cert.ErrDamaged) && o.connected && !o.reenroll:
+		return ExitError, fmt.Errorf("%s is damaged, so this server can't be identified any more. To get a new certificate, remove the server in Winterflow and run this again with --reenroll. The apps and the key stay.", certPath)
 	case errors.Is(err, cert.ErrDamaged): // nobody knows this server by it
 	case err != nil:
 		return ExitError, err
-	case !selfSigned:
-		fmt.Fprintf(o.out, "Already enrolled (%s exists); nothing changed.\n", certPath)
+	case !selfSigned && !o.reenroll:
+		fmt.Fprintf(o.out, "Already enrolled (%s exists); nothing changed.\nIf this server was removed in Winterflow, run this again with --reenroll to connect it again.\n", certPath)
 		return ExitAlreadyEnrolled, nil
 	}
 	key, err := chooseKey(ctx, o)
@@ -196,8 +200,10 @@ func run(ctx context.Context, o options) (int, error) {
 	if err := checkFolders(o); err != nil {
 		return ExitError, err
 	}
-	if err := key.putBack(o); err != nil {
-		return ExitError, err
+	if !o.reenroll { // else the key in use stays until the certificate goes too
+		if err := key.putBack(o); err != nil {
+			return ExitError, err
+		}
 	}
 	csr, err := key.request(o.hostname)
 	if err != nil {
@@ -324,7 +330,10 @@ func checkFolders(o options) error {
 			return err
 		}
 	}
-	return fsutil.CheckWritable(o.certDir)
+	if err := fsutil.CheckWritable(o.certDir); err != nil {
+		return err
+	}
+	return recoverykeys.New(o.dataDir, recoverykeys.Of("")).CheckClear()
 }
 
 func store(o options, st statusResult, key agentKey) error {
@@ -332,6 +341,9 @@ func store(o options, st statusResult, key agentKey) error {
 		return errors.New("the server returned an incomplete certificate")
 	}
 	keyPEM := key.fresh
+	if keyPEM == nil && o.reenroll && key.kept != nil {
+		keyPEM = key.kept.pem // put back below
+	}
 	if keyPEM == nil {
 		var err error
 		if keyPEM, err = os.ReadFile(key.path); err != nil {
@@ -359,9 +371,21 @@ func store(o options, st statusResult, key agentKey) error {
 	// What opened the server for the people of an earlier connection goes
 	// before anything of the new one is there, wherever a crash cuts this. Not
 	// earlier: until the code is entered the old connection is the only one.
-	if err := forgetLocalUI(o.dataDir); err != nil {
-		return fmt.Errorf("the recovery keys and the local UI's database of an earlier connection can't be removed, so this server was not connected: %w. Remove recovery-keys.json and console.sqlite from %s yourself, remove the server in Winterflow and run this again", err, o.dataDir)
+	switch err := forgetLocalUI(o.dataDir); {
+	case errors.Is(err, recoverykeys.ErrBusy):
+		return errors.New("the recovery keys of an earlier connection are in use by another program, so they can't be removed and this server was not connected. Wait a moment, remove the server in Winterflow and run this again")
+	case err != nil:
+		return fmt.Errorf("the recovery keys and the local UI's database of an earlier connection can't be removed, so this server was not connected: %s. Remove recovery-keys.json and console.sqlite from %s yourself, remove the server in Winterflow and run this again", strings.TrimSuffix(err.Error(), "."), o.dataDir)
 	}
+	err = storeNew(o, st, key, host, port)
+	if err != nil && o.reenroll { // the old certificate would stop a plain run
+		err = fmt.Errorf("%w. This server was not connected. Remove it in Winterflow and run this again with --reenroll", err)
+	}
+	return err
+}
+
+// storeNew writes what belongs to the new connection.
+func storeNew(o options, st statusResult, key agentKey, host, port string) error {
 	if err := writeFile(filepath.Join(o.certDir, "ca.crt"), []byte(st.CACertificate), 0o644); err != nil {
 		return err
 	}
@@ -377,6 +401,11 @@ func store(o options, st statusResult, key agentKey) error {
 	if err := grpcagent.NewHubStore(o.dataDir).Reset(host, port, st.HubFingerprints); err != nil {
 		return err
 	}
+	if o.reenroll {
+		if err := key.putBack(o); err != nil {
+			return err
+		}
+	}
 	if key.fresh != nil {
 		if err := installKey(key.path, key.fresh, o.newKey, time.Now()); err != nil {
 			return err
@@ -389,7 +418,7 @@ func store(o options, st statusResult, key agentKey) error {
 // forgetLocalUI removes the recovery keys, without which no session opens
 // anything, and then the local UI's database, which is only an index.
 func forgetLocalUI(dataDir string) error {
-	if err := recoverykeys.New(dataDir).Clear(); err != nil {
+	if err := recoverykeys.New(dataDir, recoverykeys.Of("")).Clear(); err != nil {
 		return err
 	}
 	return bootstrap.RemoveConsoleDB(dataDir)

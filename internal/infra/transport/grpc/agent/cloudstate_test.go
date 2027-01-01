@@ -225,3 +225,23 @@ func TestOffUntilTheFilesAreThere(t *testing.T) {
 		t.Errorf("state = %+v", got)
 	}
 }
+
+// A removed server and one refused by mistake need different things, and the
+// text says both.
+func TestRefusedReasonSaysWhatToDo(t *testing.T) {
+	for _, want := range []string{"mistake, restart", "removed", "winterflow connect --reenroll", "then restart"} {
+		if !strings.Contains(RefusedReason, want) {
+			t.Errorf("%q is not in: %s", want, RefusedReason)
+		}
+	}
+}
+
+// No id was known at the start, and the certificate came later, as from a disk
+// that was mounted late: nobody connected the server again.
+func TestCertificateThatCameLate(t *testing.T) {
+	_, _, _, _, _, _ = identified(t)
+	got := identityProblem(config.NewServerConfig("connected"), "")
+	if !strings.Contains(got, "not there when Winterflow started") || !strings.Contains(got, "Restart the Winterflow service") || strings.Contains(got, "again") {
+		t.Errorf("reason = %q", got)
+	}
+}

@@ -97,7 +97,7 @@ func recoveryKey(p Program, args []string, stdout, stderr io.Writer) int {
 	}
 	cfg, err := recoveryConfig(p, files)
 	if err == nil {
-		err = run(cfg, recoverykeys.New(cfg.GetAgentDataDir()))
+		err = run(cfg, recoverykeys.New(cfg.GetAgentDataDir(), appagent.KeyOwner(cfg)))
 	}
 	switch {
 	case err == nil:
@@ -221,7 +221,8 @@ func (s *settings) applyForKeys(here string) error {
 	}
 	s.apply(values)
 	// Where the local UI answers is the file's to say, too.
-	for _, name := range []string{"WEB_PORT", "API_PORT", "WEB_LISTEN_ADDR", "API_LISTEN_ADDR", "WEB_TLS"} {
+	// So is the server's id, which the service takes from there too.
+	for _, name := range []string{"AGENT_ID", "WEB_PORT", "API_PORT", "WEB_LISTEN_ADDR", "API_LISTEN_ADDR", "WEB_TLS"} {
 		_ = os.Setenv(name, s.env[name])
 	}
 	return nil

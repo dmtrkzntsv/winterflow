@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -32,7 +33,7 @@ func TestKeySessionsWithABusyDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys := recoverykeys.New(t.TempDir())
+	keys := recoverykeys.New(t.TempDir(), recoverykeys.Of("srv-1"))
 	s := &KeySessions{tokens: authn.New(repo, nil), keys: keys, userID: user.ID, log: dbtest.Log}
 	hash := func(c string) string { return strings.Repeat(c, 64) }
 	add := func(c string) {
@@ -152,6 +153,53 @@ func TestFirstLabel(t *testing.T) {
 	for host, want := range map[string]string{"box": "box", "box.example.test": "box", "": ""} {
 		if got := firstLabel(host); got != want {
 			t.Errorf("%q = %q, want %q", host, got, want)
+		}
+	}
+}
+
+// A session from a key that was made under another server id opens nothing,
+// even where the key and the session's row are still there.
+func TestSessionOfAnotherServerIDsKey(t *testing.T) {
+	in, _ := testConsole(t, "srv-1")
+	deps, _ := startConsole(t, in)
+	ctx := context.Background()
+	hash := strings.Repeat("a", 64)
+	if err := in.Keys.Create(recoverykeys.Key{ID: "a", Hash: hash}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _, err := deps.Console.Sessions.SignIn(ctx, hash, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := deps.Console.Sessions
+	if _, err := s.Authenticate(ctx, raw); err != nil {
+		t.Fatal(err)
+	}
+	s = &KeySessions{tokens: s.tokens, userID: s.userID, log: s.log} // nothing but the id differs
+	s.keys = recoverykeys.New(in.Cfg.GetAgentDataDir(), recoverykeys.Of("srv-2"))
+	if _, err := s.Authenticate(ctx, raw); !errors.Is(err, model.ErrUnauthorized) {
+		t.Errorf("authenticate = %v, want unauthorized", err)
+	}
+}
+
+// The database holds sessions: one that is readable for all, as SQLite makes it
+// when it opens a removed one again, is closed.
+func TestConsoleDBModeIsCorrected(t *testing.T) {
+	in, path := testConsole(t, "srv-1")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	startConsole(t, in)
+	for _, suffix := range []string{"", "-wal"} {
+		fi, err := os.Stat(path + suffix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Errorf("mode of %s = %v", suffix, fi.Mode())
 		}
 	}
 }

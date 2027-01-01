@@ -20,7 +20,7 @@ const identityLook = 30 * time.Second
 
 const (
 	// RefusedReason is CloudState's after ErrRevoked.
-	RefusedReason = "Winterflow cloud no longer accepts this server: it was removed there, or it has a newer certificate. Its apps and backups go on working. To use it with the cloud again, connect it again and restart the Winterflow service."
+	RefusedReason = "Winterflow cloud no longer accepts this server. Its apps and backups go on working. If this is a mistake, restart the Winterflow service to try again. If the server was removed in the cloud, run winterflow connect --reenroll on it (or the agent installer with --reenroll), then restart the Winterflow service."
 
 	connectAgain = " Connect the server to Winterflow cloud again and restart the Winterflow service."
 )
@@ -66,6 +66,9 @@ func identityProblem(cfg *config.ServerConfig, serverID string) string {
 	ca, err := os.ReadFile(cfg.GetAgentCACertPath())
 	if err != nil || !x509.NewCertPool().AppendCertsFromPEM(ca) {
 		return "The certificate that Winterflow cloud is recognized by, ca.crt, is missing, can't be read or is damaged, so this server can't connect to it. Put the file back."
+	}
+	if serverID == "" {
+		return "This server's certificate was not there when Winterflow started, maybe because its disk was mounted late. Restart the Winterflow service to connect."
 	}
 	if strings.TrimSpace(pair.Leaf.Subject.CommonName) != serverID {
 		return "This server was connected to Winterflow cloud again. Restart the Winterflow service to use the new connection. If this stays after the restart, AGENT_ID in its settings file is an earlier one and has to go."

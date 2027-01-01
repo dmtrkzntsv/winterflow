@@ -5,6 +5,7 @@ import (
 	"encoding/pem"
 	"os"
 	"strings"
+	"sync"
 
 	"winterflow/pkg/config"
 )
@@ -20,13 +21,35 @@ func ConnectedServerID(cfg *config.ServerConfig) string {
 	return certCommonName(cfg.GetAgentCertPath())
 }
 
+// KeyOwner answers the server id that recovery keys are made and accepted
+// under, "" while none is known. The first one known stays for good: what a
+// process makes after the server was connected again is still for the earlier
+// connection. Unlike in ConnectedServerID the certificate goes first, since an
+// AGENT_ID line can be a leftover of the earlier one.
+func KeyOwner(cfg *config.ServerConfig) func() string {
+	var mu sync.Mutex
+	var id string
+	owner := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		if id == "" {
+			id = certCommonName(cfg.GetAgentCertPath())
+		}
+		if id == "" {
+			id = strings.TrimSpace(os.Getenv("AGENT_ID"))
+		}
+		return id
+	}
+	owner()
+	return owner
+}
+
 // SameConnection answers what says whether the certificate is still the one of
-// the server id known now. Without a readable certificate it may be.
-func SameConnection(cfg *config.ServerConfig) func() bool {
-	id := ConnectedServerID(cfg)
+// the server id that owner answers. Without a readable certificate it may be.
+func SameConnection(cfg *config.ServerConfig, owner func() string) func() bool {
 	return func() bool {
 		name := certCommonName(cfg.GetAgentCertPath())
-		return name == "" || name == id
+		return name == "" || name == owner()
 	}
 }
 

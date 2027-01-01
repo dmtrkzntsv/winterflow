@@ -35,6 +35,10 @@ type Runtime struct {
 	// Board holds the agent's settings problems; everything that reports
 	// one gets this board.
 	Board *agentsettings.Board
+	// RecoveryKeys are this server's, nil when it isn't connected to the
+	// cloud. Whoever reads or writes them in this process uses this store: it
+	// stays with the server id of the process's start.
+	RecoveryKeys *recoverykeys.Store
 
 	cfg      *config.ServerConfig
 	log      *logger.Logger
@@ -119,9 +123,12 @@ func New(ctx context.Context, cfg *config.ServerConfig, sink appagent.EventSink,
 	// Keys are for the local UI of a connected server; elsewhere people sign in
 	// with an account.
 	var recovery *appagent.RecoveryService
+	var keys *recoverykeys.Store
 	if cfg.IsConnected() {
-		recovery = appagent.NewRecoveryService(recoverykeys.New(cfg.GetAgentDataDir()))
-		recovery.SetCurrent(appagent.SameConnection(cfg))
+		owner := appagent.KeyOwner(cfg)
+		keys = recoverykeys.New(cfg.GetAgentDataDir(), owner)
+		recovery = appagent.NewRecoveryService(keys)
+		recovery.SetCurrent(appagent.SameConnection(cfg, owner))
 		dispatcher.SetRecovery(recovery)
 	}
 	// An apps folder that is back (its disk mounted late) is read again by
@@ -134,7 +141,7 @@ func New(ctx context.Context, cfg *config.ServerConfig, sink appagent.EventSink,
 	return &Runtime{
 		Dispatcher: dispatcher, Orchestrator: orchestrator, Board: board,
 		cfg: cfg, log: log, sink: sink,
-		ingress: ingressManager, backups: backups, status: status, settings: settings, tunnel: tunnel, recovery: recovery,
+		ingress: ingressManager, backups: backups, status: status, settings: settings, tunnel: tunnel, recovery: recovery, RecoveryKeys: keys,
 		announce:       make(chan struct{}, 1),
 		ingressAtStart: ingressManager.Status().Running,
 	}

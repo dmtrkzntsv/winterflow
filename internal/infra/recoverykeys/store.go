@@ -40,12 +40,13 @@ const (
 )
 
 var (
-	ErrNoKey   = errors.New("This recovery key does not exist or was already used.")
-	ErrTooMany = errors.New("This server already has 20 unused recovery keys. Delete one first.")
-	ErrExists  = errors.New("This recovery key was already added.")
-	ErrIDTaken = errors.New("This server already has another recovery key with the same id. Make a new one.")
-	ErrNoID    = errors.New("This server has no recovery key with this id.")
-	ErrBusy    = errors.New("The recovery keys are in use. Try again in a moment.")
+	ErrNoKey    = errors.New("This recovery key does not exist or was already used.")
+	ErrTooMany  = errors.New("This server already has 20 unused recovery keys. Delete one first.")
+	ErrExists   = errors.New("This recovery key was already added.")
+	ErrIDTaken  = errors.New("This server already has another recovery key with the same id. Make a new one.")
+	ErrNoID     = errors.New("This server has no recovery key with this id.")
+	ErrBusy     = errors.New("The recovery keys are in use. Try again in a moment.")
+	ErrNoServer = errors.New("This server's id is not known, because its certificate is missing or damaged. Without it a recovery key opens nothing.")
 
 	// errDamaged never says what was read: it could be anything root was led to.
 	errDamaged = errors.New("The recovery key file is damaged.")
@@ -59,6 +60,10 @@ type Key struct {
 	Label  string `json:"label"`
 	Hash   string `json:"hash"`
 	MadeBy string `json:"made_by"`
+	// ServerID is the id the server had when the key was made, set by Create.
+	// Under another one, as after the server was connected again, the key
+	// opens nothing and is not shown.
+	ServerID string `json:"server_id"`
 	// Gen is made by Create and is what sessions carry, so that a key made
 	// again under the same id revives none.
 	Gen       string    `json:"gen"`
@@ -70,15 +75,22 @@ type Key struct {
 	HeldAt *time.Time `json:"held_at,omitempty"`
 }
 
+// of reports whether it is a key of the server with that id.
+func (k Key) of(serverID string) bool { return serverID != "" && k.ServerID == serverID }
+
 type file struct {
 	Keys []Key `json:"keys"`
 }
 
-// Store is the keys of one server. The agent's process and the command line
-// each have their own on the same folder.
+// Store is the keys of one server id. The agent's process and the command line
+// each have their own on the same folder. The file may hold keys of an earlier
+// id too. To everything but Clear these are not there, but they are kept: a
+// process from before the server was connected again may still use them, and the
+// other way round its changes must not cost the new id its keys.
 type Store struct {
 	path     string
 	lockPath string
+	serverID func() string
 	wait     time.Duration
 	now      func() time.Time
 
@@ -110,11 +122,16 @@ func stampOf(fi fs.FileInfo) stamp {
 	return s
 }
 
-// New is the store in the agent's data folder. It touches nothing yet.
-func New(dataDir string) *Store {
+// Of is the id of a server that is known, for New.
+func Of(serverID string) func() string { return func() string { return serverID } }
+
+// New is the store in the agent's data folder for the keys of the server with
+// the id that serverID answers, "" while it isn't known. It touches nothing yet.
+func New(dataDir string, serverID func() string) *Store {
 	return &Store{
 		path:     filepath.Join(dataDir, fileName),
 		lockPath: filepath.Join(dataDir, lockName),
+		serverID: serverID,
 		wait:     lockWait,
 		now:      time.Now,
 	}
@@ -122,20 +139,25 @@ func New(dataDir string) *Store {
 
 // List answers every key, used ones included, in the order they were made.
 func (s *Store) List() ([]Key, error) {
+	id := s.serverID()
 	var keys []Key
 	err := s.locked(func() (err error) {
 		keys, _, err = s.read()
+		keys = slices.DeleteFunc(keys, func(k Key) bool { return !k.of(id) })
 		return err
 	})
 	return keys, err
 }
 
-// Create adds a key from its id, label, hash and maker. Its Gen is made here
-// and it is unused, whatever k says. The same id and hash again changes
+// Create adds a key from its id, label, hash and maker. Its Gen and ServerID are
+// set here and it is unused, whatever k says. The same id and hash again changes
 // nothing and is no error: the caller did not hear of the first time.
 func (s *Store) Create(k Key) error {
 	if k.ID == "" || !isHash(k.Hash) {
 		return errInvalid
+	}
+	if k.ServerID = s.serverID(); k.ServerID == "" {
+		return ErrNoServer
 	}
 	gen := make([]byte, 16)
 	if _, err := rand.Read(gen); err != nil {
@@ -161,6 +183,8 @@ func (s *Store) Create(k Key) error {
 	for i := range keys {
 		old := &keys[i]
 		switch {
+		case !old.of(k.ServerID):
+			continue
 		case old.ID == k.ID && old.Hash == k.Hash:
 			return nil
 		case old.ID == k.ID:
@@ -191,14 +215,14 @@ func (s *Store) Create(k Key) error {
 
 // Delete removes a key, which ends its sessions. ErrNoID when there is none.
 func (s *Store) Delete(id string) error {
-	found := false
+	found, server := false, s.serverID()
 	err := s.locked(func() error {
 		keys, _, err := s.read()
 		if err != nil {
 			return err
 		}
 		n := len(keys)
-		keys = slices.DeleteFunc(keys, func(k Key) bool { return k.ID == id })
+		keys = slices.DeleteFunc(keys, func(k Key) bool { return k.ID == id && k.of(server) })
 		if found = len(keys) < n; !found {
 			return nil
 		}
@@ -210,19 +234,35 @@ func (s *Store) Delete(id string) error {
 	return err
 }
 
-// Clear removes every key, and the temporary files a crash left. It reads
-// nothing, so a damaged file goes too.
+// empty reports whether there is nothing to remove.
+func (s *Store) empty() (bool, error) {
+	_, err := os.Lstat(s.path)
+	if !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	temps, err := tempFiles(filepath.Dir(s.path))
+	return len(temps) == 0, err
+}
+
+// CheckClear reports whether Clear could take the lock now.
+func (s *Store) CheckClear() error {
+	if empty, err := s.empty(); empty || err != nil {
+		return err
+	}
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	unlock()
+	return nil
+}
+
+// Clear removes every key, those of other server ids too, and the temporary
+// files a crash left. It reads nothing, so a damaged file goes too.
 func (s *Store) Clear() error {
 	dir := filepath.Dir(s.path)
 	// Asked first, so that nothing is made where there is nothing to remove.
-	_, err := os.Lstat(s.path)
-	if errors.Is(err, fs.ErrNotExist) {
-		var temps []string
-		if temps, err = tempFiles(dir); err == nil && len(temps) == 0 {
-			return nil
-		}
-	}
-	if err != nil {
+	if empty, err := s.empty(); empty || err != nil {
 		return err
 	}
 	unlock, err := s.lock()
@@ -266,7 +306,7 @@ func tempFiles(dir string) ([]string, error) {
 // session runs under the lock that every reader and writer of the keys waits
 // for: it must be short and must not call the store.
 func (s *Store) Use(ctx context.Context, hash string, session func(k Key) error) (left int, err error) {
-	ran := false
+	ran, server := false, s.serverID()
 	err = s.locked(func() error {
 		ran = true
 		keys, _, rerr := s.read()
@@ -275,6 +315,9 @@ func (s *Store) Use(ctx context.Context, hash string, session func(k Key) error)
 		}
 		at, others := -1, 0
 		for i, k := range keys {
+			if !k.of(server) {
+				continue
+			}
 			// Every hash is compared, in constant time.
 			switch {
 			case subtle.ConstantTimeCompare([]byte(k.Hash), []byte(hash)) == 1 && k.UsedAt == nil:
@@ -327,6 +370,10 @@ func (s *Store) Usable() (bool, error) {
 }
 
 func (s *Store) summary() (summary, error) {
+	server := s.serverID()
+	if server == "" { // not cached: it may become known
+		return summary{}, nil
+	}
 	fi, err := os.Lstat(s.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return summary{}, nil
@@ -348,6 +395,9 @@ func (s *Store) summary() (summary, error) {
 			return err
 		}
 		for _, k := range keys {
+			if !k.of(server) {
+				continue
+			}
 			sum.gens[k.Gen] = true
 			sum.usable = sum.usable || k.UsedAt == nil
 		}
@@ -373,6 +423,7 @@ func (s *Store) summary() (summary, error) {
 // keys, by Gen, that have one. It runs under the lock, so that no sign-in comes
 // in between, and must not call the store; when it fails nothing changes.
 func (s *Store) Forget(live func() (map[string]bool, error)) error {
+	server := s.serverID()
 	return s.locked(func() error {
 		keys, _, err := s.read()
 		if err != nil {
@@ -383,7 +434,7 @@ func (s *Store) Forget(live func() (map[string]bool, error)) error {
 			return err
 		}
 		n := len(keys)
-		keys = slices.DeleteFunc(keys, func(k Key) bool { return k.UsedAt != nil && !gens[k.Gen] })
+		keys = slices.DeleteFunc(keys, func(k Key) bool { return k.of(server) && k.UsedAt != nil && !gens[k.Gen] })
 		if len(keys) == n {
 			return nil
 		}

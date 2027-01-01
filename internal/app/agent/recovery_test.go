@@ -20,7 +20,7 @@ func recoveryDispatcher(t *testing.T) (*Dispatcher, *RecoveryService, *recoveryk
 	d := newTestDispatcher(t)
 	var log bytes.Buffer
 	d.log.Logger = slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	store := recoverykeys.New(t.TempDir())
+	store := recoverykeys.New(t.TempDir(), recoverykeys.Of("srv-1"))
 	s := NewRecoveryService(store)
 	d.SetRecovery(s)
 	return d, s, store, &log

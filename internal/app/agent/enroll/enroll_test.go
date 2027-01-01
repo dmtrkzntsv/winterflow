@@ -279,6 +279,7 @@ func TestEnrollDamagedCertificate(t *testing.T) {
 	defer srv.Close()
 	for name, tt := range map[string]struct {
 		connected bool
+		reenroll  bool
 		setup     func(crt string) error
 		code      int
 		want      string
@@ -287,14 +288,15 @@ func TestEnrollDamagedCertificate(t *testing.T) {
 		"not connected, cut short": {code: ExitOK, setup: func(crt string) error {
 			return os.WriteFile(crt, []byte("-----BEGIN CERTIFICATE-----\nMAAA\n-----END CERTIFICATE-----\n"), 0o644)
 		}},
-		"connected":         {connected: true, code: ExitError, want: "is damaged", setup: func(crt string) error { return os.WriteFile(crt, nil, 0o644) }},
-		"can't be read":     {code: ExitError, want: "is a directory", setup: func(crt string) error { return os.Mkdir(crt, 0o700) }},
-		"a link to nothing": {code: ExitError, want: "no such file", setup: func(crt string) error { return os.Symlink(crt+".gone", crt) }},
+		"connected":                    {connected: true, code: ExitError, want: "is damaged", setup: func(crt string) error { return os.WriteFile(crt, nil, 0o644) }},
+		"connected, asked for another": {connected: true, reenroll: true, code: ExitOK, setup: func(crt string) error { return os.WriteFile(crt, nil, 0o644) }},
+		"can't be read":                {code: ExitError, want: "is a directory", setup: func(crt string) error { return os.Mkdir(crt, 0o700) }},
+		"a link to nothing":            {code: ExitError, want: "no such file", setup: func(crt string) error { return os.Symlink(crt+".gone", crt) }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var out bytes.Buffer
 			o := opts(srv.URL, t.TempDir(), &out)
-			o.connected = tt.connected
+			o.connected, o.reenroll = tt.connected, tt.reenroll
 			crt := filepath.Join(o.certDir, "agent.crt")
 			if err := tt.setup(crt); err != nil {
 				t.Fatal(err)
@@ -362,6 +364,8 @@ func TestParse(t *testing.T) {
 		{args: append([]string{"--env-file", "f"}, folders...), want: "not defined"},
 		{args: append([]string{"--url", "http://api.example.com"}, folders...), want: "must be https"},
 		{args: append([]string{"x"}, folders...), want: "unexpected argument"},
+		{args: append([]string{"--reenroll"}, folders...)},
+		{fromSettings: true, args: []string{"--reenroll"}},
 		{args: []string{"--help"}, want: "new-key"}, // installers look for it before they let a release enroll
 		{fromSettings: true},
 		{args: []string{"--env-file", "f"}, fromSettings: true},

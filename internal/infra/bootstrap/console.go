@@ -196,7 +196,9 @@ var errOtherServer = errors.New("the database belongs to another server")
 // claimed is ever in it, whenever the process ends.
 func prepareConsoleDB(ctx context.Context, path string, in ConsoleInput) (_ *db.DB, userID string, err error) {
 	// Made here first, for its mode: it holds sessions and plain values, and
-	// SQLite gives the files beside it the same one.
+	// SQLite gives the files beside it the same one. One that is there may be
+	// SQLite's own, readable for all: a process whose database was removed
+	// makes it again with its next connection.
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, "", err
 	}
@@ -204,7 +206,11 @@ func prepareConsoleDB(ctx context.Context, path string, in ConsoleInput) (_ *db.
 	if err != nil {
 		return nil, "", err
 	}
+	err = f.Chmod(0o600)
 	_ = f.Close()
+	if err != nil {
+		return nil, "", err
+	}
 	conn, err := db.Open(in.Log, sqlite.Scheme+path, sqlite.Hardy)
 	if err != nil {
 		return nil, "", err

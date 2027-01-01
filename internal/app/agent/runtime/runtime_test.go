@@ -221,6 +221,7 @@ func TestFeatures(t *testing.T) {
 func TestRecoveryKeys(t *testing.T) {
 	for mode, connected := range map[string]bool{"standalone": false, "connected": true} {
 		t.Run(mode, func(t *testing.T) {
+			t.Setenv("AGENT_ID", "srv-1")
 			rt, cfg, _, ctx := newTestRuntimeIn(t, mode)
 			if got := rt.Features()[command.FeatureRecoveryKeys]; got != connected {
 				t.Errorf("feature = %v", got)
@@ -261,16 +262,27 @@ func TestMergeNudges(t *testing.T) {
 	}
 }
 
-// A change of the lists is reported at once, not with the next interval.
-func TestIndexChangeSendsAStatusReport(t *testing.T) {
-	rt, _, sent, ctx := newTestRuntime(t)
+// dockerSucceeds replaces newTestRuntime's docker by one that succeeds. The
+// runtime may be running it, and a file that is being executed can't be
+// written: the new one is renamed over it.
+func dockerSucceeds(t *testing.T) {
+	t.Helper()
 	docker, err := exec.LookPath("docker")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(docker, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+	if err := os.WriteFile(docker+".new", []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Rename(docker+".new", docker); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A change of the lists is reported at once, not with the next interval.
+func TestIndexChangeSendsAStatusReport(t *testing.T) {
+	rt, _, sent, ctx := newTestRuntime(t)
+	dockerSucceeds(t)
 	rt.Run(ctx)
 	sent.waitFor(t, bus.EventAppsStatus)
 	before := sent.count(bus.EventAppsStatus)
@@ -290,13 +302,7 @@ func TestIndexChangeSendsAStatusReport(t *testing.T) {
 // interval.
 func TestAnnounceSendsTheStateAgain(t *testing.T) {
 	rt, _, _, ctx := newTestRuntime(t)
-	docker, err := exec.LookPath("docker")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(docker, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	dockerSucceeds(t)
 	kinds := []bus.EventKind{bus.EventAppsStatus, bus.EventAgentSettings}
 	if appagent.TunnelSupported(goruntime.GOARCH) {
 		kinds = append(kinds, bus.EventTunnelState)

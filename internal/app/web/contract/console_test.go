@@ -65,7 +65,7 @@ func startConsoleEnv(t *testing.T, cfg *config.ServerConfig, agent *fakeAgent, i
 	}
 	cloud := &model.CloudState{State: model.CloudConnecting, Since: time.Now()}
 	deps, err := bootstrap.BootstrapConsole(ctx, b, bootstrap.ConsoleInput{
-		Cfg: cfg, ServerID: id, Keys: recoverykeys.New(cfg.GetAgentDataDir()), Log: testLog,
+		Cfg: cfg, ServerID: id, Keys: recoverykeys.New(cfg.GetAgentDataDir(), recoverykeys.Of(id)), Log: testLog,
 		Vars:       func() (sharedvars.Snapshot, error) { return sharedvars.Snapshot{}, nil },
 		CloudState: func() model.CloudState { return *cloud },
 	})
@@ -361,7 +361,7 @@ func testAnotherEnrollment(t *testing.T, removed bool) {
 
 	// What enrolling does, while the old process runs.
 	data := e.cfg.GetAgentDataDir()
-	if err := recoverykeys.New(data).Clear(); err != nil {
+	if err := recoverykeys.New(data, recoverykeys.Of(ownServer)).Clear(); err != nil {
 		t.Fatal(err)
 	}
 	if removed {
@@ -383,6 +383,13 @@ func testAnotherEnrollment(t *testing.T, removed bool) {
 		}
 	}
 	opensNothing(e.handler, "before the restart")
+	// The old process is still asked for keys, and signed in to with one.
+	late, _ := newRecoveryKey(t, e.deps, "late")
+	_, hash := newRecoveryKey(t, e.deps, "late-used")
+	lateSession, _, err := e.deps.Console.Sessions.SignIn(t.Context(), hash, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
 	e.stop()
 	if entries, err := filepath.Glob(filepath.Join(data, "console.sqlite*")); err != nil || removed == (len(entries) != 0) {
 		t.Errorf("the old process left %v (%v)", entries, err)
@@ -390,6 +397,8 @@ func testAnotherEnrollment(t *testing.T, removed bool) {
 
 	next := startConsoleEnv(t, e.cfg, e.agent, otherServer)
 	opensNothing(next.handler, "after the restart")
+	e.session, key = lateSession, late
+	opensNothing(next.handler, "after the restart, made meanwhile")
 	show(next.handler, next.session, otherServer)
 	if code, _ := listed(t.Context(), next.handler, next.session, ownServer); code != http.StatusForbidden {
 		t.Errorf("the old server id = %d, want 403", code)

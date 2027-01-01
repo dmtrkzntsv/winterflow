@@ -287,11 +287,19 @@ is_debian_like() {
 
 # --- Kept settings (/etc/winterflow/hub.env) ----------------------------------
 
+# --- shared: env-file ---
+env_file_value() {
+    # env_file_value FILE KEY -> KEY's value in FILE (last one wins), empty
+    # when absent. Parsed, never sourced. As systemd reads an EnvironmentFile:
+    # blanks around the name and the value are dropped.
+    [ -f "$1" ] || return 0
+    sed -n "/^[[:space:]]*$2[[:space:]]*=/{s/^[^=]*=[[:space:]]*//;s/[[:space:]]*\$//;p;}" "$1" | tail -n 1
+}
+# --- end shared ---
+
 env_value() {
-    # env_value KEY -> the kept value (last one wins), empty when absent. The
-    # file is parsed, never sourced: each value is validated by its user.
-    [ -f "$ENV_FILE" ] || return 0
-    sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1
+    # env_value KEY -> the kept value; each is validated by its user.
+    env_file_value "$ENV_FILE" "$1"
 }
 
 load_kept() {

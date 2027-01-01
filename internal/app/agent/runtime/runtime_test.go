@@ -96,6 +96,8 @@ func newTestRuntime(t *testing.T) (*Runtime, *config.ServerConfig, *sentEvents, 
 	t.Setenv("DOCKER_HOST", "unix://"+filepath.Join(bin, "none.sock"))
 	t.Setenv("AGENT_DATA_DIR", data)
 	t.Setenv("HUB_CERT_DIR", certs)
+	// Tests wait for a metrics sample, whatever the environment says.
+	t.Setenv("METRICS_ENABLED", "true")
 	t.Setenv("INGRESS_ENABLED", "")
 	_ = os.Unsetenv("INGRESS_ENABLED")
 	removeAtEnd(t, data)

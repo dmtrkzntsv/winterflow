@@ -51,7 +51,11 @@ func (t *tools) getCommandResult(ctx context.Context, in commandResultInput) *sd
 		return running(in.RequestID)
 	}
 	if _, fail := t.settle(rec); fail != nil {
-		if rec.Kind == string(command.TypeAppSave) || rec.Kind == string(command.TypeAppRename) {
+		switch rec.Kind {
+		case string(command.TypeAppSave):
+			return withHint(fail, "to retry, call get_app with the app_id save_app answered and pass that app_id and its base to save_app, "+
+				"or a second app is created; leave base out only if the server has no such app")
+		case string(command.TypeAppRename):
 			return withReadAgain(fail)
 		}
 		return fail

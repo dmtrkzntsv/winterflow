@@ -64,7 +64,7 @@ func TestDispatcherChecksSaves(t *testing.T) {
 	ok("retried", save("three", command.SaveAppRequest{Base: base, SaveID: "save-0003", After: []string{"save-0002"}}))
 	ok("unchecked", save("four", command.SaveAppRequest{Unchecked: true}))
 	ok("old control plane", save("five", command.SaveAppRequest{}))
-	if msg := save("six", command.SaveAppRequest{SaveID: "../x"}); !strings.Contains(msg, "invalid save id") {
+	if msg := save("six", command.SaveAppRequest{SaveID: "../x"}); !strings.Contains(msg, "The save id is not valid.") {
 		t.Fatalf("save id: %q", msg)
 	}
 

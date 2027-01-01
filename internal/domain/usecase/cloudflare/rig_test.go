@@ -395,7 +395,7 @@ func (r *rig) save(serverID, appID string, routes ...command.TunnelRoute) {
 	}
 	r.must(r.uc.ClaimTunnel(r.ctx(), serverID, appID, names))
 	r.edit(serverID, appID, routes...)
-	r.must(r.uc.EndGraceTunnel(r.ctx(), serverID, appID, names))
+	r.must(r.uc.EndGraceTunnel(r.ctx(), serverID, appID, names, time.Time{}))
 }
 
 // edit changes the app on the server only.

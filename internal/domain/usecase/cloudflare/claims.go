@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
@@ -193,8 +194,8 @@ func (u *UseCase) changedServer(ctx context.Context, orgID, serverID string) {
 // EndGraceTunnel ends the grace of the app's claims not in keep. It asks
 // nothing else: every save that went through and every rollback comes through
 // here, and where no tunnel was ever used this is one look at a key.
-func (u *UseCase) EndGraceTunnel(ctx context.Context, serverID, appID string, keep []string) error {
-	return u.d.Repo.EndGrace(ctx, serverID, appID, keep)
+func (u *UseCase) EndGraceTunnel(ctx context.Context, serverID, appID string, keep []string, before time.Time) error {
+	return u.d.Repo.EndGrace(ctx, serverID, appID, keep, before)
 }
 
 // CheckHostname says whether the app ("" for a new one) could publish the

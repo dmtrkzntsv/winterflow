@@ -136,7 +136,8 @@ func TestFailedEditSaysReadAgain(t *testing.T) {
 		t.Fatalf("slow save = %+v", running)
 	}
 	text, isErr := call(t, s, "get_command_result", map[string]any{"request_id": running.RequestID})
-	if !isErr || !strings.Contains(text, "already allocated") || !strings.Contains(text, "call get_app again") {
+	if !isErr || !strings.Contains(text, "already allocated") || !strings.Contains(text, "call get_app with the app_id save_app answered") ||
+		!strings.Contains(text, "leave base out only if the server has no such app") {
 		t.Fatalf("get_command_result = %q (isError %v)", text, isErr)
 	}
 }

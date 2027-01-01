@@ -398,7 +398,7 @@ func TestReportDropsHostnameOnlyFromItsApp(t *testing.T) {
 	claim(t, r, srv1, appA, blog, t0)
 	claim(t, r, srv1, appB, shop, t0)
 	report(t, r, state(1, 1, app(appA, to(blog, 20001)), app(appB, to(shop, 20002))), t0)
-	must(t, r.EndGrace(dbtest.Ctx(t), srv1, appA, nil))
+	must(t, r.EndGrace(dbtest.Ctx(t), srv1, appA, nil, time.Time{}))
 	want := tunnel(t, r, srv1).WantRev
 	if !report(t, r, state(1, 2, app(appA)), t0.Add(time.Minute)) {
 		t.Fatal("not changed")
@@ -484,8 +484,8 @@ func TestLateReportKeepsReaddedHostname(t *testing.T) {
 	must(t, r.SetHostname(ctx, l, live))
 
 	now := t0.Add(time.Hour)
-	must(t, r.EndGrace(ctx, srv1, appA, nil)) // the save without it
-	must(t, r.EndGrace(ctx, srv1, appA, []string{"Blog.Example.com"}))
+	must(t, r.EndGrace(ctx, srv1, appA, nil, time.Time{})) // the save without it
+	must(t, r.EndGrace(ctx, srv1, appA, []string{"Blog.Example.com"}, time.Time{}))
 	claim(t, r, srv1, appA, blog, now) // the save with it
 	want := *host(t, r, srv1, blog)
 	report(t, r, state(1, 2, app(appA)), now.Add(time.Minute))
@@ -523,13 +523,13 @@ func TestEndGrace(t *testing.T) {
 
 	// Another server's app, or no app at all.
 	for _, ids := range [][2]string{{srv2, appA}, {srv3, appB}, {srv1, dbtest.ID(99)}, {"x", appA}, {srv1, "a\x00"}} {
-		must(t, r.EndGrace(ctx, ids[0], ids[1], nil))
+		must(t, r.EndGrace(ctx, ids[0], ids[1], nil, time.Time{}))
 	}
 	if got := all(); !reflect.DeepEqual(got, before) {
 		t.Fatalf("claims = %+v, were %+v", got, before)
 	}
 
-	must(t, r.EndGrace(ctx, srv1, appA, []string{shop}))
+	must(t, r.EndGrace(ctx, srv1, appA, []string{shop}, time.Time{}))
 	for i, h := range all() {
 		if h.Hostname == blog {
 			if t0.Sub(h.ClaimedAt) < 24*time.Hour {
@@ -548,6 +548,27 @@ func TestEndGrace(t *testing.T) {
 	report(t, r, state(1, 2, app(appA), app(appB)), t0.Add(time.Minute))
 	if a, b, c := host(t, r, srv1, blog), host(t, r, srv1, shop), host(t, r, srv1, other); !a.Removing || b.Removing || c.Removing {
 		t.Fatalf("claims = %+v, %+v, %+v", a, b, c)
+	}
+}
+
+// A late answer of an earlier save ends no grace of what a later one claimed,
+// the second they share included: claimed_at has whole seconds.
+func TestEndGraceSparesLaterClaims(t *testing.T) {
+	r, _ := open(t)
+	sent := t0.Truncate(time.Second).Add(700 * time.Millisecond)
+	const same, later = "same.example.com", "later.example.com"
+	claim(t, r, srv1, appA, blog, sent.Add(-time.Second))
+	claim(t, r, srv1, appA, same, sent.Add(100*time.Millisecond))
+	claim(t, r, srv1, appA, later, sent.Add(time.Minute))
+	ended := func(hostname string) bool { return host(t, r, srv1, hostname).ClaimedAt.Year() < 2000 }
+
+	must(t, r.EndGrace(dbtest.Ctx(t), srv1, appA, nil, sent))
+	if !ended(blog) || ended(same) || ended(later) {
+		t.Fatalf("ended: before %v, same second %v, later %v", ended(blog), ended(same), ended(later))
+	}
+	must(t, r.EndGrace(dbtest.Ctx(t), srv1, appA, nil, time.Time{}))
+	if !ended(same) || !ended(later) {
+		t.Fatal("without a limit some were spared")
 	}
 }
 
@@ -1317,7 +1338,7 @@ func TestIDSpelling(t *testing.T) {
 	// The report's own app ids too.
 	changed, err := r.ApplyReport(ctx, upOrg, upSrv, state(1, 1, app(upApp, to(blog, 20001))), t0)
 	check("ApplyReport", changed && host(t, r, srv, blog).Port == 20001, err)
-	err = r.EndGrace(ctx, upSrv, upApp, nil)
+	err = r.EndGrace(ctx, upSrv, upApp, nil, time.Time{})
 	check("EndGrace", host(t, r, srv, blog).ClaimedAt.Before(t0), err)
 	ok, err = r.SetReplace(ctx, upOrg, blog, []model.DNSRecord{{ID: "x"}})
 	check("SetReplace", ok, err)

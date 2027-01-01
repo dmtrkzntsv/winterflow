@@ -54,6 +54,7 @@ type fakeTunnels struct {
 	sent                         port.DispatchInput
 	checkErr, claimErr, graceErr error
 	sendErr, graceCtx            error
+	graceBefore                  time.Time
 }
 
 func (f *fakeTunnels) note(what, serverID, appID string, hostnames []string) {
@@ -70,7 +71,8 @@ func (f *fakeTunnels) ClaimTunnel(_ context.Context, serverID, appID string, hos
 	return f.claimErr
 }
 
-func (f *fakeTunnels) EndGraceTunnel(ctx context.Context, serverID, appID string, keep []string) error {
+func (f *fakeTunnels) EndGraceTunnel(ctx context.Context, serverID, appID string, keep []string, before time.Time) error {
+	f.graceBefore = before
 	f.graceCtx = ctx.Err()
 	f.note("grace", serverID, appID, keep)
 	return f.graceErr
@@ -192,6 +194,45 @@ func TestUnsentCreateEndsTheGrace(t *testing.T) {
 	}
 }
 
+// The answer of a save, however late, ends the grace only of claims made
+// before its own; a refused create gives up its own too, so it has no limit.
+func TestGraceLimit(t *testing.T) {
+	for _, c := range []struct {
+		name, appID, config string
+		res                 port.CommandResult
+		limited             bool
+	}{
+		{"saved", "app-1", tunnelConfig, port.CommandResult{Success: true}, true},
+		{"saved without a tunnel", "app-1", `{"name":"demo"}`, port.CommandResult{Success: true}, true},
+		{"refused create", "", tunnelConfig, port.CommandResult{Error: "refused"}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				uc, f := newTunnelUseCase()
+				checked, err := uc.CheckSave(context.Background(), "srv-1", model.App{ID: c.appID, Name: "demo"},
+					command.AppPayload{Config: []byte(c.config)}, false, SaveCheck{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(time.Minute) // checked long before it is sent
+				sent := time.Now()
+				if _, err := uc.DispatchSave(context.Background(), "u", checked, nil); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(time.Minute)
+				f.sent.OnResult(c.res)
+				want := time.Time{}
+				if c.limited {
+					want = sent
+				}
+				if !f.graceBefore.Equal(want) {
+					t.Errorf("limit = %v, want %v", f.graceBefore, want)
+				}
+			})
+		})
+	}
+}
+
 func TestFailedClaimSendsNothing(t *testing.T) {
 	refused := model.Rejected("held")
 	for name, set := range map[string]func(f *fakeTunnels){
@@ -231,6 +272,9 @@ func TestRollbackEndsGraceBeforeDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.want(t, "grace srv-1 app-1 []", "send app.rollback")
+	if !f.graceBefore.IsZero() {
+		t.Errorf("limit = %v", f.graceBefore)
+	}
 	f.graceErr = errors.New("database")
 	if _, err := uc.RollbackApp(context.Background(), "u", "srv-1", "app-1", "abc"); err == nil {
 		t.Fatal("rolled back")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -241,19 +242,31 @@ func TestRefusedSaveKeepsEarlierGrace(t *testing.T) {
 	}
 }
 
-// A create sent again with the same id, whose app its server has, is an edit
-// as far as the addresses go: a refusal ends no grace.
-func TestRefusedRetryOfACreatedAppKeepsTheGrace(t *testing.T) {
-	for id, want := range map[string][]string{hereID: nil, unknownID: {"grace srv-1 " + unknownID + " []"}} {
-		uc, f := newTunnelUseCase()
-		uc.repo = missingRepo{catalogRepo{byID: map[string]model.App{hereID: {ID: hereID, ServerID: "srv-1"}}}}
-		_, _, err := uc.SaveAppGated(context.Background(), "u", "srv-1", model.App{Name: "demo"},
-			command.AppPayload{Config: []byte(tunnelConfig)}, false, SaveCheck{NewAppID: id, After: []string{"save-0001"}}, nil, nil)
-		if err != nil {
-			t.Fatal(err)
+// The form of a new app sends its create again under the same id, and the
+// first one may still be under way: no failure of either ends a grace.
+func TestRefusedCreateUnderAChosenIDKeepsTheGrace(t *testing.T) {
+	broken := errors.New("redis is down")
+	for _, id := range []string{hereID, unknownID} {
+		for _, failing := range []string{"gate", "send", "agent"} {
+			uc, f := newTunnelUseCase()
+			uc.repo = missingRepo{catalogRepo{byID: map[string]model.App{hereID: {ID: hereID, ServerID: "srv-1"}}}}
+			var gate func(context.Context) error
+			switch failing {
+			case "gate":
+				gate = func(context.Context) error { return broken }
+			case "send":
+				f.sendErr = broken
+			}
+			_, _, err := uc.SaveAppGated(context.Background(), "u", "srv-1", model.App{Name: "demo"},
+				command.AppPayload{Config: []byte(tunnelConfig)}, false, SaveCheck{NewAppID: id, After: []string{"save-0001"}}, nil, gate)
+			if failing == "agent" && err == nil {
+				f.sent.OnResult(port.CommandResult{Error: "refused"})
+			} else if !errors.Is(err, broken) {
+				t.Fatalf("%s: err = %v", failing, err)
+			}
+			if slices.ContainsFunc(f.calls, func(c string) bool { return strings.HasPrefix(c, "grace ") }) {
+				t.Errorf("app %s, %s: calls = %q", id, failing, f.calls)
+			}
 		}
-		f.calls = nil
-		f.sent.OnResult(port.CommandResult{Error: "refused"})
-		f.want(t, want...)
 	}
 }

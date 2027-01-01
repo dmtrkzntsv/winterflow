@@ -90,8 +90,10 @@ type CloudflareRepository interface {
 	// EndGrace ends the grace (see ApplyReport) of the app's claims on the
 	// server that are not in keep, so the first report without a hostname the
 	// user took out removes it. Call it once a save went through, with the
-	// save's tunnel hostnames, and before a rollback, with none.
-	EndGrace(ctx context.Context, serverID, appID string, keep []string) error
+	// save's tunnel hostnames, and before a rollback, with none. A claim made
+	// at or after before (in whole seconds, as claimed_at is stored) is left
+	// alone: a later save's, when this answer is late. The zero time spares none.
+	EndGrace(ctx context.Context, serverID, appID string, keep []string, before time.Time) error
 	// ApplyReport stores an agent's report and updates the server's claims. A
 	// claim younger than 15 minutes is in its grace: a report without it may
 	// be older than its save, so it neither marks nor deletes the claim.
@@ -204,5 +206,5 @@ type TunnelClaims interface {
 	ClaimTunnel(ctx context.Context, serverID, appID string, hostnames []string) error
 	// EndGraceTunnel is CloudflareRepository.EndGrace: for a save that went
 	// through, a create that was refused and a rollback.
-	EndGraceTunnel(ctx context.Context, serverID, appID string, keep []string) error
+	EndGraceTunnel(ctx context.Context, serverID, appID string, keep []string, before time.Time) error
 }

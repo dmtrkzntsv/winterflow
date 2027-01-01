@@ -354,7 +354,7 @@ func (uc *UseCase) RollbackAppObserved(ctx context.Context, userID, serverID, ap
 	}
 	// Any tunnel hostname may be gone in the restored revision.
 	if uc.tunnels != nil {
-		if err := uc.tunnels.EndGraceTunnel(ctx, serverID, appID, nil); err != nil {
+		if err := uc.tunnels.EndGraceTunnel(ctx, serverID, appID, nil, time.Time{}); err != nil {
 			return "", err
 		}
 	}
@@ -568,7 +568,10 @@ type CheckedSave struct {
 	app      model.App
 	req      command.SaveAppRequest
 	ing      *model.Ingress
-	isNew    bool // a create, of an app its server is not known to have
+	newID    bool // a create under an id assigned here, not one its form chose
+	// claimedAt is just before its tunnel hostnames were claimed: a claim
+	// from then on is its own or a later save's.
+	claimedAt time.Time
 }
 
 // AppID is the id the save addresses (assigned when the app was new).
@@ -618,7 +621,7 @@ func (uc *UseCase) SaveAppGated(ctx context.Context, userID, serverID string, ap
 	if err != nil {
 		return "", "", err
 	}
-	if err := uc.claimTunnel(ctx, checked); err != nil {
+	if err := uc.claimTunnel(ctx, &checked); err != nil {
 		return "", "", err
 	}
 	if gate != nil {
@@ -760,7 +763,7 @@ func (uc *UseCase) CheckSave(ctx context.Context, serverID string, app model.App
 	if err := uc.requireStorageRefs(ctx, serverID, payload, spec, contents, isNew); err != nil {
 		return CheckedSave{}, err
 	}
-	return CheckedSave{serverID: serverID, app: app, req: req, ing: ing, isNew: isNew}, nil
+	return CheckedSave{serverID: serverID, app: app, req: req, ing: ing, newID: isNew && check.NewAppID == ""}, nil
 }
 
 // errNoTunnels refuses a tunnel hostname where nothing can publish it.
@@ -779,7 +782,8 @@ func (s CheckedSave) tunnelHosts() []string {
 
 // claimTunnel claims the save's tunnel hostnames before it is sent. The ones
 // it leaves out stay as they are until it went through (endLeftOutGrace).
-func (uc *UseCase) claimTunnel(ctx context.Context, s CheckedSave) error {
+func (uc *UseCase) claimTunnel(ctx context.Context, s *CheckedSave) error {
+	s.claimedAt = time.Now()
 	hosts := s.tunnelHosts()
 	if uc.tunnels == nil || len(hosts) == 0 {
 		return nil // without tunnels CheckSave let no hostname through
@@ -788,21 +792,22 @@ func (uc *UseCase) claimTunnel(ctx context.Context, s CheckedSave) error {
 }
 
 // endLeftOutGrace ends the grace of the tunnel hostnames a save that went
-// through left out, so its server's next report removes them. If it can't,
-// the grace runs out by itself.
+// through left out, so its server's next report removes them. One a later
+// save claimed meanwhile keeps its grace: the answer may be late. If it
+// can't, the grace runs out by itself.
 func (uc *UseCase) endLeftOutGrace(s CheckedSave) {
-	uc.endGrace(s, s.tunnelHosts())
+	uc.endGrace(s, s.tunnelHosts(), s.claimedAt)
 }
 
-// endGrace ends the grace of the app's tunnel claims not in keep, whatever
-// became of the request.
-func (uc *UseCase) endGrace(s CheckedSave, keep []string) {
+// endGrace ends the grace of the app's tunnel claims not in keep and made
+// before before (the zero time: whenever), whatever became of the request.
+func (uc *UseCase) endGrace(s CheckedSave, keep []string, before time.Time) {
 	if uc.tunnels == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := uc.tunnels.EndGraceTunnel(ctx, s.serverID, s.app.ID, keep); err != nil {
+	if err := uc.tunnels.EndGraceTunnel(ctx, s.serverID, s.app.ID, keep, before); err != nil {
 		uc.log.Error("SaveApp: give up tunnel hostnames", "error", err, "app_id", s.app.ID)
 	}
 }
@@ -810,7 +815,7 @@ func (uc *UseCase) endGrace(s CheckedSave, keep []string) {
 // DispatchSave claims a checked save's tunnel hostnames and dispatches it;
 // nothing is sent when a claim fails. See sendSave.
 func (uc *UseCase) DispatchSave(ctx context.Context, userID string, s CheckedSave, observe Observer) (string, error) {
-	if err := uc.claimTunnel(ctx, s); err != nil {
+	if err := uc.claimTunnel(ctx, &s); err != nil {
 		return "", err
 	}
 	return uc.sendSave(ctx, userID, s, observe)
@@ -881,15 +886,16 @@ func (uc *UseCase) createFailed(s CheckedSave, res port.CommandResult) {
 }
 
 // endCreateGrace ends the grace of a new app's tunnel claims when its create
-// failed or was never sent. The next try may be another app (an older form,
-// an MCP client), which the claims would keep off its own address; one under
-// the same id claims them again. Nothing to do for an edit, nor for a create
-// sent again whose app the server has: its other claims are not this save's
-// to give up. The server's next report still keeps the claims of an app that
-// is there after all.
+// failed or was never sent, its own included, so without a limit. The next
+// try may be another app (an older form, an MCP client), which the claims
+// would keep off its own address. Nothing to do for an edit, nor for a create
+// under an id its form chose: that one is sent again under the same id, and
+// an earlier try whose answer was lost may still need the claims. The
+// server's next report still keeps the claims of an app that is there after
+// all.
 func (uc *UseCase) endCreateGrace(s CheckedSave) {
-	if s.isNew && len(s.tunnelHosts()) > 0 {
-		uc.endGrace(s, nil)
+	if s.newID && len(s.tunnelHosts()) > 0 {
+		uc.endGrace(s, nil, time.Time{})
 	}
 }
 

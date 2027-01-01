@@ -496,6 +496,11 @@ func needBase(err error, tool string) error {
 // withReadAgain adds to a failed edit's error that the next try needs the
 // app's base as it is now.
 func withReadAgain(res *sdk.CallToolResult) *sdk.CallToolResult {
+	return withHint(res, "to retry, call get_app again and pass its base")
+}
+
+// withHint adds a hint to an error's text.
+func withHint(res *sdk.CallToolResult, hint string) *sdk.CallToolResult {
 	if !res.IsError || len(res.Content) != 1 {
 		return res
 	}
@@ -503,7 +508,7 @@ func withReadAgain(res *sdk.CallToolResult) *sdk.CallToolResult {
 	if !ok {
 		return res
 	}
-	return webmcp.ErrorText(text.Text + " (to retry, call get_app again and pass its base)")
+	return webmcp.ErrorText(text.Text + " (" + hint + ")")
 }
 
 // withAppID adds the app's id to a dispatched save's answer (unchanged

@@ -301,9 +301,11 @@ A stored report updates the claims of that server, in one transaction:
 - an app in the report no longer has it: `removing`, unless the claim is in its
   grace, the 15 minutes after its save (`claimed_at`), whether or not it had a
   port: the save may still be under way, or the report be older than it (a
-  hostname taken out and put back). A save ends the grace of the app's claims it
-  leaves out, and a rollback that of all of them, before the command is sent
-  (`EndGrace`), so an unpublish needs only the first report without the name;
+  hostname taken out and put back). A save that went through ends the grace
+  of the app's claims it leaves out, but not of one made since it was sent (a
+  later save's), and a rollback that of all of them, before the command is
+  sent (`EndGrace`), so an unpublish needs only the first report without the
+  name;
 - an app that is not in the report: nothing changes, however long it lasts.
   Deleting the app through Winterflow marks its claims `removing` in the
   transaction that deletes its row; an app dropped after being missing for 30

@@ -114,6 +114,8 @@ const MaxSaveAfter = 50
 // saveIDRE is the shape of a caller-made save id (a UUID in practice).
 var saveIDRE = regexp.MustCompile(`^[A-Za-z0-9-]{8,64}$`)
 
+var errSaveID = model.Rejected("The save id is not valid. Reload the page and try again.")
+
 // Validate checks the app id, the shape of the save ids, that the config blob
 // is a JSON object, and refuses user variables named like storage variables (WF_STORAGE_,
 // WF_BACKUP_): those only come from storages.
@@ -122,14 +124,14 @@ func (r SaveAppRequest) Validate() error {
 		return err
 	}
 	if r.SaveID != "" && !saveIDRE.MatchString(r.SaveID) {
-		return model.Rejected(fmt.Sprintf("invalid save id %q", r.SaveID))
+		return errSaveID
 	}
 	if len(r.After) > MaxSaveAfter {
-		return model.Rejected(fmt.Sprintf("at most %d earlier saves can be named", MaxSaveAfter))
+		return model.Rejected(fmt.Sprintf("A save can name at most %d earlier saves. Reload the page and try again.", MaxSaveAfter))
 	}
 	for _, id := range r.After {
 		if !saveIDRE.MatchString(id) {
-			return model.Rejected(fmt.Sprintf("invalid save id %q", id))
+			return errSaveID
 		}
 	}
 	if err := model.CheckConfigObject(r.App.Config); err != nil {

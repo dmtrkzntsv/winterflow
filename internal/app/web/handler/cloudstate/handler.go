@@ -38,6 +38,10 @@ func (h *Handler) Routes(api.Guards) []api.Route {
 }
 
 func (h *Handler) Get(w http.ResponseWriter, _ *http.Request) {
+	if h.state == nil { // nobody gave it a connection to tell of
+		webutil.ErrorStatus(w, http.StatusNotFound, "This server's connection to Winterflow cloud is not known.")
+		return
+	}
 	s := h.state()
 	webutil.Success(w, "cloud state", CloudStateResponse{State: s.State, Since: s.Since.UTC(), Reason: s.Reason})
 }

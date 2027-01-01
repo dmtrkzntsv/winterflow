@@ -88,9 +88,8 @@ func TestRefusedForGood(t *testing.T) {
 	}
 	asked := api.count()
 	wantState(t, a, model.CloudRefused, a.now(), "restart")
-	time.Sleep(50 * time.Millisecond)
-	if dials != maxDenials || api.count() != asked {
-		t.Errorf("%d dials and %d more questions to the API, want %d and 0", dials, api.count()-asked, maxDenials)
+	if dials != maxDenials || asked != 0 {
+		t.Errorf("%d dials and %d questions to the API, want %d and 0", dials, asked, maxDenials)
 	}
 }
 

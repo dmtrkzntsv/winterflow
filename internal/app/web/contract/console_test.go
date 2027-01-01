@@ -324,6 +324,13 @@ func TestConsoleCommandsSucceed(t *testing.T) {
 // somebody else, a server shows its apps under the new id. Nothing that opened
 // it before opens anything, not even in the process that still runs.
 func TestConsoleAfterAnotherEnrollment(t *testing.T) {
+	// The old process may have made the database again before it ended.
+	for name, removed := range map[string]bool{"database removed": true, "database still there": false} {
+		t.Run(name, func(t *testing.T) { testAnotherEnrollment(t, removed) })
+	}
+}
+
+func testAnotherEnrollment(t *testing.T, removed bool) {
 	e := newConsoleEnv(t)
 	apps := command.ListAppsResponse{Apps: []model.App{{ID: anApp, Name: "shop"}, {ID: "app-two", Name: "blog"}}}
 	e.agent.on(command.TypeAppsList, func(json.RawMessage) reply { return reply{Payload: apps} })
@@ -357,8 +364,10 @@ func TestConsoleAfterAnotherEnrollment(t *testing.T) {
 	if err := recoverykeys.New(data).Clear(); err != nil {
 		t.Fatal(err)
 	}
-	if err := bootstrap.RemoveConsoleDB(data); err != nil {
-		t.Fatal(err)
+	if removed {
+		if err := bootstrap.RemoveConsoleDB(data); err != nil {
+			t.Fatal(err)
+		}
 	}
 	opensNothing := func(h http.Handler, when string) {
 		t.Helper()
@@ -375,7 +384,7 @@ func TestConsoleAfterAnotherEnrollment(t *testing.T) {
 	}
 	opensNothing(e.handler, "before the restart")
 	e.stop()
-	if entries, err := filepath.Glob(filepath.Join(data, "console.sqlite*")); err != nil || len(entries) != 0 {
+	if entries, err := filepath.Glob(filepath.Join(data, "console.sqlite*")); err != nil || removed == (len(entries) != 0) {
 		t.Errorf("the old process left %v (%v)", entries, err)
 	}
 

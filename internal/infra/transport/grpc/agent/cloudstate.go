@@ -68,7 +68,7 @@ func identityProblem(cfg *config.ServerConfig, serverID string) string {
 		return "The certificate that Winterflow cloud is recognized by, ca.crt, is missing, can't be read or is damaged, so this server can't connect to it. Put the file back."
 	}
 	if strings.TrimSpace(pair.Leaf.Subject.CommonName) != serverID {
-		return "This server was connected to Winterflow cloud again. Restart the Winterflow service to use the new connection."
+		return "This server was connected to Winterflow cloud again. Restart the Winterflow service to use the new connection. If this stays after the restart, AGENT_ID in its settings file is an earlier one and has to go."
 	}
 	return ""
 }

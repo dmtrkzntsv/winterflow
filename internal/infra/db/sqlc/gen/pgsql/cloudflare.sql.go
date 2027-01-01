@@ -207,6 +207,23 @@ func (q *Queries) DeleteCloudflareConnection(ctx context.Context, orgID string) 
 	return err
 }
 
+const deleteCloudflareGrant = `-- name: DeleteCloudflareGrant :execrows
+DELETE FROM cloudflare_grants WHERE grant_id = $1 AND gen = $2
+`
+
+type DeleteCloudflareGrantParams struct {
+	GrantID string
+	Gen     int64
+}
+
+func (q *Queries) DeleteCloudflareGrant(ctx context.Context, arg DeleteCloudflareGrantParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteCloudflareGrant, arg.GrantID, arg.Gen)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteCloudflareHostname = `-- name: DeleteCloudflareHostname :exec
 DELETE FROM cloudflare_hostnames WHERE org_id = $1 AND hostname = $2
 `
@@ -238,6 +255,15 @@ func (q *Queries) DeleteCloudflareTunnel(ctx context.Context, arg DeleteCloudfla
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const deleteExpiredCloudflareOAuthFlows = `-- name: DeleteExpiredCloudflareOAuthFlows :exec
+DELETE FROM cloudflare_oauth_flows WHERE expires_at <= $1
+`
+
+func (q *Queries) DeleteExpiredCloudflareOAuthFlows(ctx context.Context, now types.DateTime) error {
+	_, err := q.db.ExecContext(ctx, deleteExpiredCloudflareOAuthFlows, now)
+	return err
 }
 
 const deleteRemovingCloudflareHostname = `-- name: DeleteRemovingCloudflareHostname :execrows
@@ -320,7 +346,7 @@ func (q *Queries) ForgetCloudflareTunnel(ctx context.Context, serverID string) e
 }
 
 const getCloudflareConnection = `-- name: GetCloudflareConnection :one
-SELECT org_id, account_id, account_name, token_encrypted, state, zones, zones_at, error, created_at, updated_at FROM cloudflare_connections WHERE org_id = $1
+SELECT org_id, account_id, account_name, token_encrypted, state, zones, zones_at, error, created_at, updated_at, grant_id FROM cloudflare_connections WHERE org_id = $1
 `
 
 func (q *Queries) GetCloudflareConnection(ctx context.Context, orgID string) (CloudflareConnection, error) {
@@ -337,6 +363,31 @@ func (q *Queries) GetCloudflareConnection(ctx context.Context, orgID string) (Cl
 		&i.Error,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.GrantID,
+	)
+	return i, err
+}
+
+const getCloudflareGrant = `-- name: GetCloudflareGrant :one
+SELECT grant_id, org_id, user_id, access_encrypted, refresh_encrypted, expires_at, gen, created_at, linked_at, renew_owner, renew_until, revoking_at FROM cloudflare_grants WHERE grant_id = $1
+`
+
+func (q *Queries) GetCloudflareGrant(ctx context.Context, grantID string) (CloudflareGrant, error) {
+	row := q.db.QueryRowContext(ctx, getCloudflareGrant, grantID)
+	var i CloudflareGrant
+	err := row.Scan(
+		&i.GrantID,
+		&i.OrgID,
+		&i.UserID,
+		&i.AccessEncrypted,
+		&i.RefreshEncrypted,
+		&i.ExpiresAt,
+		&i.Gen,
+		&i.CreatedAt,
+		&i.LinkedAt,
+		&i.RenewOwner,
+		&i.RenewUntil,
+		&i.RevokingAt,
 	)
 	return i, err
 }
@@ -403,6 +454,62 @@ func (q *Queries) GetCloudflareTunnel(ctx context.Context, serverID string) (Clo
 	return i, err
 }
 
+const insertCloudflareGrant = `-- name: InsertCloudflareGrant :exec
+INSERT INTO cloudflare_grants (grant_id, org_id, user_id, access_encrypted, refresh_encrypted, expires_at, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+`
+
+type InsertCloudflareGrantParams struct {
+	GrantID          string
+	OrgID            string
+	UserID           string
+	AccessEncrypted  string
+	RefreshEncrypted string
+	ExpiresAt        types.DateTime
+	CreatedAt        types.DateTime
+}
+
+func (q *Queries) InsertCloudflareGrant(ctx context.Context, arg InsertCloudflareGrantParams) error {
+	_, err := q.db.ExecContext(ctx, insertCloudflareGrant,
+		arg.GrantID,
+		arg.OrgID,
+		arg.UserID,
+		arg.AccessEncrypted,
+		arg.RefreshEncrypted,
+		arg.ExpiresAt,
+		arg.CreatedAt,
+	)
+	return err
+}
+
+const insertCloudflareOAuthFlow = `-- name: InsertCloudflareOAuthFlow :exec
+
+INSERT INTO cloudflare_oauth_flows (state_hash, flow_hash, org_id, user_id, verifier, expires_at)
+VALUES ($1, $2, $3, $4, $5, $6)
+`
+
+type InsertCloudflareOAuthFlowParams struct {
+	StateHash string
+	FlowHash  string
+	OrgID     string
+	UserID    string
+	Verifier  string
+	ExpiresAt types.DateTime
+}
+
+// Connecting with OAuth: the sign-ins under way and the grants.
+func (q *Queries) InsertCloudflareOAuthFlow(ctx context.Context, arg InsertCloudflareOAuthFlowParams) error {
+	_, err := q.db.ExecContext(ctx, insertCloudflareOAuthFlow,
+		arg.StateHash,
+		arg.FlowHash,
+		arg.OrgID,
+		arg.UserID,
+		arg.Verifier,
+		arg.ExpiresAt,
+	)
+	return err
+}
+
 const insertCloudflareTunnel = `-- name: InsertCloudflareTunnel :exec
 INSERT INTO cloudflare_tunnels (server_id, org_id)
 VALUES ($1, $2)
@@ -417,6 +524,63 @@ type InsertCloudflareTunnelParams struct {
 func (q *Queries) InsertCloudflareTunnel(ctx context.Context, arg InsertCloudflareTunnelParams) error {
 	_, err := q.db.ExecContext(ctx, insertCloudflareTunnel, arg.ServerID, arg.OrgID)
 	return err
+}
+
+const leaseCloudflareGrant = `-- name: LeaseCloudflareGrant :execrows
+UPDATE cloudflare_grants SET renew_owner = $1, renew_until = $2
+WHERE grant_id = $3 AND gen = $4 AND revoking_at IS NULL
+  AND (renew_until IS NULL OR renew_until <= $5)
+`
+
+type LeaseCloudflareGrantParams struct {
+	Owner   string
+	Until   *types.DateTime
+	GrantID string
+	Gen     int64
+	Now     *types.DateTime
+}
+
+func (q *Queries) LeaseCloudflareGrant(ctx context.Context, arg LeaseCloudflareGrantParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, leaseCloudflareGrant,
+		arg.Owner,
+		arg.Until,
+		arg.GrantID,
+		arg.Gen,
+		arg.Now,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const linkCloudflareGrant = `-- name: LinkCloudflareGrant :execrows
+UPDATE cloudflare_grants SET linked_at = $1
+WHERE grant_id = $2 AND org_id = $3 AND user_id = $4
+  AND linked_at IS NULL AND revoking_at IS NULL AND created_at > $5
+`
+
+type LinkCloudflareGrantParams struct {
+	Now     *types.DateTime
+	GrantID string
+	OrgID   string
+	UserID  string
+	Since   types.DateTime
+}
+
+// LinkCloudflareGrant takes a grant for a connection, once and for good.
+func (q *Queries) LinkCloudflareGrant(ctx context.Context, arg LinkCloudflareGrantParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, linkCloudflareGrant,
+		arg.Now,
+		arg.GrantID,
+		arg.OrgID,
+		arg.UserID,
+		arg.Since,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const listCloudflareHostnames = `-- name: ListCloudflareHostnames :many
@@ -554,6 +718,46 @@ func (q *Queries) ListOrgCloudflareTunnelServers(ctx context.Context, orgID stri
 	return items, nil
 }
 
+const listRevokingCloudflareGrants = `-- name: ListRevokingCloudflareGrants :many
+SELECT grant_id, org_id, user_id, access_encrypted, refresh_encrypted, expires_at, gen, created_at, linked_at, renew_owner, renew_until, revoking_at FROM cloudflare_grants WHERE revoking_at IS NOT NULL ORDER BY revoking_at, grant_id LIMIT 50
+`
+
+func (q *Queries) ListRevokingCloudflareGrants(ctx context.Context) ([]CloudflareGrant, error) {
+	rows, err := q.db.QueryContext(ctx, listRevokingCloudflareGrants)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CloudflareGrant{}
+	for rows.Next() {
+		var i CloudflareGrant
+		if err := rows.Scan(
+			&i.GrantID,
+			&i.OrgID,
+			&i.UserID,
+			&i.AccessEncrypted,
+			&i.RefreshEncrypted,
+			&i.ExpiresAt,
+			&i.Gen,
+			&i.CreatedAt,
+			&i.LinkedAt,
+			&i.RenewOwner,
+			&i.RenewUntil,
+			&i.RevokingAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listServerCloudflareHostnames = `-- name: ListServerCloudflareHostnames :many
 SELECT org_id, hostname, server_id, app_id, claimed_at, port, removing, zone_id, create_id, record_id, state, conflict, replace, error, updated_at FROM cloudflare_hostnames WHERE server_id = $1 ORDER BY hostname ASC
 `
@@ -598,7 +802,7 @@ func (q *Queries) ListServerCloudflareHostnames(ctx context.Context, serverID st
 }
 
 const lockCloudflareConnection = `-- name: LockCloudflareConnection :one
-SELECT org_id, account_id, account_name, token_encrypted, state, zones, zones_at, error, created_at, updated_at FROM cloudflare_connections WHERE org_id = $1
+SELECT org_id, account_id, account_name, token_encrypted, state, zones, zones_at, error, created_at, updated_at, grant_id FROM cloudflare_connections WHERE org_id = $1
 FOR SHARE
 `
 
@@ -618,6 +822,7 @@ func (q *Queries) LockCloudflareConnection(ctx context.Context, orgID string) (C
 		&i.Error,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.GrantID,
 	)
 	return i, err
 }
@@ -747,6 +952,26 @@ func (q *Queries) MarkCloudflareAppRemoving(ctx context.Context, arg MarkCloudfl
 	return result.RowsAffected()
 }
 
+const markCloudflareGrantsRevoking = `-- name: MarkCloudflareGrantsRevoking :exec
+UPDATE cloudflare_grants SET revoking_at = $1
+WHERE cloudflare_grants.revoking_at IS NULL AND (cloudflare_grants.renew_until IS NULL OR cloudflare_grants.renew_until <= $1)
+  AND ((cloudflare_grants.linked_at IS NULL AND cloudflare_grants.created_at <= $2)
+    OR (cloudflare_grants.linked_at <= $2 AND NOT EXISTS (
+      SELECT 1 FROM cloudflare_connections AS c WHERE c.grant_id = cloudflare_grants.grant_id)))
+`
+
+type MarkCloudflareGrantsRevokingParams struct {
+	Now    *types.DateTime
+	Before types.DateTime
+}
+
+// MarkCloudflareGrantsRevoking ends the grants nobody linked in time and
+// those whose connection is gone, but none that is being renewed.
+func (q *Queries) MarkCloudflareGrantsRevoking(ctx context.Context, arg MarkCloudflareGrantsRevokingParams) error {
+	_, err := q.db.ExecContext(ctx, markCloudflareGrantsRevoking, arg.Now, arg.Before)
+	return err
+}
+
 const markCloudflareHostnameRemoving = `-- name: MarkCloudflareHostnameRemoving :execrows
 UPDATE cloudflare_hostnames SET removing = TRUE, updated_at = $1
 WHERE org_id = $2 AND hostname = $3 AND server_id = $4 AND removing = FALSE
@@ -784,6 +1009,52 @@ type MarkCloudflareServerRemovingParams struct {
 
 func (q *Queries) MarkCloudflareServerRemoving(ctx context.Context, arg MarkCloudflareServerRemovingParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, markCloudflareServerRemoving, arg.UpdatedAt, arg.ServerID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const releaseCloudflareGrant = `-- name: ReleaseCloudflareGrant :exec
+UPDATE cloudflare_grants SET renew_owner = '', renew_until = NULL
+WHERE grant_id = $1 AND renew_owner = $2
+`
+
+type ReleaseCloudflareGrantParams struct {
+	GrantID string
+	Owner   string
+}
+
+func (q *Queries) ReleaseCloudflareGrant(ctx context.Context, arg ReleaseCloudflareGrantParams) error {
+	_, err := q.db.ExecContext(ctx, releaseCloudflareGrant, arg.GrantID, arg.Owner)
+	return err
+}
+
+const renewCloudflareGrant = `-- name: RenewCloudflareGrant :execrows
+UPDATE cloudflare_grants
+SET access_encrypted = $1, refresh_encrypted = $2, expires_at = $3,
+    gen = gen + 1, renew_owner = '', renew_until = NULL
+WHERE grant_id = $4 AND gen = $5
+`
+
+type RenewCloudflareGrantParams struct {
+	AccessEncrypted  string
+	RefreshEncrypted string
+	ExpiresAt        types.DateTime
+	GrantID          string
+	Gen              int64
+}
+
+// RenewCloudflareGrant asks for the generation, not for the lease: a late
+// answer still holds the only refresh token that works.
+func (q *Queries) RenewCloudflareGrant(ctx context.Context, arg RenewCloudflareGrantParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, renewCloudflareGrant,
+		arg.AccessEncrypted,
+		arg.RefreshEncrypted,
+		arg.ExpiresAt,
+		arg.GrantID,
+		arg.Gen,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -1063,6 +1334,26 @@ func (q *Queries) StoreCloudflareReport(ctx context.Context, arg StoreCloudflare
 	return err
 }
 
+const takeCloudflareOAuthFlow = `-- name: TakeCloudflareOAuthFlow :one
+DELETE FROM cloudflare_oauth_flows WHERE state_hash = $1
+RETURNING state_hash, flow_hash, org_id, user_id, verifier, expires_at
+`
+
+// TakeCloudflareOAuthFlow consumes a flow: of two callbacks one gets it.
+func (q *Queries) TakeCloudflareOAuthFlow(ctx context.Context, stateHash string) (CloudflareOauthFlow, error) {
+	row := q.db.QueryRowContext(ctx, takeCloudflareOAuthFlow, stateHash)
+	var i CloudflareOauthFlow
+	err := row.Scan(
+		&i.StateHash,
+		&i.FlowHash,
+		&i.OrgID,
+		&i.UserID,
+		&i.Verifier,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
 const touchCloudflareReport = `-- name: TouchCloudflareReport :exec
 UPDATE cloudflare_tunnels
 SET epoch = $1, seq = $2, reported_at = $3
@@ -1088,8 +1379,8 @@ func (q *Queries) TouchCloudflareReport(ctx context.Context, arg TouchCloudflare
 }
 
 const upsertCloudflareConnection = `-- name: UpsertCloudflareConnection :exec
-INSERT INTO cloudflare_connections (org_id, account_id, account_name, token_encrypted, state, zones, zones_at, error, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+INSERT INTO cloudflare_connections (org_id, account_id, account_name, token_encrypted, state, zones, zones_at, error, grant_id, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 ON CONFLICT (org_id) DO UPDATE
 SET account_id = EXCLUDED.account_id,
     account_name = EXCLUDED.account_name,
@@ -1098,6 +1389,7 @@ SET account_id = EXCLUDED.account_id,
     zones = EXCLUDED.zones,
     zones_at = EXCLUDED.zones_at,
     error = EXCLUDED.error,
+    grant_id = EXCLUDED.grant_id,
     updated_at = EXCLUDED.updated_at
 `
 
@@ -1110,6 +1402,7 @@ type UpsertCloudflareConnectionParams struct {
 	Zones          string
 	ZonesAt        *types.DateTime
 	Error          string
+	GrantID        string
 	CreatedAt      types.DateTime
 	UpdatedAt      types.DateTime
 }
@@ -1124,6 +1417,7 @@ func (q *Queries) UpsertCloudflareConnection(ctx context.Context, arg UpsertClou
 		arg.Zones,
 		arg.ZonesAt,
 		arg.Error,
+		arg.GrantID,
 		arg.CreatedAt,
 		arg.UpdatedAt,
 	)

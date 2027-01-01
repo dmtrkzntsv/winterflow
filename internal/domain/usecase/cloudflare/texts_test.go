@@ -69,9 +69,9 @@ func TestFailuresReadAsSentences(t *testing.T) {
 			"Cloudflare no longer accepts the stored API token. It may have expired or been revoked."},
 		"rate limit": {read(says(429, "")), "Cloudflare is limiting requests. Try again in 1 minute.",
 			"Cloudflare is limiting requests. Winterflow tries again in 1 minute."},
-		"missing permission": {missing(permDNSEdit), "The Cloudflare API token is missing: Zone: DNS, Edit. Add it to the token at Cloudflare and try again.",
+		"missing permission": {missing(false, permDNSEdit), "The Cloudflare API token is missing: Zone: DNS, Edit. Add it to the token at Cloudflare and try again.",
 			"The Cloudflare API token is missing: Zone: DNS, Edit. Add it to the token at Cloudflare and try again."},
-		"missing permissions": {missing(permTunnelEdit, permDNSEdit),
+		"missing permissions": {missing(false, permTunnelEdit, permDNSEdit),
 			"The Cloudflare API token is missing: Account: Cloudflare Tunnel, Edit; Zone: DNS, Edit. Add them to the token at Cloudflare and try again.",
 			"The Cloudflare API token is missing: Account: Cloudflare Tunnel, Edit; Zone: DNS, Edit. Add them to the token at Cloudflare and try again."},
 	} {

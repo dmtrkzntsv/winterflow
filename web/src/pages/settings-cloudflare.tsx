@@ -1,9 +1,10 @@
-import { useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link } from "react-router-dom";
 import { CircleX, Copy, ExternalLink, KeyRound, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 
-import { ConnectForm, SecurityNote } from "@/components/cloudflare/connect-form";
+import { ConnectAccount } from "@/components/cloudflare/connect-account";
+import { SecurityNote } from "@/components/cloudflare/connect-form";
 import { DisconnectDialog } from "@/components/cloudflare/disconnect-dialog";
 import { PublicationStatus } from "@/components/cloudflare/publication-status";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -18,11 +19,13 @@ import { Spinner } from "@/components/ui/spinner";
 import { useServers } from "@/context/use-servers";
 import { useActiveAlerts } from "@/hooks/use-alerts";
 import { useAppNames } from "@/hooks/use-app-names";
+import { useCloudflareReturn } from "@/hooks/use-cloudflare-return";
 import { useConfirmTarget } from "@/hooks/use-confirm-target";
 import { useNow } from "@/hooks/use-now";
 import { activeTitle } from "@/lib/alert-text";
 import { problemSection } from "@/lib/alerts";
 import {
+  accessWords,
   CLOUDFLARE_DASHBOARD_URL,
   publicationInfo,
   refreshDomains,
@@ -43,9 +46,9 @@ const errorText = (e: unknown) => (e instanceof Error ? e.message : undefined);
 
 const sharedKey = (p: Publication) => `${p.server_id}/${p.error}`;
 
-// saidByAccount: a refused token's own error, which the account box says.
+// saidByAccount: the error of refused access, which the account box says.
 const saidByAccount = (c: CloudflareConnection, p: Publication) =>
-  c.state === "unauthorized" && p.error.startsWith("Cloudflare no longer accepts the stored API token");
+  c.state === "unauthorized" && /^Cloudflare no longer accepts (the stored API token|Winterflow's access)/.test(p.error);
 
 // sharedErrors are the errors that several addresses of one server carry (its
 // connector doesn't start, say), with those addresses: the page says each
@@ -170,14 +173,14 @@ function LeftAtCloudflare({ left, onDismiss }: { left: string[]; onDismiss: () =
 }
 
 // NoKey stands in for the token form without ENCRYPTION_KEY. stored: there
-// is a token already, which only its own key opens.
-function NoKey({ stored }: { stored?: boolean }) {
+// is a connection already, whose token or access only its own key opens.
+function NoKey({ stored }: { stored?: CloudflareConnection }) {
   const name = <code className="font-mono text-foreground">ENCRYPTION_KEY</code>;
   if (stored) {
     return (
       <EmptyNote>
-        Winterflow can't read the stored Cloudflare token without its key. Put the previous {name} back in Winterflow's configuration
-        and restart Winterflow. If you no longer have it, set a new one, restart Winterflow, then replace the token here.
+        Winterflow can't read the stored {accessWords(stored).stored} without its key. Put the previous {name} back in Winterflow's configuration
+        and restart Winterflow. If you no longer have it, set a new one, restart Winterflow, then {accessWords(stored).renew.toLowerCase()} here.
       </EmptyNote>
     );
   }
@@ -196,7 +199,7 @@ function summaryOf(c: CloudflareConnection | null): string {
   if (c.state === "disconnecting") {
     parts.push(c.error ? "Disconnecting from Cloudflare failed, Winterflow keeps trying." : "Disconnecting from Cloudflare.");
   } else if (c.state === "unauthorized") {
-    parts.push("Cloudflare no longer accepts the token.");
+    parts.push(accessWords(c).refused);
   } else if (!c.connected) {
     parts.push("Cloudflare is not connected.");
   }
@@ -251,7 +254,7 @@ function Domains({ connection, onRefreshed }: { connection: CloudflareConnection
           ))}
         </RowList>
       ) : (
-        <EmptyNote>The token sees no domain. Add one to the Cloudflare account, then refresh.</EmptyNote>
+        <EmptyNote>Winterflow sees no domain in the account. Add one at Cloudflare, then refresh.</EmptyNote>
       )}
     </Section>
   );
@@ -409,7 +412,7 @@ function PublishedAddresses({
 }
 
 // SettingsCloudflarePage is Settings → Organization → Cloudflare: connect an
-// account with an API token, then its domains, every address published
+// account at Cloudflare or with an API token, then its domains, every address published
 // through it, and disconnecting. What the servers' tunnels report as wrong
 // is on top whatever the connection's state.
 export default function SettingsCloudflarePage() {
@@ -437,6 +440,28 @@ export default function SettingsCloudflarePage() {
     else focusHeading(content.current);
   };
 
+  // The page may be where a sign-in at Cloudflare comes back to. An account
+  // that is connected already is replaced, in the dialog.
+  const back = useCloudflareReturn(async () => {
+    await reload();
+    setReplacing(false);
+    focusPage();
+  });
+  const [arrived, setArrived] = useState(false);
+  if (connection && !arrived) {
+    setArrived(true);
+    if (connection.connected && (back.phase === "back" || back.error)) setReplacing(true);
+  }
+  const began = useRef(false);
+  useEffect(() => {
+    if (!connection || began.current) return;
+    began.current = true;
+    if (back.phase === "back") void back.connect();
+  }, [connection, back]);
+  // byToken: a token is all there is, and all there was.
+  const byToken = !connection?.can_oauth && connection?.auth !== "oauth";
+  const accountName = connection?.account_name || "the same Cloudflare account";
+
   const shared = sharedErrors(connection);
   // A refused token stops everything: trying again needs a new one.
   const retryServer = async (serverId: string) => {
@@ -455,7 +480,7 @@ export default function SettingsCloudflarePage() {
       }}
     >
       <KeyRound className="size-4" aria-hidden />
-      Replace token
+      {byToken ? "Replace token" : "Connect again"}
     </Button>
   );
 
@@ -501,19 +526,21 @@ export default function SettingsCloudflarePage() {
           <div className="flex items-start gap-2 rounded-xl border border-status-bad/40 bg-status-bad/5 px-4 py-2.5 text-sm">
             <CircleX className="mt-0.5 size-4 shrink-0 text-status-bad" aria-hidden />
             <div className="min-w-0 space-y-1 [overflow-wrap:anywhere]">
-              <p>{c.error || "Cloudflare no longer accepts the token."}</p>
+              <p>{c.error || accessWords(c).refused}</p>
               {c.state === "unauthorized" ? (
-                <p className="text-muted-foreground">Addresses that are live stay live. Replace the token to change anything.</p>
+                <p className="text-muted-foreground">Addresses that are live stay live. {accessWords(c).renew} to change anything.</p>
               ) : c.state === "disconnecting" ? (
                 <p className="text-muted-foreground">
-                  {/tries again/.test(c.error) ? null : "Winterflow keeps trying. "}If the token no longer works, replace it: that also stops the disconnect, so disconnect again
-                  afterwards.
+                  {/tries again/.test(c.error) ? null : "Winterflow keeps trying. "}
+                  {c.auth === "oauth" ? "If Winterflow's access" : "If the token"} no longer works,{" "}
+                  {byToken ? "replace it" : "connect again"}: that
+                  also stops the disconnect, so disconnect again afterwards.
                 </p>
               ) : null}
             </div>
           </div>
         ) : null}
-        {c.can_connect ? null : <NoKey stored />}
+        {c.can_connect ? null : <NoKey stored={c} />}
         {c.state === "disconnecting" ? null : <SecurityNote />}
       </div>
     </Section>
@@ -549,7 +576,9 @@ export default function SettingsCloudflarePage() {
             {c.can_connect ? (
               <div className="max-w-xl space-y-5">
                 <SecurityNote />
-                <ConnectForm
+                <ConnectAccount
+                  oauth={c.can_oauth}
+                  back={back}
                   submitLabel="Connect"
                   onConnected={async () => {
                     await reload();
@@ -586,19 +615,30 @@ export default function SettingsCloudflarePage() {
       <ResponsiveDialog
         open={replacing}
         onOpenChange={(open) => {
-          if (open || !checking) setReplacing(open);
+          if (!open && (checking || back.phase === "checking")) return;
+          setReplacing(open);
+          if (!open) back.clear();
         }}
-        title="Replace the token"
-        description={`The new token must be for ${connection?.account_name || "the same Cloudflare account"} and see every domain in use.`}
+        title={byToken ? "Replace the token" : "Connect again"}
+        description={
+          byToken
+            ? `The new token must be for ${accountName} and see every domain in use.`
+            : `Use ${accountName} again. Winterflow has to see every domain in use.`
+        }
         onCloseAutoFocus={closed}
       >
-        <ConnectForm
-          submitLabel="Replace token"
+        <ConnectAccount
+          oauth={connection?.can_oauth ?? false}
+          back={back}
+          submitLabel={byToken ? "Replace token" : "Connect"}
           onConnected={async () => {
             await reload();
             setReplacing(false);
           }}
-          onCancel={() => setReplacing(false)}
+          onCancel={() => {
+            setReplacing(false);
+            back.clear();
+          }}
           onBusyChange={setChecking}
         />
       </ResponsiveDialog>

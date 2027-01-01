@@ -20,8 +20,8 @@ SELECT * FROM cloudflare_connections WHERE org_id = sqlc.arg(org_id);
 SELECT * FROM cloudflare_connections WHERE org_id = sqlc.arg(org_id);
 
 -- name: UpsertCloudflareConnection :exec
-INSERT INTO cloudflare_connections (org_id, account_id, account_name, token_encrypted, state, zones, zones_at, error, created_at, updated_at)
-VALUES (sqlc.arg(org_id), sqlc.arg(account_id), sqlc.arg(account_name), sqlc.arg(token_encrypted), sqlc.arg(state), sqlc.arg(zones), sqlc.arg(zones_at), sqlc.arg(error), sqlc.arg(created_at), sqlc.arg(updated_at))
+INSERT INTO cloudflare_connections (org_id, account_id, account_name, token_encrypted, state, zones, zones_at, error, grant_id, created_at, updated_at)
+VALUES (sqlc.arg(org_id), sqlc.arg(account_id), sqlc.arg(account_name), sqlc.arg(token_encrypted), sqlc.arg(state), sqlc.arg(zones), sqlc.arg(zones_at), sqlc.arg(error), sqlc.arg(grant_id), sqlc.arg(created_at), sqlc.arg(updated_at))
 ON CONFLICT (org_id) DO UPDATE
 SET account_id = excluded.account_id,
     account_name = excluded.account_name,
@@ -30,6 +30,7 @@ SET account_id = excluded.account_id,
     zones = excluded.zones,
     zones_at = excluded.zones_at,
     error = excluded.error,
+    grant_id = excluded.grant_id,
     updated_at = excluded.updated_at;
 
 -- SetCloudflareConnectionState: a refused token never undoes a disconnect.
@@ -229,3 +230,62 @@ WHERE org_id = sqlc.arg(org_id) AND hostname = sqlc.arg(hostname) AND server_id 
 
 -- name: DeleteCloudflareHostname :exec
 DELETE FROM cloudflare_hostnames WHERE org_id = sqlc.arg(org_id) AND hostname = sqlc.arg(hostname);
+
+-- Connecting with OAuth: the sign-ins under way and the grants.
+
+-- name: InsertCloudflareOAuthFlow :exec
+INSERT INTO cloudflare_oauth_flows (state_hash, flow_hash, org_id, user_id, verifier, expires_at)
+VALUES (sqlc.arg(state_hash), sqlc.arg(flow_hash), sqlc.arg(org_id), sqlc.arg(user_id), sqlc.arg(verifier), sqlc.arg(expires_at));
+
+-- TakeCloudflareOAuthFlow consumes a flow: of two callbacks one gets it.
+-- name: TakeCloudflareOAuthFlow :one
+DELETE FROM cloudflare_oauth_flows WHERE state_hash = sqlc.arg(state_hash)
+RETURNING *;
+
+-- name: DeleteExpiredCloudflareOAuthFlows :exec
+DELETE FROM cloudflare_oauth_flows WHERE expires_at <= sqlc.arg(now);
+
+-- name: InsertCloudflareGrant :exec
+INSERT INTO cloudflare_grants (grant_id, org_id, user_id, access_encrypted, refresh_encrypted, expires_at, created_at)
+VALUES (sqlc.arg(grant_id), sqlc.arg(org_id), sqlc.arg(user_id), sqlc.arg(access_encrypted), sqlc.arg(refresh_encrypted), sqlc.arg(expires_at), sqlc.arg(created_at));
+
+-- name: GetCloudflareGrant :one
+SELECT * FROM cloudflare_grants WHERE grant_id = sqlc.arg(grant_id);
+
+-- LinkCloudflareGrant takes a grant for a connection, once and for good.
+-- name: LinkCloudflareGrant :execrows
+UPDATE cloudflare_grants SET linked_at = sqlc.arg(now)
+WHERE grant_id = sqlc.arg(grant_id) AND org_id = sqlc.arg(org_id) AND user_id = sqlc.arg(user_id)
+  AND linked_at IS NULL AND revoking_at IS NULL AND created_at > sqlc.arg(since);
+
+-- name: LeaseCloudflareGrant :execrows
+UPDATE cloudflare_grants SET renew_owner = sqlc.arg(owner), renew_until = sqlc.arg(until)
+WHERE grant_id = sqlc.arg(grant_id) AND gen = sqlc.arg(gen) AND revoking_at IS NULL
+  AND (renew_until IS NULL OR renew_until <= sqlc.arg(now));
+
+-- name: ReleaseCloudflareGrant :exec
+UPDATE cloudflare_grants SET renew_owner = '', renew_until = NULL
+WHERE grant_id = sqlc.arg(grant_id) AND renew_owner = sqlc.arg(owner);
+
+-- RenewCloudflareGrant asks for the generation, not for the lease: a late
+-- answer still holds the only refresh token that works.
+-- name: RenewCloudflareGrant :execrows
+UPDATE cloudflare_grants
+SET access_encrypted = sqlc.arg(access_encrypted), refresh_encrypted = sqlc.arg(refresh_encrypted), expires_at = sqlc.arg(expires_at),
+    gen = gen + 1, renew_owner = '', renew_until = NULL
+WHERE grant_id = sqlc.arg(grant_id) AND gen = sqlc.arg(gen);
+
+-- MarkCloudflareGrantsRevoking ends the grants nobody linked in time and
+-- those whose connection is gone, but none that is being renewed.
+-- name: MarkCloudflareGrantsRevoking :exec
+UPDATE cloudflare_grants SET revoking_at = sqlc.arg(now)
+WHERE cloudflare_grants.revoking_at IS NULL AND (cloudflare_grants.renew_until IS NULL OR cloudflare_grants.renew_until <= sqlc.arg(now))
+  AND ((cloudflare_grants.linked_at IS NULL AND cloudflare_grants.created_at <= sqlc.arg(before))
+    OR (cloudflare_grants.linked_at <= sqlc.arg(before) AND NOT EXISTS (
+      SELECT 1 FROM cloudflare_connections AS c WHERE c.grant_id = cloudflare_grants.grant_id)));
+
+-- name: ListRevokingCloudflareGrants :many
+SELECT * FROM cloudflare_grants WHERE revoking_at IS NOT NULL ORDER BY revoking_at, grant_id LIMIT 50;
+
+-- name: DeleteCloudflareGrant :execrows
+DELETE FROM cloudflare_grants WHERE grant_id = sqlc.arg(grant_id) AND gen = sqlc.arg(gen);

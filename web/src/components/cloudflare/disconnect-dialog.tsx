@@ -3,7 +3,7 @@ import { toast } from "sonner";
 
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { InlineError } from "@/components/inline-error";
-import { cannotCleanUp, disconnectAccount, type CloudflareConnection, type PublicationState } from "@/lib/cloudflare";
+import { accessWords, cannotCleanUp, disconnectAccount, type CloudflareConnection, type PublicationState } from "@/lib/cloudflare";
 
 // UNAFFECTED: these don't lead to the server now, so nothing goes offline.
 const UNAFFECTED = new Set<PublicationState>(["conflict", "unclaimed", "removing", "disconnected"]);
@@ -80,10 +80,11 @@ export function DisconnectDialog({
     await onDisconnected(left);
   };
 
+  const words = accessWords(asked ?? { auth: "" });
   const why = failing
-    ? "Winterflow is still trying: the error may pass, or a new token may help."
+    ? `Winterflow is still trying: the error may pass, or ${asked.auth === "oauth" ? "connecting again" : "a new token"} may help.`
     : refused
-      ? "Cloudflare no longer accepts the token. To have them removed, replace the token first."
+      ? `${words.refused} To have them removed, ${words.renew.toLowerCase()} first.`
       : "It can't remove them now.";
 
   return (

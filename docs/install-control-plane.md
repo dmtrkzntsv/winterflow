@@ -68,7 +68,10 @@ root needed), `--uninstall`.
   the services' homes. It is separate from the agent's `/var/lib/winterflow`.
 - `/etc/winterflow/control-plane.env` (generated Postgres and Redis
   passwords and the JWT secret; root only, back it up),
-  `control-plane-api.env` and `control-plane-hub.env`.
+  `control-plane-api.env` and `control-plane-hub.env`. Every run
+  writes the API's and the hub's file anew, so keep settings of your own, such
+  as the `CLOUDFLARE_OAUTH_*` ones, in a file of theirs
+  ([how](recipes/cloudflare-tunnel.md#connect-with-cloudflare-instead-of-a-token)).
 - Postgres role and database `winterflow`, created only if absent; the global
   Postgres configuration is not changed.
 - A dedicated Redis instance, `redis-server@winterflow`, config

@@ -10,6 +10,7 @@ import (
 	"winterflow/internal/domain/usecase/cloudflare"
 	"winterflow/internal/domain/usecase/rollouts"
 	"winterflow/internal/domain/usecase/templates"
+	cf "winterflow/internal/infra/cloudflare"
 	"winterflow/pkg/logger"
 )
 
@@ -29,7 +30,10 @@ type coreOptions struct {
 	rolloutTiming rollouts.Timing
 	hubRegistry   port.HubRegistry
 	// cloudflareURL replaces CLOUDFLARE_API_URL (WithCloudflare).
-	cloudflareURL    string
+	cloudflareURL string
+	// cloudflareOAuth replaces the CLOUDFLARE_OAUTH_* variables
+	// (WithCloudflareOAuth).
+	cloudflareOAuth  *cf.OAuth
 	cloudflareTiming cloudflare.Timing
 	// signInSet replaces the configured sign-in providers
 	// (WithSignInProviders).

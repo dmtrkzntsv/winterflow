@@ -7,7 +7,8 @@
 //
 // then start Winterflow with the CLOUDFLARE_API_URL it prints and connect
 // with the token it prints. No cloudflared can connect to it, so an address
-// stays at Connecting.
+// stays at Connecting. The CLOUDFLARE_OAUTH_* lines offer "Connect with
+// Cloudflare" too, with a consent page of the demo's.
 //
 // A second loopback port changes the account as its owner or Cloudflare
 // would, with curl:
@@ -15,6 +16,8 @@
 //	GET  /state                                      the token, tunnels and records
 //	POST /permit?permission=DNS+Edit&ok=false        take a permission away (ok=true: give it back)
 //	POST /revoke                                     refuse the token from now on
+//	POST /expire                                     end the access tokens, not the grants
+//	POST /end                                        take away what was allowed at the consent page
 //	POST /reissue                                    accept a new token, which it answers
 //	POST /record?zone=example.com&type=A&name=shop.example.com&content=203.0.113.9
 //	POST /fail?match=POST+/zones&status=500&n=3      fail the next n requests like that
@@ -66,7 +69,8 @@ func run(addr, control string) error {
 	}
 	defer api.Close()
 	seed(api)
-	fmt.Printf("CLOUDFLARE_API_URL=%s\ntoken: %s\ncontrol: http://%s/state\n", api.URL(), api.Token, control)
+	fmt.Printf("CLOUDFLARE_API_URL=%s\nCLOUDFLARE_OAUTH_URL=%s\nCLOUDFLARE_OAUTH_CLIENT_ID=%s\nCLOUDFLARE_OAUTH_CLIENT_SECRET=%s\ntoken: %s\ncontrol: http://%s/state\n",
+		api.URL(), api.OAuthURL(), cftest.OAuthClientID, cftest.OAuthClientSecret, api.Token, control)
 
 	srv := &http.Server{Addr: control, Handler: controls(api), ReadHeaderTimeout: 10 * time.Second}
 	failed := make(chan error, 1)
@@ -137,6 +141,8 @@ func controls(api *cftest.Server) http.Handler {
 		return nil
 	})
 	on("POST /revoke", func(*http.Request) error { api.Revoke(); return nil })
+	on("POST /expire", func(*http.Request) error { api.ExpireAccess(); return nil })
+	on("POST /end", func(*http.Request) error { api.EndGrants(); return nil })
 	on("POST /reissue", func(*http.Request) error { api.ReissueToken(); return nil })
 	on("POST /record", func(r *http.Request) error {
 		zone := r.FormValue("zone")

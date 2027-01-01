@@ -35,11 +35,13 @@ export const connection = (over: Partial<CloudflareConnection> = {}): Cloudflare
   zones_at: "2026-12-24T07:54:02Z",
   publications: [publication()],
   can_connect: true,
+  auth: "token",
+  can_oauth: false,
   ...over,
 });
 
 export const notConnected = (over: Partial<CloudflareConnection> = {}): CloudflareConnection =>
-  connection({ connected: false, state: "", account_name: "", zones: [], zones_at: null, publications: [], ...over });
+  connection({ connected: false, state: "", auth: "", account_name: "", zones: [], zones_at: null, publications: [], ...over });
 
 export const publications = (over: Partial<PublicationsAnswer> = {}): PublicationsAnswer => ({
   connected: true,

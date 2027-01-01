@@ -2910,6 +2910,63 @@ paths:
       summary: Connect a Cloudflare account with an API token
       tags:
       - cloudflare
+  /api/v1/cloudflare/connect-oauth:
+    post:
+      description: The checks and the answers of connect.
+      operationId: cloudflareConnectOauth
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConnectOAuthRequest'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ConnectResult'
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+        "429":
+          content:
+            text/plain:
+              schema:
+                type: string
+          description: Too Many Requests
+      security:
+      - bearer: []
+      - cookie: []
+      summary: Connect the Cloudflare account a person allowed access to
+      tags:
+      - cloudflare
   /api/v1/cloudflare/disconnect:
     post:
       description: The tunnels and DNS records Winterflow made are removed first,
@@ -2968,7 +3025,8 @@ paths:
   /api/v1/cloudflare/get-connection:
     get:
       description: Read from the database. Never holds the API token. `can_connect`
-        is false without `ENCRYPTION_KEY`.
+        is false without `ENCRYPTION_KEY`; `can_oauth` is true where start-oauth works.
+        `auth` is how the account is connected, empty without one.
       operationId: cloudflareGetConnection
       responses:
         "200":
@@ -3345,6 +3403,60 @@ paths:
       - bearer: []
       - cookie: []
       summary: Look at a server's tunnel and DNS records now
+      tags:
+      - cloudflare
+  /api/v1/cloudflare/start-oauth:
+    post:
+      description: Answers the address at Cloudflare to send the browser to and sets
+        the `wf_cloudflare_flow` cookie the callback checks. Refused where the operator
+        set up no OAuth client.
+      operationId: cloudflareStartOauth
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    $ref: '#/components/schemas/StartOAuthResponse'
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+        "429":
+          content:
+            text/plain:
+              schema:
+                type: string
+          description: Too Many Requests
+      security:
+      - bearer: []
+      - cookie: []
+      summary: Start connecting a Cloudflare account by allowing access there
       tags:
       - cloudflare
   /api/v1/domain/create:
@@ -7874,6 +7986,52 @@ paths:
       - docker
       x-operation-result:
         $ref: '#/components/schemas/ListVolumesResponse'
+  /auth/cloudflare/callback:
+    get:
+      description: Needs the session of the user who started. Redirects to `/settings/cloudflare?grant=<id>`
+        (see connect-oauth), or with `?cloudflare_error=` `denied`, `expired`, `failed`
+        or `no_refresh`.
+      operationId: authCloudflareCallback
+      parameters:
+      - in: query
+        name: state
+        required: true
+        schema:
+          type: string
+      - in: query
+        name: code
+        schema:
+          type: string
+      - in: query
+        name: error
+        schema:
+          type: string
+      responses:
+        "302":
+          description: Found
+          headers:
+            Location:
+              description: Where the browser goes next
+              required: true
+              schema:
+                description: Where the browser goes next
+                type: string
+              style: simple
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "429":
+          content:
+            text/plain:
+              schema:
+                type: string
+          description: Too Many Requests
+      summary: 'Cloudflare''s answer: redirects to the settings page'
+      tags:
+      - cloudflare
   /auth/oauth/{provider}/callback:
     get:
       description: 'Redirects to the start''s `return_to`, or on failure to `/login?error=<code>`
@@ -9142,6 +9300,19 @@ components:
       - server_id
       - app_id
       type: object
+    ConnectOAuthRequest:
+      properties:
+        account_id:
+          description: One of the accounts an earlier call answered, when several
+            were allowed.
+          type: string
+        grant_id:
+          description: The grant the callback came back with. It connects once, within
+            15 minutes, and only for the user who allowed it.
+          type: string
+      required:
+      - grant_id
+      type: object
     ConnectRequest:
       properties:
         account_id:
@@ -9190,7 +9361,11 @@ components:
       properties:
         account_name:
           type: string
+        auth:
+          type: string
         can_connect:
+          type: boolean
+        can_oauth:
           type: boolean
         connected:
           type: boolean
@@ -9224,6 +9399,8 @@ components:
       - zones_at
       - publications
       - can_connect
+      - auth
+      - can_oauth
       type: object
     ConnectorView:
       properties:
@@ -13085,6 +13262,13 @@ components:
           type: string
         token:
           type: string
+      type: object
+    StartOAuthResponse:
+      properties:
+        url:
+          type: string
+      required:
+      - url
       type: object
     StartRequest:
       properties:

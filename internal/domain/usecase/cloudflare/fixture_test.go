@@ -138,7 +138,9 @@ func newEnv(t *testing.T) *env {
 	e.must(err)
 	box, err := secretbox.NewFor("test secret", "cloudflare")
 	e.must(err)
-	e.deps = Deps{Repo: e.repo, Tx: d.Tx, API: api, Box: box, Servers: servers, Features: e.features, Apps: apps, Domains: domains, Dispatcher: e.out,
+	oauth, err := cf.NewOAuth(e.cf.OAuthURL(), cftest.OAuthClientID, cftest.OAuthClientSecret, "https://winterflow.example.com/auth/cloudflare/callback")
+	e.must(err)
+	e.deps = Deps{Repo: e.repo, Tx: d.Tx, API: api, Grants: e.repo, OAuth: oauth, Box: box, Servers: servers, Features: e.features, Apps: apps, Domains: domains, Dispatcher: e.out,
 		Notifications: e.out, Members: fakeMembers{}, Log: dbtest.Log, Now: e.clock}
 	e.uc = New(e.deps)
 	return e

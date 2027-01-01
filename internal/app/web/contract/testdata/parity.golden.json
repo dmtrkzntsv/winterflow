@@ -401,7 +401,9 @@
     "body": {
       "data": {
         "account_name": "",
+        "auth": "",
         "can_connect": true,
+        "can_oauth": false,
         "connected": false,
         "error": "",
         "publications": [],

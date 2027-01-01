@@ -130,6 +130,22 @@ type CloudflareConnection struct {
 	Error          string
 	CreatedAt      types.DateTime
 	UpdatedAt      types.DateTime
+	GrantID        string
+}
+
+type CloudflareGrant struct {
+	GrantID          string
+	OrgID            string
+	UserID           string
+	AccessEncrypted  string
+	RefreshEncrypted string
+	ExpiresAt        types.DateTime
+	Gen              int64
+	CreatedAt        types.DateTime
+	LinkedAt         *types.DateTime
+	RenewOwner       string
+	RenewUntil       *types.DateTime
+	RevokingAt       *types.DateTime
 }
 
 type CloudflareHostname struct {
@@ -148,6 +164,15 @@ type CloudflareHostname struct {
 	Replace   string
 	Error     string
 	UpdatedAt types.DateTime
+}
+
+type CloudflareOauthFlow struct {
+	StateHash string
+	FlowHash  string
+	OrgID     string
+	UserID    string
+	Verifier  string
+	ExpiresAt types.DateTime
 }
 
 type CloudflareTunnel struct {

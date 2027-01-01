@@ -5,6 +5,7 @@ import (
 
 	"winterflow/internal/infra/db/backend"
 	pgsqlgen "winterflow/internal/infra/db/sqlc/gen/pgsql"
+	"winterflow/internal/infra/db/types"
 )
 
 type pgsqlQuerier struct{}
@@ -210,4 +211,59 @@ func (pgsqlQuerier) TouchCloudflareReport(ctx context.Context, db backend.DBTX, 
 
 func (pgsqlQuerier) UpsertCloudflareConnection(ctx context.Context, db backend.DBTX, p upsertConnectionParams) error {
 	return pgsqlgen.New(db).UpsertCloudflareConnection(ctx, pgsqlgen.UpsertCloudflareConnectionParams(p))
+}
+
+func (pgsqlQuerier) DeleteCloudflareGrant(ctx context.Context, db backend.DBTX, p deleteGrantParams) (int64, error) {
+	return pgsqlgen.New(db).DeleteCloudflareGrant(ctx, pgsqlgen.DeleteCloudflareGrantParams(p))
+}
+
+func (pgsqlQuerier) DeleteExpiredCloudflareOAuthFlows(ctx context.Context, db backend.DBTX, now types.DateTime) error {
+	return pgsqlgen.New(db).DeleteExpiredCloudflareOAuthFlows(ctx, now)
+}
+
+func (pgsqlQuerier) GetCloudflareGrant(ctx context.Context, db backend.DBTX, id string) (grantRow, error) {
+	row, err := pgsqlgen.New(db).GetCloudflareGrant(ctx, id)
+	return grantRow(row), err
+}
+
+func (pgsqlQuerier) InsertCloudflareGrant(ctx context.Context, db backend.DBTX, p insertGrantParams) error {
+	return pgsqlgen.New(db).InsertCloudflareGrant(ctx, pgsqlgen.InsertCloudflareGrantParams(p))
+}
+
+func (pgsqlQuerier) InsertCloudflareOAuthFlow(ctx context.Context, db backend.DBTX, p insertFlowParams) error {
+	return pgsqlgen.New(db).InsertCloudflareOAuthFlow(ctx, pgsqlgen.InsertCloudflareOAuthFlowParams(p))
+}
+
+func (pgsqlQuerier) LeaseCloudflareGrant(ctx context.Context, db backend.DBTX, p leaseGrantParams) (int64, error) {
+	return pgsqlgen.New(db).LeaseCloudflareGrant(ctx, pgsqlgen.LeaseCloudflareGrantParams(p))
+}
+
+func (pgsqlQuerier) LinkCloudflareGrant(ctx context.Context, db backend.DBTX, p linkGrantParams) (int64, error) {
+	return pgsqlgen.New(db).LinkCloudflareGrant(ctx, pgsqlgen.LinkCloudflareGrantParams(p))
+}
+
+func (pgsqlQuerier) ListRevokingCloudflareGrants(ctx context.Context, db backend.DBTX) ([]grantRow, error) {
+	rows, err := pgsqlgen.New(db).ListRevokingCloudflareGrants(ctx)
+	out := make([]grantRow, len(rows))
+	for i, row := range rows {
+		out[i] = grantRow(row)
+	}
+	return out, err
+}
+
+func (pgsqlQuerier) MarkCloudflareGrantsRevoking(ctx context.Context, db backend.DBTX, p markGrantsRevokingParams) error {
+	return pgsqlgen.New(db).MarkCloudflareGrantsRevoking(ctx, pgsqlgen.MarkCloudflareGrantsRevokingParams(p))
+}
+
+func (pgsqlQuerier) ReleaseCloudflareGrant(ctx context.Context, db backend.DBTX, p releaseGrantParams) error {
+	return pgsqlgen.New(db).ReleaseCloudflareGrant(ctx, pgsqlgen.ReleaseCloudflareGrantParams(p))
+}
+
+func (pgsqlQuerier) RenewCloudflareGrant(ctx context.Context, db backend.DBTX, p renewGrantParams) (int64, error) {
+	return pgsqlgen.New(db).RenewCloudflareGrant(ctx, pgsqlgen.RenewCloudflareGrantParams(p))
+}
+
+func (pgsqlQuerier) TakeCloudflareOAuthFlow(ctx context.Context, db backend.DBTX, stateHash string) (flowRow, error) {
+	row, err := pgsqlgen.New(db).TakeCloudflareOAuthFlow(ctx, stateHash)
+	return flowRow(row), err
 }

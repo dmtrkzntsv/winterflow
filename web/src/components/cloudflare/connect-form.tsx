@@ -2,15 +2,13 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ExternalLink, Info } from "lucide-react";
 import { toast } from "sonner";
 
-import { FieldMessage, FormField } from "@/components/form-field";
+import { AccountChoice } from "@/components/cloudflare/account-choice";
+import { FormField } from "@/components/form-field";
 import { Button } from "@/components/ui/button";
-import { Label } from "@/components/ui/label";
 import { PasswordInput } from "@/components/ui/password-input";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Spinner } from "@/components/ui/spinner";
 import { CLOUDFLARE_PERMISSIONS, CLOUDFLARE_TOKENS_URL, connectAccount, type CloudflareAccount } from "@/lib/cloudflare";
-import { errorId, invalidAttrs } from "@/lib/field-errors";
-import { focusFirstField } from "@/lib/focus";
+import { invalidAttrs } from "@/lib/field-errors";
 import { cn } from "@/lib/utils";
 
 // SecurityNote says how far a connected account reaches.
@@ -35,36 +33,28 @@ export type ConnectFormProps = {
   // onConnected runs once the account is connected and the token is cleared.
   onConnected: () => void | Promise<void>;
   onCancel?: () => void;
-  // onBusyChange says when the token is being checked: a dialog around the
-  // form must not close meanwhile.
+  // onBusyChange says when the token is being checked, or Cloudflare being
+  // opened: a dialog around the form must not close meanwhile.
   onBusyChange?: (busy: boolean) => void;
 };
 
 // ConnectForm takes a Cloudflare API token: how to make one, the token
 // field and, when the token sees several accounts, which one to connect.
 // The token lives in this component's state only, until it is accepted.
-export function ConnectForm({ submitLabel, onConnected, onCancel, onBusyChange }: ConnectFormProps) {
+// focus moves the focus to the field when the form appears.
+export function ConnectForm({ submitLabel, onConnected, onCancel, onBusyChange, focus }: ConnectFormProps & { focus?: boolean }) {
   const id = useId();
   const tokenId = `${id}-token`;
-  const accountsId = `${id}-accounts`;
   const [token, setToken] = useState("");
   const [accounts, setAccounts] = useState<CloudflareAccount[]>([]);
   const [accountId, setAccountId] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const tokenField = useRef<HTMLInputElement>(null);
-  const accountsRef = useRef<HTMLDivElement>(null);
   const choosing = accounts.length > 0;
-
-  // The question takes the token field's place, and its focus.
   useEffect(() => {
-    if (choosing) focusFirstField(accountsRef.current);
-  }, [choosing]);
-
-  // A refused choice: the button that had the focus was disabled meanwhile.
-  useEffect(() => {
-    if (choosing && error) document.getElementById(errorId(accountsId))?.focus();
-  }, [choosing, error, accountsId]);
+    if (focus) tokenField.current?.focus();
+  }, [focus]);
 
   // useAnother goes back to the token field.
   const useAnother = () => {
@@ -112,32 +102,16 @@ export function ConnectForm({ submitLabel, onConnected, onCancel, onBusyChange }
   return (
     <form onSubmit={(e) => void submit(e)} className="space-y-5" noValidate>
       {choosing ? (
-        <div className="grid gap-2">
-          <p id={accountsId} className="text-sm font-medium">
-            Which account?
-          </p>
-          <RadioGroup
-            ref={accountsRef}
-            aria-labelledby={accountsId}
-            aria-describedby={error ? errorId(accountsId) : undefined}
-            value={accountId}
-            onValueChange={(v) => {
-              setAccountId(v);
-              setError("");
-            }}
-            disabled={busy}
-          >
-            {accounts.map((a) => (
-              <div key={a.id} className="flex items-center gap-2">
-                <RadioGroupItem id={`${id}-${a.id}`} value={a.id} />
-                <Label htmlFor={`${id}-${a.id}`} className="flex min-h-10 flex-1 items-center font-normal [overflow-wrap:anywhere] sm:min-h-8">
-                  {a.name}
-                </Label>
-              </div>
-            ))}
-          </RadioGroup>
-          <FieldMessage id={accountsId} message={error} />
-        </div>
+        <AccountChoice
+          accounts={accounts}
+          value={accountId}
+          onChange={(v) => {
+            setAccountId(v);
+            setError("");
+          }}
+          error={error}
+          disabled={busy}
+        />
       ) : (
         <>
           <div className="space-y-2 text-sm">

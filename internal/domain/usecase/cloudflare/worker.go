@@ -80,6 +80,8 @@ type worker struct {
 	// failed counts the passes in a row that could not read back a published
 	// hostname, by server and hostname.
 	failed map[string]failures
+	// ending: unused grants are being revoked.
+	ending bool
 }
 
 type failures struct {
@@ -94,8 +96,10 @@ func newWorker(u *UseCase) *worker {
 }
 
 // sweep ends the disconnects whose last step nobody took: a process that
-// ended right after its last pass.
+// ended right after its last pass. Beside that it has the unused grants
+// revoked, which may wait for Cloudflare.
 func (w *worker) sweep(ctx context.Context) {
+	w.endGrants(ctx)
 	orgs, err := w.u.d.Repo.DisconnectingOrgs(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -106,6 +110,23 @@ func (w *worker) sweep(ctx context.Context) {
 	for _, org := range orgs {
 		w.u.endDisconnect(ctx, org)
 	}
+}
+
+func (w *worker) endGrants(ctx context.Context) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.ending {
+		return
+	}
+	w.ending = true
+	w.wg.Add(1)
+	go func() {
+		defer w.wg.Done()
+		w.u.endGrants(ctx)
+		w.mu.Lock()
+		w.ending = false
+		w.mu.Unlock()
+	}()
 }
 
 // endDisconnect deletes the org's connection when it is being disconnected

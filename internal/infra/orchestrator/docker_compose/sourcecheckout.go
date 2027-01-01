@@ -2,6 +2,7 @@ package dockercompose
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,17 +28,20 @@ const (
 	// checkoutMarkRel, in source/, says that its files may not be those of
 	// one commit yet (checkoutMark).
 	checkoutMarkRel = ".git/winterflow-checkout"
-	// checkoutTmpName, in the folder it is for, is the file being written. No
-	// commit may have one (safeSourceName, neverCommitted).
-	checkoutTmpName = ".winterflow-checkout.tmp"
+	// checkoutTmpPrefix starts the name of the file being written, in the
+	// folder it is for.
+	checkoutTmpPrefix = ".winterflow-checkout-"
 )
 
 // checkoutMark is there while source/ moves to another commit, and until the
 // lock names it: Base is the commit it was at ("" for none that is known),
-// Tries are those it was on the way to, whose files may be there too.
+// Tries are those it was on the way to, whose files may be there too. Temp is
+// the name of the files the checkout makes, its own alone: the next one removes
+// what a crash left of them, and no file the app gave such a name.
 type checkoutMark struct {
 	Base  string   `json:"base"`
 	Tries []string `json:"tries"`
+	Temp  string   `json:"temp,omitempty"`
 }
 
 // errSource is a whole sentence for the user on why source/ did not move. The
@@ -110,6 +114,7 @@ type sourceCheckout struct {
 	// sync has each file on the disk before it takes its place; without, the
 	// caller sees to it.
 	sync bool
+	temp string // checkoutMark.Temp
 	ctx  context.Context
 	undo *sourceUndo // nil for none
 
@@ -140,7 +145,7 @@ func checkoutSource(ctx context.Context, repo *git.Repository, srcDir string, ta
 			return fmt.Errorf("the repository has a file with the name %q, which is not allowed", name)
 		}
 	}
-	c := sourceCheckout{ctx: ctx, repo: repo, target: files, own: own, sync: sync, undo: undo}
+	c := sourceCheckout{ctx: ctx, repo: repo, target: files, own: own, sync: sync, temp: checkoutTmpPrefix + rand.Text(), undo: undo}
 	mark, marked := readCheckoutMark(srcDir)
 	if !marked {
 		head, err := repo.Head()
@@ -164,9 +169,9 @@ func checkoutSource(ctx context.Context, repo *git.Repository, srcDir string, ta
 	}
 	defer c.root.Close()
 	if marked {
-		c.removeTemps()
-		_ = c.root.RemoveAll(keptRel) // of an undo that a crash cut off
+		c.removeTemps(mark.Temp)
 	}
+	mark.Temp = c.temp
 	if err := c.plan(); err != nil {
 		return err
 	}
@@ -223,9 +228,9 @@ func commitTree(repo *git.Repository, sha string) (sourceTree, error) {
 }
 
 // safeSourceName reports whether a name in a commit stays in source/ and out
-// of its .git, and is not the temp file's.
+// of its .git.
 func safeSourceName(name string) bool {
-	return filepath.IsLocal(name) && path.Clean(name) == name && path.Base(name) != checkoutTmpName &&
+	return filepath.IsLocal(name) && path.Clean(name) == name &&
 		!slices.ContainsFunc(strings.Split(name, "/"), func(part string) bool { return strings.EqualFold(part, git.GitDirName) })
 }
 
@@ -512,15 +517,18 @@ func foldersOf(names []string) map[string]bool {
 	return out
 }
 
-// removeTemps removes the file a crash left half-written: it is in one of the
-// folders of the commits known and wanted.
-func (c *sourceCheckout) removeTemps() {
+// removeTemps removes the file temp a crash left half-written: it is in one of
+// the folders of the commits known and wanted.
+func (c *sourceCheckout) removeTemps(temp string) {
+	if !strings.HasPrefix(temp, checkoutTmpPrefix) || path.Base(temp) != temp {
+		return
+	}
 	var names []string
 	for _, tree := range append([]sourceTree{c.target}, c.known...) {
 		names = slices.AppendSeq(names, maps.Keys(tree))
 	}
 	for dir := range foldersOf(names) {
-		tmp := path.Join(dir, checkoutTmpName)
+		tmp := path.Join(dir, temp)
 		if info, _, err := c.at(tmp); err == nil && info != nil {
 			_ = c.root.Remove(tmp)
 		}
@@ -568,14 +576,14 @@ func (c *sourceCheckout) put(w sourceChange, entry object.TreeEntry) error {
 			return err
 		}
 	}
-	tmp := path.Join(dir, checkoutTmpName)
-	if err := c.root.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	tmp := path.Join(dir, c.temp)
+	if err := c.fill(tmp, untilDone{c.ctx, content}, entry.Mode); err != nil {
+		if !errors.Is(err, fs.ErrExist) {
+			_ = c.root.Remove(tmp)
+		}
 		return err
 	}
 	defer c.root.Remove(tmp) // gone already where it was renamed
-	if err := c.fill(tmp, untilDone{c.ctx, content}, entry.Mode); err != nil {
-		return err
-	}
 	if now, err := c.root.Lstat(w.name); w.was != nil && err == nil {
 		if err := c.unchanged(w, now); err != nil {
 			return err

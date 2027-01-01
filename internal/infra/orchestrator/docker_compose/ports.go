@@ -9,7 +9,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 
 	"winterflow/internal/domain/command"
@@ -274,11 +273,34 @@ func (r *Repository) applyExpose(appID, dir string, config []byte, spec xwinterf
 	return r.syncPorts(appID, dir, spec.Expose, prev, pins)
 }
 
+// reindexPorts puts an app's ports in the index back to those of its
+// config.json, after a change that was undone.
+func (r *Repository) reindexPorts(appID, dir string) {
+	r.portMu.Lock()
+	defer r.portMu.Unlock()
+	if r.portIndex == nil {
+		return // read from the configs when it is needed
+	}
+	ports, err := r.readPorts(dir)
+	if err != nil {
+		r.log.Warn("undo a refused change: read ports", "app_id", appID, "error", err)
+		return
+	}
+	for host, o := range r.portIndex {
+		if o.appID == appID {
+			delete(r.portIndex, host)
+		}
+	}
+	for id, p := range ports {
+		if _, taken := r.portIndex[p.Host]; !taken {
+			r.portIndex[p.Host] = portOwner{appID: appID, entry: id}
+		}
+	}
+}
+
 // restorePorts re-syncs the ports of a revision a rollback just restored
-// into dir, adding added to it (restoreAdds). On a refusal the worktree goes
-// back to HEAD (with source/ at HEAD's lock): nothing of the rollback is
-// committed.
-func (r *Repository) restorePorts(appID, dir string, added []string, undo *sourceUndo) error {
+// into dir.
+func (r *Repository) restorePorts(appID, dir string) error {
 	spec, err := r.appSpec(dir)
 	if err == nil {
 		var restored map[string]model.PortAllocation
@@ -286,28 +308,10 @@ func (r *Repository) restorePorts(appID, dir string, added []string, undo *sourc
 			err = r.syncPorts(appID, dir, spec.Expose, restored, pinnedOnly(restored))
 		}
 	}
-	if err == nil {
-		return nil
+	if err != nil {
+		return fmt.Errorf("rollback: %w", err)
 	}
-	r.undoRollback(appID, dir, added, undo)
-	return fmt.Errorf("rollback: %w", err)
-}
-
-// undoRollback puts the worktree of a refused rollback back to HEAD, with
-// source/ at HEAD's lock. What the rollback added goes first: the next commit
-// would take it in, and it can be in the way of a file of HEAD.
-func (r *Repository) undoRollback(appID, dir string, added []string, undo *sourceUndo) {
-	if head, err := gitHead(dir); err == nil {
-		for _, rel := range slices.Backward(added) {
-			// A folder that is not empty stays.
-			_ = os.Remove(filepath.Join(dir, rel))
-		}
-		if err := gitRestore(dir, head); err != nil {
-			r.log.Warn("undo a refused rollback", "dir", dir, "error", err)
-		}
-	}
-	r.undoSource(appID, undo)
-	r.restoreSource(appID, dir)
+	return nil
 }
 
 // exposedPorts is app.get's view of the expose entries with their host

@@ -109,7 +109,8 @@ func loadSecretStore(dir string) secretStore {
 // PREVIOUS ciphertext), plain files verbatim, .env from plain variables, and
 // .gitignore. Plain files managed by the previous config but absent from the
 // new one are deleted, as are on-disk copies of files that turned secret.
-func (r *Repository) writeAppStore(dir string, app command.AppPayload) (secretStore, error) {
+// undo, which keeps savedPaths already, is told of every file before it goes.
+func (r *Repository) writeAppStore(dir string, app command.AppPayload, undo *saveUndo) (secretStore, error) {
 	prev := loadSecretStore(dir)
 	next := newSecretStore()
 
@@ -193,14 +194,14 @@ func (r *Repository) writeAppStore(dir string, app command.AppPayload) (secretSt
 	for _, old := range r.managedPlainFiles(dir) {
 		// The repository's file took its place under source/.
 		if !keep[old] && !(strings.HasPrefix(filepath.ToSlash(old), sourcePrefix) && clone.cloneHas(filepath.ToSlash(old))) {
-			if err := os.Remove(filepath.Join(dir, old)); err != nil && !os.IsNotExist(err) {
+			if err := undo.remove(old); err != nil && !os.IsNotExist(err) {
 				return secretStore{}, err
 			}
 		}
 	}
 	for rel := range next.Files {
 		if !keep[rel] {
-			if err := os.Remove(filepath.Join(dir, rel)); err != nil && !os.IsNotExist(err) {
+			if err := undo.remove(rel); err != nil && !os.IsNotExist(err) {
 				return secretStore{}, err
 			}
 		}
@@ -211,6 +212,9 @@ func (r *Repository) writeAppStore(dir string, app command.AppPayload) (secretSt
 		return secretStore{}, err
 	}
 	prevConfig, _ := os.ReadFile(filepath.Join(dir, configRel))
+	if err := undo.writing(configRel); err != nil {
+		return secretStore{}, err
+	}
 	if err := fsutil.WriteFile(filepath.Join(dir, configRel), keepBackups(app.Config, prevConfig), 0o644); err != nil {
 		return secretStore{}, err
 	}
@@ -218,19 +222,24 @@ func (r *Repository) writeAppStore(dir string, app command.AppPayload) (secretSt
 	if err != nil {
 		return secretStore{}, err
 	}
-	if err := os.WriteFile(filepath.Join(dir, secretsRel), secretsJSON, 0o644); err != nil {
+	write := func(rel string, content []byte) error {
+		if err := undo.writing(rel); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(dir, rel), content, 0o644)
+	}
+	if err := write(secretsRel, secretsJSON); err != nil {
 		return secretStore{}, err
 	}
 	for _, f := range plainFiles {
-		dst := filepath.Join(dir, f.rel)
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, f.rel)), 0o755); err != nil {
 			return secretStore{}, err
 		}
-		if err := os.WriteFile(dst, f.content, 0o644); err != nil {
+		if err := write(f.rel, f.content); err != nil {
 			return secretStore{}, err
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, envRel), marshalEnv(plainVars), 0o644); err != nil {
+	if err := write(envRel, marshalEnv(plainVars)); err != nil {
 		return secretStore{}, err
 	}
 
@@ -242,7 +251,7 @@ func (r *Repository) writeAppStore(dir string, app command.AppPayload) (secretSt
 		ignored = append(ignored, filepath.ToSlash(rel))
 	}
 	sort.Strings(ignored)
-	if err := os.WriteFile(filepath.Join(dir, gitignoreRel), []byte(strings.Join(ignored, "\n")+"\n"), 0o644); err != nil {
+	if err := write(gitignoreRel, []byte(strings.Join(ignored, "\n")+"\n")); err != nil {
 		return secretStore{}, err
 	}
 

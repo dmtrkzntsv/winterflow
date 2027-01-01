@@ -130,6 +130,14 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 
 	srcDir := filepath.Join(dir, sourceDirRel)
 	auth := sourceAuth(spec.RepoURL, token)
+	if err := r.settleKept(dir); err != nil {
+		return "", fmt.Errorf("prepare %s: %w", sourceDirRel, err)
+	}
+	// Where source/ is: a rollback has written its revision's lock already.
+	lock, _ := readSourceLock(dir)
+	if undo != nil {
+		lock = undo.lockWas()
+	}
 
 	// Without a source/ it is made whole beside its place, and has it only
 	// when all of it is on the disk: one sync then does for all the files.
@@ -163,14 +171,13 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 		// checkout that was cut off.
 		mark, ok := readCheckoutMark(srcDir)
 		if !ok && !fresh {
-			lock, _ := readSourceLock(dir)
 			mark.Base = lock.SHA
 		}
 		if err := writeCheckoutMark(made, mark); err != nil {
 			return "", err
 		}
 		if !fresh {
-			if err := os.RemoveAll(filepath.Join(srcDir, git.GitDirName)); err != nil {
+			if err := undo.takeClone(dir); err != nil {
 				return "", err
 			}
 			if err := os.Rename(filepath.Join(made, git.GitDirName), filepath.Join(srcDir, git.GitDirName)); err != nil {
@@ -202,7 +209,6 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 
 	// Idle fast path: nothing moved, worktree and lock already match — skip
 	// the checkout and lock rewrite entirely.
-	lock, _ := readSourceLock(dir)
 	mark := filepath.Join(at, checkoutMarkRel)
 	if head, err := repo.Head(); err == nil && undo == nil && head.Hash().String() == target && lock.SHA == target {
 		if _, err := os.Lstat(mark); errors.Is(err, fs.ErrNotExist) {

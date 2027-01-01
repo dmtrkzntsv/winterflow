@@ -373,12 +373,12 @@ func TestFirstCloneIsWholeOrNotThere(t *testing.T) {
 		t.Fatal(err)
 	}
 	tree, _ := commitTree(repo, lock.SHA)
-	commitEntries(t, up, object.TreeEntry{Name: checkoutTmpName, Mode: filemode.Regular, Hash: tree["app.conf"].Hash})
+	commitEntries(t, up, object.TreeEntry{Name: ".GIT", Mode: filemode.Regular, Hash: tree["app.conf"].Hash})
 	if err := os.RemoveAll(src); err != nil {
 		t.Fatal(err)
 	}
 	spec := sourceSpec{RepoURL: up, Branch: "master"}
-	if _, err := r.ensureSource(t.Context(), dir, spec, "", "", nil); err == nil || !strings.Contains(err.Error(), "not allowed") {
+	if _, err := r.ensureSource(t.Context(), dir, spec, "", "", nil); err == nil {
 		t.Fatalf("err = %v", err)
 	}
 	wantIn(t, dir, map[string]string{"source": "", sourceMadeRel: ""})
@@ -456,12 +456,10 @@ func TestRefusedChangesPutSourceFilesBack(t *testing.T) {
 	}
 	wantIn(t, dir, map[string]string{"source/a.py": "upstream", "source/z/file": "upstream"})
 
-	added, undo := restoreAdds(dir, first), newSourceUndo(dir)
-	if err := gitRestore(dir, first); err != nil {
-		t.Fatal(err)
+	noCommits(t, dir)
+	if _, err := r.rollbackWithoutDeploy("git-app", first); err == nil {
+		t.Fatal("rolled back")
 	}
-	wantIn(t, dir, map[string]string{"source/a.py": "own"})
-	r.undoRollback("git-app", dir, added, undo)
 	wantIn(t, dir, map[string]string{"source/a.py": "upstream", "compose.yml": ""})
 }
 
@@ -1000,17 +998,7 @@ func TestRefusedSavesAtRandom(t *testing.T) {
 				both("editor", plainPayload(editor))
 			}
 		}
-		// The editor's files it puts back itself, as it does elsewhere.
-		own := func(do func(string)) func(string) {
-			return func(dir string) {
-				do(dir)
-				if state == 1 {
-					_ = os.RemoveAll(filepath.Join(dir, "source/g"))
-					writeFileT(t, dir, "source/g", "own")
-				}
-			}
-		}
-		change := own(write(rnd.IntN(4)))
+		change := write(rnd.IntN(4))
 		change(dirs[0])
 		change(dirs[1])
 
@@ -1044,7 +1032,7 @@ func TestRefusedSavesAtRandom(t *testing.T) {
 			allow = noCommits(t, dirs[0])
 		}
 		upstream(compose, more...)
-		during := own(write(rnd.IntN(3)))
+		during := write(rnd.IntN(3))
 		hook = func() { hook = func() {}; during(dirs[0]) }
 		err := save(0, p)
 		allow()

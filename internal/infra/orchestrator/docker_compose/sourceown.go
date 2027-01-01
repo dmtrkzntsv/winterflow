@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -89,16 +91,6 @@ func readRevisions(repo *git.Repository, dir, hash string) (now, then appRevisio
 	now.guarded = now.gitSourced || then.gitSourced || holdsClone(dir)
 	then.guarded = now.guarded
 	return now, then, nil
-}
-
-// lastRevision is the app's last commit, the zero value when it can't be read.
-func lastRevision(dir string) (rev appRevision) {
-	if repo, err := git.PlainOpen(dir); err == nil {
-		if head, err := repo.Head(); err == nil {
-			rev, _, _ = readRevisions(repo, dir, head.Hash().String())
-		}
-	}
-	return rev
 }
 
 // has reports whether the history has a say on the file name of the commit.
@@ -239,27 +231,48 @@ func editorFiles(ctx context.Context, dir string) map[string]bool {
 	return out
 }
 
-// appFiles is an app's folder without what its history must not have of
-// source/. Ignoring that is not enough: go-git reads ignored folders too, and
-// fails on one it can't read (a database's 0700 folder in source/data).
+// appFiles is an app's folder without what its history must not have: the
+// agent's temp files, what is not the history's in source/ (guarded), and
+// folders the agent can't read. Ignoring them is not enough: go-git reads
+// ignored folders too, and fails on one it can't read (a database's 0700
+// folder).
 type appFiles struct {
 	billy.Filesystem
-	shown map[string]bool // files and folders under source/, itself included
+	guarded bool
+	shown   map[string]bool // files and folders under source/, itself included
+	idx     *index.Index
+	// unread are the folders left out because they can't be read.
+	unread map[string]bool
 }
 
-func (a appFiles) hides(name string) bool {
+func (a *appFiles) hides(name string) bool {
 	name = filepath.ToSlash(filepath.Clean(name))
-	return (name == sourceDirRel || strings.HasPrefix(name, sourcePrefix)) && !a.shown[name]
+	if dir, rest, ok := strings.Cut(name, "/"); ok && dir == path.Dir(tempArtifacts) {
+		first, _, _ := strings.Cut(rest, "/")
+		if temp, _ := path.Match(path.Base(tempArtifacts), first); temp {
+			return true
+		}
+	}
+	return a.guarded && (name == sourceDirRel || strings.HasPrefix(name, sourcePrefix)) && !a.shown[name]
 }
 
-func (a appFiles) ReadDir(name string) ([]os.FileInfo, error) {
+func (a *appFiles) ReadDir(name string) ([]os.FileInfo, error) {
 	entries, err := a.Filesystem.ReadDir(name)
+	if errors.Is(err, fs.ErrPermission) {
+		folder := filepath.ToSlash(filepath.Clean(name))
+		tracked := slices.ContainsFunc(a.idx.Entries, func(e *index.Entry) bool { return strings.HasPrefix(e.Name, folder+"/") })
+		if folder == "." || folder == "/" || tracked {
+			return nil, fmt.Errorf("the folder %s can't be read: %w", folder, pathless(err))
+		}
+		a.unread[folder] = true
+		return nil, nil
+	}
 	return slices.DeleteFunc(entries, func(e os.FileInfo) bool { return a.hides(filepath.Join(name, e.Name())) }), err
 }
 
 // Open is how go-git reads a folder's .gitignore: the repository's has no say
 // on the editor's files.
-func (a appFiles) Open(name string) (billy.File, error) {
+func (a *appFiles) Open(name string) (billy.File, error) {
 	if a.hides(name) {
 		// Not wrapped: go-git asks with os.IsNotExist.
 		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
@@ -267,33 +280,33 @@ func (a appFiles) Open(name string) (billy.File, error) {
 	return a.Filesystem.Open(name)
 }
 
-// guardSource keeps the clone in source/ and the app's data in it out of the
-// next commit, and takes out what earlier ones have of them. The files on the
-// disk are not touched.
-func guardSource(repo *git.Repository, wt *git.Worktree, dir string) error {
+// guardFiles keeps what appFiles leaves out out of the next commit: of source/
+// with a clone also what earlier commits have of it. The files on the disk are
+// not touched.
+func guardFiles(repo *git.Repository, wt *git.Worktree, dir string) (*appFiles, error) {
+	idx, err := repo.Storer.Index()
+	if err != nil {
+		return nil, err
+	}
 	raw, _ := os.ReadFile(filepath.Join(dir, configRel))
 	own, gitSourced := ownSource(raw)
-	if !gitSourced && !holdsClone(dir) {
-		return nil
+	fsys := &appFiles{Filesystem: wt.Filesystem, guarded: gitSourced || holdsClone(dir), shown: map[string]bool{}, idx: idx, unread: map[string]bool{}}
+	wt.Filesystem = fsys
+	if !fsys.guarded {
+		return fsys, nil
 	}
-	fsys := appFiles{Filesystem: wt.Filesystem, shown: map[string]bool{}}
 	for name := range own {
 		fsys.shown[name] = true
 		for folder := range foldersOf([]string{name}) {
 			fsys.shown[folder] = true
 		}
 	}
-	wt.Filesystem = fsys
-	idx, err := repo.Storer.Index()
-	if err != nil {
-		return err
-	}
 	n := len(idx.Entries)
 	idx.Entries = slices.DeleteFunc(idx.Entries, func(e *index.Entry) bool {
 		return strings.HasPrefix(e.Name, sourcePrefix) && !own[e.Name]
 	})
 	if len(idx.Entries) == n {
-		return nil
+		return fsys, nil
 	}
-	return repo.Storer.SetIndex(idx)
+	return fsys, repo.Storer.SetIndex(idx)
 }

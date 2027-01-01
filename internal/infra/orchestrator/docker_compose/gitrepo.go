@@ -4,12 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
+	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	git "github.com/go-git/go-git/v5"
@@ -56,15 +56,15 @@ var derivedArtifacts = []string{envSecretsRel, envSharedRel, envSharedSecretsRel
 // can't live in .winterflow/ (safeRel), so the glob takes nothing of theirs.
 const tempArtifacts = ".winterflow/*.tmp"
 
-// neverCommitted are derivedArtifacts, tempArtifacts and the temp file of a
-// source checkout as go-git patterns. go-git does not read
-// .git/info/exclude, so they ride on every commit's worktree.
+// neverCommitted are derivedArtifacts and tempArtifacts as go-git
+// patterns. go-git does not read .git/info/exclude, so they ride on every
+// commit's worktree.
 var neverCommitted = func() []gitignore.Pattern {
-	out := make([]gitignore.Pattern, 0, len(derivedArtifacts)+2)
+	out := make([]gitignore.Pattern, 0, len(derivedArtifacts)+1)
 	for _, rel := range append(slices.Clone(derivedArtifacts), tempArtifacts) {
 		out = append(out, gitignore.ParsePattern("/"+rel, nil))
 	}
-	return append(out, gitignore.ParsePattern(checkoutTmpName, nil))
+	return out
 }()
 
 // isGitSourced reports whether the app in dir has its files from a repository.
@@ -75,10 +75,11 @@ func isGitSourced(dir string) bool {
 }
 
 // gitCommitAll stages everything (honoring .gitignore and neverCommitted)
-// and commits; of source/ with a clone only the editor's files (guardSource).
+// and commits; of source/ with a clone only the editor's files, and no folder
+// that the agent can't read and that has no committed file (guardFiles).
 // A clean worktree is a no-op that returns the current HEAD
 // hash, so callers can commit unconditionally after a save.
-func gitCommitAll(dir, subject string) (string, error) {
+func (r *Repository) gitCommitAll(dir, subject string) (string, error) {
 	if err := ensureIgnored(dir); err != nil {
 		return "", fmt.Errorf("guard .gitignore: %w", err)
 	}
@@ -91,9 +92,15 @@ func gitCommitAll(dir, subject string) (string, error) {
 		return "", err
 	}
 	wt.Excludes = append(wt.Excludes, neverCommitted...)
-	if err := guardSource(repo, wt, dir); err != nil {
+	files, err := guardFiles(repo, wt, dir)
+	if err != nil {
 		return "", err
 	}
+	defer func() {
+		for folder := range files.unread {
+			r.log.Warn("a folder of an app can't be read and is left out of its history", "dir", dir, "folder", folder)
+		}
+	}()
 	if err := wt.AddWithOptions(&git.AddOptions{All: true}); err != nil {
 		return "", err
 	}
@@ -250,109 +257,124 @@ func gitSourceLock(dir, hash string) (sourceLock, bool) {
 
 // gitRestore makes the worktree match the tree of the given commit: files in
 // the target tree are (re)written, and files tracked at HEAD but absent from
-// the target are deleted. Untracked/ignored files (e.g. .env.secrets) are left
-// alone, and so is what is in source/ with a clone, whatever the commits have
-// of it (sourceown.go). It does NOT commit — the caller commits the restored
-// tree so history stays linear.
-func gitRestore(dir, hash string) error {
+// the target are deleted. A file that has the commit's content already, and
+// untracked/ignored ones (e.g. .env.secrets) are left alone, and so is what is
+// in source/ with a clone, whatever the commits have of it (sourceown.go).
+// What it changes is in undo, for the caller to take back. It does NOT commit:
+// the caller commits the restored tree so history stays linear.
+func gitRestore(dir, hash string, undo *saveUndo) error {
 	repo, err := git.PlainOpen(dir)
 	if err != nil {
 		return err
 	}
-	target, err := repo.CommitObject(plumbing.NewHash(hash))
-	if err != nil {
-		return fmt.Errorf("resolve commit %s: %w", hash, err)
-	}
 	now, then, err := readRevisions(repo, dir, hash)
 	if err != nil {
-		return err
+		return fmt.Errorf("resolve commit %s: %w", hash, err)
 	}
 	if err := checkEditorFiles(repo, dir, now, then); err != nil {
 		return err
 	}
 
 	// Delete files tracked at HEAD that the target tree doesn't have.
-	for name := range now.files {
-		if now.has(name) && !then.has(name) {
-			if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
+	for _, name := range slices.Sorted(maps.Keys(now.files)) {
+		if now.has(name) && !then.has(name) && now.files[name].Mode != filemode.Submodule {
+			if err := undo.remove(name); err != nil && !os.IsNotExist(err) {
 				return err
 			}
 		}
 	}
-
-	// Write the target tree's files.
-	files, err := target.Files()
-	if err != nil {
-		return err
-	}
-	return files.ForEach(func(f *object.File) error {
-		if !then.has(f.Name) {
-			return nil
+	// Then, as a link that went can have led to a folder's files.
+	var write []string
+	for _, name := range slices.Sorted(maps.Keys(then.files)) {
+		if entry := then.files[name]; then.has(name) && entry.Mode != filemode.Submodule && !committedAt(repo, filepath.Join(dir, name), entry) {
+			write = append(write, name)
+			if entry.Mode == filemode.Symlink {
+				continue // it takes the place of what is there (undo.remove)
+			}
+			if err := undo.keep(name); err != nil {
+				return err
+			}
 		}
-		return writeCommitted(dir, f)
-	})
-}
-
-// writeCommitted writes a file of one of the app's commits into its folder.
-func writeCommitted(dir string, f *object.File) error {
-	content, err := f.Contents()
-	if err != nil {
+	}
+	// Written after this too, by the ports and the commit.
+	if err := undo.own(configRel, gitignoreRel); err != nil {
 		return err
 	}
-	dst := filepath.Join(dir, f.Name)
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
-	}
-	mode := os.FileMode(0o644)
-	if f.Mode == filemode.Executable {
-		mode = 0o755
-	}
-	if err := os.WriteFile(dst, []byte(content), mode); err != nil {
-		return err
-	}
-	// Writing leaves a file that was there its mode.
-	if info, err := os.Lstat(dst); err == nil && info.Mode().IsRegular() && (info.Mode()^mode)&0o100 != 0 {
-		_ = os.Chmod(dst, mode)
+	for _, name := range write {
+		if err := writeCommitted(repo, dir, name, then.files[name], undo); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// restoreAdds lists what gitRestore(dir, hash) is going to add: the files only
-// that commit has, and the folders made for them, a folder before what is in
-// it. One that is there already is not listed, but for a file of the clone
-// that the editor's takes the place of (restoreSource brings that back). With
-// a HEAD that can't be read nothing is known to be added.
-func restoreAdds(dir, hash string) []string {
-	repo, err := git.PlainOpen(dir)
+// committedAt reports whether the file path is as a commit has it. A file may
+// be executable where the commit's is not.
+func committedAt(repo *git.Repository, path string, entry object.TreeEntry) bool {
+	if entry.Mode == filemode.Symlink {
+		to, err := os.Readlink(path)
+		return err == nil && plumbing.ComputeHash(plumbing.BlobObject, []byte(to)) == entry.Hash
+	}
+	f, size, err := openRegular(path)
 	if err != nil {
-		return nil
+		return false
 	}
-	now, then, err := readRevisions(repo, dir, hash)
-	if err != nil || now.files == nil {
-		return nil
+	defer f.Close()
+	// The size first: a database can be large.
+	if want, err := repo.Storer.EncodedObjectSize(entry.Hash); err != nil || want != size {
+		return false
 	}
-	clone, closeClone := openClone(dir)
-	defer closeClone()
-	var out []string
-	seen := map[string]bool{}
-	for name := range then.files {
-		if !then.has(name) || now.has(name) {
-			continue
+	h := plumbing.NewHasher(plumbing.BlobObject, size)
+	if _, err := io.Copy(h, f); err != nil || h.Sum() != entry.Hash {
+		return false
+	}
+	info, err := f.Stat()
+	return err == nil && (entry.Mode != filemode.Executable || info.Mode()&0o100 != 0)
+}
+
+// writeCommitted writes a file of one of the app's commits into its folder.
+func writeCommitted(repo *git.Repository, dir, name string, entry object.TreeEntry, undo *saveUndo) error {
+	blob, err := repo.BlobObject(entry.Hash)
+	if err != nil {
+		return err
+	}
+	content, err := blob.Reader()
+	if err != nil {
+		return err
+	}
+	defer content.Close()
+	dst := filepath.Join(dir, name)
+	if entry.Mode == filemode.Symlink {
+		to, err := io.ReadAll(content)
+		if err != nil {
+			return err
 		}
-		for i, c := range name + "/" {
-			if c != '/' || seen[name[:i]] {
-				continue
-			}
-			seen[name[:i]] = true
-			// A file of HEAD in the place of a folder goes.
-			goes := now.has(name[:i])
-			taken := i == len(name) && strings.HasPrefix(name, sourcePrefix) && clone.cloneHas(name)
-			if _, err := os.Lstat(filepath.Join(dir, name[:i])); goes || taken || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-				out = append(out, name[:i])
-			}
-		}
+		return undo.symlink(string(to), name)
 	}
-	return out
+	if err := undo.writing(name); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	mode := os.FileMode(0o644)
+	if entry.Mode == filemode.Executable {
+		mode = 0o755
+	}
+	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(f, content)
+	// Writing leaves a file that was there its mode. A bit is added, as the
+	// commit has it, but one set on the server is not taken away.
+	if info, serr := f.Stat(); err == nil && serr == nil && mode&0o100 != 0 && info.Mode()&0o100 == 0 {
+		_ = f.Chmod(info.Mode() | 0o111)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 func firstLine(s string) string {

@@ -9,10 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"winterflow/internal/domain/command"
@@ -115,40 +113,36 @@ func (r *Repository) save(app command.AppPayload, forDeploy bool) (string, []str
 	dir := r.appDataDir(app.AppID)
 	_, statErr := os.Stat(dir)
 	created := errors.Is(statErr, fs.ErrNotExist) // this save creates the app's folder
-	spec, undo := payloadSourceSpec(app.Config), newSourceUndo(dir)
-	unlock, wrote := func() {}, false
+	spec, source := payloadSourceSpec(app.Config), newSourceUndo(dir)
+	var undo *saveUndo // of an app that is there made once it is locked
+	if created {
+		undo = &saveUndo{dir: dir, created: true}
+	}
+	unlock := func() {}
 	defer func() { unlock() }()
-	// Every way out before the commit leaves the app as it was.
+	// Every way out before the commit leaves the app as it was: what was done
+	// last is undone first.
 	refused := func(err error) (string, []string, error) {
-		if created {
-			// No half-saved app is ever listed.
-			if err := os.RemoveAll(dir); err != nil {
-				r.log.Warn("undo a refused save", "dir", dir, "error", err)
-			}
-			return "", nil, err
+		undone := undo.restore()
+		if !created {
+			undone = errors.Join(undone, r.undoSource(app.AppID, source))
 		}
-		if wrote {
-			r.undoSave(dir, savedPaths(app)) // while the clone still says what of source/ is the history's
-		}
-		r.undoSource(app.AppID, undo)
-		unlock()
-		// The clone's files that the save's own took the place of.
-		if wrote && slices.ContainsFunc(savedPaths(app), func(rel string) bool { return strings.HasPrefix(filepath.ToSlash(rel), sourcePrefix) }) {
-			r.restoreSource(app.AppID, dir)
-		}
-		return "", nil, err
+		r.reindexPorts(app.AppID, dir)
+		return "", nil, r.notUndone(app.AppID, err, undone)
 	}
 	if spec != nil {
-		if err := r.syncSourceForSave(dir, app, *spec, undo); err != nil {
+		if err := r.syncSourceForSave(dir, app, *spec, source); err != nil {
 			return refused(sourceErr("sync source", err))
 		}
 	}
 
 	// One writer of the app's files at a time (a backups update checks its
 	// base against them).
-	release, _ := r.lockApp(context.Background(), app.AppID)
-	unlock = sync.OnceFunc(release)
+	unlock, _ = r.lockApp(context.Background(), app.AppID)
 	if err := makeAppDir(dir); err != nil {
+		return refused(err)
+	}
+	if undo, err = r.newSaveUndo(app.AppID, created); err != nil {
 		return refused(err)
 	}
 	if err := gitEnsure(dir); err != nil {
@@ -163,8 +157,10 @@ func (r *Repository) save(app command.AppPayload, forDeploy bool) (string, []str
 	if !pinsSent {
 		pins = pinnedOnly(prevPorts)
 	}
-	wrote = true
-	store, err := r.writeAppStore(dir, app)
+	if err := undo.keep(savedPaths(app)...); err != nil {
+		return refused(err)
+	}
+	store, err := r.writeAppStore(dir, app, undo)
 	if err != nil {
 		return refused(fmt.Errorf("write app store: %w", err))
 	}
@@ -182,11 +178,11 @@ func (r *Repository) save(app command.AppPayload, forDeploy bool) (string, []str
 	}
 
 	name := r.appName(dir, app.AppID)
-	hash, err := gitCommitAll(dir, "save "+name)
+	hash, err := r.gitCommitAll(dir, "save "+name)
 	if err != nil {
 		return refused(fmt.Errorf("commit: %w", err))
 	}
-	r.keepSource(undo)
+	r.keepChanges(app.AppID, undo, source)
 
 	if forDeploy {
 		err = r.materializeForDeploy(dir, store)
@@ -237,18 +233,16 @@ func payloadSourceSpec(config []byte) *sourceSpec {
 
 // undoSource takes back what a sync did, for a save or rollback that fails
 // after it.
-func (r *Repository) undoSource(appID string, undo *sourceUndo) {
+func (r *Repository) undoSource(appID string, undo *sourceUndo) error {
 	unlock, _ := r.lockSource(context.Background(), appID)
 	defer unlock()
-	if err := undo.undo(); err != nil {
-		r.log.Warn("undo a refused change of source", "dir", undo.dir, "error", err)
-	}
+	return undo.undo()
 }
 
-// keepSource ends the undo of a sync that stays.
-func (r *Repository) keepSource(undo *sourceUndo) {
-	if err := undo.forget(); err != nil {
-		r.log.Warn("remove the files kept for an undo", "dir", undo.dir, "error", err)
+// keepChanges ends the undo of a save or rollback that is committed.
+func (r *Repository) keepChanges(appID string, undo *saveUndo, source *sourceUndo) {
+	if err := errors.Join(undo.discard(), source.forget()); err != nil {
+		r.log.Warn("remove the files kept for an undo", "app_id", appID, "error", err)
 	}
 }
 
@@ -275,28 +269,6 @@ func (r *Repository) syncSourceForSave(dir string, app command.AppPayload, spec 
 	return err
 }
 
-// restoreSource puts source/ back at the commit the app's lock (restored by
-// an undone save) names, on the source's own lock: ensureSource is bounded,
-// but is network work. A file of the clone that is missing comes back: the
-// undone save may have put its own there.
-func (r *Repository) restoreSource(appID, dir string) {
-	spec := r.appSourceSpec(dir)
-	if spec == nil {
-		return
-	}
-	lock, ok := readSourceLock(dir)
-	if !ok {
-		return
-	}
-	unlock, _ := r.lockSource(context.Background(), appID)
-	defer unlock()
-	undo := newSourceUndo(dir)
-	if _, err := r.ensureSource(context.Background(), dir, *spec, r.sourceTokenPlaintext(dir), lock.SHA, undo); err != nil {
-		r.log.Warn("undo a refused save: restore source", "dir", dir, "error", err)
-	}
-	r.keepSource(undo)
-}
-
 // savedPaths are the committed-state files writeAppStore writes for app
 // (secret files are written only after the commit).
 func savedPaths(app command.AppPayload) []string {
@@ -310,27 +282,6 @@ func savedPaths(app command.AppPayload) []string {
 		}
 	}
 	return out
-}
-
-// undoSave puts an app's folder back the way its last commit left it after
-// a save that was refused before committing: tracked files are restored,
-// the files the save wrote (written) that the last commit doesn't have are
-// removed. A folder without a commit yet only loses what the save wrote.
-func (r *Repository) undoSave(dir string, written []string) {
-	if head, err := gitHead(dir); err == nil {
-		if err := gitRestore(dir, head); err != nil {
-			r.log.Warn("undo a refused save", "dir", dir, "error", err)
-		}
-	}
-	last := lastRevision(dir) // what gitRestore put back
-	for _, rel := range written {
-		if last.has(filepath.ToSlash(rel)) {
-			continue
-		}
-		if err := os.Remove(filepath.Join(dir, rel)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			r.log.Warn("undo a refused save", "file", rel, "error", err)
-		}
-	}
 }
 
 // Revisions returns the app's git history (newest first) and the current HEAD.
@@ -390,38 +341,47 @@ func (r *Repository) rollbackWithoutDeploy(appID, hash string) (string, error) {
 		return "", fmt.Errorf("app %s not found", appID)
 	}
 	r.ensurePortIndex() // before the restored revision's config.json replaces the current
-	added, undo := restoreAdds(dir, hash), newSourceUndo(dir)
-	if err := gitRestore(dir, hash); err != nil {
-		return "", sourceErr("restore "+hash, err)
+	source := newSourceUndo(dir)
+	undo, err := r.newSaveUndo(appID, false)
+	if err != nil {
+		return "", err
+	}
+	// Every way out before the commit leaves the app as it was: what was done
+	// last is undone first.
+	refused := func(err error) (string, error) {
+		undone := errors.Join(r.undoSource(appID, source), undo.restore())
+		r.reindexPorts(appID, dir)
+		return "", r.notUndone(appID, err, undone)
+	}
+	if err := gitRestore(dir, hash, undo); err != nil {
+		return refused(sourceErr("restore "+hash, err))
 	}
 	// Git-sourced app: the restored lock names the SHA that was deployed at
 	// that revision — put source/ back exactly there.
 	if spec := r.appSourceSpec(dir); spec != nil {
 		if lock, ok := readSourceLock(dir); ok {
 			unlockSource, _ := r.lockSource(context.Background(), appID)
-			_, err := r.ensureSource(context.Background(), dir, *spec, r.sourceTokenPlaintext(dir), lock.SHA, undo)
+			_, err := r.ensureSource(context.Background(), dir, *spec, r.sourceTokenPlaintext(dir), lock.SHA, source)
 			unlockSource()
 			if err != nil {
-				r.undoRollback(appID, dir, added, undo)
-				return "", sourceErr("restore source", err)
+				return refused(sourceErr("restore source", err))
 			}
 		}
 	}
 	// The restored revision's ports come back where no other app took them
 	// meanwhile (a pin another app holds refuses the rollback).
-	if err := r.restorePorts(appID, dir, added, undo); err != nil {
-		return "", err
+	if err := r.restorePorts(appID, dir); err != nil {
+		return refused(err)
 	}
 	short := hash
 	if len(short) > 8 {
 		short = short[:8]
 	}
-	newHead, err := gitCommitAll(dir, "rollback to "+short)
+	newHead, err := r.gitCommitAll(dir, "rollback to "+short)
 	if err != nil {
-		r.undoRollback(appID, dir, added, undo)
-		return "", fmt.Errorf("commit rollback: %w", err)
+		return refused(fmt.Errorf("commit rollback: %w", err))
 	}
-	r.keepSource(undo)
+	r.keepChanges(appID, undo, source)
 	err = r.materializeForDeploy(dir, loadSecretStore(dir))
 	r.refreshComposeOverride(appID, dir)
 	if err != nil {
@@ -570,7 +530,7 @@ func (r *Repository) refreshSourceWithoutDeploy(appID string) (bool, string, err
 	} else if err := r.syncPorts(appID, dir, spec.Expose, ports, pinnedOnly(ports)); err != nil {
 		r.log.Warn("source update: allocate ports", "app_id", appID, "error", err)
 	}
-	_, err = gitCommitAll(dir, "update source to "+short)
+	_, err = r.gitCommitAll(dir, "update source to "+short)
 	r.refreshComposeOverride(appID, dir) // source/ moved either way
 	if err != nil {
 		return false, "", fmt.Errorf("commit source update: %w", err)

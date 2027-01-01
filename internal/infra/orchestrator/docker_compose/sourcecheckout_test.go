@@ -460,7 +460,10 @@ func TestCutOffSourceUpdateIsFinished(t *testing.T) {
 			updateSource(t, r)
 		}, map[string]string{"a": "three", "b": "three", "m": "", "same": "one", "z/file": "three"}},
 		"back": {func(t *testing.T, r *Repository, dir, first string, _ func(map[string]string) string) {
-			r.restoreSource("git-app", dir)
+			lock, _ := readSourceLock(dir)
+			if _, err := r.ensureSource(t.Context(), dir, *r.appSourceSpec(dir), "", lock.SHA, nil); err != nil {
+				t.Fatal(err)
+			}
 		}, map[string]string{"a": "one", "b": "one", "m": "", "same": "one", "z/file": "one"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -484,7 +487,10 @@ func TestCutOffSourceUpdateIsFinished(t *testing.T) {
 			_ = os.Chmod(z, 0o700)
 			c.then(t, r, dir, lock.SHA, commit)
 			wantIn(t, src, c.want)
-			wantIn(t, src, map[string]string{"data/live.db": "live", checkoutMarkRel: "", "z/.winterflow-checkout.tmp": ""})
+			wantIn(t, src, map[string]string{"data/live.db": "live", checkoutMarkRel: ""})
+			if left, _ := filepath.Glob(filepath.Join(src, "*", checkoutTmpPrefix+"*")); len(left) != 0 {
+				t.Errorf("left: %v", left)
+			}
 			now, _ := readSourceLock(dir)
 			if head, _ := gitHead(src); head != now.SHA {
 				t.Errorf("head %s, lock %s", head, now.SHA)
@@ -729,32 +735,21 @@ func TestRefusedRollbackLeavesNoFilesOfItsRevision(t *testing.T) {
 }
 
 // The file being written is made beside its place, which can be on another
-// disk than .git. What a crash left of it goes, and no commit takes it in.
+// disk than .git. What a crash left of it goes, and nothing that only has such
+// a name.
 func TestTempFileOfACutOffUpdateGoes(t *testing.T) {
 	r, _, src, commit := sourceApp(t, map[string]string{"sub/a": "one", "gone/b": "one"})
 	first, _ := readSourceLock(filepath.Dir(src))
 	next := commit(map[string]string{"sub/a": "two", "gone/b": ""})
-	if err := writeCheckoutMark(src, checkoutMark{Base: first.SHA, Tries: []string{next}}); err != nil {
+	temp := checkoutTmpPrefix + "MADE"
+	if err := writeCheckoutMark(src, checkoutMark{Base: first.SHA, Tries: []string{next}, Temp: temp}); err != nil {
 		t.Fatal(err)
 	}
-	for _, rel := range []string{".winterflow-checkout.tmp", "sub/.winterflow-checkout.tmp", "gone/.winterflow-checkout.tmp"} {
+	for _, rel := range []string{temp, "sub/" + temp, "gone/" + temp, "sub/" + checkoutTmpPrefix + "OWN"} {
 		writeFileT(t, src, rel, "tw")
 	}
 	updateSource(t, r)
-	wantIn(t, src, map[string]string{".winterflow-checkout.tmp": "", "sub/.winterflow-checkout.tmp": "", "sub/a": "two", "gone": ""})
-
-	dir := t.TempDir()
-	if err := gitEnsure(dir); err != nil {
-		t.Fatal(err)
-	}
-	writeFileT(t, dir, "sub/.winterflow-checkout.tmp", "x")
-	head, err := gitCommitAll(dir, "save")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if gitTracked(dir, head, "sub/.winterflow-checkout.tmp") {
-		t.Error("the temp file was committed")
-	}
+	wantIn(t, src, map[string]string{temp: "", "sub/" + temp: "", "sub/a": "two", "gone": "", "sub/" + checkoutTmpPrefix + "OWN": "tw"})
 }
 
 // hookStorer calls blob before a file's content is read, which a checkout
@@ -845,7 +840,7 @@ func TestSourceUpdateLosesTheRaceForAPlace(t *testing.T) {
 			t.Errorf("%s: err = %v", live, err)
 		}
 		wantIn(t, src, map[string]string{live: "live"})
-		if left, _ := filepath.Glob(filepath.Join(src, "*", ".winterflow-checkout.tmp")); len(left) != 0 {
+		if left, _ := filepath.Glob(filepath.Join(src, "*", checkoutTmpPrefix+"*")); len(left) != 0 {
 			t.Errorf("left: %v", left)
 		}
 	}

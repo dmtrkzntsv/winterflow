@@ -138,10 +138,14 @@ describe("DomainsSettings", () => {
     expect(screen.getByText("example.org")).toBeInTheDocument();
   });
 
-  it("says when Cloudflare refuses the access", () => {
-    account.connection = connection({ state: "unauthorized", publications: [] });
+  it.each([
+    ["oauth", true, /no longer accepts Winterflow's access\. .* Connect again in/],
+    ["token", true, /no longer accepts the token\. .* Connect again in/],
+    ["token", false, /no longer accepts the token\. .* Replace the token in/],
+  ] as const)("says when Cloudflare refuses the access (%s, can_oauth %s)", (auth, can_oauth, text) => {
+    account.connection = connection({ state: "unauthorized", auth, can_oauth, publications: [] });
     renderPage(fakeDocker(), false);
-    expect(screen.getByText(/no longer accepts Winterflow's access/)).toBeInTheDocument();
+    expect(screen.getByText(text)).toBeInTheDocument();
   });
 
   it.each([

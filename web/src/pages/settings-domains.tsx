@@ -20,6 +20,7 @@ import { useServers } from "@/context/use-servers";
 import { useCloudflareAccount } from "@/hooks/use-cloudflare-account";
 import { useNow } from "@/hooks/use-now";
 import { useConfirmTarget } from "@/hooks/use-confirm-target";
+import { accessWords } from "@/lib/cloudflare";
 import { serverCloudflareDomains } from "@/lib/cloudflare-domains";
 import { expiryNote, TLS_MODES, type Domain } from "@/lib/domains";
 import { returnFocusTo } from "@/lib/focus";
@@ -183,11 +184,12 @@ export function DomainsSettings({ docker, top, listed = true }: { docker: Docker
       ) : null)}
     </div>
   );
+  const words = accessWords(connection ?? { auth: "" });
   const note =
     fromCloudflare.length > 0 ? (
       <>
         {connection?.state === "unauthorized"
-          ? "Cloudflare no longer accepts Winterflow's access, so nothing new can be published on its domains. Connect again in "
+          ? `${words.refused} Nothing new can be published on its domains. ${words.renew} in `
           : "Those labelled Cloudflare come from the connected account. Manage them in "}
         <Link to={settingsPath("cloudflare")} className="font-medium text-foreground underline underline-offset-4">
           Cloudflare settings

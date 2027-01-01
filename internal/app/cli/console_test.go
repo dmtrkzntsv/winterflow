@@ -144,8 +144,12 @@ func TestConsoleFailureKeepsAgent(t *testing.T) {
 		}, "its database can't be used: "},
 		"unwritable certificate folder": {nil, func(t *testing.T, e *consoleEnv) func() {
 			certs := filepath.Join(e.dir, "certs")
-			_ = os.RemoveAll(certs)
-			write(t, certs, "a file")
+			// The agent, which runs already, may make the folder again for its
+			// mark of the apps folder; not once the file is there.
+			e.waitFor("a file in place of the folder", func() bool {
+				_ = os.RemoveAll(certs)
+				return os.WriteFile(certs, []byte("a file"), 0o600) == nil
+			})
 			return func() { _ = os.Remove(certs) }
 		}, "its certificate can't be used: "},
 		"failed migration": {nil, func(t *testing.T, e *consoleEnv) func() {

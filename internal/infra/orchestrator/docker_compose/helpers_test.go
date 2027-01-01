@@ -16,6 +16,13 @@ import (
 func newTestRepo(t *testing.T) *Repository {
 	t.Helper()
 	t.Setenv("AGENT_DATA_DIR", t.TempDir())
+	t.Setenv("HUB_CERT_DIR", t.TempDir())
+	return newTestRepoIn(t)
+}
+
+// newTestRepoIn is newTestRepo in the folders the environment names.
+func newTestRepoIn(t *testing.T) *Repository {
+	t.Helper()
 	r := NewRepository(
 		config.NewServerConfig("standalone"),
 		logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"}),

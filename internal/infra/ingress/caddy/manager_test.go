@@ -1376,3 +1376,84 @@ func TestDamagedUnloadedDomainRepairBesideLoadedOne(t *testing.T) {
 		t.Fatalf("the loaded damaged one lost its route: %d", got)
 	}
 }
+
+// unmountApps makes dataDir's apps folder an empty mount point, with the
+// first mark saying that there are apps; the returned func brings it back.
+func unmountApps(t *testing.T, dataDir string) (mount func()) {
+	t.Helper()
+	certs := t.TempDir()
+	t.Setenv("HUB_CERT_DIR", certs)
+	if err := os.WriteFile(filepath.Join(certs, "apps-folder.mark"), []byte("id"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(dataDir, "apps-data")
+	if err := os.Rename(dir, dir+".away"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if err := os.Remove(dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(dir+".away", dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// An apps folder that reads as empty because its disk is not mounted keeps
+// the sites, like a missing one.
+func TestReloadKeepsRoutingWithTheAppsDiskGone(t *testing.T) {
+	dataDir, httpPort, _ := testEnv(t)
+	serveApp(t, dataDir, "app-1", "app.test")
+	m, _ := newTestManager(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.Start(ctx, ingressOn())
+	mount := unmountApps(t, dataDir)
+	if w := m.Reload(ctx); len(w) != 1 || !strings.Contains(w[0], "the apps folder is missing") {
+		t.Fatalf("reload = %v", w)
+	}
+	if got := getOnce(httpPort, "app.test", "/"); got != 200 {
+		t.Fatalf("the app lost its route: %d", got)
+	}
+	mount()
+	if w := m.Reload(ctx); len(w) != 0 {
+		t.Fatalf("reload with the disk back = %v", w)
+	}
+}
+
+// A start without the apps' disk serves no app, seeds no domain list for good
+// and removes no domain; a reload with the disk back serves the apps.
+func TestStartWithTheAppsDiskGone(t *testing.T) {
+	dataDir, httpPort, _ := testEnv(t)
+	serveApp(t, dataDir, "app-1", "app.test")
+	list := filepath.Join(dataDir, "domains")
+	if err := os.Rename(list, list+".away"); err != nil {
+		t.Fatal(err)
+	}
+	mount := unmountApps(t, dataDir)
+	m, _ := newTestManager(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.Start(ctx, ingressOn())
+	if _, err := os.Stat(list); !os.IsNotExist(err) {
+		t.Fatalf("a domain list was seeded from no apps: %v", err)
+	}
+	if err := os.Rename(list+".away", list); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.DeleteDomain(ctx, "app.test"); !errors.Is(err, ErrDomainListUnreadable) {
+		t.Fatalf("delete domain: %v", err)
+	}
+	mount()
+	if w := m.Reload(ctx); len(w) != 0 {
+		t.Fatalf("reload = %v", w)
+	}
+	if got := getOnce(httpPort, "app.test", "/"); got != 200 {
+		t.Fatalf("the app is not served: %d", got)
+	}
+}

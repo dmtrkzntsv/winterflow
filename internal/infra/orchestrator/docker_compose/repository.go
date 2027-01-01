@@ -16,11 +16,13 @@
 //	  .env.secrets, source/      --   gitignored deploy artifacts
 //	  .env.shared(.secrets)      --   gitignored, rendered shared variables
 //	  .winterflow/storage.env    --   gitignored: referenced WF_STORAGE_ values
+//	apps-data/.mark              -- says this is the apps folder (see appsfolder.go)
 //	storages/{name}.json         -- registered storages (0600, secret encrypted)
 //	backups/state.json           -- the backup scheduler's state
 //	backups/tmp/                 -- restore downloads (removed after each restore)
 //	tunnel/tunnel.json, token    -- the Cloudflare tunnel's state and token (0600)
 //	exec/{appID}/                -- app command runs: records and output (0600)
+//	index-epoch                  -- the last start's epoch of the lists' revision
 //	settings.json                -- the agent's settings
 //	settings.last-good.json      -- the last of them that read clean
 //
@@ -53,6 +55,11 @@ import (
 type Repository struct {
 	cfg *config.ServerConfig
 	log *logger.Logger
+
+	// folder is the state of the apps folder, index the revision of the
+	// lists the API mirrors. Both locks are leaf locks.
+	folder folderState
+	index  indexState
 
 	// sourceChecks remembers when each git-sourced app's upstream was last
 	// polled, so RefreshDueSources honors per-app intervals across ticks.
@@ -252,10 +259,10 @@ func NewRepository(cfg *config.ServerConfig, log *logger.Logger) *Repository {
 	}
 	r.runningProjects = r.composeProjectsUp
 	r.redeploy = r.deploy
+	r.index.changes = make(chan struct{}, 1)
+	r.index.rev.Epoch = nextIndexEpoch(filepath.Join(cfg.GetAgentDataDir(), "index-epoch"), time.Now(), log)
 	// The apps folder is made here only: a save never makes it again.
-	if err := os.MkdirAll(cfg.GetAppsDataDir(), 0o755); err != nil {
-		log.Warn("create the apps folder", "path", cfg.GetAppsDataDir(), "error", err)
-	}
+	r.startAppsFolder()
 	return r
 }
 

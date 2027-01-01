@@ -107,8 +107,8 @@ func (r *Repository) save(app command.AppPayload, forDeploy bool) (string, []str
 	if err != nil {
 		return "", nil, err
 	}
-	if _, err := os.Stat(r.cfg.GetAppsDataDir()); errors.Is(err, fs.ErrNotExist) {
-		return "", nil, ErrAppsFolderMissing
+	if err := r.CheckAppsFolder(); err != nil {
+		return "", nil, err
 	}
 	dir := r.appDataDir(app.AppID)
 	_, statErr := os.Stat(dir)
@@ -147,6 +147,9 @@ func (r *Repository) save(app command.AppPayload, forDeploy bool) (string, []str
 	if !pinsSent {
 		pins = pinnedOnly(prevPorts)
 	}
+	// From here on a list can show the save, one that fails too: refused it
+	// is undone, and one that fails after its commit stays.
+	defer r.IndexChanged()
 	store, err := r.writeAppStore(dir, app)
 	if err != nil {
 		return "", nil, fmt.Errorf("write app store: %w", err)
@@ -192,12 +195,6 @@ func (r *Repository) save(app command.AppPayload, forDeploy bool) (string, []str
 	}
 	return hash, warnings, nil
 }
-
-// ErrAppsFolderMissing refuses a save while the apps folder is gone. It is
-// made once at start, so a folder missing later is a disk that is no longer
-// mounted: made again, it would hold only the app being saved, and the next
-// ingress reload would drop every other site.
-var ErrAppsFolderMissing = errors.New("The apps folder is missing; check that its disk is mounted.")
 
 // makeAppDir makes an app's folder inside the apps folder (an existing one
 // is fine), never the apps folder itself.
@@ -369,7 +366,8 @@ func (r *Repository) rollbackWithoutDeploy(appID, hash string) (string, error) {
 	if _, err := os.Stat(dir); err != nil {
 		return "", fmt.Errorf("app %s not found", appID)
 	}
-	r.ensurePortIndex() // before the restored revision's config.json replaces the current
+	r.ensurePortIndex()    // before the restored revision's config.json replaces the current
+	defer r.IndexChanged() // a rollback that fails may leave restored files too
 	if err := gitRestore(dir, hash); err != nil {
 		return "", fmt.Errorf("restore %s: %w", hash, err)
 	}
@@ -418,26 +416,24 @@ func (r *Repository) rollbackWithoutDeploy(appID, hash string) (string, error) {
 // restarts. Each app's stale names come with the shared-variables revision
 // they were computed against (one consistent pair), so the API never reads a
 // just-applied revision beside the previous snapshot's stale set.
+//
+// While the apps folder is missing the report goes on with no app in it, and
+// whatever docker ps says: it is the agent's pulse, and the API takes no app
+// for gone because a report does not name it (only a list does that).
 func (r *Repository) StatusReport(ctx context.Context) (command.GetAppsStatusResponse, error) {
-	entries, err := os.ReadDir(r.cfg.GetAppsDataDir())
-	if err != nil {
-		if os.IsNotExist(err) {
-			_, rev := r.staleSet()
-			return command.GetAppsStatusResponse{Apps: []command.AppStatus{}, VarsRevision: &rev, RunsRev: r.runsRev()}, nil
-		}
+	entries, err := r.appFolders()
+	missing := errors.Is(err, ErrAppsFolderMissing)
+	if err != nil && !missing {
 		return command.GetAppsStatusResponse{}, err
 	}
 
 	byProject, err := r.dockerPSByProject(ctx)
-	if err != nil {
+	if err != nil && !missing {
 		return command.GetAppsStatusResponse{}, err
 	}
 
 	out := make([]command.AppStatus, 0, len(entries))
 	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
 		appID := e.Name()
 		cs := toContainerStatuses(byProject[projectName(appID)])
 		out = append(out, command.AppStatus{
@@ -447,51 +443,62 @@ func (r *Repository) StatusReport(ctx context.Context) (command.GetAppsStatusRes
 		})
 	}
 	apps, rev := r.withStale(out)
-	return command.GetAppsStatusResponse{Apps: apps, VarsRevision: &rev, RunsRev: r.runsRev()}, nil
+	index := r.IndexRev()
+	return command.GetAppsStatusResponse{Apps: apps, VarsRevision: &rev, RunsRev: r.runsRev(), IndexRev: &index}, nil
 }
 
 // ListApps returns the apps present on disk (the agent's filesystem is the
 // source of truth) and heals the human-readable symlinks in apps/ as a side
-// effect of every listing. Version is the app's commit count.
-func (r *Repository) ListApps(ctx context.Context) ([]model.App, error) {
-	entries, err := os.ReadDir(r.cfg.GetAppsDataDir())
+// effect of every complete listing. Version is the app's commit count. An app
+// whose configuration can't be read is named in unreadable: it is there, and
+// leaving it out silently would read as deleted. Without the apps folder the
+// list is an error, never empty.
+func (r *Repository) ListApps(ctx context.Context) (apps []model.App, unreadable []string, err error) {
+	entries, err := r.appFolders()
 	if err != nil {
-		if os.IsNotExist(err) {
-			return []model.App{}, nil
-		}
-		return nil, err
+		return nil, nil, err
 	}
 
 	names := map[string]string{}
-	out := make([]model.App, 0, len(entries))
+	apps = make([]model.App, 0, len(entries))
 	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
 		appID := e.Name()
-		dir := filepath.Join(r.cfg.GetAppsDataDir(), appID)
+		dir := r.appDataDir(appID)
 		_, raw, err := r.readAppConfig(dir)
-		if err != nil {
-			r.log.Warn("failed to read app config", "app_id", appID, "error", err)
-			continue
+		if errors.Is(err, fs.ErrNotExist) {
+			if _, herr := gitHead(dir); herr != nil {
+				continue // never committed: no app (yet), e.g. a clone in progress
+			}
 		}
 		var app model.App
-		if err := json.Unmarshal(raw, &app); err != nil {
-			r.log.Warn("failed to parse app config", "app_id", appID, "error", err)
+		if err == nil {
+			err = json.Unmarshal(raw, &app)
+		}
+		if err != nil {
+			r.log.Warn("failed to read app config", "app_id", appID, "error", err)
+			unreadable = append(unreadable, appID)
 			continue
 		}
 		app.ID = appID // dir name is authoritative
 		if n, err := r.commitCount(appID, dir); err == nil {
 			app.Version = strconv.Itoa(n)
 		}
-		out = append(out, app)
+		apps = append(apps, app)
 		names[appID] = app.Name
 	}
 
-	if err := healAppSymlinks(r.cfg.GetAppsDir(), "apps-data", names); err != nil {
-		r.log.Warn("failed to heal app symlinks", "error", err)
+	// A disk that went away during the walk leaves apps out as not committed.
+	if err := r.CheckAppsFolder(); err != nil {
+		return nil, nil, err
 	}
-	return out, nil
+
+	// Healing removes the links of apps it is not given.
+	if len(unreadable) == 0 && !r.keepAppLinks() {
+		if err := healAppSymlinks(r.cfg.GetAppsDir(), "apps-data", names); err != nil {
+			r.log.Warn("failed to heal app symlinks", "error", err)
+		}
+	}
+	return apps, unreadable, nil
 }
 
 // appSourceSpec reads the app's source configuration from the committed
@@ -538,6 +545,7 @@ func (r *Repository) refreshSourceWithoutDeploy(appID string) (bool, string, err
 	// here is left for the deploy to report: the source lock is already
 	// written, so a poll that gave up would never commit this update.
 	r.ensurePortIndex()
+	defer r.IndexChanged()
 	if spec, err := r.appSpec(dir); err != nil {
 		r.log.Warn("source update: read x-winterflow", "app_id", appID, "error", err)
 	} else if ports, err := r.readPorts(dir); err != nil {
@@ -563,16 +571,13 @@ const defaultPollSeconds = 120
 // logged, not fatal — the pin already moved and the next control action or
 // poll retries the deploy.
 func (r *Repository) RefreshDueSources(ctx context.Context) []string {
-	entries, err := os.ReadDir(r.cfg.GetAppsDataDir())
+	entries, err := r.appFolders()
 	if err != nil {
 		return nil
 	}
 	var updated []string
 	now := time.Now()
 	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
 		appID := e.Name()
 		if r.restoreRunning(appID) {
 			continue // polled again once the restore is over

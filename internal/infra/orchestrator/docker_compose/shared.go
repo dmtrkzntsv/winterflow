@@ -257,20 +257,16 @@ func (r *Repository) RecomputeStale() {
 	defer r.sharedMu.Unlock()
 	next := map[string][]string{}
 	res, rev := r.sharedResolutionRev()
-	if entries, err := os.ReadDir(r.cfg.GetAppsDataDir()); err == nil {
-		for _, e := range entries {
-			if !e.IsDir() {
-				continue
-			}
-			if names := r.staleNames(e.Name(), res); len(names) > 0 {
-				next[e.Name()] = names
-			}
+	entries, err := r.appFolders()
+	for _, e := range entries {
+		if names := r.staleNames(e.Name(), res); len(names) > 0 {
+			next[e.Name()] = names
 		}
 	}
 	r.staleMu.Lock()
 	r.stale = next
 	r.staleRev = rev
-	r.staleReady = true
+	r.staleReady = err == nil // without the apps folder: computed again when asked
 	r.staleMu.Unlock()
 }
 

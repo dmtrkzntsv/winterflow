@@ -1457,3 +1457,45 @@ func TestRunEndNudgesTheStatusReporterOnce(t *testing.T) {
 		t.Fatalf("%d more nudges for one reload", n)
 	}
 }
+
+// lostEngine has lost its apps folder while lost is set.
+type lostEngine struct {
+	*fakeEngine
+	lost atomic.Bool
+}
+
+func (e *lostEngine) BackupPlan() ([]dockercompose.PlannedBackup, error) {
+	if e.lost.Load() {
+		return nil, dockercompose.ErrAppsFolderMissing
+	}
+	return e.fakeEngine.BackupPlan()
+}
+
+// Without the apps folder nothing runs and nothing recorded is dropped; a
+// Reload once it is back goes on from there.
+func TestLostAppsFolderKeepsTheState(t *testing.T) {
+	e := &lostEngine{fakeEngine: newEngine(planned("app-1", "db", recipe.TypeSQLite, true, "5m"))}
+	s, clock := startOn(t, e, t.TempDir())
+	idle(t, clock)
+	s.mu.Lock()
+	enabled := s.state["app-1/db"].EnabledAt
+	s.forgotten["app-2"] = 0
+	s.mu.Unlock()
+	e.lost.Store(true)
+	s.Reload()
+	idle(t, clock)
+	s.mu.Lock()
+	plan, st, forgotten := len(s.plan), s.state["app-1/db"], len(s.forgotten)
+	s.mu.Unlock()
+	if plan != 0 || st == nil || !st.EnabledAt.Equal(enabled) || forgotten != 1 {
+		t.Fatalf("plan %d, state %+v, forgotten %d", plan, st, forgotten)
+	}
+	e.lost.Store(false)
+	s.Reload()
+	idle(t, clock)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.plan) != 1 || !s.state["app-1/db"].EnabledAt.Equal(enabled) {
+		t.Fatalf("plan %d, state %+v", len(s.plan), s.state["app-1/db"])
+	}
+}

@@ -32,6 +32,8 @@ type ListDomainsRequest struct{}
 
 type ListDomainsResponse struct {
 	Domains []Domain `json:"domains"`
+	// IndexRev is the lists' revision from before this one was read.
+	IndexRev *IndexRev `json:"index_rev,omitempty"`
 }
 
 // CreateDomainRequest registers (or replaces) a name. In certificate mode

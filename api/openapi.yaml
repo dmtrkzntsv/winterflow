@@ -10645,6 +10645,8 @@ components:
           type:
           - array
           - "null"
+        index_rev:
+          $ref: '#/components/schemas/IndexRev'
         runs_rev:
           $ref: '#/components/schemas/RunsRev'
         vars_revision:
@@ -10825,6 +10827,18 @@ components:
       required:
       - archived
       - restored
+      type: object
+    IndexRev:
+      properties:
+        epoch:
+          format: int64
+          type: integer
+        seq:
+          format: int64
+          type: integer
+      required:
+      - epoch
+      - seq
       type: object
     Ingress:
       properties:
@@ -11246,6 +11260,12 @@ components:
           type:
           - array
           - "null"
+        index_rev:
+          $ref: '#/components/schemas/IndexRev'
+        unreadable:
+          items:
+            type: string
+          type: array
       required:
       - apps
       type: object
@@ -11257,6 +11277,8 @@ components:
           type:
           - array
           - "null"
+        index_rev:
+          $ref: '#/components/schemas/IndexRev'
       required:
       - domains
       type: object
@@ -11315,6 +11337,8 @@ components:
       type: object
     ListStoragesResponse:
       properties:
+        index_rev:
+          $ref: '#/components/schemas/IndexRev'
         storages:
           items:
             $ref: '#/components/schemas/StorageInfo'

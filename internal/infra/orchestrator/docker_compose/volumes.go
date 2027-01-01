@@ -97,7 +97,7 @@ func (r *Repository) ListVolumes(ctx context.Context) ([]command.Volume, error) 
 		dangling[name] = true
 	}
 	vols := parseVolumeLS(lsOut, r.log)
-	annotateVolumes(vols, dangling, r.appExists)
+	annotateVolumes(vols, dangling, r.appMayExist())
 	sortVolumes(vols)
 	return vols, nil
 }

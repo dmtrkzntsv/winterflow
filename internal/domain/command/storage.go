@@ -34,6 +34,8 @@ type ListStoragesRequest struct {
 
 type ListStoragesResponse struct {
 	Storages []StorageInfo `json:"storages"`
+	// IndexRev is the lists' revision from before this one was read.
+	IndexRev *IndexRev `json:"index_rev,omitempty"`
 }
 
 // TestStorageRequest checks a storage without saving it: the agent writes and

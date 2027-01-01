@@ -80,7 +80,7 @@ func TestListAppsReadsNewLayoutAndHealsSymlinks(t *testing.T) {
 	}
 	_ = os.Symlink(filepath.Join("..", "apps-data", "ghost"), filepath.Join(r.cfg.GetAppsDir(), "zombie"))
 
-	apps, err := r.ListApps(context.Background())
+	apps, _, err := r.ListApps(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestListAppsReadsNewLayoutAndHealsSymlinks(t *testing.T) {
 
 func TestListAppsEmptyRootAndErrorPropagation(t *testing.T) {
 	r := newTestRepo(t)
-	apps, err := r.ListApps(context.Background())
+	apps, _, err := r.ListApps(context.Background())
 	if err != nil || len(apps) != 0 {
 		t.Fatalf("empty root: %v %v", apps, err)
 	}
@@ -120,13 +120,13 @@ func TestListAppsEmptyRootAndErrorPropagation(t *testing.T) {
 	}
 
 	// A file where the dir should be → real error.
-	if err := os.Remove(r.cfg.GetAppsDataDir()); err != nil {
+	if err := os.RemoveAll(r.cfg.GetAppsDataDir()); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(r.cfg.GetAppsDataDir(), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.ListApps(context.Background()); err == nil {
+	if _, _, err := r.ListApps(context.Background()); err == nil {
 		t.Fatal("expected error for blocked apps-data root")
 	}
 	if _, err := r.StatusReport(context.Background()); err == nil {

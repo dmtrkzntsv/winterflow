@@ -65,19 +65,16 @@ func pinnedOnly(ports map[string]model.PortAllocation) map[string]model.PortAllo
 // loadPortIndexLocked builds the index of every app's host ports from the
 // committed config.json files, once per process (file reads, no exec).
 // The caller holds portMu.
-func (r *Repository) loadPortIndexLocked() {
+func (r *Repository) loadPortIndexLocked() error {
 	if r.portIndex != nil {
-		return
+		return nil
+	}
+	entries, err := r.appFolders()
+	if err != nil {
+		return err // no index: one without the apps would be kept for good
 	}
 	r.portIndex = map[int]portOwner{}
-	entries, err := os.ReadDir(r.cfg.GetAppsDataDir())
-	if err != nil {
-		return // no apps yet; an unreadable folder leaves the probe as the guard
-	}
 	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
 		ports, err := r.readPorts(filepath.Join(r.cfg.GetAppsDataDir(), e.Name()))
 		if err != nil {
 			r.log.Warn("read app ports", "app_id", e.Name(), "error", err)
@@ -92,6 +89,7 @@ func (r *Repository) loadPortIndexLocked() {
 			r.portIndex[p.Host] = portOwner{appID: e.Name(), entry: id}
 		}
 	}
+	return nil
 }
 
 // ensurePortIndex builds the port index if it isn't yet. Every mutator
@@ -101,7 +99,7 @@ func (r *Repository) loadPortIndexLocked() {
 func (r *Repository) ensurePortIndex() {
 	r.portMu.Lock()
 	defer r.portMu.Unlock()
-	r.loadPortIndexLocked()
+	_ = r.loadPortIndexLocked() // syncPorts answers the error
 }
 
 // syncPorts gives every expose entry of the app in dir its host port and
@@ -120,7 +118,9 @@ func (r *Repository) ensurePortIndex() {
 func (r *Repository) syncPorts(appID, dir string, entries []xwinterflow.Expose, prev, pins map[string]model.PortAllocation) error {
 	r.portMu.Lock()
 	defer r.portMu.Unlock()
-	r.loadPortIndexLocked()
+	if err := r.loadPortIndexLocked(); err != nil {
+		return err
+	}
 	owned := func(host int) bool { o, ok := r.portIndex[host]; return ok && o.appID == appID }
 	holder := func(host int) (string, bool) { o, ok := r.portIndex[host]; return o.appID, ok && o.appID != appID }
 	next := map[string]model.PortAllocation{}

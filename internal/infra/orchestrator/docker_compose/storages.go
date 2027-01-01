@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
-	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -101,18 +100,12 @@ func describeStorage(s model.Storage, apps []string) command.StorageInfo {
 // callers that must not miss a user refuse on the error.
 func (r *Repository) storageUsers() (map[string][]string, error) {
 	users := map[string][]string{}
-	entries, err := os.ReadDir(r.cfg.GetAppsDataDir())
-	if errors.Is(err, fs.ErrNotExist) {
-		return users, nil
-	}
+	entries, err := r.appFolders()
 	if err != nil {
 		return users, err
 	}
 	var problems []string
 	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
 		dir := filepath.Join(r.cfg.GetAppsDataDir(), e.Name())
 		files := r.appComposeFiles(dir)
 		refs, err := r.storageRefs(dir, files)
@@ -304,6 +297,7 @@ func (r *Repository) SaveStorage(ctx context.Context, in model.Storage, create b
 	if err := r.storages.Save(s, check); err != nil {
 		return command.SaveStorageResponse{}, err
 	}
+	r.IndexChanged()
 	users, err := r.storageUsers()
 	resp := command.SaveStorageResponse{Storage: describeStorage(s, users[s.Name])}
 	if err != nil {
@@ -480,5 +474,6 @@ func (r *Repository) DeleteStorage(_ context.Context, name string) error {
 	if !existed {
 		return fmt.Errorf("there is no storage %s on this server", name)
 	}
+	r.IndexChanged()
 	return nil
 }

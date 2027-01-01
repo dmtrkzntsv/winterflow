@@ -488,6 +488,13 @@ func (s *Scheduler) refresh() {
 	now := s.clock.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if errors.Is(err, dockercompose.ErrAppsFolderMissing) {
+		// Nothing can run, and no app in the plan says nothing about the
+		// apps. Whoever sees the folder back calls Reload.
+		s.plan = nil
+		s.nudge()
+		return
+	}
 	// A Forget's block ends once a read begun after it no longer lists the
 	// app (or at its TTL); a read begun before it proves nothing.
 	listed := make(map[string]bool, len(plan))

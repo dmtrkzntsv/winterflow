@@ -402,7 +402,7 @@ func TestSaveRefusedWhenAppsFolderMissing(t *testing.T) {
 	if _, err := os.Stat(apps); err != nil {
 		t.Fatalf("the apps folder is not made at start: %v", err)
 	}
-	if err := os.Remove(apps); err != nil {
+	if err := os.RemoveAll(apps); err != nil {
 		t.Fatal(err)
 	}
 	for name, body := range map[string]string{

@@ -132,9 +132,9 @@ func (r *Repository) clearRestoreMark(app string) {
 
 // InterruptedRestores is what the agent's last run left in restoring.json:
 // the restores a stop cut short. It removes the file, and names only the apps
-// this agent still has. Nothing is started or rolled back: the data may be
-// partly replaced, and what to do is the user's call (the message names the
-// pre-restore copy). Call it once, when the agent starts, before any restore
+// this agent still has (all of them while the apps folder is missing).
+// Nothing is started or rolled back: the data may be partly replaced, and what
+// to do is the user's call (the message names the pre-restore copy). Call it once, when the agent starts, before any restore
 // can begin.
 func (r *Repository) InterruptedRestores() []RestoreMark {
 	path := r.restoreMarkPath()
@@ -154,8 +154,9 @@ func (r *Repository) InterruptedRestores() []RestoreMark {
 		return nil
 	}
 	var out []RestoreMark
+	exists := r.appMayExist()
 	for _, m := range list {
-		if r.appExists(m.App) {
+		if exists(m.App) {
 			out = append(out, m)
 		}
 	}

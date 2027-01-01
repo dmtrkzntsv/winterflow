@@ -174,10 +174,7 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 			d.backups.Reload()
 			return resp, err
 		}),
-		command.TypeAppsList: handle(d, func(ctx context.Context, _ command.ListAppsRequest) (command.ListAppsResponse, error) {
-			apps, err := d.orch.ListApps(ctx)
-			return command.ListAppsResponse{Apps: apps}, err
-		}),
+		command.TypeAppsList: handle(d, d.listApps),
 		command.TypeAppsStatus: handle(d, func(ctx context.Context, _ command.GetAppsStatusRequest) (command.GetAppsStatusResponse, error) {
 			resp, err := d.orch.StatusReport(ctx)
 			resp.Apps = d.backups.Decorate(resp.Apps, time.Now())
@@ -213,6 +210,10 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 		}),
 		command.TypeAppDelete: handle(d, func(ctx context.Context, in command.DeleteAppRequest) (command.DeleteAppResponse, error) {
 			defer d.tunnel.Changed()
+			// DeleteApp refuses this too, but only after the Forget.
+			if err := d.orch.CheckAppsFolder(); err != nil {
+				return command.DeleteAppResponse{AppID: in.AppID}, err
+			}
 			d.backups.Forget(in.AppID) // stop a backup of it before its volumes go
 			res, err := d.orch.DeleteApp(ctx, in.AppID, in.DeleteVolumes, in.DeleteBackups)
 			d.backups.Forget(in.AppID) // and drop what a reload meanwhile read back
@@ -298,20 +299,23 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 		}),
 
 		command.TypeDomainList: handle(d, func(ctx context.Context, _ command.ListDomainsRequest) (command.ListDomainsResponse, error) {
+			rev := d.orch.IndexRev()
 			doms, err := d.ingress.ListDomains(ctx)
-			return command.ListDomainsResponse{Domains: doms}, err
+			return command.ListDomainsResponse{Domains: doms, IndexRev: &rev}, err
 		}),
 		command.TypeDomainCreate: handle(d, func(ctx context.Context, in command.CreateDomainRequest) (command.CreateDomainResponse, error) {
 			dom, err := d.ingress.CreateDomain(ctx, in)
 			if err != nil {
 				return command.CreateDomainResponse{}, err
 			}
+			d.orch.IndexChanged()
 			return command.CreateDomainResponse{Domain: dom, Warnings: d.reloadIngress(ctx)}, nil
 		}),
 		command.TypeDomainDelete: handle(d, func(ctx context.Context, in command.DeleteDomainRequest) (command.DeleteDomainResponse, error) {
 			if err := d.ingress.DeleteDomain(ctx, in.Name); err != nil {
 				return command.DeleteDomainResponse{}, err
 			}
+			d.orch.IndexChanged()
 			return command.DeleteDomainResponse{Name: in.Name, Warnings: d.reloadIngress(ctx)}, nil
 		}),
 
@@ -320,8 +324,9 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 		}),
 		command.TypeVarsReload: handle(d, d.reloadVars),
 		command.TypeStorageList: handle(d, func(ctx context.Context, in command.ListStoragesRequest) (command.ListStoragesResponse, error) {
+			rev := d.orch.IndexRev()
 			list, err := d.orch.ListStorages(ctx, !in.RegistryOnly)
-			return command.ListStoragesResponse{Storages: list}, err
+			return command.ListStoragesResponse{Storages: list, IndexRev: &rev}, err
 		}),
 		command.TypeStorageTest: handle(d, func(ctx context.Context, in command.TestStorageRequest) (command.TestStorageResponse, error) {
 			return d.orch.TestStorage(ctx, in.Storage)
@@ -399,6 +404,21 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 			return d.orch.UpdateAgent(ctx, in)
 		}),
 	}
+}
+
+// listApps answers apps.list. The revision is read before the list, so a
+// change during the read makes the next one newer. A caller that does not know
+// Unreadable would take the apps named in it for deleted: it gets an error.
+func (d *Dispatcher) listApps(ctx context.Context, in command.ListAppsRequest) (command.ListAppsResponse, error) {
+	rev := d.orch.IndexRev()
+	apps, unreadable, err := d.orch.ListApps(ctx)
+	if err != nil {
+		return command.ListAppsResponse{}, err
+	}
+	if len(unreadable) > 0 && !in.Partial {
+		return command.ListAppsResponse{}, fmt.Errorf("The configuration of these apps can't be read: %s.", strings.Join(unreadable, ", "))
+	}
+	return command.ListAppsResponse{Apps: apps, Unreadable: unreadable, IndexRev: &rev}, nil
 }
 
 // ok encodes a success response, falling back to an error envelope on a

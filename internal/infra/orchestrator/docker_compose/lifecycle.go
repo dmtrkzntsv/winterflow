@@ -186,6 +186,11 @@ func (r *Repository) DeleteApp(ctx context.Context, appID string, deleteVolumes,
 		return DeleteResult{}, err
 	}
 	defer unlock()
+	// Without the apps folder the app would only look deleted, and come back
+	// with its disk.
+	if err := r.CheckAppsFolder(); err != nil {
+		return DeleteResult{}, err
+	}
 	if err := r.waitForRestore(ctx, appID); err != nil {
 		return DeleteResult{}, err
 	}
@@ -442,6 +447,7 @@ func (r *Repository) RenameApp(ctx context.Context, appID, newName string) error
 	if err := fsutil.WriteFile(filepath.Join(dir, configRel), updated, 0o644); err != nil {
 		return fmt.Errorf("write config: %w", err)
 	}
+	defer r.IndexChanged() // the new name stays if the commit fails
 	hash, err := gitCommitAll(dir, "rename to "+newName)
 	if err != nil {
 		return fmt.Errorf("commit rename: %w", err)

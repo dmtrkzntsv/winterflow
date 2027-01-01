@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
@@ -205,5 +206,44 @@ func TestFeatures(t *testing.T) {
 	f := rt.Features()
 	if f["ingress"] || !f[command.FeatureExec] || !f[command.FeatureSettingsServer] {
 		t.Fatalf("features = %v", f)
+	}
+}
+
+func TestMergeNudges(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a, b := make(chan struct{}, 1), make(chan struct{}, 1)
+	out := mergeNudges(ctx, a, b)
+	for name, ch := range map[string]chan struct{}{"a": a, "b": b} {
+		ch <- struct{}{}
+		select {
+		case <-out:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no nudge from %s", name)
+		}
+	}
+}
+
+// A change of the lists is reported at once, not with the next interval.
+func TestIndexChangeSendsAStatusReport(t *testing.T) {
+	rt, _, sent, ctx := newTestRuntime(t)
+	docker, err := exec.LookPath("docker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(docker, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rt.Run(ctx)
+	sent.waitFor(t, bus.EventAppsStatus)
+	before := sent.count(bus.EventAppsStatus)
+	// The backup scheduler's first nudge may be counted too, so several.
+	for i := 1; i <= 3; i++ {
+		rt.Orchestrator.IndexChanged()
+		for deadline := time.Now().Add(5 * time.Second); sent.count(bus.EventAppsStatus) < before+i; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%d reports after %d changes", sent.count(bus.EventAppsStatus)-before, i)
+			}
+		}
 	}
 }

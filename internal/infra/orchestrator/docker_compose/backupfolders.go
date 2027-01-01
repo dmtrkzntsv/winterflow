@@ -378,6 +378,10 @@ func (r *Repository) sweepStorage(ctx context.Context, st store.Store, days int)
 	if err != nil {
 		return err
 	}
+	// A folder is swept only when its app is known not to be here.
+	if err := r.CheckAppsFolder(); err != nil {
+		return err
+	}
 	cutoff := r.now().Add(-time.Duration(days) * 24 * time.Hour)
 	var errs []error
 	for _, f := range appFolders(objs) {
@@ -425,6 +429,9 @@ func (r *Repository) ListOrphans(ctx context.Context, name string) ([]command.Or
 		if err != nil {
 			return nil, fmt.Errorf("list %s: %w", name, err)
 		}
+		if err := r.CheckAppsFolder(); err != nil {
+			return nil, err // every app would read as an orphan
+		}
 		days := r.expiryDays()
 		out := []command.Orphan{}
 		for _, f := range appFolders(objs) {
@@ -468,6 +475,9 @@ func (r *Repository) ListOrphans(ctx context.Context, name string) ([]command.Or
 func (r *Repository) DeleteOrphan(ctx context.Context, name, appID string) (int, error) {
 	if !command.ValidAppID(appID) {
 		return 0, fmt.Errorf("%q is not an app id", appID)
+	}
+	if err := r.CheckAppsFolder(); err != nil {
+		return 0, err
 	}
 	if r.appExists(appID) {
 		return 0, fmt.Errorf("the app %s is on this server: its backups are not orphans", r.appName(r.appDataDir(appID), appID))

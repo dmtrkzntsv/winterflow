@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/infra/agentsettings"
+	"winterflow/internal/infra/appsfolder"
 	"winterflow/internal/infra/ingress/domains"
 	"winterflow/pkg/config"
 	"winterflow/pkg/logger"
@@ -158,22 +160,19 @@ func (m *Manager) options(s command.IngressSettings) Options {
 // readApps reads every committed config.json under apps-data and returns
 // the parsed ingress fragments. An app that can't be read is left out with
 // a warning — one broken app must not stop the scan. missing is true when
-// apps-data does not exist; err is set when it can't be read.
+// apps-data does not exist or is not the apps folder (see appsLost); err is
+// set when it can't be read.
 func (m *Manager) readApps() (apps []AppIngress, warnings []string, missing bool, err error) {
-	appsDir := m.cfg.GetAppsDataDir()
-	entries, err := os.ReadDir(appsDir)
+	folder, err := appsfolder.Read(m.cfg)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, appsfolder.ErrMissing) {
 			return nil, nil, true, nil
 		}
 		return nil, nil, false, err
 	}
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
+	for _, e := range folder.Apps {
 		appID := e.Name()
-		raw, err := os.ReadFile(filepath.Join(appsDir, appID, ".winterflow", "config.json"))
+		raw, err := os.ReadFile(filepath.Join(m.cfg.GetAppsDataDir(), appID, ".winterflow", "config.json"))
 		if os.IsNotExist(err) {
 			continue // app without a committed config yet
 		}
@@ -199,6 +198,14 @@ func (m *Manager) readApps() (apps []AppIngress, warnings []string, missing bool
 		apps = append(apps, AppIngress{AppID: appID, Name: meta.Name, Ingress: *ing, Ports: model.HTTPPorts(ports)})
 	}
 	return apps, warnings, false, nil
+}
+
+// appsLost reports whether there are apps whose folder is not there (a disk
+// that is not mounted), so finding none says nothing. The proxy still starts
+// then, without their routes; the reload once the folder is back adds them.
+func (m *Manager) appsLost() bool {
+	_, err := appsfolder.Read(m.cfg)
+	return errors.Is(err, appsfolder.ErrMissing)
 }
 
 // disk is one read of apps-data and the domain list.

@@ -254,6 +254,24 @@ type GetAppsStatusResponse struct {
 	// RunsRev is the run registry's revision; with app commands off, an
 	// epoch without runs. Nil from agents without command history.
 	RunsRev *RunsRev `json:"runs_rev,omitempty"`
+	// IndexRev is the revision of the agent's lists. Nil from agents that
+	// predate it.
+	IndexRev *IndexRev `json:"index_rev,omitempty"`
+}
+
+// IndexRev is the revision of an agent's lists (apps, domains, storages):
+// Epoch grows with every agent start, Seq counts the changes since.
+type IndexRev struct {
+	Epoch int64 `json:"epoch"`
+	Seq   int64 `json:"seq"`
+}
+
+// Before reports whether a is older than b.
+func (a IndexRev) Before(b IndexRev) bool {
+	if a.Epoch != b.Epoch {
+		return a.Epoch < b.Epoch
+	}
+	return a.Seq < b.Seq
 }
 
 // AppsStatusPayload is the payload of an apps_status SSE notification
@@ -270,10 +288,19 @@ type AppsStatusPayload struct {
 // filesystem is the source of truth). The API reconciles its DB cache against
 // the response (model.App is the catalog-level info record, distinct from
 // AppPayload, which carries the deployable config/vars/files).
-type ListAppsRequest struct{}
+type ListAppsRequest struct {
+	// Partial: the caller understands Unreadable. Without it a list with an
+	// unreadable app is an error, since the caller would take it for deleted.
+	Partial bool `json:"partial,omitempty"`
+}
 
 type ListAppsResponse struct {
 	Apps []model.App `json:"apps"`
+	// Unreadable are the ids of the apps that are there but whose
+	// configuration can't be read.
+	Unreadable []string `json:"unreadable,omitempty"`
+	// IndexRev is the lists' revision from before this one was read.
+	IndexRev *IndexRev `json:"index_rev,omitempty"`
 }
 
 // --- app.control --------------------------------------------------------------

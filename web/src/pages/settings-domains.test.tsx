@@ -120,11 +120,15 @@ describe("DomainsSettings", () => {
 
   it("lists them while ingress is off, without the server's own", () => {
     account.connection = connection({ publications: [] });
+    const complaint = vi.spyOn(console, "error").mockImplementation(() => {});
     const docker = fakeDocker();
     renderPage(docker, false);
     expect(within(screen.getByRole("list", { name: "Domains" })).getAllByRole("listitem")).toHaveLength(2);
     expect(screen.queryByRole("button", { name: /Add domain/ })).not.toBeInTheDocument();
     expect(docker.listDomains).not.toHaveBeenCalled();
+    // React complains here when two rows share a key.
+    expect(complaint).not.toHaveBeenCalled();
+    complaint.mockRestore();
   });
 
   it("lists them when the server's own can't be loaded", async () => {

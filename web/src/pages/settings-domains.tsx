@@ -156,7 +156,7 @@ export function DomainsSettings({ docker, top, listed = true }: { docker: Docker
       })}
       {fromCloudflare.map((d) => (
         <Row
-          key={`cloudflare/`}
+          key={"cloudflare/" + d.name}
           title={
             <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="whitespace-normal font-mono [overflow-wrap:anywhere]">{d.name}</span>

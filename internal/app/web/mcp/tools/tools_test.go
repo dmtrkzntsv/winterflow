@@ -487,7 +487,10 @@ func TestGetAppLargeApp(t *testing.T) {
 	var out struct {
 		Files []struct{ Name, Content string } `json:"files"`
 	}
-	ok(t, s, "get_app", map[string]any{"server_id": alice.serverID, "app_id": "app-1"}, &out)
+	// A 2 MiB answer can take longer than the wait under -race: ask again.
+	for i := 0; i < 5 && len(out.Files) == 0; i++ {
+		ok(t, s, "get_app", map[string]any{"server_id": alice.serverID, "app_id": "app-1"}, &out)
+	}
 	if len(out.Files) != 1 || out.Files[0].Content != big {
 		t.Fatalf("get_app of a large app: %d files", len(out.Files))
 	}

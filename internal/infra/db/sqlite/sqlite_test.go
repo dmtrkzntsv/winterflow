@@ -104,8 +104,8 @@ func TestOpenRejectsQueryAndFragment(t *testing.T) {
 		filepath.Join(dir, "a?b", "wf.sqlite"),
 	} {
 		_, err := Open(context.Background(), Scheme+path)
-		if err == nil || !strings.Contains(err.Error(), "must not contain '?' or '#'") || !strings.Contains(err.Error(), path) {
-			t.Errorf("%s: err = %v, want the '?'/'#' rejection naming the path", path, err)
+		if err == nil || !strings.Contains(err.Error(), "must not contain '?' or '#'") || strings.Contains(err.Error(), path) {
+			t.Errorf("%s: err = %v, want the '?'/'#' rejection without the URL", path, err)
 		}
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 0 {

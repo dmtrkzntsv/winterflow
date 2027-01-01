@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -270,26 +271,69 @@ func TestEnrollGivesUpOnNoCodesLeft(t *testing.T) {
 	}
 }
 
+// A file without a certificate in it is no enrollment, but a connected server
+// does not get another identity unasked.
+func TestEnrollDamagedCertificate(t *testing.T) {
+	s := &script{t: t, statuses: []string{"claimed"}}
+	srv := httptest.NewServer(s.handler())
+	defer srv.Close()
+	for name, tt := range map[string]struct {
+		connected bool
+		setup     func(crt string) error
+		code      int
+		want      string
+	}{
+		"not connected": {code: ExitOK, setup: func(crt string) error { return os.WriteFile(crt, []byte("x"), 0o644) }},
+		"not connected, cut short": {code: ExitOK, setup: func(crt string) error {
+			return os.WriteFile(crt, []byte("-----BEGIN CERTIFICATE-----\nMAAA\n-----END CERTIFICATE-----\n"), 0o644)
+		}},
+		"connected":         {connected: true, code: ExitError, want: "is damaged", setup: func(crt string) error { return os.WriteFile(crt, nil, 0o644) }},
+		"can't be read":     {code: ExitError, want: "is a directory", setup: func(crt string) error { return os.Mkdir(crt, 0o700) }},
+		"a link to nothing": {code: ExitError, want: "no such file", setup: func(crt string) error { return os.Symlink(crt+".gone", crt) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out bytes.Buffer
+			o := opts(srv.URL, t.TempDir(), &out)
+			o.connected = tt.connected
+			crt := filepath.Join(o.certDir, "agent.crt")
+			if err := tt.setup(crt); err != nil {
+				t.Fatal(err)
+			}
+			code, err := run(context.Background(), o)
+			if code != tt.code || (err == nil) != (tt.want == "") || err != nil && !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("code %d, err %v", code, err)
+			}
+			if _, statErr := os.Stat(filepath.Join(o.certDir, "agent.key")); (statErr == nil) != (code == ExitOK) {
+				t.Errorf("agent.key: %v", statErr)
+			}
+		})
+	}
+}
+
 func TestEnrollAlreadyEnrolled(t *testing.T) {
+	s := &script{t: t, statuses: []string{"claimed"}}
+	srv := httptest.NewServer(s.handler())
+	defer srv.Close()
+	from := t.TempDir()
+	if code, err := run(context.Background(), opts(srv.URL, from, &bytes.Buffer{})); code != ExitOK {
+		t.Fatal(err)
+	}
+	old, err := os.ReadFile(filepath.Join(from, "agent.crt"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	crt := filepath.Join(dir, "agent.crt")
-	_ = os.WriteFile(crt, []byte("old"), 0o644)
+	_ = os.WriteFile(crt, old, 0o644)
 	var out bytes.Buffer
 	if code, _ := run(context.Background(), opts("https://example.invalid", dir, &out)); code != ExitAlreadyEnrolled {
 		t.Fatalf("code=%d", code)
 	}
-	if b, _ := os.ReadFile(crt); string(b) != "old" {
+	if b, _ := os.ReadFile(crt); string(b) != string(old) {
 		t.Fatal("cert changed")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "agent.key")); err == nil {
 		t.Fatal("key written")
-	}
-}
-
-func TestEnrollRejectsHTTPURL(t *testing.T) {
-	var out bytes.Buffer
-	if code, err := run(context.Background(), opts("http://api.example.com", t.TempDir(), &out)); code != ExitError || err == nil {
-		t.Fatalf("code=%d err=%v", code, err)
 	}
 }
 
@@ -304,10 +348,31 @@ func TestEnrollTransientErrorRetries(t *testing.T) {
 	}
 }
 
-func TestMainRequiresFlags(t *testing.T) {
-	var o, e bytes.Buffer
-	if Main(nil, t.TempDir(), &o, &e) != ExitError {
-		t.Fatal("want error")
+func TestParse(t *testing.T) {
+	folders := []string{"--cert-dir", "c", "--data-dir", "d", "--env-out", "e"}
+	for _, tt := range []struct {
+		args         []string
+		fromSettings bool
+		want         string // the error; "" for none
+	}{
+		{args: folders},
+		{args: folders[:4], want: "--env-out are required"},
+		{args: folders[2:], want: "required"},
+		{args: slices.Concat(folders[:2], folders[4:]), want: "required"},
+		{args: append([]string{"--env-file", "f"}, folders...), want: "not defined"},
+		{args: append([]string{"--url", "http://api.example.com"}, folders...), want: "must be https"},
+		{args: append([]string{"x"}, folders...), want: "unexpected argument"},
+		{args: []string{"--help"}, want: "new-key"}, // installers look for it before they let a release enroll
+		{fromSettings: true},
+		{args: []string{"--env-file", "f"}, fromSettings: true},
+		{args: []string{"--env-file", ""}, fromSettings: true, want: "no file named"},
+		{args: []string{"now", "--env-file", "f"}, fromSettings: true, want: "unexpected argument"},
+	} {
+		var stderr bytes.Buffer
+		_, err := Parse(tt.args, tt.fromSettings, &stderr)
+		if (err == nil) != (tt.want == "") || !strings.Contains(stderr.String(), tt.want) || err == nil && stderr.Len() > 0 {
+			t.Errorf("%q, settings %v: %v\n%s", tt.args, tt.fromSettings, err, &stderr)
+		}
 	}
 }
 

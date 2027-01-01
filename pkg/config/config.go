@@ -435,8 +435,11 @@ func (c *ServerConfig) GetAgentDataDir() string {
 	if v := os.Getenv("AGENT_DATA_DIR"); v != "" {
 		return v
 	}
-	return "data"
+	return DefaultAgentDataDir
 }
+
+// DefaultAgentDataDir is GetAgentDataDir without AGENT_DATA_DIR.
+const DefaultAgentDataDir = "data"
 
 // GetAppsDataDir holds the canonical per-app deployment folders (each one a
 // git repository): {dataDir}/apps-data/{appID}/. The sibling GetAppsDir holds

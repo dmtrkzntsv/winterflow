@@ -378,3 +378,86 @@ func TestConsoleURL(t *testing.T) {
 		}
 	}
 }
+
+// A key goes to the folder the service uses, or nowhere.
+func TestRecoveryKeyNeverGuessesTheServer(t *testing.T) {
+	for name, tt := range map[string]struct {
+		// setup answers the folders that must stay without keys, and the args.
+		setup func(t *testing.T) (dirs []string, args []string)
+		want  string
+	}{
+		"systemd reads the line differently": {want: "differently", setup: func(t *testing.T) ([]string, []string) {
+			dir := t.TempDir()
+			write(t, systemEnvFile, "CLOUD_CONNECTED=true\nAGENT_DATA_DIR="+dir+" # the data\n")
+			return []string{dir}, nil
+		}},
+		"systemd skips the line": {want: "differently", setup: func(t *testing.T) ([]string, []string) {
+			dir := t.TempDir()
+			write(t, systemEnvFile, "CLOUD_CONNECTED=true\nexport AGENT_DATA_DIR="+dir+"\n")
+			write(t, filepath.Join(serviceDir, "data", "x"), "")
+			return []string{dir, filepath.Join(serviceDir, "data")}, nil
+		}},
+		"another folder in this process": {want: "something else", setup: func(t *testing.T) ([]string, []string) {
+			dir, other := connectedServer(t, systemEnvFile, ""), t.TempDir()
+			t.Setenv("AGENT_DATA_DIR", other)
+			return []string{dir, other}, nil
+		}},
+		"a folder in this process, none in the file": {want: "something else", setup: func(t *testing.T) ([]string, []string) {
+			write(t, systemEnvFile, "CLOUD_CONNECTED=true\n")
+			write(t, filepath.Join(serviceDir, "data", "x"), "")
+			other := t.TempDir()
+			t.Setenv("AGENT_DATA_DIR", other)
+			return []string{other, filepath.Join(serviceDir, "data")}, nil
+		}},
+		"another certificate folder in this process": {want: "HUB_CERT_DIR", setup: func(t *testing.T) ([]string, []string) {
+			dir := connectedServer(t, systemEnvFile, "")
+			t.Setenv("HUB_CERT_DIR", t.TempDir())
+			return []string{dir}, nil
+		}},
+		"connected only in this process": {want: "not connected", setup: func(t *testing.T) ([]string, []string) {
+			dir := t.TempDir()
+			write(t, systemEnvFile, "AGENT_DATA_DIR="+dir+"\n")
+			t.Setenv("CLOUD_CONNECTED", "true")
+			return []string{dir}, nil
+		}},
+		"a relative folder in a file elsewhere": {want: "relative path", setup: func(t *testing.T) ([]string, []string) {
+			here, file := t.TempDir(), filepath.Join(t.TempDir(), "my.env")
+			t.Chdir(here)
+			write(t, filepath.Join(here, "mine", "x"), "")
+			write(t, file, "CLOUD_CONNECTED=true\nAGENT_DATA_DIR=mine\n")
+			return []string{filepath.Join(here, "mine")}, []string{"--env-file", file}
+		}},
+		"no folder in a file elsewhere": {want: "doesn't set AGENT_DATA_DIR", setup: func(t *testing.T) ([]string, []string) {
+			here, file := t.TempDir(), filepath.Join(t.TempDir(), "my.env")
+			t.Chdir(here)
+			write(t, filepath.Join(here, "data", "x"), "")
+			write(t, file, "CLOUD_CONNECTED=true\n")
+			return []string{filepath.Join(here, "data")}, []string{"--env-file", file}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cleanEnv(t)
+			dirs, args := tt.setup(t)
+			code, out, errs := recovery(t, Winterflow, args...)
+			if code != 1 || out != "" || !strings.Contains(errs, tt.want) {
+				t.Errorf("exit code %d, want 1 and %q\n%s%s", code, tt.want, out, errs)
+			}
+			for _, dir := range dirs {
+				if keys, err := recoverykeys.New(dir).List(); err != nil || len(keys) != 0 {
+					t.Errorf("keys in %s: %+v, %v", dir, keys, err)
+				}
+			}
+		})
+	}
+}
+
+func TestRecoveryKeyAddressIsTheFiles(t *testing.T) {
+	cleanEnv(t)
+	connectedServer(t, systemEnvFile, "WEB_LISTEN_ADDR=192.0.2.7\n")
+	t.Setenv("WEB_PORT", "0")
+	t.Setenv("WEB_LISTEN_ADDR", "192.0.2.99")
+	code, out, errs := recovery(t, Winterflow)
+	if code != 0 || !strings.Contains(out, "https://192.0.2.7:7443\n") {
+		t.Errorf("exit code %d\n%s%s", code, out, errs)
+	}
+}

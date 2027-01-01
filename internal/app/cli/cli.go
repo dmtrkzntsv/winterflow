@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 
-	"winterflow/internal/app/agent/enroll"
 	backupcli "winterflow/internal/app/backup/cli"
 	"winterflow/pkg/version"
 )
@@ -40,7 +39,7 @@ Usage:
 
 Commands:
   serve         run the server%[2]s (flags: -env-file PATH)
-  connect       connect this server to Winterflow cloud (also: enroll)
+  connect       connect this server to Winterflow cloud (also: enroll; flags: %[1]s connect -help)
   recovery-key  make a key for this server's local UI (also: list, delete ID)
   version       print the build version
   help          show this help
@@ -78,11 +77,10 @@ func dispatch(p Program, args []string, stdout, stderr io.Writer, serve func(Pro
 		// may read the config or make a logger before it.
 		return backupcli.Main(args, stdout, stderr)
 	case "connect", "enroll":
-		dataDir, ok := prepareConnect(p, args, stderr)
-		if !ok {
-			return 1
+		if p.Connected {
+			return enrollAgent(args, stdout, stderr)
 		}
-		return enroll.Main(args, dataDir, stdout, stderr)
+		return connect(args, stdout, stderr)
 	case "recovery-key":
 		return recoveryKey(p, args, stdout, stderr)
 	case "version", "-v", "--version":

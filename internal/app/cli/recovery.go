@@ -19,9 +19,14 @@ import (
 	"winterflow/internal/infra/recoverykeys"
 	"winterflow/pkg/cert"
 	"winterflow/pkg/config"
+	"winterflow/pkg/fsutil"
 	"winterflow/pkg/sysinfo"
 	"winterflow/pkg/util"
 )
+
+// agentEnvFile is the one written by scripts/install-agent.sh (and ship). Only
+// systemd loads it. A variable for the tests.
+var agentEnvFile = "/etc/winterflow/agent.env"
 
 const recoveryUsage = `Recovery keys open this server's local UI when Winterflow cloud can't be reached.
 
@@ -98,6 +103,10 @@ func recoveryKey(p Program, args []string, stdout, stderr io.Writer) int {
 	case err == nil:
 		return 0
 	case errors.Is(err, fs.ErrPermission) && os.Geteuid() != 0:
+		var pathErr *fs.PathError
+		if errors.As(err, &pathErr) { // without the other advice around it
+			err = pathErr
+		}
 		fmt.Fprintf(stderr, "This needs root: %v. Run it again with: %s\n", err, withSudo(p, flags, words))
 	default:
 		fmt.Fprintln(stderr, err)
@@ -129,42 +138,47 @@ func shellWord(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// recoveryConfig loads the first of files that is there and answers the
-// settings of the connected server they belong to. The .env in the current
-// folder is not asked: nothing says that it is this server's.
+// recoveryConfig reads the first of files that is there and answers the
+// settings of the connected server it describes. The .env in the current
+// folder is not asked: nothing says that it is this server's. As with connect,
+// which server that is comes from the file alone.
 func recoveryConfig(p Program, files []string) (*config.ServerConfig, error) {
+	var s *settings
+	var file string
+	for _, name := range files {
+		if _, err := os.Lstat(name); errors.Is(err, fs.ErrNotExist) {
+			if err := fsutil.Absent(name); err != nil {
+				return nil, unreadable(name, err)
+			}
+			continue
+		}
+		var err error
+		if s, err = findSettings(name); err != nil {
+			return nil, err
+		}
+		file = name
+		break
+	}
+	if s == nil {
+		return nil, fmt.Errorf("This server's settings are not there: %s. Name the file with --env-file.", strings.Join(files, ", "))
+	}
 	here, err := os.Getwd()
 	if err != nil {
 		return nil, err
 	}
-	// What the process itself has set counts from the folder it runs in.
-	if err := absolutePaths("", here); err != nil {
+	switch dir := filepath.Dir(s.path); {
+	case samePath(dir, filepath.Dir(systemEnvFile)): // an installer's
+		s.base = serviceDir
+	case samePath(dir, here): // as ./.env, for connect
+		s.base = here
+	}
+	if err := s.applyForKeys(here); err != nil {
 		return nil, err
-	}
-	var file string
-	for _, name := range files {
-		if file, err = loadEnv(p, name); !errors.Is(err, fs.ErrNotExist) {
-			break
-		}
-	}
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("This server's settings are not there: %s. Name the file with --env-file.", strings.Join(files, ", "))
-	}
-	if err != nil {
-		return nil, fmt.Errorf("The settings file can't be read: %w", err)
 	}
 	cfg := config.NewServerConfig("connected")
-	_ = os.Setenv("AGENT_DATA_DIR", cfg.GetAgentDataDir()) // its default is relative
-	from := here
-	if sameFolder(filepath.Dir(file), filepath.Dir(systemEnvFile)) {
-		from = serviceDir
-	}
-	if err := absolutePaths(file, from); err != nil {
-		return nil, err
-	}
 	dataDir := cfg.GetAgentDataDir()
 	// An agent's file is a connected server's, also when this is winterflow.
-	p.Connected = p.Connected || filepath.Clean(file) == agentEnvFile
+	p.Connected = p.Connected || samePath(file, agentEnvFile)
 	switch isConnected, err := connected(p, cfg); {
 	case err != nil:
 		return nil, fmt.Errorf("Whether this server is connected to Winterflow cloud can't be checked: %w", err)
@@ -184,6 +198,33 @@ func recoveryConfig(p Program, files []string) (*config.ServerConfig, error) {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+// applyForKeys makes the process see what recovery-key needs of the server as
+// its service does. A file need not name the data folder: the service then has
+// the default one.
+func (s *settings) applyForKeys(here string) error {
+	values := map[string]string{}
+	for _, name := range []string{"AGENT_DATA_DIR", "HUB_CERT_DIR"} {
+		value := s.env[name]
+		if value == "" && name == "AGENT_DATA_DIR" {
+			value = config.DefaultAgentDataDir
+			if _, ok := fullPath(value, s.base); !ok {
+				return fmt.Errorf("%s doesn't set %s, so which server it is about can't be told. Add a line %s=... with what the service uses, and run this again.", s.path, name, name)
+			}
+		}
+		full, err := s.location(name, value, here)
+		if err != nil {
+			return err
+		}
+		values[name] = full
+	}
+	s.apply(values)
+	// Where the local UI answers is the file's to say, too.
+	for _, name := range []string{"WEB_PORT", "API_PORT", "WEB_LISTEN_ADDR", "API_LISTEN_ADDR", "WEB_TLS"} {
+		_ = os.Setenv(name, s.env[name])
+	}
+	return nil
 }
 
 func makeKey(cfg *config.ServerConfig, keys *recoverykeys.Store, label string, stdout io.Writer) error {
@@ -272,7 +313,9 @@ func consoleInfo(cfg *config.ServerConfig) command.ConsoleInfo {
 	}
 	// The server makes its certificate when it starts. One that can't be read
 	// is not worth failing for: the key is made already.
-	out.Fingerprint, _ = cert.ConsoleFingerprint(cfg.GetHubCertDir())
+	if dir := cfg.GetHubCertDir(); dir != "" {
+		out.Fingerprint, _ = cert.ConsoleFingerprint(dir)
+	}
 	return out
 }
 

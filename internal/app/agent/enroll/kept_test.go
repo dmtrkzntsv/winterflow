@@ -307,24 +307,42 @@ func TestEnrollOverASelfSignedCertificate(t *testing.T) {
 }
 
 // It may be the right one, so it is not passed over, unless the key in place
-// shows that it is right.
+// shows that it is right, or there is nothing that it could open.
 func TestEnrollKeptKeyThatCantBeRead(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads everything")
 	}
+	const olderTime = ".old-20261201T000000Z"
+	app := func(t *testing.T, dir string) { write(t, filepath.Join(dir, anApp), "{}") }
+	secret := func(t *testing.T, dir string) {
+		storedSecrets["a storage"](t, dir, cryptotest.Ciphertext(t, "secret"))
+	}
+	older := func(t *testing.T, dir string) *ecdsa.PublicKey { return makeKey(t, dir, olderTime, true) }
+	inPlace := func(t *testing.T, dir string) *ecdsa.PublicKey { return makeKey(t, dir, "", false) }
 	for name, tt := range map[string]struct {
-		setup func(t *testing.T, dir string)
-		ok    bool
+		key    func(t *testing.T, dir string) *ecdsa.PublicKey // the one to use, nil for a new one
+		stored func(t *testing.T, dir string)
+		ok     bool
+		quiet  bool // it says nothing about the other key
 	}{
-		"no key in place": {setup: func(*testing.T, string) {}},
-		"an older one can be read": {setup: func(t *testing.T, dir string) {
-			makeKey(t, dir, ".old-20261201T000000Z", true)
-		}},
-		"a key in place": {setup: func(t *testing.T, dir string) { makeKey(t, dir, "", false) }},
-		"a key in place that opens a secret": {setup: func(t *testing.T, dir string) {
-			storedSecrets["a storage"](t, dir, cryptotest.Encrypt(t, makeKey(t, dir, "", false), "secret"))
-		}, ok: true},
-		"a key in place that is in use": {setup: func(t *testing.T, dir string) { makeKey(t, dir, "", true) }, ok: true},
+		"nothing stored":                         {ok: true},
+		"nothing stored, an older one":           {key: older, ok: true},
+		"nothing stored, a key in place":         {key: inPlace, ok: true},
+		"an app without secrets":                 {stored: app},
+		"an app without secrets, an older one":   {key: older, stored: app, ok: true},
+		"an app without secrets, a key in place": {key: inPlace, stored: app, ok: true},
+		"a secret":                               {stored: secret},
+		"a secret, an older one":                 {key: older, stored: secret},
+		"a secret, a key in place":               {key: inPlace, stored: secret},
+		"not all can be read, a key in place":    {key: inPlace, stored: func(t *testing.T, dir string) { write(t, filepath.Join(dir, "storages"), "") }},
+		"a key in place that opens a secret": {key: func(t *testing.T, dir string) *ecdsa.PublicKey {
+			pub := inPlace(t, dir)
+			storedSecrets["a storage"](t, dir, cryptotest.Encrypt(t, pub, "secret"))
+			return pub
+		}, ok: true, quiet: true},
+		"a key in place that is in use": {key: func(t *testing.T, dir string) *ecdsa.PublicKey {
+			return makeKey(t, dir, "", true)
+		}, stored: secret, ok: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, url := server(t, "claimed")
@@ -334,16 +352,32 @@ func TestEnrollKeptKeyThatCantBeRead(t *testing.T) {
 			if err := os.Chmod(kept, 0); err != nil {
 				t.Fatal(err)
 			}
-			tt.setup(t, dir)
-			code, err := run(context.Background(), opts(url, dir, &bytes.Buffer{}))
-			if tt.ok {
-				if code != ExitOK || err != nil {
+			var want *ecdsa.PublicKey
+			if tt.key != nil {
+				want = tt.key(t, dir)
+			}
+			if tt.stored != nil {
+				tt.stored(t, dir)
+			}
+			var out bytes.Buffer
+			code, err := run(context.Background(), opts(url, dir, &out))
+			if !tt.ok {
+				if code != ExitError || err == nil || !strings.Contains(err.Error(), kept) || atomic.LoadInt32(&s.starts) != 0 {
 					t.Errorf("code=%d err=%v", code, err)
 				}
 				return
 			}
-			if code != ExitError || err == nil || !strings.Contains(err.Error(), kept) || atomic.LoadInt32(&s.starts) != 0 {
-				t.Errorf("code=%d err=%v", code, err)
+			if code != ExitOK || err != nil {
+				t.Fatalf("code=%d err=%v", code, err)
+			}
+			if got := askedFor(t, s); want != nil && !want.Equal(got) {
+				t.Error("the certificate was asked for another key")
+			}
+			if !tt.quiet && !strings.Contains(out.String(), kept) {
+				t.Errorf("it does not name the key it can't read:\n%s", &out)
+			}
+			if _, err := os.Lstat(kept); err != nil {
+				t.Error(err)
 			}
 		})
 	}
@@ -392,6 +426,7 @@ func TestEnrollWithoutTheKeyInUse(t *testing.T) {
 		}, refused: "secrets.json"},
 		"the newer key is broken": {two: true, setup: func(t *testing.T, dir string) {
 			write(t, filepath.Join(dir, "agent.key"+secondTime), "x")
+			storedSecrets["a storage"](t, dir, cryptotest.Ciphertext(t, "s"))
 		}, refused: secondTime + ": "},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -496,6 +531,7 @@ func TestEnrollKeptKeyThatIsNoFileOfTheService(t *testing.T) {
 			makeKey(t, dir, firstTime, true)
 			kept := filepath.Join(dir, "agent.key"+firstTime)
 			swap(t, kept)
+			write(t, filepath.Join(dir, anApp), "{}") // else a new key would do
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			code, err := run(ctx, opts(url, dir, &bytes.Buffer{}))
@@ -535,7 +571,7 @@ func TestReadKeptOwner(t *testing.T) {
 // rules that must hold in each.
 func TestDecide(t *testing.T) {
 	const opens, none, unreadable = keyOpens, keyOpensNone, keyUnreadable
-	type data struct{ stored, secrets, allRead bool }
+	type data struct{ stored, secrets, read bool }
 	nothing, noSecrets, secrets := data{false, false, true}, data{true, false, true}, data{true, true, true}
 	unread, unreadSecrets := data{false, false, false}, data{true, true, false}
 	for _, tt := range []struct {
@@ -549,7 +585,7 @@ func TestDecide(t *testing.T) {
 		{"broken", keyUnreadable, []keyState{opens}, secrets, refuse, 0},
 		{"opens", keyOpens, nil, secrets, useInPlace, 0},
 		{"opens, one opens too", keyOpens, []keyState{opens}, secrets, useInPlace, 0},
-		{"opens, one can't be read", keyOpens, []keyState{unreadable}, unreadSecrets, useInPlace, 0},
+		{"opens, one can't be read", keyOpens, []keyState{unreadable}, secrets, useInPlace, 0},
 
 		{"opens none, alone", keyOpensNone, nil, secrets, useInPlace, 0},
 		{"opens none, one opens", keyOpensNone, []keyState{opens}, secrets, takeBack, 0},
@@ -557,6 +593,9 @@ func TestDecide(t *testing.T) {
 		{"opens none, nobody does", keyOpensNone, []keyState{none}, secrets, refuse, 0},
 		{"opens none, nothing stored", keyOpensNone, []keyState{none, none}, nothing, takeBack, 0},
 		{"opens none, no secrets", keyOpensNone, []keyState{none}, noSecrets, takeBack, 0},
+		{"opens none, one can't be read, nothing stored", keyOpensNone, []keyState{unreadable}, nothing, useInPlace, 0},
+		{"opens none, the newest can't be read, no secrets", keyOpensNone, []keyState{unreadable, none}, noSecrets, takeBack, 1},
+		{"opens none, one can't be read", keyOpensNone, []keyState{unreadable, opens}, secrets, refuse, 0},
 		{"opens none, not all read", keyOpensNone, []keyState{none}, unread, refuse, 0},
 		{"opens none, one opens, not all read", keyOpensNone, []keyState{opens}, unreadSecrets, refuse, 0},
 
@@ -564,7 +603,7 @@ func TestDecide(t *testing.T) {
 		{"in use, one opens, not all read", keyInUse, []keyState{opens}, unreadSecrets, useInPlace, 0},
 		{"in use, nobody opens", keyInUse, []keyState{none}, secrets, useInPlace, 0},
 		{"in use, no secrets", keyInUse, []keyState{none}, noSecrets, useInPlace, 0},
-		{"in use, one can't be read", keyInUse, []keyState{unreadable}, unread, useInPlace, 0},
+		{"in use, one can't be read", keyInUse, []keyState{unreadable}, secrets, useInPlace, 0},
 
 		{"missing, nothing stored", keyMissing, nil, nothing, makeNew, 0},
 		{"missing, an app without secrets", keyMissing, nil, noSecrets, refuse, 0},
@@ -579,10 +618,15 @@ func TestDecide(t *testing.T) {
 		{"missing, several, not all read", keyMissing, []keyState{none, none}, unread, refuse, 0},
 		{"missing, the newest opens, not all read", keyMissing, []keyState{opens, none}, unreadSecrets, takeBack, 0},
 		{"missing, the older opens, not all read", keyMissing, []keyState{none, opens}, unreadSecrets, refuse, 0},
-		{"missing, one that can't be read", keyMissing, []keyState{unreadable}, unread, refuse, 0},
-		{"missing, the newest can't be read", keyMissing, []keyState{unreadable, none}, unread, refuse, 0},
+		{"missing, one that can't be read, nothing stored", keyMissing, []keyState{unreadable}, nothing, makeNew, 0},
+		{"missing, one that can't be read, an app without secrets", keyMissing, []keyState{unreadable}, noSecrets, refuse, 0},
+		{"missing, one that can't be read, not all read", keyMissing, []keyState{unreadable}, unread, refuse, 0},
+		{"missing, the newest can't be read, nothing stored", keyMissing, []keyState{unreadable, none}, nothing, takeBack, 1},
+		{"missing, the newest can't be read, no secrets", keyMissing, []keyState{unreadable, none}, noSecrets, takeBack, 1},
+		{"missing, the newest can't be read, not all read", keyMissing, []keyState{unreadable, none}, unread, refuse, 0},
+		{"missing, the newest can't be read, the older opens", keyMissing, []keyState{unreadable, opens}, secrets, refuse, 0},
 	} {
-		got, n := decide(keyFacts{tt.inPlace, tt.kept, tt.data.stored, tt.data.secrets, tt.data.allRead})
+		got, n := decide(keyFacts{tt.inPlace, tt.kept, tt.data.stored, tt.data.secrets, tt.data.read})
 		if got != tt.want || n != tt.n {
 			t.Errorf("%s: %v %d, want %v %d", tt.name, got, n, tt.want, tt.n)
 		}
@@ -599,12 +643,14 @@ func TestDecide(t *testing.T) {
 	for _, inPlace := range []keyState{keyMissing, keyUnreadable, keyOpens, keyInUse, keyOpensNone} {
 		for _, kept := range lists {
 			for bits := range 8 {
-				f := keyFacts{inPlace, kept, bits&1 != 0, bits&2 != 0, bits&4 != 0}
+				read := bits&4 != 0
+				f := keyFacts{inPlace, kept, bits&1 != 0, bits&2 != 0, read}
 				opensOne := inPlace == keyOpens || slices.Contains(kept, opens)
-				if f.secrets && !f.stored || opensOne && !f.secrets || f.allRead && slices.Contains(kept, unreadable) {
+				if f.secrets && !f.stored || opensOne && !f.secrets {
 					continue // can't be
 				}
 				got, n := decide(f)
+				readable := slices.ContainsFunc(kept, func(k keyState) bool { return k != unreadable })
 				bad := ""
 				switch {
 				case inPlace == keyUnreadable && got != refuse:
@@ -613,12 +659,14 @@ func TestDecide(t *testing.T) {
 					bad = "a key that opens a secret is not used"
 				case got == useInPlace && inPlace == keyMissing:
 					bad = "there is no key in place"
-				case got == makeNew && (inPlace != keyMissing || len(kept) > 0 || f.stored || f.secrets || !f.allRead):
+				case got == makeNew && (inPlace != keyMissing || readable || f.stored || f.secrets || !read):
 					bad = "a new key where there may be an old one or secrets"
 				case got == takeBack && kept[n] == keyUnreadable:
 					bad = "a key that can't be read is taken back"
-				case got == takeBack && kept[n] == keyOpensNone && !(!f.secrets && (f.allRead || len(kept) == 1)):
+				case got == takeBack && kept[n] == keyOpensNone && !(!f.secrets && (read || len(kept) == 1)):
 					bad = "a key that opens nothing is called right"
+				case got == refuse && inPlace != keyUnreadable && read && !f.stored:
+					bad = "refused although nothing is stored"
 				}
 				if bad != "" {
 					t.Errorf("%+v: %v %d: %s", f, got, n, bad)

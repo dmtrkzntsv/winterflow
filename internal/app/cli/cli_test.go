@@ -13,6 +13,7 @@ func TestDispatch(t *testing.T) {
 	cleanEnv(t)
 	t.Chdir(t.TempDir())
 	const served = 42
+	needs := map[Program]string{Winterflow: "--env-file", Agent: "--cert-dir, --data-dir and --env-out are required"}
 	for _, p := range []Program{Winterflow, Agent} {
 		for _, tt := range []struct {
 			args           []string
@@ -27,8 +28,8 @@ func TestDispatch(t *testing.T) {
 			{args: []string{"-h"}, stderr: p.Name + " <command> [flags]"},
 			{args: []string{"--help"}, stderr: p.Name + " <command> [flags]"},
 			{args: []string{"backup"}, code: 2, stderr: "backup"},
-			{args: []string{"connect"}, code: 1, stderr: "--cert-dir and --env-out are required"},
-			{args: []string{"enroll"}, code: 1, stderr: "--cert-dir and --env-out are required"},
+			{args: []string{"connect"}, code: 1, stderr: needs[p]},
+			{args: []string{"enroll"}, code: 1, stderr: needs[p]},
 			{args: []string{"nope"}, code: 2, stderr: p.Name + `: unknown command "nope"`},
 			{args: []string{"--nope"}, code: 2, stderr: p.Name + `: unknown command "--nope"`},
 		} {

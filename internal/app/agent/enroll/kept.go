@@ -26,6 +26,7 @@ type keptKey struct {
 	path string
 	pem  []byte
 	key  *ecdsa.PrivateKey // nil when it, or its certificate, can't be read
+	err  error             // why not
 }
 
 // keptFiles are the files set aside under base's name, the newest first: the
@@ -46,9 +47,10 @@ func keptFiles(base string) ([]string, error) {
 
 // keptKeys are the keys set aside beside path, the last one in use first. Each
 // is there once, and not when it is the one in place. One that can't be read
-// may be the right one, so it is there too, and the error says why.
+// may be the right one, so it is there too. The error says why there may be
+// more.
 func keptKeys(path string, inPlace *ecdsa.PrivateKey) ([]keptKey, error) {
-	files, unread := keptFiles(path)
+	files, err := keptFiles(path)
 	var kept []keptKey
 	for _, file := range files {
 		crt := certBeside(path, strings.TrimPrefix(file, path))
@@ -57,8 +59,7 @@ func keptKeys(path string, inPlace *ecdsa.PrivateKey) ([]keptKey, error) {
 		}
 		k, belongs, err := readPair(file, crt)
 		if err != nil {
-			unread = errors.Join(unread, err)
-			kept = append(kept, keptKey{path: file})
+			kept = append(kept, keptKey{path: file, err: err})
 			continue
 		}
 		known := inPlace != nil && k.key.Equal(inPlace) ||
@@ -67,7 +68,7 @@ func keptKeys(path string, inPlace *ecdsa.PrivateKey) ([]keptKey, error) {
 			kept = append(kept, k)
 		}
 	}
-	return kept, unread
+	return kept, err
 }
 
 // readPair reads a key that was set aside, and whether crt is for it.
@@ -81,7 +82,7 @@ func readPair(file, crt string) (k keptKey, belongs bool, err error) {
 		return k, false, fmt.Errorf("%s: %w", file, err)
 	}
 	belongs, err = cert.IsFor(crt, &key.PublicKey)
-	return keptKey{file, raw, key}, belongs, err
+	return keptKey{path: file, pem: raw, key: key}, belongs, err
 }
 
 // uidOf is a variable for the tests, which can't give files away.
@@ -148,10 +149,10 @@ type keyFacts struct {
 	inPlace keyState
 	// kept are the keys that were in use and set aside, the last one first:
 	// keyUnreadable, keyOpens or keyOpensNone.
-	kept    []keyState
-	stored  bool // there is data that may hold secrets
-	secrets bool // there are ciphertexts
-	allRead bool // the data and the kept keys
+	kept     []keyState
+	stored   bool // there is data that may hold secrets
+	secrets  bool // there are ciphertexts
+	dataRead bool // all of it, and which keys there are
 }
 
 type decision int
@@ -166,10 +167,14 @@ const (
 // decide says which key to ask a certificate for. Installers of older releases
 // set the key aside and made another before they showed a code. When nobody
 // entered it, that one stayed, and it opens nothing. So a key is right when it
-// opens a secret. Where no secret exists, the last one that was enrolled is.
-// What could not be read speaks for no key: then the user has to tell.
+// opens a secret. Where no secret exists, the last one that was enrolled and
+// can be read is, and a new one does where nothing is stored. Otherwise what
+// could not be read speaks for no key: then the user has to tell.
 func decide(f keyFacts) (decision, int) {
 	opens := slices.Index(f.kept, keyOpens)
+	readable := slices.IndexFunc(f.kept, func(k keyState) bool { return k != keyUnreadable })
+	allRead := f.dataRead && !slices.Contains(f.kept, keyUnreadable)
+	noSecrets := f.dataRead && !f.secrets
 	switch {
 	case f.inPlace == keyUnreadable:
 		return refuse, 0
@@ -177,16 +182,16 @@ func decide(f keyFacts) (decision, int) {
 		return useInPlace, 0
 	case len(f.kept) == 0 && f.inPlace != keyMissing:
 		return useInPlace, 0 // no other to choose
-	case len(f.kept) == 0 && !f.stored && !f.secrets && f.allRead:
-		return makeNew, 0
-	case len(f.kept) == 0:
-		return refuse, 0
-	case f.allRead && opens >= 0:
+	case allRead && opens >= 0:
 		return takeBack, opens
 	case f.inPlace == keyInUse:
 		return useInPlace, 0
-	case f.allRead && !f.secrets:
-		return takeBack, 0
+	case noSecrets && readable >= 0:
+		return takeBack, readable
+	case noSecrets && f.inPlace != keyMissing:
+		return useInPlace, 0
+	case noSecrets && !f.stored:
+		return makeNew, 0
 	case f.inPlace == keyMissing && opens == 0:
 		return takeBack, 0
 	case f.inPlace == keyMissing && len(f.kept) == 1 && f.kept[0] == keyOpensNone && !f.secrets:
@@ -206,7 +211,7 @@ func rightKey(o options, path string, missing bool) (agentKey, error) {
 	kept, err := keptKeys(path, key)
 	stored.unread = errors.Join(stored.unread, err)
 
-	facts := keyFacts{stored: stored.what != "", secrets: len(stored.texts) > 0, allRead: stored.unread == nil}
+	facts := keyFacts{stored: stored.what != "", secrets: len(stored.texts) > 0, dataRead: stored.unread == nil}
 	switch {
 	case missing:
 		facts.inPlace = keyMissing
@@ -230,6 +235,13 @@ func rightKey(o options, path string, missing bool) (agentKey, error) {
 	}
 
 	verdict, n := decide(facts)
+	if verdict != refuse && facts.inPlace != keyOpens {
+		for _, k := range kept {
+			if k.err != nil {
+				fmt.Fprintf(o.out, "The key %s was passed over, it can't be read: %v\n", k.path, k.err)
+			}
+		}
+	}
 	switch verdict {
 	case useInPlace:
 		if facts.inPlace == keyInUse && len(kept) > 0 {
@@ -251,7 +263,7 @@ func rightKey(o options, path string, missing bool) (agentKey, error) {
 	case errors.Is(keyErr, fs.ErrPermission):
 		return agentKey{}, fmt.Errorf("%s can't be read: permission denied. Run this as the user that owns it", path)
 	case keyErr != nil:
-		return agentKey{}, fmt.Errorf("%s can't be used: %w. It opens the secrets stored on this server, so it is not replaced. %s%s", path, keyErr, oldKeyHint(path), newKeyHint)
+		return agentKey{}, fmt.Errorf("%s can't be used: %w. It opens the secrets stored on this server, so it is not replaced. %s %s", path, keyErr, oldKeyHint(path), newKeyHint)
 	}
 	return agentKey{}, stored.refusal(path, missing, kept)
 }
@@ -288,32 +300,34 @@ func (s sealed) refusal(path string, missing bool, kept []keptKey) error {
 	}
 	if len(kept) == 0 {
 		if s.what == "" {
-			return fmt.Errorf("%s is missing, and whether this server has secrets that only it opens can't be checked: %w %s%s", path, s.unread, oldKeyHint(path), newKeyHint)
+			return fmt.Errorf("%s is missing, and whether this server has secrets that only it opens can't be checked: %w. %s %s", path, s.unread, oldKeyHint(path), newKeyHint)
 		}
 		if s.unread != nil {
 			what += fmt.Sprintf(" (and not everything can be read: %v)", s.unread)
 		}
-		return fmt.Errorf("%s is missing. Only that key opens %s. %s%s", path, what, oldKeyHint(path), newKeyHint)
+		return fmt.Errorf("%s is missing. Only that key opens %s. %s %s", path, what, oldKeyHint(path), newKeyHint)
 	}
 	var files []string
-	start, hint := "", "Keep the right one as agent.key, move any other to another folder and run this again; or, "+newKeyHint
+	start, unread := "", s.unread
 	if missing {
-		start, hint = path+" is missing. ", "Rename the right one to agent.key, move any other to another folder and run this again; or, "+newKeyHint
+		start = path + " is missing. "
 	} else {
 		files = append(files, path)
 	}
 	for _, k := range kept {
 		files = append(files, k.path)
+		unread = errors.Join(unread, k.err)
 	}
 	names := inWords(files)
-	if s.unread != nil {
-		hint = "Mend that and run this again, or tell the keys apart yourself. " + hint
+	hint := "If you know the right key, name it agent.key, move the others to another folder and run this again. " + newKeyHint
+	if len(files) == 1 {
+		hint = "To use it anyway, rename it to agent.key and run this again. " + newKeyHint
 	}
 	switch {
-	case s.unread != nil && len(files) == 1:
-		return fmt.Errorf("%sWhether %s opens %s can't be told (%w). %s", start, names, what, s.unread, hint)
-	case s.unread != nil:
-		return fmt.Errorf("%sWhich of %s opens %s can't be told (%w). %s", start, names, what, s.unread, hint)
+	case unread != nil && len(files) == 1:
+		return fmt.Errorf("%sWhether %s opens %s can't be told: %w. Mend that and run this again. %s", start, names, what, unread, hint)
+	case unread != nil:
+		return fmt.Errorf("%sWhich of %s opens %s can't be told: %w. Mend that and run this again. %s", start, names, what, unread, hint)
 	case len(files) == 1:
 		return fmt.Errorf("%s%s does not open %s. %s", start, names, what, hint)
 	}

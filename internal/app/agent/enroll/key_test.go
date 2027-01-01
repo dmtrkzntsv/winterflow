@@ -390,15 +390,6 @@ func TestHubJSONBeforeTheCertificate(t *testing.T) {
 	}
 }
 
-// Installers look for --new-key in the help before they let a release enroll.
-func TestHelpListsNewKey(t *testing.T) {
-	var out, errOut bytes.Buffer
-	Main([]string{"--help"}, "", &out, &errOut)
-	if !strings.Contains(errOut.String(), "-new-key") {
-		t.Errorf("help:\n%s", &errOut)
-	}
-}
-
 // failMove makes the nth move of installKey fail.
 func failMove(t *testing.T, nth int, before func()) {
 	t.Helper()

@@ -113,6 +113,9 @@ contains "release uses next_version" "$rel" 'bash scripts/next_version.sh "$REQU
 # Every asset ships a unit template and an env example.
 for a in winterflow winterflow-agent winterflow-api winterflow-hub; do
     [ -f "deploy/ship/$a.service" ] && ok "unit template $a" || fail "unit template $a" "missing deploy/ship/$a.service"
+    case "$a" in winterflow|winterflow-agent)
+        grep -q '^RestartPreventExitStatus=78$' "deploy/ship/$a.service" && ok "unit template $a: no restart after 78" || fail "unit template $a: no restart after 78" "missing RestartPreventExitStatus=78" ;;
+    esac
     [ -f "deploy/ship/$a.env.example" ] && ok "env example $a" || fail "env example $a" "missing deploy/ship/$a.env.example"
 done
 

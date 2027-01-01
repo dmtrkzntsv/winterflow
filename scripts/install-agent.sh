@@ -1161,7 +1161,7 @@ main() {
             rm -f "$ENROLL_ENV"
             ;;
         3)
-            if ! grep -q '^HUB_HOST=' "$ENV_FILE" 2>/dev/null; then
+            if ! grep -qE '^[[:space:]]*HUB_HOST[[:space:]]*=' "$ENV_FILE" 2>/dev/null; then
                 stop_unit
                 warn "${ENV_FILE} has no HUB_HOST: the agent could not find its hub."
                 warn "${SERVICE_NAME} is installed but disabled and stopped; to enroll again rerun this installer with --reenroll"

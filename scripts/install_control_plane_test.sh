@@ -116,10 +116,8 @@ assert_contains "pinned: api env keeps ENCRYPTION_KEY" "$api_ver" "ENCRYPTION_KE
 assert_contains "pinned: api env gets the compat JWT_SECRET" "$api_ver" "$(printf '%s\nJWT_SECRET=<generated>' "$compat_comment")"
 assert_not_contains "pinned: hub env never gets JWT_SECRET" "$(section "$out_ver" /etc/winterflow/control-plane-hub.env)" "JWT_SECRET"
 assert_not_contains "pinned: state file has no JWT_SECRET" "$(section "$out_ver" /etc/winterflow/control-plane.env)" "JWT_SECRET"
-# The web port and address were renamed too: a pinned API gets both names.
-assert_contains "pinned: old port line explained" "$api_ver" "# read only by releases before the WEB_PORT rename; safe to remove after upgrading"
-grep -xqF "WEB_PORT=8080" <<<"$api_ver" && grep -xqF "API_PORT=8080" <<<"$api_ver" && grep -xqF "WEB_LISTEN_ADDR=127.0.0.1" <<<"$api_ver" && grep -xqF "API_LISTEN_ADDR=127.0.0.1" <<<"$api_ver" \
-    && pass "pinned: both names, same values" || fail "pinned: both names, same values" "$api_ver"
+# The web port's names follow the downloaded API, which a dry run has not.
+assert_not_contains "pinned dry run: no old port name" "$api_ver" "API_PORT"
 assert_not_contains "pinned: state file has the new name only" "$(section "$out_ver" /etc/winterflow/control-plane.env)" "API_PORT"
 assert_not_contains "unpinned: api env has no compat line" "$(section "$(dry)" /etc/winterflow/control-plane-api.env)" "$compat_comment"
 assert_contains "checksums verified in the script" "$src" "sha256sum -c"
@@ -283,8 +281,6 @@ done
 assert_not_contains "rerun: old port name gone" "$out_rerun" "API_PORT"
 out_port="$(WF_INSTALL_ROOT="$rerun" bash "$SCRIPT" --dry-run --port 8282 2>&1)"
 assert_contains "rerun: --port overrides the kept old name" "$out_port" "WEB_PORT=8282"
-out_port="$(WF_INSTALL_ROOT="$rerun" bash "$SCRIPT" --dry-run --version v0.1.0 2>&1)"
-grep -xqF "API_PORT=8181" <<<"$out_port" && pass "pinned rerun: old port line" || fail "pinned rerun: old port line" "$(grep PORT <<<"$out_port")"
 ports="$(new_root ports debian)"
 mkdir -p "$ports/etc/winterflow"
 # port_of STATE -> the port a rerun over that state file gives the API.
@@ -436,6 +432,7 @@ STUB
         # or write a tampered (trust-badenv) or no (trust-noenv) env file.
         cat > "$r/r2/winterflow-api-linux-amd64" <<'STUB'
 #!/bin/sh
+# WEB_PORT: this fake knows the new name (see api_program)
 redis_env="REDIS_ADDR=$REDIS_ADDR REDIS_PASSWORD=$REDIS_PASSWORD REDIS_TLS=$REDIS_TLS REDIS_CA_CERT_PATH=$REDIS_CA_CERT_PATH"
 if [ "$1" = hub-retire ]; then
     base="$(dirname "$HUB_CERT_DIR")"
@@ -655,6 +652,33 @@ STUB
     api_env_legacy="$(cat "$r1/etc/winterflow/control-plane-api.env")"
     assert_contains "legacy real rerun: api env has the same key" "$api_env_legacy" "ENCRYPTION_KEY=${enc}"
     assert_not_contains "legacy real rerun: api env has no JWT_SECRET" "$api_env_legacy" "JWT_SECRET"
+
+    # An API without the string WEB_PORT (an older release) reads only the
+    # old names, so it gets both, pinned or not; the next newer one drops them.
+    # api_program ROOT old|new: which one the mirror has.
+    api_program() {
+        local f="$1/r2/winterflow-api-linux-amd64"
+        sed -i '/^# .*WEB_PORT/d; /^# an older fake/d' "$f"
+        if [ "$2" = new ]; then sed -i '1a # WEB_PORT: this fake knows the new name' "$f"; else sed -i '1a # an older fake' "$f"; fi
+        (cd "$1/r2" && sha256sum winterflow-*-linux-amd64 > SHA256SUMS)
+    }
+    web_names() { grep -E '^(WEB|API)_(PORT|LISTEN_ADDR)=' "$1/etc/winterflow/control-plane-api.env" | tr '\n' ' '; }
+    new_names="WEB_LISTEN_ADDR=127.0.0.1 WEB_PORT=8080 "
+    both_names="WEB_LISTEN_ADDR=127.0.0.1 API_LISTEN_ADDR=127.0.0.1 WEB_PORT=8080 API_PORT=8080 "
+    # names_after NAME WANT: the last run succeeded and wrote WANT.
+    names_after() { [ "$RUN_STATUS" -eq 0 ] && [ "$(web_names "$r6")" = "$2" ] && pass "web names: $1" || fail "web names: $1" "status $RUN_STATUS, $(web_names "$r6"): $RUN_OUT"; }
+    r6="$tmp/real6"; mkdir -p "$r6"; make_stubs "$r6"
+    api_program "$r6" old; run_cp "$r6"; names_after "fresh, old program" "$both_names"
+    assert_contains "web names: the old line is explained" "$(cat "$r6/etc/winterflow/control-plane-api.env")" "# read only by releases before the WEB_PORT rename; safe to remove after upgrading"
+    assert_not_contains "web names: state file has the new name only" "$(cat "$r6/etc/winterflow/control-plane.env")" "API_PORT"
+    run_cp "$r6"; names_after "rerun, old program" "$both_names"
+    api_program "$r6" new; run_cp "$r6"; names_after "upgrade from old to new" "$new_names"
+    run_cp "$r6" --version v9.0.0; names_after "pinned new program" "$new_names"
+    api_program "$r6" old; run_cp "$r6" --version v0.1.0; names_after "pinned old program" "$both_names"
+    before="$(cat "$r6/etc/winterflow"/*.env)"
+    api_program "$r6" new; rm "$r6/r2/winterflow-api-linux-amd64"; run_cp "$r6" --port 9999
+    [ "$RUN_STATUS" -ne 0 ] && [ "$(cat "$r6/etc/winterflow"/*.env)" = "$before" ] \
+        && pass "web names: a failed download leaves the config alone" || fail "web names: a failed download leaves the config alone" "status $RUN_STATUS"
 
     # The same for the port: a state file with the old name, written anew.
     sed -i 's/^WEB_PORT=.*/API_PORT=8484/' "$r1/etc/winterflow/control-plane.env"

@@ -73,14 +73,18 @@
 
 set -euo pipefail
 
+# WF_INSTALL_ROOT prefixes every path below, so tests can run the installer
+# against a scratch directory. Unset in real use.
+INSTALL_ROOT="${WF_INSTALL_ROOT:-}"
+
 SERVICE_NAME="winterflow"
-BINARY_DEST="/usr/local/bin/winterflow"
-CONFIG_DIR="/etc/winterflow"
+BINARY_DEST="${INSTALL_ROOT}/usr/local/bin/winterflow"
+CONFIG_DIR="${INSTALL_ROOT}/etc/winterflow"
 ENV_FILE="${CONFIG_DIR}/winterflow.env"
-DATA_DIR="/var/lib/winterflow"
-UNIT_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+DATA_DIR="${INSTALL_ROOT}/var/lib/winterflow"
+UNIT_FILE="${INSTALL_ROOT}/etc/systemd/system/${SERVICE_NAME}.service"
 JOURNAL_NAMESPACE="winterflow"
-JOURNAL_CONF="/etc/systemd/journald@${JOURNAL_NAMESPACE}.conf"
+JOURNAL_CONF="${INSTALL_ROOT}/etc/systemd/journald@${JOURNAL_NAMESPACE}.conf"
 DOCKER_INSTALL_URL="https://get.docker.com"
 GITHUB_REPO="dmtrkzntsv/winterflow"
 
@@ -550,9 +554,16 @@ reconcile_encryption_key() {
 
 # --- shared: web-port-names ---
 # WEB_PORT and WEB_LISTEN_ADDR were called API_PORT and API_LISTEN_ADDR.
-# Newer releases read both, the new name first; older ones know only the old.
-# A pinned (--version) install may run such a release, so it writes the old
-# line too, with the same value.
+# Newer programs read both, the new name first; older ones know only the old,
+# and without it they would listen on a random port on every interface. So
+# the program about to be installed decides, pinned or not: one that does not
+# contain the new name gets the old line too, with the same value.
+WEB_OLD_NAMES=0
+check_web_names() {
+    # check_web_names PROGRAM: sets WEB_OLD_NAMES. Both programs read both
+    # variables, so one name stands for the two.
+    if LC_ALL=C grep -aqF WEB_PORT "$1"; then WEB_OLD_NAMES=0; else WEB_OLD_NAMES=1; fi
+}
 web_env_value() {
     # web_env_value FILE NEW OLD -> NEW's value in FILE, else OLD's. The last
     # line wins; an empty value, quoted or not, counts as unset, as in the API.
@@ -567,17 +578,18 @@ web_compat_comment() {
     printf '# read only by releases before the %s rename; safe to remove after upgrading' "$1"
 }
 render_web_env() {
-    # render_web_env NEW OLD VALUE -> NEW=VALUE, and OLD=VALUE when pinned.
+    # render_web_env NEW OLD VALUE -> NEW=VALUE, and OLD=VALUE for an older
+    # program.
     printf '%s=%s\n' "$1" "$3"
-    [ -z "$RELEASE_VERSION" ] || printf '%s\n%s=%s\n' "$(web_compat_comment "$1")" "$2" "$3"
+    [ "$WEB_OLD_NAMES" -eq 0 ] || printf '%s\n%s=%s\n' "$(web_compat_comment "$1")" "$2" "$3"
 }
 # --- end shared ---
 
 rename_env_line() {
     # rename_env_line FILE NEW OLD: in a kept env file OLD's line becomes
     # NEW, in place and with its value. When both are set NEW wins, as in the
-    # API. A pinned (--version) install keeps OLD too, with the same value;
-    # an unpinned one drops it.
+    # API. For an older program OLD stays too, with the same value;
+    # otherwise it goes.
     local f="$1" new="$2" old="$3" v prev tmp
     grep -qE "^(${new}|${old})=" "$f" || return 0
     v="$(web_env_value "$f" "$new" "$old")"
@@ -877,6 +889,7 @@ main() {
 
     if [ "$DRY_RUN" -eq 1 ]; then
         log "Dry run: printing generated files, changing nothing."
+        [ ! -f "$BINARY_SRC" ] || check_web_names "$BINARY_SRC"
         echo
         echo "### ${ENV_FILE}"
         render_env_file "<generated-at-install-time>"
@@ -943,6 +956,7 @@ main() {
         download_release
     fi
     [ -x "$BINARY_SRC" ] || die "binary is not executable: ${BINARY_SRC}"
+    check_web_names "$BINARY_SRC"
 
     # --- Port -----------------------------------------------------------------
 

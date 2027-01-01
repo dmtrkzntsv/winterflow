@@ -277,34 +277,41 @@ for a in "" localhost example.com 256.1.1.1 999.9.9.9 1.2.3 1.2.3.4.5 01.2.3.4 1
     assert_not_contains "--listen $(printf %q "$a"): nothing rendered" "$o" "###"
 done
 
-# A pinned release may know only the old names, so it gets both.
+# The names follow the program that is installed, not --version: one without
+# the string WEB_PORT in it (an older release) reads only the old names and
+# gets both. A dry run without a program shows the new ones.
 port_comment="# read only by releases before the WEB_PORT rename; safe to remove after upgrading"
 listen_comment="# read only by releases before the WEB_LISTEN_ADDR rename; safe to remove after upgrading"
-o="$(bash "$INSTALL_SH" --dry-run --version v0.1.0 --port 9090 --listen 127.0.0.1 2>&1)"
-[[ "$o" == *$'\nWEB_PORT=9090\n'"$port_comment"$'\nAPI_PORT=9090\n'* ]] \
-    && pass "pinned: both port names, same value" || fail "pinned: both port names, same value" "$o"
-grep -xqF "WEB_LISTEN_ADDR=127.0.0.1" <<<"$o" && grep -xqF "API_LISTEN_ADDR=127.0.0.1" <<<"$o" \
-    && pass "pinned: both address names, same value" || fail "pinned: both address names, same value" "$o"
-o="$(bash "$INSTALL_SH" --dry-run --version v0.1.0 2>&1)"
-assert_not_contains "pinned without --listen: no address line" "$o" "LISTEN_ADDR"
+o="$(bash "$INSTALL_SH" --dry-run --version v0.1.0 --listen 127.0.0.1 2>&1)"
+assert_not_contains "dry run, pinned: no old port name" "$o" "API_PORT"
+assert_not_contains "dry run, pinned: no old address name" "$o" "API_LISTEN_ADDR"
 
-# A rerun renames the lines of a kept file. On its own, as above: the real
-# rerun path needs root.
 web_tmp="$(mktemp -d)"
+printf '#!/bin/sh\n# API_PORT\n\0\377\n' > "$web_tmp/old-bin"
+printf '#!/bin/sh\n\0\377xWEB_PORTx API_PORT\n' > "$web_tmp/new-bin"
+chmod +x "$web_tmp"/*-bin
+o="$(bash "$INSTALL_SH" --dry-run --binary "$web_tmp/old-bin" --port 9090 --listen 127.0.0.1 2>&1)"
+[[ "$o" == *$'\nWEB_PORT=9090\n'"$port_comment"$'\nAPI_PORT=9090\nWEB_LISTEN_ADDR=127.0.0.1\n'"$listen_comment"$'\nAPI_LISTEN_ADDR=127.0.0.1\n'* ]] \
+    && pass "dry run, old program: both names, same values" || fail "dry run, old program: both names, same values" "$o"
+assert_not_contains "dry run, old program: no address line without --listen" "$(bash "$INSTALL_SH" --dry-run --binary "$web_tmp/old-bin" 2>&1)" "LISTEN_ADDR"
+assert_not_contains "dry run, new program: no old name" "$(bash "$INSTALL_SH" --dry-run --binary "$web_tmp/new-bin" 2>&1)" "API_PORT"
+
+# A rerun renames the lines of a kept file. On its own, as above; real
+# reruns are further down.
 eval "$(awk '$0 == "# --- shared: web-port-names ---" {on=1} on {print} on && $0 == "# --- end shared ---" {on=0}' "$INSTALL_SH")"
 for fn in rename_env_line reconcile_web_names render_first_run warn_kept_flags; do
     eval "$(sed -n "/^${fn}() {\$/,/^}\$/p" "$INSTALL_SH")"
 done
 if declare -F web_env_value render_web_env rename_env_line reconcile_web_names render_first_run warn_kept_flags >/dev/null; then
     log() { :; }; warn() { echo "warning: $*" >&2; }; die() { echo "die: $*" >&2; return 1; }
-    # renamed NAME VERSION CONTENT WANT: the file after a run, and after another.
+    # renamed NAME OLD_PROGRAM(0|1) CONTENT WANT: the file after a run, and after another.
     renamed() {
         local f="$web_tmp/web.env" got
         printf '%s\n' "$3" > "$f"
-        RELEASE_VERSION="$2" reconcile_web_names "$f" 2>"$web_tmp/warn"
+        WEB_OLD_NAMES="$2" reconcile_web_names "$f" 2>"$web_tmp/warn"
         got="$(cat "$f")"
         [ "$got" = "$4" ] && pass "web names: $1" || fail "web names: $1" "$got"
-        RELEASE_VERSION="$2" reconcile_web_names "$f" 2>"$web_tmp/warn2"
+        WEB_OLD_NAMES="$2" reconcile_web_names "$f" 2>"$web_tmp/warn2"
         [ "$(cat "$f")" = "$4" ] && [ ! -s "$web_tmp/warn2" ] && pass "web names: $1, again" \
             || fail "web names: $1, again" "$(cat "$f" "$web_tmp/warn2")"
     }
@@ -313,25 +320,25 @@ if declare -F web_env_value render_web_env rename_env_line reconcile_web_names r
     both="$(awk -v p="$port_comment" -v l="$listen_comment" '{ print }
         /^WEB_PORT=/ { print p; print "API_PORT=9000" }
         /^WEB_LISTEN_ADDR=/ { print l; print "API_LISTEN_ADDR=127.0.0.1" }' <<<"$new")"
-    renamed "old names renamed in place, the rest kept" "" "$old" "$new"
-    renamed "a current file is unchanged" "" "$new" "$new"
-    renamed "pinned writes both" v0.1.0 "$old" "$both"
-    renamed "pinned over new names only adds the old" v0.1.0 "$new" "$both"
-    renamed "unpinned drops the old" "" "$both" "$new"
-    renamed "neither name adds nothing" v0.1.0 "A=1" "A=1"
-    renamed "an empty new name takes the old" "" $'WEB_PORT=\nAPI_PORT=9000' "WEB_PORT=9000"
-    renamed "a quoted empty new name takes the old" "" $'WEB_PORT=""\nAPI_PORT=9000' "WEB_PORT=9000"
-    renamed "an empty address stays empty" "" "API_LISTEN_ADDR=" "WEB_LISTEN_ADDR="
+    renamed "old names renamed in place, the rest kept" 0 "$old" "$new"
+    renamed "a current file is unchanged" 0 "$new" "$new"
+    renamed "old program writes both" 1 "$old" "$both"
+    renamed "old program over new names only adds the old" 1 "$new" "$both"
+    renamed "new program drops the old" 0 "$both" "$new"
+    renamed "neither name adds nothing" 1 "A=1" "A=1"
+    renamed "an empty new name takes the old" 0 $'WEB_PORT=\nAPI_PORT=9000' "WEB_PORT=9000"
+    renamed "a quoted empty new name takes the old" 0 $'WEB_PORT=""\nAPI_PORT=9000' "WEB_PORT=9000"
+    renamed "an empty address stays empty" 0 "API_LISTEN_ADDR=" "WEB_LISTEN_ADDR="
     [ ! -s "$web_tmp/warn" ] && pass "web names: nothing to warn about" || fail "web names: nothing to warn about" "$(cat "$web_tmp/warn")"
-    renamed "different values, the new one wins" "" $'API_PORT=9000\nWEB_PORT=9001' "WEB_PORT=9001"
+    renamed "different values, the new one wins" 0 $'API_PORT=9000\nWEB_PORT=9001' "WEB_PORT=9001"
     assert_contains "web names: different values are said" "$(cat "$web_tmp/warn")" "WEB_PORT is kept"
-    renamed "pinned, different values, both get the new one" v0.1.0 $'WEB_PORT=9001\nAPI_PORT=9000' \
+    renamed "old program, different values, both get the new one" 1 $'WEB_PORT=9001\nAPI_PORT=9000' \
         "$(printf 'WEB_PORT=9001\n%s\nAPI_PORT=9001' "$port_comment")"
-    assert_contains "web names: pinned, different values are said" "$(cat "$web_tmp/warn")" "WEB_PORT is kept"
+    assert_contains "web names: old program, different values are said" "$(cat "$web_tmp/warn")" "WEB_PORT is kept"
 
     printf 'API_PORT=9000\n' > "$web_tmp/mode.env"; chmod 640 "$web_tmp/mode.env"
     before="$(stat -c '%a %u %g %i' "$web_tmp/mode.env")"
-    RELEASE_VERSION="" reconcile_web_names "$web_tmp/mode.env"
+    WEB_OLD_NAMES=0 reconcile_web_names "$web_tmp/mode.env"
     [ "$(stat -c '%a %u %g %i' "$web_tmp/mode.env")" = "$before" ] && pass "web names: mode and owner kept" \
         || fail "web names: mode and owner kept" "$(stat -c '%a %u %g %i' "$web_tmp/mode.env")"
     [ -z "$(ls "$web_tmp" | grep 'env\.')" ] && pass "web names: no temp file left" || fail "web names: no temp file left" "$(ls "$web_tmp")"
@@ -368,9 +375,90 @@ if declare -F web_env_value render_web_env rename_env_line reconcile_web_names r
 else
     fail "web names: helpers found" "not defined in $INSTALL_SH"
 fi
+
+# Real runs against a scratch root, with everything that would touch this
+# machine stubbed. Not as root: a missed stub must not be able to.
+if [ "$(id -u)" -eq 0 ]; then
+    echo "skip real-run tests (running as root)"
+else
+    real_id="$(command -v id)"; real_install="$(command -v install)"
+    root="$web_tmp/root"; bin="$web_tmp/stubs"; envf="$root/etc/winterflow/winterflow.env"
+    mkdir -p "$bin" "$web_tmp/release" "$web_tmp/tmp" "$root/etc/systemd/system" "$root/usr/local/bin" "$root/var/lib"
+    echo '{}' > "$web_tmp/daemon.json"
+    cat > "$bin/id" <<STUB
+#!/bin/sh
+[ "\$1" = "-u" ] && [ \$# -eq 1 ] && { echo 0; exit 0; }
+case "\$1 \$2" in "-gn winterflow"|"-nG winterflow") echo winterflow; exit 0 ;; "winterflow "|"-u winterflow") echo 999; exit 0 ;; esac
+exec "$real_id" "\$@"
+STUB
+    cat > "$bin/install" <<STUB
+#!/bin/bash
+args=()
+while [ \$# -gt 0 ]; do case "\$1" in -o|-g) shift 2 ;; *) args+=("\$1"); shift ;; esac; done
+exec "$real_install" "\${args[@]}"
+STUB
+    # curl serves release/<name>; a missing one fails like a 404.
+    cat > "$bin/curl" <<STUB
+#!/bin/sh
+out=""; url=""
+while [ \$# -gt 0 ]; do case "\$1" in -o) out="\$2"; shift 2 ;; *) url="\$1"; shift ;; esac; done
+cp "$web_tmp/release/\${url##*/}" "\$out" 2>/dev/null
+STUB
+    # At a restart the env file is what the program would read.
+    printf '#!/bin/sh\n[ "$1" != --version ] || echo "systemd 255"\n[ "$1" != restart ] || cp "%s" "%s"\nexit 0\n' "$envf" "$web_tmp/at-start.env" > "$bin/systemctl"
+    printf '#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo x86_64;; esac\n' > "$bin/uname"
+    printf '#!/bin/sh\necho 192.168.1.5\n' > "$bin/hostname"
+    printf '#!/bin/sh\nexit 2\n' > "$bin/getent"
+    for c in docker chown useradd usermod userdel sleep; do printf '#!/bin/sh\nexit 0\n' > "$bin/$c"; done
+    chmod +x "$bin"/*
+    # release old|new|none: what the download gives.
+    release() {
+        rm -f "$web_tmp/release"/*
+        [ "$1" != none ] || return 0
+        cp "$web_tmp/$1-bin" "$web_tmp/release/winterflow-linux-amd64"
+        (cd "$web_tmp/release" && sha256sum winterflow-linux-amd64 > checksums.txt)
+    }
+    # real [args] -> piped install into the scratch root: R_OUT, R_STATUS
+    real() {
+        R_STATUS=0; rm -f "$web_tmp/at-start.env"
+        R_OUT="$(PATH="$bin:$PATH" WF_INSTALL_ROOT="$root" DOCKER_DAEMON_JSON="$web_tmp/daemon.json" TMPDIR="$web_tmp/tmp" \
+            bash -s -- "$@" < "$INSTALL_SH" 2>&1)" || R_STATUS=$?
+    }
+    names() { grep -E '^(WEB|API)_(PORT|LISTEN_ADDR)=' "$web_tmp/at-start.env" | tr '\n' ' '; }
+    # started NAME WANT: the run succeeded and the service started with WANT.
+    started() {
+        [ "$R_STATUS" -eq 0 ] && [ "$(names)" = "$2" ] && pass "real: $1" || fail "real: $1" "status $R_STATUS, $(names): $R_OUT"
+    }
+    fresh() { rm -rf "$root/etc/winterflow"; }
+    new_names="WEB_PORT=9000 WEB_LISTEN_ADDR=127.0.0.1 "
+    both_names="WEB_PORT=9000 API_PORT=9000 WEB_LISTEN_ADDR=127.0.0.1 API_LISTEN_ADDR=127.0.0.1 "
+
+    release new; real --port 9000 --listen 127.0.0.1
+    started "fresh, new latest" "$new_names"
+    assert_contains "real: final address" "$R_OUT" "http://127.0.0.1:9000/register"
+    release old; fresh; real --port 9000 --listen 127.0.0.1
+    started "fresh, old latest" "$both_names"
+    real; started "rerun, old latest" "$both_names"
+    assert_contains "real: rerun, final address from the file" "$R_OUT" "http://127.0.0.1:9000/register"
+    release new; real; started "upgrade from old to new: the old lines go" "$new_names"
+    assert_not_contains "real: upgrade drops the comments too" "$(grep -E 'WEB_(PORT|LISTEN_ADDR) rename' "$envf")" "rename"
+    release old; real --version v0.1.0; started "downgrade to an old release" "$both_names"
+    release new; real --version v9.0.0; started "pinned new release" "$new_names"
+    real --binary "$web_tmp/old-bin"; started "--binary, old" "$both_names"
+    real --binary "$web_tmp/new-bin"; started "--binary, new" "$new_names"
+    printf 'API_PORT=9000\nAPI_LISTEN_ADDR=127.0.0.1\nENCRYPTION_KEY=abc\n' > "$envf"
+    real; started "rerun over the old names, new program" "$new_names"
+    printf 'API_PORT=9000\nAPI_LISTEN_ADDR=127.0.0.1\nENCRYPTION_KEY=abc\n' > "$envf"
+    before="$(cat "$envf")"
+    release none; real
+    [ "$R_STATUS" -ne 0 ] && [ "$(cat "$envf")" = "$before" ] && [ ! -e "$web_tmp/at-start.env" ] \
+        && pass "real: a failed download leaves the config alone" || fail "real: a failed download leaves the config alone" "status $R_STATUS: $(cat "$envf")"
+    release new; echo x >> "$web_tmp/release/winterflow-linux-amd64"; real
+    [ "$R_STATUS" -ne 0 ] && [ "$(cat "$envf")" = "$before" ] \
+        && pass "real: a bad checksum leaves the config alone" || fail "real: a bad checksum leaves the config alone" "status $R_STATUS: $(cat "$envf")"
+    release old; real; started "rerun over the old names, old program" "$both_names"
+fi
 rm -rf "$web_tmp"
-assert_contains "rerun renames the web names" "$src" 'reconcile_web_names "$ENV_FILE"'
-assert_contains "the final address comes from the env file" "$src" 'render_first_run "$ENV_FILE"'
 
 # --- the Cloudflare tunnel connector ------------------------------------------
 

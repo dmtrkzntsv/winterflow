@@ -20,8 +20,6 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/format/index"
 	"github.com/go-git/go-git/v5/plumbing/object"
-
-	"winterflow/pkg/fsutil"
 )
 
 const (
@@ -164,7 +162,7 @@ func checkoutSource(ctx context.Context, repo *git.Repository, srcDir string, ta
 		tree, _ := commitTree(repo, sha)
 		c.known = append(c.known, tree)
 	}
-	if c.root, err = os.OpenRoot(srcDir); err != nil {
+	if c.root, err = openSource(srcDir); err != nil {
 		return err
 	}
 	defer c.root.Close()
@@ -178,11 +176,11 @@ func checkoutSource(ctx context.Context, repo *git.Repository, srcDir string, ta
 	if !slices.Contains(mark.Tries, target.String()) {
 		mark.Tries = append(mark.Tries, target.String())
 	}
-	if err := undo.at(repo, srcDir, mark); err != nil {
+	if err := undo.at(repo, c.root, mark); err != nil {
 		return err
 	}
 	if len(c.remove)+len(c.write) > 0 {
-		if err := writeCheckoutMark(srcDir, mark); err != nil {
+		if err := writeCheckoutMark(c.root, mark); err != nil {
 			return err
 		}
 		if err := c.apply(); err != nil {
@@ -664,7 +662,7 @@ func readCheckoutMark(srcDir string) (mark checkoutMark, ok bool) {
 	return mark, true
 }
 
-func writeCheckoutMark(srcDir string, mark checkoutMark) error {
+func writeCheckoutMark(root *os.Root, mark checkoutMark) error {
 	raw, _ := json.Marshal(mark)
-	return fsutil.WriteFileAtomic(filepath.Join(srcDir, checkoutMarkRel), raw, 0o644, ".winterflow-checkout-*")
+	return replaceFile(root, checkoutMarkRel, raw, 0o644)
 }

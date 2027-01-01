@@ -118,7 +118,7 @@ func checkEditorFiles(repo *git.Repository, dir string, now, then appRevision) e
 	if len(names) == 0 {
 		return nil
 	}
-	root, err := os.OpenRoot(filepath.Join(dir, sourceDirRel))
+	root, err := openSource(filepath.Join(dir, sourceDirRel))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -161,7 +161,7 @@ func openClone(dir string) (*sourceCheckout, func()) {
 	if err != nil {
 		return nil, func() {}
 	}
-	root, err := os.OpenRoot(srcDir)
+	root, err := openSource(srcDir)
 	if err != nil {
 		return nil, func() {}
 	}
@@ -213,7 +213,7 @@ func editorFiles(ctx context.Context, dir string) map[string]bool {
 	if err != nil || len(rev.own) == 0 {
 		return out
 	}
-	root, err := os.OpenRoot(filepath.Join(dir, sourceDirRel))
+	root, err := openSource(filepath.Join(dir, sourceDirRel))
 	if err != nil {
 		return out
 	}

@@ -119,7 +119,7 @@ func (r *Repository) save(app command.AppPayload, forDeploy bool) (string, []str
 		undo = &saveUndo{dir: dir, created: true}
 	}
 	unlock := func() {}
-	defer func() { unlock() }()
+	defer func() { unlock(); undo.close() }()
 	// Every way out before the commit leaves the app as it was: what was done
 	// last is undone first.
 	refused := func(err error) (string, []string, error) {
@@ -346,6 +346,7 @@ func (r *Repository) rollbackWithoutDeploy(appID, hash string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	defer undo.close()
 	// Every way out before the commit leaves the app as it was: what was done
 	// last is undone first.
 	refused := func(err error) (string, error) {

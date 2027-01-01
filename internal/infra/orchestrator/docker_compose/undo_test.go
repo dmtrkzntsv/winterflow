@@ -409,7 +409,7 @@ func TestKeptFilesOfACrash(t *testing.T) {
 			writeFileT(t, src, keptRel+"/"+rel, "kept")
 			if marked {
 				lock, _ := readSourceLock(dir)
-				if err := writeCheckoutMark(src, checkoutMark{Base: lock.SHA}); err != nil {
+				if err := writeCheckoutMark(rootT(src), checkoutMark{Base: lock.SHA}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -496,7 +496,7 @@ func TestSaveOverAFileTheAgentCannotRead(t *testing.T) {
 	}
 	link := linkFile
 	t.Cleanup(func() { linkFile = link })
-	linkFile = func(string, string) error { return os.ErrPermission }
+	linkFile = func(*os.Root, string, string) error { return os.ErrPermission }
 	_, err := r.saveWithoutDeploy(plainPayload(files))
 	if err == nil || !strings.Contains(err.Error(), "can't read the app's file run.sh") || strings.Contains(err.Error(), dir) {
 		t.Errorf("err = %v", err)
@@ -542,8 +542,8 @@ func TestUndoHasTheLastContent(t *testing.T) {
 func TestUndoOnAFullDisk(t *testing.T) {
 	overwrite := overwriteFile
 	t.Cleanup(func() { overwriteFile = overwrite })
-	overwriteFile = func(path, _ string) error {
-		_ = os.Truncate(path, 0)
+	overwriteFile = func(f, _ *os.File) error {
+		_ = f.Truncate(0)
 		return errors.New("no space left on device")
 	}
 	r, dir, _ := liveApp(t)

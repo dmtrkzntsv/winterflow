@@ -286,7 +286,7 @@ func gitRestore(dir, hash string, undo *saveUndo) error {
 	// Then, as a link that went can have led to a folder's files.
 	var write []string
 	for _, name := range slices.Sorted(maps.Keys(then.files)) {
-		if entry := then.files[name]; then.has(name) && entry.Mode != filemode.Submodule && !committedAt(repo, filepath.Join(dir, name), entry) {
+		if entry := then.files[name]; then.has(name) && entry.Mode != filemode.Submodule && !undo.committedAt(repo, name, entry) {
 			write = append(write, name)
 			if entry.Mode == filemode.Symlink {
 				continue // it takes the place of what is there (undo.remove)
@@ -301,39 +301,42 @@ func gitRestore(dir, hash string, undo *saveUndo) error {
 		return err
 	}
 	for _, name := range write {
-		if err := writeCommitted(repo, dir, name, then.files[name], undo); err != nil {
+		if err := writeCommitted(repo, name, then.files[name], undo); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// committedAt reports whether the file path is as a commit has it. A file may
+// committedAt reports whether the file name is as a commit has it. A file may
 // be executable where the commit's is not.
-func committedAt(repo *git.Repository, path string, entry object.TreeEntry) bool {
+func (u *saveUndo) committedAt(repo *git.Repository, name string, entry object.TreeEntry) bool {
 	if entry.Mode == filemode.Symlink {
-		to, err := os.Readlink(path)
+		to, err := os.Readlink(filepath.Join(u.dir, name))
 		return err == nil && plumbing.ComputeHash(plumbing.BlobObject, []byte(to)) == entry.Hash
 	}
-	f, size, err := openRegular(path)
+	path, err := inFolder(u.dir, name)
+	if err != nil {
+		return false
+	}
+	f, info, err := openRegular(u.root, path, os.O_RDONLY)
 	if err != nil {
 		return false
 	}
 	defer f.Close()
 	// The size first: a database can be large.
-	if want, err := repo.Storer.EncodedObjectSize(entry.Hash); err != nil || want != size {
+	if want, err := repo.Storer.EncodedObjectSize(entry.Hash); err != nil || want != info.Size() {
 		return false
 	}
-	h := plumbing.NewHasher(plumbing.BlobObject, size)
+	h := plumbing.NewHasher(plumbing.BlobObject, info.Size())
 	if _, err := io.Copy(h, f); err != nil || h.Sum() != entry.Hash {
 		return false
 	}
-	info, err := f.Stat()
-	return err == nil && (entry.Mode != filemode.Executable || info.Mode()&0o100 != 0)
+	return entry.Mode != filemode.Executable || info.Mode()&0o100 != 0
 }
 
 // writeCommitted writes a file of one of the app's commits into its folder.
-func writeCommitted(repo *git.Repository, dir, name string, entry object.TreeEntry, undo *saveUndo) error {
+func writeCommitted(repo *git.Repository, name string, entry object.TreeEntry, undo *saveUndo) error {
 	blob, err := repo.BlobObject(entry.Hash)
 	if err != nil {
 		return err
@@ -343,7 +346,6 @@ func writeCommitted(repo *git.Repository, dir, name string, entry object.TreeEnt
 		return err
 	}
 	defer content.Close()
-	dst := filepath.Join(dir, name)
 	if entry.Mode == filemode.Symlink {
 		to, err := io.ReadAll(content)
 		if err != nil {
@@ -351,17 +353,11 @@ func writeCommitted(repo *git.Repository, dir, name string, entry object.TreeEnt
 		}
 		return undo.symlink(string(to), name)
 	}
-	if err := undo.writing(name); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
-	}
 	mode := os.FileMode(0o644)
 	if entry.Mode == filemode.Executable {
 		mode = 0o755
 	}
-	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	f, err := undo.create(name, mode)
 	if err != nil {
 		return err
 	}

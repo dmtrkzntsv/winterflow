@@ -412,7 +412,7 @@ func TestSourceUpdateModesAndSubmodules(t *testing.T) {
 	step(filemode.Regular, 0)
 	// The same commit again after a cut: what is right is not written again.
 	lock, _ := readSourceLock(filepath.Dir(src))
-	if err := writeCheckoutMark(src, checkoutMark{Base: lock.SHA, Tries: []string{lock.SHA}}); err != nil {
+	if err := writeCheckoutMark(rootT(src), checkoutMark{Base: lock.SHA, Tries: []string{lock.SHA}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := r.refreshSourceWithoutDeploy("git-app"); err != nil {
@@ -742,7 +742,7 @@ func TestTempFileOfACutOffUpdateGoes(t *testing.T) {
 	first, _ := readSourceLock(filepath.Dir(src))
 	next := commit(map[string]string{"sub/a": "two", "gone/b": ""})
 	temp := checkoutTmpPrefix + "MADE"
-	if err := writeCheckoutMark(src, checkoutMark{Base: first.SHA, Tries: []string{next}, Temp: temp}); err != nil {
+	if err := writeCheckoutMark(rootT(src), checkoutMark{Base: first.SHA, Tries: []string{next}, Temp: temp}); err != nil {
 		t.Fatal(err)
 	}
 	for _, rel := range []string{temp, "sub/" + temp, "gone/" + temp, "sub/" + checkoutTmpPrefix + "OWN"} {
@@ -892,7 +892,7 @@ func TestSourceUpdateStopsAtAFileChangedMeanwhile(t *testing.T) {
 					if err := c.plan(); err != nil {
 						t.Fatal(err)
 					}
-					if err := writeCheckoutMark(src, checkoutMark{Base: first.String(), Tries: []string{second.String()}}); err != nil {
+					if err := writeCheckoutMark(rootT(src), checkoutMark{Base: first.String(), Tries: []string{second.String()}}); err != nil {
 						t.Fatal(err)
 					}
 					change(t, at)

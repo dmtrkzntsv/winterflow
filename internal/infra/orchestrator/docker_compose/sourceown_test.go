@@ -856,7 +856,7 @@ func TestUndoOfACutOffCheckout(t *testing.T) {
 	undo = newSourceUndo(dir)
 	undo.clone = false // as if this had made it
 	head, _ := repo.Head()
-	if err := writeCheckoutMark(src, checkoutMark{}); err != nil {
+	if err := writeCheckoutMark(rootT(src), checkoutMark{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := checkoutSource(ctx, repo, src, head.Hash(), "", nil, true, undo); !errors.Is(err, context.Canceled) {
@@ -1098,6 +1098,8 @@ func appState(t *testing.T, dir string) map[string]string {
 		case rel == ".env.shared": // names the app
 		case d.IsDir():
 			out[rel+"/"] = info.Mode().String()
+		case d.Type() == os.ModeSymlink:
+			out[rel], _ = os.Readlink(p)
 		default:
 			raw, err := os.ReadFile(p)
 			if err != nil {

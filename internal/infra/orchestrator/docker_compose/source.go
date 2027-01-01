@@ -77,12 +77,12 @@ func readSourceLock(dir string) (sourceLock, bool) {
 	return l, true
 }
 
-func writeSourceLock(dir, sha string) error {
+func writeSourceLock(root *os.Root, sha string) error {
 	raw, _ := json.Marshal(sourceLock{SHA: sha})
-	if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(sourceLockRel)), 0o755); err != nil {
+	if err := root.MkdirAll(filepath.Dir(sourceLockRel), 0o755); err != nil {
 		return err
 	}
-	return fsutil.WriteFile(filepath.Join(dir, sourceLockRel), raw, 0o644)
+	return replaceFile(root, sourceLockRel, raw, 0o644)
 }
 
 // sourceAuth builds transport credentials for http(s) upstreams. Tokens use
@@ -130,7 +130,18 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 
 	srcDir := filepath.Join(dir, sourceDirRel)
 	auth := sourceAuth(spec.RepoURL, token)
-	if err := r.settleKept(dir); err != nil {
+	if undo != nil && undo.err != nil {
+		return "", undo.err
+	}
+	app, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	defer app.Close()
+	if _, err := inFolder(dir, filepath.Join(sourceDirRel, git.GitDirName)); err != nil { // the clone is written by its path
+		return "", errUnreadable(sourceDirRel, err)
+	}
+	if err := r.settleKept(app); err != nil {
 		return "", fmt.Errorf("prepare %s: %w", sourceDirRel, err)
 	}
 	// Where source/ is: a rollback has written its revision's lock already.
@@ -157,14 +168,14 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 		// Only the .git of a source/ that is there but does not open is
 		// replaced: the app's live data may be next to it.
 		made := filepath.Join(dir, sourceMadeRel)
-		if err := os.RemoveAll(made); err != nil {
+		if err := app.RemoveAll(sourceMadeRel); err != nil {
 			return "", err
 		}
-		defer os.RemoveAll(made)
+		defer app.RemoveAll(sourceMadeRel)
 		if _, err := git.PlainCloneContext(ctx, made, false, cloneOpts); err != nil {
 			return "", fmt.Errorf("clone %s: %w", spec.RepoURL, err)
 		}
-		if _, err := os.Lstat(srcDir); errors.Is(err, fs.ErrNotExist) {
+		if _, err := app.Lstat(sourceDirRel); errors.Is(err, fs.ErrNotExist) {
 			fresh, at = true, made
 		}
 		// The files there, if any, are those of the last lock, or of a
@@ -173,14 +184,20 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 		if !ok && !fresh {
 			mark.Base = lock.SHA
 		}
-		if err := writeCheckoutMark(made, mark); err != nil {
+		root, err := openSource(made)
+		if err != nil {
+			return "", err
+		}
+		err = writeCheckoutMark(root, mark)
+		_ = root.Close()
+		if err != nil {
 			return "", err
 		}
 		if !fresh {
-			if err := undo.takeClone(dir); err != nil {
+			if err := undo.takeClone(app); err != nil {
 				return "", err
 			}
-			if err := os.Rename(filepath.Join(made, git.GitDirName), filepath.Join(srcDir, git.GitDirName)); err != nil {
+			if err := app.Rename(filepath.Join(sourceMadeRel, git.GitDirName), filepath.Join(sourceDirRel, git.GitDirName)); err != nil {
 				return "", err
 			}
 		}
@@ -237,20 +254,19 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 		if err := fsutil.SyncFS(at); err != nil {
 			return "", fmt.Errorf("sync %s: %w", sourceDirRel, err)
 		}
-		if err := os.Rename(at, srcDir); err != nil {
+		if err := app.Rename(sourceMadeRel, sourceDirRel); err != nil {
 			return "", err
 		}
 		if undo != nil {
 			undo.made = true
 		}
 		fsutil.SyncDir(dir)
-		mark = filepath.Join(srcDir, checkoutMarkRel)
 	}
 
-	if err := writeSourceLock(dir, target); err != nil {
+	if err := writeSourceLock(app, target); err != nil {
 		return "", err
 	}
-	if err := os.Remove(mark); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := app.Remove(filepath.Join(sourceDirRel, checkoutMarkRel)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
 	return target, nil

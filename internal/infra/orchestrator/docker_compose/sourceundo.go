@@ -17,8 +17,6 @@ import (
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
-
-	"winterflow/pkg/fsutil"
 )
 
 // keptRel, in source/, has the files a checkout replaced or removed, until it
@@ -36,6 +34,7 @@ const sourceOldRel = ".winterflow/source-old.tmp"
 type sourceUndo struct {
 	dir   string
 	lock  []byte  // nil: there was none
+	err   error   // the lock could not be read, and can't be put back
 	clone bool    // source/.git was there
 	made  bool    // source/ was not, and now is
 	left  []error // the files that are not back as the app made others there
@@ -47,8 +46,16 @@ type sourceUndo struct {
 
 // newSourceUndo is made before the save or rollback changes anything.
 func newSourceUndo(dir string) *sourceUndo {
-	lock, _ := os.ReadFile(filepath.Join(dir, sourceLockRel))
-	return &sourceUndo{dir: dir, lock: lock, clone: holdsClone(dir)}
+	u := &sourceUndo{dir: dir, clone: holdsClone(dir)}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return u // there is no app yet
+	}
+	defer root.Close()
+	if u.lock, err = root.ReadFile(sourceLockRel); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+		u.err = errUnreadable(sourceLockRel, err)
+	}
+	return u
 }
 
 func (u *sourceUndo) add(step func(*sourceCheckout) error) {
@@ -59,9 +66,14 @@ func (u *sourceUndo) add(step func(*sourceCheckout) error) {
 
 // forget drops the files kept: the sync stays.
 func (u *sourceUndo) forget() error {
+	root, err := os.OpenRoot(u.dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	return errors.Join(
-		os.RemoveAll(filepath.Join(u.dir, sourceDirRel, keptRel)),
-		os.RemoveAll(filepath.Join(u.dir, sourceOldRel)))
+		root.RemoveAll(filepath.Join(sourceDirRel, keptRel)),
+		root.RemoveAll(sourceOldRel))
 }
 
 // lockWas is the lock of before the save or rollback.
@@ -71,16 +83,15 @@ func (u *sourceUndo) lockWas() (lock sourceLock) {
 }
 
 // takeClone takes a source/.git that does not open away.
-func (u *sourceUndo) takeClone(dir string) error {
-	clone := filepath.Join(dir, sourceDirRel, git.GitDirName)
+func (u *sourceUndo) takeClone(root *os.Root) error {
+	clone := filepath.Join(sourceDirRel, git.GitDirName)
 	if u == nil {
-		return os.RemoveAll(clone)
+		return root.RemoveAll(clone)
 	}
-	old := filepath.Join(dir, sourceOldRel)
-	if err := os.RemoveAll(old); err != nil { // a crash left it
+	if err := root.RemoveAll(sourceOldRel); err != nil { // a crash left it
 		return err
 	}
-	if err := os.Rename(clone, old); err != nil {
+	if err := root.Rename(clone, sourceOldRel); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
@@ -93,17 +104,17 @@ func (u *sourceUndo) takeClone(dir string) error {
 // settleKept deals with the files an undo left: of a sync that a crash cut off
 // midway (it has its mark still) they may be all there is of what the app had
 // changed, so they are set aside. After a whole one they are waste.
-func (r *Repository) settleKept(dir string) error {
+func (r *Repository) settleKept(root *os.Root) error {
 	rel := filepath.Join(sourceDirRel, keptRel)
-	if _, err := os.Lstat(filepath.Join(dir, rel)); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+	if _, err := root.Lstat(rel); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return nil
 	}
-	if _, marked := readCheckoutMark(filepath.Join(dir, sourceDirRel)); !marked {
-		return os.RemoveAll(filepath.Join(dir, rel))
+	if _, marked := readCheckoutMark(filepath.Join(root.Name(), sourceDirRel)); !marked {
+		return root.RemoveAll(rel)
 	}
-	kept, err := setAside(dir, rel)
+	kept, err := setAside(root, rel)
 	if kept != "" && err == nil {
-		r.log.Warn("an earlier sync of source did not finish; the files it replaced are kept", "dir", dir, "kept", kept)
+		r.log.Warn("an earlier sync of source did not finish; the files it replaced are kept", "dir", root.Name(), "kept", kept)
 	}
 	return err
 }
@@ -112,50 +123,59 @@ func (r *Repository) settleKept(dir string) error {
 // are still taken back, the clone stays with its mark for the next sync to
 // finish, and the files that were not put back are set aside.
 func (u *sourceUndo) undo() error {
+	root, err := os.OpenRoot(u.dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	srcDir := filepath.Join(u.dir, sourceDirRel)
 	var undone error
 	if len(u.steps) > 0 && holdsClone(u.dir) { // else a new clone did not get to its place
 		undone = u.undoSteps(srcDir)
 	}
-	lock := filepath.Join(u.dir, sourceLockRel)
 	var locked error
-	if now, err := os.ReadFile(lock); err == nil && u.lock != nil && bytes.Equal(now, u.lock) {
+	if now, err := root.ReadFile(sourceLockRel); u.err != nil {
+		// No sync ran.
+	} else if err == nil && u.lock != nil && bytes.Equal(now, u.lock) {
 		// The sync did not get to it.
 	} else if u.lock != nil {
-		locked = fsutil.WriteFile(lock, u.lock, 0o644)
-	} else if err := os.Remove(lock); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		locked = replaceFile(root, sourceLockRel, u.lock, 0o644)
+	} else if err := root.Remove(sourceLockRel); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		locked = err
 	}
 	if undone != nil {
 		undone = errors.Join(append(u.left, undone)...)
-		return errors.Join(keptAside(undone, u.dir, filepath.Join(sourceDirRel, keptRel)), locked)
+		return errors.Join(keptAside(undone, root, filepath.Join(sourceDirRel, keptRel)), locked)
 	}
 	var left error
 	if len(u.left) > 0 {
-		left = keptAside(errors.Join(u.left...), u.dir, filepath.Join(sourceDirRel, keptRel))
+		left = keptAside(errors.Join(u.left...), root, filepath.Join(sourceDirRel, keptRel))
 	}
-	return errors.Join(left, locked, u.undoClone(srcDir))
+	return errors.Join(left, locked, u.undoClone(root))
 }
 
 // undoClone puts the source/.git of before back, or none.
-func (u *sourceUndo) undoClone(srcDir string) error {
+func (u *sourceUndo) undoClone(root *os.Root) error {
 	if u.clone && !u.old {
 		return u.forget()
 	}
 	// In one step: a part of it would still be a clone.
-	clone, made := filepath.Join(srcDir, git.GitDirName), filepath.Join(u.dir, sourceMadeRel)
-	if err := os.Rename(clone, made); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+	clone := filepath.Join(sourceDirRel, git.GitDirName)
+	if err := root.Rename(clone, sourceMadeRel); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
 		return err
 	}
 	if u.old {
-		if err := os.Rename(filepath.Join(u.dir, sourceOldRel), clone); err != nil {
+		if err := root.Rename(sourceOldRel, clone); err != nil {
 			return err
 		}
 	}
 	if u.made {
-		_ = os.Remove(srcDir) // not with the app's files in it
+		removeDir(root, sourceDirRel) // not with the app's files in it
 	}
-	return os.RemoveAll(made)
+	return root.RemoveAll(sourceMadeRel)
 }
 
 func (u *sourceUndo) undoSteps(srcDir string) error {
@@ -163,12 +183,12 @@ func (u *sourceUndo) undoSteps(srcDir string) error {
 	if err != nil {
 		return err
 	}
-	root, err := os.OpenRoot(srcDir)
+	root, err := openSource(srcDir)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	if err := writeCheckoutMark(srcDir, u.mark); err != nil {
+	if err := writeCheckoutMark(root, u.mark); err != nil {
 		return err
 	}
 	// Not with the sync's context: that it ended can be why this is here.
@@ -183,7 +203,7 @@ func (u *sourceUndo) undoSteps(srcDir string) error {
 }
 
 // at records where the clone is before a checkout, as the first step.
-func (u *sourceUndo) at(repo *git.Repository, srcDir string, mark checkoutMark) error {
+func (u *sourceUndo) at(repo *git.Repository, root *os.Root, mark checkoutMark) error {
 	if u == nil {
 		return nil
 	}
@@ -195,14 +215,14 @@ func (u *sourceUndo) at(repo *git.Repository, srcDir string, mark checkoutMark) 
 	if err != nil {
 		return err
 	}
-	old, _ := os.ReadFile(filepath.Join(srcDir, checkoutMarkRel))
+	old, _ := root.ReadFile(checkoutMarkRel)
 	u.mark = mark
 	u.add(func(c *sourceCheckout) error {
 		if err := errors.Join(c.repo.Storer.SetIndex(idx), c.repo.Storer.SetReference(head)); err != nil {
 			return err
 		}
 		if old != nil {
-			return c.root.WriteFile(checkoutMarkRel, old, 0o644)
+			return replaceFile(c.root, checkoutMarkRel, old, 0o644)
 		}
 		return c.root.Remove(checkoutMarkRel)
 	})

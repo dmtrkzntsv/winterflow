@@ -24,7 +24,7 @@ func cleanEnv(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{
 		"CLOUD_CONNECTED", "AGENT_DATA_DIR", "HUB_CERT_DIR", "DATABASE_URL", "AGENT_ID", "LOG_LEVEL",
-		"WEB_PORT", "API_PORT", "WEB_LISTEN_ADDR", "API_LISTEN_ADDR", "INGRESS_HTTP_PORT", "INGRESS_HTTPS_PORT",
+		"WEB_PORT", "API_PORT", "WEB_LISTEN_ADDR", "API_LISTEN_ADDR", "WEB_TLS", "INGRESS_HTTP_PORT", "INGRESS_HTTPS_PORT",
 		"WF_TEST_FROM", "INVOCATION_ID", "SYSTEMD_EXEC_PID",
 	} {
 		t.Setenv(name, "") // restores the value after the test

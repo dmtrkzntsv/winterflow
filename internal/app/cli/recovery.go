@@ -17,6 +17,7 @@ import (
 	appagent "winterflow/internal/app/agent"
 	"winterflow/internal/domain/command"
 	"winterflow/internal/infra/recoverykeys"
+	"winterflow/pkg/cert"
 	"winterflow/pkg/config"
 	"winterflow/pkg/sysinfo"
 	"winterflow/pkg/util"
@@ -203,6 +204,9 @@ func makeKey(cfg *config.ServerConfig, keys *recoverykeys.Store, label string, s
 	for _, url := range console.URLs {
 		fmt.Fprintf(stdout, "Address:      %s\n", url)
 	}
+	if console.Fingerprint != "" {
+		fmt.Fprintf(stdout, "Certificate:  SHA-256 fingerprint %s\n", console.Fingerprint)
+	}
 	fmt.Fprintln(stdout, "\nSave the key now: this is the only time it is shown. It signs in once.")
 	if !console.Enabled {
 		fmt.Fprintln(stdout, uiOff+" The key works once it is on again.")
@@ -263,12 +267,18 @@ func consoleInfo(cfg *config.ServerConfig) command.ConsoleInfo {
 		return command.ConsoleInfo{URLs: []string{}}
 	}
 	host, port, _ := net.SplitHostPort(cfg.GetWebListenAddr())
-	return command.ConsoleInfo{Enabled: true, URLs: []string{consoleURL(host, port)}}
+	if !cfg.WebTLS() {
+		return command.ConsoleInfo{Enabled: true, URLs: []string{consoleURL("http", host, port)}}
+	}
+	// The server makes its certificate when it starts. One that can't be read
+	// is not worth failing for: the key is made already.
+	fingerprint, _ := cert.ConsoleFingerprint(cfg.GetHubCertDir())
+	return command.ConsoleInfo{Enabled: true, URLs: []string{consoleURL("https", host, port)}, Fingerprint: fingerprint}
 }
 
 // consoleURL is the address to open for a UI that listens on host; for every
 // interface, the one this machine reaches others with.
-func consoleURL(host, port string) string {
+func consoleURL(scheme, host, port string) string {
 	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
 		if host = sysinfo.ServerIP(); host == "" {
 			host, _ = os.Hostname()
@@ -277,5 +287,5 @@ func consoleURL(host, port string) string {
 			host = "localhost"
 		}
 	}
-	return "https://" + net.JoinHostPort(host, port)
+	return scheme + "://" + net.JoinHostPort(host, port)
 }

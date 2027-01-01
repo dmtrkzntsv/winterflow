@@ -42,7 +42,10 @@ const (
 	envWebListenAddr    = "WEB_LISTEN_ADDR"
 	envOldWebListenAddr = "API_LISTEN_ADDR"
 
-	defaultWebPort = 8080
+	envWebTLS = "WEB_TLS"
+
+	defaultWebPort          = 8080
+	defaultConnectedWebPort = 7443
 )
 
 // WebPort is where the web UI and its API listen.
@@ -60,16 +63,21 @@ func renamedEnv(name, old string) (string, string) {
 	return old, strings.TrimSpace(os.Getenv(old))
 }
 
-// GetWebPort is WEB_PORT, 8080 when unset or unusable.
+// GetWebPort is WEB_PORT; unset or unusable it is 7443 on a server connected
+// to Winterflow cloud and 8080 otherwise.
 func (c *ServerConfig) GetWebPort() WebPort {
+	def := defaultWebPort
+	if c.IsConnected() {
+		def = defaultConnectedWebPort
+	}
 	name, v := renamedEnv(envWebPort, envOldWebPort)
 	if v == "" {
-		return WebPort{Port: defaultWebPort}
+		return WebPort{Port: def}
 	}
 	n, err := strconv.Atoi(v)
 	if err != nil || n < 0 || n > 65535 {
 		// The value is not quoted: a misplaced line could put a secret here.
-		return WebPort{Port: defaultWebPort, Problem: fmt.Sprintf("%s is not a port from 0 to 65535, so %d is used.", name, defaultWebPort)}
+		return WebPort{Port: def, Problem: fmt.Sprintf("%s is not a port from 0 to 65535, so %d is used.", name, def)}
 	}
 	return WebPort{Port: n}
 }
@@ -81,8 +89,15 @@ func (c *ServerConfig) GetWebListenAddr() string {
 	return net.JoinHostPort(host, strconv.Itoa(c.GetWebPort().Port))
 }
 
+// WebTLS reports whether the web UI serves HTTPS itself: on a server connected
+// to Winterflow cloud, unless WEB_TLS is off. Any other serves plain HTTP.
+func (c *ServerConfig) WebTLS() bool { return c.IsConnected() && webTLS() != "off" }
+
+func webTLS() string { return strings.ToLower(strings.TrimSpace(os.Getenv(envWebTLS))) }
+
 // WebEnvWarnings names each variable that is set under both its new and its
-// old name with different values, where the new name wins.
+// old name with different values, where the new name wins, and a WEB_TLS that
+// is not used. Like GetWebPort it quotes no value.
 func (c *ServerConfig) WebEnvWarnings() []string {
 	var out []string
 	for _, p := range [][2]string{{envWebPort, envOldWebPort}, {envWebListenAddr, envOldWebListenAddr}} {
@@ -90,6 +105,12 @@ func (c *ServerConfig) WebEnvWarnings() []string {
 		if v != "" && old != "" && v != old {
 			out = append(out, fmt.Sprintf("%s and %s are both set and differ, so %s is used.", p[0], p[1], p[0]))
 		}
+	}
+	switch v := webTLS(); {
+	case c.IsConnected() && v != "" && v != "on" && v != "off":
+		out = append(out, envWebTLS+" is neither on nor off, so on is used.")
+	case c.IsStandalone() && !c.IsConnected() && v == "on":
+		out = append(out, envWebTLS+"=on counts only on a server connected to Winterflow cloud, so this one serves plain HTTP.")
 	}
 	return out
 }

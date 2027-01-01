@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"winterflow/internal/infra/recoverykeys"
+	"winterflow/pkg/cert"
 )
 
 var keyRE = regexp.MustCompile(`WFR(-[0-9A-Z]{4}){6}`)
@@ -324,17 +325,55 @@ func TestRecoveryKeyNamesTheOtherFile(t *testing.T) {
 	}
 }
 
+// The address and the fingerprint are what the server uses, from its settings
+// and its files alone.
+func TestRecoveryKeyAddress(t *testing.T) {
+	for name, tt := range map[string]struct {
+		env, want string
+		cert      bool // the server has made its certificate
+	}{
+		"the defaults":   {env: "WEB_LISTEN_ADDR=192.0.2.7\n", want: "https://192.0.2.7:7443\n", cert: true},
+		"never started":  {env: "WEB_LISTEN_ADDR=192.0.2.7\n", want: "https://192.0.2.7:7443\n"},
+		"a port":         {env: "WEB_LISTEN_ADDR=192.0.2.7\nWEB_PORT=9000\n", want: "https://192.0.2.7:9000\n", cert: true},
+		"behind a proxy": {env: "WEB_LISTEN_ADDR=127.0.0.1\nWEB_TLS=off\n", want: "http://127.0.0.1:7443\n", cert: true},
+		"switched off":   {env: "WEB_PORT=0\n", want: "local UI is off", cert: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cleanEnv(t)
+			certs, fingerprint := filepath.Join(t.TempDir(), "certs"), ""
+			if tt.cert {
+				var err error
+				if _, fingerprint, err = cert.EnsureConsole(certs); err != nil {
+					t.Fatal(err)
+				}
+			}
+			connectedServer(t, systemEnvFile, "HUB_CERT_DIR="+certs+"\n"+tt.env)
+			code, out, errs := recovery(t, Winterflow)
+			if code != 0 || errs != "" || !strings.Contains(out, tt.want) {
+				t.Errorf("exit code %d, want %q\n%s%s", code, tt.want, out, errs)
+			}
+			shown := tt.cert && strings.HasPrefix(tt.want, "https:")
+			if strings.Contains(out, "ingerprint") != shown || shown && !strings.Contains(out, fingerprint) {
+				t.Errorf("fingerprint shown, want %v %s\n%s", shown, fingerprint, out)
+			}
+			if _, err := os.Stat(certs); !tt.cert && err == nil {
+				t.Error("it made the certificate")
+			}
+		})
+	}
+}
+
 func TestConsoleURL(t *testing.T) {
 	for addr, want := range map[string]string{
 		"127.0.0.1": "https://127.0.0.1:7000", "::1": "https://[::1]:7000", "box.example.test": "https://box.example.test:7000",
 	} {
-		if got := consoleURL(addr, "7000"); got != want {
+		if got := consoleURL("https", addr, "7000"); got != want {
 			t.Errorf("%q: %s, want %s", addr, got, want)
 		}
 	}
 	// Every interface is not an address to open.
 	for _, addr := range []string{"", "0.0.0.0", "::"} {
-		if got := consoleURL(addr, "7000"); !strings.HasSuffix(got, ":7000") || strings.Contains(got, "//:") || strings.Contains(got, "0.0.0.0") || strings.Contains(got, "[::]") {
+		if got := consoleURL("https", addr, "7000"); !strings.HasSuffix(got, ":7000") || strings.Contains(got, "//:") || strings.Contains(got, "0.0.0.0") || strings.Contains(got, "[::]") {
 			t.Errorf("%q: %s", addr, got)
 		}
 	}

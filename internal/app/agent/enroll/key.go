@@ -13,8 +13,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,6 +36,10 @@ type agentKey struct {
 	path  string
 	key   *ecdsa.PrivateKey
 	fresh []byte
+	// kept is the key to put in this place first, if it was set aside; replace
+	// says that another key is there, which is then set aside itself.
+	kept    *keptKey
+	replace bool
 }
 
 // chooseKey is the key in the certificate folder, or a new one where nothing
@@ -52,11 +58,24 @@ func chooseKey(ctx context.Context, o options) (agentKey, error) {
 			return agentKey{}, fmt.Errorf("%s can't be read: permission denied. Run this as the user that owns it", path)
 		}
 		if err != nil {
-			return agentKey{}, fmt.Errorf("%s can't be used: %w. It opens the secrets stored on this server, so it is not replaced. Put a copy of it back, or %s", path, err, newKeyHint)
+			return agentKey{}, fmt.Errorf("%s can't be used: %w. It opens the secrets stored on this server, so it is not replaced. %s%s", path, err, oldKeyHint(path), newKeyHint)
 		}
-		return agentKey{path: path, key: key}, nil
+		return rightKey(o, path, key)
 	}
-	lost, err := sealedData(o)
+	stored, err := sealedData(o)
+	if !o.newKey {
+		kept, kerr := keptKeys(path)
+		if kerr != nil {
+			return agentKey{}, kerr
+		}
+		if k := stored.pick(kept); k != nil {
+			return useKept(path, k, false), nil
+		}
+		if len(kept) > 0 {
+			return useKept(path, &kept[0], false), nil // the last one in use
+		}
+	}
+	lost := stored.what
 	if !o.newKey {
 		switch {
 		case err != nil:
@@ -81,12 +100,11 @@ const newKeyHint = "to go on without those secrets, run this again with --new-ke
 // that newKeyHint ends.
 func oldKeyHint(path string) string {
 	// The installers of older releases set the key aside when they re-enroll.
-	kept, _ := filepath.Glob(path + ".old-*")
+	kept, _ := keptFiles(path)
 	if len(kept) == 0 {
 		return "Put a copy of the key back, or "
 	}
-	// The names end in a time, so the last is the newest.
-	return fmt.Sprintf("An earlier key is in %s: rename it to agent.key and run this again, or ", kept[len(kept)-1])
+	return fmt.Sprintf("An earlier key is in %s: rename it to agent.key and run this again, or ", kept[0])
 }
 
 // confirmNewKey says what a new key makes unreadable, and asks.
@@ -117,6 +135,12 @@ func confirmNewKey(ctx context.Context, o options, lost string) error {
 		return errors.New("Nothing was changed.")
 	}
 }
+
+// Variables for the tests.
+var (
+	moveNew    = fsutil.MoveNew
+	matchOwner = fsutil.MatchOwner
+)
 
 // loadKey reads a key the API signs and secrets are sealed for.
 func loadKey(path string) (*ecdsa.PrivateKey, error) {
@@ -156,17 +180,21 @@ func (k agentKey) request(hostname string) (string, error) {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})), nil
 }
 
-// installKey writes a new key to path. A key that is there is set aside as
+// installKey writes a key to path. A key that is there is set aside as
 // path.old-<time> when replace says so, else it is an error: it came while the
-// code was waited for. The new key is on disk before the old one moves, and
-// the old one goes back when the new one can't take its place.
+// code was waited for. The new key is on disk before the old one moves, no
+// step can overwrite a key, and the old one goes back when the new one can't
+// take its place.
 func installKey(path string, key []byte, replace bool, now time.Time) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".agent.key-*") // 0600
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name()) // gone after the rename
+	defer os.Remove(tmp.Name()) // gone once it has its name
 	_, err = tmp.Write(key)
+	if err == nil {
+		err = matchOwner(tmp.Name())
+	}
 	if err == nil {
 		err = tmp.Sync()
 	}
@@ -177,22 +205,19 @@ func installKey(path string, key []byte, replace bool, now time.Time) error {
 		return err
 	}
 	kept := ""
-	if _, err := os.Lstat(path); err == nil {
-		if !replace {
+	if replace {
+		if kept, err = setAside(path, now); err != nil {
+			return err
+		}
+	}
+	if err := moveNew(tmp.Name(), path); err != nil {
+		if errors.Is(err, fs.ErrExist) {
 			return fmt.Errorf("%s was put there meanwhile and is not replaced; run this again to use it", path)
 		}
-		if kept, err = freeName(path + ".old-" + now.UTC().Format("20060102T150405Z")); err != nil {
-			return err
-		}
-		if err := os.Rename(path, kept); err != nil {
-			return err
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
 		if kept != "" {
-			err = errors.Join(err, os.Rename(kept, path))
+			if back := moveNew(kept, path); back != nil {
+				return fmt.Errorf("%w; the old key is in %s: %w", err, kept, back)
+			}
 		}
 		return err
 	}
@@ -200,74 +225,139 @@ func installKey(path string, key []byte, replace bool, now time.Time) error {
 	return nil
 }
 
-// freeName is name, or with -2, -3, ... after it when that is taken.
-func freeName(name string) (string, error) {
-	for n, try := 2, name; ; n++ {
-		if _, err := os.Lstat(try); errors.Is(err, fs.ErrNotExist) {
-			return try, nil
-		} else if err != nil {
+// setAside moves the key at path to path.old-<time>, with -2, -3, ... after it
+// when that is taken, and answers the name; "" when there is no key.
+func setAside(path string, now time.Time) (string, error) {
+	fi, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if fi.Mode().IsRegular() {
+		// Somebody may have put it there readable for all. Not being allowed to
+		// change that is no reason to stop.
+		_ = os.Chmod(path, 0o600)
+	}
+	base := path + ".old-" + now.UTC().Format("20060102T150405Z")
+	for n, name := 2, base; ; n++ {
+		err := moveNew(path, name)
+		if err == nil {
+			return name, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
 			return "", err
 		}
-		try = fmt.Sprintf("%s-%d", name, n)
+		name = fmt.Sprintf("%s-%d", base, n)
 	}
 }
 
-// sealedData names what is stored on the server that only its key opens, ""
-// for nothing. Registry passwords and the keys of uploaded certificates are
-// sealed only on their way here, and the cloud sends the tunnel's token again.
-func sealedData(o options) (string, error) {
+// sealed is what is stored on the server that only its key opens.
+type sealed struct {
+	what  string   // in words, "" for nothing
+	texts []string // the ciphertexts that could be read
+	// unread says why there may be more of them.
+	unread error
+}
+
+// sealedData finds what is stored on the server that only its key opens.
+// Registry passwords and the keys of uploaded certificates are sealed only on
+// their way here, and the cloud sends the tunnel's token again.
+func sealedData(o options) (sealed, error) {
 	// appsfolder finds the apps and their marks through the configuration.
 	_ = os.Setenv("AGENT_DATA_DIR", o.dataDir)
 	_ = os.Setenv("HUB_CERT_DIR", o.certDir)
-	apps, err := appsfolder.Read(config.NewServerConfig("connected"))
+	var found sealed
+	cfg := config.NewServerConfig("connected")
+	apps, err := appsfolder.Read(cfg)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return "", err
+		return found, err
+	}
+	for _, app := range apps.Apps {
+		texts, err := appSecrets(filepath.Join(cfg.GetAppsDataDir(), app.Name(), ".winterflow", "secrets.json"))
+		found.texts = append(found.texts, texts...)
+		found.unread = errors.Join(found.unread, err)
 	}
 	stores, unreadable, err := storages.NewRegistry(filepath.Join(o.dataDir, "storages")).ListPartial()
 	if err != nil {
-		return "", err
+		return found, err
+	}
+	for _, s := range stores {
+		if s.S3 != nil {
+			found.texts = append(found.texts, s.S3.SecretAccessKey)
+		}
+	}
+	if len(unreadable) > 0 {
+		found.unread = errors.Join(found.unread, fmt.Errorf("storages that can't be read: %s", strings.Join(unreadable, ", ")))
 	}
 	shared, err := sharedSecrets(filepath.Join(o.dataDir, "vars", "snapshot.json"))
 	if err != nil {
-		return "", err
+		return found, err
 	}
-	var found []string
+	found.texts = append(found.texts, shared...)
+	var words []string
 	if n := len(apps.Apps); n > 0 {
-		found = append(found, "the secrets of "+plural(n, "app", "apps"))
+		words = append(words, "the secrets of "+plural(n, "app", "apps"))
 	}
 	if n := len(stores) + len(unreadable); n > 0 {
-		found = append(found, "the secrets of "+plural(n, "storage", "storages"))
+		words = append(words, "the secrets of "+plural(n, "storage", "storages"))
 	}
-	if shared > 0 {
-		found = append(found, plural(shared, "shared secret", "shared secrets"))
+	if n := len(shared); n > 0 {
+		words = append(words, plural(n, "shared secret", "shared secrets"))
 	}
-	if n := len(found); n > 1 {
-		return strings.Join(found[:n-1], ", ") + " and " + found[n-1], nil
+	found.what = strings.Join(words, "")
+	if n := len(words); n > 1 {
+		found.what = strings.Join(words[:n-1], ", ") + " and " + words[n-1]
 	}
-	return strings.Join(found, ""), nil
+	return found, nil
 }
 
-// sharedSecrets counts the organization's and the server's secrets in the
-// agent's copy. With another key the cloud drops its own copies for this server.
-func sharedSecrets(path string) (int, error) {
-	raw, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return 0, nil
+// appSecrets are the ciphertexts in an app's secrets.json.
+func appSecrets(path string) ([]string, error) {
+	var stored struct {
+		Variables   map[string]string `json:"variables"`
+		Files       map[string]string `json:"files"`
+		SourceToken string            `json:"source_token"`
 	}
-	if err != nil {
-		return 0, err
+	if err := readJSON(path, &stored); err != nil {
+		return nil, err
 	}
+	texts := slices.Collect(maps.Values(stored.Variables))
+	texts = slices.AppendSeq(texts, maps.Values(stored.Files))
+	if stored.SourceToken != "" {
+		texts = append(texts, stored.SourceToken)
+	}
+	return texts, nil
+}
+
+// sharedSecrets are the organization's and the server's secrets in the agent's
+// copy. With another key the cloud drops its own copies for this server.
+func sharedSecrets(path string) ([]string, error) {
 	var snap command.SyncVarsRequest
-	if err := json.Unmarshal(raw, &snap); err != nil {
-		return 0, fmt.Errorf("%s: %w", path, err)
+	if err := readJSON(path, &snap); err != nil {
+		return nil, err
 	}
-	n := 0
-	for _, list := range [][]command.SharedVar{snap.Org, snap.Server} {
-		for _, v := range list {
-			if v.IsSecret && v.Ciphertext != "" {
-				n++
-			}
+	var texts []string
+	for _, v := range slices.Concat(snap.Org, snap.Server) {
+		if v.IsSecret && v.Ciphertext != "" {
+			texts = append(texts, v.Ciphertext)
 		}
 	}
-	return n, nil
+	return texts, nil
+}
+
+// readJSON reads the file at path into v, and leaves v when there is none.
+func readJSON(path string, v any) error {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(raw, v); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	return nil
 }

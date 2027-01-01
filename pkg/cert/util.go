@@ -32,6 +32,19 @@ func loadECPrivateKey(path string) (*ecdsa.PrivateKey, error) {
 	return key, nil
 }
 
+// SelfSigned reports whether the certificate at path is signed with its own
+// key, as the one a standalone makes is. One from an enrollment never is.
+func SelfSigned(path string) bool {
+	c, _, err := loadCertificate(path)
+	return err == nil && c.CheckSignature(c.SignatureAlgorithm, c.RawTBSCertificate, c.Signature) == nil
+}
+
+// IsFor reports whether the certificate at path is for the key pub.
+func IsFor(path string, pub *ecdsa.PublicKey) bool {
+	c, _, err := loadCertificate(path)
+	return err == nil && pub.Equal(c.PublicKey)
+}
+
 func loadCertificate(path string) (*x509.Certificate, []byte, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {

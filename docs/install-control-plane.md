@@ -307,12 +307,15 @@ enrolling stops and says what can't be read. Put the key back, or add
 secrets again. An old key that is still there is kept as
 `agent.key.old-<timestamp>`.
 
-Installers of earlier releases moved the key aside when they re-enrolled. If
-one of them stops with "agent.key is missing", rename the newest
-`agent.key.old-<timestamp>` in that folder to `agent.key` and rerun the current
-installer. Releases up to v0.1.1 replace the key when they enroll, so the
-installer refuses to enroll with them (`--version`) on a machine that has a key
-or stored data.
+Installers of earlier releases moved the key aside when they re-enrolled, and
+made another one before they showed a code. Enrolling finds the right key among
+`agent.key` and the ones set aside with their certificate: the one that opens a
+stored secret. It puts that key back and says so. When it can't tell, it stops
+and names both files: keep the right one as `agent.key` and move the other out
+of the folder.
+
+Earlier releases also replace the key when they enroll, so the installer refuses
+to enroll with them (`--version`) on a machine that has a key or stored data.
 
 ## Owner to-dos
 

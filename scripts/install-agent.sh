@@ -129,7 +129,9 @@ sysd_ver=""
 
 # Temp dir for a downloaded release binary; cleaned up on exit.
 WORK_DIR=""
-trap '[ -n "$WORK_DIR" ] && rm -rf "$WORK_DIR"' EXIT
+# 1 once an enrollment starts where no key was: see note_unclaimed_key.
+MAKES_KEY=0
+trap 'note_unclaimed_key; [ -n "$WORK_DIR" ] && rm -rf "$WORK_DIR"' EXIT
 
 # --- shared: log ---
 log()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
@@ -501,11 +503,36 @@ agent_enrolled() {
     [ -f "${CERT_DIR}/agent.crt" ]
 }
 
+has_key() {
+    [ -e "${CERT_DIR}/agent.key" ] || [ -L "${CERT_DIR}/agent.key" ]
+}
+
+key_sum() {
+    sha256sum 2>/dev/null < "${CERT_DIR}/agent.key"
+}
+
+note_unclaimed_key() {
+    # Releases before --new-key leave the key they made when nobody enters the
+    # code. Its checksum says later that it is that one, which opens nothing,
+    # and not one that somebody put back from a backup.
+    local sum
+    if [ "$MAKES_KEY" -eq 0 ] || agent_enrolled || [ ! -f "${CERT_DIR}/agent.key" ]; then return 0; fi
+    sum="$(key_sum)" || return 0
+    printf '%s\n' "$sum" > "${CERT_DIR}/agent.key.unclaimed" 2>/dev/null || true
+}
+
+unclaimed_key() {
+    local sum
+    if [ ! -f "${CERT_DIR}/agent.key.unclaimed" ] || agent_enrolled; then return 1; fi
+    sum="$(key_sum)" && [ "$sum" = "$(cat "${CERT_DIR}/agent.key.unclaimed")" ]
+}
+
 needs_key() {
     # Whether this machine has an agent key, or data whose secrets only that
     # key opens (the agent's own check, which knows more, comes with enroll).
     local f
-    for f in "${CERT_DIR}/agent.key" "${CERT_DIR}/apps-folder.mark" "${DATA_DIR}/vars/snapshot.json"; do
+    if has_key && ! unclaimed_key; then return 0; fi
+    for f in "${CERT_DIR}/apps-folder.mark" "${DATA_DIR}/vars/snapshot.json"; do
         if [ -e "$f" ] || [ -L "$f" ]; then return 0; fi
     done
     for f in "${DATA_DIR}/apps-data" "${DATA_DIR}/storages"; do
@@ -772,7 +799,10 @@ main() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --url)        API_URL="${2:?--url needs a value}"; URL_EXPLICIT=1; shift 2 ;;
-            --binary)     BINARY_SRC="${2:?--binary needs a path}"; shift 2 ;;
+            --binary)     BINARY_SRC="${2:?--binary needs a path}"
+                          # A bare name would be looked up in PATH when it is run.
+                          case "$BINARY_SRC" in /*) ;; *) BINARY_SRC="${PWD}/${BINARY_SRC}" ;; esac
+                          shift 2 ;;
             --version)    RELEASE_VERSION="${2:?--version needs a tag}"; shift 2 ;;
             --user)       SERVICE_USER="${2:?--user needs a name}"; USER_EXPLICIT=1; shift 2 ;;
             --cpu-quota)  CPU_QUOTA="${2:?--cpu-quota needs a value}"; shift 2 ;;
@@ -971,7 +1001,10 @@ main() {
     fi
     [ -x "$BINARY_SRC" ] || die "binary is not executable: ${BINARY_SRC}"
     if { ! agent_enrolled || [ "$REENROLL" -eq 1 ]; } && needs_key && ! release_keeps_key; then
-        die "this release of the agent replaces the key in ${CERT_DIR} when it enrolls, and the secrets stored on this machine could not be read any more. Nothing was changed. Rerun with a newer release (without --version: the latest)"
+        local this="the latest one so far"
+        if [ -n "$RELEASE_VERSION" ]; then this="$RELEASE_VERSION"; fi
+        if [ -z "$WORK_DIR" ]; then this="this binary, ${BINARY_SRC}"; fi
+        die "this release of the agent replaces the key in ${CERT_DIR} when it enrolls, and the secrets stored on this machine could not be read any more. Nothing was changed. Enrolling this machine needs a newer release than ${this}"
     fi
 
     # --- Control plane URL ----------------------------------------------------
@@ -1110,6 +1143,7 @@ main() {
         stop_unit
         die "runuser or setpriv (util-linux) is required to enroll as '${SERVICE_USER}'; ${SERVICE_NAME} is installed but disabled and stopped"
     else
+        if ! has_key || unclaimed_key; then MAKES_KEY=1; fi
         enroll_agent || enroll_status=$?
     fi
     case "$enroll_status" in

@@ -2,8 +2,11 @@ package fsutil
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -89,5 +92,88 @@ func TestWriteFileAtomic(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 2 {
 		t.Fatalf("left behind: %v", entries)
+	}
+}
+
+func TestMoveNew(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	for _, path := range []string{a, b} {
+		if err := os.WriteFile(path, []byte(path), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := MoveNew(a, b); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("onto a file: %v", err)
+	}
+	for _, path := range []string{a, b} {
+		if raw, err := os.ReadFile(path); err != nil || string(raw) != path {
+			t.Errorf("%s: %q, %v", path, raw, err)
+		}
+	}
+	c := filepath.Join(dir, "c")
+	if err := MoveNew(a, c); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(c); err != nil || string(raw) != a {
+		t.Errorf("moved: %q, %v", raw, err)
+	}
+	if _, err := os.Lstat(a); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the old name is still there: %v", err)
+	}
+	// A link whose target is gone is a file too, and moves as it is.
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink("gone", link); err != nil {
+		t.Fatal(err)
+	}
+	if err := MoveNew(b, link); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("onto a link: %v", err)
+	}
+	if err := MoveNew(link, link+"2"); err != nil {
+		t.Errorf("a link: %v", err)
+	}
+	// A folder can't be linked, as no file can on some filesystems.
+	d := filepath.Join(dir, "d")
+	if err := os.Mkdir(d, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := MoveNew(d, b); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("without links, onto a file: %v", err)
+	}
+	if err := MoveNew(d, d+"2"); err != nil {
+		t.Errorf("without links: %v", err)
+	}
+}
+
+func TestMatchOwner(t *testing.T) {
+	euid, chown := geteuid, lchown
+	t.Cleanup(func() { geteuid, lchown = euid, chown })
+	var got []string
+	lchown = func(path string, uid, gid int) error {
+		got = append(got, fmt.Sprintf("%s %d", path, uid))
+		return nil
+	}
+	dir := t.TempDir()
+	geteuid = func() int { return 1000 }
+	if err := MkdirAll(filepath.Join(dir, "x", "y"), 0o700); err != nil || len(got) != 0 {
+		t.Errorf("not root: %v, %v", got, err)
+	}
+	geteuid = func() int { return 0 }
+	deep := filepath.Join(dir, "a", "b")
+	for range 2 { // the second time nothing is made
+		if err := MkdirAll(deep, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fi, err := os.Stat(deep); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Errorf("%v, %v", fi, err)
+	}
+	me := os.Getuid()
+	want := []string{fmt.Sprintf("%s %d", filepath.Dir(deep), me), fmt.Sprintf("%s %d", deep, me)}
+	if !slices.Equal(got, want) {
+		t.Errorf("owners given: %v, want %v", got, want)
+	}
+	if err := MatchOwner(filepath.Join(dir, "gone", "file")); err == nil {
+		t.Error("no error without the folder")
 	}
 }

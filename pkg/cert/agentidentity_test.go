@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -96,45 +97,110 @@ func TestEnsureAgentIdentityKeepsExisting(t *testing.T) {
 	}
 }
 
-func TestEnsureAgentIdentityRegenerates(t *testing.T) {
-	cases := map[string]func(t *testing.T, dir string){
-		"key replaced": func(t *testing.T, dir string) {
-			k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-			der, _ := x509.MarshalECPrivateKey(k)
-			if err := os.WriteFile(filepath.Join(dir, AgentKeyFile), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		},
-		"cert missing": func(t *testing.T, dir string) {
-			_ = os.Remove(filepath.Join(dir, AgentCertFile))
-		},
-		"key missing": func(t *testing.T, dir string) {
-			_ = os.Remove(filepath.Join(dir, AgentKeyFile))
-		},
+// Without a certificate for it the key is still what stored secrets are
+// encrypted to: it gets a new certificate.
+func TestEnsureAgentIdentityKeepsTheKey(t *testing.T) {
+	for name, breakIt := range map[string]func(t *testing.T, dir string){
+		"cert missing": func(t *testing.T, dir string) { _ = os.Remove(filepath.Join(dir, AgentCertFile)) },
 		"cert garbage": func(t *testing.T, dir string) {
 			_ = os.WriteFile(filepath.Join(dir, AgentCertFile), []byte("junk"), 0o600)
 		},
-	}
-	for name, breakIt := range cases {
+		"cert of another key": func(t *testing.T, dir string) {
+			other := t.TempDir()
+			if _, _, err := EnsureAgentIdentity(other, "srv-2"); err != nil {
+				t.Fatal(err)
+			}
+			_ = os.WriteFile(filepath.Join(dir, AgentCertFile), readFile(t, filepath.Join(other, AgentCertFile)), 0o600)
+		},
+	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			if _, _, err := EnsureAgentIdentity(dir, "srv-1"); err != nil {
 				t.Fatal(err)
 			}
+			key := readFile(t, filepath.Join(dir, AgentKeyFile))
 			breakIt(t, dir)
 			if _, ok := AgentIdentityID(dir); ok {
 				t.Error("AgentIdentityID accepted a broken pair")
 			}
-			_, created, err := EnsureAgentIdentity(dir, "srv-1")
+			certPEM, created, err := EnsureAgentIdentity(dir, "srv-3")
 			if err != nil || !created {
 				t.Fatalf("created=%v err=%v", created, err)
 			}
-			if _, err := tls.LoadX509KeyPair(filepath.Join(dir, AgentCertFile), filepath.Join(dir, AgentKeyFile)); err != nil {
-				t.Fatalf("pair after regeneration: %v", err)
+			if !bytes.Equal(key, readFile(t, filepath.Join(dir, AgentKeyFile))) {
+				t.Error("agent.key was replaced")
+			}
+			if id, ok := AgentIdentityID(dir); !ok || id != "srv-3" || !bytes.Equal(certPEM, readFile(t, filepath.Join(dir, AgentCertFile))) {
+				t.Errorf("identity %q, %v", id, ok)
 			}
 		})
 	}
+}
 
+// A key that is there but can't be used is never replaced.
+func TestEnsureAgentIdentityRefusesABrokenKey(t *testing.T) {
+	p384, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	der, _ := x509.MarshalECPrivateKey(p384)
+	for name, breakIt := range map[string]func(path string) error{
+		"garbage": func(path string) error { return os.WriteFile(path, []byte("junk"), 0o600) },
+		"empty":   func(path string) error { return os.WriteFile(path, nil, 0o600) },
+		"another curve": func(path string) error {
+			return os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600)
+		},
+		"unreadable": func(path string) error { return os.Chmod(path, 0) },
+		"a link to a disk that is not there": func(path string) error {
+			_ = os.Remove(path)
+			return os.Symlink(path+".gone", path)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if name == "unreadable" && os.Geteuid() == 0 {
+				t.Skip("root reads everything")
+			}
+			dir := t.TempDir()
+			path := filepath.Join(dir, AgentKeyFile)
+			if _, _, err := EnsureAgentIdentity(dir, "srv-1"); err != nil {
+				t.Fatal(err)
+			}
+			if err := breakIt(path); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.Lstat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cert := readFile(t, filepath.Join(dir, AgentCertFile))
+			if _, created, err := EnsureAgentIdentity(dir, "srv-1"); err == nil || created || !strings.Contains(err.Error(), path) {
+				t.Errorf("created=%v err=%v", created, err)
+			}
+			after, err := os.Lstat(path)
+			if err != nil || !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
+				t.Errorf("agent.key was replaced (%v)", err)
+			}
+			if !bytes.Equal(cert, readFile(t, filepath.Join(dir, AgentCertFile))) {
+				t.Error("agent.crt was replaced")
+			}
+		})
+	}
+}
+
+func TestEnsureAgentIdentityWithoutAKey(t *testing.T) {
+	dir := t.TempDir()
+	if _, _, err := EnsureAgentIdentity(dir, "srv-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, AgentKeyFile)); err != nil {
+		t.Fatal(err)
+	}
+	if _, created, err := EnsureAgentIdentity(dir, "srv-1"); err != nil || !created {
+		t.Fatalf("created=%v err=%v", created, err)
+	}
+	if id, ok := AgentIdentityID(dir); !ok || id != "srv-1" {
+		t.Errorf("identity %q, %v", id, ok)
+	}
+}
+
+func TestEnsureAgentIdentityRefusesAnotherServer(t *testing.T) {
 	// A valid pair for another server id is refused, not replaced: its key
 	// is what stored secrets are encrypted to.
 	dir := t.TempDir()

@@ -8,6 +8,8 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -127,14 +129,14 @@ func TestEnrollNeverReplacesABrokenKey(t *testing.T) {
 		}
 	})
 	t.Run("a link to a disk that is not there", func(t *testing.T) {
-		_, url := server(t, "claimed")
+		s, url := server(t, "claimed")
 		dir := t.TempDir()
 		path := filepath.Join(dir, "agent.key")
 		if err := os.Symlink(filepath.Join(dir, "gone", "agent.key"), path); err != nil {
 			t.Fatal(err)
 		}
-		if code, err := run(context.Background(), opts(url, dir, &bytes.Buffer{})); code != ExitError || err == nil {
-			t.Errorf("code=%d err=%v", code, err)
+		if code, err := run(context.Background(), opts(url, dir, &bytes.Buffer{})); code != ExitError || err == nil || atomic.LoadInt32(&s.starts) != 0 {
+			t.Errorf("code=%d err=%v, %d enrollments started", code, err, atomic.LoadInt32(&s.starts))
 		}
 		if fi, err := os.Lstat(path); err != nil || fi.Mode()&os.ModeSymlink == 0 {
 			t.Errorf("the link was replaced (%v)", err)
@@ -176,8 +178,8 @@ func TestEnrollWithoutTheKeyOfStoredData(t *testing.T) {
 	}
 }
 
-// keptKey is the one old key set aside in dir, "" for none.
-func keptKey(t *testing.T, dir string) string {
+// onlyKept is the one old key set aside in dir, "" for none.
+func onlyKept(t *testing.T, dir string) string {
 	t.Helper()
 	kept, err := filepath.Glob(filepath.Join(dir, "agent.key.old-*"))
 	if err != nil || len(kept) > 1 {
@@ -216,6 +218,9 @@ func TestEnrollNewKey(t *testing.T) {
 			path := filepath.Join(dir, "agent.key")
 			if !tt.noKey {
 				write(t, path, old)
+				if err := os.Chmod(path, 0o644); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if !tt.noData {
 				write(t, filepath.Join(dir, anApp), "{}")
@@ -230,7 +235,7 @@ func TestEnrollNewKey(t *testing.T) {
 			if tt.asks && !strings.Contains(out.String(), "the secrets of 1 app") {
 				t.Errorf("it does not say what will be lost:\n%s", &out)
 			}
-			kept := keptKey(t, dir)
+			kept := onlyKept(t, dir)
 			if tt.wantErr != "" {
 				if code != ExitError || err == nil || !strings.Contains(err.Error(), tt.wantErr) || atomic.LoadInt32(&s.starts) != 0 {
 					t.Errorf("code=%d err=%v, want %q", code, err, tt.wantErr)
@@ -252,6 +257,8 @@ func TestEnrollNewKey(t *testing.T) {
 				}
 			} else if kept == "" || read(t, kept) != old {
 				t.Errorf("the old key was not kept (%q)", kept)
+			} else if fi, err := os.Stat(kept); err != nil || fi.Mode().Perm() != 0o600 {
+				t.Errorf("mode of the kept key: %v, %v", fi.Mode(), err)
 			}
 		})
 	}
@@ -271,7 +278,7 @@ func TestEnrollNewKeyOnlyOnceClaimed(t *testing.T) {
 			if code, _ := run(context.Background(), o); code == ExitOK {
 				t.Fatal("it enrolled")
 			}
-			if read(t, path) != "old key" || keptKey(t, dir) != "" {
+			if read(t, path) != "old key" || onlyKept(t, dir) != "" {
 				t.Error("the key was touched")
 			}
 		})
@@ -388,5 +395,79 @@ func TestHelpListsNewKey(t *testing.T) {
 	Main([]string{"--help"}, "", &out, &errOut)
 	if !strings.Contains(errOut.String(), "-new-key") {
 		t.Errorf("help:\n%s", &errOut)
+	}
+}
+
+// failMove makes the nth move of installKey fail.
+func failMove(t *testing.T, nth int, before func()) {
+	t.Helper()
+	move, n := moveNew, 0
+	t.Cleanup(func() { moveNew = move })
+	moveNew = func(from, to string) error {
+		if n++; n == nth {
+			if before == nil {
+				return errors.New("disk error")
+			}
+			before()
+		}
+		return move(from, to)
+	}
+}
+
+func TestInstallKeyFails(t *testing.T) {
+	now := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+	for nth := 1; nth <= 2; nth++ {
+		t.Run(fmt.Sprintf("move %d", nth), func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "agent.key")
+			write(t, path, "old")
+			failMove(t, nth, nil)
+			if err := installKey(path, []byte("new"), true, now); err == nil || !strings.Contains(err.Error(), "disk error") {
+				t.Errorf("err = %v", err)
+			}
+			if read(t, path) != "old" {
+				t.Error("the old key is not back")
+			}
+			if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+				t.Errorf("left behind: %v", entries)
+			}
+		})
+	}
+	t.Run("a key appears between the moves", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "agent.key")
+		write(t, path, "old")
+		failMove(t, 2, func() { write(t, path, "appeared") })
+		if err := installKey(path, []byte("new"), true, now); err == nil {
+			t.Error("no error")
+		}
+		if read(t, path) != "appeared" || read(t, onlyKept(t, dir)) != "old" {
+			t.Error("a key was overwritten")
+		}
+	})
+}
+
+// Enrolled by hand as root, the service must still read what was written.
+func TestEnrollMatchesTheOwner(t *testing.T) {
+	_, url := server(t, "claimed")
+	dir := t.TempDir()
+	match := matchOwner
+	t.Cleanup(func() { matchOwner = match })
+	matched := map[string]bool{}
+	matchOwner = func(path string) error {
+		raw, err := os.ReadFile(path)
+		if err != nil || filepath.Dir(path) != dir {
+			t.Errorf("%s: %v", path, err)
+		}
+		matched[string(raw)] = true
+		return nil
+	}
+	if code, err := run(context.Background(), opts(url, dir, &bytes.Buffer{})); code != ExitOK || err != nil {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	for _, file := range []string{"agent.key", "agent.crt", "ca.crt"} {
+		if !matched[read(t, filepath.Join(dir, file))] {
+			t.Errorf("%s keeps root as its owner", file)
+		}
 	}
 }

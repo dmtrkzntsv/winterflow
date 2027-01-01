@@ -349,6 +349,7 @@ STUB
         run_install "$r" 0 "$good" ${args[@]+"${args[@]}"}
         [ "$RUN_STATUS" -ne 0 ] && pass "old release ($case): refused" || fail "old release ($case): refused" "status 0"
         assert_contains "old release ($case): says why" "$RUN_OUT" "replaces the key"
+        assert_contains "old release ($case): says what it needs" "$RUN_OUT" "needs a newer release than this binary, ${r}/fake/agent"
         case "$case" in
             reenroll|leftover-key)
                 [ "$(cat "$d/certs/agent.key")" = old-key ] && pass "old release ($case): the key is unchanged" || fail "old release ($case): the key is unchanged" "$(cat "$d/certs/agent.key" 2>&1)" ;;
@@ -367,6 +368,52 @@ STUB
     [ "$RUN_STATUS" -eq 0 ] && pass "old release, enrolled machine: installs" || fail "old release, enrolled machine: installs" "status $RUN_STATUS: $RUN_OUT"
     [ "$(cat "$r/var/lib/winterflow/certs/agent.key")" = old-key ] && pass "old release, enrolled machine: the key is unchanged" || fail "old release, enrolled machine: the key is unchanged" "replaced"
     rm -rf "$r"
+
+    # Nobody entered the code: the old release leaves the key it made. It may
+    # run again, but not over a key that is not that one, or once data is there.
+    for case in again other-key data; do
+        r="$(mktemp -d)"
+        : > "$r/old-release"
+        run_install "$r" 2 "$good"
+        d="$r/var/lib/winterflow"
+        [ "$RUN_STATUS" -ne 0 ] && [ -f "$d/certs/agent.key" ] && pass "old release, no code entered ($case): leaves a key" || fail "old release, no code entered ($case): leaves a key" "status $RUN_STATUS"
+        case "$case" in
+            again)     run_install "$r" 2 "$good" ;; # and once more
+            other-key) echo put-back > "$d/certs/agent.key" ;;
+            data)      mkdir -p "$d/apps-data/a1" ;;
+        esac
+        run_install "$r" 0 "$good"
+        if [ "$case" = again ]; then
+            [ "$RUN_STATUS" -eq 0 ] && pass "old release, no code entered: may run again" || fail "old release, no code entered: may run again" "$RUN_OUT"
+        else
+            [ "$RUN_STATUS" -ne 0 ] && pass "old release, no code entered ($case): refused" || fail "old release, no code entered ($case): refused" "status 0"
+        fi
+        [ "$case" != other-key ] || { [ "$(cat "$d/certs/agent.key")" = put-back ] && pass "old release: a key put back is unchanged" || fail "old release: a key put back is unchanged" "replaced"; }
+        rm -rf "$r"
+    done
+
+    # --binary with a bare name is the file in this folder, for the check too,
+    # whatever program of that name is in PATH.
+    for case in good-in-path none-in-path; do
+        r="$(mktemp -d)"
+        run_install "$r" 0 "$good"
+        certs="$r/var/lib/winterflow/certs"
+        echo old-key > "$certs/agent.key"
+        mkdir "$r/here"
+        cp "$r/fake/agent" "$r/here/agent-linux-amd64"
+        want=0
+        if [ "$case" = good-in-path ]; then
+            cp "$r/fake/agent" "$r/stubs/agent-linux-amd64"
+            # The one in the folder is the old release.
+            sed -i 's/|| echo "  -new-key"/|| true/; s/\[ -f "[^"]*old-release" \]/true/g' "$r/here/agent-linux-amd64"
+            want=1
+        fi
+        RUN_STATUS=0
+        RUN_OUT="$(cd "$r/here" && PATH="$r/stubs:$PATH" WF_INSTALL_ROOT="$r" DOCKER_DAEMON_JSON="$r/etc/docker/daemon.json" bash "$SCRIPT" --yes --user "$me" --binary agent-linux-amd64 --reenroll </dev/null 2>&1)" || RUN_STATUS=$?
+        [ "$RUN_STATUS" -eq "$want" ] && pass "bare --binary ($case): exit $want" || fail "bare --binary ($case): exit $want" "status $RUN_STATUS: $RUN_OUT"
+        [ "$(cat "$certs/agent.key")" = old-key ] && pass "bare --binary ($case): the key is unchanged" || fail "bare --binary ($case): the key is unchanged" "$(cat "$certs/agent.key")"
+        rm -rf "$r"
+    done
 
     # Rerun where agent.env lost its hub: an error, the unit stays off.
     grep -v '^HUB_HOST=' "$envf" > "$envf.new" && mv "$envf.new" "$envf"

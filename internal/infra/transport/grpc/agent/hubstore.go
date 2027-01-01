@@ -58,7 +58,7 @@ func (s *HubStore) CheckWritable() error {
 		return fmt.Errorf("%s is a folder", s.path)
 	}
 	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := fsutil.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	return fsutil.CheckWritable(dir)
@@ -145,9 +145,13 @@ func (s *HubStore) Reset(host, port string, fps []string) error {
 	return s.saveLocked(host, port, fps, false, time.Time{})
 }
 
+// matchOwner is a variable for the tests, which don't run as root.
+var matchOwner = fsutil.MatchOwner
+
 // saveLocked records the state: in memory at once, and in hub.json through
 // a temp file beside it (0600) renamed over the old one, so a reader never
-// sees a half-written file. The caller holds mu.
+// sees a half-written file. Written by root (enrolling by hand), it gets the
+// folder's owner: without reading it the service does not start. The caller holds mu.
 func (s *HubStore) saveLocked(host, port string, fps []string, pinned bool, at time.Time) error {
 	fps = normalizeFingerprints(fps)
 	pinned = pinned || len(fps) > 0
@@ -158,7 +162,7 @@ func (s *HubStore) saveLocked(host, port string, fps []string, pinned bool, at t
 		return err
 	}
 	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := fsutil.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", dir, err)
 	}
 	tmp, err := os.CreateTemp(dir, ".hub.json.*")
@@ -168,6 +172,10 @@ func (s *HubStore) saveLocked(host, port string, fps []string, pinned bool, at t
 	name := tmp.Name()
 	defer os.Remove(name) // after a successful rename there is nothing left to remove
 	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return fmt.Errorf("write hub.json: %w", err)
+	}
+	if err := matchOwner(name); err != nil {
 		tmp.Close()
 		return fmt.Errorf("write hub.json: %w", err)
 	}

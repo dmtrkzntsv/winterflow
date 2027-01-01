@@ -27,6 +27,7 @@ import (
 	"golang.org/x/term"
 
 	grpcagent "winterflow/internal/infra/transport/grpc/agent"
+	"winterflow/pkg/cert"
 	"winterflow/pkg/fsutil"
 )
 
@@ -141,7 +142,8 @@ func run(ctx context.Context, o options) (int, error) {
 		return ExitError, err
 	}
 	certPath := filepath.Join(o.certDir, "agent.crt")
-	if _, err := os.Stat(certPath); err == nil {
+	// The certificate a standalone signed itself is no enrollment.
+	if _, err := os.Stat(certPath); err == nil && !cert.SelfSigned(certPath) {
 		fmt.Fprintf(o.out, "Already enrolled (%s exists); nothing changed.\n", certPath)
 		return ExitAlreadyEnrolled, nil
 	}
@@ -151,6 +153,9 @@ func run(ctx context.Context, o options) (int, error) {
 	}
 	// A code can be claimed only once, so find out now what can't be written.
 	if err := checkFolders(o); err != nil {
+		return ExitError, err
+	}
+	if err := key.putBack(o); err != nil {
 		return ExitError, err
 	}
 	csr, err := key.request(o.hostname)
@@ -271,7 +276,7 @@ func checkFolders(o options) error {
 	if err := grpcagent.NewHubStore(o.dataDir).CheckWritable(); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(o.certDir, 0o755); err != nil {
+	if err := fsutil.MkdirAll(o.certDir, 0o755); err != nil {
 		return err
 	}
 	for _, dir := range []string{o.certDir, filepath.Dir(o.envOut)} {
@@ -367,6 +372,10 @@ func writeFile(path string, data []byte, mode os.FileMode) error {
 		return err
 	}
 	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := matchOwner(name); err != nil {
 		tmp.Close()
 		return err
 	}

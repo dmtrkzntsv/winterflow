@@ -4,10 +4,13 @@
 package fsutil
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // WriteFile writes data (mode perm) to path through the temp file
@@ -77,6 +80,69 @@ func CheckWritable(dir string) error {
 	}
 	_ = f.Close()
 	return os.Remove(f.Name())
+}
+
+// MoveNew renames a file to a name nothing has, and answers fs.ErrExist when
+// something does: unlike a rename it never replaces a file.
+func MoveNew(from, to string) error {
+	err := os.Link(from, to)
+	if errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	if err == nil {
+		if err := os.Remove(from); err != nil {
+			_ = os.Remove(to)
+			return err
+		}
+		return nil
+	}
+	// Some filesystems have no hard links.
+	if _, err := os.Lstat(to); err == nil {
+		return &fs.PathError{Op: "rename", Path: to, Err: fs.ErrExist}
+	}
+	return os.Rename(from, to)
+}
+
+// Variables for the tests, which don't run as root.
+var (
+	geteuid = os.Geteuid
+	lchown  = os.Lchown
+)
+
+// MatchOwner gives what root just made the owner of its folder, so that the
+// service that owns the folder can read it. Anybody else's files are theirs.
+func MatchOwner(path string) error {
+	if geteuid() != 0 {
+		return nil
+	}
+	fi, err := os.Stat(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil
+	}
+	return lchown(path, int(st.Uid), int(st.Gid))
+}
+
+// MkdirAll is os.MkdirAll, with MatchOwner for every folder it makes.
+func MkdirAll(dir string, perm os.FileMode) error {
+	if _, err := os.Stat(dir); err == nil || !errors.Is(err, fs.ErrNotExist) {
+		return os.MkdirAll(dir, perm) // there, or why not
+	}
+	if parent := filepath.Dir(dir); parent != dir {
+		if err := MkdirAll(parent, perm); err != nil {
+			return err
+		}
+	}
+	if err := os.Mkdir(dir, perm); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return os.MkdirAll(dir, perm)
+		}
+		return err
+	}
+	return MatchOwner(dir)
 }
 
 // commit fills the open temp file f, fsyncs and closes it, renames it to

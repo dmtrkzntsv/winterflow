@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"winterflow/pkg/cert"
 )
 
 // claimedAPI is a control plane where every code is claimed at once.
@@ -203,6 +206,45 @@ func TestConnectRefusesAnUnknownFolder(t *testing.T) {
 			var stderr bytes.Buffer
 			if _, ok := prepareConnect(tt.program, nil, &stderr); ok || !strings.Contains(stderr.String(), tt.want) || strings.Contains(stderr.String(), secret) {
 				t.Errorf("ok=%v, stderr %q, want %q", ok, &stderr, tt.want)
+			}
+		})
+	}
+}
+
+// A standalone that was started but never used has made its own key and
+// certificate. It may still connect, and keeps the key.
+func TestConnectAStartedStandalone(t *testing.T) {
+	for _, used := range []bool{false, true} {
+		t.Run(fmt.Sprintf("in use %v", used), func(t *testing.T) {
+			cleanEnv(t)
+			t.Chdir(t.TempDir())
+			write(t, systemEnvFile, "AGENT_DATA_DIR=data\nHUB_CERT_DIR=data/certs\nDATABASE_URL=sqlite://winterflow.sqlite\n")
+			certs := filepath.Join(serviceDir, "data", "certs")
+			if _, _, err := cert.EnsureAgentIdentity(certs, "srv-own"); err != nil {
+				t.Fatal(err)
+			}
+			if used {
+				write(t, filepath.Join(serviceDir, "data", "apps-data", "a1", ".winterflow", "config.json"), "{}")
+			}
+			key, err := os.ReadFile(filepath.Join(certs, "agent.key"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			code := Main(Winterflow, []string{"connect", "--url", claimedAPI(t), "--cert-dir", certs, "--env-out", filepath.Join(serviceDir, "enroll.env")}, &stdout, &stderr)
+			if after, err := os.ReadFile(filepath.Join(certs, "agent.key")); err != nil || !bytes.Equal(key, after) {
+				t.Errorf("the key was not kept (%v)", err)
+			}
+			id, ok := cert.AgentIdentityID(certs)
+			_, hubErr := os.Stat(filepath.Join(serviceDir, "data", "hub.json"))
+			if used {
+				if code != 1 || stderr.String() != inUseText || id != "srv-own" || hubErr == nil {
+					t.Errorf("exit code %d, %q, server %q", code, &stderr, id)
+				}
+				return
+			}
+			if code != 0 || !ok || id != "srv-1" || hubErr != nil {
+				t.Errorf("exit code %d, server %q (%v), hub.json %v: %s%s", code, id, ok, hubErr, &stdout, &stderr)
 			}
 		})
 	}

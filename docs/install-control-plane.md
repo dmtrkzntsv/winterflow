@@ -134,7 +134,9 @@ renames them in its own files. If you set the old names in a file of your own,
 loaded by a drop-in of `winterflow-api` (`systemctl edit winterflow-api`), the
 rerun stops before changing Winterflow and names the file and the line to
 rename. An `Environment=` line never overrode the installer's file; the rerun
-only warns about one with an old name.
+only warns about one with an old name. Going back to a release from before the
+rename, which reads only the old names, the rerun also stops when a drop-in sets
+a new name without the old one of the same value beside it.
 
 Rerun `install-control-plane.sh` and every `install-hub.sh` before agents
 update. Hub certificates now carry a `winterflow-hub:<id>` URI name, which

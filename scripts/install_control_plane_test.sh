@@ -699,6 +699,8 @@ STUB
 
     # A downgrade that fails after the binary is replaced leaves an API that
     # still finds its port and address.
+    api_program "$r6" new; run_cp "$r6"; names_after "before the failed downgrade, new names only" "$new_names"
+    bin_before="$(cat "$r6/usr/local/bin/winterflow-api")"
     : > "$r6/pki-fail"
     api_program "$r6" old; run_cp "$r6"
     [ "$RUN_STATUS" -ne 0 ] && [ "$(cat "$r6/usr/local/bin/winterflow-api")" != "$bin_before" ] \
@@ -720,6 +722,16 @@ STUB
     [ "$RUN_STATUS" -ne 0 ] && [ "$(cat "$r6/etc/winterflow"/*.env)" = "$before" ] && [ "$(cat "$r6/usr/local/bin/winterflow-api")" = "$bin_before" ] \
         && pass "drop-in old name: refused, nothing changed" || fail "drop-in old name: refused, nothing changed" "status $RUN_STATUS: $RUN_OUT"
     assert_contains "drop-in old name: names file and line" "$RUN_OUT" "$r6/etc/winterflow-own.env line 2 sets API_LISTEN_ADDR"
+    # The way down: an older API does not read a drop-in's new names.
+    printf 'WEB_LISTEN_ADDR=10.0.0.5\n' > "$r6/etc/winterflow-own.env"
+    api_program "$r6" old
+    before="$(cat "$r6/etc/winterflow"/*.env)"; bin_before="$(cat "$r6/usr/local/bin/winterflow-api")"
+    run_cp "$r6"
+    [ "$RUN_STATUS" -ne 0 ] && [ "$(cat "$r6/etc/winterflow"/*.env)" = "$before" ] && [ "$(cat "$r6/usr/local/bin/winterflow-api")" = "$bin_before" ] \
+        && pass "downgrade: drop-in new address: refused" || fail "downgrade: drop-in new address: refused" "status $RUN_STATUS: $RUN_OUT"
+    assert_contains "downgrade: drop-in new address: the line to add" "$RUN_OUT" "API_LISTEN_ADDR=10.0.0.5"
+    printf 'WEB_LISTEN_ADDR=10.0.0.5\nAPI_LISTEN_ADDR=10.0.0.5\n' > "$r6/etc/winterflow-own.env"
+    run_cp "$r6"; names_after "downgrade, drop-in has both names" "$both_names"
     rm -rf "$dd" "$r6/etc/winterflow-own.env"
 
     before="$(cat "$r6/etc/winterflow"/*.env)"

@@ -84,7 +84,9 @@ service, keeping your config and data. Pin a specific release with
 `API_PORT` and `API_LISTEN_ADDR` are now `WEB_PORT` and `WEB_LISTEN_ADDR`, and
 the installer renames them in its config file. If you set the old names in a
 file of your own, loaded by a systemd drop-in of `winterflow`, the rerun stops
-before changing Winterflow and names the file and the line to rename.
+before changing Winterflow and names the file and the line to rename. Going back
+to a release from before the rename, the rerun stops the same way when such a
+file sets only a new name, and names the line to add.
 
 Upgrading from a release that used JWT sign-in? See [docs/upgrading-auth.md](docs/upgrading-auth.md).
 Upgrading from a release that read backup, monitoring, app port or ingress

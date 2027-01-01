@@ -302,7 +302,7 @@ assert_not_contains "dry run, new program: no old name" "$(bash "$INSTALL_SH" --
 # reruns are further down.
 eval "$(awk '$0 == "# --- shared: web-port-names ---" {on=1} on {print} on && $0 == "# --- end shared ---" {on=0}' "$INSTALL_SH")"
 eval "$(awk '$0 == "# --- shared: env-file ---" {on=1} on {print} on && $0 == "# --- end shared ---" {on=0}' "$INSTALL_SH")"
-for fn in plain_number reconcile_encryption_key web_env_bare web_env_port rename_env_line reconcile_web_names render_first_run warn_kept_flags; do
+for fn in plain_number reconcile_encryption_key web_env_port rename_env_line reconcile_web_names render_first_run warn_kept_flags; do
     eval "$(sed -n "/^${fn}() {\$/,/^}\$/p" "$INSTALL_SH")"
 done
 if declare -F web_env_value render_web_env rename_env_line reconcile_web_names render_first_run warn_kept_flags >/dev/null; then
@@ -572,7 +572,51 @@ STUB
     printf '[Service]\nEnvironment="LOG_LEVEL=debug" "API_PORT=9001"\n' > "$dd/env.conf"
     real; started "drop-in Environment=" "WEB_PORT=9000 "
     assert_contains "real: drop-in Environment= is said" "$R_OUT" "${dd}/env.conf"
-    rm -rf "$dd"
+    rm -f "$dd/env.conf"
+
+    # The way down: an older program reads only the old names, and one with
+    # no address name reads no address at all.
+    printf '[Service]\nEnvironmentFile=-/etc/winterflow-own.env\n' > "$dd/override.conf"
+    new_main=$'WEB_PORT=9000\nENCRYPTION_KEY=abc'
+    # dg_refused NAME BIN MAIN OWN WANT [ARGS]: nothing changed, output says WANT.
+    dg_refused() {
+        local name="$1" b="$2" want="$5"
+        printf '%s\n' "$3" > "$envf"; before="$(cat "$envf")"; printf '%s\n' "$4" > "$own"; shift 5
+        echo installed-before > "$root/usr/local/bin/winterflow"
+        real --binary "$web_tmp/$b-bin" "$@"
+        [ "$R_STATUS" -ne 0 ] && [ "$(cat "$envf")" = "$before" ] && [ ! -e "$web_tmp/at-start.env" ] \
+            && [ "$(cat "$root/usr/local/bin/winterflow")" = installed-before ] \
+            && pass "downgrade: $name: refused" || fail "downgrade: $name: refused" "status $R_STATUS: $R_OUT"
+        assert_contains "downgrade: $name: says" "$R_OUT" "$want"
+    }
+    # dg_started NAME BIN MAIN OWN WANT_NAMES
+    dg_started() {
+        printf '%s\n' "$3" > "$envf"; printf '%s\n' "$4" > "$own"
+        real --binary "$web_tmp/$2-bin"; started "downgrade: $1" "$5"
+    }
+    dg_refused "drop-in new port only" old "$new_main" $'# mine\nWEB_PORT=9001' "${own} line 2 sets WEB_PORT"
+    assert_contains "downgrade: drop-in new port only: the line to add" "$R_OUT" "API_PORT=9001"
+    dg_refused "drop-in new address only" old "$new_main" "WEB_LISTEN_ADDR = 127.0.0.1" "API_LISTEN_ADDR=127.0.0.1"
+    dg_refused "drop-in old name differs" old "$new_main" $'WEB_PORT=9001\nAPI_PORT=9002' "${own} line 1 sets WEB_PORT"
+    dg_refused "drop-in switches the UI off" old "$new_main" $'WEB_PORT=0\nAPI_PORT=0' "cannot switch the web UI off"
+    dg_refused "drop-in switches the UI off, old name" old "$new_main" "API_PORT=0" "cannot switch the web UI off"
+    dg_started "drop-in has both names" old "$new_main" $'WEB_PORT=9001\nAPI_PORT=9001' "WEB_PORT=9000 API_PORT=9000 "
+    dg_started "drop-in turns the UI back on" old $'WEB_PORT=0\nENCRYPTION_KEY=abc' $'WEB_PORT=9001\nAPI_PORT=9001' "WEB_PORT=0 API_PORT=0 "
+    for b in deaf; do
+        dg_refused "no address name, drop-in new name" $b "$new_main" "WEB_LISTEN_ADDR=127.0.0.1" "listen on every address"
+        dg_refused "no address name, drop-in old name" $b "$new_main" "API_LISTEN_ADDR=10.0.0.2" "listen on every address"
+        dg_started "no address name, wildcard address" $b "$new_main" $'WEB_LISTEN_ADDR=0.0.0.0\nAPI_LISTEN_ADDR=0.0.0.0' "WEB_PORT=9000 API_PORT=9000 "
+    done
+    rm -f "$own"
+    # Environment= lines of a drop-in, which lose to the env file.
+    printf '[Service]\nEnvironment="WEB_LISTEN_ADDR=127.0.0.1"\n' > "$dd/override.conf"
+    dg_refused "Environment= new address only" old "$new_main" "" "${dd}/override.conf line 2 sets WEB_LISTEN_ADDR"
+    dg_refused "no address name, Environment= address" deaf "$new_main" "" "listen on every address"
+    printf '[Service]\nEnvironment=WEB_LISTEN_ADDR=127.0.0.1 API_LISTEN_ADDR=127.0.0.1\n' > "$dd/override.conf"
+    dg_started "Environment= both names" old "$new_main" "" "WEB_PORT=9000 API_PORT=9000 "
+    printf '[Service]\nEnvironment=WEB_PORT=0\n' > "$dd/override.conf"
+    dg_started "Environment= off switch loses to the file" old "$new_main" "" "WEB_PORT=9000 API_PORT=9000 "
+    rm -rf "$dd"; rm -f "$own"
 
     # A scratch root never costs this machine anything.
     mkdir -p "$root/var/log/journal/m.winterflow" "$root/run/log/journal/m.winterflow"

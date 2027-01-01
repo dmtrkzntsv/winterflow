@@ -362,6 +362,10 @@ web_env_value() {
     esac
     printf '%s' "$v"
 }
+web_env_bare() {
+    # web_env_bare VALUE -> without quotes and blanks, as the service reads it.
+    printf '%s' "$1" | tr -d "\"'[:space:]"
+}
 web_compat_comment() {
     printf '# read only by releases before the %s rename; safe to remove after upgrading' "$1"
 }
@@ -894,52 +898,108 @@ EOF
 # --- Install steps ------------------------------------------------------------
 
 # --- shared: drop-ins ---
-refuse_dropin_old_names() {
-    # refuse_dropin_old_names UNIT ENV_FILE: operators keep their own settings
-    # in a drop-in of the unit. A file it loads comes after ENV_FILE and wins,
-    # until ENV_FILE gets the new names, which beat the old ones wherever they
-    # are. So a program that knows the new names is not installed over such a
-    # file. An older one reads only the old names, and is left alone.
-    # Environment= lines never beat ENV_FILE, so they only get a warning.
-    local unit="$1" main="$2" conf path f old new pair line files=()
-    [ "$WEB_OLD_NAMES" -eq 0 ] || return 0
+# Operators keep their own settings in drop-ins of the unit. systemd takes a
+# name's last value from the Environment= lines, then from the env file, then
+# from the files the drop-ins load.
+web_dropin_entries() {
+    # web_dropin_entries UNIT ENV_FILE: every setting of the web port and
+    # address in the unit's drop-ins, Environment= lines first, as "kind,
+    # name, line, value, file" separated by \037. Says what it cannot read.
+    local unit="$1" main="$2" conf path f n line text word envs="" files=""
+    local names='(WEB_PORT|API_PORT|WEB_LISTEN_ADDR|API_LISTEN_ADDR)' s=$'\037'
     for conf in "$unit".d/*.conf; do
         [ -e "$conf" ] || continue
         if [ ! -r "$conf" ]; then
-            warn "cannot read ${conf}: check it and the files it names for API_PORT and API_LISTEN_ADDR"
+            warn "cannot read ${conf}: check it and the files it names for the web port and address"
             continue
         fi
-        if grep -qE "^[[:space:]]*Environment[[:space:]]*=(.*[[:space:]\"'])?[\"']?(API_PORT|API_LISTEN_ADDR)=" "$conf"; then
-            warn "${conf} sets API_PORT or API_LISTEN_ADDR in Environment=, which ${main} overrides; use WEB_PORT or WEB_LISTEN_ADDR there"
-        fi
+        while IFS=: read -r n text; do
+            while IFS= read -r word; do
+                word="${word//[\"\']/}"
+                [[ "$word" =~ ^${names}=(.*)$ ]] || continue
+                envs+="env${s}${BASH_REMATCH[1]}${s}${n}${s}$(web_env_bare "${BASH_REMATCH[2]}")${s}${conf}"$'\n'
+            done < <(grep -oE "([^[:space:]\"']|\"[^\"]*\"|'[^']*')+" <<<"${text#*=}" || true)
+        done < <(grep -nE '^[[:space:]]*Environment[[:space:]]*=' "$conf" || true)
         while IFS= read -r path; do
             path="${path#-}"
             [ -n "$path" ] || continue
             case "$path" in
-                *%*) warn "cannot follow ${path} in ${conf}: check it for API_PORT and API_LISTEN_ADDR"; continue ;;
+                *%*) warn "cannot follow ${path} in ${conf}: check it for the web port and address"; continue ;;
             esac
             while IFS= read -r f; do
                 if [ "$f" = "$main" ] || [ ! -f "$f" ]; then continue; fi
                 if [ ! -r "$f" ]; then
-                    warn "cannot read ${f}: check it for API_PORT and API_LISTEN_ADDR"
+                    warn "cannot read ${f}: check it for the web port and address"
                     continue
                 fi
-                files+=("$f")
+                while IFS=: read -r line text; do
+                    [[ "$text" =~ ^[[:space:]]*${names}[[:space:]]*=(.*)$ ]] || continue
+                    files+="file${s}${BASH_REMATCH[1]}${s}${line}${s}$(web_env_bare "${BASH_REMATCH[2]}")${s}${f}"$'\n'
+                done < <(grep -nE "^[[:space:]]*${names}[[:space:]]*=" "$f" || true)
             done < <(compgen -G "${INSTALL_ROOT}${path}" || true)
         done < <(sed -n '/^[[:space:]]*EnvironmentFile[[:space:]]*=/{s/^[^=]*=[[:space:]]*//;s/[[:space:]]*$//;p;}' "$conf")
     done
-    [ "${#files[@]}" -gt 0 ] || return 0
+    printf '%s%s' "$envs" "$files"
+}
+
+web_winner() {
+    # web_winner NAME SETTINGS -> the value the service gets for NAME, in
+    # W_VALUE, with W_KIND, W_LINE and W_FILE saying where from.
+    local kind name line value file
+    W_KIND=""; W_VALUE=""; W_LINE=""; W_FILE=""
+    while IFS=$'\037' read -r kind name line value file; do
+        [ "$name" = "$1" ] || continue
+        W_KIND="$kind"; W_VALUE="$value"; W_LINE="$line"; W_FILE="$file"
+    done <<<"$2"
+}
+
+check_web_dropins() {
+    # check_web_dropins UNIT ENV_FILE PORT ADDR: PORT and ADDR are what the
+    # run leaves in ENV_FILE, empty for none. Stops before a change that
+    # would make the program about to be installed read another port or
+    # address than the ones that win.
+    local unit="$1" main="$2" port="$3" addr="$4" entries all mine="" s=$'\037'
+    local old new pair nv nk nl nf intent from f line
+    entries="$(web_dropin_entries "$unit" "$main")"
+    if [ "$WEB_OLD_NAMES" -eq 0 ]; then
+        # A file a drop-in loads wins over ENV_FILE only until ENV_FILE gets
+        # the new names, which beat the old ones wherever they are.
+        for pair in API_PORT:WEB_PORT API_LISTEN_ADDR:WEB_LISTEN_ADDR; do
+            old="${pair%:*}"; new="${pair#*:}"
+            # Environment= lines never beat the env file.
+            line="$(grep -m 1 "^env${s}${old}${s}" <<<"$entries" || true)"
+            if [ -n "$line" ]; then
+                IFS="$s" read -r _ _ nl _ nf <<<"$line"
+                warn "${nf} line ${nl} sets ${old} in Environment=, which ${main} overrides where it sets the same; use ${new} there"
+            fi
+            # A file that sets the new name too already decides with it.
+            ! grep -q "^file${s}${new}${s}[0-9]*${s}[^${s}]" <<<"$entries" || continue
+            line="$(grep -m 1 "^file${s}${old}${s}" <<<"$entries" || true)"
+            [ -n "$line" ] || continue
+            IFS="$s" read -r _ _ nl _ nf <<<"$line"
+            die "${nf} line ${nl} sets ${old}, which ${main} would now override. Winterflow was not changed. Rename it to ${new} there and rerun."
+        done
+        return 0
+    fi
+    # An older program reads the old names only.
+    [ -z "$port" ] || mine+="main${s}WEB_PORT${s}${s}${port}${s}${main}"$'\n'"main${s}API_PORT${s}${s}${port}${s}${main}"$'\n'
+    [ -z "$addr" ] || mine+="main${s}WEB_LISTEN_ADDR${s}${s}${addr}${s}${main}"$'\n'"main${s}API_LISTEN_ADDR${s}${s}${addr}${s}${main}"$'\n'
+    all="$(grep "^env${s}" <<<"$entries" || true)"$'\n'"${mine}$(grep "^file${s}" <<<"$entries" || true)"
     for pair in API_PORT:WEB_PORT API_LISTEN_ADDR:WEB_LISTEN_ADDR; do
         old="${pair%:*}"; new="${pair#*:}"
-        # A drop-in that sets the new name too already decides with it.
-        for f in "${files[@]}"; do
-            [ -z "$(env_file_value "$f" "$new")" ] || continue 2
-        done
-        for f in "${files[@]}"; do
-            line="$(grep -nE "^[[:space:]]*${old}[[:space:]]*=" "$f" | head -n 1 | cut -d: -f1 || true)"
-            [ -z "$line" ] \
-                || die "${f} line ${line} sets ${old}, which ${main} would now override. Winterflow was not changed. Rename it to ${new} there and rerun."
-        done
+        web_winner "$new" "$all"; nv="$W_VALUE"; nk="$W_KIND"; nl="$W_LINE"; nf="$W_FILE"
+        web_winner "$old" "$all"
+        intent="$nv"; from="$nf"
+        [ -n "$intent" ] || { intent="$W_VALUE"; from="$W_FILE"; }
+        if [ "$old" = API_PORT ]; then
+            # However 0 is spelled, it is any free port to an older program.
+            ! [[ "$W_VALUE" =~ ^[+-]?0+$ ]] || { intent="$W_VALUE"; from="$W_FILE"; }
+            ! [[ "$intent" =~ ^[+-]?0+$ ]] \
+                || die "${from} switches the web UI off (WEB_PORT=0), but this release cannot switch the web UI off: it would listen on a random port. Winterflow was not changed. Install a newer release, or set the port there to one from 1 to 65535, and rerun."
+        fi
+        if [ -n "$nv" ] && [ "$nk" != main ] && [ "$W_VALUE" != "$nv" ]; then
+            die "${nf} line ${nl} sets ${new}, which this release does not read. Winterflow was not changed. Add the line ${old}=${nv} after it (an Environment= line if it is one) and rerun."
+        fi
     done
 }
 # --- end shared ---
@@ -1486,7 +1546,7 @@ main() {
     # The API is always told to listen on 127.0.0.1 only.
     [ "$WEB_NO_LISTEN" -eq 0 ] \
         || die "This release cannot listen on one address: the API would listen on every address instead of 127.0.0.1. Winterflow was not changed. Install a newer release and rerun."
-    refuse_dropin_old_names "$API_UNIT" "$API_ENV_FILE"
+    check_web_dropins "$API_UNIT" "$API_ENV_FILE" "$WEB_PORT" 127.0.0.1
 
     # --- Kept secrets ---------------------------------------------------------
 

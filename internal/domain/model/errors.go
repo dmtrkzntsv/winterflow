@@ -30,3 +30,6 @@ func rejected(msg string) error { return &classified{msg, ErrRejected} }
 // Rejected makes a sentinel error for another package that matches
 // ErrRejected (an invalid backup recipe, say).
 func Rejected(msg string) error { return rejected(msg) }
+
+// Conflict is Rejected for ErrConflict.
+func Conflict(msg string) error { return &classified{msg, ErrConflict} }

@@ -47,10 +47,17 @@ func ownSource(raw []byte) (own map[string]bool, gitSourced bool) {
 	return own, false
 }
 
-// holdsClone reports whether the agent's clone is in source/.
+// holdsClone reports whether there is a clone in source/, one that opens or not.
 func holdsClone(dir string) bool {
 	_, err := os.Lstat(filepath.Join(dir, sourceDirRel, git.GitDirName))
 	return !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR)
+}
+
+// historyGuarded reports whether the history of an app that uses no repository
+// must leave source/ alone: the agent's clone is there. One that the user made
+// is the app's own, like any other folder.
+func historyGuarded(dir string) bool {
+	return holdsClone(dir) && !clonedByHand(dir)
 }
 
 // appRevision are the files of a commit of the app, and of whom those under
@@ -88,7 +95,7 @@ func readRevisions(repo *git.Repository, dir, hash string) (now, then appRevisio
 	if head, err := repo.Head(); err == nil {
 		now, _ = readRevision(repo, head.Hash().String())
 	}
-	now.guarded = now.gitSourced || then.gitSourced || holdsClone(dir)
+	now.guarded = now.gitSourced || then.gitSourced || historyGuarded(dir)
 	then.guarded = now.guarded
 	return now, then, nil
 }
@@ -290,7 +297,7 @@ func guardFiles(repo *git.Repository, wt *git.Worktree, dir string) (*appFiles, 
 	}
 	raw, _ := os.ReadFile(filepath.Join(dir, configRel))
 	own, gitSourced := ownSource(raw)
-	fsys := &appFiles{Filesystem: wt.Filesystem, guarded: gitSourced || holdsClone(dir), shown: map[string]bool{}, idx: idx, unread: map[string]bool{}}
+	fsys := &appFiles{Filesystem: wt.Filesystem, guarded: gitSourced || historyGuarded(dir), shown: map[string]bool{}, idx: idx, unread: map[string]bool{}}
 	wt.Filesystem = fsys
 	if !fsys.guarded {
 		return fsys, nil

@@ -140,7 +140,7 @@ func (uc *UseCase) prepareCreate(ctx context.Context, tpl model.Template, revisi
 		if err != nil {
 			return appuc.CheckedSave{}, err
 		}
-		return uc.apps.CheckSave(ctx, in.ServerID, app, payload, false)
+		return uc.apps.CheckSave(ctx, in.ServerID, app, payload, false, appuc.SaveCheck{Unchecked: true})
 	}}, nil
 }
 

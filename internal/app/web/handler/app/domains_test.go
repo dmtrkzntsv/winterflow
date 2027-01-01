@@ -91,7 +91,7 @@ func (f fakeServerDomains) ListForServer(context.Context, string) ([]model.Regis
 }
 func (fakeServerDomains) Upsert(context.Context, string, model.RegisteredDomain) error { return nil }
 func (fakeServerDomains) Delete(context.Context, string, string) error                 { return nil }
-func (fakeServerDomains) ReplaceForServer(context.Context, string, []model.RegisteredDomain) error {
+func (fakeServerDomains) ReplaceForServer(context.Context, string, []model.RegisteredDomain, []string) error {
 	return nil
 }
 

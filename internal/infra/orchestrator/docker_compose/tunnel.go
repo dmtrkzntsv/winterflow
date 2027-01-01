@@ -305,16 +305,13 @@ func (r *Repository) ConnectorState() (id, state string, ok bool) {
 // checks the app still owns it, so none can go to another app before the
 // caller has written it down.
 func (r *Repository) TunnelApps() (apps []command.TunnelApp, complete bool) {
-	entries, err := os.ReadDir(r.cfg.GetAppsDataDir()) // sorted by name
+	entries, err := r.appFolders() // sorted by name
 	if err != nil {
 		r.log.Debug("tunnel: read apps", "error", err)
 		return nil, false
 	}
 	complete = true
 	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
 		app, err := r.tunnelApp(e.Name())
 		if errors.Is(err, errNoApp) {
 			continue
@@ -375,7 +372,9 @@ func (r *Repository) tunnelApp(appID string) (command.TunnelApp, error) {
 
 	r.portMu.Lock()
 	defer r.portMu.Unlock()
-	r.loadPortIndexLocked()
+	if err := r.loadPortIndexLocked(); err != nil {
+		return app, err
+	}
 	for _, d := range ing.Domains {
 		if d.Via != model.ViaCloudflare {
 			continue
@@ -426,9 +425,10 @@ func (r *Repository) appCommitted() {
 }
 
 // AppGone reports whether nothing is left of an app: no folder, or one whose
-// configuration a delete removed already. False while apps-data is missing.
+// configuration a delete removed already. False while the apps folder is
+// missing.
 func (r *Repository) AppGone(appID string) bool {
-	if _, err := os.Stat(r.cfg.GetAppsDataDir()); err != nil {
+	if r.CheckAppsFolder() != nil {
 		return false
 	}
 	_, err := os.Stat(filepath.Join(r.appDataDir(appID), configRel))
@@ -437,14 +437,31 @@ func (r *Repository) AppGone(appID string) bool {
 
 // removeAppDir removes an app's folder, announced (OnAppDelete) in one step
 // with it, so no report reads the app in between. It takes no context: the
-// app's containers are gone by then, whoever still waits for the delete.
-func (r *Repository) removeAppDir(appID string) error {
+// app's containers are gone by then, whoever still waits for the delete. With
+// an error, untouched says that nothing of the folder was removed.
+func (r *Repository) removeAppDir(appID string) (untouched bool, err error) {
 	unlock, _ := r.lockApp(context.Background(), appID)
 	defer unlock()
+	dir := r.appDataDir(appID)
+	git := filepath.Join(dir, ".git")
+	history := countEntries(git)
+	defer r.IndexChanged() // also when only a part could be removed
 	if r.onAppDelete != nil {
 		r.onAppDelete(appID)
 	}
-	return os.RemoveAll(r.appDataDir(appID))
+	// The history goes first: an app that has one but no configuration is
+	// listed as unreadable, and a delete cut short must not leave that.
+	if err := os.RemoveAll(git); err != nil {
+		return countEntries(git) == history, err
+	}
+	return false, os.RemoveAll(dir)
+}
+
+// countEntries counts the files and folders in dir, itself included.
+func countEntries(dir string) int {
+	n := 0
+	_ = filepath.WalkDir(dir, func(string, fs.DirEntry, error) error { n++; return nil })
+	return n
 }
 
 // SetHeldPorts replaces the ports that may not be given out, each with the

@@ -7,6 +7,8 @@ import { GitFlow } from "@/components/new-app/git-flow";
 import { AppsContext, type App, type AppsContextValue } from "@/context/apps-context-base";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+// The form picks the new app's id: here always new1.
+vi.mock("@/lib/uuid", () => ({ newUUID: () => "new1" }));
 vi.mock("@/lib/ecies", () => ({
   ENCRYPTED: "<encrypted>",
   encryptSecret: vi.fn(async (value: string, key: string) => `ct(${key}):${value}`),

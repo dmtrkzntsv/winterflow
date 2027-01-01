@@ -111,6 +111,9 @@ func New(ctx context.Context, cfg *config.ServerConfig, sink appagent.EventSink,
 	// The Cloudflare tunnel: made before any command can give out a port,
 	// since it holds the ones a tunnel hostname may still lead to.
 	tunnel := appagent.WireTunnel(cfg, orchestrator, dispatcher, board, log)
+	// An apps folder that is back (its disk mounted late) is read again by
+	// whatever read it while it was missing.
+	orchestrator.OnAppsFolderBack(appagent.AfterSourceUpdate(ctx, backups.Reload, ingressManager, tunnel, log))
 	// After the tunnel, whose hooks are set on the orchestrator the backups
 	// use.
 	go appagent.RunBackups(ctx, orchestrator, backups, log)
@@ -134,11 +137,33 @@ func (r *Runtime) Run(ctx context.Context) {
 	}
 	// Periodic apps-status push: feeds the API's status cache (its liveness
 	// pulse too) and the SSE live-status pipeline. A report the sink does
-	// not take is skipped.
-	go appagent.RunStatusReporter(ctx, r.status, r.sink, statusInterval, r.backups.Changed(), r.log)
+	// not take is skipped. A change of a backup or of the lists (the report
+	// carries their revision) sends one at once.
+	go appagent.RunStatusReporter(ctx, r.status, r.sink, statusInterval,
+		mergeNudges(ctx, r.backups.Changed(), r.Orchestrator.IndexChanges()), r.log)
 	// Auto-update for git-sourced apps: polls upstreams on each app's own
 	// interval and redeploys on new commits.
 	go appagent.RunSourcePoller(ctx, r.Orchestrator, appagent.AfterSourceUpdate(ctx, r.backups.Reload, r.ingress, r.tunnel, r.log), r.log)
+}
+
+// mergeNudges delivers after either a or b did; nudges not taken yet are one.
+func mergeNudges(ctx context.Context, a, b <-chan struct{}) <-chan struct{} {
+	out := make(chan struct{}, 1)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-a:
+			case <-b:
+			}
+			select {
+			case out <- struct{}{}:
+			default:
+			}
+		}
+	}()
+	return out
 }
 
 // Capabilities are the host's facts (platform, hardware, outbound IP), the

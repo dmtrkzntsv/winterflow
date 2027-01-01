@@ -74,7 +74,7 @@ func (f *fakeIndex) ListForServer(context.Context, string) ([]model.RegisteredDo
 }
 func (f *fakeIndex) Upsert(context.Context, string, model.RegisteredDomain) error { return nil }
 func (f *fakeIndex) Delete(context.Context, string, string) error                 { return nil }
-func (f *fakeIndex) ReplaceForServer(_ context.Context, serverID string, ds []model.RegisteredDomain) error {
+func (f *fakeIndex) ReplaceForServer(_ context.Context, serverID string, ds []model.RegisteredDomain, _ []string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.replaced == nil {
@@ -96,7 +96,7 @@ func newTestIndexSync(t *testing.T, hub *fakeHub, retryDelay time.Duration) (*in
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	idx := &fakeIndex{}
-	s := newDomainSync(ctx, hub, idx, logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"}))
+	s := newDomainSync(ctx, hub, idx, nil, logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"}))
 	s.retryDelay = retryDelay
 	return s, idx
 }
@@ -229,7 +229,7 @@ func (f *fakeStorageIndex) ListForServer(context.Context, string) ([]model.Stora
 }
 func (f *fakeStorageIndex) Upsert(context.Context, string, model.StorageSummary) error { return nil }
 func (f *fakeStorageIndex) Delete(context.Context, string, string) error               { return nil }
-func (f *fakeStorageIndex) ReplaceForServer(_ context.Context, serverID string, ss []model.StorageSummary) error {
+func (f *fakeStorageIndex) ReplaceForServer(_ context.Context, serverID string, ss []model.StorageSummary, _ []string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.replaced == nil {
@@ -275,7 +275,7 @@ func TestIndexSyncsFillBothIndexes(t *testing.T) {
 	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
 	agent := &listAnswerer{calls: map[command.Type]int{}}
 	domains, storages := &fakeIndex{}, &fakeStorageIndex{}
-	syncs := indexSyncs{newDomainSync(ctx, agent, domains, log), newStorageSync(ctx, agent, storages, log)}
+	syncs := indexSyncs{newDomainSync(ctx, agent, domains, nil, log), newStorageSync(ctx, agent, storages, nil, log)}
 
 	syncs.online("srv-1")
 	syncs.heartbeat("srv-1") // settled: no second round

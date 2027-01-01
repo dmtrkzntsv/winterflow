@@ -1,10 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import type { App } from "@/context/apps-context-base";
-import { composeStart, createdApp, gitStart, parseNewAppSource, uniqueAppName, withHostPort } from "@/lib/new-app";
+import { composeStart, gitStart, parseNewAppSource, uniqueAppName, withHostPort } from "@/lib/new-app";
 import { DEFAULT_COMPOSE } from "@/types/app-config";
-
-const app = (id: string, name: string) => ({ id, name, serverId: "s1", version: "1", icon: "", color: "", createdAt: "" }) as App;
 
 describe("parseNewAppSource", () => {
   it("reads the three sources and nothing else", () => {
@@ -14,17 +11,6 @@ describe("parseNewAppSource", () => {
     expect(parseNewAppSource("GIT")).toBeNull();
     expect(parseNewAppSource("")).toBeNull();
     expect(parseNewAppSource(null)).toBeNull();
-  });
-});
-
-describe("createdApp", () => {
-  it("finds the new app, not an older one of the same name", () => {
-    const list = [app("old", "shop"), app("new", "shop"), app("x", "blog")];
-    expect(createdApp(list, new Set(["old", "x"]), "shop")?.id).toBe("new");
-  });
-
-  it("finds nothing when the answer doesn't list it yet", () => {
-    expect(createdApp([app("old", "shop")], new Set(["old"]), "shop")).toBeUndefined();
   });
 });
 

@@ -105,6 +105,15 @@ same rule as the client address) sends `X-Forwarded-Proto: https`, else
 `http://homelab:8080/secrets/...`. Behind a proxy, pass the original `Host`
 through (Caddy does by default). Any other `WEB_URL` is used as it is.
 
+## Changing an app
+
+`save_app` sends an app's full state, so a change starts with `get_app`. Its
+answer has a `base`, which goes back with `save_app` (and with `rename_app`):
+when somebody changed the app since it was read, on the server or in the UI,
+the save is refused and nothing is changed. Every save changes the base, so
+the client calls `get_app` again before the next one, and after a failed save
+too. A new app needs no base. A server whose agent is older does not compare.
+
 ## Running commands in an app
 
 An agent that serves app commands (older agents answer "update the

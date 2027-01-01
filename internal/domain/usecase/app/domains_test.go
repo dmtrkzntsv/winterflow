@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -28,6 +29,7 @@ type fakeIndex[T any] struct {
 	rows     map[string][]T // serverID -> rows
 	upserted []T
 	deleted  []string
+	kept     []string // the last replace's keep
 }
 
 type (
@@ -63,8 +65,8 @@ func (f *fakeIndex[T]) Delete(_ context.Context, _, name string) error {
 	f.deleted = append(f.deleted, name)
 	return nil
 }
-func (f *fakeIndex[T]) ReplaceForServer(_ context.Context, serverID string, rows []T) error {
-	f.rows[serverID] = rows
+func (f *fakeIndex[T]) ReplaceForServer(_ context.Context, serverID string, rows []T, keep []string) error {
+	f.rows[serverID], f.kept = rows, keep
 	return nil
 }
 
@@ -188,5 +190,35 @@ func TestDomainResultsWithoutAnIndexAreNoOps(t *testing.T) {
 	disp.last().OnResult(port.CommandResult{Success: true, Payload: []byte(`{"apps":[]}`)})
 	if disp.last().Type != command.TypeAppsList {
 		t.Fatal("refresh dispatched domain.list without an index to fill")
+	}
+}
+
+// The system's own syncs ask for what could not be read and keep its rows; a
+// user's page gets the answer it always got.
+func TestListSyncsKeepUnreadable(t *testing.T) {
+	ctx := context.Background()
+	disp, sd := &recordingDispatcher{}, newFakeServerDomains()
+	uc := newDomainsUseCase(disp, sd)
+	if _, err := uc.ListServerDomains(ctx, "u1", "srv-1"); err != nil || disp.last().Payload.(command.ListDomainsRequest).Partial {
+		t.Fatalf("a user's list = %+v, %v", disp.last(), err)
+	}
+	if _, err := uc.ListServerDomains(ctx, "", "srv-1"); err != nil || !disp.last().Payload.(command.ListDomainsRequest).Partial {
+		t.Fatalf("the system's list = %+v, %v", disp.last(), err)
+	}
+	disp.last().OnResult(port.CommandResult{Success: true, Payload: []byte(`{"domains":[],"unreadable":["a.app"]}`)})
+	if !slices.Equal(sd.kept, []string{"a.app"}) {
+		t.Fatalf("kept domains = %v", sd.kept)
+	}
+	ss := newFakeServerStorages()
+	uc = newStoragesUseCase(disp, ss)
+	if _, err := uc.ListServerStorages(ctx, "u1", "srv-1"); err != nil || disp.last().Payload.(command.ListStoragesRequest).Partial {
+		t.Fatalf("a user's list = %+v, %v", disp.last(), err)
+	}
+	if _, err := uc.ListServerStorages(ctx, "", "srv-1"); err != nil || !disp.last().Payload.(command.ListStoragesRequest).Partial {
+		t.Fatalf("the system's list = %+v, %v", disp.last(), err)
+	}
+	disp.last().OnResult(port.CommandResult{Success: true, Payload: []byte(`{"storages":[],"unreadable":["disk"]}`)})
+	if !slices.Equal(ss.kept, []string{"disk"}) {
+		t.Fatalf("kept storages = %v", ss.kept)
 	}
 }

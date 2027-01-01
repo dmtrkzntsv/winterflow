@@ -35,7 +35,7 @@ func TestSaveAppChecksXWinterflow(t *testing.T) {
 		disp := &recordingDispatcher{}
 		p := command.AppPayload{Config: []byte(config), Variables: vars,
 			Files: []command.ContentItem{{Name: "compose.yml", Content: []byte(compose)}}}
-		_, err := newStoragesUseCase(disp, nil).SaveApp(ctx, "u", "srv-1", model.App{Name: "demo"}, p, false)
+		_, err := newStoragesUseCase(disp, nil).SaveApp(ctx, "u", "srv-1", model.App{Name: "demo"}, p, false, SaveCheck{})
 		return disp, err
 	}
 	plain := func(name, value string) command.ContentItem {
@@ -87,7 +87,7 @@ func TestSaveAppDraftSkipsOnlyTheRequiredRule(t *testing.T) {
 		disp := &recordingDispatcher{}
 		p := command.AppPayload{Config: []byte(`{}`), Variables: vars,
 			Files: []command.ContentItem{{Name: "compose.yml", Content: []byte(declaredCompose)}}}
-		_, err := newStoragesUseCase(disp, nil).SaveApp(ctx, "u", "srv-1", model.App{Name: "demo"}, p, draft)
+		_, err := newStoragesUseCase(disp, nil).SaveApp(ctx, "u", "srv-1", model.App{Name: "demo"}, p, draft, SaveCheck{})
 		return disp, err
 	}
 	if disp, err := save(true); err != nil || len(disp.all) != 1 {
@@ -110,11 +110,11 @@ func TestSaveAppLeavesAGitSourcedBlockToTheAgent(t *testing.T) {
 	src := &command.SourcePayload{RepoURL: "https://x", Branch: "main"}
 	disp := &recordingDispatcher{}
 	p := command.AppPayload{Config: []byte(`{"ingress":{"domains":[{"domain":"a.example.com","expose":"web:80","ssl":true}],"redirects":[]}}`), Source: src}
-	if _, err := newStoragesUseCase(disp, nil).SaveApp(context.Background(), "u", "srv-1", model.App{Name: "demo"}, p, false); err != nil || len(disp.all) != 1 {
+	if _, err := newStoragesUseCase(disp, nil).SaveApp(context.Background(), "u", "srv-1", model.App{Name: "demo"}, p, false, SaveCheck{}); err != nil || len(disp.all) != 1 {
 		t.Fatalf("err = %v, dispatches %d", err, len(disp.all))
 	}
 	p.Config = []byte(`{"ports":{"web:80/http":{"host":70000,"pinned":true}}}`)
-	if _, err := newStoragesUseCase(disp, nil).SaveApp(context.Background(), "u", "srv-1", model.App{Name: "demo"}, p, false); !errors.Is(err, model.ErrPortsInvalid) {
+	if _, err := newStoragesUseCase(disp, nil).SaveApp(context.Background(), "u", "srv-1", model.App{Name: "demo"}, p, false, SaveCheck{}); !errors.Is(err, model.ErrPortsInvalid) {
 		t.Fatalf("err = %v", err)
 	}
 }

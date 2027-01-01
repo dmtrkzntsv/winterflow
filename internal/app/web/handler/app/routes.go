@@ -40,8 +40,9 @@ func (h *Handler) Routes(api.Guards) []api.Route {
 	// 403 when the caller's org doesn't own the server.
 	server := []int{http.StatusBadRequest, http.StatusForbidden}
 	// save-app and rollback-app also answer 409 for an app a template
-	// instance manages.
-	managed := []int{http.StatusBadRequest, http.StatusForbidden, http.StatusConflict}
+	// instance manages, save-app and rename-app for an edit that does not say
+	// what it was based on.
+	conflict := []int{http.StatusBadRequest, http.StatusForbidden, http.StatusConflict}
 	return []api.Route{
 		{
 			Method: http.MethodGet, Path: "/api/v1/app/get-apps", Handler: h.GetApps,
@@ -64,8 +65,10 @@ func (h *Handler) Routes(api.Guards) []api.Route {
 		{
 			Method: http.MethodPost, Path: "/api/v1/app/save-app", Handler: h.SaveApp, Auth: api.User,
 			Summary: "Create or edit an app (new revision, redeploy unless draft)", Tag: "apps",
-			Description: "An app a template instance manages (pending or created) is refused with 409: update the instance or unlink it.",
-			Request:     SaveAppRequest{}, Accepted: true, Result: command.SaveAppResponse{}, Errors: managed,
+			Description: "An app a template instance manages (pending or created) is refused with 409: update the instance or unlink it. " +
+				"An edit of an existing app without base or after is refused with 409 once the server's agent compares them; " +
+				"the agent refuses one whose base the app no longer has. A new app may be given its id as new_app_id.",
+			Request: SaveAppRequest{}, Accepted: true, Result: command.SaveAppResponse{}, Errors: conflict,
 		},
 		{
 			Method: http.MethodGet, Path: "/api/v1/app/get-app", Handler: h.GetApp, Auth: api.User,
@@ -86,7 +89,7 @@ func (h *Handler) Routes(api.Guards) []api.Route {
 			Method: http.MethodPost, Path: "/api/v1/app/rollback-app", Handler: h.RollbackApp, Auth: api.User,
 			Summary: "Restore a revision as a new commit and redeploy", Tag: "apps",
 			Description: "An app a template instance manages (pending or created) is refused with 409: update the instance or unlink it.",
-			Request:     RollbackAppRequest{}, Accepted: true, Result: command.RollbackAppResponse{}, Errors: managed,
+			Request:     RollbackAppRequest{}, Accepted: true, Result: command.RollbackAppResponse{}, Errors: conflict,
 		},
 		{
 			Method: http.MethodGet, Path: "/api/v1/image/get-tags", Handler: h.GetImageTags, Auth: api.User,
@@ -109,7 +112,8 @@ func (h *Handler) Routes(api.Guards) []api.Route {
 		{
 			Method: http.MethodPost, Path: "/api/v1/app/rename-app", Handler: h.RenameApp, Auth: api.User,
 			Summary: "Rename an app", Tag: "apps",
-			Request: RenameAppRequest{}, Accepted: true, Result: command.RenameAppResponse{}, Errors: server,
+			Description: "Needs base as an edit with save-app does (409 without one); the result carries the new one.",
+			Request:     RenameAppRequest{}, Accepted: true, Result: command.RenameAppResponse{}, Errors: conflict,
 		},
 		{
 			Method: http.MethodPost, Path: "/api/v1/app/update-backups", Handler: h.UpdateBackups, Auth: api.User,

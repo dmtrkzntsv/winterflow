@@ -96,8 +96,7 @@ func TestDeployWritesTheOverrideFileLast(t *testing.T) {
 	if _, err := gitCommitAll(dir, "after deploy"); err != nil {
 		t.Fatal(err)
 	}
-	head, _ := gitHead(dir)
-	if gitTracked(dir, head, composeOverrideRel) {
+	if tracked(t, dir, composeOverrideRel) {
 		t.Fatal("the override file was committed")
 	}
 	// The manual-run helper passes it last too.

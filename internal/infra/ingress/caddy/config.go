@@ -85,9 +85,12 @@ type httpApp struct {
 }
 
 type httpServer struct {
-	Listen []string        `json:"listen"`
-	Routes []route         `json:"routes"`
-	Logs   *map[string]any `json:"logs,omitempty"` // presence toggles access logs
+	Listen []string `json:"listen"`
+	Routes []route  `json:"routes"`
+	// ListenerWrappers holds the listenerWatch, so a reload can wait until
+	// the configuration it replaced takes no more connections.
+	ListenerWrappers []map[string]any `json:"listener_wrappers"`
+	Logs             *map[string]any  `json:"logs,omitempty"` // presence toggles access logs
 	// Connection hygiene: slow-header and idle connections must not pile up
 	// on a small host. Durations are Caddy duration strings.
 	ReadHeaderTimeout string `json:"read_header_timeout,omitempty"`
@@ -399,6 +402,7 @@ func build(apps []AppIngress, regs []domains.Registration, opts Options) (built,
 	for _, srv := range []*httpServer{httpsServer, httpServerCfg} {
 		srv.ReadHeaderTimeout = "10s"
 		srv.IdleTimeout = "5m"
+		srv.ListenerWrappers = []map[string]any{{"wrapper": listenerWatchID}}
 		if len(trusted) > 0 {
 			srv.TrustedProxies = &ipSource{Source: "static", Ranges: trusted}
 			srv.ClientIPHeaders = clientIPHeaders

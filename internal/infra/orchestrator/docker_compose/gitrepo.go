@@ -12,11 +12,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-git/go-billy/v5/osfs"
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/cache"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/storage/filesystem"
 )
 
 // commitInfo is one entry of an app's git history, as reported to the API.
@@ -44,11 +47,12 @@ func gitEnsure(dir string) error {
 }
 
 // derivedArtifacts are the files a deploy derives in the app folder (some
-// hold plaintext secrets). They never belong in the app's history: the
-// .gitignore lists them, and every commit excludes them (neverCommitted)
-// whatever .gitignore says — a rollback restores an old .gitignore that may
-// not list them.
-var derivedArtifacts = []string{envSecretsRel, envSharedRel, envSharedSecretsRel, deployedRel, runRel, storageEnvRel, composeOverrideRel}
+// hold plaintext secrets) and the agent's own notes about the app. They never
+// belong in the app's history: the .gitignore lists them, and every commit
+// excludes them (neverCommitted) whatever .gitignore says — a rollback
+// restores an old .gitignore that may not list them.
+var derivedArtifacts = []string{envSecretsRel, envSharedRel, envSharedSecretsRel, deployedRel, runRel, storageEnvRel, composeOverrideRel,
+	lastSaveRel, baseRequiredRel}
 
 // tempArtifacts are the temp files of the agent's own atomic writes in
 // .winterflow/ (fsutil.WriteFile's config.json.tmp): a crash mid-write
@@ -135,6 +139,12 @@ func gitHead(dir string) (string, error) {
 		return "", err
 	}
 	return head.Hash().String(), nil
+}
+
+// noCommit reports whether err, from gitHead, says that the folder has
+// no repository or no commit yet, rather than that it could not be read.
+func noCommit(err error) bool {
+	return errors.Is(err, git.ErrRepositoryNotExists) || errors.Is(err, plumbing.ErrReferenceNotFound)
 }
 
 // gitLog returns the app's history, newest first.
@@ -263,7 +273,9 @@ func gitSourceLock(dir, hash string) (sourceLock, bool) {
 // What it changes is in undo, for the caller to take back. It does NOT commit:
 // the caller commits the restored tree so history stays linear.
 func gitRestore(dir, hash string, undo *saveUndo) error {
-	repo, err := git.PlainOpen(dir)
+	// Large files are read from the repository in pieces, never as a whole.
+	repo, err := git.Open(filesystem.NewStorageWithOptions(osfs.New(filepath.Join(dir, git.GitDirName)), cache.NewObjectLRUDefault(),
+		filesystem.Options{LargeObjectThreshold: 1 << 20}), osfs.New(dir))
 	if err != nil {
 		return err
 	}
@@ -307,12 +319,13 @@ func gitRestore(dir, hash string, undo *saveUndo) error {
 	if err := undo.own(configRel, gitignoreRel); err != nil {
 		return err
 	}
-	for _, name := range write {
+	var failed []error
+	for _, name := range write { // all, so that the error names each that fails
 		if err := writeCommitted(repo, name, then.files[name], undo); err != nil {
-			return err
+			failed = append(failed, err)
 		}
 	}
-	return nil
+	return errors.Join(failed...)
 }
 
 // committedAt reports whether the file name is as a commit has it. A file may

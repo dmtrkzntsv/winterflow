@@ -140,6 +140,9 @@ func openRegular(root *os.Root, rel string, flag int) (*os.File, fs.FileInfo, er
 	return f, info, err
 }
 
+// chown is a variable for the tests.
+var chown = (*os.File).Chown
+
 // ownAs gives the file or folder rel, made anew, the mode of the one it stands
 // for, and its owner as far as the agent may.
 func ownAs(root *os.Root, rel string, was fs.FileInfo) error {
@@ -151,7 +154,7 @@ func ownAs(root *os.Root, rel string, was fs.FileInfo) error {
 	if err := f.Chmod(was.Mode()); err != nil {
 		return err
 	}
-	if st, ok := was.Sys().(*syscall.Stat_t); ok && f.Chown(int(st.Uid), int(st.Gid)) == nil {
+	if st, ok := was.Sys().(*syscall.Stat_t); ok && chown(f, int(st.Uid), int(st.Gid)) == nil {
 		_ = f.Chmod(was.Mode()) // a change of owner can clear bits of it
 	}
 	return nil

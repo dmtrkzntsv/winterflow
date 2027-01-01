@@ -65,7 +65,7 @@ func TestListAppsJoinsStatus(t *testing.T) {
 	e.agent.on(command.TypeAppsList, func(json.RawMessage) reply {
 		return reply{Payload: command.ListAppsResponse{Apps: []model.App{
 			{ID: "app-1", Name: "web"}, {ID: "app-2", Name: "db"},
-		}}}
+		}, Unreadable: []string{"app-3"}}}
 	})
 	var out struct {
 		Apps []struct {
@@ -73,11 +73,15 @@ func TestListAppsJoinsStatus(t *testing.T) {
 			Name   string             `json:"name"`
 			Status *command.AppStatus `json:"status"`
 		} `json:"apps"`
-		Truncated bool `json:"truncated"`
+		Unreadable []string `json:"unreadable"`
+		Truncated  bool     `json:"truncated"`
 	}
 	ok(t, e.session(t, alice), "list_apps", map[string]any{"server_id": alice.serverID}, &out)
 	if len(out.Apps) != 2 || out.Truncated {
 		t.Fatalf("list_apps = %+v", out)
+	}
+	if len(out.Unreadable) != 1 || out.Unreadable[0] != "app-3" {
+		t.Fatalf("unreadable = %v, want the app the agent could not read", out.Unreadable)
 	}
 	if out.Apps[0].ID != "app-1" || out.Apps[0].Status == nil || out.Apps[0].Status.StatusCode != command.ContainerStatusActive {
 		t.Fatalf("app-1 = %+v, want its reported status", out.Apps[0])

@@ -15,12 +15,14 @@ import (
 // settings.json written at the defaults as the agent's first start does.
 func newTestRepo(t *testing.T) *Repository {
 	t.Helper()
-	return newTestRepoIn(t, t.TempDir())
+	t.Setenv("AGENT_DATA_DIR", t.TempDir())
+	t.Setenv("HUB_CERT_DIR", t.TempDir())
+	return newTestRepoIn(t)
 }
 
-func newTestRepoIn(t *testing.T, dataDir string) *Repository {
+// newTestRepoIn is newTestRepo in the folders the environment names.
+func newTestRepoIn(t *testing.T) *Repository {
 	t.Helper()
-	t.Setenv("AGENT_DATA_DIR", dataDir)
 	r := NewRepository(
 		config.NewServerConfig("standalone"),
 		logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"}),

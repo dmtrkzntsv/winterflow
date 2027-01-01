@@ -57,6 +57,9 @@ type Deps struct {
 	ServerDomainRepository port.ServerDomainRepository
 	// ServerStorageRepository indexes each server's storages (no secrets).
 	ServerStorageRepository port.ServerStorageRepository
+	// ServerLists keeps the three lists above in step with the agents; every
+	// usecase that changes one is given it.
+	ServerLists port.ServerLists
 	// ServerSettingsRepository mirrors each agent's settings file.
 	ServerSettingsRepository port.ServerSettingsRepository
 	// SharedVariableRepository stores org- and server-level shared variables.

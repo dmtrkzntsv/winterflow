@@ -37,6 +37,7 @@ func TestRoutes(t *testing.T) {
 		"vars.reloaded":    command.VarsReloadedPayload{},
 		"rollout":          model.RolloutView{},
 		"command_run":      model.CommandRunPayload{},
+		"app_list":         model.AppListPayload{},
 		"server_settings":  model.ServerSettingsPayload{},
 		"inbox":            model.InboxPayload{},
 		"cloudflare":       model.CloudflarePayload{},

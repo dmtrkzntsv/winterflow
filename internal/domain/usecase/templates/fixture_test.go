@@ -71,7 +71,7 @@ func (noStorages) ListForServer(context.Context, string) ([]model.StorageSummary
 }
 func (noStorages) Upsert(context.Context, string, model.StorageSummary) error { return nil }
 func (noStorages) Delete(context.Context, string, string) error               { return nil }
-func (noStorages) ReplaceForServer(context.Context, string, []model.StorageSummary) error {
+func (noStorages) ReplaceForServer(context.Context, string, []model.StorageSummary, []string) error {
 	return nil
 }
 

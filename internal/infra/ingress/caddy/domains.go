@@ -29,10 +29,14 @@ var ErrDomainListUnreadable = errors.New("The server's domain list can't be read
 // dir, register every hostname existing apps use as an exact registration —
 // auto where its ingress entry had ssl:true, off otherwise — so routing
 // keeps working under the coverage rule. Creating the dir makes it run once,
-// so an apps-data dir that can't be read skips seeding (nothing is created)
+// so an apps-data dir that can't be read, or whose disk is not there, skips seeding (nothing is created)
 // and the next start retries, rather than seeding nothing for good.
 func (m *Manager) seedDomains() {
 	if m.domains.Exists() {
+		return
+	}
+	if m.appsLost() {
+		m.log.Warn("ingress: the apps folder is missing, domain registrations not seeded (retried on the next start)")
 		return
 	}
 	apps, warnings, _, err := m.readApps()
@@ -117,6 +121,20 @@ func (m *Manager) ListDomains(context.Context) ([]command.Domain, error) {
 	if err != nil {
 		return nil, err
 	}
+	return m.describeAll(regs), nil
+}
+
+// ListDomainsPartial is ListDomains that also names the registrations that
+// could not be read.
+func (m *Manager) ListDomainsPartial(context.Context) ([]command.Domain, []string, error) {
+	regs, unreadable, err := m.domains.ListPartial()
+	if err != nil {
+		return nil, nil, err
+	}
+	return m.describeAll(regs), unreadable, nil
+}
+
+func (m *Manager) describeAll(regs []domains.Registration) []command.Domain {
 	apps, _, _, err := m.readApps()
 	if err != nil {
 		m.log.Warn("ingress: list domains: apps-data unreadable, the apps using each domain are not named", "error", err)
@@ -126,7 +144,7 @@ func (m *Manager) ListDomains(context.Context) ([]command.Domain, error) {
 	for _, r := range regs {
 		out = append(out, describe(r, users[r.Name]))
 	}
-	return out, nil
+	return out
 }
 
 // CreateDomain registers (or replaces) a name. In certificate mode the key
@@ -215,6 +233,9 @@ func (m *Manager) DeleteDomain(_ context.Context, name string) error {
 	d, err := m.readForChange(name)
 	if err != nil {
 		return err
+	}
+	if m.appsLost() {
+		return ErrDomainListUnreadable
 	}
 	if len(d.warnings) > 0 {
 		return fmt.Errorf("cannot remove %s: the apps using it can't be checked: %s", name, strings.Join(d.warnings, "; "))

@@ -289,7 +289,7 @@ func TestRunsDeletedWithApp(t *testing.T) {
 		r, _, apps := seed(t)
 		sync := func(reported ...model.App) {
 			t.Helper()
-			if err := apps.SyncApps(dbtest.Ctx(t), srv1, reported); err != nil {
+			if err := apps.SyncApps(dbtest.Ctx(t), srv1, reported, nil); err != nil {
 				t.Fatal(err)
 			}
 		}

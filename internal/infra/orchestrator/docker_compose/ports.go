@@ -65,19 +65,16 @@ func pinnedOnly(ports map[string]model.PortAllocation) map[string]model.PortAllo
 // loadPortIndexLocked builds the index of every app's host ports from the
 // committed config.json files, once per process (file reads, no exec).
 // The caller holds portMu.
-func (r *Repository) loadPortIndexLocked() {
+func (r *Repository) loadPortIndexLocked() error {
 	if r.portIndex != nil {
-		return
+		return nil
+	}
+	entries, err := r.appFolders()
+	if err != nil {
+		return err // no index: one without the apps would be kept for good
 	}
 	r.portIndex = map[int]portOwner{}
-	entries, err := os.ReadDir(r.cfg.GetAppsDataDir())
-	if err != nil {
-		return // no apps yet; an unreadable folder leaves the probe as the guard
-	}
 	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
 		ports, err := r.readPorts(filepath.Join(r.cfg.GetAppsDataDir(), e.Name()))
 		if err != nil {
 			r.log.Warn("read app ports", "app_id", e.Name(), "error", err)
@@ -92,6 +89,7 @@ func (r *Repository) loadPortIndexLocked() {
 			r.portIndex[p.Host] = portOwner{appID: e.Name(), entry: id}
 		}
 	}
+	return nil
 }
 
 // ensurePortIndex builds the port index if it isn't yet. Every mutator
@@ -101,7 +99,7 @@ func (r *Repository) loadPortIndexLocked() {
 func (r *Repository) ensurePortIndex() {
 	r.portMu.Lock()
 	defer r.portMu.Unlock()
-	r.loadPortIndexLocked()
+	_ = r.loadPortIndexLocked() // syncPorts answers the error
 }
 
 // syncPorts gives every expose entry of the app in dir its host port and
@@ -120,7 +118,9 @@ func (r *Repository) ensurePortIndex() {
 func (r *Repository) syncPorts(appID, dir string, entries []xwinterflow.Expose, prev, pins map[string]model.PortAllocation) error {
 	r.portMu.Lock()
 	defer r.portMu.Unlock()
-	r.loadPortIndexLocked()
+	if err := r.loadPortIndexLocked(); err != nil {
+		return err
+	}
 	owned := func(host int) bool { o, ok := r.portIndex[host]; return ok && o.appID == appID }
 	holder := func(host int) (string, bool) { o, ok := r.portIndex[host]; return o.appID, ok && o.appID != appID }
 	next := map[string]model.PortAllocation{}
@@ -241,6 +241,31 @@ func (r *Repository) forgetPorts(appID string) {
 	}
 }
 
+// reindexPorts has the index follow the app's config in dir again, after a
+// change that was undone. A port another app took meanwhile stays that app's.
+func (r *Repository) reindexPorts(appID, dir string) {
+	r.portMu.Lock()
+	defer r.portMu.Unlock()
+	if r.portIndex == nil {
+		return // read from the configs when it is needed
+	}
+	ports, err := r.readPorts(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		r.log.Warn("undo a refused change: read ports", "app_id", appID, "error", err)
+		return
+	}
+	for host, o := range r.portIndex {
+		if o.appID == appID {
+			delete(r.portIndex, host)
+		}
+	}
+	for id, p := range ports {
+		if _, taken := r.portIndex[p.Host]; !taken {
+			r.portIndex[p.Host] = portOwner{appID: appID, entry: id}
+		}
+	}
+}
+
 // probeListen reports whether port is free on bind by listening there for
 // a moment: a program or a container's docker-proxy already holding it
 // makes it fail.
@@ -271,31 +296,6 @@ func (r *Repository) applyExpose(appID, dir string, config []byte, spec xwinterf
 		return err
 	}
 	return r.syncPorts(appID, dir, spec.Expose, prev, pins)
-}
-
-// reindexPorts puts an app's ports in the index back to those of its
-// config.json, after a change that was undone.
-func (r *Repository) reindexPorts(appID, dir string) {
-	r.portMu.Lock()
-	defer r.portMu.Unlock()
-	if r.portIndex == nil {
-		return // read from the configs when it is needed
-	}
-	ports, err := r.readPorts(dir)
-	if err != nil {
-		r.log.Warn("undo a refused change: read ports", "app_id", appID, "error", err)
-		return
-	}
-	for host, o := range r.portIndex {
-		if o.appID == appID {
-			delete(r.portIndex, host)
-		}
-	}
-	for id, p := range ports {
-		if _, taken := r.portIndex[p.Host]; !taken {
-			r.portIndex[p.Host] = portOwner{appID: appID, entry: id}
-		}
-	}
 }
 
 // restorePorts re-syncs the ports of a revision a rollback just restored

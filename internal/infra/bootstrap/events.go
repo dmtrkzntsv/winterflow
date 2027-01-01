@@ -154,6 +154,9 @@ type eventSink struct {
 	// runs, when set, stores the command runs agents publish and reads an
 	// agent's history when a report shows one was missed.
 	runs runsEvents
+	// lists, when set, reads an agent's lists again when a report says they
+	// changed.
+	lists listEvents
 	// settings, when set, keeps the API's copy of each agent's settings
 	// current from the agent.settings events and the registrations.
 	settings settingsEvents
@@ -236,6 +239,12 @@ type tunnelEvents interface {
 type runsEvents interface {
 	event(ctx context.Context, serverID string, ev command.ExecRunEvent)
 	report(serverID string, rev *command.RunsRev)
+}
+
+// listEvents is the list hook of the event sink (listSync). It must not wait
+// for an agent or the database.
+type listEvents interface {
+	report(serverID string, rev *command.IndexRev)
 }
 
 // alertObserver is the alert evaluator as the event sink drives it
@@ -344,6 +353,9 @@ func (s *eventSink) handle(ctx context.Context, ev bus.EventMessage) {
 		}
 		if s.runs != nil {
 			s.runs.report(ev.ServerID, body.RunsRev)
+		}
+		if s.lists != nil {
+			s.lists.report(ev.ServerID, body.IndexRev)
 		}
 		var changed bool
 		changed, transition = s.cache.SetAppStatus(ev.ServerID, body.Apps, body.VarsRevision, now)
@@ -521,7 +533,7 @@ func (s *eventSink) sweep(ctx context.Context, cache *status.Cache, now time.Tim
 // liveness, capabilities, status), updating the in-memory status cache and the
 // DB, and pushing transitions over SSE. It also runs the expiry sweeper. It is
 // the API's consumer of events:<region>.
-func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, serverRepo port.ServerRepository, nm port.NotificationManager, cfg *config.ServerConfig, log *logger.Logger, indexSync serverSync, vars varsDriver, ms metricsStore, latest *metrics.LatestStore, alerts alertObserver, runs runsEvents, settings settingsEvents, tunnels tunnelEvents) {
+func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, serverRepo port.ServerRepository, nm port.NotificationManager, cfg *config.ServerConfig, log *logger.Logger, indexSync serverSync, vars varsDriver, ms metricsStore, latest *metrics.LatestStore, alerts alertObserver, runs runsEvents, lists listEvents, settings settingsEvents, tunnels tunnelEvents) {
 	sink := &eventSink{
 		cache:    cache,
 		store:    serverRepo,
@@ -532,6 +544,7 @@ func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, 
 		latest:   latest,
 		alerts:   alerts,
 		runs:     runs,
+		lists:    lists,
 		settings: settings,
 		tunnels:  tunnels,
 	}

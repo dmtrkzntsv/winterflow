@@ -361,9 +361,17 @@ func TestFetchGoesToTheAddressOfTheApp(t *testing.T) {
 func TestRollbackKeepsAbsoluteLinks(t *testing.T) {
 	t.Run("absolute data folder", func(t *testing.T) { rollbackKeepsAbsoluteLinks(t, newTestRepo(t)) })
 	t.Run("relative data folder", func(t *testing.T) {
-		t.Chdir(t.TempDir())
-		rollbackKeepsAbsoluteLinks(t, newTestRepoIn(t, "data"))
+		rollbackKeepsAbsoluteLinks(t, relativeTestRepo(t))
 	})
+}
+
+// relativeTestRepo is newTestRepo with a data folder given as a relative path.
+func relativeTestRepo(t *testing.T) *Repository {
+	t.Helper()
+	t.Chdir(t.TempDir())
+	t.Setenv("AGENT_DATA_DIR", "data")
+	t.Setenv("HUB_CERT_DIR", t.TempDir())
+	return newTestRepoIn(t)
 }
 
 func rollbackKeepsAbsoluteLinks(t *testing.T, r *Repository) {
@@ -552,8 +560,7 @@ func TestRefusedSourceHasNothingToPutBack(t *testing.T) {
 // A save writes through an absolute link inside the folder also when the data
 // folder is given as a relative path.
 func TestSaveThroughAnAbsoluteLinkInARelativeDataFolder(t *testing.T) {
-	t.Chdir(t.TempDir())
-	r := newTestRepoIn(t, "data")
+	r := relativeTestRepo(t)
 	files := map[string]string{"compose.yml": plainCompose, "run.sh": "one"}
 	if _, err := r.saveWithoutDeploy(plainPayload(files)); err != nil {
 		t.Fatal(err)

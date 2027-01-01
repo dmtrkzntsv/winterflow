@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -31,6 +32,7 @@ type (
 
 	presenceRow   = sqlitegen.ListAppPresenceRow
 	missingParams = sqlitegen.MarkAppMissingParams
+	unhideParams  = sqlitegen.UnhideAppParams
 	holderParams  = sqlitegen.GetMissingAppServerParams
 )
 
@@ -41,8 +43,10 @@ const missingKept = 30 * 24 * time.Hour
 
 type querier interface {
 	ListAppsByServer(ctx context.Context, db backend.DBTX, serverID string) ([]appRow, error)
+	LockServerForRuns(ctx context.Context, db backend.DBTX, serverID string) (string, error)
 	ListAppPresence(ctx context.Context, db backend.DBTX, serverID string) ([]presenceRow, error)
 	MarkAppMissing(ctx context.Context, db backend.DBTX, p missingParams) error
+	UnhideApp(ctx context.Context, db backend.DBTX, p unhideParams) error
 	GetMissingAppServer(ctx context.Context, db backend.DBTX, p holderParams) (string, error)
 	GetApp(ctx context.Context, db backend.DBTX, appID string) (appRow, error)
 	GetAppServer(ctx context.Context, db backend.DBTX, appID string) (string, error)
@@ -66,6 +70,11 @@ type Repo struct {
 	// uuidIDs: ids are compared as uuid (Postgres).
 	uuidIDs bool
 	now     func() time.Time
+
+	// leftOut are the ids of each server's latest list that are not stored
+	// (storable), so that each is logged once.
+	leftMu  sync.Mutex
+	leftOut map[string]map[string]bool
 }
 
 var _ port.AppRepository = (*Repo)(nil)
@@ -101,6 +110,9 @@ func (r *Repo) GetApps(ctx context.Context, serverID string) ([]model.App, error
 
 // GetApp returns one app; model.ErrAppNotFound when there is none.
 func (r *Repo) GetApp(ctx context.Context, appID string) (model.App, error) {
+	if !r.validID(appID) {
+		return model.App{}, model.ErrAppNotFound
+	}
 	row, err := r.q.GetApp(ctx, r.tx.Querier(ctx), appID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -114,6 +126,9 @@ func (r *Repo) GetApp(ctx context.Context, appID string) (model.App, error) {
 // AppServer returns the server that has the app, one its agent no longer
 // reports included; model.ErrAppNotFound when there is none.
 func (r *Repo) AppServer(ctx context.Context, appID string) (string, error) {
+	if !r.validID(appID) {
+		return "", model.ErrAppNotFound
+	}
 	serverID, err := r.q.GetAppServer(ctx, r.tx.Querier(ctx), appID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", model.ErrAppNotFound
@@ -133,7 +148,7 @@ func (r *Repo) SaveApp(ctx context.Context, a model.App) error {
 // the app has moved here. Any other row of another server stays as it is.
 func (r *Repo) upsertApp(ctx context.Context, a model.App) error {
 	q := r.tx.Querier(ctx)
-	n, err := r.q.UpsertApp(ctx, q, upsertFor(a))
+	n, err := r.q.UpsertApp(ctx, q, r.upsertFor(a))
 	if err != nil || n > 0 {
 		return err
 	}
@@ -148,7 +163,7 @@ func (r *Repo) upsertApp(ctx context.Context, a model.App) error {
 	if _, err := r.deleteApp(ctx, holder, a.ID); err != nil {
 		return err
 	}
-	_, err = r.q.UpsertApp(ctx, q, upsertFor(a))
+	_, err = r.q.UpsertApp(ctx, q, r.upsertFor(a))
 	return err
 }
 
@@ -223,13 +238,31 @@ func (r *Repo) RenameApp(ctx context.Context, serverID, appID, name string) erro
 // transaction. A missing app is hidden from every reader with its history
 // kept; it is deleted once it has been missing for missingKept. Its alert
 // states go at once (again at each sync, since an evaluator may have fired
-// one meanwhile): nothing would resolve them.
-func (r *Repo) SyncApps(ctx context.Context, serverID string, apps []model.App) error {
+// one meanwhile): nothing would resolve them. An app in keep is there but
+// could not be read: its row stays as it is, and is shown again if it was
+// hidden. One whose id can't be stored is left out (storable). Nothing
+// happens when there is no such server.
+func (r *Repo) SyncApps(ctx context.Context, serverID string, apps []model.App, keep []string) error {
+	if !r.validID(serverID) {
+		return nil
+	}
+	apps = r.storable(serverID, apps)
 	return r.tx.WithTx(ctx, func(ctx context.Context) error {
-		keep := make(map[string]model.App, len(apps))
+		// The server's row before its apps', the order its deletion locks
+		// them in, so the two never deadlock.
+		if _, err := r.q.LockServerForRuns(ctx, r.tx.Querier(ctx), serverID); errors.Is(err, sql.ErrNoRows) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		reported := make(map[string]model.App, len(apps))
 		for _, a := range apps {
 			a.ServerID = serverID
-			keep[a.ID] = a
+			reported[a.ID] = a
+		}
+		unread := make(map[string]bool, len(keep))
+		for _, id := range keep {
+			unread[id] = true
 		}
 		stored, err := r.q.ListAppPresence(ctx, r.tx.Querier(ctx), serverID)
 		if err != nil {
@@ -237,13 +270,13 @@ func (r *Repo) SyncApps(ctx context.Context, serverID string, apps []model.App) 
 		}
 		// One pass in app id order: apps rows are locked in that order, as
 		// the run history's writes lock them, so the two never deadlock.
-		ids := make([]string, 0, len(keep)+len(stored))
-		for id := range keep {
+		ids := make([]string, 0, len(reported)+len(stored))
+		for id := range reported {
 			ids = append(ids, id)
 		}
 		missing := make(map[string]*types.DateTime, len(stored))
 		for _, row := range stored {
-			if _, ok := keep[row.AppID]; !ok {
+			if _, ok := reported[row.AppID]; !ok {
 				ids = append(ids, row.AppID)
 				missing[row.AppID] = row.MissingSince
 			}
@@ -251,8 +284,17 @@ func (r *Repo) SyncApps(ctx context.Context, serverID string, apps []model.App) 
 		now := r.now()
 		sort.Strings(ids)
 		for _, id := range ids {
-			if a, ok := keep[id]; ok {
+			if a, ok := reported[id]; ok {
 				if err := r.upsertApp(ctx, a); err != nil {
+					return err
+				}
+				continue
+			}
+			if unread[id] {
+				if missing[id] == nil {
+					continue
+				}
+				if err := r.q.UnhideApp(ctx, r.tx.Querier(ctx), unhideParams{ServerID: serverID, AppID: id}); err != nil {
 					return err
 				}
 				continue
@@ -271,6 +313,42 @@ func (r *Repo) SyncApps(ctx context.Context, serverID string, apps []model.App) 
 	})
 }
 
+// storable is a server's reported apps without those whose id can't be stored:
+// any folder in the agent's apps folder is an app to it, also a copy made by
+// hand, while on Postgres an app id is a uuid. Each is logged once for as long
+// as it is reported.
+func (r *Repo) storable(serverID string, apps []model.App) []model.App {
+	if !r.uuidIDs {
+		return apps
+	}
+	out := make([]model.App, 0, len(apps))
+	left := map[string]bool{}
+	for _, a := range apps {
+		if r.validID(a.ID) {
+			out = append(out, a)
+		} else {
+			left[a.ID] = true
+		}
+	}
+	r.leftMu.Lock()
+	defer r.leftMu.Unlock()
+	for id := range left {
+		if !r.leftOut[serverID][id] {
+			r.log.Warn("apps: an app whose id is not a UUID can't be stored and is left out; is its folder a copy of an app's?",
+				"server_id", serverID, "app_id", id)
+		}
+	}
+	if len(left) == 0 {
+		delete(r.leftOut, serverID)
+		return out
+	}
+	if r.leftOut == nil {
+		r.leftOut = map[string]map[string]bool{}
+	}
+	r.leftOut[serverID] = left
+	return out
+}
+
 // markMissing hides an app (one already missing keeps its time) and drops
 // its alert states; ctx must carry the caller's transaction.
 func (r *Repo) markMissing(ctx context.Context, serverID, appID string, now time.Time) error {
@@ -283,8 +361,9 @@ func (r *Repo) markMissing(ctx context.Context, serverID, appID string, now time
 }
 
 // upsertFor maps an app to its row: a zero CreatedAt becomes now, an empty
-// TemplateID NULL.
-func upsertFor(a model.App) upsertParams {
+// TemplateID, or one that can't be stored (it is in a file of the agent's),
+// NULL.
+func (r *Repo) upsertFor(a model.App) upsertParams {
 	p := upsertParams{
 		AppID:     a.ID,
 		ServerID:  a.ServerID,
@@ -297,7 +376,7 @@ func upsertFor(a model.App) upsertParams {
 	if a.CreatedAt.IsZero() {
 		p.CreatedAt = types.NewDateTime()
 	}
-	if a.TemplateID != "" {
+	if a.TemplateID != "" && r.validID(a.TemplateID) {
 		id := a.TemplateID
 		p.TemplateID = &id
 	}

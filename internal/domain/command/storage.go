@@ -27,13 +27,18 @@ func (i StorageInfo) Summary() model.StorageSummary {
 
 // ListStoragesRequest lists the storages. RegistryOnly skips finding the
 // apps that use each one (a read of every app's compose files): the API's
-// index sync needs the registry alone.
+// index sync needs the registry alone. Partial is ListDomainsRequest's.
 type ListStoragesRequest struct {
 	RegistryOnly bool `json:"registry_only,omitempty"`
+	Partial      bool `json:"partial,omitempty"`
 }
 
 type ListStoragesResponse struct {
 	Storages []StorageInfo `json:"storages"`
+	// Unreadable is ListDomainsResponse's.
+	Unreadable []string `json:"unreadable,omitempty"`
+	// IndexRev is the lists' revision from before this one was read.
+	IndexRev *IndexRev `json:"index_rev,omitempty"`
 }
 
 // TestStorageRequest checks a storage without saving it: the agent writes and

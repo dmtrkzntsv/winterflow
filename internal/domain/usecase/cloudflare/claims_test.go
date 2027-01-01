@@ -84,14 +84,14 @@ func TestFailedCreateGivesTheAddressUp(t *testing.T) {
 	e.connect()
 	gone := "00000000-0000-7000-8000-00000000eeee"
 	e.must(e.uc.ClaimTunnel(e.ctx(), srv1, gone, []string{blog}))
-	e.must(e.uc.EndGraceTunnel(e.ctx(), srv1, gone, nil))
+	e.must(e.uc.EndGraceTunnel(e.ctx(), srv1, gone, nil, time.Time{}))
 	refusedWith(t, e.uc.CheckTunnel(e.ctx(), srv1, appA, []string{blog}), "could not be created", "in a minute")
 	e.uc.OnState(e.ctx(), srv1, report(1))
 	e.must(e.uc.CheckTunnel(e.ctx(), srv1, appA, []string{blog}))
 
 	// One that was saved and only failed to start is in the report.
 	e.must(e.uc.ClaimTunnel(e.ctx(), srv1, appA, []string{blog}))
-	e.must(e.uc.EndGraceTunnel(e.ctx(), srv1, appA, nil))
+	e.must(e.uc.EndGraceTunnel(e.ctx(), srv1, appA, nil, time.Time{}))
 	e.uc.OnState(e.ctx(), srv1, report(2, publishes(appA, to(blog, 20001))))
 	if h := e.claims(org1)[blog]; h.AppID != appA || h.Port != 20001 || h.Removing {
 		t.Fatalf("claim = %+v", h)
@@ -134,7 +134,7 @@ func TestSpellingOfAHostnameDoesNotMatter(t *testing.T) {
 	if h := e.claims(org1)[blog]; h.Port != 20001 {
 		t.Fatalf("claim = %+v", h)
 	}
-	e.must(e.uc.EndGraceTunnel(e.ctx(), srv1, appA, []string{typed}))
+	e.must(e.uc.EndGraceTunnel(e.ctx(), srv1, appA, []string{typed}, time.Time{}))
 	e.uc.OnState(e.ctx(), srv1, report(2, publishes(appA)))
 	if h := e.claims(org1)[blog]; h.Removing {
 		t.Fatal("a kept hostname lost its grace")
@@ -154,10 +154,10 @@ func TestClaimAllOrNone(t *testing.T) {
 
 func TestEndGraceTunnel(t *testing.T) {
 	e := newEnv(t)
-	e.must(e.uc.EndGraceTunnel(e.ctx(), srv1, appA, nil)) // nothing was ever published
+	e.must(e.uc.EndGraceTunnel(e.ctx(), srv1, appA, nil, time.Time{})) // nothing was ever published
 	e.must(e.uc.ClaimTunnel(e.ctx(), srv1, appA, []string{blog, shop}))
 	e.uc.OnState(e.ctx(), srv1, report(1, publishes(appA, to(blog, 20001), to(shop, 20002))))
-	e.must(e.uc.EndGraceTunnel(e.ctx(), srv1, appA, []string{blog}))
+	e.must(e.uc.EndGraceTunnel(e.ctx(), srv1, appA, []string{blog}, time.Time{}))
 	e.uc.OnState(e.ctx(), srv1, report(2, publishes(appA)))
 	if got := e.claims(org1); got[blog].Removing || !got[shop].Removing {
 		t.Fatalf("claims = %+v", got)
@@ -296,8 +296,10 @@ func TestReleaseOfFailedSave(t *testing.T) {
 	refusedWith(t, e.uc.Release(e.ctx(), org1, blog), "still on its server")
 }
 
-// A save's claims and the end of the dropped names' grace are one step.
-func TestRefusedClaimEndsNoGrace(t *testing.T) {
+// Claiming ends no grace, whether it is refused or not: the save may still be
+// refused, and then its app keeps every address. EndGraceTunnel, after the
+// save, does.
+func TestClaimEndsNoGrace(t *testing.T) {
 	e := newEnv(t)
 	e.must(e.uc.ClaimTunnel(e.ctx(), srv3, appB, []string{shop}))
 	e.must(e.uc.ClaimTunnel(e.ctx(), srv1, appA, []string{blog}))
@@ -305,18 +307,19 @@ func TestRefusedClaimEndsNoGrace(t *testing.T) {
 	refusedWith(t, e.uc.ClaimTunnel(e.ctx(), srv1, appA, []string{shop}), `"Shop"`) // blog left out
 	e.uc.OnState(e.ctx(), srv1, report(2, publishes(appA)))
 	if e.claims(org1)[blog].Removing {
-		t.Fatal("the refused save ended the grace")
+		t.Fatal("the refused claim ended the grace")
 	}
 	e.must(e.uc.ClaimTunnel(e.ctx(), srv1, appA, []string{"new.example.com"}))
-	e.uc.OnState(e.ctx(), srv1, report(3, publishes(appA, to("new.example.com", 20002))))
-	if !e.claims(org1)[blog].Removing {
-		t.Fatal("the save did not end the grace")
-	}
-	// So does one without any.
 	e.must(e.uc.ClaimTunnel(e.ctx(), srv1, appA, nil))
-	e.uc.OnState(e.ctx(), srv1, report(4, publishes(appA)))
-	if !e.claims(org1)["new.example.com"].Removing {
-		t.Fatal("a save without hostnames did not end the grace")
+	e.uc.OnState(e.ctx(), srv1, report(3, publishes(appA, to("new.example.com", 20002))))
+	if e.claims(org1)[blog].Removing {
+		t.Fatal("the claim ended the grace")
+	}
+	// The save went through: the next report without blog removes it.
+	e.must(e.uc.EndGraceTunnel(e.ctx(), srv1, appA, []string{"new.example.com"}, time.Time{}))
+	e.uc.OnState(e.ctx(), srv1, report(4, publishes(appA, to("new.example.com", 20002))))
+	if c := e.claims(org1); !c[blog].Removing || c["new.example.com"].Removing {
+		t.Fatalf("after the save: %+v", c)
 	}
 }
 
@@ -439,7 +442,7 @@ func TestClaimedBy(t *testing.T) {
 	want("reported", AppClaim{Hostname: blog, Served: true})
 
 	// A save without it: the user moved it off, whatever the last report says.
-	e.must(e.uc.ClaimTunnel(e.ctx(), srv1, appA, nil))
+	e.must(e.uc.EndGraceTunnel(e.ctx(), srv1, appA, nil, time.Time{}))
 	want("given up")
 	state(2)
 	want("being removed")
@@ -447,7 +450,7 @@ func TestClaimedBy(t *testing.T) {
 	// A rollback ends the grace of every claim, also of one the app keeps.
 	e.must(e.uc.ClaimTunnel(e.ctx(), srv1, appA, []string{blog}))
 	state(3, to(blog, 20001))
-	e.must(e.uc.EndGraceTunnel(e.ctx(), srv1, appA, nil))
+	e.must(e.uc.EndGraceTunnel(e.ctx(), srv1, appA, nil, time.Time{}))
 	state(4, to(blog, 20001))
 	want("kept through a rollback", AppClaim{Hostname: blog, Served: true})
 }

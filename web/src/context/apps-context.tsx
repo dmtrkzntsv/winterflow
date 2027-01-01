@@ -39,6 +39,7 @@ import {
   type AppDetailPayload,
   type AppRevisions,
   type DeleteAppResult,
+  type SaveAppBody,
   type ControlAction,
 } from "./apps-context-base";
 
@@ -123,6 +124,9 @@ export function AppsProvider({ children }: { children: ReactNode }) {
   // request_ids dispatched by this provider that should trigger a re-read of
   // the apps list when their result arrives over SSE.
   const pendingRefs = useRef<Set<string>>(new Set());
+  // Reads of the list overlap (a command's result and a notice come close
+  // together): the answer to an earlier read never replaces a later one's.
+  const listReads = useRef({ started: 0, shown: 0 });
 
   useEffect(() => {
     mounted.current = true;
@@ -189,8 +193,9 @@ export function AppsProvider({ children }: { children: ReactNode }) {
 
   // loadApps reads the DB-backed list synchronously (no agent hop). A failed
   // read keeps the last list of the same server and sets error: emptying it
-  // would close an open app's page, with its unsaved edits.
-  const loadApps = useCallback(async (): Promise<App[]> => {
+  // would close an open app's page, with its unsaved edits. A quiet read (a
+  // notice, nobody asked) shows neither a loading state nor an error.
+  const loadApps = useCallback(async ({ quiet = false } = {}): Promise<App[]> => {
     if (!isAuthenticated || !activeServerId) {
       if (mounted.current) {
         setApps([]);
@@ -199,7 +204,8 @@ export function AppsProvider({ children }: { children: ReactNode }) {
       }
       return [];
     }
-    if (mounted.current) {
+    const read = ++listReads.current.started;
+    if (mounted.current && !quiet) {
       setLoading(true);
       setError(null);
     }
@@ -214,16 +220,20 @@ export function AppsProvider({ children }: { children: ReactNode }) {
       const result = (await res.json()) as GetAppsResponse;
       if (!mounted.current) return [];
       const list = (result.data?.apps ?? []).map(toApp);
-      setApps(list);
+      if (read > listReads.current.shown) {
+        listReads.current.shown = read;
+        setApps(list);
+        setError(null);
+      }
       return list;
     } catch (e) {
       // A read of the server left meanwhile says nothing about this one.
-      if (!mounted.current || currentServer.current !== activeServerId) return [];
+      if (quiet || !mounted.current || currentServer.current !== activeServerId) return [];
       setApps((prev) => (prev.some((a) => a.serverId !== activeServerId) ? [] : prev));
       setError(e instanceof Error ? e.message : "Failed to load apps");
       return [];
     } finally {
-      if (mounted.current) setLoading(false);
+      if (mounted.current && !quiet) setLoading(false);
     }
   }, [isAuthenticated, activeServerId]);
 
@@ -293,19 +303,33 @@ export function AppsProvider({ children }: { children: ReactNode }) {
     void loadStatus();
   }, [loadStatus, connected]);
 
-  // reconcile is refresh that waits: the agent's list synced into the
-  // catalog, then read again (with the status).
+  // reconcile is refresh that waits for the agent's answer, then reads the
+  // catalog again (with the status). The API may store the agent's lists only
+  // after the answer (then an app_list notice follows), so the answer's apps the
+  // catalog doesn't have yet are added.
   const reconcile = useCallback(async (): Promise<App[]> => {
     if (!activeServerId) throw new Error("No active server");
-    await dispatchCommand(
+    const answer = (await dispatchCommand(
       waitFor,
       `${base}/api/v1/app/refresh-apps?server_id=${encodeURIComponent(activeServerId)}`,
       { method: "POST" },
       { refOptional: true },
-    );
+    )) as { apps?: AppResponse[] | null } | undefined;
     const [list] = await Promise.all([loadApps(), loadStatus()]);
-    return list;
+    const stored = new Set(list.map((a) => a.id));
+    const extra = (answer?.apps ?? []).filter((a) => !stored.has(a.id));
+    return [...list, ...extra.map((a) => toApp({ ...a, server_id: activeServerId }))];
   }, [activeServerId, waitFor, loadApps, loadStatus]);
+
+  // The API stored the server's lists anew: read them without a loading
+  // state.
+  useEffect(() => {
+    return subscribe((n) => {
+      if (n.type !== "app_list") return;
+      const p = n.payload as { server_id?: string } | undefined;
+      if (p?.server_id && p.server_id === activeServerId) void loadApps({ quiet: true });
+    });
+  }, [subscribe, activeServerId, loadApps]);
 
   // Re-read the apps list when a dispatched command's result arrives over SSE.
   // The backend persists/reconciles the DB before publishing, so a plain
@@ -315,9 +339,10 @@ export function AppsProvider({ children }: { children: ReactNode }) {
       if (n.type !== "operation_result") return;
       if (!n.ref || !pendingRefs.current.has(n.ref)) return;
       pendingRefs.current.delete(n.ref);
-      // A create that outlived its wait gives its name back once the list
-      // is read again (its app listed when it went through), and how it
-      // ended reaches a create form, or the shell's toast.
+      // A create that outlived its wait gives its name back with its result,
+      // once the list is read again, and how it ended reaches a create form,
+      // or the shell's toast. Its app may be listed long before (an app_list
+      // notice follows the agent's commit, ahead of the deploy).
       const ref = n.ref;
       const failed = !!n.status;
       void loadApps().then((list) =>
@@ -352,7 +377,7 @@ export function AppsProvider({ children }: { children: ReactNode }) {
   // dispatchAndWait POSTs a fire-and-forward command, awaits its SSE result
   // by request_id, refreshes the list and status, and returns the refreshed
   // list together with the result payload. A command that outlives the wait
-  // still re-reads the list when its result arrives (a slow create appears).
+  // still re-reads the list when its result arrives (a slow create ends).
   const dispatchAndWait = useCallback(
     async (
       path: string,
@@ -433,13 +458,15 @@ export function AppsProvider({ children }: { children: ReactNode }) {
   );
 
   const rename = useCallback(
-    async (appId: string, name: string) => {
-      await dispatchAndWait("rename-app", { app_id: appId, name });
+    async (appId: string, name: string, from?: string) => {
       // A rename is a commit (the name is in the app's config) the version
       // it is listed under may not show: a kept read would save the old
-      // name back.
+      // name back. Without an answer it may have gone through too.
+      const { payload } = await dispatchAndWait("rename-app", { app_id: appId, name, base: from || undefined }).finally(() =>
+        forgetAppDetail(appId),
+      );
       forgetRevisions(appId);
-      forgetAppDetail(appId);
+      return (payload as { base?: string } | undefined)?.base ?? "";
     },
     [dispatchAndWait],
   );
@@ -581,14 +608,8 @@ export function AppsProvider({ children }: { children: ReactNode }) {
   // saveApp dispatches app.save with the full payload (an upsert: app.id
   // present = edit, absent = create) and awaits its result.
   const saveApp = useCallback(
-    async (body: {
-      draft?: boolean;
-      source?: unknown;
-      app: Record<string, unknown>;
-      config: unknown;
-      files: { name: string; content: string; encrypted: boolean }[];
-      variables: { name: string; content: string; encrypted: boolean }[];
-    }, opts: { timeoutMs?: number } = {}) => {
+    async (body: SaveAppBody, opts: { timeoutMs?: number } = {}) => {
+      const appId = typeof body.app.id === "string" ? body.app.id : "";
       const { list } = await dispatchAndWait(
         "save-app",
         {
@@ -598,16 +619,23 @@ export function AppsProvider({ children }: { children: ReactNode }) {
           variables: body.variables,
           ...(body.source ? { source: body.source } : {}),
           ...(body.draft ? { draft: true } : {}),
+          base: body.base,
+          save_id: body.save_id,
+          after: body.after,
+          new_app_id: body.new_app_id,
         },
         { failure: SaveFailedError, timeoutMs: opts.timeoutMs },
-      );
-      if (typeof body.app.id === "string") {
+      ).finally(() => {
         // The app changed, and the version it is listed under may not have
-        // moved (the API stores none after a save): drop what was kept of it.
-        forgetRevisions(body.app.id);
-        forgetAppDetail(body.app.id);
+        // moved (the API stores none after a save): drop the read kept of
+        // it. A failed save may have changed it, and one refused as outdated
+        // says the read is.
+        if (appId) forgetAppDetail(appId);
+      });
+      if (appId) {
+        forgetRevisions(appId);
         // A deploy went through: the app no longer reads Failed.
-        if (!body.draft) clearDeployFailure(body.app.id);
+        if (!body.draft) clearDeployFailure(appId);
       }
       return list;
     },

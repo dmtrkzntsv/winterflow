@@ -120,6 +120,9 @@ func (r *Repository) ReloadSharedVars(ctx context.Context, appID string) (names 
 		return nil, false, err
 	}
 	defer unlock()
+	if err := r.CheckAppsFolder(); err != nil {
+		return nil, false, err
+	}
 	if !r.appExists(appID) {
 		return nil, false, fmt.Errorf("app %s not found", appID)
 	}

@@ -23,6 +23,10 @@ func (pgsqlQuerier) ListAppsByServer(ctx context.Context, db backend.DBTX, serve
 	return out, nil
 }
 
+func (pgsqlQuerier) LockServerForRuns(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
+	return pgsqlgen.New(db).LockServerForRuns(ctx, serverID)
+}
+
 func (pgsqlQuerier) ListAppPresence(ctx context.Context, db backend.DBTX, serverID string) ([]presenceRow, error) {
 	rows, err := pgsqlgen.New(db).ListAppPresence(ctx, serverID)
 	if err != nil {
@@ -37,6 +41,10 @@ func (pgsqlQuerier) ListAppPresence(ctx context.Context, db backend.DBTX, server
 
 func (pgsqlQuerier) MarkAppMissing(ctx context.Context, db backend.DBTX, p missingParams) error {
 	return pgsqlgen.New(db).MarkAppMissing(ctx, pgsqlgen.MarkAppMissingParams(p))
+}
+
+func (pgsqlQuerier) UnhideApp(ctx context.Context, db backend.DBTX, p unhideParams) error {
+	return pgsqlgen.New(db).UnhideApp(ctx, pgsqlgen.UnhideAppParams(p))
 }
 
 func (pgsqlQuerier) GetMissingAppServer(ctx context.Context, db backend.DBTX, p holderParams) (string, error) {

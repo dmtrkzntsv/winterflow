@@ -23,9 +23,6 @@ import (
 // is known whether they come back.
 const keptRel = ".git/winterflow-kept"
 
-// sourceOldRel is a source/.git that did not open, until then (tempArtifacts).
-const sourceOldRel = ".winterflow/source-old.tmp"
-
 // sourceUndo records what a sync does to source/ and the lock, step by step,
 // so that a save or rollback that fails after it can take back that and
 // nothing else: what the app writes in between stays. Each ends with undo or
@@ -39,9 +36,38 @@ type sourceUndo struct {
 	made  bool    // or made source/ with it
 	left  []error // the files that are not back as the app made others there
 	old   bool    // the .git that was there is at sourceOldRel
-	mark  checkoutMark
-	steps []func(*sourceCheckout) error
-	kept  int
+	// config is set once the sync changed the clone's config (setOrigin).
+	config *configChange
+	mark   checkoutMark
+	steps  []func(*sourceCheckout) error
+	kept   int
+}
+
+// configChange is the config of the clone before and after setOrigin.
+type configChange struct {
+	was, now []byte
+	info     fs.FileInfo // of before
+}
+
+// undo puts the config back, unless somebody else has changed it since.
+func (c *configChange) undo(root *os.Root) error {
+	rel := filepath.Join(sourceDirRel, git.GitDirName, "config")
+	if c == nil {
+		return nil
+	}
+	f, _, err := openRegular(root, rel, os.O_RDONLY)
+	if err != nil {
+		return nil
+	}
+	now, err := io.ReadAll(f)
+	_ = f.Close()
+	if err != nil || !bytes.Equal(now, c.now) {
+		return nil
+	}
+	if err := replaceFile(root, rel, c.was, c.info.Mode().Perm()); err != nil {
+		return err
+	}
+	return ownAs(root, rel, c.info)
 }
 
 // newSourceUndo is made before the save or rollback changes anything.
@@ -87,12 +113,12 @@ func (u *sourceUndo) lockWas() (lock sourceLock) {
 }
 
 // takeClone takes a source/.git that does not open away.
-func (u *sourceUndo) takeClone(root *os.Root) error {
+func (r *Repository) takeClone(root *os.Root, u *sourceUndo) error {
 	clone := filepath.Join(sourceDirRel, git.GitDirName)
 	if u == nil {
-		return root.RemoveAll(clone)
+		return r.clearAway(root, clone)
 	}
-	if err := root.RemoveAll(sourceOldRel); err != nil { // a crash left it
+	if err := r.clearAway(root, sourceOldRel); err != nil { // a crash left it
 		return err
 	}
 	if err := root.Rename(clone, sourceOldRel); err != nil {
@@ -150,6 +176,7 @@ func (u *sourceUndo) undo() error {
 	} else if err := root.Remove(sourceLockRel); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		locked = err
 	}
+	locked = errors.Join(locked, u.config.undo(root))
 	if undone != nil {
 		undone = errors.Join(append(u.left, undone)...)
 		return errors.Join(keptAside(undone, root, filepath.Join(sourceDirRel, keptRel)), locked)

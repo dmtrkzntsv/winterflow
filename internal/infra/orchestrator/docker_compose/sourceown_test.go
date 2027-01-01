@@ -107,9 +107,17 @@ func commitAsBefore(t *testing.T, dir string) string {
 
 const plainCompose = "services:\n  app:\n    image: nginx\n"
 
+// takeOwnSource has saves take a source/ of the app's own for the repository,
+// as earlier versions did: what they left has to keep working.
+func takeOwnSource(t *testing.T) {
+	takesOwnSource = true
+	t.Cleanup(func() { takesOwnSource = false })
+}
+
 // The app's history has files under source/ from when the app was made in
 // the editor: the saves of a git-sourced app go on.
 func TestSavesAfterSourceWasInTheHistory(t *testing.T) {
+	takeOwnSource(t)
 	for _, closed := range []bool{false, true} {
 		for _, name := range []string{"own source folder", "rolled back and on"} {
 			t.Run(fmt.Sprintf("%s, closed %v", name, closed), func(t *testing.T) {
@@ -188,6 +196,7 @@ func TestRollbackToTheEditorAndOnKeepsLiveData(t *testing.T) {
 // after it: the live data in source/ is never touched, the files are those of
 // the revision, and no commit has files of the clone.
 func TestRollbacksBetweenSourceAndEditor(t *testing.T) {
+	takeOwnSource(t)
 	r := newTestRepo(t)
 	up := upstreamOf(t, map[string]string{"compose.yml": "services: {}\n", "main.py": "upstream"})
 	dir := r.appDataDir("git-app")
@@ -312,6 +321,7 @@ func TestOwnSourceFolderIsRestored(t *testing.T) {
 
 // The editor's revision has a file where the git-sourced app made its own.
 func TestRollbackToOwnSourceRefusedByLiveData(t *testing.T) {
+	takeOwnSource(t)
 	r := newTestRepo(t)
 	up := upstreamOf(t, map[string]string{"compose.yml": "services: {}\n"})
 	dir := r.appDataDir("git-app")
@@ -435,6 +445,7 @@ func TestCheckoutEndsWithItsContext(t *testing.T) {
 // A save that ends before it is committed, or a rollback that is refused,
 // leaves each file under source/ as it was: the editor's or the clone's.
 func TestRefusedChangesPutSourceFilesBack(t *testing.T) {
+	takeOwnSource(t)
 	r := newTestRepo(t)
 	up := upstreamOf(t, map[string]string{"compose.yml": "services: {}\n", "a.py": "upstream", "z/file": "upstream"})
 	dir := r.appDataDir("git-app")
@@ -620,6 +631,7 @@ func atFetch(t *testing.T, do func()) {
 // would start over each time. Here that one is over at once. What the checkout
 // has not done then is no reason to keep the clone.
 func TestCheckoutOfACloneHasItsOwnLimit(t *testing.T) {
+	takeOwnSource(t)
 	for _, live := range []bool{false, true} {
 		r := newTestRepo(t)
 		up := upstreamOf(t, map[string]string{"compose.yml": "services: {}\n"})
@@ -664,6 +676,7 @@ func noCommits(t *testing.T, dir string) (allow func()) {
 // A refused switch to a repository leaves the app as if it had not been tried:
 // its folder, its next commit and the switch that follows.
 func TestRefusedSwitchLeavesNothing(t *testing.T) {
+	takeOwnSource(t)
 	good := map[string]string{"compose.yml": "services: {}\n", "a.py": "upstream", "lib/b.py": "upstream", "z/file": "upstream"}
 	for name, c := range map[string]struct {
 		refuse func(t *testing.T, dir string, p *command.AppPayload) (undo func())
@@ -899,10 +912,13 @@ func TestRefusedSavesAtRandom(t *testing.T) {
 	names := []string{"a", "b/x", "b/y", "c/d/e", "g"}
 	lives := []string{"b/live", "c/live", "c/d/live", "data/live", "live", "a", "a/live", "b", "b/x", "c/d/e", "g"}
 	kinds := []string{"refused", "in the way", "cut off", "ports", "file name", "commit"}
+	takeOwnSource(t)
 	hook := func() {}
 	atFetch(t, func() { hook() })
-	refusals := map[string]int{}
-	for seed := range uint64(80) {
+	refusals, broken := map[string]int{}, 0
+	for seed := range uint64(120) {
+		// As earlier versions did, and with the app's own folder refused.
+		takesOwnSource = seed < 80
 		rnd := rand.New(rand.NewPCG(seed, 2))
 		var log []string
 		note := func(format string, args ...any) { log = append(log, fmt.Sprintf(format, args...)) }
@@ -1001,9 +1017,26 @@ func TestRefusedSavesAtRandom(t *testing.T) {
 		change := write(rnd.IntN(4))
 		change(dirs[0])
 		change(dirs[1])
+		if rnd.IntN(3) == 0 { // the clone, if any, does not open
+			for _, dir := range dirs {
+				if holdsClone(dir) {
+					note("broken clone")
+					broken++
+					writeFileT(t, dir, "source/.git/config", "[broken")
+				}
+			}
+		}
+		addr := up
+		if rnd.IntN(3) == 0 {
+			note("the repository moved")
+			addr = filepath.Join(t.TempDir(), "moved")
+			if err := os.Symlink(up, addr); err != nil {
+				t.Fatal(err)
+			}
+		}
 
 		kind, compose, more := kinds[rnd.IntN(len(kinds))], "services: {}\n", []string{}
-		p, allow := sourcePayload(up, ""), func() {}
+		p, allow := sourcePayload(addr, ""), func() {}
 		note("refusal: %s", kind)
 		switch kind {
 		case "refused":
@@ -1036,6 +1069,7 @@ func TestRefusedSavesAtRandom(t *testing.T) {
 		hook = func() { hook = func() {}; during(dirs[0]) }
 		err := save(0, p)
 		allow()
+		hook() // refused before the fetch, the app wrote all the same
 		hook = func() {}
 		during(dirs[1])
 		note("refused: %v", err)
@@ -1045,6 +1079,9 @@ func TestRefusedSavesAtRandom(t *testing.T) {
 		if strings.Contains(err.Error(), "so nothing was changed") {
 			kind = "in the way"
 		}
+		if errors.Is(err, errOwnSource) {
+			kind = "own folder"
+		}
 		refusals[kind]++
 		same("after the refused save")
 
@@ -1053,11 +1090,11 @@ func TestRefusedSavesAtRandom(t *testing.T) {
 			same("after the editor's next save")
 		}
 		upstream("services: {}\n")
-		both("the corrected save", sourcePayload(up, ""))
+		both("the corrected save", sourcePayload(addr, ""))
 		same("after the corrected save")
 	}
-	t.Logf("refusals: %v", refusals)
-	if len(refusals) != len(kinds) {
+	t.Logf("refusals: %v, broken clones: %d", refusals, broken)
+	if len(refusals) != len(kinds)+1 || broken == 0 {
 		t.Error("the refusals are not mixed")
 	}
 }
@@ -1078,11 +1115,14 @@ func appState(t *testing.T, dir string) map[string]string {
 		}
 		switch {
 		case d.Name() == ".git":
+			if rel == "source/.git" {
+				raw, _ := os.ReadFile(filepath.Join(p, "config"))
+				out[rel+"/config"] = string(raw)
+			}
 			repo, err := git.PlainOpen(filepath.Dir(p))
 			if err != nil {
-				return err
-			}
-			if head, err := repo.Head(); err == nil {
+				out[rel] = err.Error()
+			} else if head, err := repo.Head(); err == nil {
 				c, err := repo.CommitObject(head.Hash())
 				if err != nil {
 					return err

@@ -122,6 +122,11 @@ func TestStoreListSkipsBrokenFiles(t *testing.T) {
 	if err != nil || missing || len(regs) != 1 || strings.Join(unreadable, ",") != strings.Join(want, ",") {
 		t.Fatalf("Read = %+v, %v, %v, %v", regs, unreadable, missing, err)
 	}
+	// ListPartial names the same ones: a stray file is no registration.
+	regs, unreadable, err = s.ListPartial()
+	if err != nil || len(regs) != 1 || strings.Join(unreadable, ",") != strings.Join(want, ",") {
+		t.Fatalf("ListPartial = %+v, %v, %v", regs, unreadable, err)
+	}
 }
 
 func TestStoreReadMissingAndUnreadable(t *testing.T) {
@@ -138,6 +143,9 @@ func TestStoreReadMissingAndUnreadable(t *testing.T) {
 	}
 	if _, err := s.List(); err == nil {
 		t.Fatal("List hid the error")
+	}
+	if _, _, err := s.ListPartial(); err == nil {
+		t.Fatal("ListPartial hid the error")
 	}
 }
 

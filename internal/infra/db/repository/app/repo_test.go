@@ -1,8 +1,10 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/backend"
 	"winterflow/internal/infra/db/dbtest"
+	"winterflow/pkg/logger"
 )
 
 var (
@@ -54,6 +57,28 @@ func mustList(t *testing.T, ctx context.Context, r *Repo, serverID string) []mod
 func TestNewRejectsUnknownDriver(t *testing.T) {
 	if _, err := New(nil, "mysql", dbtest.Log); err == nil {
 		t.Fatal("unknown driver accepted")
+	}
+}
+
+// The list of a server deleted meanwhile is dropped: its row is locked first,
+// and there is none.
+func TestSyncAppsOfADeletedServer(t *testing.T) {
+	repo, d := newRepo(t)
+	if err := repo.SyncApps(dbtest.Ctx(t), srv2, []model.App{{ID: appA, Name: "a"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := dbtest.QueryString(t, d, `SELECT CAST(COUNT(*) AS TEXT) FROM apps`); n != "0" {
+		t.Fatalf("%s apps stored", n)
+	}
+}
+
+// An id no row can have names no app; Postgres would refuse the statement.
+func TestAppServerOfAnyID(t *testing.T) {
+	repo, _ := newRepo(t)
+	for _, id := range []string{"web", "", appA} {
+		if srv, err := repo.AppServer(dbtest.Ctx(t), id); srv != "" || !errors.Is(err, model.ErrAppNotFound) {
+			t.Errorf("AppServer(%q) = %q, %v", id, srv, err)
+		}
 	}
 }
 
@@ -137,7 +162,7 @@ func TestSyncAppsMirrorsAgentState(t *testing.T) {
 	if err := repo.SyncApps(ctx, srv1, []model.App{
 		{ID: appA, Name: "keep-updated"},
 		{ID: newApp, Name: "brand-new"},
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	list, err := repo.GetApps(ctx, srv1)
@@ -162,7 +187,7 @@ func TestSyncAppsEmptyReportHidesAll(t *testing.T) {
 	if err := repo.SaveApp(ctx, model.App{ID: appA, ServerID: srv1, Name: "a"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.SyncApps(ctx, srv1, nil); err != nil {
+	if err := repo.SyncApps(ctx, srv1, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if list := mustList(t, ctx, repo, srv1); len(list) != 0 {
@@ -249,14 +274,14 @@ func TestDeleteAppRemovesItsMetricSamples(t *testing.T) {
 
 	// A reconcile that no longer lists appB keeps its samples until it has
 	// been missing for missingKept.
-	if err := repo.SyncApps(ctx, srv1, nil); err != nil {
+	if err := repo.SyncApps(ctx, srv1, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := samples(t, d, appB); got != "1" {
 		t.Fatalf("missing app has %s samples, want 1", got)
 	}
 	repo.now = func() time.Time { return time.Now().Add(missingKept + time.Minute) }
-	if err := repo.SyncApps(ctx, srv1, nil); err != nil {
+	if err := repo.SyncApps(ctx, srv1, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := samples(t, d, appB); got != "0" {
@@ -317,7 +342,7 @@ func TestDeleteAppRemovesItsAlertData(t *testing.T) {
 	if got := alertRows(appB); got != "3" {
 		t.Fatalf("other app's alert rows = %s, want 3", got)
 	}
-	if err := repo.SyncApps(ctx, srv1, nil); err != nil {
+	if err := repo.SyncApps(ctx, srv1, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	// Its state goes at once (nothing would resolve it), its override and
@@ -327,7 +352,7 @@ func TestDeleteAppRemovesItsAlertData(t *testing.T) {
 		t.Fatalf("missing app has %s alert rows, %s states", got, states)
 	}
 	repo.now = func() time.Time { return time.Now().Add(missingKept + time.Minute) }
-	if err := repo.SyncApps(ctx, srv1, nil); err != nil {
+	if err := repo.SyncApps(ctx, srv1, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := alertRows(appB); got != "0" {
@@ -377,7 +402,7 @@ func TestWritesOtherServer(t *testing.T) {
 	for name, write := range map[string]func() error{
 		"save": func() error { return repo.SaveApp(ctx, model.App{ID: appA, ServerID: srv2, Name: "b"}) },
 		"sync": func() error {
-			return repo.SyncApps(ctx, srv2, []model.App{{ID: appA, Name: "b"}, {ID: appB, Name: "own"}})
+			return repo.SyncApps(ctx, srv2, []model.App{{ID: appA, Name: "b"}, {ID: appB, Name: "own"}}, nil)
 		},
 		"rename":        func() error { return repo.RenameApp(ctx, srv2, appA, "b") },
 		"rename no app": func() error { return repo.RenameApp(ctx, srv1, "not-an-id", "b") },
@@ -409,7 +434,7 @@ func TestSyncAppsMissingApp(t *testing.T) {
 	at := func(after time.Duration) { repo.now = func() time.Time { return t0.Add(after) } }
 	sync := func(apps ...model.App) {
 		t.Helper()
-		if err := repo.SyncApps(ctx, srv1, apps); err != nil {
+		if err := repo.SyncApps(ctx, srv1, apps, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -483,16 +508,16 @@ func TestMissingAppMoves(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedSample(t, d, srv1, appA)
-	if err := repo.SyncApps(ctx, srv1, nil); err != nil {
+	if err := repo.SyncApps(ctx, srv1, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.SyncApps(ctx, srv2, []model.App{{ID: appA, Name: "theirs"}}); err != nil {
+	if err := repo.SyncApps(ctx, srv2, []model.App{{ID: appA, Name: "theirs"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(mustList(t, ctx, repo, srv2)) != 0 || samples(t, d, appA) != "1" {
 		t.Fatal("another organization took a missing app")
 	}
-	if err := repo.SyncApps(ctx, srv3, []model.App{{ID: appA, Name: "moved"}}); err != nil {
+	if err := repo.SyncApps(ctx, srv3, []model.App{{ID: appA, Name: "moved"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := mustGet(t, ctx, repo, appA); got.ServerID != srv3 || got.Name != "moved" || samples(t, d, appA) != "0" {
@@ -561,11 +586,11 @@ func TestSyncAppsExpiryKeepsClaims(t *testing.T) {
 	ctx := dbtest.Ctx(t)
 	dbtest.SeedApp(t, d, appA, srv1, "a")
 	seedClaim(t, d, org1, srv1, appA, "a.example.com")
-	if err := repo.SyncApps(ctx, srv1, nil); err != nil {
+	if err := repo.SyncApps(ctx, srv1, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	repo.now = func() time.Time { return time.Now().Add(31 * 24 * time.Hour) }
-	if err := repo.SyncApps(ctx, srv1, nil); err != nil {
+	if err := repo.SyncApps(ctx, srv1, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if n := dbtest.QueryString(t, d, `SELECT CAST(count(*) AS TEXT) FROM apps`); n != "0" {
@@ -602,5 +627,84 @@ func TestDeleteAppOtherSpelling(t *testing.T) {
 		if got != want {
 			t.Errorf("%v: apps, samples, removing, want_rev = %s, want %s", ids, got, want)
 		}
+	}
+}
+
+// An app the agent has but could not read stays as it is: neither hidden nor
+// deleted, its alert states kept. One hidden before is back (the agent has
+// it), one the DB does not know is not made.
+func TestKeptAppIsNotHidden(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	for _, id := range []string{appA, appB, appC} {
+		if err := repo.SaveApp(ctx, model.App{ID: id, ServerID: srv1, Name: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := repo.SyncApps(ctx, srv1, []model.App{{ID: appA, Name: "a"}, {ID: appB, Name: "b"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// appC has been missing for longer than a missing app is kept.
+	repo.now = func() time.Time { return time.Now().Add(missingKept + time.Hour) }
+	unknown := dbtest.ID(25)
+	if err := repo.SyncApps(ctx, srv1, []model.App{{ID: appA, Name: "a"}}, []string{appC, appB, unknown}); err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]string{}
+	for _, a := range mustList(t, ctx, repo, srv1) {
+		names[a.ID] = a.Name
+	}
+	if len(names) != 3 || names[appB] != "b" || names[appC] != appC {
+		t.Fatalf("after a list that keeps two apps: %v", names)
+	}
+	if got := dbtest.QueryString(t, d, "SELECT CAST(COUNT(*) AS VARCHAR) FROM apps WHERE app_id = '"+unknown+"'"); got != "0" {
+		t.Fatalf("an unknown app was made (%s rows)", got)
+	}
+}
+
+// What the log says of apps this database can't store: each once for as long
+// as it is there, and nothing on SQLite, which stores any id.
+func TestSyncAppsLeavesOutIDsItCannotStore(t *testing.T) {
+	repo, d := newRepo(t)
+	dbtest.SeedServer(t, d, org2, srv2)
+	ctx := dbtest.Ctx(t)
+	var log bytes.Buffer
+	repo.log = &logger.Logger{Logger: slog.New(slog.NewTextHandler(&log, nil))}
+	bak, old := model.App{ID: appA + ".bak", Name: "bak"}, model.App{ID: "old", Name: "old"}
+	a := model.App{ID: appA, Name: "a"}
+	stored, lines := 3, []int{0, 0, 0, 0, 0, 0}
+	if d.Driver == backend.Postgres {
+		stored, lines = 1, []int{1, 0, 1, 1, 0, 1}
+	}
+	for i, step := range []struct {
+		server string
+		apps   []model.App
+	}{
+		{srv1, []model.App{bak, a}},
+		{srv1, []model.App{bak, a}},
+		{srv1, []model.App{bak, a, old}},
+		{srv2, []model.App{{ID: "old", Name: "theirs"}}}, // on SQLite srv1 has it
+		{srv1, []model.App{a}},
+		{srv1, []model.App{a, bak}}, // back again
+	} {
+		log.Reset()
+		if err := repo.SyncApps(ctx, step.server, step.apps, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(log.String(), "can't be stored"); got != lines[i] {
+			t.Errorf("step %d: %d lines, want %d: %s", i, got, lines[i], log.String())
+		}
+		if i == 2 && len(mustList(t, ctx, repo, srv1)) != stored {
+			t.Errorf("apps = %+v", mustList(t, ctx, repo, srv1))
+		}
+	}
+	if len(repo.leftOut[srv2]) != lines[0] {
+		t.Errorf("left out = %v", repo.leftOut)
+	}
+	if err := repo.SyncApps(ctx, srv2, nil, nil); err != nil || len(repo.leftOut) != lines[0] {
+		t.Errorf("left out = %v, %v", repo.leftOut, err)
+	}
+	if _, err := repo.GetApp(ctx, "no-such"); !errors.Is(err, model.ErrAppNotFound) {
+		t.Errorf("an id that names nothing: %v", err)
 	}
 }

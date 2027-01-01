@@ -28,10 +28,20 @@ func (d Domain) MarshalJSON() ([]byte, error) {
 	return json.Marshal(plain(d))
 }
 
-type ListDomainsRequest struct{}
+// ListDomainsRequest lists the registrations. With Partial the answer names
+// those that could not be read (Unreadable); without, they are left out
+// unsaid.
+type ListDomainsRequest struct {
+	Partial bool `json:"partial,omitempty"`
+}
 
 type ListDomainsResponse struct {
 	Domains []Domain `json:"domains"`
+	// Unreadable names the registrations that are there but could not be
+	// read; only a request with Partial gets it.
+	Unreadable []string `json:"unreadable,omitempty"`
+	// IndexRev is the lists' revision from before this one was read.
+	IndexRev *IndexRev `json:"index_rev,omitempty"`
 }
 
 // CreateDomainRequest registers (or replaces) a name. In certificate mode

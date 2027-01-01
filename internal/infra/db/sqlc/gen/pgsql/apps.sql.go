@@ -217,6 +217,20 @@ func (q *Queries) RenameApp(ctx context.Context, arg RenameAppParams) error {
 	return err
 }
 
+const unhideApp = `-- name: UnhideApp :exec
+UPDATE apps SET missing_since = NULL WHERE server_id = $1 AND app_id = $2
+`
+
+type UnhideAppParams struct {
+	ServerID string
+	AppID    string
+}
+
+func (q *Queries) UnhideApp(ctx context.Context, arg UnhideAppParams) error {
+	_, err := q.db.ExecContext(ctx, unhideApp, arg.ServerID, arg.AppID)
+	return err
+}
+
 const upsertApp = `-- name: UpsertApp :execrows
 INSERT INTO apps (app_id, server_id, template_id, name, version, icon, color, created_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)

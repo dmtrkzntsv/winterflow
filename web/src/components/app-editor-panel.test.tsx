@@ -4,8 +4,9 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppEditorPanel } from "@/components/app-editor-panel";
-import { AppsContext, type App, type AppDetailPayload, type AppsContextValue } from "@/context/apps-context-base";
-import { NotificationsContext } from "@/context/notifications-context-base";
+import { AppsContext, SaveFailedError, type App, type AppDetailPayload, type AppsContextValue } from "@/context/apps-context-base";
+import { NotificationsContext, WaitTimeoutError } from "@/context/notifications-context-base";
+import { STALE_APP_TEXT } from "@/lib/app-saves";
 import { forgetAppDetails, readAppDetail } from "@/hooks/use-app-detail";
 import { connection, publications } from "@/test/cloudflare";
 import { fakeAPI } from "@/test/fake-api";
@@ -18,6 +19,7 @@ let servers: { activeServer: { id: string; features?: Record<string, boolean> } 
 vi.mock("@/context/use-servers", () => ({ useServers: () => servers }));
 vi.mock("@/hooks/use-shared-names", () => ({ useSharedNames: () => [] }));
 vi.mock("@/components/code-editor", () => ({ CodeEditor: () => <textarea aria-label="code" /> }));
+vi.mock("@/lib/ecies", () => ({ ENCRYPTED: "<encrypted>", encryptSecret: vi.fn(async (v: string) => "ct:" + v) }));
 vi.mock("@/components/image-tag-picker", () => ({ ImageTagPicker: () => null }));
 
 const detail: AppDetailPayload = {
@@ -70,6 +72,10 @@ function renderLive(saveApp: AppsContextValue["saveApp"], first: AppDetailPayloa
   const view = render(ui(0));
   return {
     getApp,
+    // answer is what the next reads of the app get.
+    answer: (next: AppDetailPayload) => {
+      current = next;
+    },
     // rollBack is History changing the app to next.
     rollBack: (next: AppDetailPayload, signal: number) => {
       current = next;
@@ -367,7 +373,7 @@ describe("AppEditorPanel", () => {
 
     live.rollBack(withVariable("PORT", "9090"), 1);
     const notice = await screen.findByText(
-      "This app changed since you opened it (in History or by an update). Reload to see the current version — your unsaved edits will be lost.",
+      "This app changed since you opened it. Reload to see the current version — your unsaved edits will be lost.",
     );
     // The edit is still there, not discarded under the user.
     expect(screen.getByRole("textbox", { name: "Value of PORT" })).toHaveValue("80801");
@@ -378,6 +384,101 @@ describe("AppEditorPanel", () => {
     expect(await screen.findByDisplayValue("9090")).toBeInTheDocument();
     expect(screen.queryByText(/This app changed since you opened it/)).not.toBeInTheDocument();
     expect(saveApp).not.toHaveBeenCalled();
+  });
+
+  it("says what each save was based on, and names every earlier one since it read the app", async () => {
+    const user = userEvent.setup();
+    const saveApp = vi
+      .fn<AppsContextValue["saveApp"]>()
+      .mockRejectedValueOnce(new Error("no storage nope")) // refused
+      .mockRejectedValueOnce(new WaitTimeoutError()) // lost
+      .mockRejectedValueOnce(new SaveFailedError("port is already allocated")) // saved, not deployed
+      .mockResolvedValue([]);
+    const live = renderLive(saveApp, { ...withVariable("PORT", "8080"), base: "b1" });
+    await user.type(await screen.findByRole("textbox", { name: "Value of PORT" }), "1");
+    for (let i = 1; i <= 4; i++) {
+      if (i === 4) live.answer({ ...withVariable("PORT", "80801"), base: "b2" });
+      await user.click(await screen.findByRole("button", { name: "Save & redeploy" }));
+      await waitFor(() => expect(saveApp).toHaveBeenCalledTimes(i));
+      if (i < 4) await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(i));
+    }
+    // The save went through and the app was read again: the list starts over.
+    await user.type(await screen.findByDisplayValue("80801"), "2");
+    await user.click(screen.getByRole("button", { name: "Save & redeploy" }));
+    await waitFor(() => expect(saveApp).toHaveBeenCalledTimes(5));
+
+    const sent = saveApp.mock.calls.map(([b]) => b);
+    const ids = sent.map((b) => b.save_id);
+    expect(new Set(ids).size).toBe(5);
+    expect(sent.map((b) => b.base)).toEqual(["b1", "b1", "b1", "b1", "b2"]);
+    expect(sent.map((b) => b.after)).toEqual([[], ids.slice(0, 1), ids.slice(0, 2), ids.slice(0, 3), []]);
+  });
+
+  it("sends no base to an agent that answers none", async () => {
+    const user = userEvent.setup();
+    const saveApp = vi.fn<AppsContextValue["saveApp"]>(async () => []);
+    renderPanel(saveApp, undefined, withVariable("PORT", "8080"));
+    await user.type(await screen.findByRole("textbox", { name: "Value of PORT" }), "1");
+    await user.click(screen.getByRole("button", { name: "Save & redeploy" }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("App updated"));
+    expect(saveApp.mock.calls[0][0]).not.toHaveProperty("base");
+  });
+
+  it.each([
+    ["the agent's result", new SaveFailedError(STALE_APP_TEXT)],
+    ["the API's answer", new Error(STALE_APP_TEXT)],
+  ])("keeps the text when the app changed meanwhile (%s)", async (_, refusal) => {
+    const user = userEvent.setup();
+    const saveApp = vi.fn<AppsContextValue["saveApp"]>().mockRejectedValueOnce(refusal).mockResolvedValue([]);
+    const live = renderLive(saveApp, { ...withVariable("PORT", "8080"), base: "b1" });
+    await user.type(await screen.findByRole("textbox", { name: "Value of PORT" }), "1");
+    await user.click(screen.getByRole("button", { name: "Save & redeploy" }));
+    const notice = await screen.findByText(/This app changed since you opened it/);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox", { name: "Value of PORT" })).toHaveValue("80801");
+    expect(screen.getByRole("button", { name: "Save & redeploy" })).toBeDisabled();
+    expect(live.getApp).toHaveBeenCalledTimes(1);
+
+    live.answer({ ...withVariable("PORT", "9090"), base: "b2" });
+    await user.click(within(notice.closest("[role=alert]") as HTMLElement).getByRole("button", { name: "Reload" }));
+    await user.type(await screen.findByDisplayValue("9090"), "1");
+    await user.click(screen.getByRole("button", { name: "Save & redeploy" }));
+    await waitFor(() => expect(saveApp).toHaveBeenCalledTimes(2));
+    expect(saveApp.mock.calls[1][0]).toMatchObject({ base: "b2", after: [] });
+  });
+
+  it("sends the text with the base it was read with, and can't be reloaded while it saves", async () => {
+    const user = userEvent.setup();
+    const saveApp = vi.fn<AppsContextValue["saveApp"]>(async () => []);
+    let current: AppDetailPayload = { ...withVariable("TOKEN", "old"), base: "b1" };
+    let key: (k: string) => void = () => {};
+    const getPublicKey = vi.fn(() => new Promise<string>((resolve) => (key = resolve)));
+    const ui = (signal: number, read: AppsContextValue["getApp"]) => (
+      <MemoryRouter>
+        <AppsContext.Provider value={{ apps: [], getApp: read, saveApp, getPublicKey, refresh: vi.fn() } as unknown as AppsContextValue}>
+          <AppEditorPanel appId="a1" reloadSignal={signal} />
+        </AppsContext.Provider>
+      </MemoryRouter>
+    );
+    const getApp = vi.fn(async () => current);
+    const view = render(ui(0, getApp));
+    const value = await screen.findByRole("textbox", { name: "Value of TOKEN" });
+    await user.type(value, "1");
+    // The variable's own toggle; each file has one too.
+    const toggles = screen.getAllByRole("button", { name: "Secret" });
+    await user.click(toggles.find((b) => value.parentElement?.parentElement?.contains(b)) as HTMLElement);
+    await user.click(screen.getByRole("button", { name: "Save & redeploy" }));
+    await waitFor(() => expect(getPublicKey).toHaveBeenCalled());
+    // History changed the app while the secret waits for the server's key.
+    current = { ...current, base: "b2" };
+    view.rerender(ui(1, getApp));
+    expect(await screen.findByRole("button", { name: "Reload" })).toBeDisabled();
+    // Another read landing now must not lend its base to the older text.
+    view.rerender(ui(1, vi.fn(async () => current)));
+    await flushPending();
+    key("K");
+    await waitFor(() => expect(saveApp).toHaveBeenCalledTimes(1));
+    expect(saveApp.mock.calls[0][0]).toMatchObject({ base: "b1" });
   });
 
   it("never lets an older read overwrite a newer one", async () => {

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -250,14 +249,12 @@ func (r *Repository) ScanDisk(ctx context.Context) (metrics.DiskScan, error) {
 		return metrics.DiskScan{}, err
 	}
 	dirs := map[string]float64{}
-	entries, err := os.ReadDir(r.cfg.GetAppsDataDir())
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	entries, err := r.appFolders()
+	if err != nil && !errors.Is(err, ErrAppsFolderMissing) {
 		return metrics.DiskScan{}, err
 	}
 	for _, e := range entries {
-		if e.IsDir() {
-			dirs[e.Name()] = dirSize(ctx, r.appDataDir(e.Name()))
-		}
+		dirs[e.Name()] = dirSize(ctx, r.appDataDir(e.Name()))
 	}
 	if err := ctx.Err(); err != nil {
 		return metrics.DiskScan{}, err

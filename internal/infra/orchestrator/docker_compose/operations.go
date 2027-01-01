@@ -33,9 +33,17 @@ func (r *Repository) SaveAppDraft(ctx context.Context, app command.AppPayload) (
 }
 
 // SaveAppResult is SaveApp (or, draft, SaveAppDraft) with the save's
-// warnings. It holds the app's operation lock for the whole run (save and
-// compose up), giving up after the busy wait.
+// warnings.
 func (r *Repository) SaveAppResult(ctx context.Context, app command.AppPayload, draft bool) (string, []string, error) {
+	return r.SaveAppChecked(ctx, command.SaveAppRequest{App: app, Draft: draft})
+}
+
+// SaveAppChecked is the whole app.save: refused when it was based on an old
+// read or would bring a deleted app back (checkSave). It holds the app's
+// operation lock for the whole run (check, save and compose up), giving up
+// after the busy wait.
+func (r *Repository) SaveAppChecked(ctx context.Context, in command.SaveAppRequest) (string, []string, error) {
+	app := in.App
 	unlock, err := r.lockForMutation(ctx, app.AppID)
 	if err != nil {
 		return "", nil, err
@@ -46,12 +54,15 @@ func (r *Repository) SaveAppResult(ctx context.Context, app command.AppPayload, 
 		return "", nil, err
 	}
 	defer end()
-	hash, warnings, err := r.save(app, !draft)
+	if err := r.checkSave(in); err != nil {
+		return "", nil, err
+	}
+	hash, warnings, err := r.save(in)
 	if err != nil {
 		return hash, warnings, err
 	}
 	r.appCommitted()
-	if draft {
+	if in.Draft {
 		return hash, warnings, nil
 	}
 	if err := r.composeUp(ctx, app.AppID); err != nil {
@@ -88,38 +99,60 @@ func (r *Repository) markDeployed(appID, sha string) {
 // commit, materialize secrets and shared variables, and fix the symlink.
 // Split out so the full persistence path is testable without Docker.
 func (r *Repository) saveWithoutDeploy(app command.AppPayload) (string, error) {
-	hash, _, err := r.save(app, true)
+	hash, _, err := r.save(command.SaveAppRequest{App: app})
 	return hash, err
 }
 
 // save is saveWithoutDeploy with the warnings of the save: backup settings
-// dropped because the compose file no longer has their backup. forDeploy
-// also renders the shared variables: a draft deploys nothing, so its shared
-// files (and stale flag) stay as deployed.
+// dropped because the compose file no longer has their backup, a source that
+// could not be fetched. The save is recorded once it is committed
+// (recordSave), so its editor can correct it when what follows fails. Shared
+// variables are rendered too, but not for a draft: it deploys nothing, so its
+// shared files (and stale flag) stay as deployed.
 //
 // A git-sourced app's upstream is synced first, before the app's lock is
 // taken (the clone or fetch can take minutes and must not hold up the other
 // writers of the app's files); the files are then written and committed in one
 // step under it.
-func (r *Repository) save(app command.AppPayload, forDeploy bool) (string, []string, error) {
+func (r *Repository) save(in command.SaveAppRequest) (hash string, warnings []string, err error) {
+	app := in.App
+	dir := r.appDataDir(app.AppID)
+	defer func() { err = withoutDir(err, dir) }()
 	// The pins the save carries: without a ports key, the stored ones stay.
 	pins, pinsSent, err := model.ParsePorts(app.Config)
 	if err != nil {
 		return "", nil, err
 	}
-	if _, err := os.Stat(r.cfg.GetAppsDataDir()); errors.Is(err, fs.ErrNotExist) {
-		return "", nil, ErrAppsFolderMissing
+	if err := r.CheckAppsFolder(); err != nil {
+		return "", nil, err
 	}
-	dir := r.appDataDir(app.AppID)
+	spec := payloadSourceSpec(app.Config)
+	if spec != nil {
+		if err := r.checkOwnSource(dir); err != nil {
+			return "", nil, err
+		}
+	}
+	if app, err = r.checkStoredToken(dir, app, spec); err != nil {
+		return "", nil, err
+	}
 	_, statErr := os.Stat(dir)
 	created := errors.Is(statErr, fs.ErrNotExist) // this save creates the app's folder
-	spec, source := payloadSourceSpec(app.Config), newSourceUndo(dir)
+	source := newSourceUndo(dir)
 	var undo *saveUndo // of an app that is there made once it is locked
 	if created {
 		undo = &saveUndo{dir: dir, created: true}
 	}
 	unlock := func() {}
 	defer func() { unlock(); undo.close() }()
+	// A list can show the save from when it starts to write, one that fails
+	// too. It is read at the revision this makes, so it is made last, when a
+	// refused save is undone.
+	listed := false
+	defer func() {
+		if listed {
+			r.IndexChanged()
+		}
+	}()
 	// Every way out before the commit leaves the app as it was: what was done
 	// last is undone first.
 	refused := func(err error) (string, []string, error) {
@@ -130,8 +163,9 @@ func (r *Repository) save(app command.AppPayload, forDeploy bool) (string, []str
 		r.reindexPorts(app.AppID, dir)
 		return "", nil, r.notUndone(app.AppID, err, undone)
 	}
+	sourceWarning := ""
 	if spec != nil {
-		if err := r.syncSourceForSave(dir, app, *spec, source); err != nil {
+		if sourceWarning, err = r.syncSourceForSave(dir, app, *spec, source); err != nil {
 			return refused(sourceErr("sync source", err))
 		}
 	}
@@ -160,6 +194,7 @@ func (r *Repository) save(app command.AppPayload, forDeploy bool) (string, []str
 	if err := undo.keep(savedPaths(app)...); err != nil {
 		return refused(err)
 	}
+	listed = true
 	store, err := r.writeAppStore(dir, app, undo)
 	if err != nil {
 		return refused(fmt.Errorf("write app store: %w", err))
@@ -169,22 +204,28 @@ func (r *Repository) save(app command.AppPayload, forDeploy bool) (string, []str
 	// compose file being saved (for a git-sourced app, the one just pulled),
 	// an ingress hostname may only point at one of its http expose entries,
 	// and every expose entry gets its host port; nothing is committed if not.
-	block, warnings, err := r.cleanBackups(dir)
+	block, dropped, err := r.cleanBackups(dir)
 	if err == nil {
 		err = r.applyExpose(app.AppID, dir, app.Config, block, prevPorts, pins)
 	}
 	if err != nil {
 		return refused(err)
 	}
+	warnings = unsavedWarnings(dir)
+	if sourceWarning != "" {
+		warnings = append(warnings, sourceWarning)
+	}
+	warnings = append(warnings, dropped...)
 
 	name := r.appName(dir, app.AppID)
-	hash, err := r.gitCommitAll(dir, "save "+name)
+	hash, err = r.gitCommitAll(dir, "save "+name)
 	if err != nil {
 		return refused(fmt.Errorf("commit: %w", err))
 	}
 	r.keepChanges(app.AppID, undo, source)
+	r.recordSave(dir, in)
 
-	if forDeploy {
+	if !in.Draft {
 		err = r.materializeForDeploy(dir, store)
 	} else if err = r.materializeSecrets(dir, store); err != nil {
 		err = fmt.Errorf("materialize secrets: %w", err)
@@ -200,12 +241,6 @@ func (r *Repository) save(app command.AppPayload, forDeploy bool) (string, []str
 	}
 	return hash, warnings, nil
 }
-
-// ErrAppsFolderMissing refuses a save while the apps folder is gone. It is
-// made once at start, so a folder missing later is a disk that is no longer
-// mounted: made again, it would hold only the app being saved, and the next
-// ingress reload would drop every other site.
-var ErrAppsFolderMissing = errors.New("The apps folder is missing; check that its disk is mounted.")
 
 // makeAppDir makes an app's folder inside the apps folder (an existing one
 // is fine), never the apps folder itself.
@@ -231,6 +266,36 @@ func payloadSourceSpec(config []byte) *sourceSpec {
 	return sourceFromConfig(cfg)
 }
 
+// errTokenHost refuses to use a stored access token for another server.
+var errTokenHost = errors.New("The repository address changed. Enter the access token again.")
+
+// checkStoredToken settles what becomes of the stored access token in a save
+// that keeps it (the placeholder). It is sent only to the server it was
+// entered for: whoever can edit the app could have it sent to their own. So
+// it stays while the repository does not leave that server, and is dropped
+// (from the payload returned) when the new address takes no token, so that no
+// chain of saves can carry it on to another. Any other save has to bring the
+// token again. spec is nil for a save without a repository.
+func (r *Repository) checkStoredToken(dir string, app command.AppPayload, spec *sourceSpec) (command.AppPayload, error) {
+	if app.Source == nil || string(app.Source.Token) != command.EncryptedPlaceholder || loadSecretStore(dir).SourceToken == "" {
+		return app, nil
+	}
+	stored := r.appSourceSpec(dir)
+	if spec != nil && stored != nil && spec.RepoURL == stored.RepoURL {
+		return app, nil
+	}
+	if spec == nil || !takesToken(spec.RepoURL) {
+		source := *app.Source
+		source.Token = nil
+		app.Source = &source
+		return app, nil
+	}
+	if stored == nil || !takesToken(stored.RepoURL) || !sameHost(stored.RepoURL, spec.RepoURL) {
+		return app, errTokenHost
+	}
+	return app, nil
+}
+
 // undoSource takes back what a sync did, for a save or rollback that fails
 // after it.
 func (r *Repository) undoSource(appID string, undo *sourceUndo) error {
@@ -251,7 +316,11 @@ func (r *Repository) keepChanges(appID string, undo *saveUndo, source *sourceUnd
 // lock is taken, on the source's own (see lockSource), with the token the
 // payload carries (the stored one for the placeholder) as writeAppStore will
 // store it.
-func (r *Repository) syncSourceForSave(dir string, app command.AppPayload, spec sourceSpec, undo *sourceUndo) error {
+//
+// When the fetch fails (no internet) and the app already runs from this
+// repository and branch, the save goes on with the commit it has, and warning
+// says so.
+func (r *Repository) syncSourceForSave(dir string, app command.AppPayload, spec sourceSpec, undo *sourceUndo) (warning string, err error) {
 	token := ""
 	if app.Source != nil {
 		ct := string(app.Source.Token)
@@ -261,12 +330,29 @@ func (r *Repository) syncSourceForSave(dir string, app command.AppPayload, spec 
 		token = r.decryptSourceToken(ct)
 	}
 	if err := makeAppDir(dir); err != nil {
-		return err
+		return "", err
 	}
 	unlock, _ := r.lockSource(context.Background(), app.AppID)
 	defer unlock()
-	_, err := r.ensureSource(context.Background(), dir, spec, token, "", undo)
-	return err
+	_, err = r.ensureSource(context.Background(), dir, spec, token, "", undo)
+	if !errors.Is(err, errSourceFetch) {
+		return "", err
+	}
+	stored := r.appSourceSpec(dir)
+	if stored == nil || stored.RepoURL != spec.RepoURL || stored.Branch != spec.Branch {
+		return "", err
+	}
+	lock := undo.lockWas()
+	if repo, oerr := openRepo(dir); oerr != nil || !hasCommit(repo, lock.SHA) {
+		return "", err
+	}
+	// Its files need not all be there: an update can have been cut off.
+	if _, err := r.ensureSource(context.Background(), dir, spec, token, lock.SHA, undo); err != nil {
+		return "", err
+	}
+	r.log.Warn("source fetch failed, saving with the commit on the server", "app_id", app.AppID, "sha", lock.SHA, "error", err)
+	return fmt.Sprintf("The repository could not be fetched, so the app was saved with the commit already on the server (%.8s). %s",
+		lock.SHA, command.ExternalSentence("The error was", strings.ReplaceAll(err.Error(), redactedURL(spec.RepoURL), "the repository"))), nil
 }
 
 // savedPaths are the committed-state files writeAppStore writes for app
@@ -321,7 +407,7 @@ func (r *Repository) Rollback(ctx context.Context, appID, hash string) (string, 
 	defer end()
 	newHead, err := r.rollbackWithoutDeploy(appID, hash)
 	if err != nil {
-		return "", err
+		return "", withoutDir(err, r.appDataDir(appID))
 	}
 	r.appCommitted()
 	if err := r.composeUp(ctx, appID); err != nil {
@@ -347,6 +433,7 @@ func (r *Repository) rollbackWithoutDeploy(appID, hash string) (string, error) {
 		return "", err
 	}
 	defer undo.close()
+	defer r.IndexChanged() // also one that fails: a list may have been read meanwhile
 	// Every way out before the commit leaves the app as it was: what was done
 	// last is undone first.
 	refused := func(err error) (string, error) {
@@ -403,26 +490,24 @@ func (r *Repository) rollbackWithoutDeploy(appID, hash string) (string, error) {
 // restarts. Each app's stale names come with the shared-variables revision
 // they were computed against (one consistent pair), so the API never reads a
 // just-applied revision beside the previous snapshot's stale set.
+//
+// While the apps folder is missing the report goes on with no app in it, and
+// whatever docker ps says: it is the agent's pulse, and the API takes no app
+// for gone because a report does not name it (only a list does that).
 func (r *Repository) StatusReport(ctx context.Context) (command.GetAppsStatusResponse, error) {
-	entries, err := os.ReadDir(r.cfg.GetAppsDataDir())
-	if err != nil {
-		if os.IsNotExist(err) {
-			_, rev := r.staleSet()
-			return command.GetAppsStatusResponse{Apps: []command.AppStatus{}, VarsRevision: &rev, RunsRev: r.runsRev()}, nil
-		}
+	entries, err := r.appFolders()
+	missing := errors.Is(err, ErrAppsFolderMissing)
+	if err != nil && !missing {
 		return command.GetAppsStatusResponse{}, err
 	}
 
 	byProject, err := r.dockerPSByProject(ctx)
-	if err != nil {
+	if err != nil && !missing {
 		return command.GetAppsStatusResponse{}, err
 	}
 
 	out := make([]command.AppStatus, 0, len(entries))
 	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
 		appID := e.Name()
 		cs := toContainerStatuses(byProject[projectName(appID)])
 		out = append(out, command.AppStatus{
@@ -432,51 +517,62 @@ func (r *Repository) StatusReport(ctx context.Context) (command.GetAppsStatusRes
 		})
 	}
 	apps, rev := r.withStale(out)
-	return command.GetAppsStatusResponse{Apps: apps, VarsRevision: &rev, RunsRev: r.runsRev()}, nil
+	index := r.IndexRev()
+	return command.GetAppsStatusResponse{Apps: apps, VarsRevision: &rev, RunsRev: r.runsRev(), IndexRev: &index}, nil
 }
 
 // ListApps returns the apps present on disk (the agent's filesystem is the
 // source of truth) and heals the human-readable symlinks in apps/ as a side
-// effect of every listing. Version is the app's commit count.
-func (r *Repository) ListApps(ctx context.Context) ([]model.App, error) {
-	entries, err := os.ReadDir(r.cfg.GetAppsDataDir())
+// effect of every complete listing. Version is the app's commit count. An app
+// whose configuration can't be read is named in unreadable: it is there, and
+// leaving it out silently would read as deleted. Without the apps folder the
+// list is an error, never empty.
+func (r *Repository) ListApps(ctx context.Context) (apps []model.App, unreadable []string, err error) {
+	entries, err := r.appFolders()
 	if err != nil {
-		if os.IsNotExist(err) {
-			return []model.App{}, nil
-		}
-		return nil, err
+		return nil, nil, err
 	}
 
 	names := map[string]string{}
-	out := make([]model.App, 0, len(entries))
+	apps = make([]model.App, 0, len(entries))
 	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
 		appID := e.Name()
-		dir := filepath.Join(r.cfg.GetAppsDataDir(), appID)
+		dir := r.appDataDir(appID)
 		_, raw, err := r.readAppConfig(dir)
-		if err != nil {
-			r.log.Warn("failed to read app config", "app_id", appID, "error", err)
-			continue
+		if errors.Is(err, fs.ErrNotExist) {
+			if _, herr := gitHead(dir); noCommit(herr) {
+				continue // never committed: no app (yet), e.g. a clone in progress
+			}
 		}
 		var app model.App
-		if err := json.Unmarshal(raw, &app); err != nil {
-			r.log.Warn("failed to parse app config", "app_id", appID, "error", err)
+		if err == nil {
+			err = json.Unmarshal(raw, &app)
+		}
+		if err != nil {
+			r.log.Warn("failed to read app config", "app_id", appID, "error", err)
+			unreadable = append(unreadable, appID)
 			continue
 		}
 		app.ID = appID // dir name is authoritative
 		if n, err := r.commitCount(appID, dir); err == nil {
 			app.Version = strconv.Itoa(n)
 		}
-		out = append(out, app)
+		apps = append(apps, app)
 		names[appID] = app.Name
 	}
 
-	if err := healAppSymlinks(r.cfg.GetAppsDir(), "apps-data", names); err != nil {
-		r.log.Warn("failed to heal app symlinks", "error", err)
+	// A disk that went away during the walk leaves apps out as not committed.
+	if err := r.CheckAppsFolder(); err != nil {
+		return nil, nil, err
 	}
-	return out, nil
+
+	// Healing removes the links of apps it is not given.
+	if len(unreadable) == 0 && !r.keepAppLinks() {
+		if err := healAppSymlinks(r.cfg.GetAppsDir(), "apps-data", names); err != nil {
+			r.log.Warn("failed to heal app symlinks", "error", err)
+		}
+	}
+	return apps, unreadable, nil
 }
 
 // appSourceSpec reads the app's source configuration from the committed
@@ -524,6 +620,7 @@ func (r *Repository) refreshSourceWithoutDeploy(appID string) (bool, string, err
 	// The upstream compose file may add or drop expose entries. A failure
 	// here is left for the deploy to report: source/ has moved already.
 	r.ensurePortIndex()
+	defer r.IndexChanged()
 	if spec, err := r.appSpec(dir); err != nil {
 		r.log.Warn("source update: read x-winterflow", "app_id", appID, "error", err)
 	} else if ports, err := r.readPorts(dir); err != nil {
@@ -549,16 +646,13 @@ const defaultPollSeconds = 120
 // logged, not fatal — the pin already moved and the next control action or
 // poll retries the deploy.
 func (r *Repository) RefreshDueSources(ctx context.Context) []string {
-	entries, err := os.ReadDir(r.cfg.GetAppsDataDir())
+	entries, err := r.appFolders()
 	if err != nil {
 		return nil
 	}
 	var updated []string
 	now := time.Now()
 	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
 		appID := e.Name()
 		if r.restoreRunning(appID) {
 			continue // polled again once the restore is over

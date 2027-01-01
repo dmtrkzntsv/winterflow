@@ -593,9 +593,10 @@ func (r *Repo) RemoveForServer(ctx context.Context, serverID string) error {
 	})
 }
 
-// EndGrace dates the claims of the app that are not in keep far back. The
+// EndGrace dates the claims of the app that are not in keep and were made
+// before before (any time when it is zero) far back. The
 // tunnel row is locked first: a report is applied wholly before or after it.
-func (r *Repo) EndGrace(ctx context.Context, serverID, appID string, keep []string) error {
+func (r *Repo) EndGrace(ctx context.Context, serverID, appID string, keep []string, before time.Time) error {
 	serverID, serverOK := r.id(serverID)
 	appID, appOK := r.id(appID)
 	if !serverOK || !appOK {
@@ -605,6 +606,7 @@ func (r *Repo) EndGrace(ctx context.Context, serverID, appID string, keep []stri
 	for _, hostname := range keep {
 		kept[strings.ToLower(hostname)] = true
 	}
+	limit := before.Truncate(time.Second) // as claimed_at is stored
 	return r.tx.WithTx(ctx, func(ctx context.Context) error {
 		q := r.tx.Querier(ctx)
 		if _, err := r.q.LockCloudflareTunnel(ctx, q, serverID); err != nil {
@@ -620,6 +622,9 @@ func (r *Repo) EndGrace(ctx context.Context, serverID, appID string, keep []stri
 		for _, row := range rows {
 			if row.AppID != appID || kept[row.Hostname] {
 				continue
+			}
+			if !before.IsZero() && !row.ClaimedAt.Time().Before(limit) {
+				continue // a later save's
 			}
 			if err := r.q.SetCloudflareClaimedAt(ctx, q, setClaimedAtParams{
 				ClaimedAt: types.DateTime(time.Unix(0, 0).UTC()), UpdatedAt: types.DateTime(r.now()), OrgID: row.OrgID, Hostname: row.Hostname,

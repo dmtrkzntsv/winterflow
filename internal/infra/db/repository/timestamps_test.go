@@ -193,7 +193,7 @@ func TestSQLiteTimestampsAreDateTimeText(t *testing.T) {
 	if err := apps.SaveApp(ctx, gone); err != nil {
 		t.Fatal(err)
 	}
-	if err := apps.SyncApps(ctx, srv.ID, []model.App{{ID: appID, Name: "a"}}); err != nil {
+	if err := apps.SyncApps(ctx, srv.ID, []model.App{{ID: appID, Name: "a"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 

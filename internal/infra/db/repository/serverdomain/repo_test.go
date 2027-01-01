@@ -108,14 +108,14 @@ func TestServerDomainsReplaceForServer(t *testing.T) {
 	// Postgres locale collation (which ignores punctuation such as "*.").
 	if err := repo.ReplaceForServer(ctx, srv1, []model.RegisteredDomain{
 		{Name: "b.app", TLS: "off"}, {Name: "a.app", TLS: "auto"},
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	got := mustList(t, ctx, repo, srv1)
 	if len(got) != 2 || got[0].Name != "a.app" || got[1].Name != "b.app" {
 		t.Fatalf("after replace: %+v", got)
 	}
-	if err := repo.ReplaceForServer(ctx, srv1, nil); err != nil {
+	if err := repo.ReplaceForServer(ctx, srv1, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := mustList(t, ctx, repo, srv1); len(got) != 0 {
@@ -126,13 +126,31 @@ func TestServerDomainsReplaceForServer(t *testing.T) {
 	}
 }
 
+// Registrations the agent could not read keep their rows as they are; one
+// the index does not know is not made, and a listed one is replaced.
+func TestServerDomainsReplaceKeepsUnreadable(t *testing.T) {
+	repo, _ := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	for _, n := range []string{"gone.app", "kept.app", "listed.app"} {
+		mustUpsert(t, ctx, repo, srv1, model.RegisteredDomain{Name: n, TLS: "auto"})
+	}
+	if err := repo.ReplaceForServer(ctx, srv1, []model.RegisteredDomain{{Name: "listed.app", TLS: "off"}},
+		[]string{"kept.app", "listed.app", "unknown.app"}); err != nil {
+		t.Fatal(err)
+	}
+	got := mustList(t, ctx, repo, srv1)
+	if len(got) != 2 || got[0].Name != "kept.app" || got[0].TLS != "auto" || got[1].Name != "listed.app" || got[1].TLS != "off" {
+		t.Fatalf("after replace: %+v", got)
+	}
+}
+
 // A failing insert rolls the whole replace back: the old rows survive.
 func TestServerDomainsReplaceIsAtomic(t *testing.T) {
 	repo, _ := newRepo(t)
 	ctx := dbtest.Ctx(t)
 	mustUpsert(t, ctx, repo, srv1, model.RegisteredDomain{Name: "old.app", TLS: "auto"})
 	dup := []model.RegisteredDomain{{Name: "x.app", TLS: "auto"}, {Name: "x.app", TLS: "off"}}
-	if err := repo.ReplaceForServer(ctx, srv1, dup); err == nil {
+	if err := repo.ReplaceForServer(ctx, srv1, dup, nil); err == nil {
 		t.Fatal("duplicate names accepted")
 	}
 	if got := mustList(t, ctx, repo, srv1); len(got) != 1 || got[0].Name != "old.app" {
@@ -161,7 +179,7 @@ func TestServerDomainsReplaceSkipsUnchanged(t *testing.T) {
 		{Name: "a.app", TLS: model.DomainTLSAuto},
 		{Name: "*.b.app", TLS: model.DomainTLSCertificate, NotAfter: &notAfter, Issuer: "CF"},
 	}
-	if err := repo.ReplaceForServer(ctx, srv1, rows); err != nil {
+	if err := repo.ReplaceForServer(ctx, srv1, rows, nil); err != nil {
 		t.Fatal(err)
 	}
 	stamps := func() map[string]string {
@@ -174,7 +192,7 @@ func TestServerDomainsReplaceSkipsUnchanged(t *testing.T) {
 	before := stamps()
 	// Force the clock past the stored second, then re-report in another order.
 	time.Sleep(1100 * time.Millisecond)
-	if err := repo.ReplaceForServer(ctx, srv1, []model.RegisteredDomain{rows[1], rows[0]}); err != nil {
+	if err := repo.ReplaceForServer(ctx, srv1, []model.RegisteredDomain{rows[1], rows[0]}, nil); err != nil {
 		t.Fatal(err)
 	}
 	after := stamps()
@@ -184,7 +202,7 @@ func TestServerDomainsReplaceSkipsUnchanged(t *testing.T) {
 		}
 	}
 	// A changed mode is written.
-	if err := repo.ReplaceForServer(ctx, srv1, []model.RegisteredDomain{{Name: "a.app", TLS: model.DomainTLSOff}}); err != nil {
+	if err := repo.ReplaceForServer(ctx, srv1, []model.RegisteredDomain{{Name: "a.app", TLS: model.DomainTLSOff}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := mustList(t, ctx, repo, srv1); len(got) != 1 || got[0].TLS != model.DomainTLSOff {

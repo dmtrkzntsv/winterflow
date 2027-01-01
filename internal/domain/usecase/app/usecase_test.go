@@ -32,7 +32,7 @@ func (noopAppRepo) GetApp(_ context.Context, _ string) (model.App, error)    { r
 func (noopAppRepo) SaveApp(_ context.Context, _ model.App) error             { return nil }
 func (noopAppRepo) DeleteApp(_ context.Context, _, _ string) error           { return nil }
 func (noopAppRepo) RenameApp(_ context.Context, _, _, _ string) error        { return nil }
-func (noopAppRepo) SyncApps(_ context.Context, _ string, _ []model.App) error {
+func (noopAppRepo) SyncApps(_ context.Context, _ string, _ []model.App, _ []string) error {
 	return nil
 }
 
@@ -51,7 +51,7 @@ func TestSaveAppAssignsIDWhenMissing(t *testing.T) {
 	reqID, err := uc.SaveApp(context.Background(), "user-1", "server-1", model.App{Name: "demo"}, command.AppPayload{
 		Config: []byte(`{"name":"demo"}`),
 		Files:  []command.ContentItem{{Name: "compose.yml", Content: []byte("services: {}")}},
-	}, false)
+	}, false, SaveCheck{})
 	if err != nil {
 		t.Fatalf("SaveApp: %v", err)
 	}
@@ -74,7 +74,7 @@ func TestSaveAppKeepsProvidedID(t *testing.T) {
 
 	_, err := uc.SaveApp(context.Background(), "u", "s", model.App{ID: "fixed-id", Name: "demo"}, command.AppPayload{
 		Config: []byte(`{}`),
-	}, false)
+	}, false, SaveCheck{})
 	if err != nil {
 		t.Fatalf("SaveApp: %v", err)
 	}
@@ -112,7 +112,7 @@ func (f *fakeDomainRepo) DeleteForApp(_ context.Context, serverID, appID string)
 	f.deleted = serverID + "/" + appID
 	return nil
 }
-func (f *fakeDomainRepo) ReplaceForServer(_ context.Context, serverID string, _ []model.App) error {
+func (f *fakeDomainRepo) ReplaceForServer(_ context.Context, serverID string, _ []model.App, _ []string) error {
 	f.synced = serverID
 	return nil
 }
@@ -137,7 +137,7 @@ func TestSaveAppRejectsInvalidIngress(t *testing.T) {
 	uc := newTestUseCaseWithDomains(disp, &fakeDomainRepo{})
 
 	bad := `{"name":"demo","ingress":{"domains":[{"domain":"NOT A HOST","upstream_port":8088}],"redirects":[]}}`
-	_, err := uc.SaveApp(context.Background(), "u", "s", model.App{Name: "demo"}, command.AppPayload{Config: []byte(bad)}, false)
+	_, err := uc.SaveApp(context.Background(), "u", "s", model.App{Name: "demo"}, command.AppPayload{Config: []byte(bad)}, false, SaveCheck{})
 	if !errors.Is(err, model.ErrIngressInvalid) {
 		t.Fatalf("err = %v, want ErrIngressInvalid", err)
 	}
@@ -151,7 +151,7 @@ func TestSaveAppRejectsTakenDomain(t *testing.T) {
 	repo := &fakeDomainRepo{claims: []model.DomainClaim{{Domain: "blog.example.com", AppName: "Ghost", ServerID: "s"}}}
 	uc := newTestUseCaseWithDomains(disp, repo)
 
-	_, err := uc.SaveApp(context.Background(), "u", "s", model.App{Name: "demo"}, command.AppPayload{Config: []byte(ingressConfig)}, false)
+	_, err := uc.SaveApp(context.Background(), "u", "s", model.App{Name: "demo"}, command.AppPayload{Config: []byte(ingressConfig)}, false, SaveCheck{})
 	if !errors.Is(err, model.ErrDomainTaken) {
 		t.Fatalf("err = %v, want ErrDomainTaken", err)
 	}
@@ -170,7 +170,7 @@ func TestSaveAppReplacesIndexOnSuccess(t *testing.T) {
 	repo := &fakeDomainRepo{}
 	uc := newTestUseCaseWithDomains(disp, repo)
 
-	_, err := uc.SaveApp(context.Background(), "u", "srv-9", model.App{ID: "app-7", Name: "demo"}, command.AppPayload{Config: []byte(ingressConfig)}, false)
+	_, err := uc.SaveApp(context.Background(), "u", "srv-9", model.App{ID: "app-7", Name: "demo"}, command.AppPayload{Config: []byte(ingressConfig)}, false, SaveCheck{})
 	if err != nil {
 		t.Fatal(err)
 	}

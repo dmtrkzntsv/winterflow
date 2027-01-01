@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -237,6 +236,7 @@ func (r *Repository) UpdateBackups(ctx context.Context, appID string, overrides 
 		}
 		return resp, fmt.Errorf("commit: %w", err)
 	}
+	r.IndexChanged() // the version in the list counts the commits
 	resp.Revision, resp.Backups, resp.Warnings = hash, backups, warnings
 	resp.BackupsBase = r.baseAfterWrite(dir, kept)
 	unlock()
@@ -290,25 +290,24 @@ type PlannedBackup struct {
 	recipe.EffectiveBackup
 }
 
+// ErrNoBackupPlan: the apps folder itself could not be read, which says
+// nothing about any app.
+var ErrNoBackupPlan = errors.New("the apps folder can't be read")
+
 // BackupPlan reads every app's effective backups (file reads only: the
 // scheduler calls it when something changed, never on a timer). An app
-// whose backups can't be read is left out and named in the error.
+// whose backups can't be read is left out and named in the error; one that is
+// ErrNoBackupPlan says nothing about any app.
 func (r *Repository) BackupPlan() ([]PlannedBackup, error) {
-	entries, err := os.ReadDir(r.cfg.GetAppsDataDir())
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
+	entries, err := r.appFolders()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrNoBackupPlan, err)
 	}
 	var (
 		out      []PlannedBackup
 		problems []string
 	)
 	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
 		dir := filepath.Join(r.cfg.GetAppsDataDir(), e.Name())
 		cfg, err := r.appBackups(dir, r.appComposeFiles(dir))
 		if err != nil {

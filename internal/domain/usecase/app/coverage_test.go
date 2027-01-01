@@ -29,7 +29,7 @@ func TestSaveAppRequiresACoveringRegistration(t *testing.T) {
 	ctx := context.Background()
 	save := func(cfg []byte) (*recordingDispatcher, error) {
 		disp := &recordingDispatcher{}
-		_, err := newDomainsUseCase(disp, sd).SaveApp(ctx, "u", "srv-1", model.App{Name: "demo"}, command.AppPayload{Config: cfg}, false)
+		_, err := newDomainsUseCase(disp, sd).SaveApp(ctx, "u", "srv-1", model.App{Name: "demo"}, command.AppPayload{Config: cfg}, false, SaveCheck{})
 		return disp, err
 	}
 
@@ -68,7 +68,7 @@ func TestSaveAppRequiresACoveringRegistration(t *testing.T) {
 	// Another server's registrations do not count.
 	disp := &recordingDispatcher{}
 	_, err = newDomainsUseCase(disp, sd).SaveApp(ctx, "u", "srv-2", model.App{Name: "demo"},
-		command.AppPayload{Config: ingressWith("shop.twillingate.app", "")}, false)
+		command.AppPayload{Config: ingressWith("shop.twillingate.app", "")}, false, SaveCheck{})
 	if !errors.Is(err, model.ErrDomainNotCovered) {
 		t.Errorf("srv-2 save = %v, want not covered", err)
 	}
@@ -125,7 +125,7 @@ func TestSaveAppGrandfathersHeldHostnames(t *testing.T) {
 		})
 	}
 	save := func(uc *UseCase, appID string, cfg []byte) error {
-		_, err := uc.SaveApp(ctx, "u", "srv-1", model.App{ID: appID, Name: "demo"}, command.AppPayload{Config: cfg}, false)
+		_, err := uc.SaveApp(ctx, "u", "srv-1", model.App{ID: appID, Name: "demo"}, command.AppPayload{Config: cfg}, false, SaveCheck{})
 		return err
 	}
 
@@ -191,7 +191,7 @@ func TestSaveAppSurfacesIndexErrors(t *testing.T) {
 	for name, d := range cases {
 		disp := &recordingDispatcher{}
 		d.CommandDispatcher = disp
-		_, err := NewUseCase(&d).SaveApp(ctx, "u", "srv-1", model.App{ID: "app-1", Name: "demo"}, cfg, false)
+		_, err := NewUseCase(&d).SaveApp(ctx, "u", "srv-1", model.App{ID: "app-1", Name: "demo"}, cfg, false, SaveCheck{})
 		if err == nil || errors.Is(err, model.ErrDomainNotCovered) || len(disp.all) != 0 {
 			t.Errorf("%s: err %v, dispatches %d", name, err, len(disp.all))
 		}

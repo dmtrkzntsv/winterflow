@@ -111,6 +111,9 @@ func (noIngress) Enabled() bool                   { return false }
 func (noIngress) ListDomains(context.Context) ([]command.Domain, error) {
 	return nil, errNoIngress
 }
+func (noIngress) ListDomainsPartial(context.Context) ([]command.Domain, []string, error) {
+	return nil, nil, errNoIngress
+}
 func (noIngress) CreateDomain(context.Context, command.CreateDomainRequest) (command.Domain, error) {
 	return command.Domain{}, errNoIngress
 }
@@ -166,7 +169,7 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 	return map[command.Type]handlerFunc{
 		command.TypeAppSave: handle(d, func(ctx context.Context, in command.SaveAppRequest) (command.SaveAppResponse, error) {
 			defer d.tunnel.Changed()
-			hash, warnings, err := d.orch.SaveAppResult(ctx, in.App, in.Draft)
+			hash, warnings, err := d.orch.SaveAppChecked(ctx, in)
 			resp := command.SaveAppResponse{AppID: in.App.AppID, Revision: hash, Warnings: warnings}
 			if err == nil {
 				resp.Warnings = append(resp.Warnings, d.reloadIngress(ctx)...)
@@ -174,10 +177,7 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 			d.backups.Reload()
 			return resp, err
 		}),
-		command.TypeAppsList: handle(d, func(ctx context.Context, _ command.ListAppsRequest) (command.ListAppsResponse, error) {
-			apps, err := d.orch.ListApps(ctx)
-			return command.ListAppsResponse{Apps: apps}, err
-		}),
+		command.TypeAppsList: handle(d, d.listApps),
 		command.TypeAppsStatus: handle(d, func(ctx context.Context, _ command.GetAppsStatusRequest) (command.GetAppsStatusResponse, error) {
 			resp, err := d.orch.StatusReport(ctx)
 			resp.Apps = d.backups.Decorate(resp.Apps, time.Now())
@@ -213,6 +213,10 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 		}),
 		command.TypeAppDelete: handle(d, func(ctx context.Context, in command.DeleteAppRequest) (command.DeleteAppResponse, error) {
 			defer d.tunnel.Changed()
+			// DeleteApp refuses this too, but only after the Forget.
+			if err := d.orch.CheckAppsFolder(); err != nil {
+				return command.DeleteAppResponse{AppID: in.AppID}, err
+			}
 			d.backups.Forget(in.AppID) // stop a backup of it before its volumes go
 			res, err := d.orch.DeleteApp(ctx, in.AppID, in.DeleteVolumes, in.DeleteBackups)
 			d.backups.Forget(in.AppID) // and drop what a reload meanwhile read back
@@ -234,12 +238,13 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 		}),
 		command.TypeAppRename: handle(d, func(ctx context.Context, in command.RenameAppRequest) (command.RenameAppResponse, error) {
 			defer d.tunnel.Changed()
-			if err := d.orch.RenameApp(ctx, in.AppID, in.Name); err != nil {
+			base, err := d.orch.RenameAppChecked(ctx, in.AppID, in.Name, in.Base)
+			if err != nil {
 				return command.RenameAppResponse{AppID: in.AppID, Name: in.Name}, err
 			}
 			d.reloadIngress(ctx)
 			d.backups.Reload()
-			return command.RenameAppResponse{AppID: in.AppID, Name: in.Name}, nil
+			return command.RenameAppResponse{AppID: in.AppID, Name: in.Name, Base: base}, nil
 		}),
 		command.TypeAppLogs: handle(d, func(ctx context.Context, in command.GetLogsRequest) (command.GetLogsResponse, error) {
 			return d.orch.GetLogs(ctx, in)
@@ -297,21 +302,29 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 			return command.DeleteVolumeResponse{Name: in.Name}, d.orch.DeleteVolume(ctx, in.Name)
 		}),
 
-		command.TypeDomainList: handle(d, func(ctx context.Context, _ command.ListDomainsRequest) (command.ListDomainsResponse, error) {
-			doms, err := d.ingress.ListDomains(ctx)
-			return command.ListDomainsResponse{Domains: doms}, err
+		command.TypeDomainList: handle(d, func(ctx context.Context, in command.ListDomainsRequest) (out command.ListDomainsResponse, err error) {
+			rev := d.orch.IndexRev()
+			out.IndexRev = &rev
+			if in.Partial {
+				out.Domains, out.Unreadable, err = d.ingress.ListDomainsPartial(ctx)
+			} else {
+				out.Domains, err = d.ingress.ListDomains(ctx)
+			}
+			return out, err
 		}),
 		command.TypeDomainCreate: handle(d, func(ctx context.Context, in command.CreateDomainRequest) (command.CreateDomainResponse, error) {
 			dom, err := d.ingress.CreateDomain(ctx, in)
 			if err != nil {
 				return command.CreateDomainResponse{}, err
 			}
+			d.orch.IndexChanged()
 			return command.CreateDomainResponse{Domain: dom, Warnings: d.reloadIngress(ctx)}, nil
 		}),
 		command.TypeDomainDelete: handle(d, func(ctx context.Context, in command.DeleteDomainRequest) (command.DeleteDomainResponse, error) {
 			if err := d.ingress.DeleteDomain(ctx, in.Name); err != nil {
 				return command.DeleteDomainResponse{}, err
 			}
+			d.orch.IndexChanged()
 			return command.DeleteDomainResponse{Name: in.Name, Warnings: d.reloadIngress(ctx)}, nil
 		}),
 
@@ -319,9 +332,15 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 			return d.orch.SyncVars(ctx, in)
 		}),
 		command.TypeVarsReload: handle(d, d.reloadVars),
-		command.TypeStorageList: handle(d, func(ctx context.Context, in command.ListStoragesRequest) (command.ListStoragesResponse, error) {
-			list, err := d.orch.ListStorages(ctx, !in.RegistryOnly)
-			return command.ListStoragesResponse{Storages: list}, err
+		command.TypeStorageList: handle(d, func(ctx context.Context, in command.ListStoragesRequest) (out command.ListStoragesResponse, err error) {
+			rev := d.orch.IndexRev()
+			out.IndexRev = &rev
+			if in.Partial {
+				out.Storages, out.Unreadable, err = d.orch.ListStoragesPartial(ctx, !in.RegistryOnly)
+			} else {
+				out.Storages, err = d.orch.ListStorages(ctx, !in.RegistryOnly)
+			}
+			return out, err
 		}),
 		command.TypeStorageTest: handle(d, func(ctx context.Context, in command.TestStorageRequest) (command.TestStorageResponse, error) {
 			return d.orch.TestStorage(ctx, in.Storage)
@@ -399,6 +418,21 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 			return d.orch.UpdateAgent(ctx, in)
 		}),
 	}
+}
+
+// listApps answers apps.list. The revision is read before the list, so a
+// change during the read makes the next one newer. A caller that does not know
+// Unreadable would take the apps named in it for deleted: it gets an error.
+func (d *Dispatcher) listApps(ctx context.Context, in command.ListAppsRequest) (command.ListAppsResponse, error) {
+	rev := d.orch.IndexRev()
+	apps, unreadable, err := d.orch.ListApps(ctx)
+	if err != nil {
+		return command.ListAppsResponse{}, err
+	}
+	if len(unreadable) > 0 && !in.Partial {
+		return command.ListAppsResponse{}, fmt.Errorf("The configuration of these apps can't be read: %s.", strings.Join(unreadable, ", "))
+	}
+	return command.ListAppsResponse{Apps: apps, Unreadable: unreadable, IndexRev: &rev}, nil
 }
 
 // ok encodes a success response, falling back to an error envelope on a

@@ -18,8 +18,9 @@ import {
   type CreateOutcome,
   type PendingCreate,
 } from "@/lib/held-creates";
-import { createdApp } from "@/lib/new-app";
+import { APP_CREATED_TEXT, appSaves, isAppCreated } from "@/lib/app-saves";
 import { appPath, appsPath } from "@/lib/routes";
+import { newUUID } from "@/lib/uuid";
 import type { AppEditorState } from "@/types/app-config";
 
 // How long a create waits for the agent's answer: a compose app pulls its
@@ -29,34 +30,46 @@ import type { AppEditorState } from "@/types/app-config";
 export const COMPOSE_CREATE_WAIT_MS = 5 * 60_000;
 export const GIT_CREATE_WAIT_MS = 9.5 * 60_000;
 
-// leftBehind is the app a failed create left (the agent commits it before
-// compose up), from the agent's list read again; null when it left none or
-// the list can't be read.
-export async function leftBehind(reconcile: () => Promise<App[]>, create: PendingCreate): Promise<App | null> {
-  return createdApp(await reconcile().catch(() => [] as App[]), create.before, create.name) ?? null;
+// newForm is what a create form keeps for its app: the id the app is to get
+// and the tries so far. Every try sends both, so one sent again after a lost
+// answer changes the app the first one made instead of adding another. late
+// is the name of a try that outlived its wait.
+function newForm() {
+  const appId = newUUID();
+  return { appId, saves: appSaves({ newAppId: appId }), late: "" };
 }
 
-// landedApp is a create's app in the list read after it went through (the
-// active server's: another server's create is never found in it).
-function landedApp(create: PendingCreate, outcome: CreateOutcome): App | undefined {
-  const list = (outcome.list ?? []).filter((a) => a.serverId === create.serverId);
-  return createdApp(list, create.before, create.name);
+// leftBehind is the app a failed create left (the agent commits it before
+// compose up), from the agent's list read again, or from listed (the apps
+// shown now) when that can't be read; null when it left none.
+export async function leftBehind(reconcile: () => Promise<App[]>, create: PendingCreate, listed: () => App[]): Promise<App | null> {
+  return appOf(await reconcile().catch(listed), create) ?? null;
+}
+
+// appOf is a create's app in list: undefined when the list doesn't show it
+// yet (or is another server's).
+function appOf(list: App[], create: PendingCreate): App | undefined {
+  return list.find((a) => a.id === create.appId);
 }
 
 // announceCreate tells, in a toast, how a create ended whose form is gone
 // (or now holds another app): ready, with Open; couldn't start, with Open
-// to the app it left (its failure noted by the caller); couldn't be
+// to the app it left (its failure noted by the caller); already created (an
+// earlier try went through, and the app was changed since); couldn't be
 // created.
 export function announceCreate(create: PendingCreate, outcome: CreateOutcome, open: (path: string) => void): void {
   if (!outcome.failed) {
-    const app = landedApp(create, outcome);
+    const app = appOf(outcome.list ?? [], create);
     const to = app ? appPath(create.serverId, app.id) : appsPath(create.serverId);
     toast.success(`${create.name} is ready`, { action: { label: "Open", onClick: () => open(to) } });
     return;
   }
   const description = errorHeadline(outcome.error);
   const left = outcome.left;
-  if (left) {
+  if (isAppCreated(outcome.error)) {
+    const to = left ? appPath(create.serverId, left.id) : appsPath(create.serverId);
+    toast.info(`${create.name} was already created`, { action: { label: "Open", onClick: () => open(to) } });
+  } else if (left) {
     toast.error(`${create.name} couldn't start`, {
       description,
       action: { label: "Open", onClick: () => open(appPath(create.serverId, left.id)) },
@@ -66,9 +79,9 @@ export function announceCreate(create: PendingCreate, outcome: CreateOutcome, op
   }
 }
 
-// useCreateApp saves a new app (app.save without an id: the agent creates
-// and deploys it) and opens its Overview, or the Apps page when the answer
-// doesn't list it yet. A failed first deploy may leave the app behind (the
+// useCreateApp saves a new app (app.save with a new_app_id: the agent creates
+// and deploys it under that id) and opens its Overview, or the Apps page
+// when the answer doesn't list it yet. A failed first deploy may leave the app behind (the
 // agent commits it before compose up): the agent's list is read again, and
 // when it holds the new app its page opens with the failure noted (it reads
 // Failed and shows why). A create that left no app stays on the form as
@@ -77,8 +90,11 @@ export function announceCreate(create: PendingCreate, outcome: CreateOutcome, op
 //
 // A create the agent hasn't answered in time is still running: its name
 // stays claimed (lib/held-creates), even after the form is left, so it
-// can't be created twice; stillCreating names the newest create on this
-// server this form didn't send (or that outlived its wait). How a create
+// can't be created twice, and the form that sent it sends nothing else
+// (waiting), whatever name it holds now; stillCreating names the newest
+// create on this server this form didn't send (or that outlived its wait).
+// The form keeps one id for its app; it takes another only once that app is
+// known to exist while the form already holds another name. How a create
 // ends reaches the form open for its server, whichever sent it: when the
 // form is waiting on it, its app opens (or it says why it failed);
 // otherwise, and when no form is open, a toast says so (CreateOutcomes).
@@ -97,6 +113,8 @@ export function useCreateApp(serverId: string, name = "") {
   );
   // live: the form is open; current: the name it holds.
   const live = useRef(true);
+  const shown = useRef(apps);
+  shown.current = apps;
   const current = useRef(name);
   current.current = name;
   useEffect(() => {
@@ -105,6 +123,13 @@ export function useCreateApp(serverId: string, name = "") {
       live.current = false;
     };
   }, []);
+  const form = useRef<ReturnType<typeof newForm> | null>(null);
+  form.current ??= newForm();
+  // settled: this form's app exists, but the form stays (it holds another
+  // name now): what it creates next is another app.
+  const settled = (c: PendingCreate) => {
+    if (c.appId === form.current?.appId) form.current = newForm();
+  };
   const waitingOn = (c: PendingCreate) => live.current && (!current.current || current.current === c.name);
 
   // explain ends a failed create on this form: the app it left opens (its
@@ -112,9 +137,11 @@ export function useCreateApp(serverId: string, name = "") {
   // holds another app), a toast does.
   const explain = useRef<(c: PendingCreate, outcome: CreateOutcome) => Promise<void>>(async () => {});
   explain.current = async (c, outcome) => {
-    const left = outcome.left !== undefined ? outcome.left : await leftBehind(reconcile, c);
-    if (left) noteDeployFailure(left.id, outcome.error);
+    const left = outcome.left !== undefined ? outcome.left : await leftBehind(reconcile, c, () => shown.current);
+    const existed = isAppCreated(outcome.error);
+    if (left && !existed) noteDeployFailure(left.id, outcome.error);
     if (!waitingOn(c)) {
+      if (left) settled(c);
       deliverOrAnnounce(c, { ...outcome, left });
       return;
     }
@@ -122,7 +149,8 @@ export function useCreateApp(serverId: string, name = "") {
       setError(outcome.error);
       return;
     }
-    toast.error("The app was created but couldn't start", { description: errorHeadline(outcome.error) });
+    if (existed) toast.info(APP_CREATED_TEXT);
+    else toast.error("The app was created but couldn't start", { description: errorHeadline(outcome.error) });
     navigate(appPath(serverId, left.id));
   };
   // deliverOrAnnounce passes an outcome on: to another form open for the
@@ -141,34 +169,46 @@ export function useCreateApp(serverId: string, name = "") {
           return;
         }
         if (!waitingOn(c)) {
+          settled(c);
           announceCreate(c, outcome, navigate);
           return;
         }
-        const app = landedApp(c, outcome);
+        const app = appOf(outcome.list ?? [], c);
         toast.success("App created");
         navigate(app ? appPath(serverId, app.id) : appsPath(serverId));
       }),
-    // waitingOn and explain read refs only.
+    // waitingOn, settled and explain use refs only.
     [serverId, navigate],
   );
 
-  // A slow create appeared (the list is re-read when its answer comes):
-  // its name is free again, and it opens (the newest, when several did).
+  // A slow create whose result can't come (its request is unknown, or the
+  // cap passed) appeared: its name is free again, and it opens (the newest,
+  // when several did). One with a request waits for its result: the agent
+  // lists an app at its commit, while its first deploy still runs and may
+  // fail.
   useEffect(() => {
-    const appeared = held.filter((c) => c.late && !c.remote && createdApp(apps, c.before, c.name));
+    const appeared = held.filter((c) => c.late && !c.remote && !c.ref && appOf(apps, c));
     const mine = appeared.filter((c) => releaseCreate(c.slot));
     const newest = mine.filter(waitingOn).at(-1);
     for (const c of mine) {
-      if (c !== newest) announceCreate(c, { failed: false, error: "", list: apps }, navigate);
+      if (c === newest) continue;
+      settled(c);
+      announceCreate(c, { failed: false, error: "", list: apps }, navigate);
     }
     if (!newest) return;
     toast.success("App created");
-    navigate(appPath(serverId, createdApp(apps, newest.before, newest.name)!.id));
+    navigate(appPath(serverId, newest.appId));
   }, [apps, held, navigate, serverId]);
 
   const create = async (state: AppEditorState) => {
     const name = state.config.name.trim();
-    const c = claimCreate(serverId, name, new Set(apps.map((a) => a.id)));
+    // A slow create freed at its cap may be listed only now; one still
+    // held keeps its id, so nothing is sent beside it.
+    const { late: slow, appId } = form.current!;
+    const running = pendingCreates().some((c) => c.appId === appId);
+    if (slow && slow !== name && !running && apps.some((a) => a.id === appId)) form.current = newForm();
+    const mine = form.current!;
+    const c = claimCreate(serverId, name, mine.appId);
     if (!c) return;
     let late = false;
     const settle = (on: boolean) =>
@@ -183,18 +223,19 @@ export function useCreateApp(serverId: string, name = "") {
     setError("");
     try {
       const payload = await buildSavePayload(state, getPublicKey);
-      const list = await saveApp(payload, { timeoutMs: state.config.source ? GIT_CREATE_WAIT_MS : COMPOSE_CREATE_WAIT_MS });
+      const list = await saveApp({ ...payload, ...mine.saves.next() }, { timeoutMs: state.config.source ? GIT_CREATE_WAIT_MS : COMPOSE_CREATE_WAIT_MS });
       releaseCreate(c.slot);
       if (!live.current) {
         deliverCreate(c, { failed: false, error: "", list });
         return;
       }
       toast.success("App created and deploying");
-      const created = createdApp(list, c.before, name);
+      const created = appOf(list, c);
       navigate(created ? appPath(serverId, created.id) : appsPath(serverId));
     } catch (e) {
       if (e instanceof WaitTimeoutError) {
         late = true;
+        mine.late = name;
         holdCreate(c.slot, e.ref);
         return;
       }
@@ -219,6 +260,8 @@ export function useCreateApp(serverId: string, name = "") {
     stillCreating: held.at(-1)?.name ?? "",
     // heldNames are the names whose create is still running on this server.
     heldNames: held.map((c) => c.name),
+    // waiting: this form's own create outlived its wait and still runs.
+    waiting: held.some((c) => c.appId === form.current?.appId),
     dismiss: () => setError(""),
   };
 }

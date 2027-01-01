@@ -63,7 +63,7 @@ func WithRolloutTiming(t rollouts.Timing) CoreOption {
 
 // newInstances builds the templates usecase the instance routes and the
 // rollout queue's template_upgrade steps share.
-func newInstances(r repos, d port.CommandDispatcher, tunnels port.TunnelClaims, cache *status.Cache, log *logger.Logger) *templates.UseCase {
+func newInstances(r repos, d port.CommandDispatcher, lists port.ServerLists, tunnels port.TunnelClaims, cache *status.Cache, log *logger.Logger) *templates.UseCase {
 	apps := appuc.NewUseCase(&appuc.Deps{
 		CommandDispatcher:       d,
 		AppRepository:           r.app,
@@ -73,6 +73,7 @@ func newInstances(r repos, d port.CommandDispatcher, tunnels port.TunnelClaims, 
 		Servers:                 r.server,
 		Features:                r.server,
 		Tunnels:                 tunnels,
+		Lists:                   lists,
 		Log:                     log,
 	})
 	return templates.New(templates.Deps{Repo: r.template, Apps: apps, Shared: r.sharedVar, Status: cache, Log: log})

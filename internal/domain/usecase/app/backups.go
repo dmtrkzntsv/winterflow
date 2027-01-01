@@ -150,9 +150,7 @@ func (uc *UseCase) DeleteOrphan(ctx context.Context, userID, serverID string, re
 	switch appServer, err := uc.repo.AppServer(ctx, req.AppID); {
 	case errors.Is(err, model.ErrAppNotFound):
 	case err != nil:
-		// Advisory: the catalog may not even take the id (Postgres keys apps by
-		// uuid, and an orphan's folder can carry any id); the agent decides
-		// for its own server.
+		// Advisory: the agent decides for its own server.
 		if uc.log != nil {
 			uc.log.Debug("delete-orphan: the catalog could not be asked about the app", "app_id", req.AppID, "error", err)
 		}

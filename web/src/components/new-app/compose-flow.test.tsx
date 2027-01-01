@@ -24,6 +24,8 @@ let server: { id: string; name: string; features?: Record<string, boolean> } = {
 vi.mock("@/context/use-servers", () => ({
   useServers: () => ({ activeServer: server, activeServerId: server.id, loading: false, servers: [server] }),
 }));
+// The form picks the new app's id: here always new1.
+vi.mock("@/lib/uuid", () => ({ newUUID: () => "new1" }));
 vi.mock("@/hooks/use-shared-names", () => ({ useSharedNames: () => [] }));
 vi.mock("@/components/code-editor", () => ({
   CodeEditor: ({ value, onChange, filename }: { value: string; onChange?: (v: string) => void; filename?: string }) => (
@@ -244,9 +246,10 @@ describe("ComposeFlow", () => {
     expect(screen.getByRole("button", { name: "Creating…" })).toBeDisabled();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(reconcile).not.toHaveBeenCalled();
-    // Another name is a different app: it can be created.
+    // Another name doesn't free it: this form's create is still running, and
+    // sending the form again would change that app.
     await user.type(screen.getByLabelText("Name"), "2");
-    expect(screen.getByRole("button", { name: "Create app" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Creating…" })).toBeDisabled();
     expect(saveApp).toHaveBeenCalledTimes(1);
   });
 

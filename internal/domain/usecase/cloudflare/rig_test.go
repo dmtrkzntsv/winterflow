@@ -385,16 +385,17 @@ func (r *rig) Dispatch(ctx context.Context, in port.DispatchInput) (string, erro
 	return "req", nil
 }
 
-// save is a user's save of the app: the claims, then the agent has it.
+// save is a user's save of the app: the claims, then the agent has it, and its
+// answer ends the grace of the others.
 func (r *rig) save(serverID, appID string, routes ...command.TunnelRoute) {
 	r.t.Helper()
 	var names []string
 	for _, rt := range routes {
 		names = append(names, rt.Hostname)
 	}
-	r.must(r.uc.EndGraceTunnel(r.ctx(), serverID, appID, names))
 	r.must(r.uc.ClaimTunnel(r.ctx(), serverID, appID, names))
 	r.edit(serverID, appID, routes...)
+	r.must(r.uc.EndGraceTunnel(r.ctx(), serverID, appID, names, time.Time{}))
 }
 
 // edit changes the app on the server only.

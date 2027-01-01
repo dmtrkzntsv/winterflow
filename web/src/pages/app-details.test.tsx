@@ -579,7 +579,7 @@ describe("AppDetailsPage", () => {
   it("shows only the new app's settings after moving to another app", async () => {
     const user = userEvent.setup();
     const getApp = vi.fn(async (id: string) => ({
-      app: { app_id: id, config: btoa(JSON.stringify({ name: id, description: `${id} notes` })), files: [], variables: [] },
+      app: { app_id: id, config: btoa(JSON.stringify({ name: id === "a1" ? "Shop" : "Blog", description: `${id} notes` })), files: [], variables: [] },
       revision: 1,
       available_revisions: null,
     }));

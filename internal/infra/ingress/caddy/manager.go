@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/infra/agentsettings"
+	"winterflow/internal/infra/appsfolder"
 	"winterflow/internal/infra/ingress/domains"
 	"winterflow/pkg/config"
 	"winterflow/pkg/logger"
@@ -66,7 +68,8 @@ const notWaitedText = "The proxy reload was not waited for; the change still app
 // defaultReloadWait bounds how long Reload waits for a busy worker.
 const defaultReloadWait = 30 * time.Second
 
-// portsClosedWait bounds the wait for the ports to close after a stop.
+// portsClosedWait bounds the wait for the ports to close after a stop, and
+// for the replaced configuration's listeners to close after a reload.
 const portsClosedWait = 5 * time.Second
 
 // Manager owns the embedded Caddy instance. One worker goroutine, started by
@@ -158,22 +161,19 @@ func (m *Manager) options(s command.IngressSettings) Options {
 // readApps reads every committed config.json under apps-data and returns
 // the parsed ingress fragments. An app that can't be read is left out with
 // a warning — one broken app must not stop the scan. missing is true when
-// apps-data does not exist; err is set when it can't be read.
+// apps-data does not exist or is not the apps folder (see appsLost); err is
+// set when it can't be read.
 func (m *Manager) readApps() (apps []AppIngress, warnings []string, missing bool, err error) {
-	appsDir := m.cfg.GetAppsDataDir()
-	entries, err := os.ReadDir(appsDir)
+	folder, err := appsfolder.Read(m.cfg)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, appsfolder.ErrMissing) {
 			return nil, nil, true, nil
 		}
 		return nil, nil, false, err
 	}
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
+	for _, e := range folder.Apps {
 		appID := e.Name()
-		raw, err := os.ReadFile(filepath.Join(appsDir, appID, ".winterflow", "config.json"))
+		raw, err := os.ReadFile(filepath.Join(m.cfg.GetAppsDataDir(), appID, ".winterflow", "config.json"))
 		if os.IsNotExist(err) {
 			continue // app without a committed config yet
 		}
@@ -199,6 +199,14 @@ func (m *Manager) readApps() (apps []AppIngress, warnings []string, missing bool
 		apps = append(apps, AppIngress{AppID: appID, Name: meta.Name, Ingress: *ing, Ports: model.HTTPPorts(ports)})
 	}
 	return apps, warnings, false, nil
+}
+
+// appsLost reports whether there are apps whose folder is not there (a disk
+// that is not mounted), so finding none says nothing. The proxy still starts
+// then, without their routes; the reload once the folder is back adds them.
+func (m *Manager) appsLost() bool {
+	_, err := appsfolder.Read(m.cfg)
+	return errors.Is(err, appsfolder.ErrMissing)
 }
 
 // disk is one read of apps-data and the domain list.
@@ -556,9 +564,12 @@ func (m *Manager) do(ctx context.Context, r round) []string {
 	// last one it loaded, also after a stop.
 	beginCertLoad(m)
 	err = m.load(b.JSON, !running)
+	opened := takeOpenedListeners() // a refused load's too, or the next would take them for its own
 	certs := endCertLoad(m)
+	var replaced []*watchedListener
 	if err == nil {
 		caddyOwner = m
+		replaced = replaceListeners(opened)
 	}
 	caddyMu.Unlock()
 
@@ -574,6 +585,11 @@ func (m *Manager) do(ctx context.Context, r round) []string {
 		return append(warnings, msg)
 	}
 	m.loaded(d, b, certs)
+	// The outcome is that the new configuration serves, and the replaced one
+	// takes connections until its listeners closed.
+	if !waitListenersClosed(replaced, portsClosedWait) {
+		m.log.Warn("ingress: the replaced configuration still accepts connections")
+	}
 	if !running {
 		m.log.Info("ingress started", "http_port", m.cfg.GetIngressHTTPPort(), "https_port", m.cfg.GetIngressHTTPSPort())
 	}
@@ -632,7 +648,7 @@ func (m *Manager) stopCaddy() {
 		if err := m.stop(); err != nil {
 			m.log.Warn("ingress: caddy stop", "error", err)
 		}
-		caddyOwner = nil
+		caddyOwner, servingListeners = nil, nil
 	}
 	caddyMu.Unlock()
 	m.mu.Lock()

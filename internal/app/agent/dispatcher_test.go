@@ -35,10 +35,11 @@ type fakeIngress struct {
 	reloads  int
 	warnings []string
 
-	domains   []command.Domain
-	domainErr error // returned by CreateDomain and DeleteDomain when set
-	created   []command.CreateDomainRequest
-	deleted   []string
+	domains    []command.Domain
+	domainErr  error // returned by CreateDomain and DeleteDomain when set
+	created    []command.CreateDomainRequest
+	deleted    []string
+	unreadable []string
 }
 
 func (f *fakeIngress) Reload(context.Context) []string {
@@ -48,6 +49,9 @@ func (f *fakeIngress) Reload(context.Context) []string {
 func (f *fakeIngress) Enabled() bool { return true }
 func (f *fakeIngress) ListDomains(context.Context) ([]command.Domain, error) {
 	return f.domains, nil
+}
+func (f *fakeIngress) ListDomainsPartial(context.Context) ([]command.Domain, []string, error) {
+	return f.domains, f.unreadable, nil
 }
 func (f *fakeIngress) CreateDomain(_ context.Context, in command.CreateDomainRequest) (command.Domain, error) {
 	f.created = append(f.created, in)
@@ -402,7 +406,7 @@ func TestSaveRefusedWhenAppsFolderMissing(t *testing.T) {
 	if _, err := os.Stat(apps); err != nil {
 		t.Fatalf("the apps folder is not made at start: %v", err)
 	}
-	if err := os.Remove(apps); err != nil {
+	if err := os.RemoveAll(apps); err != nil {
 		t.Fatal(err)
 	}
 	for name, body := range map[string]string{

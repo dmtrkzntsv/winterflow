@@ -33,6 +33,10 @@ const (
 	// command history changed: read it again (Payload is
 	// CommandRunPayload).
 	NotificationCommandRun NotificationType = "command_run"
+	// NotificationAppList tells the organization that a server's stored app,
+	// domain and storage lists changed: read the app list again (Payload is
+	// AppListPayload).
+	NotificationAppList NotificationType = "app_list"
 	// NotificationServerSettings tells the organization that the API's
 	// copy of a server's agent settings changed: read it again (Payload is
 	// ServerSettingsPayload).
@@ -70,6 +74,12 @@ type ServerSettingsPayload struct {
 type CommandRunPayload struct {
 	ServerID string `json:"server_id"`
 	AppID    string `json:"app_id"`
+}
+
+// AppListPayload is the payload of an app_list notification: the server
+// whose lists to read again.
+type AppListPayload struct {
+	ServerID string `json:"server_id"`
 }
 
 // VarsSyncedPayload is the payload of a vars.synced notification:

@@ -114,18 +114,39 @@ func (s *Store) List() ([]Registration, error) {
 // name) but gives no registration, sorted; missing is true when the
 // directory does not exist. Files with other names are ignored.
 func (s *Store) Read() (regs []Registration, unreadable []string, missing bool, err error) {
+	regs, unreadable, _, missing, err = s.read()
+	return regs, unreadable, missing, err
+}
+
+// ListPartial is List that also names the registrations it passes over, for
+// a reader that keeps what it knows of them. A .json file whose name no
+// registration can have is none: it is ignored and logged.
+func (s *Store) ListPartial() (regs []Registration, unreadable []string, err error) {
+	regs, unreadable, stray, _, err := s.read()
+	if len(stray) > 0 {
+		slog.Warn("ignoring files in the domains folder that are not named after a domain", "files", stray)
+	}
+	return regs, unreadable, err
+}
+
+// read is Read; stray are the .json files whose name no registration can have.
+func (s *Store) read() (regs []Registration, unreadable, stray []string, missing bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil, true, nil
+			return nil, nil, nil, true, nil
 		}
-		return nil, nil, false, fmt.Errorf("read domains: %w", err)
+		return nil, nil, nil, false, fmt.Errorf("read domains: %w", err)
 	}
 	for _, e := range entries {
 		stem, ok := strings.CutSuffix(e.Name(), ".json")
-		if !ok || model.ValidateDomainName(nameOf(stem)) != nil {
+		if !ok {
+			continue
+		}
+		if model.ValidateDomainName(nameOf(stem)) != nil {
+			stray = append(stray, e.Name())
 			continue
 		}
 		r, ok := s.readOne(e, stem)
@@ -137,7 +158,7 @@ func (s *Store) Read() (regs []Registration, unreadable []string, missing bool, 
 	}
 	sort.Slice(regs, func(i, j int) bool { return regs[i].Name < regs[j].Name })
 	sort.Strings(unreadable)
-	return regs, unreadable, false, nil
+	return regs, unreadable, stray, false, nil
 }
 
 // readOne reads one registration file; ok is false when it gives none.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
@@ -141,18 +142,12 @@ func (u *UseCase) appName(ctx context.Context, h model.CloudflareHostname) (stri
 // errHeld rolls back the claims made beside one that is held.
 var errHeld = errors.New("held")
 
-// ClaimTunnel claims the hostnames, all the app has, and ends the grace of
-// its other claims; when one is held, nothing changes.
+// ClaimTunnel claims the hostnames for the app, or none of them when one is
+// held. The app's other claims keep their grace: the save may yet be refused.
 func (u *UseCase) ClaimTunnel(ctx context.Context, serverID, appID string, hostnames []string) error {
 	if len(hostnames) == 0 {
-		return u.EndGraceTunnel(ctx, serverID, appID, nil)
+		return nil
 	}
-	return u.claimAll(ctx, serverID, appID, hostnames, true)
-}
-
-// claimAll claims the hostnames for the app, or none of them. whole: they are
-// all it has, so the grace of its other claims ends.
-func (u *UseCase) claimAll(ctx context.Context, serverID, appID string, hostnames []string, whole bool) error {
 	info, err := u.serverOrg(ctx, serverID)
 	if err != nil {
 		return err
@@ -178,11 +173,7 @@ func (u *UseCase) claimAll(ctx context.Context, serverID, appID string, hostname
 				return errHeld
 			}
 		}
-		if !whole {
-			return nil
-		}
-		// After the claims, which lock the server's row before the tunnel's.
-		return u.d.Repo.EndGrace(ctx, info.ServerID, appID, names)
+		return nil
 	})
 	if errors.Is(err, errHeld) {
 		return u.heldError(ctx, *holder)
@@ -201,10 +192,10 @@ func (u *UseCase) changedServer(ctx context.Context, orgID, serverID string) {
 }
 
 // EndGraceTunnel ends the grace of the app's claims not in keep. It asks
-// nothing else: every save without a tunnel hostname and every rollback comes
-// through here, and where no tunnel was ever used this is one look at a key.
-func (u *UseCase) EndGraceTunnel(ctx context.Context, serverID, appID string, keep []string) error {
-	return u.d.Repo.EndGrace(ctx, serverID, appID, keep)
+// nothing else: every save that went through and every rollback comes through
+// here, and where no tunnel was ever used this is one look at a key.
+func (u *UseCase) EndGraceTunnel(ctx context.Context, serverID, appID string, keep []string, before time.Time) error {
+	return u.d.Repo.EndGrace(ctx, serverID, appID, keep, before)
 }
 
 // CheckHostname says whether the app ("" for a new one) could publish the
@@ -263,7 +254,7 @@ func (u *UseCase) Publish(ctx context.Context, orgID, serverID, appID, hostname 
 	if err := u.check(ctx, orgID, serverID, appID, []string{hostname}); err != nil {
 		return err
 	}
-	return u.claimAll(ctx, serverID, appID, []string{hostname}, false)
+	return u.ClaimTunnel(ctx, serverID, appID, []string{hostname})
 }
 
 // AppClaim is a hostname an app publishes through Cloudflare. Served is false

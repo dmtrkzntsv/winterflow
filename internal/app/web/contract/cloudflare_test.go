@@ -357,6 +357,13 @@ func (ce *cfEnv) publish(t *testing.T, appID, name string, hosts ...string) stri
 	return saved.AppID
 }
 
+// nextSecond waits out the second the last claims were made in: a save that
+// leaves out a hostname claimed in its own second leaves it its grace.
+func nextSecond() {
+	now := time.Now()
+	time.Sleep(now.Truncate(time.Second).Add(time.Second).Sub(now))
+}
+
 // named are the zone's records of that name.
 func (ce *cfEnv) named(hostname string) []model.DNSRecord {
 	zone := hostname[strings.Index(hostname, ".")+1:]
@@ -458,6 +465,7 @@ func TestCloudflareWithoutTick(t *testing.T) {
 	app := ce.publish(t, "", "Blog", "blog.example.com")
 	ce.waitStatus(t, "blog.example.com", cloudflare.StatusLive)
 	ce.wantRecord(t, "blog.example.com")
+	nextSecond()
 	ce.publish(t, app, "Blog")
 	ce.waitStatus(t, "blog.example.com", "")
 	if recs := ce.named("blog.example.com"); len(recs) != 0 {
@@ -626,6 +634,7 @@ func TestCloudflareUnpublishAndDisconnect(t *testing.T) {
 	ce.waitStatus(t, "shop.example.com", cloudflare.StatusLive)
 	ce.waitStatus(t, "www.example.org", cloudflare.StatusLive)
 
+	nextSecond()
 	ce.publish(t, app, "Shop", "shop.example.com")
 	ce.waitStatus(t, "www.example.org", "") // no longer listed
 	if recs := ce.named("www.example.org"); len(recs) != 0 {
@@ -650,6 +659,51 @@ func TestCloudflareUnpublishAndDisconnect(t *testing.T) {
 	// Deleting the app takes it down for good.
 	ce.owner.succeed(t, post("/api/v1/app/delete-app", happ.DeleteAppRequest{ServerID: ce.sid, AppID: app}), nil)
 	ce.until(t, "nothing left at Cloudflare", func() bool { return len(ce.cf.Tunnels())+len(ce.named("shop.example.com")) == 0 })
+}
+
+// TestCloudflareRefusedSaveKeepsGrace: an edit without the address that the
+// agent refused leaves the address the app's, also when a report older than
+// the save that added it arrives afterwards.
+func TestCloudflareRefusedSaveKeepsGrace(t *testing.T) {
+	t.Parallel()
+	ce := newCFEnv(t)
+	ce.connect(t)
+	app := ce.publish(t, "", "Blog", "blog.example.com")
+	ce.agent.fail(command.TypeAppSave, command.StaleAppText)
+	ce.owner.failWith(t, saveVia(ce.sid, app, "Blog", "new.example.com"), command.StaleAppText)
+	claimed := func() []string {
+		var out []string
+		rows, err := ce.deps.Cloudflare.ClaimedBy(ce.dbCtx(t), ce.sid, app)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range rows {
+			out = append(out, c.Hostname)
+		}
+		return out
+	}
+	both := []string{"blog.example.com", "new.example.com"}
+	if got := claimed(); !slices.Equal(got, both) {
+		t.Fatalf("after the refused save: %v", got)
+	}
+	ce.ta.edit(app)
+	ce.ta.report(t)
+	ce.ta.edit(app, "blog.example.com")
+	ce.waitStatus(t, "blog.example.com", cloudflare.StatusLive)
+	if got := claimed(); !slices.Equal(got, both) {
+		t.Fatalf("after the reports: %v", got)
+	}
+
+	// Once a save went through, what it left out goes.
+	ce.agent.on(command.TypeAppSave, func(raw json.RawMessage) reply {
+		r := ce.ta.save(raw)
+		ce.ta.report(t) // the agent reports the commit before it answers
+		return r
+	})
+	nextSecond()
+	ce.publish(t, app, "Blog", "new.example.com")
+	ce.waitStatus(t, "blog.example.com", "")
+	ce.waitStatus(t, "new.example.com", cloudflare.StatusLive)
 }
 
 // TestCloudflarePublishAndRelease: a hostname a rollback brought back is
@@ -961,6 +1015,7 @@ func TestMCPSaveAppVia(t *testing.T) {
 	}
 	// In the UI leaving it out is how a user switches back.
 	raw := json.RawMessage(`{"ingress":{"domains":[{"domain":"blog.example.com","upstream_port":8080}]}}`)
+	nextSecond()
 	ce.owner.succeed(t, post("/api/v1/app/save-app", happ.SaveAppRequest{ServerID: ce.sid, App: model.App{ID: saved.AppID, Name: "Blog"}, Config: raw}), nil)
 	// Before the agent's next report too, which still names it.
 	if text, isErr = save(saved.AppID, map[string]any{"domain": "blog.example.com", "upstream_port": 8080}); isErr {

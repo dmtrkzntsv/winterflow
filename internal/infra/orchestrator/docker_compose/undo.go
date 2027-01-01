@@ -22,6 +22,8 @@ const (
 	// fail before its commit. Only the agent reads it (they may be secrets),
 	// and no commit takes it in (tempArtifacts).
 	undoDirRel = ".winterflow/undo.tmp"
+	// undoPartRel is a copy in the making: what is in undoDirRel is whole.
+	undoPartRel = ".winterflow/undo-part.tmp"
 	// unsavedPrefix and unsavedSuffix make the name, in .winterflow/, of a
 	// folder with files that could not be put back (setAside).
 	unsavedPrefix, unsavedSuffix = "unsaved-", ".tmp"
@@ -85,7 +87,7 @@ func (r *Repository) newSaveUndo(appID string, created bool) (*saveUndo, error) 
 	if created {
 		return u, nil
 	}
-	kept, err := setAside(u.root, undoDirRel)
+	kept, err := u.settle()
 	if err != nil {
 		u.close()
 		return nil, fmt.Errorf("prepare the save: %w", pathless(err))
@@ -146,7 +148,51 @@ func (u *saveUndo) keep(rels ...string) error {
 			u.files = append(u.files, k)
 		}
 	}
+	// With the copies, the folder is on the disk before a file is written.
+	if dir, err := u.root.Open(undoDirRel); err == nil {
+		_ = dir.Sync() // best effort, as fsutil.SyncDir
+		_ = dir.Close()
+	}
 	return nil
+}
+
+// settle deals with the copies an interrupted save or rollback left. Those its
+// files still match go: it had not written them, or wrote nothing new. The
+// others are set aside and not put back, as since then another change, or the
+// app itself, may have written the file.
+func (u *saveUndo) settle() (kept string, err error) {
+	// git's index is no file of the app's, and the next commit makes it anew.
+	for _, rel := range []string{undoPartRel, filepath.Join(undoDirRel, gitIndexRel)} {
+		if err := u.root.Remove(rel); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			return "", err
+		}
+	}
+	var same []string
+	_ = fs.WalkDir(u.root.FS(), undoDirRel, func(copy string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(undoDirRel, copy)
+		if err != nil {
+			return nil
+		}
+		path, err := inFolder(u.dir, rel)
+		if err != nil {
+			return nil
+		}
+		was, err := u.root.Lstat(copy)
+		now, nerr := u.root.Lstat(path)
+		if err == nil && nerr == nil && (os.SameFile(was, now) || sameContent(u.root, copy, path)) {
+			same = append(same, copy)
+		}
+		return nil
+	})
+	for _, copy := range same {
+		if err := u.root.Remove(copy); err != nil {
+			return "", err
+		}
+	}
+	return setAside(u.root, undoDirRel)
 }
 
 // own is keep for files that only the agent writes, in more than one place.
@@ -421,7 +467,14 @@ func (u *saveUndo) copyOf(rel string) (*keptFile, error) {
 	}
 	defer from.Close()
 	k.info = opened
-	if err := writeCopy(u.root, k.copy, from); err != nil {
+	err = u.root.Remove(undoPartRel)
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		err = writeCopy(u.root, undoPartRel, from)
+	}
+	if err == nil {
+		err = u.root.Rename(undoPartRel, k.copy)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("prepare the save: copy %s: %w", rel, pathless(err))
 	}
 	return k, nil
@@ -855,3 +908,44 @@ func pathless(err error) error {
 	}
 	return err
 }
+
+// unsavedWarnings names the folders setAside made.
+func unsavedWarnings(dir string) []string {
+	own := filepath.Dir(undoDirRel)
+	entries, _ := os.ReadDir(filepath.Join(dir, own))
+	var out []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), unsavedPrefix) && strings.HasSuffix(e.Name(), unsavedSuffix) {
+			out = append(out, fmt.Sprintf("An earlier save of this app may not have finished. The files as they were before it are in %s in the app's folder on the server. Take what you need from there, then remove that folder.",
+				filepath.Join(own, e.Name())))
+		}
+	}
+	return out
+}
+
+// withoutDir is err with the files of the app folder dir named as the app's
+// editor knows them, whatever wrote the message.
+func withoutDir(err error, dir string) error {
+	if err == nil {
+		return nil
+	}
+	text := err.Error()
+	if abs, aerr := filepath.Abs(dir); aerr == nil { // the undo's
+		text = strings.ReplaceAll(text, abs+string(filepath.Separator), "")
+		text = strings.ReplaceAll(text, abs, "the app's folder")
+	}
+	text = strings.ReplaceAll(text, dir+string(filepath.Separator), "")
+	text = strings.ReplaceAll(text, dir, "the app's folder")
+	if text == err.Error() {
+		return err
+	}
+	return &dirlessError{text: text, err: err}
+}
+
+type dirlessError struct {
+	text string
+	err  error
+}
+
+func (e *dirlessError) Error() string { return e.text }
+func (e *dirlessError) Unwrap() error { return e.err }

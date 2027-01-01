@@ -97,7 +97,7 @@ func TestSourceMovesKeepLiveData(t *testing.T) {
 			return err
 		},
 		"draft": func(t *testing.T, r *Repository, up, _ string) error {
-			_, _, err := r.save(sourcePayload(up, ""), false)
+			_, _, err := r.save(command.SaveAppRequest{App: sourcePayload(up, ""), Draft: true})
 			return err
 		},
 		"branch": func(t *testing.T, r *Repository, up, _ string) error {
@@ -627,7 +627,7 @@ func TestMissingSourceFilesComeBack(t *testing.T) {
 			return err
 		},
 		"draft": func(r *Repository, up string, _ func(map[string]string) string) error {
-			_, _, err := r.save(sourcePayload(up, ""), false)
+			_, _, err := r.save(command.SaveAppRequest{App: sourcePayload(up, ""), Draft: true})
 			return err
 		},
 	} {

@@ -6,6 +6,7 @@ package serverdomain
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"winterflow/internal/domain/model"
@@ -78,20 +79,30 @@ func (r *Repo) Delete(ctx context.Context, serverID, name string) error {
 
 // ReplaceForServer makes the index mirror a domain.list answer. An answer
 // equal to the stored rows (the common case: every agent reconnect sends
-// one) writes nothing.
-func (r *Repo) ReplaceForServer(ctx context.Context, serverID string, ds []model.RegisteredDomain) error {
+// one) writes nothing. The ones in keep could not be read: their rows stay.
+func (r *Repo) ReplaceForServer(ctx context.Context, serverID string, ds []model.RegisteredDomain, keep []string) error {
 	return r.tx.WithTx(ctx, func(ctx context.Context) error {
 		current, err := r.ListForServer(ctx, serverID)
 		if err != nil {
 			return err
 		}
-		if sameDomains(current, ds) {
+		listed := make(map[string]bool, len(ds))
+		for _, row := range ds {
+			listed[row.Name] = true
+		}
+		rows := slices.Clone(ds)
+		for _, row := range current {
+			if !listed[row.Name] && slices.Contains(keep, row.Name) {
+				rows = append(rows, row)
+			}
+		}
+		if sameDomains(current, rows) {
 			return nil
 		}
 		if err := r.q.DeleteServerDomainsByServer(ctx, r.tx.Querier(ctx), serverID); err != nil {
 			return err
 		}
-		for _, d := range ds {
+		for _, d := range rows {
 			if err := r.q.InsertServerDomain(ctx, r.tx.Querier(ctx), rowFor(serverID, d)); err != nil {
 				return err
 			}

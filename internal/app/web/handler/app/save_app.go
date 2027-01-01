@@ -7,6 +7,7 @@ import (
 	webutil "winterflow/internal/app/web/util"
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
+	useapp "winterflow/internal/domain/usecase/app"
 )
 
 // ContentItemRequest is the browser's form of a file/variable. content is a
@@ -39,6 +40,18 @@ type SaveAppRequest struct {
 	Source    *SourceRequest       `json:"source,omitempty"`
 	// Draft saves the changes as a commit without deploying.
 	Draft bool `json:"draft,omitempty"`
+	// Base is what get-app answered with the app this edit started from. An
+	// edit of an existing app needs it, or After.
+	Base string `json:"base,omitempty"`
+	// SaveID is this save's own random id, After the ids of the same
+	// editor's earlier saves since it read the app (at most 50), whatever
+	// became of them.
+	SaveID string   `json:"save_id,omitempty"`
+	After  []string `json:"after,omitempty"`
+	// NewAppID is the id a new app is to get, a UUID the form makes and
+	// keeps, so a create sent again never makes a second app. Only without
+	// app.id.
+	NewAppID string `json:"new_app_id,omitempty"`
 }
 
 func toContentItems(items []ContentItemRequest) []command.ContentItem {
@@ -55,9 +68,10 @@ func toContentItems(items []ContentItemRequest) []command.ContentItem {
 
 // SaveApp accepts the app's full desired state and dispatches an app.save
 // command to the target agent (fire-and-forward). Create vs edit is decided by
-// the presence of app.id in the body. It returns 202 immediately with a
-// request_id; the result is delivered to the caller over the SSE notification
-// stream, correlated by that request_id.
+// the presence of app.id in the body; an edit says what it was based on, or is
+// refused with 409. It returns 202 immediately with a request_id; the result is
+// delivered to the caller over the SSE notification stream, correlated by that
+// request_id.
 func (h *Handler) SaveApp(w http.ResponseWriter, r *http.Request) {
 	userID, ok := webutil.RequireUser(w, r)
 	if !ok {
@@ -104,7 +118,8 @@ func (h *Handler) SaveApp(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	requestID, err := h.usecase.SaveApp(r.Context(), userID, req.ServerID, app, payload, req.Draft)
+	requestID, err := h.usecase.SaveApp(r.Context(), userID, req.ServerID, app, payload, req.Draft,
+		useapp.SaveCheck{Base: req.Base, SaveID: req.SaveID, After: req.After, NewAppID: req.NewAppID})
 	if err != nil {
 		switch {
 		case errors.Is(err, model.ErrRejected), errors.Is(err, model.ErrConflict):

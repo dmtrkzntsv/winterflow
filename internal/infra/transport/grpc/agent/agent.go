@@ -50,6 +50,7 @@ type Agent struct {
 	features        map[string]bool
 	apps            []*proto.App
 	dispatcher      Dispatcher
+	onStream        func()
 
 	streamMutex  sync.RWMutex
 	streamActive bool
@@ -189,6 +190,12 @@ func (a *Agent) currentStream() (grpc.BidiStreamingClient[proto.AgentMessage, pr
 // RequestEnvelope received from the hub.
 func (a *Agent) SetDispatcher(d Dispatcher) {
 	a.dispatcher = d
+}
+
+// SetOnStream gives what is called with every new stream once it takes events,
+// before Run. What was sent while there was none is lost. It must not wait.
+func (a *Agent) SetOnStream(f func()) {
+	a.onStream = f
 }
 
 func (a *Agent) SetCapabilities(capabilities map[string]string) {
@@ -364,6 +371,9 @@ func (a *Agent) heartbeatRoutine(ctx context.Context, stream grpc.BidiStreamingC
 	if err := a.sendHeartbeat(stream); err != nil {
 		a.log.Error("Failed to send initial heartbeat", "error", err, "agent_id", a.agentID)
 		return
+	}
+	if a.onStream != nil {
+		a.onStream()
 	}
 
 	for {

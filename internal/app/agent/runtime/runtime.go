@@ -45,6 +45,7 @@ type Runtime struct {
 	settings *appagent.SettingsService
 	tunnel   *appagent.TunnelService   // nil: not on this platform
 	recovery *appagent.RecoveryService // nil: not connected to the cloud
+	announce chan struct{}             // asks for a status report
 	// ingressAtStart is the ingress feature: whether the proxy ran once New
 	// was done. Later switches reach the API through the settings.
 	ingressAtStart bool
@@ -132,6 +133,7 @@ func New(ctx context.Context, cfg *config.ServerConfig, sink appagent.EventSink,
 		Dispatcher: dispatcher, Orchestrator: orchestrator, Board: board,
 		cfg: cfg, log: log, sink: sink,
 		ingress: ingressManager, backups: backups, status: status, settings: settings, tunnel: tunnel, recovery: recovery,
+		announce:       make(chan struct{}, 1),
 		ingressAtStart: ingressManager.Status().Running,
 	}
 }
@@ -148,12 +150,27 @@ func (r *Runtime) Run(ctx context.Context) {
 	// Periodic apps-status push: feeds the API's status cache (its liveness
 	// pulse too) and the SSE live-status pipeline. A report the sink does
 	// not take is skipped. A change of a backup or of the lists (the report
-	// carries their revision) sends one at once.
+	// carries their revision) sends one at once, and so does Announce.
 	go appagent.RunStatusReporter(ctx, r.status, r.sink, statusInterval,
-		mergeNudges(ctx, r.backups.Changed(), r.Orchestrator.IndexChanges()), r.log)
+		mergeNudges(ctx, mergeNudges(ctx, r.backups.Changed(), r.Orchestrator.IndexChanges()), r.announce), r.log)
 	// Auto-update for git-sourced apps: polls upstreams on each app's own
 	// interval and redeploys on new commits.
 	go appagent.RunSourcePoller(ctx, r.Orchestrator, appagent.AfterSourceUpdate(ctx, r.backups.Reload, r.ingress, r.tunnel, r.log), r.log)
+}
+
+// Announce sends the whole state again at once: the apps' status, the settings
+// event and the tunnel's state. It is for a receiver that was not there when
+// they were sent, such as a new stream to the cloud. It doesn't wait, and
+// several calls in a row may be one.
+func (r *Runtime) Announce() {
+	select {
+	case r.announce <- struct{}{}:
+	default:
+	}
+	r.settings.Announce()
+	if r.tunnel != nil {
+		r.tunnel.Announce()
+	}
 }
 
 // mergeNudges delivers after either a or b did; nudges not taken yet are one.

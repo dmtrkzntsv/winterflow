@@ -11,6 +11,7 @@ import (
 	goruntime "runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -281,5 +282,45 @@ func TestIndexChangeSendsAStatusReport(t *testing.T) {
 				t.Fatalf("%d reports after %d changes", sent.count(bus.EventAppsStatus)-before, i)
 			}
 		}
+	}
+}
+
+// A receiver that refused the reports, such as a cloud connection without a
+// stream, gets all of them as soon as it is announced, not with the next
+// interval.
+func TestAnnounceSendsTheStateAgain(t *testing.T) {
+	rt, _, _, ctx := newTestRuntime(t)
+	docker, err := exec.LookPath("docker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(docker, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	kinds := []bus.EventKind{bus.EventAppsStatus, bus.EventAgentSettings}
+	if appagent.TunnelSupported(goruntime.GOARCH) {
+		kinds = append(kinds, bus.EventTunnelState)
+	}
+	var up atomic.Bool
+	refused, cloud, local := &sentEvents{}, &sentEvents{}, &sentEvents{}
+	fan := appagent.NewFanout(rt.log, func(kind bus.EventKind, payload []byte) error {
+		if !up.Load() {
+			_ = refused.sink(kind, payload)
+			return errors.New("no active stream")
+		}
+		return cloud.sink(kind, payload)
+	}, local.sink)
+	go fan.Run(ctx)
+	rt.sink = fan.Send
+	rt.Run(ctx)
+	for _, kind := range kinds {
+		refused.waitFor(t, kind)
+		local.waitFor(t, kind)
+	}
+	time.Sleep(300 * time.Millisecond) // what the start itself changes
+	up.Store(true)
+	rt.Announce()
+	for _, kind := range kinds {
+		cloud.waitFor(t, kind)
 	}
 }

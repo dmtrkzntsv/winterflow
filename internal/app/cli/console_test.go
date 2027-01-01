@@ -26,7 +26,6 @@ import (
 	"winterflow/internal/infra/bootstrap"
 	"winterflow/internal/infra/db/sqlite"
 	"winterflow/internal/infra/recoverykeys"
-	"winterflow/internal/infra/transport/bus"
 	"winterflow/internal/infra/transport/grpc/proto"
 	"winterflow/pkg/config"
 	"winterflow/pkg/guard"
@@ -37,13 +36,14 @@ import (
 // soon.
 type consoleEnv struct {
 	serveEnv
-	t    *testing.T
-	ctx  context.Context
-	rt   *agentruntime.Runtime
-	ui   *console
-	port string
-	logs *lockedBuffer
-	done <-chan struct{}
+	t     *testing.T
+	ctx   context.Context
+	rt    *agentruntime.Runtime
+	ui    *console
+	port  string
+	logs  *lockedBuffer
+	done  <-chan struct{}
+	cloud *cloudStream
 }
 
 func newConsoleEnv(t *testing.T, env map[string]string) *consoleEnv {
@@ -53,13 +53,12 @@ func newConsoleEnv(t *testing.T, env map[string]string) *consoleEnv {
 	for name, value := range env {
 		all[name] = value
 	}
-	e := &consoleEnv{serveEnv: newServeEnv(t, all), t: t, port: port, logs: &lockedBuffer{}}
+	e := &consoleEnv{serveEnv: newServeEnv(t, all), t: t, port: port, logs: &lockedBuffer{}, cloud: &cloudStream{}}
 	ctx, cancel := context.WithCancel(context.Background())
 	e.ctx = ctx
 	log := &logger.Logger{Logger: slog.New(slog.NewTextHandler(e.logs, nil))}
 	cfg := config.NewServerConfig("connected")
-	e.rt = agentruntime.New(ctx, cfg, func(bus.EventKind, []byte) error { return nil }, log)
-	e.ui = newConsole(cfg, e.rt, log)
+	e.rt, e.ui = newConnected(ctx, cfg, e.cloud.send, log)
 	e.ui.retry, e.ui.retryMax = 10*time.Millisecond, 20*time.Millisecond
 	t.Cleanup(func() {
 		cancel()
@@ -297,14 +296,18 @@ func TestConsolePanic(t *testing.T) {
 	e.waitFor("the local UI", func() bool { return e.info().Enabled && e.problem("console.running") == "" })
 }
 
-// panicking is an agent in which a command from the local UI panics, until it
-// is fixed.
+// panicking is an agent in which one type of command panics, until it is fixed.
+// The local API sends others of its own accord, for the settings say.
 type panicking struct {
+	typ   command.Type
 	fixed atomic.Bool
 	calls atomic.Int32
 }
 
-func (p *panicking) Dispatch(context.Context, *proto.RequestEnvelope) *proto.ResponseEnvelope {
+func (p *panicking) Dispatch(_ context.Context, req *proto.RequestEnvelope) *proto.ResponseEnvelope {
+	if command.Type(req.Type) != p.typ {
+		return &proto.ResponseEnvelope{Base: &proto.BaseResponse{}}
+	}
 	p.calls.Add(1)
 	if !p.fixed.Load() {
 		panic("bug in a command")
@@ -322,7 +325,7 @@ func TestConsoleRestartsAfterPanic(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := newConsoleEnv(t, map[string]string{"WEB_TLS": "off"})
 			e.ui.retry, e.ui.retryMax = 300*time.Millisecond, 300*time.Millisecond
-			agent := &panicking{}
+			agent := &panicking{typ: typ}
 			e.ui.agent = agent
 			send := func(a *consoleAPI) {
 				if _, err := a.deps.CommandDispatcher.Dispatch(e.ctx, port.DispatchInput{AgentID: "srv-1", Type: typ}); err != nil {
@@ -406,7 +409,7 @@ func (e *consoleEnv) keptOpen() (ended func()) {
 func TestConsolePanicClosesConnections(t *testing.T) {
 	t.Run("in a command", func(t *testing.T) {
 		e := newConsoleEnv(t, map[string]string{"WEB_TLS": "off"})
-		e.ui.agent = &panicking{}
+		e.ui.agent = &panicking{typ: command.TypeAppsList}
 		e.start()
 		e.waitFor("the local UI", func() bool { return e.info().Enabled })
 		ended := e.keptOpen()
@@ -448,7 +451,7 @@ func (s *slowAgent) Dispatch(ctx context.Context, req *proto.RequestEnvelope) *p
 		s.began <- ctx
 		<-s.letGo
 		defer close(s.done)
-	} else {
+	} else if command.Type(req.Type) != command.TypeSettingsGet { // the API's own
 		s.later.Add(1)
 	}
 	return &proto.ResponseEnvelope{RequestId: req.RequestId, Base: &proto.BaseResponse{}}

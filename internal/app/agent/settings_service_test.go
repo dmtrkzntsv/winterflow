@@ -549,6 +549,20 @@ func runService(t *testing.T, fx *settingsFixture) (<-chan command.AgentSettings
 	return events, tk
 }
 
+// Announced, the event is sent though nothing changed.
+func TestSettingsAnnounce(t *testing.T) {
+	fx := newSettingsFixture(t)
+	events, _ := runService(t, fx)
+	first := awaitEvent(t, events, "the event at start")
+	for range 2 {
+		fx.svc.Announce()
+		if again := awaitEvent(t, events, "the announced event"); again != first {
+			t.Fatalf("announced %+v, want %+v", again, first)
+		}
+	}
+	noEvent(t, events, "nothing changed")
+}
+
 // Run sends at start, when the problems or a save change the answer, and
 // every minute even when nothing changed.
 func TestRunSendsOnChangeAndEachMinute(t *testing.T) {

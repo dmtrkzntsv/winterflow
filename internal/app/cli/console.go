@@ -79,10 +79,27 @@ type consoleAPI struct {
 	cancel context.CancelCauseFunc
 	deps   *bootstrap.Deps
 	srv    *http.Server
+	bus    bus.Bus // its own: the next API gets a new one
+	// serverID is this server's id in the API's database.
+	serverID string
 }
 
 func newConsole(cfg *config.ServerConfig, rt *agentruntime.Runtime, log *logger.Logger) *console {
 	return &console{cfg: cfg, rt: rt, log: log, retry: consoleRetry, retryMax: consoleRetryMax, listen: net.Listen, agent: rt.Dispatcher}
+}
+
+// event is the agent's EventSink for the local UI. While there is none the event
+// is dropped: a new one is told the state when it is wired.
+func (c *console) event(kind bus.EventKind, payload []byte) error {
+	c.mu.Lock()
+	if c.api == nil || c.api.ctx.Err() != nil {
+		c.mu.Unlock()
+		return nil
+	}
+	ctx, b, serverID := c.api.ctx, c.api.bus, c.api.serverID
+	c.mu.Unlock()
+	defer guard.Recover(ctx)
+	return b.Publish(ctx, c.cfg.GetBusEventsQueue(), bus.EventMessage{ServerID: serverID, Kind: kind, Payload: payload})
 }
 
 // start runs the local UI until ctx is done, unless WEB_PORT=0 switches it off,
@@ -305,8 +322,12 @@ func (c *console) listenFailure(err error) string {
 // wire builds the API, with a bridge that hands its commands to the agent. What
 // a failed or panicked attempt started ends with it, but for the commands that
 // the agent runs already. Their answers go to the old bus, where nobody listens.
+//
+// Whatever became of an API before it, the new one is told at once what the
+// agent can do and how everything is. Its subscriptions are there by then, and
+// the features come first: without them it would take the agent for an old one.
 func (c *console) wire(ctx context.Context, serverID string) (err error) {
-	agent := onAgent{ctx: ctx, agent: c.agent}
+	agent := onAgent{ctx: ctx, agent: appagent.NewLocalRunner(c.agent)}
 	ctx, cancel := context.WithCancelCause(ctx)
 	ctx = guard.With(ctx, func(p any, stack []byte) {
 		c.bug(p, stack)
@@ -339,10 +360,14 @@ func (c *console) wire(ctx context.Context, serverID string) (err error) {
 	if c.holder != nil {
 		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: c.holder.GetCertificate}
 	}
+	if err := bootstrap.PublishCapabilities(ctx, b, c.cfg, serverID, c.rt); err != nil {
+		return err
+	}
 	done = true
 	c.mu.Lock()
-	c.api = &consoleAPI{ctx: ctx, cancel: cancel, deps: deps, srv: srv}
+	c.api = &consoleAPI{ctx: ctx, cancel: cancel, deps: deps, srv: srv, bus: b, serverID: serverID}
 	c.mu.Unlock()
+	c.rt.Announce()
 	return nil
 }
 

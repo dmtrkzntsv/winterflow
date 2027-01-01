@@ -68,8 +68,8 @@ func removeAtEnd(t *testing.T, dir string) {
 }
 
 // serveEnv is a folder and an environment to serve in without the machine's
-// Docker, hub, API or catalog: a docker that only notes its calls, and
-// addresses where nothing listens.
+// Docker, hub, API or catalog: a docker that only notes its calls and fails (or
+// succeeds, once there is a file calls.ok), and addresses where nothing listens.
 type serveEnv struct{ dir, calls string }
 
 func newServeEnv(t *testing.T, env map[string]string) serveEnv {
@@ -82,7 +82,7 @@ func newServeEnv(t *testing.T, env map[string]string) serveEnv {
 		t.Fatal(err)
 	}
 	e := serveEnv{dir: dir, calls: filepath.Join(bin, "calls")}
-	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\necho \"$*\" >>"+e.calls+"\nexit 1\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\necho \"$*\" >>"+e.calls+"\n[ -e "+e.calls+".ok ]\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	for name, value := range map[string]string{

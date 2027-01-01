@@ -118,9 +118,9 @@ func runWithoutWeb(ctx context.Context, cfg *config.ServerConfig, log *logger.Lo
 }
 
 // runConnected is the agent of a server connected to Winterflow cloud: the
-// commands come over its stream to a hub, and the events go there. The local UI
-// runs beside it and sends it commands too. It returns the exit code once ctx
-// is done or the hub refused the server for good.
+// commands come over its stream to a hub, and from the local UI, which runs
+// beside it. Each gets the answers to its own, and both the events. It returns
+// the exit code once ctx is done or the hub refused the server for good.
 func runConnected(ctx context.Context, cfg *config.ServerConfig, log *logger.Logger) int {
 	// Stable identity: AGENT_ID env > agent cert CommonName (the claimed
 	// server id) > an id persisted under the data dir. Never per-run.
@@ -128,12 +128,9 @@ func runConnected(ctx context.Context, cfg *config.ServerConfig, log *logger.Log
 
 	agent := grpcagent.NewAgent(log, cfg, agentID)
 
-	// One sink for every agent-initiated event (status, reload outcomes,
-	// command runs).
-	sink := func(kind bus.EventKind, payload []byte) error {
+	rt, ui := newConnected(ctx, cfg, func(kind bus.EventKind, payload []byte) error {
 		return agent.SendEvent(string(kind), payload)
-	}
-	rt := agentruntime.New(ctx, cfg, sink, log)
+	}, log)
 
 	agent.SetCapabilities(rt.Capabilities())
 	agent.SetFeatures(rt.Features())
@@ -146,6 +143,9 @@ func runConnected(ctx context.Context, cfg *config.ServerConfig, log *logger.Log
 	}})
 	// Incoming hub commands are executed by the runtime's dispatcher.
 	agent.SetDispatcher(rt.Dispatcher)
+	if cfg.GetWebPort().Port != 0 {
+		agent.SetOnStream(rt.Announce)
+	}
 
 	// Supervise the connection: connect, register, stream, and reconnect with
 	// backoff on failure, until ctx is canceled.
@@ -154,11 +154,12 @@ func runConnected(ctx context.Context, cfg *config.ServerConfig, log *logger.Log
 	go func() { ended <- agent.Run(ctx) }()
 
 	// Settings, tunnel and status events, and the source poller. What they
-	// send while the stream is down is skipped.
+	// send while the stream is down is skipped; with a local UI the state is
+	// sent again once it is back.
 	rt.Run(ctx)
 
 	consoleCtx, stopConsole := context.WithCancel(ctx)
-	consoleEnded := newConsole(cfg, rt, log).start(consoleCtx)
+	consoleEnded := ui.start(consoleCtx)
 	defer func() {
 		stopConsole()
 		waitForConsole(consoleEnded, consoleWait, log)
@@ -185,6 +186,25 @@ func runConnected(ctx context.Context, cfg *config.ServerConfig, log *logger.Log
 
 	log.Info("Agent is running", "agent_id", agentID)
 	return waitForAgent(ctx, ended, agent.Stop, log)
+}
+
+// newConnected is the agent's runtime and the local UI beside it. The events go
+// to cloud and to the UI, neither of which can hold up the other or the agent.
+// With WEB_PORT=0 they go to cloud alone, straight away.
+func newConnected(ctx context.Context, cfg *config.ServerConfig, cloud appagent.EventSink, log *logger.Logger) (*agentruntime.Runtime, *console) {
+	if cfg.GetWebPort().Port == 0 {
+		rt := agentruntime.New(ctx, cfg, cloud, log)
+		return rt, newConsole(cfg, rt, log)
+	}
+	var ui *console
+	events := appagent.NewFanout(log, cloud, func(kind bus.EventKind, payload []byte) error {
+		return ui.event(kind, payload)
+	})
+	rt := agentruntime.New(ctx, cfg, events.Send, log)
+	ui = newConsole(cfg, rt, log)
+	// Only now, as it uses ui. What was sent before waits in the queues.
+	go events.Run(ctx)
+	return rt, ui
 }
 
 // consoleWait is how long the local UI may take to end. By itself it needs at

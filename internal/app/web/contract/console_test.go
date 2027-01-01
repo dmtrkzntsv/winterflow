@@ -52,7 +52,7 @@ func newConsoleEnv(t *testing.T) *consoleEnv {
 	}
 	b := membus.NewBus(testLog)
 	agent := newFakeAgent()
-	if err := appagent.NewInProcessBridge(b, cfg, agent, testLog).Start(ctx); err != nil {
+	if err := appagent.NewInProcessBridge(b, cfg, appagent.NewLocalRunner(agent), testLog).Start(ctx); err != nil {
 		t.Fatal(err)
 	}
 	deps, err := bootstrap.BootstrapConsole(ctx, b, bootstrap.ConsoleInput{

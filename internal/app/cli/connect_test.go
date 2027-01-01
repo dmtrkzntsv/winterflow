@@ -345,6 +345,9 @@ func TestConnectRefuses(t *testing.T) {
 			setup: func(t *testing.T, a, _ string) { symlink(t, a+"/gone", a+"/wf.sqlite") }},
 		"the database can't be read": {want: "can't be checked",
 			setup: func(t *testing.T, a, _ string) { write(t, a+"/wf.sqlite", strings.Repeat("not a database ", 100)) }},
+		"a postgres URL that is wrong": {want: "can't be checked", setup: database("postgres://u@127.0.0.1:1/db?password=" + secret + "&sslmode=bogus")},
+		"a postgres that isn't there":  {want: "can't be checked", setup: database("postgres://" + secret + "@127.0.0.1:1/db")},
+		"another kind of database":     {want: "can't be checked", setup: database("mysql://" + secret + "@127.0.0.1:1/db")},
 		"the marker can't be read": {want: "can't be checked",
 			setup: func(t *testing.T, a, _ string) { write(t, a+"/data/hub.json/x", "") }},
 		"the data folder is a file": {want: "can't be checked",
@@ -417,7 +420,7 @@ func TestConnectRefuses(t *testing.T) {
 			before := files(t, a, b, filepath.Dir(systemEnvFile))
 			var stdout, stderr bytes.Buffer
 			code := Main(Winterflow, args, &stdout, &stderr)
-			if got := stderr.String(); code != 1 || !strings.Contains(got, tt.want) || tt.want == inUseText && got != inUseText {
+			if got := stderr.String(); code != 1 || strings.Contains(got, secret) || !strings.Contains(got, tt.want) || tt.want == inUseText && got != inUseText {
 				t.Errorf("exit code %d, stderr %q, want %q", code, got, tt.want)
 			}
 			if after := files(t, a, b, filepath.Dir(systemEnvFile)); !maps.Equal(before, after) {
@@ -427,9 +430,40 @@ func TestConnectRefuses(t *testing.T) {
 	}
 }
 
+func database(url string) func(*testing.T, string, string) {
+	return func(t *testing.T, a, _ string) { write(t, systemEnvFile, serverSettings(a)+"DATABASE_URL="+url+"\n") }
+}
+
 func without(name string) func(*testing.T, string, string) {
 	return func(t *testing.T, a, _ string) {
 		write(t, systemEnvFile, strings.ReplaceAll(serverSettings(a), name+"=", "#"+name+"="))
+	}
+}
+
+// Its apps and users are no reason to refuse a server that is connected.
+func TestConnectAgain(t *testing.T) {
+	for name, setup := range map[string]func(t *testing.T, dir string){
+		"the settings say so": func(t *testing.T, dir string) {
+			write(t, systemEnvFile, serverSettings(dir)+"CLOUD_CONNECTED=true\n")
+		},
+		"hub.json says so": func(t *testing.T, dir string) { write(t, dir+"/data/hub.json", "{}") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cleanEnv(t)
+			t.Chdir(t.TempDir())
+			dir := t.TempDir()
+			write(t, systemEnvFile, serverSettings(dir))
+			addApp(t, dir+"/data")
+			addUser(t, dir+"/wf.sqlite")
+			if _, _, err := cert.EnsureAgentIdentity(dir+"/certs", "srv-own"); err != nil { // the key of its secrets
+				t.Fatal(err)
+			}
+			setup(t, dir)
+			code, stderr := connecting(t, Winterflow)
+			if id, _ := cert.AgentIdentityID(dir + "/certs"); code != 0 || id != "srv-1" {
+				t.Errorf("exit code %d, server %q: %s", code, id, stderr)
+			}
+		})
 	}
 }
 

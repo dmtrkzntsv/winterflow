@@ -295,7 +295,12 @@ func inUse() (bool, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	return db.HasUser(ctx, cfg.GetDbURL())
+	used, err := db.HasUser(ctx, cfg.GetDbURL())
+	if err != nil && !strings.HasPrefix(cfg.GetDbURL(), sqlite.Scheme) {
+		// What the driver says can quote the URL, and with it the password.
+		err = errors.New("the database in DATABASE_URL doesn't answer, or the URL is wrong")
+	}
+	return used, err
 }
 
 // missing are the lines the file needs once the server is connected to the API

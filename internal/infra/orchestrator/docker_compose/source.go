@@ -131,11 +131,13 @@ func newSourceError(what string, kind error, repoURL, token string, cause error)
 	secrets := []string{token}
 	if userinfo != "" {
 		user, password, _ := strings.Cut(userinfo, ":")
-		if password == "" && user != "git" { // a token in place of the user
-			password = user
+		if user == "git" { // the usual SSH user, and part of many words
+			user = ""
 		}
-		plain, _ := url.PathUnescape(password)
-		secrets = append(secrets, password, plain)
+		for _, v := range []string{password, user} { // the user can be a token
+			plain, _ := url.PathUnescape(v)
+			secrets = append(secrets, v, plain)
+		}
 	}
 	for _, s := range secrets {
 		if s != "" {

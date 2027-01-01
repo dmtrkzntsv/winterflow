@@ -195,6 +195,15 @@ func TestSourceErrorsHideCredentials(t *testing.T) {
 	}
 }
 
+// The user can be the secret, and a cause can quote it outside a URL.
+func TestSourceErrorHidesTheUser(t *testing.T) {
+	err := newSourceError("clone", nil, "https://tok%40en:x-oauth-basic@example.com/a.git", "stored",
+		errors.New("denied for tok@en (tok%40en), x-oauth-basic, stored"))
+	if got, want := err.Error(), "clone https://example.com/a.git: denied for *** (***), ***, ***"; got != want {
+		t.Fatalf("%q, want %q", got, want)
+	}
+}
+
 // A changed repository address is the one fetched from; the clone stays until
 // it answers, and keeps the earlier repository's commits for a rollback.
 func TestSourceFollowsAChangedAddress(t *testing.T) {

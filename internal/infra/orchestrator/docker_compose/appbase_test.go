@@ -898,10 +898,10 @@ func TestUndoBringsBackAFileReplacedByAFolder(t *testing.T) {
 	p.Files[0].Content = []byte("services: {}\nx-winterflow: {nonsense: 1}\n")
 	for i := range p.Files {
 		if p.Files[i].Name == "a.txt" {
-			p.Files[i].Name = "a.txt/b"
+			p.Files[i].Name = "a.txt/b/c"
 		}
 	}
-	p.Config = []byte(strings.ReplaceAll(string(p.Config), "a.txt", "a.txt/b"))
+	p.Config = []byte(strings.ReplaceAll(string(p.Config), "a.txt", "a.txt/b/c"))
 	if err := checkedSave(r, command.SaveAppRequest{App: p, Base: old}); err == nil {
 		t.Fatal("an invalid block was saved")
 	}

@@ -361,8 +361,14 @@ func (r *Repository) undoSave(appID, dir string, created bool, written []string)
 		paths := []string{rel}
 		// A tracked file the save replaced with a folder: the folder is in
 		// the way of restoring it.
-		if parent := filepath.Dir(rel); tracked[parent] {
-			paths = append(paths, parent)
+		for parent := filepath.Dir(rel); parent != "."; parent = filepath.Dir(parent) {
+			if tracked[parent] {
+				for path := filepath.Dir(rel); path != parent; path = filepath.Dir(path) {
+					paths = append(paths, path)
+				}
+				paths = append(paths, parent)
+				break
+			}
 		}
 		for _, path := range paths {
 			if err := os.Remove(filepath.Join(dir, path)); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {

@@ -504,9 +504,10 @@ func (a *Agent) handleRequest(ctx context.Context, stream grpc.BidiStreamingClie
 	}
 	// A detached command (backup.run) waits for work that outlives a stream
 	// (the hub recycles every connection about every two hours, a draining
-	// hub ends them), and app.exec, exec.stop and settings.save must not be
-	// cut midway: they run on the agent's lifetime, and the reply goes out
-	// on whichever stream is current when it is ready
+	// hub ends them), and others, such as app.exec, app.delete and
+	// settings.save, must not be cut midway: they run on the agent's
+	// lifetime, and the reply goes out on whichever stream is current when
+	// it is ready
 	// (command.Type.OutlivesStream).
 	outlives := command.Type(req.Type).OutlivesStream()
 	if outlives {

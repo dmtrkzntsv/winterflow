@@ -653,6 +653,72 @@ func TestInterruptedDeleteKeepsTheApp(t *testing.T) {
 	}
 }
 
+// The id of an app that an earlier delete left whole, in a crash before anything
+// was removed, goes off the list with the next delete that fails too. That of an
+// app that is gone, or of which a part is, stays.
+func TestInterruptedDeleteAgain(t *testing.T) {
+	interrupted := func(t *testing.T, r *Repository) {
+		t.Helper()
+		compose := r.runCompose
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		r.runCompose = func(ctx context.Context, _ string, _ []string) error { cancel(); return ctx.Err() }
+		defer func() { r.runCompose = compose }()
+		if !r.appExists("app-1") {
+			cancel() // nothing runs compose for it
+		}
+		if _, err := r.DeleteApp(ctx, "app-1", false, false); !errors.Is(err, context.Canceled) {
+			t.Fatalf("delete = %v, want it interrupted", err)
+		}
+	}
+	listed := func(t *testing.T, r *Repository) []string {
+		t.Helper()
+		ids, err := r.readDeletedApps()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+	crashed := func(t *testing.T) *Repository {
+		t.Helper()
+		r, _ := baseRepo(t)
+		saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
+		saveOK(t, r, command.SaveAppRequest{App: filePayload("b")})
+		if _, err := r.addDeletedApp("app-1"); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	t.Run("whole", func(t *testing.T) {
+		r := crashed(t)
+		interrupted(t, r)
+		if ids := listed(t, r); len(ids) != 0 {
+			t.Errorf("deleted apps = %v", ids)
+		}
+		saveOK(t, r, command.SaveAppRequest{App: filePayload("c")})
+	})
+	t.Run("a part gone", func(t *testing.T) {
+		r := crashed(t)
+		if err := os.RemoveAll(filepath.Join(r.appDataDir("app-1"), ".git", "objects")); err != nil {
+			t.Fatal(err)
+		}
+		interrupted(t, r)
+		if ids := listed(t, r); !slices.Equal(ids, []string{"app-1"}) {
+			t.Errorf("deleted apps = %v", ids)
+		}
+	})
+	t.Run("gone", func(t *testing.T) {
+		r := crashed(t)
+		if _, err := r.DeleteApp(context.Background(), "app-1", false, false); err != nil {
+			t.Fatal(err)
+		}
+		interrupted(t, r)
+		if ids := listed(t, r); !slices.Equal(ids, []string{"app-1"}) {
+			t.Errorf("deleted apps = %v", ids)
+		}
+	})
+}
+
 func TestGetAppReadsOneState(t *testing.T) {
 	r, _ := baseRepo(t)
 	payload := func(v string) command.AppPayload {

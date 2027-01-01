@@ -184,6 +184,36 @@ func gitCount(dir string) (int, error) {
 	return count, err
 }
 
+// gitHeadReads is nil when the repository has every file of its last commit.
+func gitHeadReads(dir string) error {
+	repo, err := git.PlainOpen(dir)
+	if err != nil {
+		return err
+	}
+	head, err := repo.Head()
+	if err != nil {
+		return err
+	}
+	commit, err := repo.CommitObject(head.Hash())
+	if err != nil {
+		return err
+	}
+	tree, err := commit.Tree()
+	if err != nil {
+		return err
+	}
+	files, err := treeFiles(tree)
+	if err != nil {
+		return err
+	}
+	for name, entry := range files {
+		if err := repo.Storer.HasEncodedObject(entry.Hash); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	return nil
+}
+
 // commitCount is gitCount behind the per-app HEAD-keyed cache.
 func (r *Repository) commitCount(appID, dir string) (int, error) {
 	h, err := gitHead(dir)

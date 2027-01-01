@@ -457,6 +457,18 @@ func (r *Repository) removeAppDir(appID string) (untouched bool, err error) {
 	return false, os.RemoveAll(dir)
 }
 
+// appWhole says whether an app on the list of deleted apps lost nothing yet: the
+// delete that put it there ended before it removed anything. The history goes
+// first (removeAppDir), so one that reads, with every file of the last commit,
+// is the sign.
+func (r *Repository) appWhole(appID string) bool {
+	dir := r.appDataDir(appID)
+	if _, err := gitCount(dir); err != nil {
+		return false
+	}
+	return gitHeadReads(dir) == nil
+}
+
 // countEntries counts the files and folders in dir, itself included.
 func countEntries(dir string) int {
 	n := 0

@@ -12,7 +12,7 @@ import (
 // have no key yet. So what each can hold is bounded, in size and in time. It
 // speaks HTTP/1.1 only: one HTTP/2 connection carries many requests, and with 32
 // on each of 192 connections the process grew by 300 to 500 MB. With HTTP/1.1 they
-// make it grow by about 30 MB, whether they stall in headers, body or download.
+// make it grow by some 50 MB, whether they stall in headers, body or download.
 const (
 	consoleIdleTimeout = 2 * time.Minute
 	consoleHeaderBytes = 32 << 10

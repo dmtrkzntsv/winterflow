@@ -203,6 +203,7 @@ func TestOutlivesStream(t *testing.T) {
 		TypeExecList:      false,
 		TypeProcessList:   false,
 		TypeAppSave:       false,
+		TypeAppDelete:     true,
 		TypeAppsStatus:    false,
 		TypeSettingsSave:  true,
 		HubMove:           false,

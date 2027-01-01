@@ -240,7 +240,7 @@ func (r *Repository) DeleteApp(ctx context.Context, appID string, deleteVolumes,
 	// Cut short, the steps above may have left containers running, which
 	// nobody would find again without the app.
 	if err := ctx.Err(); err != nil {
-		if listed {
+		if listed || r.appWhole(id) {
 			r.dropDeletedApp(id) // the app is whole, and can be saved again
 		}
 		return DeleteResult{}, fmt.Errorf("The delete was interrupted before the app was removed. Delete it again: %w", err)
@@ -249,7 +249,7 @@ func (r *Repository) DeleteApp(ctx context.Context, appID string, deleteVolumes,
 		r.log.Warn("delete: symlink removal failed, continuing", "app_id", appID, "error", err)
 	}
 	if untouched, err := r.removeAppDir(appID); err != nil {
-		if untouched && listed {
+		if untouched && (listed || r.appWhole(id)) {
 			r.dropDeletedApp(id) // the app is whole, and can be saved again
 		}
 		res.BackupsDeleted = false // nothing of the backups was touched

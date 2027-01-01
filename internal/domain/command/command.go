@@ -140,14 +140,16 @@ func (t Type) OffBridge() bool {
 // lifetime rather than the stream it arrived on, replying on whichever
 // stream is current when it is done: the detached ones, plus app.exec and
 // exec.stop, which the registry bounds itself and which a hub drain or a
-// stream recycle must not cut midway (a stop takes up to minutes), and
-// settings.save and tunnel.set, whose write and apply must not stop halfway.
+// stream recycle must not cut midway (a stop takes up to minutes),
+// settings.save and tunnel.set, whose write and apply must not stop halfway,
+// and app.delete, which would keep an app whose containers, and volumes, may be
+// gone already.
 // recovery.create and recovery.delete can't be cut, but their answer must not
 // be lost: the user has to know whether the key they were shown works, and
 // whether a deleted one is gone.
 func (t Type) OutlivesStream() bool {
 	return t.Detached() || t == TypeAppExec || t == TypeExecStop || t == TypeSettingsSave || t == TypeTunnelSet ||
-		t == TypeRecoveryCreate || t == TypeRecoveryDelete
+		t == TypeAppDelete || t == TypeRecoveryCreate || t == TypeRecoveryDelete
 }
 
 // ContentTypeJSON is the envelope content type used for every command payload.

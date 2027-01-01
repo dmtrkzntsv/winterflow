@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -14,11 +15,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	agentruntime "winterflow/internal/app/agent/runtime"
 	"winterflow/internal/domain/command"
+	"winterflow/internal/domain/port"
 	"winterflow/internal/infra/db/sqlite"
 	"winterflow/internal/infra/transport/bus"
 	"winterflow/internal/infra/transport/grpc/proto"
@@ -274,18 +277,133 @@ func TestConsoleListensAgain(t *testing.T) {
 	}
 }
 
-// A bug in the local UI is not the agent's end, and not tried again.
+// A bug while the local UI starts is not the agent's end, and it is tried again.
 func TestConsolePanic(t *testing.T) {
 	e := newConsoleEnv(t, nil)
-	e.ui.listen = func(string, string) (net.Listener, error) { panic("bug") }
-	e.start()
-	select {
-	case <-e.done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("it goes on")
+	var fixed atomic.Bool
+	e.ui.listen = func(network, addr string) (net.Listener, error) {
+		if !fixed.Load() {
+			panic("bug")
+		}
+		return net.Listen(network, addr)
 	}
-	if got := e.problem("console.running"); !strings.Contains(got, "an error in Winterflow") {
-		t.Errorf("problem = %q", got)
+	e.start()
+	e.waitFor("the problem", func() bool { return strings.Contains(e.problem("console.running"), "an error in Winterflow") })
+	fixed.Store(true)
+	e.waitFor("the local UI", func() bool { return e.info().Enabled && e.problem("console.running") == "" })
+}
+
+// panicking is an agent in which a command from the local UI panics, until it
+// is fixed.
+type panicking struct {
+	fixed atomic.Bool
+	calls atomic.Int32
+}
+
+func (p *panicking) Dispatch(context.Context, *proto.RequestEnvelope) *proto.ResponseEnvelope {
+	p.calls.Add(1)
+	if !p.fixed.Load() {
+		panic("bug in a command")
+	}
+	return &proto.ResponseEnvelope{Base: &proto.BaseResponse{}}
+}
+
+// A panic on a goroutine of the running UI ends the UI as a whole, and it starts
+// again with everything new. The agent goes on.
+func TestConsoleRestartsAfterPanic(t *testing.T) {
+	for name, typ := range map[string]command.Type{
+		"on the bridge's goroutine": command.TypeAppsList,
+		"on one of its own":         command.TypeProcessList,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newConsoleEnv(t, map[string]string{"WEB_TLS": "off"})
+			e.ui.retry, e.ui.retryMax = 300*time.Millisecond, 300*time.Millisecond
+			agent := &panicking{}
+			e.ui.agent = agent
+			api := func() *consoleAPI {
+				e.ui.mu.Lock()
+				defer e.ui.mu.Unlock()
+				return e.ui.api
+			}
+			send := func(a *consoleAPI) {
+				if _, err := a.deps.CommandDispatcher.Dispatch(e.ctx, port.DispatchInput{AgentID: "srv-1", Type: typ}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.start()
+			e.waitFor("the local UI", func() bool { return e.info().Enabled })
+			first := api()
+			session, err := first.deps.Authn.IssueSession(e.ctx, first.deps.Console.UserID, "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			send(first)
+			e.waitFor("the problem", func() bool { return strings.Contains(e.problem("console.running"), "an error in Winterflow") })
+			if e.info().Enabled {
+				t.Error("recovery.list says that it runs")
+			}
+			if first.ctx.Err() == nil {
+				t.Error("its goroutines go on")
+			}
+			if log := e.logs.String(); !strings.Contains(log, "bug in a command") || !strings.Contains(log, "panicking") {
+				t.Errorf("the log lacks the panic or its stack:\n%s", log)
+			}
+			agent.fixed.Store(true)
+			e.waitFor("the local UI, again", func() bool { return e.info().Enabled && e.problem("console.running") == "" })
+			second := api()
+			if second == first {
+				t.Fatal("the old one goes on")
+			}
+			if _, err := second.deps.Authn.Authenticate(e.ctx, session); err != nil {
+				t.Errorf("the session is gone: %v", err)
+			}
+			n := agent.calls.Load()
+			send(second)
+			e.waitFor("a command", func() bool { return agent.calls.Load() == n+1 })
+			resp, err := http.Get("http://127.0.0.1:" + e.port + "/_/health")
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+		})
+	}
+}
+
+// The listener the UI serves on has the connection limit.
+func TestConsoleLimitsConnections(t *testing.T) {
+	e := newConsoleEnv(t, map[string]string{"WEB_TLS": "off"})
+	e.start()
+	e.waitFor("the local UI", func() bool { return e.info().Enabled })
+	closed := 0
+	for range 200 {
+		conn, err := net.Dial("tcp", "127.0.0.1:"+e.port)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
+		if _, err := conn.Read(make([]byte, 1)); err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
+			closed++
+		}
+	}
+	if closed != 8 {
+		t.Errorf("%d of 200 connections were closed, want 8", closed)
+	}
+}
+
+func TestWaitForConsole(t *testing.T) {
+	var logs lockedBuffer
+	log := &logger.Logger{Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+	waitForConsole(make(chan struct{}), 10*time.Millisecond, log)
+	if !strings.Contains(logs.String(), "The local UI did not end in time.") {
+		t.Errorf("log = %q", logs.String())
+	}
+	before := logs.String()
+	ended := make(chan struct{})
+	close(ended)
+	waitForConsole(ended, time.Minute, log)
+	if logs.String() != before {
+		t.Error("it complains about one that ended")
 	}
 }
 
@@ -306,5 +424,34 @@ func TestConsoleReportsWebEnv(t *testing.T) {
 	e.ui.reportEnv()
 	if got := e.problem("console.port"); got != "WEB_PORT is not a port from 0 to 65535, so 7443 is used." {
 		t.Errorf("console.port = %q", got)
+	}
+}
+
+// Variables that can't be read are an error, not an empty list.
+func TestConsoleUnreadableVariables(t *testing.T) {
+	e := newConsoleEnv(t, map[string]string{"WEB_TLS": "off"})
+	write(t, filepath.Join(e.dir, "data", "vars", "snapshot.json"), "{not json")
+	e.start()
+	e.waitFor("the local UI", func() bool { return e.info().Enabled })
+	e.ui.mu.Lock()
+	deps := e.ui.api.deps
+	e.ui.mu.Unlock()
+	session, err := deps.Authn.IssueSession(e.ctx, deps.Console.UserID, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+e.port+"/api/v1/org/list-shared-variables", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Cookie", "wf_session="+session)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 400 || resp.StatusCode == http.StatusUnauthorized || !strings.Contains(string(body), "failed to read the shared variables") {
+		t.Errorf("answer = %d %s", resp.StatusCode, body)
 	}
 }

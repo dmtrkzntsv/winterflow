@@ -8,6 +8,7 @@ import (
 	"winterflow/internal/infra/transport/codec"
 	"winterflow/internal/infra/transport/grpc/proto"
 	"winterflow/pkg/config"
+	"winterflow/pkg/guard"
 	"winterflow/pkg/logger"
 )
 
@@ -46,7 +47,7 @@ func (br *InProcessBridge) Start(ctx context.Context) error {
 		// a process.list can wait on a hung /proc read: each gets its own
 		// goroutine so the pipeline keeps draining.
 		if command.Type(cmd.Type).OffBridge() {
-			go br.handle(ctx, cmd)
+			guard.Go(ctx, func() { br.handle(ctx, cmd) })
 			return
 		}
 		br.handle(ctx, cmd)

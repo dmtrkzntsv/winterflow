@@ -221,3 +221,15 @@ func TestRawErrors(t *testing.T) {
 	r := withCookie(httptest.NewRequest(http.MethodPost, "/mcp", nil), "wfs_session")
 	expect(t, serve(t, opts, r), http.StatusForbidden, "{\"error\":\"forbidden\"}\n")
 }
+
+func TestSessionsOnly(t *testing.T) {
+	get := func(v string) *http.Request {
+		return withCookie(httptest.NewRequest(http.MethodGet, "/", nil), v)
+	}
+	for _, opts := range []authn.Options{{SessionsOnly: true}, {SessionsOnly: true, AllowOAuth: true}} {
+		expect(t, serve(t, opts, get("wfs_session")), http.StatusOK, "u-session")
+		expect(t, serve(t, opts, get("wfp_pat")), http.StatusUnauthorized, "")
+		expect(t, serve(t, opts, get("wfo_oauth")), http.StatusUnauthorized, "")
+	}
+	expect(t, serve(t, authn.Options{}, get("wfp_pat")), http.StatusOK, "u-pat")
+}

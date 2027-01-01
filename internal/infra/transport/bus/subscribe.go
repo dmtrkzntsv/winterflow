@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"winterflow/pkg/guard"
 	"winterflow/pkg/logger"
 )
 
@@ -17,7 +18,7 @@ func SubscribeJSON[T any](ctx context.Context, b Bus, queue string, log *logger.
 	if err != nil {
 		return fmt.Errorf("failed to subscribe to %s: %w", queue, err)
 	}
-	go func() {
+	guard.Go(ctx, func() {
 		defer func() { _ = cancel() }()
 		for {
 			select {
@@ -35,6 +36,6 @@ func SubscribeJSON[T any](ctx context.Context, b Bus, queue string, log *logger.
 				handle(v)
 			}
 		}
-	}()
+	})
 	return nil
 }

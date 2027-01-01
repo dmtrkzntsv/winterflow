@@ -55,6 +55,8 @@ type Deps struct {
 	// Tunnels claims the hostnames published through Cloudflare (nil: a
 	// save with one is refused).
 	Tunnels port.TunnelClaims
+	// Background is useapp.Deps.Background.
+	Background context.Context
 }
 
 func NewHandler(d *Deps) *Handler {
@@ -70,6 +72,7 @@ func NewHandler(d *Deps) *Handler {
 		CommandRuns:             d.CommandRuns,
 		Lists:                   d.Lists,
 		Tunnels:                 d.Tunnels,
+		Background:              d.Background,
 		Log:                     d.Logger,
 	})
 	return &Handler{usecase: *uc, status: d.StatusCache, servers: d.Servers, users: d.Users, log: d.Logger}

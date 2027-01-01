@@ -10,6 +10,7 @@ import (
 	"winterflow/internal/domain/port"
 	appuc "winterflow/internal/domain/usecase/app"
 	"winterflow/internal/infra/transport/bus"
+	"winterflow/pkg/guard"
 	"winterflow/pkg/logger"
 )
 
@@ -229,6 +230,7 @@ func (s *indexSync) result(serverID string, a syncAttempt, res port.CommandResul
 	if !st.retried {
 		st.retried = true
 		time.AfterFunc(s.retryDelay, func() {
+			defer guard.Recover(s.ctx)
 			if s.ctx.Err() == nil {
 				s.heartbeat(serverID)
 			}

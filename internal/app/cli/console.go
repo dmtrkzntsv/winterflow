@@ -25,6 +25,7 @@ import (
 	membus "winterflow/internal/infra/transport/mem/bus"
 	"winterflow/pkg/cert"
 	"winterflow/pkg/config"
+	"winterflow/pkg/guard"
 	"winterflow/pkg/logger"
 )
 
@@ -40,15 +41,19 @@ const (
 	consoleRetry    = 5 * time.Second
 	consoleRetryMax = 10 * time.Minute
 	// consoleSteady is how long the UI has to run before a failure is tried
-	// again quickly.
-	consoleSteady = time.Minute
-	consoleStop   = 10 * time.Second
+	// again quickly. It is longer than most of the core's own timers, so that
+	// a bug in one of them does not end the UI every few minutes for good.
+	consoleSteady = 2 * time.Hour
+	// consoleStop bounds the requests' end, consoleClose the database's.
+	consoleStop  = 10 * time.Second
+	consoleClose = 3 * time.Second
 )
 
 // console is the local UI of a server connected to Winterflow cloud, beside its
 // agent. Nothing that goes wrong with it ends the agent: it is a problem on the
-// board and is tried again. Each attempt keeps what an earlier one got done, so
-// the API is wired at most once.
+// board and is tried again. The API stays when only its listener broke. After a
+// panic it goes as a whole, since what was half done stays so, and the next
+// attempt makes a new one.
 type console struct {
 	cfg *config.ServerConfig
 	rt  *agentruntime.Runtime
@@ -56,18 +61,25 @@ type console struct {
 
 	retry, retryMax time.Duration
 	listen          func(network, address string) (net.Listener, error)
-
-	// Kept between attempts; only run's goroutine uses them.
-	bus *membus.Bus  // nil until the bridge to the agent runs
-	srv *http.Server // nil until the API is wired
+	agent           appagent.CommandRunner // takes the commands
 
 	mu     sync.Mutex
+	api    *consoleAPI   // nil until it is wired; only run's goroutine sets it
 	on     bool          // it is listening
 	holder *cert.Console // nil without TLS, or before there is a certificate
 }
 
+// consoleAPI is the wired API. Everything of it runs under ctx, which ends with
+// errConsoleBug as its cause when a part of it panics.
+type consoleAPI struct {
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+	deps   *bootstrap.Deps
+	srv    *http.Server
+}
+
 func newConsole(cfg *config.ServerConfig, rt *agentruntime.Runtime, log *logger.Logger) *console {
-	return &console{cfg: cfg, rt: rt, log: log, retry: consoleRetry, retryMax: consoleRetryMax, listen: net.Listen}
+	return &console{cfg: cfg, rt: rt, log: log, retry: consoleRetry, retryMax: consoleRetryMax, listen: net.Listen, agent: rt.Dispatcher}
 }
 
 // start runs the local UI until ctx is done, unless WEB_PORT=0 switches it off,
@@ -124,10 +136,16 @@ func (c *console) setOn(on bool) {
 	c.mu.Unlock()
 }
 
-// errConsoleBug: a part of it panicked. Trying again would do the same.
-var errConsoleBug = errors.New("The local UI isn't running because of an error in Winterflow. The log has the details.")
+// errConsoleBug: a part of it panicked.
+var errConsoleBug = errors.New("The local UI isn't running because of an error in Winterflow. It is started again by itself. The log has the details.")
+
+// bug logs a panic.
+func (c *console) bug(p any, stack []byte) {
+	c.log.Error("the local UI panicked", "panic", p, "stack", string(stack))
+}
 
 func (c *console) run(ctx context.Context) {
+	defer c.drop(nil)
 	wait := c.retry
 	for {
 		started := time.Now()
@@ -140,7 +158,7 @@ func (c *console) run(ctx context.Context) {
 			ID: problemConsole, Section: fileSection, Severity: command.SeverityError, Message: err.Error(),
 		})
 		if errors.Is(err, errConsoleBug) {
-			return
+			c.drop(err)
 		}
 		if time.Since(started) >= consoleSteady {
 			wait = c.retry
@@ -154,12 +172,28 @@ func (c *console) run(ctx context.Context) {
 	}
 }
 
+// drop ends the API and waits for its database to be closed, for a while: the
+// next one opens the same file.
+func (c *console) drop(cause error) {
+	if c.api == nil {
+		return
+	}
+	c.api.cancel(cause)
+	select {
+	case <-c.api.deps.Console.Closed:
+	case <-time.After(consoleClose):
+	}
+	c.mu.Lock()
+	c.api = nil
+	c.mu.Unlock()
+}
+
 // attempt gets the local UI running and answers once ctx is done or it can't
 // go on, with a text for people.
 func (c *console) attempt(ctx context.Context) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
-			c.log.Error("the local UI panicked", "panic", p, "stack", string(debug.Stack()))
+			c.bug(p, debug.Stack())
 			err = errConsoleBug
 		}
 	}()
@@ -177,8 +211,10 @@ func (c *console) attempt(ctx context.Context) (err error) {
 		return errors.New(c.listenFailure(err))
 	}
 	defer ln.Close()
-	if c.srv == nil {
-		if err := c.wire(ctx, serverID); err != nil {
+	if c.api == nil {
+		if err := c.wire(ctx, serverID); errors.Is(err, errConsoleBug) {
+			return err
+		} else if err != nil {
 			return fmt.Errorf("The local UI isn't running: its database can't be used: %s If this stays, remove %s from the agent's data folder. Only local sign-ins and charts are lost.",
 				sentence(command.ExternalText(err.Error())), bootstrap.ConsoleDBFile)
 		}
@@ -239,48 +275,59 @@ func (c *console) listenFailure(err error) string {
 
 // wire builds the API, with a bridge that hands its commands to the agent. What
 // a failed or panicked attempt started ends with it.
-func (c *console) wire(ctx context.Context, serverID string) error {
-	if c.bus == nil {
-		b := membus.NewBus(c.log)
-		if err := appagent.NewInProcessBridge(b, c.cfg, c.rt.Dispatcher, c.log).Start(ctx); err != nil {
-			return err
-		}
-		c.bus = b
-	}
-	wired, cancel := context.WithCancel(ctx)
+func (c *console) wire(ctx context.Context, serverID string) (err error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	ctx = guard.With(ctx, func(p any, stack []byte) {
+		c.bug(p, stack)
+		cancel(errConsoleBug)
+	})
+	done := false
 	defer func() {
-		if c.srv == nil {
-			cancel()
+		if context.Cause(ctx) == errConsoleBug {
+			err = errConsoleBug
+		}
+		if !done {
+			cancel(nil)
 		}
 	}()
-	deps, err := bootstrap.BootstrapConsole(wired, bus.Bus(c.bus), bootstrap.ConsoleInput{
+	b := membus.NewBus(c.log)
+	if err := appagent.NewInProcessBridge(b, c.cfg, c.agent, c.log).Start(ctx); err != nil {
+		return err
+	}
+	deps, err := bootstrap.BootstrapConsole(ctx, bus.Bus(b), bootstrap.ConsoleInput{
 		Cfg: c.cfg, ServerID: serverID, Keys: recoverykeys.New(c.cfg.GetAgentDataDir()), Log: c.log,
 		Vars: func() (sharedvars.Snapshot, error) {
-			return sharedvars.SnapshotOf(serverID, c.rt.Orchestrator.SharedSnapshot()), nil
+			in, err := c.rt.Orchestrator.SharedSnapshot()
+			return sharedvars.SnapshotOf(serverID, in), err
 		},
 	})
 	if err != nil {
 		return err
 	}
-	srv := web.NewConsoleServer(wired, deps)
+	srv := web.NewConsoleServer(ctx, deps)
 	if c.holder != nil {
 		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: c.holder.GetCertificate}
 	}
-	c.srv = srv
+	done = true
+	c.mu.Lock()
+	c.api = &consoleAPI{ctx: ctx, cancel: cancel, deps: deps, srv: srv}
+	c.mu.Unlock()
 	return nil
 }
 
 // serve answers on ln until ctx is done, then ends what is open.
 func (c *console) serve(ctx context.Context, ln net.Listener) error {
+	api := c.api
+	ln = web.LimitConsole(ln)
 	ended := make(chan error, 1)
 	var look <-chan time.Time
 	if c.holder != nil {
 		ticker := time.NewTicker(cert.ConsoleLook)
 		defer ticker.Stop()
 		look = ticker.C
-		go func() { ended <- c.srv.ServeTLS(ln, "", "") }()
+		guard.Go(api.ctx, func() { ended <- api.srv.ServeTLS(ln, "", "") })
 	} else {
-		go func() { ended <- c.srv.Serve(ln) }()
+		guard.Go(api.ctx, func() { ended <- api.srv.Serve(ln) })
 	}
 	c.setOn(true)
 	defer c.setOn(false)
@@ -288,11 +335,15 @@ func (c *console) serve(ctx context.Context, ln net.Listener) error {
 	c.log.Info("The local UI is running.", "addresses", consoleURLs(c.cfg))
 	for {
 		select {
-		case <-ctx.Done():
+		case <-api.ctx.Done():
+			if ctx.Err() == nil { // a panic: nothing of it can be relied on
+				_ = api.srv.Close()
+				return context.Cause(api.ctx)
+			}
 			stop, cancel := context.WithTimeout(context.Background(), consoleStop)
 			defer cancel()
-			if c.srv.Shutdown(stop) != nil {
-				_ = c.srv.Close()
+			if api.srv.Shutdown(stop) != nil {
+				_ = api.srv.Close()
 			}
 			return ctx.Err()
 		case err := <-ended:

@@ -3,6 +3,8 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,8 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
 	appagent "winterflow/internal/app/agent"
 	"winterflow/internal/app/web/middleware/authn"
+	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/usecase/sharedvars"
 	"winterflow/internal/infra/bootstrap"
 	dockercompose "winterflow/internal/infra/orchestrator/docker_compose"
@@ -63,7 +68,8 @@ func newConsole(t *testing.T, prepare func(certs string)) *console {
 	deps, err := bootstrap.BootstrapConsole(ctx, b, bootstrap.ConsoleInput{
 		Cfg: cfg, ServerID: consoleServer, Keys: recoverykeys.New(data), Log: log,
 		Vars: func() (sharedvars.Snapshot, error) {
-			return sharedvars.SnapshotOf(consoleServer, orchestrator.SharedSnapshot()), nil
+			in, err := orchestrator.SharedSnapshot()
+			return sharedvars.SnapshotOf(consoleServer, in), err
 		},
 	})
 	if err != nil {
@@ -83,7 +89,10 @@ func newConsole(t *testing.T, prepare func(certs string)) *console {
 }
 
 func (c *console) do(method, path, body string, header http.Header) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	// An event stream that should have been refused would not end.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
 	for name, values := range header {
 		req.Header[name] = values
 	}
@@ -102,20 +111,41 @@ func (c *console) signedIn(t *testing.T) http.Header {
 	return http.Header{"Cookie": {authn.CookieName + "=" + raw}, authn.CSRFHeader: {"1"}}
 }
 
-// TestConsoleRoutes: the golden file is the whole local API. Everything else
-// says who has it, whatever the method.
-func TestConsoleRoutes(t *testing.T) {
-	c := newConsole(t, nil)
-	in := c.signedIn(t)
-	var on []string
-	paths := map[string]bool{}
+// served asks the handler for every route it has, without a session, and
+// answers those that are not the cloud's. No route may be missing from the
+// table, which the documentation and the other tests are made from.
+func (c *console) served(t *testing.T) []string {
+	t.Helper()
+	table := map[string]bool{}
 	for _, rt := range APIRoutes() {
-		if onConsole(rt) {
-			on = append(on, rt.Method+" "+rt.Path)
-			paths[rt.Path] = true
+		table[rt.Path] = true
+	}
+	var on []string
+	err := chi.Walk(c.http.(chi.Routes), func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		if !table[route] {
+			t.Errorf("%s %s is not in the route table", method, route)
 		}
+		if rec := c.do(method, strings.ReplaceAll(route, "{provider}", "google"), "{}", nil); !cloudOnly(rec) {
+			on = append(on, method+" "+route)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	slices.Sort(on)
+	return on
+}
+
+func cloudOnly(rec *httptest.ResponseRecorder) bool {
+	return rec.Code == http.StatusNotFound && strings.Contains(rec.Body.String(), `"This is managed in Winterflow cloud."`)
+}
+
+// TestConsoleRoutes: the golden file is the whole local API, as the handler
+// serves it. Everything else says who has it, whatever the method.
+func TestConsoleRoutes(t *testing.T) {
+	c := newConsole(t, nil)
+	on := c.served(t)
 	got := strings.Join(on, "\n") + "\n"
 	golden := filepath.Join("testdata", "console_routes.golden")
 	if *updateGolden {
@@ -129,24 +159,58 @@ func TestConsoleRoutes(t *testing.T) {
 	// A name that is no route any more allows nothing, and hides a typo.
 	for name := range consoleRoutes {
 		if !slices.Contains(on, name) {
-			t.Errorf("%s is allowed but there is no such route", name)
+			t.Errorf("%s is allowed but not served", name)
 		}
 	}
+	in := c.signedIn(t)
+	paths := map[string]bool{}
+	for _, name := range on {
+		_, path, _ := strings.Cut(name, " ")
+		paths[path] = true
+	}
 	for _, rt := range APIRoutes() {
-		if onConsole(rt) {
+		if slices.Contains(on, rt.Method+" "+rt.Path) {
 			continue
 		}
 		methods := []string{rt.Method}
 		if !paths[rt.Path] {
-			methods = []string{http.MethodGet, http.MethodPost, http.MethodDelete}
+			methods = allMethods
 		}
 		path := strings.ReplaceAll(rt.Path, "{provider}", "google")
 		for _, method := range methods {
-			rec := c.do(method, path, "{}", in)
-			if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), `"This is managed in Winterflow cloud."`) {
+			if rec := c.do(method, path, "{}", in); !cloudOnly(rec) {
 				t.Errorf("%s %s = %d %s, want 404 and who manages it", method, path, rec.Code, rec.Body)
 			}
 		}
+	}
+}
+
+var allMethods = []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete,
+	http.MethodOptions, http.MethodTrace, http.MethodConnect}
+
+// disguises are other ways to write a path.
+func disguises(path string) []string {
+	dir, last := path[:strings.LastIndex(path, "/")+1], path[strings.LastIndex(path, "/")+1:]
+	return []string{
+		path,
+		path + "/",
+		path + "//",
+		"/" + path,
+		dir + "/" + last,
+		strings.ToUpper(path),
+		dir + "./" + last,
+		dir + "x/../" + last,
+		"/api/v1/auth/state/../../../.." + path,
+		"/_/health/.." + path,
+		dir + "%2e/" + last,
+		dir + "x/%2e%2e/" + last,
+		strings.TrimSuffix(dir, "/") + "%2f" + last,
+		dir + fmt.Sprintf("%%%02x", last[0]) + last[1:],
+		path + "%00",
+		dir + "%00" + last,
+		path + "%20",
+		path + ";x=1",
+		path + "?x=/api/v1/auth/state",
 	}
 }
 
@@ -159,6 +223,8 @@ func TestConnectedNeverClaimable(t *testing.T) {
 	} {
 		t.Setenv(name, value)
 	}
+	database := func() string { return filepath.Join(os.Getenv("AGENT_DATA_DIR"), bootstrap.ConsoleDBFile) }
+	var old map[string]string // tokens of the database before, by name
 	for name, prepare := range map[string]func(string){
 		"good certificate": func(dir string) {
 			if _, _, err := cert.EnsureAgentIdentity(dir, consoleServer); err != nil {
@@ -171,8 +237,15 @@ func TestConnectedNeverClaimable(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		"damaged database": func(string) {
+			if err := os.WriteFile(database(), []byte(strings.Repeat("not a database. ", 512)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"old tokens": func(string) { old = oldTokens(t) },
 	} {
 		t.Run(name, func(t *testing.T) {
+			old = nil
 			c := newConsole(t, prepare)
 			users := func() int {
 				t.Helper()
@@ -183,31 +256,66 @@ func TestConnectedNeverClaimable(t *testing.T) {
 				return n
 			}
 			before := users()
-			app := http.Header{authn.CSRFHeader: {"1"}, "Content-Type": {"application/json"}}
 			account := `{"name":"Eve","email":"eve@example.com","password":"correct horse battery"}`
+			credentials := map[string]http.Header{"no token": {}}
+			for name, raw := range old {
+				credentials[name] = http.Header{"Cookie": {authn.CookieName + "=" + raw}}
+				credentials[name+" as Bearer"] = http.Header{"Authorization": {"Bearer " + raw}}
+			}
+			if name == "old tokens" && len(old) != 3 {
+				t.Fatalf("%d old tokens", len(old))
+			}
 			// The only routes that answer without a session.
-			open := map[string]bool{"/_/health": true, "/api/v1/auth/state": true}
-			for _, rt := range APIRoutes() {
-				claims := rt.Path == "/api/v1/auth/register" || rt.Path == "/api/v1/auth/login" ||
-					strings.HasPrefix(rt.Path, "/auth/") || strings.HasPrefix(rt.Path, "/oauth/") ||
-					strings.HasPrefix(rt.Path, "/.well-known/") || strings.HasPrefix(rt.Path, "/api/v1/authserver/") || rt.Path == "/mcp"
-				for _, path := range []string{strings.ReplaceAll(rt.Path, "{provider}", "google"), strings.ReplaceAll(rt.Path, "{provider}", "github")} {
-					rec := c.do(rt.Method, path, account, app)
-					switch {
-					case claims && rec.Code != http.StatusNotFound:
-						t.Errorf("%s %s = %d, want 404", rt.Method, path, rec.Code)
-					case onConsole(rt) && !open[rt.Path] && rec.Code != http.StatusUnauthorized:
-						t.Errorf("%s %s = %d without signing in, want 401", rt.Method, path, rec.Code)
-					case !onConsole(rt) && rec.Code != http.StatusNotFound:
-						t.Errorf("%s %s = %d, want 404", rt.Method, path, rec.Code)
-					}
-					if len(rec.Result().Cookies()) != 0 {
-						t.Errorf("%s %s set a cookie", rt.Method, path)
+			open := map[string]bool{"GET /_/health": true, "GET /api/v1/auth/state": true}
+			for who, header := range credentials {
+				header.Set(authn.CSRFHeader, "1")
+				header.Set("Content-Type", "application/json")
+				for _, rt := range APIRoutes() {
+					for _, path := range []string{strings.ReplaceAll(rt.Path, "{provider}", "google"), strings.ReplaceAll(rt.Path, "{provider}", "github")} {
+						for _, method := range allMethods {
+							rec := c.do(method, path, account, header)
+							route := method + " " + rt.Path
+							want := http.StatusUnauthorized
+							switch {
+							case open[route]:
+								want = http.StatusOK
+							case consoleRoutes[route]:
+							case rec.Code == http.StatusMethodNotAllowed: // the path has another method
+								want = rec.Code
+							default:
+								want = http.StatusNotFound
+							}
+							if rec.Code != want {
+								t.Errorf("%s: %s = %d, want %d", who, route, rec.Code, want)
+							}
+							if len(rec.Result().Cookies()) != 0 {
+								t.Errorf("%s: %s set a cookie", who, route)
+							}
+						}
+						if strings.HasSuffix(path, "/") || strings.Count(path, "/") < 2 {
+							continue
+						}
+						for _, target := range disguises(path) {
+							for _, method := range []string{http.MethodGet, http.MethodPost} {
+								rec := c.do(method, target, account, header)
+								// The pages are public, with their own paths.
+								page := strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html")
+								if rec.Code < 400 && !page && !open[method+" "+rt.Path] {
+									t.Errorf("%s: %s %s = %d %.200s", who, method, target, rec.Code, rec.Body)
+								}
+								if len(rec.Result().Cookies()) != 0 {
+									t.Errorf("%s: %s %s set a cookie", who, method, target)
+								}
+							}
+						}
 					}
 				}
 			}
 			if after := users(); after != before || after != 1 {
 				t.Errorf("%d users, were %d, want 1", after, before)
+			}
+			if code, waiting, err := c.deps.ServerRepository.PendingRegistrationCode(context.Background()); waiting || err != nil {
+				t.Errorf("a server waits to be claimed: %q, %v", code, err)
 			}
 			var state struct {
 				Data struct {
@@ -225,6 +333,37 @@ func TestConnectedNeverClaimable(t *testing.T) {
 			}
 		})
 	}
+}
+
+// oldTokens leaves a database in the data folder that holds tokens which must
+// not work (any more), and answers them.
+func oldTokens(t *testing.T) map[string]string {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error"})
+	cfg := config.NewServerConfig("connected")
+	deps, err := bootstrap.BootstrapConsole(ctx, membus.NewBus(log), bootstrap.ConsoleInput{
+		Cfg: cfg, ServerID: consoleServer, Keys: recoverykeys.New(cfg.GetAgentDataDir()), Log: log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := deps.Console.UserID
+	session, err1 := deps.Authn.IssueSession(ctx, user, "test")
+	err2 := deps.Authn.RevokeSessions(ctx, user)
+	_, pat, err3 := deps.Authn.CreatePAT(ctx, user, "old", nil)
+	oauth, err4 := deps.Authn.IssueOAuthAccess(ctx, user, "", time.Hour)
+	if err := errors.Join(err1, err2, err3, err4); err != nil {
+		t.Fatal(err)
+	}
+	for raw, kind := range map[string]model.TokenKind{pat: model.TokenPAT, oauth: model.TokenOAuth} {
+		if p, err := deps.Authn.Authenticate(ctx, raw); err != nil || p.Kind != kind {
+			t.Fatalf("token of kind %s does not work, so it tests nothing: %v", kind, err)
+		}
+	}
+	cancel()
+	<-deps.Console.Closed
+	return map[string]string{"revoked session": session, "PAT": pat, "OAuth token": oauth}
 }
 
 // The session cookie is the only credential.

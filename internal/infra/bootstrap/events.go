@@ -14,6 +14,7 @@ import (
 	"winterflow/internal/domain/service/status"
 	"winterflow/internal/infra/transport/bus"
 	"winterflow/pkg/config"
+	"winterflow/pkg/guard"
 	"winterflow/pkg/logger"
 )
 
@@ -561,7 +562,7 @@ func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, 
 	if err != nil {
 		return err
 	}
-	go func() {
+	guard.Go(ctx, func() {
 		ticker := time.NewTicker(sweepInterval)
 		defer ticker.Stop()
 		for {
@@ -572,7 +573,7 @@ func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, 
 				sink.sweep(ctx, cache, now)
 			}
 		}
-	}()
+	})
 	log.Debug("events subscriber started", "events_queue", cfg.GetBusEventsQueue())
 	return nil
 }

@@ -182,6 +182,7 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		CommandRuns:             history,
 		Lists:                   d.ServerLists,
 		Tunnels:                 d.TunnelClaims(),
+		Background:              d.Background,
 	})
 	dockerAPI := hdocker.NewHandler(&hdocker.Deps{
 		Logger:            d.Log,

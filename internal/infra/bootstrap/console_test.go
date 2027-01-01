@@ -7,7 +7,9 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -309,5 +311,138 @@ func TestVariablesSurviveEmptyDatabase(t *testing.T) {
 	}
 	if after, err := os.ReadFile(snapshot); err != nil || !bytes.Equal(before, after) {
 		t.Errorf("the snapshot changed: %v", err)
+	}
+}
+
+// fillConsole adds n sessions and answers them.
+func fillConsole(t *testing.T, deps *Deps, n int) (sessions []string) {
+	t.Helper()
+	for range n {
+		raw, err := deps.Authn.IssueSession(context.Background(), deps.Console.UserID, strings.Repeat("x", 200))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sessions = append(sessions, raw)
+	}
+	return sessions
+}
+
+// A database that is cut short under the running API makes its requests fail.
+// Were it mapped into memory, the signal would end the agent too, so this runs
+// in a process of its own.
+func TestTruncatedDatabaseKeepsProcess(t *testing.T) {
+	if os.Getenv("CONSOLE_CHILD") != "" {
+		in, path := testConsole(t, "srv-1")
+		deps, stop := startConsole(t, in)
+		sessions := fillConsole(t, deps, 12000) // more than SQLite keeps in memory
+		stop()
+		deps, _ = startConsole(t, in)
+		if _, err := os.Stat(path + "-shm"); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("-shm, which is always mapped: %v", err)
+		}
+		for _, suffix := range []string{"", "-wal"} {
+			if err := os.Truncate(path+suffix, 4096); err != nil && suffix == "" {
+				t.Fatal(err)
+			}
+		}
+		failed := 0
+		for _, raw := range sessions {
+			if _, err := deps.Authn.Authenticate(context.Background(), raw); err != nil {
+				failed++
+			}
+		}
+		if failed == 0 {
+			t.Fatal("nothing noticed the damage, so this tests nothing")
+		}
+		if t.Failed() {
+			os.Exit(1)
+		}
+		println("still here")
+		os.Exit(0) // the test's own end would open the file again
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestTruncatedDatabaseKeepsProcess$", "-test.v")
+	cmd.Env = append(os.Environ(), "CONSOLE_CHILD=1")
+	out, err := cmd.CombinedOutput()
+	if !strings.Contains(string(out), "still here") || strings.Contains(string(out), "SIGBUS") || err != nil {
+		t.Errorf("the process ended: %v\n%.3000s", err, out)
+	}
+}
+
+// Damage that opening the file does not meet is found as well.
+func TestPartlyDamagedDatabaseIsSetAside(t *testing.T) {
+	in, path := testConsole(t, "srv-1")
+	deps, stop := startConsole(t, in)
+	fillConsole(t, deps, 2000)
+	stop()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	half := raw[len(raw)/2:]
+	for i := range half {
+		half[i] = 0xa5
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deps, _ = startConsole(t, in)
+	if _, err := os.Stat(path + ".broken"); err != nil {
+		t.Errorf("not set aside: %v", err)
+	}
+	session, err := deps.Authn.IssueSession(context.Background(), deps.Console.UserID, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := deps.Authn.Authenticate(context.Background(), session); err != nil {
+		t.Errorf("a session of the new database: %v", err)
+	}
+}
+
+// TestConsoleGoroutinesAreGuarded: whatever can run in the local UI's core starts
+// its goroutines through pkg/guard. An unguarded one ends the agent when it
+// panics.
+func TestConsoleGoroutinesAreGuarded(t *testing.T) {
+	// Files of parts a connected server does not have (WithoutCloudOwned).
+	// The in-memory bus's goroutine only waits and closes.
+	elsewhere := map[string]bool{
+		"alerts.go": true, "catalog.go": true, "rollouts.go": true, "cloudflare.go": true, "standalone.go": true,
+		"agentauth/responder.go": true, "cloudflare/worker.go": true, "cloudflare/pass.go": true,
+		"cloudflare/reports.go": true, "rollouts/worker.go": true, "mem/bus/bus.go": true,
+	}
+	unguarded := regexp.MustCompile(`(?m)^\s*go (func\b|\w+[.(]).*$`)
+	timer := regexp.MustCompile(`AfterFunc\(.*func\(\) \{\n.*\n`)
+	files := 0
+	for _, root := range []string{".", "../../domain", "../db", "../transport/bus", "../transport/dispatch", "../transport/mem", "../recoverykeys",
+		"../../app/web", "../../app/agent/inprocess.go"} {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") || strings.Contains(path, "dbtest") {
+				return err
+			}
+			for name := range elsewhere {
+				if path == name || strings.HasSuffix(path, "/"+name) {
+					return nil
+				}
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			files++
+			for _, m := range unguarded.FindAllString(string(raw), -1) {
+				t.Errorf("%s: %s", path, strings.TrimSpace(m))
+			}
+			for _, m := range timer.FindAllString(string(raw), -1) {
+				if !strings.Contains(m, "defer guard.Recover(") {
+					t.Errorf("%s: %s", path, strings.TrimSpace(m))
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if files < 100 {
+		t.Errorf("only %d files read", files)
 	}
 }

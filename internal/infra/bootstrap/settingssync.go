@@ -10,6 +10,7 @@ import (
 	"winterflow/internal/domain/alert"
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/port"
+	"winterflow/pkg/guard"
 	"winterflow/pkg/logger"
 )
 
@@ -243,10 +244,10 @@ func (w *settingsWatch) workLocked(serverID string, st *settingsServer) {
 	}
 	st.working = true
 	w.wg.Add(1)
-	go func() {
+	guard.Go(w.ctx, func() {
 		defer w.wg.Done()
 		w.work(serverID, st)
-	}()
+	})
 }
 
 // readLocked starts the server's read unless it runs.
@@ -256,10 +257,10 @@ func (w *settingsWatch) readLocked(serverID string, st *settingsServer, connect 
 	}
 	st.reading = true
 	w.wg.Add(1)
-	go func() {
+	guard.Go(w.ctx, func() {
 		defer w.wg.Done()
 		w.readOnce(serverID, st, connect)
-	}()
+	})
 }
 
 // endLocked removes a forgotten state once its last goroutine ended.

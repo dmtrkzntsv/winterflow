@@ -12,6 +12,7 @@ import (
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/infra/db/backend"
+	"winterflow/pkg/guard"
 	"winterflow/pkg/logger"
 )
 
@@ -179,10 +180,10 @@ func (s *listSync) wakeLocked(serverID string, st *listServer) {
 	}
 	st.working = true
 	s.wg.Add(1)
-	go func() {
+	guard.Go(s.ctx, func() {
 		defer s.wg.Done()
 		s.work(serverID, st)
-	}()
+	})
 }
 
 // work looks at the server until nothing new was noted meanwhile, or a step

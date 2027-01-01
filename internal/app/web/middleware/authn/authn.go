@@ -41,6 +41,8 @@ type Authenticator interface {
 type Options struct {
 	// AllowOAuth admits OAuth (wfo_) tokens; only the /mcp chain sets it.
 	AllowOAuth bool
+	// SessionsOnly refuses every token but a browser's session.
+	SessionsOnly bool
 	// Challenge, when set, is sent as WWW-Authenticate on every 401.
 	Challenge string
 	// DenyLimit, when set, wraps the 401 answer: a request that does not
@@ -99,9 +101,14 @@ func Middleware(a Authenticator, opts Options) func(http.Handler) http.Handler {
 			// an unknown kind nowhere. The answer is the same 401 as a bad
 			// token, so a token does not reveal that it is valid elsewhere.
 			switch p.Kind {
-			case model.TokenSession, model.TokenPAT:
+			case model.TokenSession:
+			case model.TokenPAT:
+				if opts.SessionsOnly {
+					deny()
+					return
+				}
 			case model.TokenOAuth:
-				if !opts.AllowOAuth {
+				if !opts.AllowOAuth || opts.SessionsOnly {
 					deny()
 					return
 				}

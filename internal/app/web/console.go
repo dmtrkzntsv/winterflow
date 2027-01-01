@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -21,66 +20,97 @@ import (
 // inCloud answers every route the local UI of a connected server lacks.
 const inCloud = "This is managed in Winterflow cloud."
 
-// The routes of a connected server's local API. Whatever is not named here is
-// off. A new route of a group in consoleTags is on by itself, so the golden file
-// of TestConsoleRoutes is where somebody has to decide whether the agent owns
-// what it changes.
-var (
-	// consoleTags are the groups the agent owns as a whole.
-	consoleTags = map[string]bool{
-		"apps":     true,
-		"backups":  true,
-		"domains":  true,
-		"storages": true,
-		"metrics":  true, // the processes too
-		"system":   true, // the health probe and the event stream
-	}
-	// consoleRoutes are single routes of groups that are the cloud's in part.
-	consoleRoutes = map[string]bool{
-		"GET /api/v1/auth/state":   true,
-		"POST /api/v1/auth/logout": true,
+// consoleRoutes are the routes of a connected server's local API. Every other one
+// is off, so a new route is too until somebody decides that the agent owns what
+// it changes.
+var consoleRoutes = map[string]bool{
+	"POST /api/v1/app/control-app":          true,
+	"POST /api/v1/app/delete-app":           true,
+	"POST /api/v1/app/delete-restore-point": true,
+	"GET /api/v1/app/exec/get-history":      true,
+	"POST /api/v1/app/exec/get-run":         true,
+	"GET /api/v1/app/exec/get-runs":         true,
+	"POST /api/v1/app/exec/run":             true,
+	"POST /api/v1/app/exec/stop-run":        true,
+	"GET /api/v1/app/get-app":               true,
+	"GET /api/v1/app/get-apps":              true,
+	"GET /api/v1/app/get-apps-status":       true,
+	"GET /api/v1/app/get-logs":              true,
+	"GET /api/v1/app/get-revisions":         true,
+	"GET /api/v1/app/list-restore-points":   true,
+	"POST /api/v1/app/refresh-apps":         true,
+	"POST /api/v1/app/rename-app":           true,
+	"POST /api/v1/app/restore-backup":       true,
+	"POST /api/v1/app/rollback-app":         true,
+	"POST /api/v1/app/run-backup":           true,
+	"POST /api/v1/app/save-app":             true,
+	"POST /api/v1/app/update-backups":       true,
 
-		"GET /api/v1/network/list":     true,
-		"POST /api/v1/network/create":  true,
-		"POST /api/v1/network/delete":  true,
-		"GET /api/v1/registry/list":    true,
-		"POST /api/v1/registry/create": true,
-		"POST /api/v1/registry/delete": true,
-		"GET /api/v1/volume/list":      true,
-		"POST /api/v1/volume/create":   true,
-		"POST /api/v1/volume/delete":   true,
+	"POST /api/v1/auth/logout": true,
+	"GET /api/v1/auth/state":   true,
 
-		"GET /api/v1/server/get-servers":          true,
-		"GET /api/v1/server/get-servers-status":   true,
-		"GET /api/v1/server/get-public-key":       true,
-		"GET /api/v1/server/get-settings":         true,
-		"POST /api/v1/server/update-settings":     true,
-		"GET /api/v1/server/get-recovery-keys":    true,
-		"POST /api/v1/server/create-recovery-key": true,
-		"POST /api/v1/server/delete-recovery-key": true,
+	"POST /api/v1/domain/create":     true,
+	"POST /api/v1/domain/delete":     true,
+	"GET /api/v1/domain/get-domains": true,
+	"GET /api/v1/domain/list":        true,
+	"GET /api/v1/domains/check":      true,
 
-		// Shared variables are for reading, from the agent's snapshot.
-		"GET /api/v1/org/list-shared-variables":    true,
-		"GET /api/v1/server/list-shared-variables": true,
-	}
-)
+	"GET /api/v1/image/get-tags": true,
 
-func onConsole(rt api.Route) bool {
-	return consoleTags[rt.Tag] || consoleRoutes[rt.Method+" "+rt.Path]
+	"GET /api/v1/metrics/app":      true,
+	"GET /api/v1/metrics/overview": true,
+	"GET /api/v1/metrics/server":   true,
+
+	"POST /api/v1/network/create": true,
+	"POST /api/v1/network/delete": true,
+	"GET /api/v1/network/list":    true,
+
+	// For reading, from the agent's snapshot.
+	"GET /api/v1/org/list-shared-variables": true,
+
+	"POST /api/v1/registry/create": true,
+	"POST /api/v1/registry/delete": true,
+	"GET /api/v1/registry/list":    true,
+
+	"POST /api/v1/server/create-recovery-key": true,
+	"POST /api/v1/server/delete-recovery-key": true,
+	"GET /api/v1/server/get-processes":        true,
+	"GET /api/v1/server/get-public-key":       true,
+	"GET /api/v1/server/get-recovery-keys":    true,
+	"GET /api/v1/server/get-servers":          true,
+	"GET /api/v1/server/get-servers-status":   true,
+	"GET /api/v1/server/get-settings":         true,
+	// For reading, from the agent's snapshot.
+	"GET /api/v1/server/list-shared-variables": true,
+	"POST /api/v1/server/update-settings":      true,
+
+	"POST /api/v1/storage/delete":        true,
+	"POST /api/v1/storage/delete-orphan": true,
+	"GET /api/v1/storage/get-storages":   true,
+	"GET /api/v1/storage/list":           true,
+	"GET /api/v1/storage/list-orphans":   true,
+	"POST /api/v1/storage/save":          true,
+	"POST /api/v1/storage/test":          true,
+
+	"POST /api/v1/volume/create": true,
+	"POST /api/v1/volume/delete": true,
+	"GET /api/v1/volume/list":    true,
+
+	"GET /_/health":   true,
+	"GET /api/v1/sse": true,
 }
 
-const (
-	consoleHeaderTimeout = 10 * time.Second
-	consoleIdleTimeout   = 2 * time.Minute
-)
+func onConsole(rt api.Route) bool { return consoleRoutes[rt.Method+" "+rt.Path] }
 
 // NewConsoleServer is the local UI and API of a server connected to Winterflow
 // cloud (bootstrap.BootstrapConsole). It differs from NewServer in what it
 // leaves out: every route not allowed above, every credential but the session
 // cookie, and any access from another origin, whatever CORS_ALLOW_ORIGINS says.
-// The caller listens, since a taken port must not end the agent.
+// The caller listens, since a taken port must not end the agent, and limits the
+// connections (LimitConsole).
 func NewConsoleServer(ctx context.Context, d *bootstrap.Deps) *http.Server {
 	s := Server{Logger: d.Log, Cfg: d.Cfg, Deps: d, Router: chi.NewRouter()}
+	s.Router.Use(bodyDeadline)
 	s.Router.Use(logmw.WithLogger(s.Logger))
 	s.Router.Use(middleware.RequestID)
 	s.Router.Use(realip.Middleware)
@@ -97,7 +127,7 @@ func NewConsoleServer(ctx context.Context, d *bootstrap.Deps) *http.Server {
 			off = append(off, rt)
 		}
 	}
-	api.Register(s.Router, on, authn.Middleware(d.Authn, authn.Options{}))
+	api.Register(s.Router, on, authn.Middleware(d.Authn, authn.Options{SessionsOnly: true}))
 	for _, rt := range off {
 		if allowed[rt.Path] {
 			s.Router.MethodFunc(rt.Method, rt.Path, refuseCloudRoute)
@@ -112,6 +142,12 @@ func NewConsoleServer(ctx context.Context, d *bootstrap.Deps) *http.Server {
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: consoleHeaderTimeout,
 		IdleTimeout:       consoleIdleTimeout,
+		MaxHeaderBytes:    consoleHeaderBytes,
+		HTTP2: &http.HTTP2Config{
+			MaxConcurrentStreams:          consoleStreams,
+			MaxReceiveBufferPerConnection: consoleBodyBuffer,
+			MaxReceiveBufferPerStream:     consoleBodyBuffer,
+		},
 		// Every browser that doesn't trust the certificate yet would
 		// otherwise leave a line in the log.
 		ErrorLog: slog.NewLogLogger(d.Log.Logger.Handler(), slog.LevelDebug),

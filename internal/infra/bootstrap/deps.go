@@ -34,6 +34,8 @@ import (
 type Deps struct {
 	Log *logger.Logger
 	Cfg *config.ServerConfig
+	// Background is the context the core runs under (appuc.Deps.Background).
+	Background context.Context
 
 	UserService port.UserService
 	// Authn issues, authenticates and revokes access tokens (sessions,

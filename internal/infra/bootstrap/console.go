@@ -25,6 +25,7 @@ import (
 	"winterflow/pkg/cert"
 	"winterflow/pkg/config"
 	"winterflow/pkg/fsutil"
+	"winterflow/pkg/guard"
 	"winterflow/pkg/logger"
 	"winterflow/pkg/util"
 )
@@ -77,13 +78,17 @@ type Console struct {
 	Keys       *recoverykeys.Store
 	Vars       func() (sharedvars.Snapshot, error)
 	CloudState func() CloudState
+	// Closed is closed once the database is, after ctx's end. Until then it
+	// can't be opened again.
+	Closed <-chan struct{}
 }
 
 // BootstrapConsole wires the API of a connected server's local UI beside its
 // agent, which takes the commands from b. Unlike BootstrapStandalone it leaves
 // nothing that anybody could claim, and it answers every failure instead of
 // ending the process: the agent goes on without the UI. It may then be called
-// again; once it succeeded, what it started runs until ctx is done.
+// again; once it succeeded, what it started runs until ctx is done. A panic on
+// one of its goroutines goes to ctx's guard (pkg/guard).
 func BootstrapConsole(ctx context.Context, b bus.Bus, in ConsoleInput) (*Deps, error) {
 	if in.ServerID == "" {
 		return nil, errors.New("the server's id is not known")
@@ -99,11 +104,14 @@ func BootstrapConsole(ctx context.Context, b bus.Bus, in ConsoleInput) (*Deps, e
 		_ = conn.Shutdown()
 		return nil, err
 	}
+	closed := make(chan struct{})
 	context.AfterFunc(ctx, func() {
+		defer guard.Recover(ctx)
+		defer close(closed)
 		cancel()
 		_ = conn.Shutdown()
 	})
-	deps.Console = &Console{ServerID: in.ServerID, UserID: userID, Keys: in.Keys, Vars: in.Vars, CloudState: in.CloudState}
+	deps.Console = &Console{ServerID: in.ServerID, UserID: userID, Keys: in.Keys, Vars: in.Vars, CloudState: in.CloudState, Closed: closed}
 	return deps, nil
 }
 
@@ -174,7 +182,7 @@ func prepareConsoleDB(ctx context.Context, path string, in ConsoleInput) (_ *db.
 		return nil, "", err
 	}
 	_ = f.Close()
-	conn, err := db.Open(in.Log, sqlite.Scheme+path)
+	conn, err := db.Open(in.Log, sqlite.Scheme+path, sqlite.Hardy)
 	if err != nil {
 		return nil, "", err
 	}

@@ -215,6 +215,7 @@ func wireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 	return &Deps{
 		Log:                      log,
 		Cfg:                      cfg,
+		Background:               ctx,
 		UserService:              r.user,
 		Authn:                    tokens,
 		SignIns:                  signIns,

@@ -161,7 +161,7 @@ func runConnected(ctx context.Context, cfg *config.ServerConfig, log *logger.Log
 	consoleEnded := newConsole(cfg, rt, log).start(consoleCtx)
 	defer func() {
 		stopConsole()
-		<-consoleEnded
+		waitForConsole(consoleEnded, consoleWait, log)
 	}()
 
 	// Status monitoring routine
@@ -185,6 +185,21 @@ func runConnected(ctx context.Context, cfg *config.ServerConfig, log *logger.Log
 
 	log.Info("Agent is running", "agent_id", agentID)
 	return waitForAgent(ctx, ended, agent.Stop, log)
+}
+
+// consoleWait is how long the local UI may take to end. By itself it needs at
+// most consoleStop and consoleClose, but checking a big database, say, can't be
+// interrupted.
+const consoleWait = 15 * time.Second
+
+// waitForConsole waits for the local UI to end, but not for ever: it must not
+// hold up the agent's own end.
+func waitForConsole(ended <-chan struct{}, atMost time.Duration, log *logger.Logger) {
+	select {
+	case <-ended:
+	case <-time.After(atMost):
+		log.Warn("The local UI did not end in time. The server stops without waiting for it.")
+	}
 }
 
 // waitForAgent waits for ctx, then stops the agent, or for the connection to

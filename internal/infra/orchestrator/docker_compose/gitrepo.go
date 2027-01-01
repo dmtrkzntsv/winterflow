@@ -281,7 +281,7 @@ func gitRestore(dir, hash string) error {
 	if err != nil {
 		return err
 	}
-	if err := checkOwnSource(repo, dir, now, then); err != nil {
+	if err := checkEditorFiles(repo, dir, now, then); err != nil {
 		return err
 	}
 

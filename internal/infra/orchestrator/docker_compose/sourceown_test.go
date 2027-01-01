@@ -446,3 +446,26 @@ func TestRefusedChangesPutSourceFilesBack(t *testing.T) {
 	r.undoRollback("git-app", dir, added)
 	wantIn(t, dir, map[string]string{"source/a.py": "upstream", "compose.yml": ""})
 }
+
+// Hiding the clone's .gitignore must not switch off the app's own: it is what
+// keeps the decrypted secret files out of the history.
+func TestCommitBesideACloneHonorsGitignore(t *testing.T) {
+	dir := t.TempDir()
+	if err := gitEnsure(dir); err != nil {
+		t.Fatal(err)
+	}
+	for rel, content := range map[string]string{
+		configRel:    string(plainPayload(map[string]string{"source/main.py": "own"}).Config),
+		gitignoreRel: "secret.key\n", "secret.key": "plaintext",
+		"source/.git/HEAD": "ref: refs/heads/master\n", "source/.gitignore": "*.py\n", "source/main.py": "own",
+	} {
+		writeFileT(t, dir, rel, content)
+	}
+	head, err := gitCommitAll(dir, "save")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gitTracked(dir, head, "secret.key") || !gitTracked(dir, head, "source/main.py") {
+		t.Error("the secret file is in the commit, or the editor's file is not")
+	}
+}

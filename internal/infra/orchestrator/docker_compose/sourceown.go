@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -110,9 +109,9 @@ func (rev appRevision) onlyOwn(now appRevision) map[string]bool {
 	return out
 }
 
-// checkOwnSource refuses to restore a revision whose own files under source/
+// checkEditorFiles refuses to restore a revision whose own files under source/
 // would take the place of the app's data.
-func checkOwnSource(repo *git.Repository, dir string, now, then appRevision) error {
+func checkEditorFiles(repo *git.Repository, dir string, now, then appRevision) error {
 	names := then.onlyOwn(now)
 	if len(names) == 0 {
 		return nil
@@ -285,7 +284,8 @@ func (a appFiles) ReadDir(name string) ([]os.FileInfo, error) {
 // on the editor's files.
 func (a appFiles) Open(name string) (billy.File, error) {
 	if a.hides(name) {
-		return nil, fmt.Errorf("open %s: %w", name, os.ErrNotExist)
+		// Not wrapped: go-git asks with os.IsNotExist.
+		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
 	}
 	return a.Filesystem.Open(name)
 }

@@ -128,6 +128,14 @@ Cloudflare Tunnel report comes every minute.
 
 ### Upgrading to this version
 
+The API's `API_PORT` and `API_LISTEN_ADDR` are now `WEB_PORT` and
+`WEB_LISTEN_ADDR`, and the new names win wherever they are set. The installer
+renames them in its own files. If you set the old names in a file of your own,
+loaded by a drop-in of `winterflow-api` (`systemctl edit winterflow-api`), the
+rerun stops before changing Winterflow and names the file and the line to
+rename. An `Environment=` line never overrode the installer's file; the rerun
+only warns about one with an old name.
+
 Rerun `install-control-plane.sh` and every `install-hub.sh` before agents
 update. Hub certificates now carry a `winterflow-hub:<id>` URI name, which
 `pki` and `join` add when they reissue the certificate; upgraded agents refuse

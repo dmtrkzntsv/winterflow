@@ -81,6 +81,11 @@ Rerun the install one-liner: it downloads the latest release and restarts the
 service, keeping your config and data. Pin a specific release with
 `--version v0.1.0` (versions are semver, `vMAJOR.MINOR.PATCH`).
 
+`API_PORT` and `API_LISTEN_ADDR` are now `WEB_PORT` and `WEB_LISTEN_ADDR`, and
+the installer renames them in its config file. If you set the old names in a
+file of your own, loaded by a systemd drop-in of `winterflow`, the rerun stops
+before changing Winterflow and names the file and the line to rename.
+
 Upgrading from a release that used JWT sign-in? See [docs/upgrading-auth.md](docs/upgrading-auth.md).
 Upgrading from a release that read backup, monitoring, app port or ingress
 options from the env file? See [docs/upgrading-settings.md](docs/upgrading-settings.md).

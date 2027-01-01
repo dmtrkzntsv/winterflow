@@ -664,7 +664,7 @@ write_env_file() {
     fi
     tmp="$(mktemp "${CONFIG_DIR}/.agent.env.XXXXXX")" || return 1
     if [ -f "$ENV_FILE" ]; then
-        { grep -vE '^(HUB_HOST|HUB_PORT|AGENT_ID|WINTERFLOW_API_URL)=' "$ENV_FILE" || true; } > "$tmp" || { rm -f "$tmp"; return 1; }
+        { grep -vE '^[[:space:]]*(HUB_HOST|HUB_PORT|AGENT_ID|WINTERFLOW_API_URL)[[:space:]]*=' "$ENV_FILE" || true; } > "$tmp" || { rm -f "$tmp"; return 1; }
     else
         render_env_file > "$tmp" || { rm -f "$tmp"; return 1; }
     fi
@@ -1070,7 +1070,7 @@ main() {
             rm -f "$ENROLL_ENV"
             ;;
         3)
-            if ! grep -q '^HUB_HOST=' "$ENV_FILE" 2>/dev/null; then
+            if ! grep -qE '^[[:space:]]*HUB_HOST[[:space:]]*=' "$ENV_FILE" 2>/dev/null; then
                 stop_unit
                 warn "${ENV_FILE} has no HUB_HOST: the agent could not find its hub."
                 warn "${SERVICE_NAME} is installed but disabled and stopped; to enroll again rerun this installer with --reenroll"

@@ -344,19 +344,21 @@ render_legacy_jwt_secret() {
 # the program about to be installed decides, pinned or not: one that does not
 # contain the new name gets the old line too, with the same value.
 WEB_OLD_NAMES=0
+WEB_NO_LISTEN=0
 check_web_names() {
     # check_web_names PROGRAM: sets WEB_OLD_NAMES. Both programs read both
-    # variables, so one name stands for the two.
+    # variables, so one name stands for the two. Also sets WEB_NO_LISTEN: a
+    # program with neither address name listens on every address.
     if LC_ALL=C grep -aqF WEB_PORT "$1"; then WEB_OLD_NAMES=0; else WEB_OLD_NAMES=1; fi
+    if LC_ALL=C grep -aqF -e WEB_LISTEN_ADDR -e API_LISTEN_ADDR "$1"; then WEB_NO_LISTEN=0; else WEB_NO_LISTEN=1; fi
 }
 web_env_value() {
     # web_env_value FILE NEW OLD -> NEW's value in FILE, else OLD's. The last
     # line wins; an empty value, quoted or not, counts as unset, as in the API.
-    # systemd accepts blanks before a name, so they are skipped.
     local v
-    v="$(sed -n "s/^[[:space:]]*$2=//p" "$1" | tail -n 1)"
+    v="$(env_file_value "$1" "$2")"
     case "${v//[[:space:]]/}" in
-        ''|'""'|"''") v="$(sed -n "s/^[[:space:]]*$3=//p" "$1" | tail -n 1)" ;;
+        ''|'""'|"''") v="$(env_file_value "$1" "$3")" ;;
     esac
     printf '%s' "$v"
 }
@@ -373,18 +375,20 @@ render_web_env() {
 
 # --- Kept state (/etc/winterflow/control-plane.env) ---------------------------
 
+# --- shared: env-file ---
 env_file_value() {
     # env_file_value FILE KEY -> KEY's value in FILE (last one wins), empty
-    # when absent. Parsed, never sourced.
+    # when absent. Parsed, never sourced. As systemd reads an EnvironmentFile:
+    # blanks around the name and the value are dropped.
     [ -f "$1" ] || return 0
-    sed -n "s/^$2=//p" "$1" | tail -n 1
+    sed -n "/^[[:space:]]*$2[[:space:]]*=/{s/^[^=]*=[[:space:]]*//;s/[[:space:]]*\$//;p;}" "$1" | tail -n 1
 }
+# --- end shared ---
 
 state_value() {
     # state_value KEY -> the kept value (last one wins), empty when absent.
     # The file is parsed, never sourced: each value is validated by its user.
-    [ -f "$STATE_FILE" ] || return 0
-    sed -n "s/^$1=//p" "$STATE_FILE" | tail -n 1
+    env_file_value "$STATE_FILE" "$1"
 }
 
 load_state() {
@@ -889,6 +893,74 @@ EOF
 
 # --- Install steps ------------------------------------------------------------
 
+# --- shared: drop-ins ---
+refuse_dropin_old_names() {
+    # refuse_dropin_old_names UNIT ENV_FILE: operators keep their own settings
+    # in a drop-in of the unit. A file it loads comes after ENV_FILE and wins,
+    # until ENV_FILE gets the new names, which beat the old ones wherever they
+    # are. So a program that knows the new names is not installed over such a
+    # file. An older one reads only the old names, and is left alone.
+    # Environment= lines never beat ENV_FILE, so they only get a warning.
+    local unit="$1" main="$2" conf path f old new pair line files=()
+    [ "$WEB_OLD_NAMES" -eq 0 ] || return 0
+    for conf in "$unit".d/*.conf; do
+        [ -e "$conf" ] || continue
+        if [ ! -r "$conf" ]; then
+            warn "cannot read ${conf}: check it and the files it names for API_PORT and API_LISTEN_ADDR"
+            continue
+        fi
+        if grep -qE "^[[:space:]]*Environment[[:space:]]*=(.*[[:space:]\"'])?[\"']?(API_PORT|API_LISTEN_ADDR)=" "$conf"; then
+            warn "${conf} sets API_PORT or API_LISTEN_ADDR in Environment=, which ${main} overrides; use WEB_PORT or WEB_LISTEN_ADDR there"
+        fi
+        while IFS= read -r path; do
+            path="${path#-}"
+            [ -n "$path" ] || continue
+            case "$path" in
+                *%*) warn "cannot follow ${path} in ${conf}: check it for API_PORT and API_LISTEN_ADDR"; continue ;;
+            esac
+            while IFS= read -r f; do
+                if [ "$f" = "$main" ] || [ ! -f "$f" ]; then continue; fi
+                if [ ! -r "$f" ]; then
+                    warn "cannot read ${f}: check it for API_PORT and API_LISTEN_ADDR"
+                    continue
+                fi
+                files+=("$f")
+            done < <(compgen -G "${INSTALL_ROOT}${path}" || true)
+        done < <(sed -n '/^[[:space:]]*EnvironmentFile[[:space:]]*=/{s/^[^=]*=[[:space:]]*//;s/[[:space:]]*$//;p;}' "$conf")
+    done
+    [ "${#files[@]}" -gt 0 ] || return 0
+    for pair in API_PORT:WEB_PORT API_LISTEN_ADDR:WEB_LISTEN_ADDR; do
+        old="${pair%:*}"; new="${pair#*:}"
+        # A drop-in that sets the new name too already decides with it.
+        for f in "${files[@]}"; do
+            [ -z "$(env_file_value "$f" "$new")" ] || continue 2
+        done
+        for f in "${files[@]}"; do
+            line="$(grep -nE "^[[:space:]]*${old}[[:space:]]*=" "$f" | head -n 1 | cut -d: -f1 || true)"
+            [ -z "$line" ] \
+                || die "${f} line ${line} sets ${old}, which ${main} would now override. Winterflow was not changed. Rename it to ${new} there and rerun."
+        done
+    done
+}
+# --- end shared ---
+
+keep_old_web_names() {
+    # Before an older API replaces the installed one: add the old names to the
+    # file it has, so a run that fails before the file is written anew leaves
+    # an API that still finds its port and address.
+    local pair new old def v lines=""
+    [ "$WEB_OLD_NAMES" -eq 1 ] && [ -f "$API_ENV_FILE" ] || return 0
+    for pair in "WEB_LISTEN_ADDR API_LISTEN_ADDR 127.0.0.1" "WEB_PORT API_PORT ${WEB_PORT}"; do
+        read -r new old def <<<"$pair"
+        v="$(web_env_value "$API_ENV_FILE" "$new" "$old")"
+        [ -n "$v" ] || v="$def"
+        [ "$(env_file_value "$API_ENV_FILE" "$old")" = "$v" ] \
+            || lines+="$(web_compat_comment "$new")"$'\n'"${old}=${v}"$'\n'
+    done
+    [ -n "$lines" ] || return 0
+    put_file "$API_ENV_FILE" 600 root root < <(cat "$API_ENV_FILE"; printf '\n%s' "$lines")
+}
+
 put_file() {
     # put_file DEST MODE OWNER GROUP < CONTENT — write atomically with the
     # given owner and mode; PUT_CHANGED=1 when the content differs. Feed it
@@ -976,11 +1048,6 @@ run_pki() {
     chmod 600 "$PKI_DIR"/*.key
 }
 
-env_value() {
-    # env_value FILE KEY — the value of KEY=... in an env file.
-    sed -n "s/^$2=//p" "$1" | tail -n 1
-}
-
 api_cmd() {
     # api_cmd ARGS... — winterflow-api ARGS as the API user with the API's
     # database, CA dir and Redis (the admin user, which manages the hubs'
@@ -990,12 +1057,12 @@ api_cmd() {
     # password would show in /proc/<pid>/cmdline.
     API_STATUS=0
     API_OUT="$(
-        DATABASE_URL="$(env_value "$API_ENV_FILE" DATABASE_URL)"
-        HUB_CERT_DIR="$(env_value "$API_ENV_FILE" HUB_CERT_DIR)"
-        REDIS_ADDR="$(env_value "$API_ENV_FILE" REDIS_ADDR)"
-        REDIS_PASSWORD="$(env_value "$API_ENV_FILE" REDIS_PASSWORD)"
-        REDIS_TLS="$(env_value "$API_ENV_FILE" REDIS_TLS)"
-        REDIS_CA_CERT_PATH="$(env_value "$API_ENV_FILE" REDIS_CA_CERT_PATH)"
+        DATABASE_URL="$(env_file_value "$API_ENV_FILE" DATABASE_URL)"
+        HUB_CERT_DIR="$(env_file_value "$API_ENV_FILE" HUB_CERT_DIR)"
+        REDIS_ADDR="$(env_file_value "$API_ENV_FILE" REDIS_ADDR)"
+        REDIS_PASSWORD="$(env_file_value "$API_ENV_FILE" REDIS_PASSWORD)"
+        REDIS_TLS="$(env_file_value "$API_ENV_FILE" REDIS_TLS)"
+        REDIS_CA_CERT_PATH="$(env_file_value "$API_ENV_FILE" REDIS_CA_CERT_PATH)"
         export DATABASE_URL HUB_CERT_DIR REDIS_ADDR REDIS_PASSWORD REDIS_TLS REDIS_CA_CERT_PATH
         runuser -u "$API_USER" -- "$API_DEST" "$@" 2>&1
     )" || API_STATUS=$?
@@ -1416,6 +1483,10 @@ main() {
     ensure_packages
     download_binaries
     check_web_names "${WORK_DIR}/winterflow-api-linux-${RELEASE_ARCH}"
+    # The API is always told to listen on 127.0.0.1 only.
+    [ "$WEB_NO_LISTEN" -eq 0 ] \
+        || die "This release cannot listen on one address: the API would listen on every address instead of 127.0.0.1. Winterflow was not changed. Install a newer release and rerun."
+    refuse_dropin_old_names "$API_UNIT" "$API_ENV_FILE"
 
     # --- Kept secrets ---------------------------------------------------------
 
@@ -1437,6 +1508,7 @@ main() {
     install -d -m 750 -o "$API_USER" -g "$API_USER" "$API_HOME"
     install -d -m 750 -o "$HUB_USER" -g "$HUB_USER" "$HUB_HOME"
 
+    keep_old_web_names
     log "Installing ${API_DEST} and ${HUB_DEST}"
     install -m 755 -o root -g root "${WORK_DIR}/winterflow-api-linux-${RELEASE_ARCH}" "$API_DEST"
     install -m 755 -o root -g root "${WORK_DIR}/winterflow-hub-linux-${RELEASE_ARCH}" "$HUB_DEST"

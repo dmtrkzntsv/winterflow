@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -170,12 +172,76 @@ func TestConsoleMadeAgain(t *testing.T) {
 }
 
 // A clock that is behind at a start must not cost people the fingerprint they
-// compared.
+// compared. They are told, since no browser takes the certificate for valid.
 func TestConsoleKeptWhenTheClockIsBehind(t *testing.T) {
 	dir := t.TempDir()
 	_, fp := mustConsole(t, dir)
-	if _, got, err := ensureConsole(dir, time.Unix(0, 0)); err != nil || got != fp {
-		t.Errorf("fingerprint %s, %v, want %s", got, err, fp)
+	if _, got, err := ensureConsole(dir, time.Unix(0, 0)); err == nil || !strings.Contains(err.Error(), "clock") || got != fp {
+		t.Errorf("fingerprint %s, %v, want %s and the clock named", got, err, fp)
+	}
+	var reported error
+	c, err := newConsole(dir, func(err error) { reported = err }, func() time.Time { return time.Unix(0, 0) })
+	if err != nil || reported == nil || c.Fingerprint() != fp {
+		t.Errorf("the holder: %v, reported %v", err, reported)
+	}
+}
+
+// A pipe called agent.key must not hold up the start.
+func TestConsoleAgentKeyIsAPipe(t *testing.T) {
+	dir := t.TempDir()
+	_, fp := mustConsole(t, dir)
+	if err := syscall.Mkfifo(filepath.Join(dir, AgentKeyFile), 0o600); err != nil {
+		t.Skip(err)
+	}
+	done := make(chan string, 1)
+	go func() {
+		_, got, _ := EnsureConsole(dir)
+		done <- got
+	}()
+	select {
+	case got := <-done:
+		if got != fp {
+			t.Errorf("fingerprint %s, want %s", got, fp)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("it waits for the pipe")
+	}
+}
+
+// A crash while writing may leave a key behind under a temporary name.
+func TestConsoleLeftoversAreRemoved(t *testing.T) {
+	dir := t.TempDir()
+	left, other := filepath.Join(dir, ".console-123.tmp"), filepath.Join(dir, ".agent-123.tmp")
+	for _, path := range []string{left, other} {
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustConsole(t, dir)
+	if _, err := os.Lstat(left); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("still there: %v", err)
+	}
+	if _, err := os.Lstat(other); err != nil {
+		t.Errorf("somebody else's file is gone: %v", err)
+	}
+}
+
+// The renewal does not wait for a visitor.
+func TestConsoleLook(t *testing.T) {
+	dir := t.TempDir()
+	old := daysLeft(t, dir, 31)
+	now, looks := time.Now(), 0
+	c, err := newConsole(dir, func(error) { looks++ }, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.AddDate(0, 0, 2)
+	c.Look()
+	if fp, err := ConsoleFingerprint(dir); err != nil || fp == old || looks != 2 {
+		t.Errorf("on disk %s (%v) after %d looks, want another than %s", fp, err, looks, old)
+	}
+	if c.Fingerprint(); looks != 2 {
+		t.Error("a visit right after it looked again")
 	}
 }
 

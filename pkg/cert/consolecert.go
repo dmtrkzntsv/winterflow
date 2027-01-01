@@ -47,8 +47,8 @@ const (
 // days, or a key and a certificate that don't belong together. A good key is
 // used again. Anything else keeps the certificate, other addresses of this
 // machine too, so that the fingerprint stays. Files that can't be read are an
-// error: they may be fine. A certificate together with an error is one that is
-// still valid and could not be renewed.
+// error: they may be fine. A certificate together with an error can be served:
+// it could not be renewed but is still valid, or is not valid yet.
 func EnsureConsole(dir string) (tls.Certificate, string, error) {
 	return ensureConsole(dir, time.Now())
 }
@@ -63,6 +63,11 @@ func ensureConsole(dir string, now time.Time) (tls.Certificate, string, error) {
 		if renewed, err = makeConsole(dir, now, key); err == nil {
 			pair = renewed
 		}
+	}
+	if err == nil && now.Before(pair.Leaf.NotBefore) {
+		// The clock is behind, more likely than not. A new one would cost
+		// people the fingerprint they compared.
+		err = fmt.Errorf("it is not valid before %s, so this server's clock may be wrong", pair.Leaf.NotBefore.UTC().Format("2006-01-02 15:04 MST"))
 	}
 	if err != nil {
 		err = fmt.Errorf("local UI certificate: %w", err)
@@ -102,7 +107,6 @@ func loadConsole(dir string, now time.Time) (*tls.Certificate, *ecdsa.PrivateKey
 		return nil, nil, nil
 	}
 	pair, err := tls.X509KeyPair(certPEM, keyPEM) // also that they belong together
-	// One that is not valid yet means that the clock is behind.
 	if err != nil || now.After(pair.Leaf.NotAfter) {
 		return nil, key, nil
 	}
@@ -125,8 +129,26 @@ func readConsoleFile(path string) ([]byte, error) {
 // isAgentKey reports whether key is agent.key, which every stored secret is
 // encrypted to and which is used for nothing else.
 func isAgentKey(dir string, key *ecdsa.PrivateKey) bool {
-	agents, err := loadECPrivateKey(filepath.Join(dir, AgentKeyFile))
+	data, err := readConsoleFile(filepath.Join(dir, AgentKeyFile))
+	if err != nil {
+		return false
+	}
+	agents, err := agentsig.ParseKey(data)
 	return err == nil && agents.Equal(key)
+}
+
+// consoleTemp is what the files are called until they are complete.
+const consoleTemp = ".console-*.tmp"
+
+// removeConsoleTemps removes what a crash while writing left behind, which may
+// be a key.
+func removeConsoleTemps(dir string) {
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if ok, _ := filepath.Match(consoleTemp, e.Name()); ok {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
 }
 
 // makeConsole makes a certificate for key, which is the one in dir, or for a
@@ -175,6 +197,7 @@ func makeConsole(dir string, now time.Time, key *ecdsa.PrivateKey) (*tls.Certifi
 	if err := fsutil.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
+	removeConsoleTemps(dir)
 	certPath := filepath.Join(dir, ConsoleCertFile)
 	if newKey {
 		// The old certificate goes first and the new one comes last, so a crash
@@ -184,11 +207,11 @@ func makeConsole(dir string, now time.Time, key *ecdsa.PrivateKey) (*tls.Certifi
 			return nil, err
 		}
 		fsutil.SyncDir(dir)
-		if err := fsutil.WriteFileOwned(filepath.Join(dir, ConsoleKeyFile), keyPEM, 0o600, ".console-*.tmp"); err != nil {
+		if err := fsutil.WriteFileOwned(filepath.Join(dir, ConsoleKeyFile), keyPEM, 0o600, consoleTemp); err != nil {
 			return nil, err
 		}
 	}
-	if err := fsutil.WriteFileOwned(certPath, certPEM, 0o644, ".console-*.tmp"); err != nil {
+	if err := fsutil.WriteFileOwned(certPath, certPEM, 0o644, consoleTemp); err != nil {
 		return nil, err
 	}
 	return &pair, nil
@@ -241,18 +264,20 @@ func fingerprintDER(der []byte) string {
 }
 
 const (
-	// consoleLook is how often a running server looks at its certificate, and
+	// ConsoleLook is how often a running server looks at its certificate, and
 	// consoleRetry how often while it has none to serve.
-	consoleLook  = 24 * time.Hour
+	ConsoleLook  = 24 * time.Hour
 	consoleRetry = time.Minute
 )
 
 // Console is the local UI's certificate while the server runs. Each use looks
-// whether it has to be renewed, at most once a day.
+// whether it has to be renewed, at most once a day; Look does so without one.
 type Console struct {
 	dir    string
 	report func(error)
 	now    func() time.Time
+
+	looking sync.Mutex // one look at a time
 
 	mu     sync.Mutex
 	pair   *tls.Certificate
@@ -275,6 +300,16 @@ func newConsole(dir string, report func(error), now func() time.Time) (*Console,
 	return c, nil
 }
 
+// Look looks now. Call it about once a day (ConsoleLook) while the UI runs, so
+// that a renewal and its trouble don't wait for the first visitor.
+func (c *Console) Look() {
+	now := c.now().Round(0)
+	c.mu.Lock()
+	c.looked = now
+	c.mu.Unlock()
+	_ = c.look(now) // reported
+}
+
 // GetCertificate is tls.Config's.
 func (c *Console) GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	if pair := c.current(); pair != nil {
@@ -294,7 +329,7 @@ func (c *Console) Fingerprint() string {
 func (c *Console) current() *tls.Certificate {
 	now := c.now().Round(0) // by the clock: a machine may have slept
 	c.mu.Lock()
-	wait := consoleLook
+	wait := ConsoleLook
 	if c.valid(now) == nil {
 		wait = consoleRetry
 	}
@@ -321,6 +356,8 @@ func (c *Console) valid(now time.Time) *tls.Certificate {
 }
 
 func (c *Console) look(now time.Time) error {
+	c.looking.Lock()
+	defer c.looking.Unlock()
 	pair, _, err := ensureConsole(c.dir, now)
 	if pair.Leaf != nil {
 		c.mu.Lock()

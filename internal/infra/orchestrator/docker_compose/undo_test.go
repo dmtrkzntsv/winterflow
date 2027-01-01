@@ -527,10 +527,9 @@ func TestUndoHasTheLastContent(t *testing.T) {
 	writeFileT(t, dir, "run.sh", "never touched by the save")
 	writeFileT(t, dir, "late", "made meanwhile")
 	for _, rel := range []string{"data/app.db", "late"} {
-		if err := undo.writing(rel); err != nil {
+		if err := undo.write(rel, 0o644, strings.NewReader("the save's")); err != nil {
 			t.Fatal(err)
 		}
-		writeFileT(t, dir, rel, "the save's")
 	}
 	if err := undo.restore(); err != nil {
 		t.Fatal(err)

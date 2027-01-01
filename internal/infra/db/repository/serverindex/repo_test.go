@@ -332,3 +332,38 @@ func TestApplyRunsAndServerDeleteDoNotDeadlock(t *testing.T) {
 		}
 	}
 }
+
+// A folder in the agent's apps folder can have any name, such as a copy's.
+// An app whose id this database can't store is left out with its domains, and
+// the lists count as read.
+func TestApplyWithAnAppOfAnotherKindOfID(t *testing.T) {
+	f, ctx := newFixture(t), dbtest.Ctx(t)
+	stray := appA + ".bak" // sorts after appA
+	l := lists(5, 1, "a", "b")
+	l.Apps = append(l.Apps, model.App{ID: stray, Name: "copy", TemplateID: "none", Ingress: &model.Ingress{
+		Domains: []model.IngressDomain{{Domain: "a.example.com", UpstreamPort: 80}, {Domain: "copy.example.com", UpstreamPort: 80}}}})
+	l.Apps[0].TemplateID = "not an id"
+	l.KeepApps = []string{appB + ".old"}
+	f.apply(t, ctx, l, true)
+
+	if rev := f.rev(t, ctx); rev == nil || *rev != l.Rev {
+		t.Fatalf("revision = %+v", rev)
+	}
+	apps, strays := "a copy b ", 1
+	if f.d.Driver == backend.Postgres {
+		apps, strays = "a b ", 0
+	}
+	if got := f.names(t, ctx); got != apps {
+		t.Errorf("apps = %q, want %q", got, apps)
+	}
+	hosts, err := f.domains.ListForServer(ctx, srv1)
+	if err != nil || len(hosts[appA]) != 1 || len(hosts[appB]) != 1 || len(hosts[stray]) != strays {
+		t.Errorf("app domains = %+v, %v", hosts, err)
+	}
+	if doms, err := f.servers.ListForServer(ctx, srv1); err != nil || len(doms) != 1 {
+		t.Errorf("domains = %+v, %v", doms, err)
+	}
+	if stores, err := f.storages.ListForServer(ctx, srv1); err != nil || len(stores) != 1 {
+		t.Errorf("storages = %+v, %v", stores, err)
+	}
+}

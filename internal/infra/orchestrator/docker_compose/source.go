@@ -1,11 +1,13 @@
 package dockercompose
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
@@ -23,6 +25,7 @@ import (
 	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
 
 	"winterflow/pkg/crypto"
+	"winterflow/pkg/fsutil"
 )
 
 // A git-sourced app keeps its upstream clone under source/ (gitignored from
@@ -31,7 +34,8 @@ import (
 const (
 	sourceDirRel  = "source"
 	sourceLockRel = ".winterflow/source.lock"
-	// A clone in the making, and the folder it replaces: tempArtifacts.
+	// A clone in the making, and a source/.git that did not open until it is
+	// known whether it comes back: tempArtifacts.
 	sourceMadeRel = ".winterflow/source.tmp"
 	sourceOldRel  = ".winterflow/source-old.tmp"
 	// sourceWastePrefix starts the name of a folder being removed (clearAway).
@@ -88,12 +92,12 @@ func readSourceLock(dir string) (sourceLock, bool) {
 	return l, true
 }
 
-func writeSourceLock(dir, sha string) error {
+func writeSourceLock(root *os.Root, sha string) error {
 	raw, _ := json.Marshal(sourceLock{SHA: sha})
-	if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(sourceLockRel)), 0o755); err != nil {
+	if err := root.MkdirAll(filepath.Dir(sourceLockRel), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, sourceLockRel), raw, 0o644)
+	return replaceFile(root, sourceLockRel, raw, 0o644)
 }
 
 // takesToken reports whether an access token is sent to the address. It reads
@@ -117,8 +121,9 @@ func sourceAuth(repoURL, token string) *githttp.BasicAuth {
 // (half-open connection, misbehaving proxy) must never wedge the agent's
 // command pipeline — in standalone the whole request queue is drained by one
 // goroutine, so an unbounded hang here would silently kill app management
-// until restart.
-const sourceSyncTimeout = 5 * time.Minute
+// until restart. A first checkout has as long again: it starts over when it is
+// cut off, so a slow clone must not use up its time.
+var sourceSyncTimeout = 5 * time.Minute
 
 // errSourceFetch marks an upstream that could not be fetched into a clone
 // that is there: source/ and its lock are as they were.
@@ -209,58 +214,108 @@ func branchRefSpec(branch string) config.RefSpec {
 // use, fetched after. It checks out `pin` when given (rollback), else the
 // branch head, writes the lock, and returns the checked-out SHA. A pin the
 // clone already has needs no network: after the repository's address was
-// changed, the earlier repository may be gone. When the worktree already sits
-// at the target with the lock in place it returns without touching anything —
-// the poller must be free on the idle path.
-func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSpec, token, pin string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, sourceSyncTimeout)
+// changed, the earlier repository may be gone. When the worktree already sits at the target with the lock in place it returns
+// without touching anything — the poller must be free on the idle path. With
+// undo it records there what it does, for the caller to take back or forget,
+// and also puts back the files that are missing.
+func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSpec, token, pin string, undo *sourceUndo) (string, error) {
+	parent := ctx
+	ctx, cancel := context.WithTimeout(parent, sourceSyncTimeout)
 	defer cancel()
 
 	srcDir := filepath.Join(dir, sourceDirRel)
 	auth := sourceAuth(spec.RepoURL, token)
-
-	// A crash while a clone took the place of source/.
-	if _, err := os.Lstat(srcDir); errors.Is(err, fs.ErrNotExist) {
-		if err := os.Rename(filepath.Join(dir, sourceOldRel), srcDir); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return "", err
+	if undo != nil && undo.err != nil {
+		return "", undo.err
+	}
+	app, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	defer app.Close()
+	// The whole of source/, from a version that replaced it as such and was cut
+	// off. Else there is only a .git at sourceOldRel (takeClone).
+	if _, err := app.Lstat(sourceDirRel); errors.Is(err, fs.ErrNotExist) {
+		if _, err := app.Lstat(filepath.Join(sourceOldRel, git.GitDirName)); err == nil {
+			if err := app.Rename(sourceOldRel, sourceDirRel); err != nil {
+				return "", err
+			}
 		}
 	}
+	if err := checkClone(app); err != nil {
+		return "", err
+	}
+	if err := r.settleKept(app); err != nil {
+		return "", fmt.Errorf("prepare %s: %w", sourceDirRel, err)
+	}
+	// Where source/ is: a rollback has written its revision's lock already.
+	lock, _ := readSourceLock(dir)
+	if undo != nil {
+		lock = undo.lockWas()
+	}
 
-	repo, err := git.PlainOpen(srcDir)
-	if err != nil {
+	// Without a source/ it is made whole beside its place, and has it only
+	// when all of it is on the disk: one sync then does for all the files.
+	fresh, at := false, srcDir
+	repo, err := openRepo(dir)
+	cloned := err != nil
+	if cloned {
 		cloneOpts := &git.CloneOptions{
-			URL:  spec.RepoURL,
-			Auth: auth,
+			URL:        spec.RepoURL,
+			Auth:       auth,
+			NoCheckout: true,
 		}
 		if spec.Branch != "" {
 			cloneOpts.ReferenceName = plumbing.NewBranchReferenceName(spec.Branch)
 			cloneOpts.SingleBranch = true
 		}
-		// Cloned beside it: a source/ that is there but does not open stays
-		// until there is another one to take its place.
+		// Only the .git of a source/ that is there but does not open is
+		// replaced: the app's live data may be next to it.
 		made := filepath.Join(dir, sourceMadeRel)
-		if err := r.clearAway(made); err != nil {
+		if err := r.clearAway(app, sourceMadeRel); err != nil {
 			return "", err
 		}
-		if _, err = git.PlainCloneContext(ctx, made, false, cloneOpts); err != nil {
-			_ = os.RemoveAll(made)
+		defer app.RemoveAll(sourceMadeRel)
+		if _, err := git.PlainCloneContext(ctx, made, false, cloneOpts); err != nil {
 			return "", newSourceError("clone", nil, spec.RepoURL, token, err)
 		}
+		if _, err := app.Lstat(sourceDirRel); errors.Is(err, fs.ErrNotExist) {
+			fresh, at = true, made
+		}
+		// The files there, if any, are those of the last lock, or of a
+		// checkout that was cut off.
+		mark, ok := readCheckoutMark(srcDir)
+		if !ok && !fresh {
+			mark.Base = lock.SHA
+		}
+		root, err := openSource(made)
+		if err != nil {
+			return "", err
+		}
 		// Before it is source/: a crash can come before the lock is written.
-		if err := os.WriteFile(filepath.Join(made, sourceMarkRel), nil, 0o644); err != nil {
+		err = errors.Join(writeCheckoutMark(root, mark), replaceFile(root, sourceMarkRel, nil, 0o644))
+		_ = root.Close()
+		if err != nil {
 			return "", err
 		}
-		if err := r.replaceSource(dir); err != nil {
-			return "", err
+		if !fresh {
+			if err := r.takeClone(app, undo); err != nil {
+				return "", err
+			}
+			if err := app.Rename(filepath.Join(sourceMadeRel, git.GitDirName), filepath.Join(sourceDirRel, git.GitDirName)); err != nil {
+				return "", err
+			}
+			if undo != nil {
+				undo.moved = true
+			}
 		}
-		if repo, err = git.PlainOpen(srcDir); err != nil {
+		if repo, err = git.PlainOpen(at); err != nil {
 			return "", err
 		}
 	} else if pin == "" || !hasCommit(repo, pin) {
-		// From the configured address, which a save may have changed since
-		// the clone was made. A fetch that fails changes nothing here.
+		// A fetch that fails changes nothing here.
 		err = repo.FetchContext(ctx, &git.FetchOptions{
-			RemoteURL: spec.RepoURL,
+			RemoteURL: spec.RepoURL, // not the clone's: the app may have edited its config
 			Auth:      auth,
 			Force:     true,
 			RefSpecs:  []config.RefSpec{branchRefSpec(spec.Branch)},
@@ -269,8 +324,10 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 			return "", newSourceError("fetch", errSourceFetch, spec.RepoURL, token, err)
 		}
 	}
-	if err := setOrigin(repo, spec.RepoURL); err != nil {
-		return "", fmt.Errorf("record the repository's address: %w", err)
+	if !fresh {
+		if err := setOrigin(app, spec.RepoURL, undo); err != nil {
+			return "", fmt.Errorf("record the repository's address: %w", err)
+		}
 	}
 
 	target := pin
@@ -283,67 +340,68 @@ func (r *Repository) ensureSource(ctx context.Context, dir string, spec sourceSp
 	}
 
 	// Idle fast path: nothing moved, worktree and lock already match — skip
-	// the (expensive) forced checkout and lock rewrite entirely.
-	if head, err := repo.Head(); err == nil && head.Hash().String() == target {
-		if lock, ok := readSourceLock(dir); ok && lock.SHA == target {
+	// the checkout and lock rewrite entirely.
+	mark := filepath.Join(at, checkoutMarkRel)
+	if head, err := repo.Head(); err == nil && undo == nil && head.Hash().String() == target && lock.SHA == target {
+		if _, err := os.Lstat(mark); errors.Is(err, fs.ErrNotExist) {
 			return target, nil
 		}
 	}
 
-	wt, err := repo.Worktree()
-	if err != nil {
-		return "", err
-	}
-	if err := wt.Checkout(&git.CheckoutOptions{Hash: plumbing.NewHash(target), Force: true}); err != nil {
+	hash := plumbing.NewHash(target)
+	if _, err := repo.CommitObject(hash); err != nil {
 		// A pinned commit (rollback) can predate the branch-narrowed history —
-		// retry once after a full fetch of all branches.
+		// look for it once with a full fetch of all branches.
 		ferr := repo.FetchContext(ctx, &git.FetchOptions{RemoteURL: spec.RepoURL, Auth: auth, Force: true, RefSpecs: []config.RefSpec{allHeadsRefSpec}})
 		if ferr != nil && ferr != git.NoErrAlreadyUpToDate {
 			return "", fmt.Errorf("checkout %s: %w", target, err)
 		}
-		if err := wt.Checkout(&git.CheckoutOptions{Hash: plumbing.NewHash(target), Force: true}); err != nil {
-			return "", fmt.Errorf("checkout %s: %w", target, err)
+	}
+	if cloned { // cut off for the time that took, it would start over each time
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(parent, sourceSyncTimeout)
+		defer cancel()
+	}
+	if err := checkoutSource(ctx, repo, at, hash, lock.SHA, editorFiles(ctx, dir), !fresh, undo); err != nil {
+		return "", sourceErr("checkout "+target, err)
+	}
+	if fresh {
+		if err := fsutil.SyncFS(at); err != nil {
+			return "", fmt.Errorf("sync %s: %w", sourceDirRel, err)
 		}
+		if err := app.Rename(sourceMadeRel, sourceDirRel); err != nil {
+			return "", err
+		}
+		if undo != nil {
+			undo.made = true
+		}
+		fsutil.SyncDir(dir)
 	}
 
-	if err := writeSourceLock(dir, target); err != nil {
+	if err := writeSourceLock(app, target); err != nil {
+		return "", err
+	}
+	if err := app.Remove(filepath.Join(sourceDirRel, checkoutMarkRel)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
 	return target, nil
 }
 
-// replaceSource puts the clone at sourceMadeRel in the place of source/. A
-// crash in between leaves the earlier one at sourceOldRel (ensureSource).
-func (r *Repository) replaceSource(dir string) error {
-	src, old := filepath.Join(dir, sourceDirRel), filepath.Join(dir, sourceOldRel)
-	if err := r.clearAway(old); err != nil {
-		return err
-	}
-	if err := os.Rename(src, old); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	if err := os.Rename(filepath.Join(dir, sourceMadeRel), src); err != nil {
-		_ = os.Rename(old, src)
-		return err
-	}
-	if err := r.clearAway(old); err != nil {
-		r.log.Warn("remove the earlier clone", "dir", old, "error", err)
-	}
-	return nil
-}
-
-// clearAway frees the name of a folder in .winterflow/ and removes it. What
+// clearAway frees the name of a folder in an app's folder and removes it. What
 // can't be removed (a container may have left files of its own in it) is
-// logged, stays under another name and is tried again with the next one.
-func (r *Repository) clearAway(path string) error {
-	waste := filepath.Join(filepath.Dir(path), sourceWastePrefix)
-	if err := os.Rename(path, waste+rand.Text()+".tmp"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+// logged, stays under another name in .winterflow/ and is tried again with the
+// next one.
+func (r *Repository) clearAway(app *os.Root, rel string) error {
+	own := filepath.Dir(sourceMadeRel)
+	if err := app.Rename(rel, filepath.Join(own, sourceWastePrefix+rand.Text()+".tmp")); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	left, _ := filepath.Glob(waste + "*.tmp")
-	for _, p := range left {
-		if err := os.RemoveAll(p); err != nil {
-			r.log.Warn("remove an earlier clone of an app's repository", "dir", p, "error", err)
+	entries, _ := fs.ReadDir(app.FS(), own)
+	for _, e := range entries {
+		if name := e.Name(); strings.HasPrefix(name, sourceWastePrefix) && strings.HasSuffix(name, ".tmp") {
+			if err := app.RemoveAll(filepath.Join(own, name)); err != nil {
+				r.log.Warn("remove an earlier clone of an app's repository", "dir", app.Name(), "name", name, "error", err)
+			}
 		}
 	}
 	return nil
@@ -352,11 +410,15 @@ func (r *Repository) clearAway(path string) error {
 // errOwnSource refuses to take an app's own folder for the repository.
 var errOwnSource = errors.New("This app already has a folder named source, which Winterflow needs for the repository. Rename it and try again.")
 
+// takesOwnSource is set by tests only: earlier versions did take the folder, and
+// the apps they did so for have it in their history.
+var takesOwnSource = false
+
 // checkOwnSource refuses a save that makes an app git-sourced while it has a
 // source/ of its own, which the clone would replace.
 func (r *Repository) checkOwnSource(dir string) error {
 	src := filepath.Join(dir, sourceDirRel)
-	if _, err := os.Lstat(src); err != nil || r.appSourceSpec(dir) != nil || agentClone(dir) {
+	if _, err := os.Lstat(src); err != nil || takesOwnSource || r.appSourceSpec(dir) != nil || agentClone(dir) {
 		return nil
 	}
 	if _, err := os.Lstat(filepath.Join(dir, configRel)); errors.Is(err, fs.ErrNotExist) {
@@ -373,41 +435,75 @@ func (r *Repository) checkOwnSource(dir string) error {
 // gone (a rollback to a revision without a repository), so the app's history
 // is searched too: only for a save that is otherwise refused.
 func agentClone(dir string) bool {
-	src := filepath.Join(dir, sourceDirRel)
-	head, err := gitHead(src)
+	repo, err := openRepo(dir)
 	if err != nil {
 		return false
 	}
-	if _, err := os.Lstat(filepath.Join(src, sourceMarkRel)); err == nil {
+	head, err := repo.Head()
+	if err != nil {
+		return false
+	}
+	if _, err := os.Lstat(filepath.Join(dir, sourceDirRel, sourceMarkRel)); err == nil {
 		return true
 	}
-	if lock, ok := readSourceLock(dir); ok && lock.SHA == head {
+	sha := head.Hash().String()
+	if lock, ok := readSourceLock(dir); ok && lock.SHA == sha {
 		return true
 	}
+	found, err := lockInHistory(dir, func(lock sourceLock) bool { return lock.SHA == sha })
+	return err == nil && found
+}
+
+// clonedByHand reports whether the clone in source/ is surely not the agent's:
+// it opens, has no mark, and the app never used a repository. What can't be
+// told is no such clone. It can search the app's whole history, so it is asked
+// only for a clone without the mark in an app that uses no repository.
+func clonedByHand(dir string) bool {
+	if _, err := openRepo(dir); err != nil {
+		return false
+	}
+	if _, err := os.Lstat(filepath.Join(dir, sourceDirRel, sourceMarkRel)); !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	if _, err := os.Lstat(filepath.Join(dir, sourceLockRel)); !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	found, err := lockInHistory(dir, func(sourceLock) bool { return true })
+	return err == nil && !found
+}
+
+// lockInHistory reports whether a commit of the app in dir has a source.lock
+// that is.
+func lockInHistory(dir string, is func(sourceLock) bool) (found bool, err error) {
 	repo, err := git.PlainOpen(dir)
 	if err != nil {
-		return false
+		return false, err
 	}
 	commits, err := repo.Log(&git.LogOptions{})
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer commits.Close()
-	found := false
-	_ = commits.ForEach(func(c *object.Commit) error {
+	err = commits.ForEach(func(c *object.Commit) error {
 		file, err := c.File(sourceLockRel)
-		if err != nil {
+		if errors.Is(err, object.ErrFileNotFound) {
 			return nil // no repository then
 		}
+		if err != nil {
+			return err
+		}
 		raw, err := file.Contents()
+		if err != nil {
+			return err
+		}
 		var lock sourceLock
-		if err == nil && json.Unmarshal([]byte(raw), &lock) == nil && lock.SHA == head {
+		if json.Unmarshal([]byte(raw), &lock) == nil && is(lock) {
 			found = true
 			return storer.ErrStop
 		}
 		return nil
 	})
-	return found
+	return found, err
 }
 
 // sameHost reports whether two repository addresses are on one server: the
@@ -436,18 +532,37 @@ func hasCommit(repo *git.Repository, sha string) bool {
 	return err == nil
 }
 
-// setOrigin keeps the clone's own remote at the address it is fetched from.
-func setOrigin(repo *git.Repository, repoURL string) error {
-	cfg, err := repo.Config()
+// setOrigin keeps the clone's own remote at the address it is fetched from. Its
+// config is only for who looks with git (a fetch names the address), so one
+// that is not a plain file, or does not read, is left alone.
+func setOrigin(app *os.Root, repoURL string, undo *sourceUndo) error {
+	rel := filepath.Join(sourceDirRel, git.GitDirName, "config")
+	f, info, err := openRegular(app, rel, os.O_RDONLY)
 	if err != nil {
-		return err
+		return nil
+	}
+	raw, err := io.ReadAll(f)
+	_ = f.Close()
+	cfg := config.NewConfig()
+	if err != nil || cfg.Unmarshal(raw) != nil {
+		return nil
 	}
 	origin := cfg.Remotes[git.DefaultRemoteName]
 	if origin == nil || slices.Equal(origin.URLs, []string{repoURL}) {
 		return nil
 	}
 	origin.URLs = []string{repoURL}
-	return repo.SetConfig(cfg)
+	next, err := cfg.Marshal()
+	if err != nil || bytes.Equal(next, raw) {
+		return err
+	}
+	if undo != nil {
+		undo.config = &configChange{was: raw, info: info, now: next}
+	}
+	if err := replaceFile(app, rel, next, info.Mode().Perm()); err != nil {
+		return err
+	}
+	return ownAs(app, rel, info)
 }
 
 // sourceTokenPlaintext decrypts the stored repo token; empty when absent or

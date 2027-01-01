@@ -736,3 +736,47 @@ func TestLocalSaveOfUnreadableAppWithBase(t *testing.T) {
 		})
 	}
 }
+
+// A local change that fails leaves the app as it was, and the mark that saves
+// have to name their base may stay. What the running app wrote is its own.
+func TestFailedLocalChangePutsBackTheApp(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may write anything")
+	}
+	changes := map[string]func(r *Repository, first string) error{
+		"save":     func(r *Repository, _ string) error { return saveAs(localCtx(), r, filePayload("c")) },
+		"rollback": func(r *Repository, first string) error { _, err := r.Rollback(localCtx(), "app-1", first); return err },
+	}
+	for name, change := range changes {
+		for _, c := range []struct {
+			why  string
+			stop func(t *testing.T, dir string) (allow func())
+		}{
+			{"commit", noCommits},
+			{"mark", func(t *testing.T, dir string) func() {
+				writeFileT(t, dir, baseRequiredRel+".tmp/x", "in the way")
+				return func() { _ = os.RemoveAll(filepath.Join(dir, baseRequiredRel+".tmp")) }
+			}},
+		} {
+			t.Run(name+"/"+c.why, func(t *testing.T) {
+				r, _ := baseRepo(t)
+				saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
+				first := headOf(t, r, "app-1")
+				saveOK(t, r, command.SaveAppRequest{App: filePayload("b")})
+				dir := r.appDataDir("app-1")
+				writeFileT(t, dir, "live.db", "live")
+				head := headOf(t, r, "app-1")
+				allow := c.stop(t, dir)
+				if err := change(r, first); err == nil {
+					t.Fatal("the change went through")
+				}
+				wantIn(t, dir, map[string]string{"a.txt": "b", "live.db": "live"})
+				if headOf(t, r, "app-1") != head || baseRequired(r, "app-1") != (c.why == "commit") {
+					t.Errorf("head moved, or base required = %v", baseRequired(r, "app-1"))
+				}
+				allow()
+				saveOK(t, r, command.SaveAppRequest{App: filePayload("d"), Base: baseOf(t, r, "app-1")})
+			})
+		}
+	}
+}

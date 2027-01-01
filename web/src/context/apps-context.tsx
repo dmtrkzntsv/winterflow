@@ -339,9 +339,10 @@ export function AppsProvider({ children }: { children: ReactNode }) {
       if (n.type !== "operation_result") return;
       if (!n.ref || !pendingRefs.current.has(n.ref)) return;
       pendingRefs.current.delete(n.ref);
-      // A create that outlived its wait gives its name back once the list
-      // is read again (its app listed when it went through), and how it
-      // ended reaches a create form, or the shell's toast.
+      // A create that outlived its wait gives its name back with its result,
+      // once the list is read again, and how it ended reaches a create form,
+      // or the shell's toast. Its app may be listed long before (an app_list
+      // notice follows the agent's commit, ahead of the deploy).
       const ref = n.ref;
       const failed = !!n.status;
       void loadApps().then((list) =>
@@ -376,7 +377,7 @@ export function AppsProvider({ children }: { children: ReactNode }) {
   // dispatchAndWait POSTs a fire-and-forward command, awaits its SSE result
   // by request_id, refreshes the list and status, and returns the refreshed
   // list together with the result payload. A command that outlives the wait
-  // still re-reads the list when its result arrives (a slow create appears).
+  // still re-reads the list when its result arrives (a slow create ends).
   const dispatchAndWait = useCallback(
     async (
       path: string,

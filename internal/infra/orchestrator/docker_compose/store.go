@@ -1,6 +1,7 @@
 package dockercompose
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,7 +11,6 @@ import (
 
 	"winterflow/internal/domain/command"
 	"winterflow/pkg/crypto"
-	"winterflow/pkg/fsutil"
 )
 
 // Committed layout inside an app's data dir. Everything except the
@@ -108,9 +108,9 @@ func loadSecretStore(dir string) secretStore {
 // secrets.json (with "<encrypted>" placeholders resolved by copying the
 // PREVIOUS ciphertext), plain files verbatim, .env from plain variables, and
 // .gitignore. Plain files managed by the previous config but absent from the
-// new one are deleted, as are on-disk copies of files that turned secret;
-// remove does that (saveUndo.remove).
-func (r *Repository) writeAppStore(dir string, app command.AppPayload, remove func(rel string) error) (secretStore, error) {
+// new one are deleted, as are on-disk copies of files that turned secret.
+// undo, which keeps savedPaths already, is told of every file before it goes.
+func (r *Repository) writeAppStore(dir string, app command.AppPayload, undo *saveUndo) (secretStore, error) {
 	prev := loadSecretStore(dir)
 	next := newSecretStore()
 
@@ -185,46 +185,55 @@ func (r *Repository) writeAppStore(dir string, app command.AppPayload, remove fu
 	for _, f := range plainFiles {
 		keep[f.rel] = true
 	}
+	var clone *sourceCheckout // for an app that is or becomes git-sourced
+	if payloadSourceSpec(app.Config) != nil {
+		var closeClone func()
+		clone, closeClone = openClone(dir)
+		defer closeClone()
+	}
 	for _, old := range r.managedPlainFiles(dir) {
-		if !keep[old] {
-			if err := remove(old); err != nil && !os.IsNotExist(err) {
+		// The repository's file took its place under source/.
+		if !keep[old] && !(strings.HasPrefix(filepath.ToSlash(old), sourcePrefix) && clone.cloneHas(filepath.ToSlash(old))) {
+			if err := undo.remove(old); err != nil && !os.IsNotExist(err) {
 				return secretStore{}, err
 			}
 		}
 	}
 	for rel := range next.Files {
 		if !keep[rel] {
-			if err := remove(rel); err != nil && !os.IsNotExist(err) {
+			if err := undo.remove(rel); err != nil && !os.IsNotExist(err) {
 				return secretStore{}, err
 			}
 		}
 	}
 
 	// Write the committed state.
-	if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(configRel)), 0o755); err != nil {
+	if err := undo.root.MkdirAll(filepath.Dir(configRel), 0o755); err != nil {
 		return secretStore{}, err
 	}
-	prevConfig, _ := os.ReadFile(filepath.Join(dir, configRel))
-	if err := fsutil.WriteFile(filepath.Join(dir, configRel), keepBackups(app.Config, prevConfig), 0o644); err != nil {
+	prevConfig, _ := undo.root.ReadFile(configRel)
+	if err := undo.writing(configRel); err != nil {
+		return secretStore{}, err
+	}
+	if err := replaceFile(undo.root, configRel, keepBackups(app.Config, prevConfig), 0o644); err != nil {
 		return secretStore{}, err
 	}
 	secretsJSON, err := json.MarshalIndent(next, "", "  ")
 	if err != nil {
 		return secretStore{}, err
 	}
-	if err := os.WriteFile(filepath.Join(dir, secretsRel), secretsJSON, 0o644); err != nil {
+	write := func(rel string, content []byte) error {
+		return undo.write(rel, 0o644, bytes.NewReader(content))
+	}
+	if err := write(secretsRel, secretsJSON); err != nil {
 		return secretStore{}, err
 	}
 	for _, f := range plainFiles {
-		dst := filepath.Join(dir, f.rel)
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return secretStore{}, err
-		}
-		if err := os.WriteFile(dst, f.content, 0o644); err != nil {
+		if err := write(f.rel, f.content); err != nil {
 			return secretStore{}, err
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, envRel), marshalEnv(plainVars), 0o644); err != nil {
+	if err := write(envRel, marshalEnv(plainVars)); err != nil {
 		return secretStore{}, err
 	}
 
@@ -236,7 +245,7 @@ func (r *Repository) writeAppStore(dir string, app command.AppPayload, remove fu
 		ignored = append(ignored, filepath.ToSlash(rel))
 	}
 	sort.Strings(ignored)
-	if err := os.WriteFile(filepath.Join(dir, gitignoreRel), []byte(strings.Join(ignored, "\n")+"\n"), 0o644); err != nil {
+	if err := write(gitignoreRel, []byte(strings.Join(ignored, "\n")+"\n")); err != nil {
 		return secretStore{}, err
 	}
 
@@ -250,6 +259,11 @@ func (r *Repository) managedPlainFiles(dir string) []string {
 	if err != nil {
 		return nil
 	}
+	return plainFiles(cfg)
+}
+
+// plainFiles lists the plain file paths of a config.
+func plainFiles(cfg map[string]any) []string {
 	rawFiles, _ := cfg["files"].([]any)
 	var out []string
 	for _, rf := range rawFiles {

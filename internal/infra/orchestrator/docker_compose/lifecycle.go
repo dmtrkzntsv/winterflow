@@ -234,10 +234,12 @@ func (r *Repository) DeleteApp(ctx context.Context, appID string, deleteVolumes,
 	// On the list before anything goes, so nothing is removed while the id
 	// can't be kept, and a save that arrives late is refused also after a
 	// crash in between. An app that isn't here too: this delete may have
-	// overtaken the save that creates it.
+	// overtaken the save that creates it. Only a full disk doesn't stop the
+	// delete, which makes room: the list is then written once the folder is gone.
 	id := filepath.Base(appID)
 	listed, err := r.addDeletedApp(id)
-	if err != nil {
+	unlisted := diskFull(err)
+	if err != nil && !unlisted {
 		return DeleteResult{}, err
 	}
 	// Its commands are stopped before its containers and volumes go; the
@@ -260,9 +262,7 @@ func (r *Repository) DeleteApp(ctx context.Context, appID string, deleteVolumes,
 	// Cut short, the steps above may have left containers running, which
 	// nobody would find again without the app.
 	if err := dctx.Err(); err != nil {
-		if listed || r.appWhole(id) {
-			r.dropDeletedApp(id) // the app is whole, and can be saved again
-		}
+		r.deleteRemovedNothing(id, listed)
 		if ctx.Err() == nil {
 			return DeleteResult{}, fmt.Errorf("Docker did not remove the app's containers and volumes within %s, so the app was kept. Delete it again: %w", bound, err)
 		}
@@ -272,11 +272,18 @@ func (r *Repository) DeleteApp(ctx context.Context, appID string, deleteVolumes,
 		r.log.Warn("delete: symlink removal failed, continuing", "app_id", appID, "error", err)
 	}
 	if untouched, err := r.removeAppDir(appID); err != nil {
-		if untouched && (listed || r.appWhole(id)) {
-			r.dropDeletedApp(id) // the app is whole, and can be saved again
+		if untouched {
+			r.deleteRemovedNothing(id, listed)
+		} else if unlisted {
+			_ = r.addDeletedAppLate(id)
 		}
 		res.BackupsDeleted = false // nothing of the backups was touched
 		return res, fmt.Errorf("remove app dir: %w", err)
+	}
+	if unlisted {
+		if err := r.addDeletedAppLate(id); err != nil {
+			res.Warnings = append(res.Warnings, "the app is deleted, but that could not be noted down ("+pathless(err).Error()+"): a save of it that was sent before the delete and arrives after it would bring the app back")
+		}
 	}
 	r.forgetApp(appID)
 	warnings, purged := r.settleBackups(ctx, appID, appName, backupStorages, deleteBackups)
@@ -531,7 +538,7 @@ func (r *Repository) RenameAppChecked(ctx context.Context, appID, newName, base 
 		return "", fmt.Errorf("write config: %w", err)
 	}
 	defer r.IndexChanged() // the new name stays if the commit fails
-	hash, err := gitCommitAll(dir, commitSubject("rename to "+newName, local))
+	hash, err := r.gitCommitAll(dir, commitSubject("rename to "+newName, local))
 	if err != nil {
 		return "", fmt.Errorf("commit rename: %w", err)
 	}

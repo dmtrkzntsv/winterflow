@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"time"
+	"unicode/utf8"
 
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
@@ -64,6 +65,8 @@ type Repo struct {
 	tx  *backend.TxManager
 	q   querier
 	log *logger.Logger
+	// maxAppID is the most characters an app id can have here; 0: any.
+	maxAppID int
 }
 
 var _ port.RolloutRepository = (*Repo)(nil)
@@ -74,7 +77,7 @@ func New(tx *backend.TxManager, driver string, log *logger.Logger) (*Repo, error
 	case backend.SQLite:
 		return &Repo{tx: tx, q: sqliteQuerier{}, log: log}, nil
 	case backend.Postgres:
-		return &Repo{tx: tx, q: pgsqlQuerier{}, log: log}, nil
+		return &Repo{tx: tx, q: pgsqlQuerier{}, log: log, maxAppID: 36}, nil
 	}
 	return nil, fmt.Errorf("rollout repository: unknown database driver %q", driver)
 }
@@ -174,10 +177,20 @@ func (r *Repo) StopUnleased(ctx context.Context, orgID, id string, now time.Time
 	}))
 }
 
+// inFlight is appID as the app in flight, "" when it is too long to be stored:
+// the agent's reports have every app folder, also a copy with a name of its
+// own. Cut short it could be another app's.
+func (r *Repo) inFlight(appID string) string {
+	if r.maxAppID > 0 && utf8.RuneCountInString(appID) > r.maxAppID {
+		return ""
+	}
+	return appID
+}
+
 // StartStep records the app in flight and the total.
 func (r *Repo) StartStep(ctx context.Context, id, owner, appID, serverID string, total int64) (bool, error) {
 	return affected(r.q.StartRolloutStep(ctx, r.tx.Querier(ctx), startParams{
-		CurrentAppID: appID, CurrentServerID: serverID, Total: total, ID: id, LeaseOwner: owner,
+		CurrentAppID: r.inFlight(appID), CurrentServerID: serverID, Total: total, ID: id, LeaseOwner: owner,
 	}))
 }
 
@@ -198,7 +211,7 @@ func (r *Repo) CountStep(ctx context.Context, id, owner string, done, skipped in
 // Finish ends the rollout stopped or failed.
 func (r *Repo) Finish(ctx context.Context, id, owner string, state model.RolloutState, errMsg, appID, serverID string) (bool, error) {
 	return affected(r.q.FinishRollout(ctx, r.tx.Querier(ctx), finishParams{
-		State: string(state), Error: errMsg, CurrentAppID: appID, CurrentServerID: serverID,
+		State: string(state), Error: errMsg, CurrentAppID: r.inFlight(appID), CurrentServerID: serverID,
 		FinishedAt: at(time.Now()), ID: id, LeaseOwner: owner,
 	}))
 }

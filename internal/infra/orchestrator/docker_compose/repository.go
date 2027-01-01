@@ -78,6 +78,8 @@ type Repository struct {
 	// every listing would get slower for as long as the app lives.
 	versionMu    sync.Mutex
 	versionCache map[string]versionEntry
+	// sourceCache caches the source lock of each app's last commit alike.
+	sourceCache map[string]sourceEntry
 
 	// vars is the last vars.sync snapshot ({data}/vars/snapshot.json); tz is
 	// the host timezone for WF_TZ, read once.
@@ -233,12 +235,17 @@ type versionEntry struct {
 	count int
 }
 
+// sourceEntry is a cached source lock (sha "" for none), valid while HEAD is
+// unchanged.
+type sourceEntry struct{ head, sha string }
+
 func NewRepository(cfg *config.ServerConfig, log *logger.Logger) *Repository {
 	r := &Repository{
 		cfg:              cfg,
 		log:              log,
 		sourceChecks:     make(map[string]time.Time),
 		versionCache:     make(map[string]versionEntry),
+		sourceCache:      make(map[string]sourceEntry),
 		vars:             agentvars.NewStore(filepath.Join(cfg.GetAgentDataDir(), "vars")),
 		tz:               hostTimezone(),
 		refCache:         make(map[string]refEntry),
@@ -294,6 +301,7 @@ func (r *Repository) forgetApp(appID string) {
 	r.sourceMu.Unlock()
 	r.versionMu.Lock()
 	delete(r.versionCache, appID)
+	delete(r.sourceCache, appID)
 	r.versionMu.Unlock()
 	r.sharedMu.Lock()
 	r.refMu.Lock()

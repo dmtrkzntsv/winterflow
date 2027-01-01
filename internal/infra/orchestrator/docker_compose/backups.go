@@ -232,7 +232,7 @@ func (r *Repository) UpdateBackups(ctx context.Context, appID string, overrides 
 	}
 	// No requireBase: an app's base leaves its backups out, and a save keeps
 	// them.
-	hash, err := gitCommitAll(dir, commitSubject("update backups", command.IsLocalOrigin(ctx)))
+	hash, err := r.gitCommitAll(dir, commitSubject("update backups", command.IsLocalOrigin(ctx)))
 	if err != nil {
 		// Leave the working tree as it was: compose and the next deploy read
 		// it, and must not apply settings the caller was told failed.

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -69,6 +70,11 @@ type Repo struct {
 	// uuidIDs: ids are compared as uuid (Postgres).
 	uuidIDs bool
 	now     func() time.Time
+
+	// leftOut are the ids of each server's latest list that are not stored
+	// (storable), so that each is logged once.
+	leftMu  sync.Mutex
+	leftOut map[string]map[string]bool
 }
 
 var _ port.AppRepository = (*Repo)(nil)
@@ -104,6 +110,9 @@ func (r *Repo) GetApps(ctx context.Context, serverID string) ([]model.App, error
 
 // GetApp returns one app; model.ErrAppNotFound when there is none.
 func (r *Repo) GetApp(ctx context.Context, appID string) (model.App, error) {
+	if !r.validID(appID) {
+		return model.App{}, model.ErrAppNotFound
+	}
 	row, err := r.q.GetApp(ctx, r.tx.Querier(ctx), appID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -139,7 +148,7 @@ func (r *Repo) SaveApp(ctx context.Context, a model.App) error {
 // the app has moved here. Any other row of another server stays as it is.
 func (r *Repo) upsertApp(ctx context.Context, a model.App) error {
 	q := r.tx.Querier(ctx)
-	n, err := r.q.UpsertApp(ctx, q, upsertFor(a))
+	n, err := r.q.UpsertApp(ctx, q, r.upsertFor(a))
 	if err != nil || n > 0 {
 		return err
 	}
@@ -154,7 +163,7 @@ func (r *Repo) upsertApp(ctx context.Context, a model.App) error {
 	if _, err := r.deleteApp(ctx, holder, a.ID); err != nil {
 		return err
 	}
-	_, err = r.q.UpsertApp(ctx, q, upsertFor(a))
+	_, err = r.q.UpsertApp(ctx, q, r.upsertFor(a))
 	return err
 }
 
@@ -231,11 +240,13 @@ func (r *Repo) RenameApp(ctx context.Context, serverID, appID, name string) erro
 // states go at once (again at each sync, since an evaluator may have fired
 // one meanwhile): nothing would resolve them. An app in keep is there but
 // could not be read: its row stays as it is, and is shown again if it was
-// hidden. Nothing happens when there is no such server.
+// hidden. One whose id can't be stored is left out (storable). Nothing
+// happens when there is no such server.
 func (r *Repo) SyncApps(ctx context.Context, serverID string, apps []model.App, keep []string) error {
 	if !r.validID(serverID) {
 		return nil
 	}
+	apps = r.storable(serverID, apps)
 	return r.tx.WithTx(ctx, func(ctx context.Context) error {
 		// The server's row before its apps', the order its deletion locks
 		// them in, so the two never deadlock.
@@ -302,6 +313,42 @@ func (r *Repo) SyncApps(ctx context.Context, serverID string, apps []model.App, 
 	})
 }
 
+// storable is a server's reported apps without those whose id can't be stored:
+// any folder in the agent's apps folder is an app to it, also a copy made by
+// hand, while on Postgres an app id is a uuid. Each is logged once for as long
+// as it is reported.
+func (r *Repo) storable(serverID string, apps []model.App) []model.App {
+	if !r.uuidIDs {
+		return apps
+	}
+	out := make([]model.App, 0, len(apps))
+	left := map[string]bool{}
+	for _, a := range apps {
+		if r.validID(a.ID) {
+			out = append(out, a)
+		} else {
+			left[a.ID] = true
+		}
+	}
+	r.leftMu.Lock()
+	defer r.leftMu.Unlock()
+	for id := range left {
+		if !r.leftOut[serverID][id] {
+			r.log.Warn("apps: an app whose id is not a UUID can't be stored and is left out; is its folder a copy of an app's?",
+				"server_id", serverID, "app_id", id)
+		}
+	}
+	if len(left) == 0 {
+		delete(r.leftOut, serverID)
+		return out
+	}
+	if r.leftOut == nil {
+		r.leftOut = map[string]map[string]bool{}
+	}
+	r.leftOut[serverID] = left
+	return out
+}
+
 // markMissing hides an app (one already missing keeps its time) and drops
 // its alert states; ctx must carry the caller's transaction.
 func (r *Repo) markMissing(ctx context.Context, serverID, appID string, now time.Time) error {
@@ -314,8 +361,9 @@ func (r *Repo) markMissing(ctx context.Context, serverID, appID string, now time
 }
 
 // upsertFor maps an app to its row: a zero CreatedAt becomes now, an empty
-// TemplateID NULL.
-func upsertFor(a model.App) upsertParams {
+// TemplateID, or one that can't be stored (it is in a file of the agent's),
+// NULL.
+func (r *Repo) upsertFor(a model.App) upsertParams {
 	p := upsertParams{
 		AppID:     a.ID,
 		ServerID:  a.ServerID,
@@ -328,7 +376,7 @@ func upsertFor(a model.App) upsertParams {
 	if a.CreatedAt.IsZero() {
 		p.CreatedAt = types.NewDateTime()
 	}
-	if a.TemplateID != "" {
+	if a.TemplateID != "" && r.validID(a.TemplateID) {
 		id := a.TemplateID
 		p.TemplateID = &id
 	}

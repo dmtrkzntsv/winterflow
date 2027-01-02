@@ -323,7 +323,7 @@ func (l *leftServer) isDone() {
 		t.Errorf("mark %+v, %v", mark, err)
 	}
 	for _, c := range localdb.Copies(l.db()) {
-		if id, err := localdb.DisconnectID(t.Context(), c.Path); err != nil || id != "leave-1" {
+		if id, err := localdb.DisconnectID(t.Context(), c.Path); err != nil || d == nil || id != d.ID {
 			t.Errorf("the copy %s is from before the disconnect: %q, %v", c.Path, id, err)
 		}
 	}

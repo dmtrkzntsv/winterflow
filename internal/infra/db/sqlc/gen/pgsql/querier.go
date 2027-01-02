@@ -413,6 +413,7 @@ type Querier interface {
 	// Only of apps the server has: its API would wait for any other's list entry
 	// for ever. One its agent no longer reports (apps.missing_since) is none.
 	ListServerMetricHistory(ctx context.Context, arg ListServerMetricHistoryParams) ([]MetricSample, error)
+	ListServerMetricSampleCounts(ctx context.Context, arg ListServerMetricSampleCountsParams) ([]ListServerMetricSampleCountsRow, error)
 	ListServerMetricSamplesInRange(ctx context.Context, arg ListServerMetricSamplesInRangeParams) ([]MetricSample, error)
 	ListServerProblems(ctx context.Context, serverID string) ([]ServerProblem, error)
 	// The stored settings of the servers of the user's organizations.

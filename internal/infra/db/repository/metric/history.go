@@ -14,9 +14,9 @@ import (
 	"winterflow/internal/infra/db/types"
 )
 
-// Everything here locks the server's row, then its apps', then writes rows by
-// tier, app and time: the order deletions, syncs and the rollup have too, so
-// that none of them waits for another in a ring.
+// chunkRows is how many rows are written in one transaction: on Postgres it
+// keeps the server's run records and app deletions waiting.
+const chunkRows = 300
 
 // SetClock replaces the clock that ImportSamples checks rows against, for the
 // tests of other packages. It must be called before the repository is used.
@@ -27,7 +27,8 @@ func (r *Repo) SetClock(now func() time.Time) { r.now = now }
 // coarser row also over one with fewer samples. Rows that fail
 // metrics.ImportRow.Check are left out, which is logged once. It answers the
 // apps of the other rows that the server does not have, whose rows are not
-// stored. A server that is gone stores nothing.
+// stored. A server that is gone stores nothing. After an error some of the rows
+// may be stored; the same rows can be sent again.
 func (r *Repo) ImportSamples(ctx context.Context, serverID string, rows []metrics.ImportRow) ([]string, error) {
 	rows = r.usable(serverID, rows)
 	if len(rows) == 0 {
@@ -36,28 +37,14 @@ func (r *Repo) ImportSamples(ctx context.Context, serverID string, rows []metric
 	slices.SortFunc(rows, func(a, b metrics.ImportRow) int {
 		return cmp.Or(cmp.Compare(a.Tier, b.Tier), cmp.Compare(a.AppID, b.AppID), a.Start.Compare(b.Start))
 	})
-	var unknown []string
-	err := r.tx.WithTx(ctx, func(ctx context.Context) error {
-		unknown = nil
-		q := r.tx.Querier(ctx)
-		known, err := r.lockTargets(ctx, q, serverID)
-		if err != nil || known == nil {
-			return err
-		}
-		for _, row := range rows {
-			if !known[row.AppID] {
-				unknown = append(unknown, row.AppID)
-				continue
-			}
-			if _, err := r.q.PutFullerMetricSample(ctx, q, fullerParams{
-				ServerID: serverID, AppID: row.AppID, Tier: int64(row.Tier), BucketStart: types.DateTime(row.Start),
-				Samples: int64(row.Samples), Data: string(row.Data),
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	samples := make([]fullerParams, 0, len(rows))
+	for _, row := range rows {
+		samples = append(samples, fullerParams{
+			ServerID: serverID, AppID: row.AppID, Tier: int64(row.Tier), BucketStart: types.DateTime(row.Start),
+			Samples: int64(row.Samples), Data: string(row.Data),
+		})
+	}
+	_, unknown, err := r.put(ctx, serverID, samples)
 	if err != nil {
 		return nil, err
 	}
@@ -65,20 +52,69 @@ func (r *Repo) ImportSamples(ctx context.Context, serverID string, rows []metric
 	return slices.Compact(unknown), nil
 }
 
-// usable is the rows that can be stored, in a slice of its own.
+// put writes rows of one server, which are in the order of tier, app and time,
+// in transactions of chunkRows: each where it is missing or has more samples
+// than the stored one. The comparison is the statement's own, since a rollup in
+// another process may write the same bucket at this moment. It answers how
+// many it wrote, and the app of each row whose app the server does not have.
+//
+// Each transaction locks the server's row, then its apps', then the samples in
+// their order. Deletions of servers and apps, syncs and the rollup have the
+// same order, and pruning deletes only rows that nothing here writes any more
+// (importMargin), so none of them waits for another in a ring.
+func (r *Repo) put(ctx context.Context, serverID string, rows []fullerParams) (written int, unknown []string, err error) {
+	for chunk := range slices.Chunk(rows, chunkRows) {
+		n, gone := 0, false
+		err := r.tx.WithTx(ctx, func(ctx context.Context) error {
+			q := r.tx.Querier(ctx)
+			known, err := r.lockTargets(ctx, q, serverID)
+			if err != nil {
+				return err
+			}
+			if gone = known == nil; gone {
+				return nil
+			}
+			for _, row := range chunk {
+				if !known[row.AppID] {
+					unknown = append(unknown, row.AppID)
+					continue
+				}
+				changed, err := r.q.PutFullerMetricSample(ctx, q, row)
+				if err != nil {
+					return err
+				}
+				n += int(changed)
+			}
+			return nil
+		})
+		if err != nil {
+			return written, unknown, err
+		}
+		if gone {
+			return written, nil, nil
+		}
+		written += n
+	}
+	return written, unknown, nil
+}
+
+// usable is the rows that can be stored, in a slice of its own. Those that are
+// only too old are left out without a word.
 func (r *Repo) usable(serverID string, rows []metrics.ImportRow) []metrics.ImportRow {
 	now := r.now()
 	out := make([]metrics.ImportRow, 0, len(rows))
-	refused := map[string]int{}
+	refused, total := map[string]int{}, 0
 	for _, row := range rows {
-		if err := row.Check(now); err != nil {
+		switch err := row.Check(now); {
+		case err == nil:
+			out = append(out, row)
+		case !errors.Is(err, metrics.ErrRowExpired):
 			refused[err.Error()]++
-			continue
+			total++
 		}
-		out = append(out, row)
 	}
-	if len(refused) > 0 {
-		r.log.Warn("metric_samples: rows of a server's history refused", "server_id", serverID, "rows", len(rows)-len(out), "reasons", refused)
+	if total > 0 {
+		r.log.Warn("metric_samples: rows of a server's history refused", "server_id", serverID, "rows", total, "reasons", refused)
 	}
 	return out
 }
@@ -129,45 +165,45 @@ func (r *Repo) rebuildPair(ctx context.Context, serverID string, p metrics.Rollu
 	if !upper.After(lower) {
 		return 0, nil
 	}
-	written := 0
-	err := r.tx.WithTx(ctx, func(ctx context.Context) error {
-		written = 0
-		q := r.tx.Querier(ctx)
-		known, err := r.lockTargets(ctx, q, serverID)
-		if err != nil || known == nil {
-			return err
-		}
-		src, err := r.q.ListServerMetricSamplesInRange(ctx, q, serverRangeParams{
-			ServerID: serverID, Tier: int64(p.From), FromTime: types.DateTime(lower), ToTime: types.DateTime(upper),
-		})
-		if err != nil {
-			return err
-		}
-		keys, groups := r.group(src, p.To, nil)
-		for _, k := range keys {
-			if !known[k.appID] {
-				continue
-			}
-			b := metrics.Rollup(k.start, groups[k])
-			data, err := json.Marshal(b.Data)
-			if err != nil {
-				return err
-			}
-			// The comparison is the statement's own: a rollup in another
-			// process may write the same bucket at this moment.
-			n, err := r.q.PutFullerMetricSample(ctx, q, fullerParams{
-				ServerID: serverID, AppID: k.appID, Tier: int64(p.To), BucketStart: types.DateTime(b.Start),
-				Samples: int64(b.Samples), Data: string(data),
-			})
-			if err != nil {
-				return err
-			}
-			written += int(n)
-		}
-		return nil
+	// What is read here may change before it is written: a row that another
+	// process stored fuller meanwhile stays, and who stores finer rows builds
+	// the buckets again afterwards.
+	q := r.tx.Querier(ctx)
+	from, to := types.DateTime(lower), types.DateTime(upper)
+	src, err := r.q.ListServerMetricSamplesInRange(ctx, q, serverRangeParams{
+		ServerID: serverID, Tier: int64(p.From), FromTime: from, ToTime: to,
 	})
 	if err != nil {
 		return 0, err
 	}
-	return written, nil
+	stored, err := r.q.ListServerMetricSampleCounts(ctx, q, countParams{
+		ServerID: serverID, Tier: int64(p.To), FromTime: from, ToTime: to,
+	})
+	if err != nil {
+		return 0, err
+	}
+	have := make(map[target]int, len(stored))
+	for _, row := range stored {
+		have[target{serverID, row.AppID, row.BucketStart.Time().UTC()}] = int(row.Samples)
+	}
+
+	var rows []fullerParams
+	keys, groups := r.group(src, p.To, nil)
+	for _, k := range keys {
+		b := metrics.Rollup(k.start, groups[k])
+		if b.Samples <= have[target{serverID, k.appID, k.start}] {
+			continue
+		}
+		data, err := json.Marshal(b.Data)
+		if err != nil {
+			return 0, err
+		}
+		rows = append(rows, fullerParams{
+			ServerID: serverID, AppID: k.appID, Tier: int64(p.To), BucketStart: types.DateTime(b.Start),
+			Samples: int64(b.Samples), Data: string(data),
+		})
+	}
+	// Rows of apps that were deleted meanwhile are not written.
+	written, _, err := r.put(ctx, serverID, rows)
+	return written, err
 }

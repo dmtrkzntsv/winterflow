@@ -276,6 +276,53 @@ func (q *Queries) ListServerMetricHistory(ctx context.Context, arg ListServerMet
 	return items, nil
 }
 
+const listServerMetricSampleCounts = `-- name: ListServerMetricSampleCounts :many
+SELECT app_id, bucket_start, samples FROM metric_samples
+WHERE server_id = ?1 AND tier = ?2
+  AND bucket_start >= ?3 AND bucket_start < ?4
+`
+
+type ListServerMetricSampleCountsParams struct {
+	ServerID string
+	Tier     int64
+	FromTime types.DateTime
+	ToTime   types.DateTime
+}
+
+type ListServerMetricSampleCountsRow struct {
+	AppID       string
+	BucketStart types.DateTime
+	Samples     int64
+}
+
+func (q *Queries) ListServerMetricSampleCounts(ctx context.Context, arg ListServerMetricSampleCountsParams) ([]ListServerMetricSampleCountsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listServerMetricSampleCounts,
+		arg.ServerID,
+		arg.Tier,
+		arg.FromTime,
+		arg.ToTime,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListServerMetricSampleCountsRow{}
+	for rows.Next() {
+		var i ListServerMetricSampleCountsRow
+		if err := rows.Scan(&i.AppID, &i.BucketStart, &i.Samples); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listServerMetricSamplesInRange = `-- name: ListServerMetricSamplesInRange :many
 SELECT server_id, app_id, tier, bucket_start, samples, data FROM metric_samples
 WHERE server_id = ?1 AND tier = ?2

@@ -222,7 +222,9 @@ func prepareConsoleDB(ctx context.Context, conn *db.DB, in ConsoleInput) (userID
 }
 
 // takeOver moves what the database holds of the server's earlier id to its new
-// one, and answers whether there was one. Everybody is signed out.
+// one, and answers whether there was one. Everybody is signed out. The alert
+// rules are the earlier connection's and go first: an end in between leaves the
+// old id, and this is done again.
 func takeOver(ctx context.Context, conn *db.DB, servers *serverrepo.Repo, in ConsoleInput) (bool, error) {
 	old, has, err := servers.FirstServerID(ctx)
 	if err != nil || !has {
@@ -230,6 +232,13 @@ func takeOver(ctx context.Context, conn *db.DB, servers *serverrepo.Repo, in Con
 	}
 	ids, err := identity.New(conn.Tx, conn.Driver)
 	if err != nil {
+		return false, err
+	}
+	alerts, err := alertrepo.New(conn.Tx, conn.Driver, in.Log, util.GenerateID)
+	if err != nil {
+		return false, err
+	}
+	if err := alerts.ReplaceRules(ctx, old, nil, nil); err != nil {
 		return false, err
 	}
 	if err := ids.RekeyServer(ctx, old, in.ServerID); err != nil {

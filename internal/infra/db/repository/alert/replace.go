@@ -16,7 +16,7 @@ import (
 // default rules: nobody may get them later, when the server is a standalone.
 func (r *Repo) ReplaceRules(ctx context.Context, serverID string, rules []command.AlertRuleCopy, overrides []command.AlertOverrideCopy) error {
 	return r.tx.WithTx(ctx, func(ctx context.Context) error {
-		if err := r.neverSeed(ctx); err != nil {
+		if err := r.NeverSeed(ctx); err != nil {
 			return err
 		}
 		orgID, err := r.ServerOrgID(ctx, serverID)
@@ -31,7 +31,9 @@ func (r *Repo) ReplaceRules(ctx context.Context, serverID string, rules []comman
 	})
 }
 
-func (r *Repo) neverSeed(ctx context.Context) error {
+// NeverSeed marks every organization as having had the default rules, so that
+// SeedDefaults adds none.
+func (r *Repo) NeverSeed(ctx context.Context) error {
 	db := r.tx.Querier(ctx)
 	orgs, err := r.q.ListUnseededOrganizationIDs(ctx, db)
 	if err != nil {

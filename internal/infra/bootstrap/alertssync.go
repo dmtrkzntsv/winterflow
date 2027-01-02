@@ -2,7 +2,9 @@ package bootstrap
 
 import (
 	"context"
+	"math"
 	"sync"
+	"time"
 
 	"winterflow/internal/domain/alert"
 	"winterflow/internal/domain/command"
@@ -16,6 +18,13 @@ import (
 // it, one by one: what one server reports can't use the numbers up. So it limits
 // the raise alone, never what is done for a report the organization is ahead of.
 const maxAlertsRevision = 1 << 53
+
+// The pause before a server that did not take its rules is sent them again. It
+// doubles with every further time, so that one that never does costs little.
+const (
+	alertsRetryMin = time.Minute
+	alertsRetryMax = 10 * time.Minute
+)
 
 // alertsSyncStore is the slice of the alert repository the sync reads.
 type alertsSyncStore interface {
@@ -31,7 +40,8 @@ type alertsSyncStore interface {
 // varsSync its shared variables: a server gets a whole alerts.sync
 //   - when its agent comes online, with the index syncs' retries;
 //   - after each change of a rule or an override (syncedAlerts);
-//   - when an apps.status report has an older revision, once per revision. That
+//   - when an apps.status report has an older revision, once per revision, and
+//     again after a pause when the server did not take them (failed). That
 //     also covers changes that send nothing themselves: seeded default rules,
 //     and the overrides that go with a deleted app.
 //
@@ -43,14 +53,22 @@ type alertsSync struct {
 	log   *logger.Logger
 
 	mu     sync.Mutex
-	pushed map[string]int64 // server -> revision last sent for a report, while it is behind
+	pushed map[string]alertsPush // by server, while it is behind
+	now    func() time.Time
+}
+
+// alertsPush is what a server that is behind was sent.
+type alertsPush struct {
+	rev     int64         // last sent for a report; 0 when it did not take it
+	pause   time.Duration // the last one
+	retryAt time.Time     // no report has the rules sent before
 }
 
 // newAlertsSync builds the sync; has looks up a feature of a server.
 func newAlertsSync(ctx context.Context, d port.CommandDispatcher, store alertsSyncStore,
 	has func(ctx context.Context, serverID, feature string) (bool, error), log *logger.Logger) *alertsSync {
 	online := &indexSync{what: "alert rules", ctx: ctx, retryDelay: indexSyncRetryDelay, log: log, pending: map[string]*syncState{}}
-	s := &alertsSync{indexSync: online, store: store, d: resultTap{d, online.result}, log: log, pushed: map[string]int64{}}
+	s := &alertsSync{indexSync: online, store: store, d: resultTap{d, online.result}, log: log, pushed: map[string]alertsPush{}, now: time.Now}
 	online.list = func(ctx context.Context, serverID string) error {
 		ok, err := has(ctx, serverID, command.FeatureAlertsSync)
 		if err != nil {
@@ -68,17 +86,43 @@ func newAlertsSync(ctx context.Context, d port.CommandDispatcher, store alertsSy
 func (s *alertsSync) send(ctx context.Context, serverID string) error {
 	req, err := s.snapshot(ctx, serverID)
 	if err != nil {
+		s.failed(serverID, math.MaxInt64)
 		return err
 	}
+	_, atConnect := ctx.Value(syncAttemptKey{}).(syncAttempt)
 	_, err = s.d.Dispatch(ctx, port.DispatchInput{
 		AgentID: serverID, Type: command.TypeAlertsSync, Payload: req,
 		OnResult: func(res port.CommandResult) {
-			if !res.Success && res.Error != bus.ErrAgentNotConnected {
+			away := res.Error == bus.ErrAgentNotConnected
+			if res.Success || (away && atConnect) { // the indexSync tries that one again
+				return
+			}
+			if !away {
 				s.log.Warn("sync alert rules: the server did not take them", "server_id", serverID, "error", res.Error)
 			}
+			s.failed(serverID, req.Revision)
 		},
 	})
+	if err != nil {
+		s.failed(serverID, req.Revision)
+	}
 	return err
+}
+
+// failed has a later report send the rules again, which serverID did not take
+// at rev. A failure within the pause doesn't make it longer.
+func (s *alertsSync) failed(serverID string, rev int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.pushed[serverID]
+	if p.rev <= rev {
+		p.rev = 0
+	}
+	if now := s.now(); !now.Before(p.retryAt) {
+		p.pause = min(max(p.pause*2, alertsRetryMin), alertsRetryMax)
+		p.retryAt = now.Add(p.pause)
+	}
+	s.pushed[serverID] = p
 }
 
 // snapshot is the organization's rules with serverID's own overrides, without
@@ -181,22 +225,18 @@ func (s *alertsSync) revision(ctx context.Context, serverID string, held int64) 
 		s.mu.Unlock()
 		return
 	}
-	if s.pushed[serverID] == rev {
+	p := s.pushed[serverID]
+	if p.rev == rev || s.now().Before(p.retryAt) {
 		s.mu.Unlock()
 		return
 	}
-	s.pushed[serverID] = rev
+	p.rev = rev
+	s.pushed[serverID] = p
 	s.mu.Unlock()
 	pctx, cancel := context.WithTimeout(s.ctx, indexSyncPublishTimeout)
 	defer cancel()
 	if err := s.send(pctx, serverID); err != nil {
 		s.log.Warn("sync alert rules: send again", "server_id", serverID, "error", err)
-		// Nothing was sent: the next report tries again.
-		s.mu.Lock()
-		if s.pushed[serverID] == rev {
-			delete(s.pushed, serverID)
-		}
-		s.mu.Unlock()
 	}
 }
 

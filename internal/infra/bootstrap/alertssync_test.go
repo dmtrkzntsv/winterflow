@@ -37,6 +37,7 @@ type alertsEnv struct {
 	servers *serverrepo.Repo
 	disp    *varsDispatcher
 	db      *db.DB
+	ahead   time.Duration // of the clock
 }
 
 func newAlertsEnv(t *testing.T) *alertsEnv {
@@ -62,6 +63,8 @@ func newAlertsEnv(t *testing.T) *alertsEnv {
 	e.features(t, alertsOld, map[string]bool{command.FeatureExec: true})
 	e.s = newAlertsSync(context.Background(), e.disp, repo, servers.ServerHasFeature, dbtest.Log)
 	e.s.retryDelay = time.Hour
+	start := time.Now()
+	e.s.now = func() time.Time { return start.Add(e.ahead) }
 	e.rules = syncedAlerts{AlertRepository: repo, sync: e.s}
 	return e
 }
@@ -310,7 +313,10 @@ func TestAlertsSyncAfterChangeOnlineAndDrift(t *testing.T) {
 	e.s.revision(ctx, alertsSrv, 0)
 	e.disp.setFail(false)
 	e.s.revision(ctx, alertsSrv, 0)
-	e.wantSent(t, "after a failed publish", alertsSrv)
+	e.wantSent(t, "just after a failed publish")
+	e.ahead = alertsRetryMin
+	e.s.revision(ctx, alertsSrv, 0)
+	e.wantSent(t, "a minute after a failed publish", alertsSrv)
 
 	// A server ahead of a restored database would ignore what it is sent.
 	e.s.revision(ctx, alertsSrv, now+10)
@@ -325,6 +331,62 @@ func TestAlertsSyncAfterChangeOnlineAndDrift(t *testing.T) {
 	}
 	e.s.revision(ctx, dbtest.ID(99), 0)
 	e.wantSent(t, "unknown server")
+}
+
+// answer gives the agent's answer to the last command sent, and forgets it.
+func (e *alertsEnv) answer(res port.CommandResult) {
+	e.disp.mu.Lock()
+	in := e.disp.sent[len(e.disp.sent)-1]
+	e.disp.sent = nil
+	e.disp.mu.Unlock()
+	in.OnResult(res)
+}
+
+// A server that did not take the rules is sent them again, also without a
+// change. One that never does costs one command every 10 minutes.
+func TestRulesNotTakenAreSentAgain(t *testing.T) {
+	refused := port.CommandResult{Error: "no space left on device"}
+	for name, res := range map[string]port.CommandResult{"refused": refused, "not reached": {Error: bus.ErrAgentNotConnected}} {
+		t.Run(name, func(t *testing.T) {
+			e := newAlertsEnv(t)
+			var at []time.Duration
+			for ; e.ahead <= time.Hour; e.ahead += 30 * time.Second {
+				e.s.revision(dbtest.Ctx(t), alertsSrv, 0)
+				if len(e.disp.sent) > 0 {
+					at = append(at, e.ahead/time.Minute)
+					e.answer(res)
+				}
+			}
+			if want := []time.Duration{0, 1, 3, 7, 15, 25, 35, 45, 55}; !slices.Equal(at, want) {
+				t.Errorf("sent at minutes %d, want %d", at, want)
+			}
+		})
+	}
+
+	e := newAlertsEnv(t)
+	ctx := dbtest.Ctx(t)
+	// A change goes out at once. Refused, it waits like the others, and a
+	// refusal within the pause doesn't make it longer.
+	for range 3 {
+		e.rule(t, alert.Rule{TargetKind: alert.TargetServer, Metric: alert.MetricCPU, Threshold: 90})
+		e.disp.mu.Lock()
+		e.disp.sent = slices.DeleteFunc(e.disp.sent, func(in port.DispatchInput) bool { return in.AgentID != alertsSrv })
+		n := len(e.disp.sent)
+		e.disp.mu.Unlock()
+		if n != 1 {
+			t.Fatalf("a change sent %d commands, want 1", n)
+		}
+		e.answer(refused)
+		e.s.revision(ctx, alertsSrv, 0)
+		e.wantSent(t, "in the pause")
+	}
+	e.ahead += alertsRetryMin
+	e.s.revision(ctx, alertsSrv, 0)
+	e.wantSent(t, "after the pause", alertsSrv)
+	// Taken: the next time it is behind counts from the start.
+	e.s.revision(ctx, alertsSrv, e.revision(t))
+	e.s.revision(ctx, alertsSrv, 0)
+	e.wantSent(t, "behind again", alertsSrv)
 }
 
 // Rules that were there before the revision reach a server whose first sync was

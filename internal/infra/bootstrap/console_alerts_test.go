@@ -1,12 +1,15 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -281,7 +284,7 @@ func TestRuleEditKeepsFiringState(t *testing.T) {
 }
 
 // Connected again, perhaps to another organization: the rules of before go, and
-// so do those without a file, or with one that says nothing. The history stays.
+// so do those without a file. The history stays.
 func TestAnotherServersRulesAreRemoved(t *testing.T) {
 	file := func(in ConsoleInput) string {
 		return filepath.Join(in.Cfg.GetAgentDataDir(), "alerts", "snapshot.json")
@@ -293,7 +296,8 @@ func TestAnotherServersRulesAreRemoved(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
-		"a file that can't be read": func(t *testing.T, in *ConsoleInput) {
+		"another id, and a file that can't be read": func(t *testing.T, in *ConsoleInput) {
+			in.ServerID = dbtest.ID(2)
 			if err := os.WriteFile(file(*in), []byte("{"), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -323,6 +327,57 @@ func TestAnotherServersRulesAreRemoved(t *testing.T) {
 	}
 }
 
+// A file that can't be read says nothing: the rules and their alerts stay, and
+// the file is read again until it does, without the cloud and with one warning.
+func TestUnreadableRulesKeepWhatIsThere(t *testing.T) {
+	first := alertTakeRetry
+	t.Cleanup(func() { alertTakeRetry = first })
+	alertTakeRetry = time.Millisecond
+	in, _ := alertInput(t, dbtest.ID(1))
+	sendRules(t, in, 1, ruleCopy(51, alert.TargetServer, alert.MetricCPU, 90))
+	c := startAlertConsole(t, in)
+	c.cpu(t, 1, 97)
+	c.stop()
+	sendRules(t, in, 2, ruleCopy(52, alert.TargetServer, alert.MetricDisk, 90))
+	file := filepath.Join(in.Cfg.GetAgentDataDir(), "alerts", "snapshot.json")
+	good, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var logs bytes.Buffer
+	in.Log = &logger.Logger{Logger: slog.New(slog.NewTextHandler(writerFunc(func(p []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return logs.Write(p)
+	}), nil))}
+	c = startAlertConsole(t, in)
+	time.Sleep(50 * time.Millisecond) // some more tries
+	if got := c.ruleIDs(t); !slices.Equal(got, []string{dbtest.ID(51)}) {
+		t.Errorf("rules %v, want the ones of before", got)
+	}
+	if a, evs := c.active(t), c.events(t); len(a) != 1 || len(evs) != 1 {
+		t.Errorf("%d active, %d entries, want the alert of before", len(a), len(evs))
+	}
+	if err := os.WriteFile(file, good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the rules of the file", func() bool { return slices.Equal(c.ruleIDs(t), []string{dbtest.ID(52)}) })
+	c.stop()
+	mu.Lock()
+	defer mu.Unlock()
+	if n := strings.Count(logs.String(), "alerts: take the rules"); n != 1 {
+		t.Errorf("%d warnings, want one:\n%s", n, logs.String())
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
 // A copy is older than the file, which is what counts.
 func TestRestoredDatabaseTakesTheRulesAgain(t *testing.T) {
 	in, path := alertInput(t, dbtest.ID(1))
@@ -351,6 +406,12 @@ func TestNoDefaultRulesEver(t *testing.T) {
 	for name, prepare := range map[string]func(t *testing.T, in ConsoleInput){
 		"no file yet":  func(*testing.T, ConsoleInput) {},
 		"an empty set": func(t *testing.T, in ConsoleInput) { sendRules(t, in, 1) },
+		"a file that can't be read": func(t *testing.T, in ConsoleInput) {
+			sendRules(t, in, 1)
+			if err := os.WriteFile(filepath.Join(in.Cfg.GetAgentDataDir(), "alerts", "snapshot.json"), []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			in, path := alertInput(t, dbtest.ID(1))

@@ -157,9 +157,46 @@ describe("TargetAlertsCard", () => {
     expect(within(rows[0]).getByText("Adjusted")).toBeInTheDocument();
     expect(await within(rows[0]).findByText("Firing")).toBeInTheDocument();
     expect(screen.getByText("Managed in Winterflow cloud.")).toBeInTheDocument();
+    // This server can't tell that it is down itself.
+    expect(rows[2]).toHaveTextContent("Down for 5 min");
+    expect(within(rows[2]).getByText("Only Winterflow cloud watches for this.")).toBeInTheDocument();
+    expect(screen.getAllByText("Only Winterflow cloud watches for this.")).toHaveLength(1);
     // The one button opens the section.
     expect(screen.getAllByRole("button")).toHaveLength(1);
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
     expect(api.calls.map((c) => c.path)).not.toContain("/api/v1/alerts/get-channels");
+  });
+
+  it("says nothing of the cloud beside an app's down rule, which is watched here", async () => {
+    connectInstance();
+    fakeAPI({
+      "/api/v1/alerts/get-rules": rules,
+      "/api/v1/alerts/get-overrides": [],
+      "/api/v1/alerts/get-active": [],
+    });
+    renderCard({ appId: "a1" });
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Alert rules for this app" }));
+    expect(await screen.findByTestId("target-rule")).toHaveTextContent(/^Down for 5 min$/);
+  });
+
+  it("shows the rules that the cloud sent while it is open", async () => {
+    connectInstance();
+    const routes: Record<string, unknown> = {
+      "/api/v1/alerts/get-rules": rules,
+      "/api/v1/alerts/get-overrides": [],
+      "/api/v1/alerts/get-active": [],
+    };
+    fakeAPI(routes);
+    renderCard();
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Alert rules for this server" }));
+    expect((await screen.findAllByTestId("target-rule"))[0]).toHaveTextContent("CPU above 90%");
+    await flushPending();
+
+    vi.unstubAllGlobals();
+    fakeAPI({ ...routes, "/api/v1/alerts/get-rules": [{ ...rules[0], threshold: 70 }] });
+    // The list of firing alerts is read again every minute, and now.
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(await screen.findByText(/above 70%/)).toBeInTheDocument();
+    expect(screen.getAllByTestId("target-rule")).toHaveLength(1);
   });
 });

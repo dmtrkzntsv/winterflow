@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"winterflow/internal/domain/command"
@@ -16,11 +17,11 @@ import (
 const (
 	// alertTakeTimeout bounds one write of the rules.
 	alertTakeTimeout = 10 * time.Second
-	// alertTakeRetryMax is the longest wait after a write that failed.
+	// alertTakeRetryMax is the longest wait after a try that failed.
 	alertTakeRetryMax = 10 * time.Minute
 )
 
-// Variables for the tests: the first wait after a write that failed, and the
+// Variables for the tests: the first wait after a try that failed, and the
 // write.
 var (
 	alertTakeRetry    = 30 * time.Second
@@ -48,8 +49,9 @@ func (cloudRules) SeedDefaults(context.Context) (int, error) { return 0, nil }
 // followAlertRules makes the database's alert rules those that the cloud last
 // sent this server, now and after each change, until ctx is done. The database
 // may be a standalone's, a restored copy, or from an earlier connection, so the
-// file counts and not what is there. A write that fails is tried again; the local
-// UI runs meanwhile.
+// file counts and not what is there. While the file can't be read, or the rules
+// can't be stored, the ones that are there stay and it is tried again; the local
+// UI runs meanwhile. Another server's are gone by then (takeOver).
 func followAlertRules(ctx context.Context, repo *alertrepo.Repo, store *alertrules.Store, serverID string, log *logger.Logger) {
 	changed := make(chan struct{}, 1)
 	if store != nil {
@@ -61,23 +63,31 @@ func followAlertRules(ctx context.Context, repo *alertrepo.Repo, store *alertrul
 			}
 		})
 	}
+	first, replace := alertTakeRetry, replaceAlertRules
 	take := func() error {
-		snap := alertRulesFor(store, serverID, log)
 		ctx, cancel := context.WithTimeout(ctx, alertTakeTimeout)
 		defer cancel()
-		return replaceAlertRules(repo, ctx, serverID, snap.Rules, snap.Overrides)
+		snap, err := alertRulesFor(store, serverID)
+		if err != nil {
+			// No default rules come in their place, whatever the server is later.
+			return errors.Join(err, repo.NeverSeed(ctx))
+		}
+		return replace(repo, ctx, serverID, snap.Rules, snap.Overrides)
 	}
 	err := take()
 	guard.Go(ctx, func() {
-		wait := alertTakeRetry
+		wait, said := first, ""
 		for {
 			var again <-chan time.Time
 			if err != nil && ctx.Err() == nil {
-				log.Warn("alerts: store the rules from Winterflow cloud failed; trying again", "error", err, "wait", wait)
+				if err.Error() != said { // not each time
+					said = err.Error()
+					log.Warn("alerts: take the rules from Winterflow cloud failed; those of before stay, and it is tried again", "error", err)
+				}
 				again = time.After(wait)
 				wait = min(wait*2, alertTakeRetryMax)
 			} else {
-				wait = alertTakeRetry
+				wait, said = first, ""
 			}
 			select {
 			case <-ctx.Done():
@@ -90,19 +100,15 @@ func followAlertRules(ctx context.Context, repo *alertrepo.Repo, store *alertrul
 	})
 }
 
-// alertRulesFor reads the rules for serverID; there are none without a file, with
-// one of an earlier connection, or with one that can't be read, which the cloud
-// replaces as soon as it hears of it.
-func alertRulesFor(store *alertrules.Store, serverID string, log *logger.Logger) command.AlertsSyncRequest {
+// alertRulesFor reads the rules for serverID; there are none without a file or
+// with one of an earlier connection.
+func alertRulesFor(store *alertrules.Store, serverID string) (command.AlertsSyncRequest, error) {
 	if store == nil {
-		return command.AlertsSyncRequest{}
+		return command.AlertsSyncRequest{}, nil
 	}
 	snap, ok, err := store.Read()
-	if err != nil {
-		log.Warn("alerts: there are no rules here until Winterflow cloud sends them again", "error", err)
+	if err != nil || !ok || snap.ServerID != serverID {
+		return command.AlertsSyncRequest{}, err
 	}
-	if !ok || snap.ServerID != serverID {
-		return command.AlertsSyncRequest{}
-	}
-	return snap
+	return snap, nil
 }

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	agentruntime "winterflow/internal/app/agent/runtime"
+	"winterflow/internal/domain/alert"
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/infra/bootstrap"
@@ -640,6 +641,26 @@ func TestConsoleUnreadableVariables(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode < 400 || resp.StatusCode == http.StatusUnauthorized || !strings.Contains(string(body), "failed to read the shared variables") {
 		t.Errorf("answer = %d %s", resp.StatusCode, body)
+	}
+}
+
+// The rules the cloud sent are those of the local UI, or it would raise no alert.
+func TestConsoleHasTheCloudsAlertRules(t *testing.T) {
+	e := newConsoleEnv(t, map[string]string{"WEB_TLS": "off"})
+	rule := command.AlertRuleCopy{ID: "00000000-0000-7000-8000-000000000051", TargetKind: alert.TargetServer, Metric: alert.MetricCPU,
+		Threshold: 90, DurationMinutes: 5, Enabled: true, CreatedAt: time.Now()}
+	if _, err := e.rt.AlertRules.Apply(command.AlertsSyncRequest{Revision: 1, ServerID: "srv-1", Rules: []command.AlertRuleCopy{rule}}); err != nil {
+		t.Fatal(err)
+	}
+	e.start()
+	e.waitFor("the local UI", func() bool { return e.current() != nil })
+	rules := e.current().deps.AlertRepository
+	org, err := rules.ServerOrgID(e.ctx, "srv-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := rules.ListRules(e.ctx, org); err != nil || len(got) != 1 || got[0].ID != rule.ID {
+		t.Errorf("rules %+v, %v, want the cloud's", got, err)
 	}
 }
 

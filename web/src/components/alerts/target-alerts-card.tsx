@@ -19,7 +19,7 @@ import {
   type Rule,
   type TargetKind,
 } from "@/lib/alerts";
-import { RULES_IN_CLOUD, useInstance } from "@/lib/instance";
+import { CLOUD_WATCHES, RULES_IN_CLOUD, useInstance } from "@/lib/instance";
 import { settingsPath } from "@/lib/routes";
 import type { StatusInfo } from "@/lib/status";
 import { cn } from "@/lib/utils";
@@ -85,7 +85,10 @@ function TargetRules({
   targetLabel: string;
   readOnly: boolean;
 }) {
-  const { data: active } = useActiveAlerts(serverId, appId || null);
+  const { data: active, updatedAt } = useActiveAlerts(serverId, appId || null);
+  // Nothing here changes a cloud's rules, and nothing says that they changed:
+  // they are read again with the firing alerts, each minute while it is open.
+  const cloudRead = readOnly ? updatedAt : null;
   const firing = new Set(active.filter((a) => a.app_id === appId).map((a) => a.rule_id));
   const [rules, setRules] = useState<Rule[]>([]);
   const [overrides, setOverrides] = useState<Override[]>([]);
@@ -119,7 +122,7 @@ function TargetRules({
     return () => {
       current = false;
     };
-  }, [serverId, appId, kind, readOnly, version]);
+  }, [serverId, appId, kind, readOnly, cloudRead, version]);
 
   return (
     <div className="space-y-2">
@@ -141,6 +144,9 @@ function TargetRules({
                 ) : (
                   <span className="font-medium">Down for {eff.duration_minutes} min</span>
                 )}
+                {readOnly && kind === "server" && !hasThreshold(r.metric) && eff.enabled ? (
+                  <span className="block text-xs whitespace-normal text-muted-foreground">{CLOUD_WATCHES}</span>
+                ) : null}
               </span>
               {firing.has(r.id) ? <StatusPill status={FIRING} /> : null}
               {o ? <Badge variant="secondary">{o.disabled ? "Off here" : "Adjusted"}</Badge> : null}

@@ -698,7 +698,9 @@ STUB
     printf '#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo x86_64;; esac\n' > "$bin/uname"
     printf '#!/bin/sh\n[ "$1" = -I ] && cat "$T/ips" 2>/dev/null || echo testhost\n' > "$bin/hostname"
     printf '#!/bin/sh\nshift 3\nexec "$@"\n' > "$bin/runuser"
-    for c in sleep sync journalctl; do printf '#!/bin/sh\nexit 0\n' > "$bin/$c"; done
+    for c in sleep journalctl; do printf '#!/bin/sh\nexit 0\n' > "$bin/$c"; done
+    # What was synced, and whether the old service was still there.
+    printf '#!/bin/sh\nfor f in "$@"; do [ -e "$f" ] && [ -e "$SYSTEMD_DIR/winterflow-agent.service" ] && echo "$f" >> "$T/synced"; done\nexit 0\n' > "$bin/sync"
     chmod +x "$bin"/*
     # The programs: this release's winterflow, and the agent of an earlier one.
     cat > "$mv_tmp/new" <<'STUB'
@@ -941,6 +943,25 @@ CASES
     for l in "ExecStart=$prog/winterflow-agent" "EnvironmentFile=-/etc/winterflow/agent.env"; do
         seed; mkdir "$d"; printf '[Service]\n# winterflow-agent\n%s\n' "$l" > "$d/x.conf"; BEFORE="$(tree)"; move; refused "drop-in with ${l%%=*}" "$d/x.conf"
     done
+    seed; mkdir "$d"; echo swap > "$d/.override.conf.swp"; move; moved "drop-in folder with a hidden file only: moved"
+    [ ! -e "$units/winterflow.service.d" ] && pass "drop-in folder with a hidden file only: none made" || fail "drop-in folder with a hidden file only: none made" "$(ls -A "$units/winterflow.service.d")"
+    # A power cut: what is under a drop-in's name is whole, and on the disk
+    # before the old one goes.
+    zap synced; seed; mkdir "$d"; printf '[Service]\nReadWritePaths=/srv\n' > "$d/paths.conf"; was="$(cat "$d/paths.conf")"; move
+    for f in "$units/winterflow.service.d/paths.conf" "$units/winterflow.service.d" "$units"; do
+        grep -qxF "$f" "$mv_tmp/synced" && pass "drop-in: ${f##*/} synced before the old goes" || fail "drop-in: ${f##*/} synced before the old goes" "$(cat "$mv_tmp/synced")"
+    done
+    seed; mkdir "$d"; echo "$was" > "$d/paths.conf"
+    cat > "$bin/cp" <<STUB
+#!/bin/bash
+case "\${@: -1}" in */winterflow.service.d/*) echo '[Serv' > "\${@: -1}"; kill -KILL "\$(cat "\$T/pid")"; exit 1 ;; esac
+exec $(command -v cp) "\$@"
+STUB
+    chmod +x "$bin/cp"; move; zap bin/cp
+    [ "$M_STATUS" = 137 ] && [ -e "$units/winterflow.service.d" ] && pass "drop-in: cut while it is copied" || fail "drop-in: cut while it is copied" "$M_STATUS $M_OUT"
+    move; moved "drop-in: cut while it is copied, rerun"
+    check "drop-in: cut while it is copied, rerun: whole and alone" "$(cd "$units/winterflow.service.d" 2>/dev/null && ls -A && cat paths.conf)" "paths.conf
+$was"
     seed; mkdir "$d" "$units/winterflow.service.d"; echo '[Service]' > "$d/x.conf"; echo '[Unit]' > "$units/winterflow.service.d/x.conf"; BEFORE="$(tree)"; move; refused "another drop-in of that name" "differs"
     seed; mkdir "$units/winterflow.service.d"; echo '[Unit]' > "$units/winterflow.service.d/y.conf"; BEFORE="$(tree)"; move; refused "a drop-in of winterflow alone" "y.conf"
     seed; mkdir -p "$R/etc/systemd/system.control/winterflow-agent.service.d"; echo '[Service]' > "$R/etc/systemd/system.control/winterflow-agent.service.d/50-MemoryMax.conf"; BEFORE="$(tree)"; move; refused "a drop-in elsewhere" "system.control"
@@ -1297,7 +1318,56 @@ CASES
         esac
         for a in "" --reenroll; do BEFORE="$(tree)"; wf --binary "$mv_tmp/new" $a; refused "settings file gone, $what $a" "winterflow.env"; done
     done
-    clear_root; new_unit; : > "$etc/winterflow.env"; put_certs cloud "$lib/certs"; echo '{}' > "$lib/hub.json"; BEFORE="$(tree)"; wf --binary "$mv_tmp/new"; refused "settings file empty" "winterflow.env"
+    # An empty or cut settings file is as good as none, whatever hub.json says.
+    # lost_seed NAME DATA CERTS: such a server, connected and running.
+    lost_seed() {
+        clear_root; zap "$rl/certs"; f="$etc/winterflow.env"; [ "$1" = winterflow ] || f="$etc/agent.env"
+        printf '[Service]\nUser=%s\nEnvironmentFile=%s\nExecStart=%s serve\n' "$me" "$f" "$prog/$1" > "$units/$1.service"; echo 1 > "$sd/active/$1"; : > "$sd/enabled/$1"
+        put_certs cloud "$lib/$3"; mkdir -p "$lib/$2"; echo '{}' > "$lib/$2/hub.json"; echo keys > "$lib/$2/recovery-keys.json"; was="$(cat "$lib/$3/agent.crt")"
+    }
+    kept_it() {
+        [ "$M_STATUS" = 0 ] && [ "$(state)" = "$on_new" ] && [ "$(cat "$lib/$3/agent.crt")" = "$was" ] && [ -f "$lib/$2/recovery-keys.json" ] && ! grep -q "new connect" <<<"$M_CALLS" \
+            && [ "$(realpath -m "$(sed -n 's/^AGENT_DATA_DIR=//p' "$etc/winterflow.env" | tail -n 1)") $(realpath -m "$(sed -n 's/^HUB_CERT_DIR=//p' "$etc/winterflow.env" | tail -n 1)")" = "$(realpath -m "$lib/$2") $lib/$3" ] \
+            && pass "$1" || fail "$1" "$M_STATUS $(state) $(cat "$etc/winterflow.env") $(tail -n 5 <<<"$M_OUT")"
+    }
+    for name in winterflow winterflow-agent; do for dirs in "data data/hub-certs" ". certs"; do
+        read -r a c <<<"$dirs"; d="$lib/$a"; [ "$a" != . ] || d="$lib"
+        for how in empty comment no-certs cut-data cut-certs data-last; do
+            lost_seed "$name" "$a" "$c"
+            case "$how" in
+                empty)     : > "$f" ;;
+                comment)   printf '# WinterFlow conf' > "$f" ;;
+                no-certs)  printf 'LOG_LEVEL=debug\nAGENT_DATA_DIR=%s\nHUB_CERT_' "$d" > "$f" ;;
+                cut-data)  printf 'LOG_LEVEL=debug\nAGENT_DATA_DIR=%s' "${d%??}" > "$f" ;;
+                cut-certs) printf 'AGENT_DATA_DIR=%s\nHUB_CERT_DIR=%s' "$d" "$lib/${c%??}" > "$f" ;;
+                data-last) printf 'CLOUD_CONNECTED=true\nHUB_CERT_DIR=%s\nAGENT_DATA_DIR=%s' "$lib/$c" "${d%??}" > "$f" ;;
+            esac
+            wf --binary "$mv_tmp/new"; kept_it "settings $how, $name in $c: keeps its folders and connection" "$a" "$c"
+        done
+        lost_seed "$name" "$a" "$c"; : > "$f"; put_certs cloud "$lib/own"
+        BEFORE="$(tree)"; wf --binary "$mv_tmp/new"; refused "settings empty, $name in $c and a second certificate" "${f##*/}"
+        rm -r "${lib:?}/own"; BEFORE="$(tree)"; wf --binary "$mv_tmp/old" --version v0.1.1; refused "settings empty, $name in $c, an older release" "${f##*/}"
+    done; done
+    # A disk that isn't mounted is not a cut file, whatever else is there.
+    for lines in "AGENT_DATA_DIR=$R/disk/data" "AGENT_DATA_DIR=$lib/data|HUB_CERT_DIR=$R/disk/certs"; do
+        lost_seed winterflow data data/hub-certs; { tr '|' '\n' <<<"$lines"; echo CLOUD_CONNECTED=true; } > "$f"
+        BEFORE="$(tree)"; wf --binary "$mv_tmp/new"; refused "settings name a missing disk: ${lines##*/}" "isn't there"
+    done
+    # Not lost: every release's own settings, and folders left to their default.
+    for lines in "AGENT_DATA_DIR=$lib/data|HUB_CERT_DIR=$lib/data/hub-certs" "AGENT_DATA_DIR=data|HUB_CERT_DIR=data/hub-certs" "HUB_CERT_DIR=$lib/data/hub-certs" \
+        "AGENT_DATA_DIR=$lib|HUB_CERT_DIR=$lib/certs" "AGENT_DATA_DIR=$lib" "AGENT_DATA_DIR=$lib/data" "LOG_LEVEL=info"; do
+        a=data; c=certs; case "$lines" in *hub-certs*) c=data/hub-certs ;; "AGENT_DATA_DIR=$lib|"*|"AGENT_DATA_DIR=$lib") a=. ;; esac
+        what="${lines//"$lib"/LIB}"
+        for stray in 0 1; do
+            # Settings an earlier connection left behind say nothing about it.
+            lost_seed winterflow "$a" "$c"
+            { tr '|' '\n' <<<"$lines"; echo CLOUD_CONNECTED=true; } > "$f"; cp "$f" "$mv_tmp/was.env"
+            [ "$stray" = 0 ] || cp "$f" "$f.old-20270101T000000Z"
+            wf --binary "$mv_tmp/new"
+            if grep -q "is empty or cut" <<<"$M_OUT" || grep -vxFf "$f" "$mv_tmp/was.env" | grep -q .; then fail "not lost: $what ($stray)" "$(cat "$f") $M_OUT"; fi
+            case "$what" in *'=data|'*) [ "$M_STATUS" = 0 ] && [ "$(state)" = "$on_new" ] && pass "not lost: $what ($stray)" || fail "not lost: $what ($stray)" "$M_STATUS $M_OUT" ;; *) kept_it "not lost: $what ($stray)" "$a" "$c" ;; esac
+        done
+    done
     seed; mkdir "$units/apps.service.d"; printf '[Service]\nExecStart=/opt/x/x\n' > "$units/apps.service"; printf '[Service]\nWorkingDirectory=%s\n' "$lib" > "$units/apps.service.d/x.conf"; BEFORE="$(tree)"; wf --purge; refused "--purge beside a service with a drop-in" "apps.service"
     # A control plane has folders and users of its own, with similar names.
     seed; printf '[Service]\nUser=winterflow-api\nEnvironmentFile=%s/control-plane-api.env\nWorkingDirectory=%s-control/api\nExecStart=%s/winterflow-api\n# %s\n' "$etc" "$lib" "$prog" "$lib" > "$units/winterflow-api.service"; echo S=1 > "$etc/control-plane-api.env"; wf --purge

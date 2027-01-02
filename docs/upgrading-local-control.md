@@ -93,8 +93,8 @@ It changes nothing in these cases, and the message says what to do:
 - **The machine has a standalone Winterflow.** `install-agent.sh` doesn't
   replace it, and `install.sh` doesn't replace a connected server.
 - **A backup is being restored.** Run the installer again when that is done.
-- **The settings file of a connected server is missing or empty** and it isn't
-  certain where its files are. Put the file back.
+- **The settings file of a connected server is missing, empty or cut** and it
+  isn't certain where its files are. Put the file back.
 - **A drop-in names the old program or settings file**, or comes from somewhere
   other than `/etc/systemd/system`. Change or remove it.
 - **A folder from the settings isn't there**, for example because its disk is

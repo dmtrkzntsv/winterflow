@@ -116,6 +116,8 @@ UNCLAIMED_KEY="${CONFIG_DIR}/agent.key.unclaimed"
 # The unit's working directory. The server's data and certificate are in
 # AGENT_DIR and CERT_DIR, which an existing settings file may have elsewhere.
 DATA_DIR="${INSTALL_ROOT}/var/lib/winterflow"
+# 1: the settings are lost, and the folders are those found_folders found.
+FOUND=0
 AGENT_DIR="$DATA_DIR"
 CERT_DIR="${DATA_DIR}/certs"
 SYSTEMD_DIR="${INSTALL_ROOT}/etc/systemd/system"
@@ -1125,17 +1127,17 @@ install_kind() {
 
 use_folders() {
     # use_folders ENV_FILE: where that server keeps its data and certificate.
-    [ -f "$1" ] || return 0
+    # Folders that were found stay: that file doesn't name them.
+    [ -f "$1" ] && [ "$FOUND" -eq 0 ] || return 0
     AGENT_DIR="$(env_path "$1" AGENT_DATA_DIR data)"
     CERT_DIR="$(env_path "$1" HUB_CERT_DIR "${DATA_DIR}/certs")"
 }
 
 found_folders() {
-    # Sets AGENT_DIR and CERT_DIR for a server whose settings file is gone,
-    # from where its certificate and hub.json are: this script's folders, or
+    # Sets AGENT_DIR and CERT_DIR for a server whose settings are lost, from
+    # where its certificate and hub.json are: this script's folders, or
     # those of a standalone that was connected. Fails when that isn't certain.
     local f dir hits=0 a="" c=""
-    [ ! -e "$(env_of winterflow)" ] || return 1
     for dir in "$DATA_DIR" "${DATA_DIR}/data"; do
         f="${dir}/certs"; [ "$dir" = "$DATA_DIR" ] || f="${dir}/hub-certs"
         if [ -f "${dir}/hub.json" ] && [ -f "${f}/agent.key" ] && [ -f "${f}/agent.crt" ] && ! self_made "${f}/agent.crt"; then
@@ -1147,18 +1149,53 @@ found_folders() {
 }
 
 traces_outside() {
-    # traces_outside FOLDER FOLDER: whether there are traces anywhere else.
+    # traces_outside FOLDER FOLDER [files]: whether there are traces anywhere
+    # else, but what the settings file itself says; with "files", only among
+    # the server's own files, not in what is under /etc.
     local f
     while IFS= read -r f; do
+        case "$f" in "$(env_of winterflow) ("*) continue ;; "${INSTALL_ROOT}/etc/"*) [ "${3:-}" != files ] || continue ;; esac
         case "${f%/*}" in ''|"$1"|"$2") ;; *) return 0 ;; esac
     done <<<"$(connection_traces "$(env_of winterflow)")"
     return 1
+}
+
+settings_cut() {
+    # settings_cut FILE: whether a server's settings file was emptied or cut:
+    # its files are not all in the folders that it names, or leaves to their
+    # default. Files of an earlier connection elsewhere don't count when both
+    # folders are named and the server is there.
+    local a c dir
+    a="$(env_path "$1" AGENT_DATA_DIR data)"; c="$(env_path "$1" HUB_CERT_DIR "${DATA_DIR}/certs")"
+    traces_outside "${a%/}" "${c%/}" files || return 1
+    # A folder elsewhere that isn't there may be a disk that is not mounted:
+    # check_folders says so. A piece of the usual path is a cut one.
+    for dir in "$a" "$c"; do
+        case "${DATA_DIR}/" in "$dir"*) continue ;; esac
+        case "$dir/" in "${DATA_DIR}/"*) ;; *) [ -d "$dir" ] || return 1 ;; esac
+    done
+    [ -z "$(env_file_value "$1" AGENT_DATA_DIR)" ] || [ -z "$(env_file_value "$1" HUB_CERT_DIR)" ] && return 0
+    { [ ! -f "${c}/agent.crt" ] && [ ! -f "${c}/agent.key" ]; } \
+        || { [ ! -f "${a}/hub.json" ] && [ -z "$(env_file_value "$1" HUB_HOST)" ]; }
 }
 
 refuse_lost_settings() {
     # A server whose settings are lost has its apps and certificate where they
     # said. On other folders this run would connect a new server without them.
     local env found
+    env="$(env_of winterflow)"
+    case "$KIND_NEW,$KIND_OLD" in standalone,*) return 0 ;; none,agent) env="$(env_of winterflow-agent)" ;; esac
+    # With both installed, refuse_others compares their folders.
+    if [ -f "$env" ] && { [ "$KIND_NEW" = none ] || [ "$KIND_OLD" = none ]; } && settings_cut "$env"; then
+        if found_folders; then
+            FOUND=1
+            log "${env} is empty or cut; this server's files are in ${AGENT_DIR} and ${CERT_DIR}"
+            [ "$KIND_NEW" = none ] || KIND_NEW=agent
+            return 0
+        fi
+        found="$(connection_traces "$(env_of winterflow)")"
+        die "${env} is empty or cut: it doesn't name the folders with this server's files (found: $(some_of "$found")). Nothing was changed. Put that file back as it was, with AGENT_DATA_DIR and HUB_CERT_DIR in it, and rerun."
+    fi
     env="$(env_of winterflow)"
     case "$KIND_NEW" in none|unsure) ;; *) return 0 ;; esac
     if [ "$KIND_OLD" = none ] && [ ! -e "$env" ]; then
@@ -1630,8 +1667,12 @@ write_env_file() {
 edit_env_file() {
     # edit_env_file REPLACED LINES -> the new settings file.
     if [ -f "$ENV_FILE" ]; then
+        [ "$FOUND" -eq 0 ] || set -- "${1}|AGENT_DATA_DIR|HUB_CERT_DIR" "$2"
         sed -E "/^[[:space:]]*(${1})[[:space:]]*=/d" "$ENV_FILE" || return 1
         end_line "$ENV_FILE"
+        # The service has no default for its certificate's folder.
+        if [ "$FOUND" -eq 1 ] || [ -z "$(env_file_value "$ENV_FILE" AGENT_DATA_DIR)" ]; then env_folder_line AGENT_DATA_DIR "$AGENT_DIR" || return 1; fi
+        if [ "$FOUND" -eq 1 ] || [ -z "$(env_file_value "$ENV_FILE" HUB_CERT_DIR)" ]; then env_folder_line HUB_CERT_DIR "$CERT_DIR" || return 1; fi
         echo "CLOUD_CONNECTED=true" || return 1
         if [ "$LAYOUT" = new ] && [ -z "$(env_file_value "$ENV_FILE" DATABASE_URL)" ]; then render_database_line || return 1; fi
     else
@@ -1658,6 +1699,7 @@ moved_env_file() {
         | while IFS= read -r line || [ -n "$line" ]; do
             for key in AGENT_DATA_DIR HUB_CERT_DIR; do
                 [[ "$line" =~ ^[[:space:]]*${key}[[:space:]]*= ]] || continue
+                [ "$FOUND" -eq 0 ] || continue 2
                 value="${line#*=}"; value="${value#"${value%%[![:space:]]*}"}"
                 case "$value" in /*|\"/*|\'/*) ;; *) continue 2 ;; esac
             done
@@ -1667,7 +1709,7 @@ moved_env_file() {
     for key in AGENT_DATA_DIR HUB_CERT_DIR; do
         folder="$AGENT_DIR"; [ "$key" = AGENT_DATA_DIR ] || folder="$CERT_DIR"
         # The last line is the one that counts.
-        value="$(env_file_value "$1" "$key")"
+        value=""; [ "$FOUND" -eq 1 ] || value="$(env_file_value "$1" "$key")"
         case "$value" in /*|\"/*|\'/*) ;; *) env_folder_line "$key" "$folder" || return 1 ;; esac
     done
     [ "$LAYOUT" = new ] || return 0
@@ -1745,7 +1787,7 @@ stage_move() {
     # Puts the new names' files beside the old ones. The old service doesn't
     # notice, and until the new one is enabled a restart of the machine starts
     # the old one.
-    local old_env old_d tmp f full="Nothing of ${FROM} was changed"
+    local old_env old_d new_d="${UNIT_FILE}.d" tmp f copied=() full="Nothing of ${FROM} was changed"
     old_env="$(env_of "$FROM")"; old_d="$(unit_of "$FROM").d"
     MOVE=staged
     [ ! -L "$old_env" ] || log "${old_env} is a link: its content goes into ${ENV_FILE}, and the file it names stays"
@@ -1754,17 +1796,24 @@ stage_move() {
         rm -f "$tmp"
         die "could not write ${ENV_FILE}. ${full}"
     fi
-    if [ -n "$(ls -A "$old_d" 2>/dev/null)" ]; then
-        log "Carrying over the drop-ins in ${old_d}"
-        mkdir -p "${UNIT_FILE}.d" || die "could not make ${UNIT_FILE}.d. ${full}"
-        for f in "$old_d"/*; do
-            cp -pL "$f" "${UNIT_FILE}.d/${f##*/}" || die "could not copy ${f}. ${full}"
-        done
-    fi
+    # What a run that was cut short was copying.
+    rm -f "$new_d"/.winterflow.[0-9]*.??????
+    for f in "$old_d"/*; do
+        [ -e "$f" ] || continue
+        if [ "${#copied[@]}" -eq 0 ]; then
+            log "Carrying over the drop-ins in ${old_d}"
+            mkdir -p "$new_d" || die "could not make ${new_d}. ${full}"
+            copied=("$new_d" "$SYSTEMD_DIR")
+        fi
+        # In one step: a rerun refuses a drop-in that differs from the old one.
+        tmp="$(mktemp "${new_d}/.winterflow.$$.XXXXXX")" && cp -pL "$f" "$tmp" && { sync "$tmp" 2>/dev/null || sync; } && mv -fT "$tmp" "${new_d}/${f##*/}" \
+            || die "could not copy ${f}. ${full}"
+        copied+=("${new_d}/${f##*/}")
+    done
     put_program "$BINARY_SRC" "$BINARY_DEST" || die "could not write ${BINARY_DEST}. ${full}"
     place_unit || die "could not write ${UNIT_FILE}. ${full}"
     # A power cut must not leave empty files where whole ones are expected.
-    sync "$ENV_FILE" "$BINARY_DEST" "$UNIT_FILE" 2>/dev/null || sync
+    sync "$ENV_FILE" "$BINARY_DEST" "$UNIT_FILE" ${copied[@]+"${copied[@]}"} 2>/dev/null || sync
     systemctl daemon-reload || die "systemctl daemon-reload failed. ${full}"
 }
 
@@ -1856,6 +1905,7 @@ undo_move() {
     rm -f "$UNIT_FILE" "$ENV_FILE"
     [ -z "$ENV_BACKUP" ] || rm -f "$ENV_BACKUP"
     for f in "$(unit_of "$FROM").d"/*; do rm -f "${UNIT_FILE}.d/${f##*/}"; done
+    rm -f "${UNIT_FILE}.d"/.winterflow.[0-9]*.??????
     rmdir "${UNIT_FILE}.d" 2>/dev/null
     rm -f "$BINARY_DEST"
     [ "$LAYOUT" = new ] || put_link
@@ -2206,7 +2256,7 @@ uninstall() {
     [ "$PURGE" -eq 0 ] || [ -z "$foreign" ] \
         || die "the service ${foreign} was not written by this installer, and may keep its data in the same folders: --purge could delete its database, keys and apps. Nothing was changed. Use --uninstall, which removes ${ours} and keeps all files, or remove ${foreign} first with what installed it (ship, for one)."
     for n in $ours; do use_folders "$(env_of "$n")"; done
-    if [ "$ours" = winterflow ]; then found_folders || true; fi
+    if [ "$ours" = winterflow ] && [ ! -e "$(env_of winterflow)" ]; then found_folders || true; fi
     if [ "$USER_EXPLICIT" -eq 0 ]; then
         for n in $ours; do
             kept="$(installed_user "$n" "$(unit_of "$n")")"
@@ -2357,7 +2407,7 @@ print_plan() {
     if [ -n "$FROM" ]; then
         echo
         echo "### move from ${FROM} to ${SERVICE_NAME}"
-        echo "1. the files above are written beside those of ${FROM}$([ -z "$(ls -A "$(unit_of "$FROM").d" 2>/dev/null)" ] || echo ", and its drop-ins are copied")"
+        echo "1. the files above are written beside those of ${FROM}$([ -z "$(ls "$(unit_of "$FROM").d" 2>/dev/null)" ] || echo ", and its drop-ins are copied")"
         echo "2. ${FROM} is stopped"
         echo "3. ${SERVICE_NAME} is started, and has to stay up$([ "$LAYOUT" = old ] || echo " and answer on its web UI's port")"
         echo "4. ${SERVICE_NAME} is enabled and ${FROM} disabled; $(unit_of "$FROM") and $(env_of "$FROM") are removed"
@@ -2433,6 +2483,9 @@ plan_install() {
     if [ "$LAYOUT" = new ]; then this="$KIND_OLD"; else this="$KIND_NEW"; fi
     if [ "$this" = agent ]; then OTHER_THERE=1; fi
     use_folders "$(env_of "${FROM:-$SERVICE_NAME}")"
+    # An older release finds its hub by the settings only.
+    [ "$FOUND" -eq 0 ] || [ "$LAYOUT" = new ] \
+        || die "$(env_of "${FROM:-$SERVICE_NAME}") is empty or cut, and this older release can't do without what it said. Nothing was changed. Put that file back as it was, or install a newer release."
     [ -z "$FROM" ] || check_move
     check_folders
     keep_user "${FROM:-$SERVICE_NAME}"

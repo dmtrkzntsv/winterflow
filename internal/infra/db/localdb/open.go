@@ -221,6 +221,10 @@ func open(ctx context.Context, path string, o Options, copied bool) (_ *db.DB, e
 			_ = conn.Close()
 		}
 	}()
+	// It is in use again, so what a crash left set aside of it is not its own.
+	if err := remove(moving(path)); err != nil {
+		o.Log.Warn("The mark of a database that was being set aside can't be removed.", "error", err)
+	}
 	old, err := migrated(ctx, conn)
 	if err != nil {
 		return nil, err
@@ -244,10 +248,6 @@ func open(ctx context.Context, path string, o Options, copied bool) (_ *db.DB, e
 	d, err := db.Migrated(ctx, o.Log, conn, backend.SQLite)
 	if err != nil {
 		return nil, err
-	}
-	// It is in use again, so what a crash left set aside of it is not its own.
-	if err := remove(moving(path)); err != nil {
-		o.Log.Warn("The mark of a database that was being set aside can't be removed.", "error", err)
 	}
 	if err := remove(copiedMark(path)); err != nil {
 		o.Log.Warn("The mark of the copy made before an update can't be removed.", "error", err)

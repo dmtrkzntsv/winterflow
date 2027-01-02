@@ -599,6 +599,21 @@ func TestSetAsideStartsAnewOnceTheDatabaseWasUsed(t *testing.T) {
 	noFile(t, path+".setting-aside")
 }
 
+// The database is in use as soon as it is open, also when its update fails.
+func TestSetAsideStartsAnewAfterAFailedUpdate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.sqlite")
+	oldSchema(t, path, "x")
+	c, err := sqlite.Open(context.Background(), sqlite.Scheme+path)
+	ok(t, err)
+	exec(t, c, `CREATE TRIGGER no BEFORE INSERT ON schema_migrations BEGIN SELECT RAISE(ABORT, 'no'); END`)
+	ok(t, c.Close())
+	ok(t, os.WriteFile(path+".setting-aside", []byte("x.sqlite.replaced-17"), 0o600))
+	if _, err := Open(context.Background(), path, connected("")); err == nil {
+		t.Fatal("it was updated")
+	}
+	noFile(t, path+".setting-aside")
+}
+
 func TestSoundCopy(t *testing.T) {
 	path := withCopies(t, t.TempDir())
 	want := func(when string, sound bool) {

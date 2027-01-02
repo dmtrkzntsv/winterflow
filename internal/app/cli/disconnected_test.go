@@ -278,8 +278,12 @@ func (l *leftServer) isStandalone() {
 	if status, body, _ := l.call("GET", "/api/v1/server/get-public-key?server_id=srv-1", "", session); status != 200 || !strings.Contains(body, l.publicKey()) {
 		t.Errorf("public key: %d %s", status, body)
 	}
-	if status, body, _ := l.call("GET", "/api/v1/org/list-shared-variables", "", session); status == 200 && !strings.Contains(body, "PASS") {
-		t.Errorf("shared variables: %s", body)
+	if status, body, _ := l.call("GET", "/api/v1/org/list-shared-variables", "", session); status != 200 || !strings.Contains(body, "PASS") {
+		t.Errorf("shared variables: %d %s", status, body)
+	}
+	// It couldn't be added again.
+	if status, body, _ := l.call("POST", "/api/v1/server/delete-server", `{"server_id":"srv-1"}`, session); status != http.StatusConflict {
+		t.Errorf("deleting the server: %d %s", status, body)
 	}
 	for _, table := range []string{"users", "organizations", "servers"} {
 		if n := recorded(t, l.db(), table); n != 1 {

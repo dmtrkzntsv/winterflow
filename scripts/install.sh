@@ -786,9 +786,13 @@ put_program() {
 # certificate is one it made itself. Installers only update its program.
 env_disconnected() {
     # env_disconnected FILE: whether the server with that env file is one, as
-    # the service decides it. Also without the file: its data may be there.
+    # the service decides it. Without the file: whether the data of one is in a
+    # folder where an installer puts it.
     local f
     f="$(env_path "$1" AGENT_DATA_DIR data)/disconnected.json"
+    if [ -e "$f" ] || [ -L "$f" ]; then return 0; fi
+    [ ! -f "$1" ] || return 1
+    f="${DATA_DIR}/disconnected.json"
     [ -e "$f" ] || [ -L "$f" ]
 }
 
@@ -799,7 +803,7 @@ update_disconnected() {
     local data kept owner made=0 tmp
     data="$(env_path "$ENV_FILE" AGENT_DATA_DIR data)"
     log "This server was disconnected from Winterflow cloud: only its program is updated"
-    [ -f "$ENV_FILE" ] || die "${ENV_FILE} is missing, and the server in ${data} was disconnected from Winterflow cloud with its settings in that file. Nothing was changed. Put it back and rerun, or move ${data} away to install a new server."
+    [ -f "$ENV_FILE" ] || die "${ENV_FILE} is missing, and the server in ${DATA_DIR} was disconnected from Winterflow cloud. Nothing was changed. Put its settings file back and rerun, or move ${DATA_DIR} away to install a new server."
     if [ -e "$UNIT_FILE" ] || [ -L "$UNIT_FILE" ]; then
         [ "$(unit_program "$UNIT_FILE")" = "$BINARY_DEST" ] \
             || die "the service ${SERVICE_NAME} (${UNIT_FILE}) was not written by this installer: it starts $(unit_program "$UNIT_FILE"). Nothing was changed. Update it with what installed it (ship, for one)."

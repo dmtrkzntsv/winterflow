@@ -91,6 +91,10 @@ func (sqliteQuerier) InsertOrganizationUser(ctx context.Context, db backend.DBTX
 	return sqlitegen.New(db).InsertOrganizationUser(ctx, p)
 }
 
+func (sqliteQuerier) GetServerOrganizationID(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
+	return sqlitegen.New(db).GetServerOrganizationID(ctx, serverID)
+}
+
 func (sqliteQuerier) GetPrimaryOrganizationID(ctx context.Context, db backend.DBTX, userID string) (string, error) {
 	return sqlitegen.New(db).GetPrimaryOrganizationID(ctx, userID)
 }

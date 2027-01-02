@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -17,6 +18,7 @@ import (
 	agentruntime "winterflow/internal/app/agent/runtime"
 	"winterflow/internal/app/web"
 	"winterflow/internal/infra/bootstrap"
+	"winterflow/internal/infra/serverstate"
 	"winterflow/internal/infra/transport/bus"
 	grpcagent "winterflow/internal/infra/transport/grpc/agent"
 	"winterflow/internal/infra/transport/grpc/proto"
@@ -40,56 +42,135 @@ func serve(p Program, args []string, stderr io.Writer) int {
 	}
 
 	given := settingsGiven()
+	env := os.Environ()
 	loaded, err := loadEnv(p, *envFile)
 	log := logger.NewLogger(logger.LoggerConfiguration{
 		LogLevel: os.Getenv("LOG_LEVEL"),
 		Service:  p.Name,
 	})
-	switch {
-	case err == nil:
-	case *envFile != "":
-		log.Error("failed to load env file", "file", *envFile, "error", err)
-		return 1
-	case p == Agent || errors.Is(err, fs.ErrNotExist):
-		log.Info(none)
-	case given && loaded != ownEnvFile:
-		// The units of install.sh and ship have systemd load that file.
-		log.Warn("The settings file can't be read, so the settings systemd loaded are used.", "error", err)
-	default:
-		// The file may say that this server is connected to the cloud. With
-		// the defaults instead, anybody could claim it. That holds under
-		// systemd too for ./.env, which the units don't load.
-		log.Error("The settings file can't be read, so Winterflow doesn't start. Fix it, or name another one with -env-file.", "error", err)
-		return 1
+	usable := func() bool {
+		switch {
+		case err == nil:
+		case *envFile != "":
+			log.Error("failed to load env file", "file", *envFile, "error", err)
+			return false
+		case p == Agent || errors.Is(err, fs.ErrNotExist):
+			log.Info(none)
+		case given && loaded != ownEnvFile:
+			// The units of install.sh and ship have systemd load that file.
+			log.Warn("The settings file can't be read, so the settings systemd loaded are used.", "error", err)
+		default:
+			// The file may say that this server is connected to the cloud. With
+			// the defaults instead, anybody could claim it. That holds under
+			// systemd too for ./.env, which the units don't load.
+			log.Error("The settings file can't be read, so Winterflow doesn't start. Fix it, or name another one with -env-file.", "error", err)
+			return false
+		}
+		return true
 	}
-	if err != nil {
-		loaded = "" // it was only looked for
+	if !usable() {
+		return 1
 	}
 	log.Info("Service starting", "pid", os.Getpid(), "version", version.GetVersion())
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	// What this server is, a running connect may be changing. So that is decided
+	// under the lock, which connect has until the settings are written, and from
+	// what they say then.
+	before, _ := connected(p, config.NewServerConfig("standalone"))
+	beforeLock()
+	dataDir := config.NewServerConfig("standalone").GetAgentDataDir()
+	release, lockErr := serverstate.Lock(dataDir)
+	defer func() { release() }()
+	if release == nil {
+		release = func() {}
+	}
+	if running := (serverstate.ErrRunning{}); errors.As(lockErr, &running) {
+		log.Error("Winterflow doesn't start: another process runs this server, or is connecting it. End that one, or wait for it.", "data_dir", dataDir, "pid", running.PID)
+		return 1
+	}
+	restoreEnv(env)
+	loaded, err = loadEnv(p, *envFile)
+	if err != nil && !usable() {
+		return 1
+	}
+	if err != nil {
+		loaded = "" // it was only looked for
+	}
+	if now := config.NewServerConfig("standalone").GetAgentDataDir(); now != dataDir {
+		log.Error("The settings name another data folder than a moment ago. Start Winterflow again.", "was", dataDir, "is", now)
+		return 1
+	}
+
 	cfg, err := newConfig(p)
 	if err != nil {
 		log.Error("Whether this server is connected to Winterflow cloud can't be checked, so Winterflow doesn't start.", "error", err)
 		return 1
 	}
-	switch {
-	case cfg.IsConnected():
-		return runConnected(ctx, cfg, recoveryCommand(p, *envFile, loaded, given), log)
-	case web.ReportWebEnv(cfg, log).Port == 0:
-		runWithoutWeb(ctx, cfg, log)
-	default:
-		runStandalone(ctx, cfg, log)
+	if cfg.IsConnected() && !before && given {
+		// systemd loaded the settings before they were changed.
+		log.Error("This server was connected to Winterflow cloud while it started. It has to start again with its new settings.")
+		return 1
 	}
+	if errors.Is(lockErr, errors.ErrUnsupported) {
+		log.Warn("The disk of the data folder has no locks, so nothing notices when this server is started twice, or connected while it runs.", "data_dir", dataDir, "error", lockErr)
+		lockErr = nil
+	}
+	if cfg.IsConnected() {
+		var lock func() (func(), error)
+		if lockErr != nil {
+			lock = func() (func(), error) {
+				release, err := serverstate.Lock(dataDir)
+				if errors.Is(err, errors.ErrUnsupported) {
+					return func() {}, nil
+				}
+				return release, err
+			}
+		}
+		return runConnected(ctx, cfg, recoveryCommand(p, *envFile, loaded, given), lock, log)
+	}
+	if lockErr != nil {
+		log.Error("Whether another process runs this server can't be checked, so Winterflow doesn't start.", "data_dir", dataDir, "error", lockErr)
+		return 1
+	}
+	runStandalone(ctx, cfg, log)
 	return 0
 }
 
+// beforeLock is a variable for the tests.
+var beforeLock = func() {}
+
+// restoreEnv makes the process's environment env again.
+func restoreEnv(env []string) {
+	os.Clearenv()
+	for _, v := range env {
+		if name, value, ok := strings.Cut(v, "="); ok && name != "" {
+			_ = os.Setenv(name, value)
+		}
+	}
+}
+
 // runStandalone is the API, the web UI and the agent in one process, until
-// ctx is done.
+// ctx is done. With WEB_PORT=0 nothing listens, and the rest goes on: the apps,
+// and the recording of their history.
 func runStandalone(ctx context.Context, cfg *config.ServerConfig, log *logger.Logger) {
+	listens := web.ReportWebEnv(cfg, log).Port != 0
+	if !listens {
+		log.Warn("WEB_PORT=0 switches the web UI off. The apps on this server keep running and its history is recorded, but they cannot be managed.")
+	}
 	deps := bootstrap.BootstrapStandalone(ctx, log, cfg)
+	go answerCopyRequests(ctx, cfg.GetAgentDataDir(), func() (*bootstrap.Database, string) {
+		return deps.Database, "This server's database is not a file of its own, but the one in Postgres that DATABASE_URL names."
+	}, log)
+	if !listens {
+		log.Info("Winterflow is running without the web UI.")
+		<-ctx.Done()
+		closeDatabase(deps, log)
+		log.Info("server gracefully stopped")
+		return
+	}
 	srv := web.NewServer(ctx, deps)
 
 	go func() {
@@ -106,19 +187,19 @@ func runStandalone(ctx context.Context, cfg *config.ServerConfig, log *logger.Lo
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Fatal(err)
 	}
+	closeDatabase(deps, log)
 	log.Info("server gracefully stopped")
 }
 
-// runWithoutWeb is the agent alone, for WEB_PORT=0: the apps, their ingress,
-// backups and source updates go on, but there is no database, API or bridge,
-// so nothing can send a command and the events go nowhere.
-func runWithoutWeb(ctx context.Context, cfg *config.ServerConfig, log *logger.Logger) {
-	log.Warn("WEB_PORT=0 switches the web UI off. The apps on this server keep running, but they cannot be managed.")
-	drop := func(bus.EventKind, []byte) error { return nil }
-	agentruntime.New(ctx, cfg, drop, log).Run(ctx)
-	log.Info("Winterflow is running without the web UI.")
-	<-ctx.Done()
-	log.Info("server gracefully stopped")
+// closeDatabase leaves the database as one complete file, for who reads it
+// while Winterflow is stopped.
+func closeDatabase(deps *bootstrap.Deps, log *logger.Logger) {
+	if deps.Database == nil {
+		return
+	}
+	if err := deps.Database.Conn.Shutdown(); err != nil {
+		log.Warn("The database was not closed cleanly. The next start goes on from there.", "error", err)
+	}
 }
 
 // runConnected is the agent of a server connected to Winterflow cloud: the
@@ -126,8 +207,9 @@ func runWithoutWeb(ctx context.Context, cfg *config.ServerConfig, log *logger.Lo
 // beside it. Each gets the answers to its own, and both the events. It returns
 // the exit code once ctx is done, and not before: without the cloud, for
 // however long, the apps, the backups and the local UI go on. makeKey is the
-// command that makes a recovery key, which the UI shows.
-func runConnected(ctx context.Context, cfg *config.ServerConfig, makeKey string, log *logger.Logger) int {
+// command that makes a recovery key, which the UI shows, and lock what it has
+// to take before it opens the database, if anything.
+func runConnected(ctx context.Context, cfg *config.ServerConfig, makeKey string, lock func() (func(), error), log *logger.Logger) int {
 	// Without an id there is no certificate either, and without a certificate
 	// the agent doesn't connect and says why.
 	agentID := appagent.ConnectedServerID(cfg)
@@ -137,7 +219,7 @@ func runConnected(ctx context.Context, cfg *config.ServerConfig, makeKey string,
 	rt, ui := newConnected(ctx, cfg, func(kind bus.EventKind, payload []byte) error {
 		return agent.SendEvent(string(kind), payload)
 	}, log)
-	ui.cloud, ui.command = agent.CloudState, makeKey
+	ui.cloud, ui.command, ui.lock = agent.CloudState, makeKey, lock
 
 	agent.SetCapabilities(rt.Capabilities())
 	agent.SetFeatures(rt.Features())
@@ -150,9 +232,7 @@ func runConnected(ctx context.Context, cfg *config.ServerConfig, makeKey string,
 	}})
 	// Incoming hub commands are executed by the runtime's dispatcher.
 	agent.SetDispatcher(rt.Dispatcher)
-	if cfg.GetWebPort().Port != 0 {
-		agent.SetOnStream(spaced(ctx, announceGap, rt.Announce))
-	}
+	agent.SetOnStream(spaced(ctx, announceGap, rt.Announce))
 
 	// Supervise the connection: connect, register, stream, and reconnect with
 	// backoff on failure, until ctx is canceled.
@@ -161,12 +241,13 @@ func runConnected(ctx context.Context, cfg *config.ServerConfig, makeKey string,
 	go func() { ended <- agent.Run(ctx) }()
 
 	// Settings, tunnel and status events, and the source poller. What they
-	// send while the stream is down is skipped; with a local UI the state is
-	// sent again once it is back.
+	// send while the stream is down is skipped, and the state is sent again
+	// once it is back.
 	rt.Run(ctx)
 
 	consoleCtx, stopConsole := context.WithCancel(ctx)
 	consoleEnded := ui.start(consoleCtx)
+	go answerCopyRequests(ctx, cfg.GetAgentDataDir(), ui.database, log)
 	defer func() {
 		stopConsole()
 		waitForConsole(consoleEnded, consoleWait, log)
@@ -235,12 +316,7 @@ func spaced(ctx context.Context, gap time.Duration, f func()) func() {
 
 // newConnected is the agent's runtime and the local UI beside it. The events go
 // to cloud and to the UI, neither of which can hold up the other or the agent.
-// With WEB_PORT=0 they go to cloud alone, straight away.
 func newConnected(ctx context.Context, cfg *config.ServerConfig, cloud appagent.EventSink, log *logger.Logger) (*agentruntime.Runtime, *console) {
-	if cfg.GetWebPort().Port == 0 {
-		rt := agentruntime.New(ctx, cfg, cloud, log)
-		return rt, newConsole(cfg, rt, log)
-	}
 	var ui *console
 	events := appagent.NewFanout(log, cloud, func(kind bus.EventKind, payload []byte) error {
 		return ui.event(kind, payload)

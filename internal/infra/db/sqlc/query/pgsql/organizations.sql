@@ -15,6 +15,9 @@ WHERE organization_id = $4;
 INSERT INTO organization_users (organization_id, user_id, role, created_at)
 VALUES ($1, $2, $3, $4);
 
+-- name: GetServerOrganizationID :one
+SELECT organization_id FROM servers WHERE server_id = $1;
+
 -- name: GetPrimaryOrganizationID :one
 SELECT organization_id FROM organization_users
 WHERE user_id = $1

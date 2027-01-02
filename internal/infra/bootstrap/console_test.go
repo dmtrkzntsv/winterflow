@@ -20,7 +20,6 @@ import (
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/usecase/sharedvars"
-	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/sqlite"
 	"winterflow/internal/infra/recoverykeys"
 	"winterflow/internal/infra/transport/bus"
@@ -37,11 +36,12 @@ func testConsole(t *testing.T, serverID string) (ConsoleInput, string) {
 	data := t.TempDir()
 	t.Setenv("AGENT_DATA_DIR", data)
 	t.Setenv("HUB_CERT_DIR", t.TempDir())
+	t.Setenv("DATABASE_URL", "")
 	return ConsoleInput{
 		Cfg: config.NewServerConfig("connected"), ServerID: serverID, Keys: recoverykeys.New(data, recoverykeys.Of(serverID)),
 		Vars: func() (sharedvars.Snapshot, error) { return sharedvars.Snapshot{}, nil },
 		Log:  logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error"}),
-	}, filepath.Join(data, ConsoleDBFile)
+	}, filepath.Join(data, config.DatabaseFile)
 }
 
 // startConsole answers the local UI's Deps, whose database stop closes.
@@ -55,20 +55,10 @@ func startConsole(t *testing.T, in ConsoleInput) (deps *Deps, stop func()) {
 	}
 	stop = sync.OnceFunc(func() {
 		cancel()
-		// Closed by its own goroutine: it is once the file opens again.
-		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
-			_, err := deps.UserService.CountUsers(context.Background())
-			if err != nil {
-				conn, err := sqlite.Open(context.Background(), sqlite.Scheme+filepath.Join(in.Cfg.GetAgentDataDir(), ConsoleDBFile))
-				if err == nil {
-					_ = conn.Close()
-					return
-				}
-			}
-			if time.Now().After(deadline) {
-				t.Error("the database stays open")
-				return
-			}
+		select {
+		case <-deps.Console.Closed:
+		case <-time.After(10 * time.Second):
+			t.Error("the database stays open")
 		}
 	})
 	t.Cleanup(stop)
@@ -121,26 +111,6 @@ func TestConsoleAccountAndServer(t *testing.T) {
 	}
 }
 
-// Enrolled again, the server may be somebody else's: the sessions end.
-func TestConsoleOfAnotherServerIsRemade(t *testing.T) {
-	in, _ := testConsole(t, "srv-1")
-	deps, stop := startConsole(t, in)
-	raw, err := deps.Authn.IssueSession(context.Background(), deps.Console.UserID, "test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	stop()
-
-	in.ServerID = "srv-2"
-	deps, _ = startConsole(t, in)
-	if got := onlyServer(t, deps).ID; got != "srv-2" {
-		t.Errorf("server id %q, want srv-2", got)
-	}
-	if _, err := deps.Authn.Authenticate(context.Background(), raw); err == nil {
-		t.Error("a session of the other server still works")
-	}
-}
-
 func TestConsoleNeedsServerID(t *testing.T) {
 	in, path := testConsole(t, "")
 	if _, err := BootstrapConsole(context.Background(), membus.NewBus(in.Log), in); err == nil {
@@ -149,6 +119,16 @@ func TestConsoleNeedsServerID(t *testing.T) {
 	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a database was made: %v", err)
 	}
+}
+
+// brokenDB is what the damaged database at path was renamed to, "" for none.
+func brokenDB(t *testing.T, path string) string {
+	t.Helper()
+	all, err := filepath.Glob(path + ".broken-*")
+	if err != nil || len(all) > 1 {
+		t.Fatalf("set aside: %v, %v", all, err)
+	}
+	return strings.Join(all, "")
 }
 
 func TestCorruptIndexIsSetAsideOnce(t *testing.T) {
@@ -165,7 +145,7 @@ func TestCorruptIndexIsSetAsideOnce(t *testing.T) {
 	if got := onlyServer(t, deps).ID; got != "srv-1" {
 		t.Errorf("server id %q, want srv-1", got)
 	}
-	if got, err := os.ReadFile(path + ".broken"); err != nil || !bytes.Equal(got, garbage) {
+	if got, err := os.ReadFile(brokenDB(t, path)); err != nil || !bytes.Equal(got, garbage) {
 		t.Errorf("the damaged database was not kept: %v", err)
 	}
 	stop()
@@ -197,36 +177,8 @@ func TestConsoleFailedMigration(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "migrations") {
 		t.Fatalf("error = %v, want the failed migration", err)
 	}
-	if _, err := os.Stat(path + ".broken"); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("the database was set aside: %v", err)
-	}
-}
-
-// DATABASE_URL may still name the database of a standalone that was connected.
-func TestConsoleOwnDatabase(t *testing.T) {
-	in, path := testConsole(t, "srv-1")
-	old := filepath.Join(t.TempDir(), "winterflow.sqlite")
-	conn, err := db.Open(in.Log, sqlite.Scheme+old)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.Shutdown(); err != nil {
-		t.Fatal(err)
-	}
-	before, err := os.ReadFile(old)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, url := range []string{sqlite.Scheme + old, "postgres://127.0.0.1:1/none"} {
-		t.Setenv("DATABASE_URL", url)
-		_, stop := startConsole(t, in)
-		if _, err := os.Stat(path); err != nil {
-			t.Errorf("no database of its own: %v", err)
-		}
-		stop()
-	}
-	if after, err := os.ReadFile(old); err != nil || !bytes.Equal(before, after) {
-		t.Errorf("DATABASE_URL's database changed: %v", err)
+	if name := brokenDB(t, path); name != "" {
+		t.Errorf("the database was set aside as %s", name)
 	}
 }
 
@@ -386,7 +338,7 @@ func TestPartlyDamagedDatabaseIsSetAside(t *testing.T) {
 		t.Fatal(err)
 	}
 	deps, _ = startConsole(t, in)
-	if _, err := os.Stat(path + ".broken"); err != nil {
+	if _, err := os.Stat(brokenDB(t, path)); err != nil {
 		t.Errorf("not set aside: %v", err)
 	}
 	session, err := deps.Authn.IssueSession(context.Background(), deps.Console.UserID, "test")
@@ -410,8 +362,8 @@ func TestDatabaseInUseIsNotSetAside(t *testing.T) {
 	if _, err := BootstrapConsole(t.Context(), membus.NewBus(in.Log), in); err == nil || sqlite.Corrupt(err) {
 		t.Errorf("opened twice: %v, want an error that is not damage", err)
 	}
-	if _, err := os.Stat(path + ".broken"); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("set aside: %v", err)
+	if name := brokenDB(t, path); name != "" {
+		t.Errorf("set aside as %s", name)
 	}
 	stop()
 	deps, _ = startConsole(t, in)

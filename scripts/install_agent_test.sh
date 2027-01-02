@@ -1304,6 +1304,12 @@ $was"
     check "--purge beside a standalone: its files stay" "$(cd "$lib" && ls -d ./* data/* | LC_ALL=C sort | tr '\n' ' ')" "./apps-data ./data ./winterflow.sqlite data/mine "
     [ "$M_STATUS" = 0 ] && [ -f "$etc/winterflow.env" ] && [ ! -e "$etc/agent.env" ] && [ -f "$units/winterflow.service" ] && [ "$(cat "$prog/winterflow")" = standalone ] && [ "$(state)" = "enabled: winterflow active: " ] && pass "--purge beside a standalone: only the agent goes" || fail "--purge beside a standalone: only the agent goes" "$M_STATUS $(state) $(tree)"
     BEFORE="$(tree)"; wf --purge; refused "--purge with only a standalone" "install.sh --uninstall"
+    # Nor do its database, copies, locks and mark make it a connected one; an
+    # earlier release's console.sqlite does.
+    clear_root; zap "$rl/certs"; new_unit; printf 'ENCRYPTION_KEY=x\nAGENT_DATA_DIR=%s/data\nHUB_CERT_DIR=%s/data/hub-certs\n' "$lib" "$lib" > "$etc/winterflow.env"
+    put_certs self "$lib/data/hub-certs"; own_database "$lib"; own_database "$lib/data"; echo '{}' > "$lib/data/hub-certs/database.mark"
+    for a in --uninstall --purge; do BEFORE="$(tree)"; wf $a; refused "$a of a standalone with its database and marks" "only a standalone winterflow is installed here"; done
+    echo x > "$lib/data/console.sqlite.adopted"; BEFORE="$(tree)"; wf --purge; refused "--purge of a standalone with a console.sqlite" "console.sqlite.adopted"
     for own in winterflow.sqlite agent.sqlite; do
         seed; printf '\nDATABASE_URL=sqlite://%s\n' "$lib/$own" >> "$etc/agent.env"; printf 'ENCRYPTION_KEY=x\nDATABASE_URL=sqlite://%s/winterflow.sqlite\nAGENT_DATA_DIR=%s/data\n' "$lib" "$lib" > "$etc/winterflow.env"; new_unit
         own_database "$lib"; echo db > "$lib/agent.sqlite"; echo db > "$lib/agent.sqlite.copy-1"; wf --purge

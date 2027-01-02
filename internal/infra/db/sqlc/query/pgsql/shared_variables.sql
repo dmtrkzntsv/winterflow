@@ -65,13 +65,14 @@ UPDATE servers SET vars_revision = sqlc.arg(revision)
 WHERE server_id = sqlc.arg(server_id) AND vars_revision < sqlc.arg(revision);
 
 -- name: GetServerVarsInfo :one
-SELECT server_id, organization_id, name, vars_revision FROM servers WHERE server_id = $1;
+SELECT server_id, organization_id, name, vars_revision, disconnected_at FROM servers WHERE server_id = $1;
 
 -- name: ListOrgServers :many
-SELECT server_id, name FROM servers WHERE organization_id = $1 ORDER BY created_at ASC, server_id ASC;
+-- Without those that left the cloud: no variable reaches them.
+SELECT server_id, name FROM servers WHERE organization_id = $1 AND disconnected_at IS NULL ORDER BY created_at ASC, server_id ASC;
 
 -- name: ListOrgPublicKeys :many
 SELECT c.server_id, c.value
 FROM server_capabilities AS c
 JOIN servers AS s ON s.server_id = c.server_id
-WHERE s.organization_id = $1 AND c.name = 'public_key';
+WHERE s.organization_id = $1 AND c.name = 'public_key' AND s.disconnected_at IS NULL;

@@ -3,6 +3,7 @@ package config
 import (
 	"cmp"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -75,11 +76,11 @@ func renamedEnv(name, old string) (string, string) {
 	return old, strings.TrimSpace(os.Getenv(old))
 }
 
-// GetWebPort is WEB_PORT; unset or unusable it is 7443 on a server connected
-// to Winterflow cloud and 8080 otherwise.
+// GetWebPort is WEB_PORT; unset or unusable it is 7443 on a server that is or was
+// connected to Winterflow cloud and 8080 otherwise.
 func (c *ServerConfig) GetWebPort() WebPort {
 	def := defaultWebPort
-	if c.IsConnected() {
+	if c.EverConnected() {
 		def = defaultConnectedWebPort
 	}
 	name, v := renamedEnv(envWebPort, envOldWebPort)
@@ -101,9 +102,10 @@ func (c *ServerConfig) GetWebListenAddr() string {
 	return net.JoinHostPort(host, strconv.Itoa(c.GetWebPort().Port))
 }
 
-// WebTLS reports whether the web UI serves HTTPS itself: on a server connected
-// to Winterflow cloud, unless WEB_TLS is off. Any other serves plain HTTP.
-func (c *ServerConfig) WebTLS() bool { return c.IsConnected() && webTLS() != "off" }
+// WebTLS reports whether the web UI serves HTTPS itself: on a server that is
+// or was connected to Winterflow cloud, unless WEB_TLS is off. Any other serves
+// plain HTTP.
+func (c *ServerConfig) WebTLS() bool { return c.EverConnected() && webTLS() != "off" }
 
 func webTLS() string { return strings.ToLower(strings.TrimSpace(os.Getenv(envWebTLS))) }
 
@@ -119,9 +121,9 @@ func (c *ServerConfig) WebEnvWarnings() []string {
 		}
 	}
 	switch v := webTLS(); {
-	case c.IsConnected() && v != "" && v != "on" && v != "off":
+	case c.EverConnected() && v != "" && v != "on" && v != "off":
 		out = append(out, envWebTLS+" is neither on nor off, so on is used.")
-	case c.IsStandalone() && !c.IsConnected() && v == "on":
+	case c.IsStandalone() && !c.EverConnected() && v == "on":
 		out = append(out, envWebTLS+"=on counts only on a server connected to Winterflow cloud, so this one serves plain HTTP.")
 	}
 	return out
@@ -145,10 +147,11 @@ const sqliteScheme = "sqlite://"
 // GetDbURL is DATABASE_URL. Standalone defaults to a local SQLite file;
 // the distributed API has no default (Postgres is required). A connected
 // server goes on with the SQLite file it had as a standalone; without one, or
-// with a Postgres URL, its database is in the agent's data folder.
+// with a Postgres URL, its database is in the agent's data folder. It stays there
+// when the server is disconnected.
 func (c *ServerConfig) GetDbURL() string {
 	v := os.Getenv("DATABASE_URL")
-	if c.IsConnected() && !strings.HasPrefix(v, sqliteScheme) {
+	if c.EverConnected() && !strings.HasPrefix(v, sqliteScheme) {
 		return sqliteScheme + filepath.Join(c.GetAgentDataDir(), DatabaseFile)
 	}
 	if v == "" && c.IsStandalone() {
@@ -238,9 +241,9 @@ func (c *ServerConfig) IsAuthSupported(a string) bool {
 // IsRegistrationEnabled reports whether self-signup is open. Default on;
 // set REGISTRATION_ENABLED=false to close it. The first-user claim step
 // ignores this (a fresh instance must never be unclaimable). A connected
-// server has no accounts to register.
+// server has no accounts to register, and a disconnected one has its owner.
 func (c *ServerConfig) IsRegistrationEnabled() bool {
-	if c.IsConnected() {
+	if c.EverConnected() {
 		return false
 	}
 	switch strings.ToLower(os.Getenv("REGISTRATION_ENABLED")) {
@@ -350,12 +353,25 @@ type EncryptionKey struct {
 	// LegacyIgnored is set when both are set to different values: JWT_SECRET
 	// is ignored, and the caller should say so.
 	LegacyIgnored bool
+	// Problem says why there is no Value although there should be one.
+	Problem string
+}
+
+// EncryptionKeyFile, in the agent's data folder, is the encryption key of a
+// server that was disconnected from Winterflow cloud and has none in its
+// settings, which the disconnect doesn't change.
+const EncryptionKeyFile = "encryption.key"
+
+// EncryptionKeyPath is where that file is.
+func (c *ServerConfig) EncryptionKeyPath() string {
+	return filepath.Join(c.GetAgentDataDir(), EncryptionKeyFile)
 }
 
 // GetEncryptionKey is ENCRYPTION_KEY, the secret alert notification channel
 // URLs are encrypted with at rest. When it is unset it falls back to the
 // legacy JWT_SECRET: the key derivation is the same, so channels stored
-// before the rename still open.
+// before the rename still open. After both comes EncryptionKeyFile. It is never
+// made here: a new one would leave everything that was stored unreadable.
 func (c *ServerConfig) GetEncryptionKey() EncryptionKey {
 	key, legacy := os.Getenv(EncryptionKeyEnv), os.Getenv(LegacyEncryptionKeyEnv)
 	switch {
@@ -363,6 +379,15 @@ func (c *ServerConfig) GetEncryptionKey() EncryptionKey {
 		return EncryptionKey{Value: key, LegacyIgnored: legacy != "" && legacy != key}
 	case legacy != "":
 		return EncryptionKey{Value: legacy, FromLegacy: true}
+	case c.IsDisconnected():
+		raw, err := os.ReadFile(c.EncryptionKeyPath())
+		if err == nil && strings.TrimSpace(string(raw)) == "" {
+			err = errors.New(c.EncryptionKeyPath() + " is empty")
+		}
+		if err != nil {
+			return EncryptionKey{Problem: fmt.Sprintf("The encryption key can't be read: %v. Put the file back, or set %s.", err, EncryptionKeyEnv)}
+		}
+		return EncryptionKey{Value: strings.TrimSpace(string(raw))}
 	}
 	return EncryptionKey{}
 }
@@ -707,7 +732,7 @@ func (c *ServerConfig) StoresMetrics() bool {
 // IsStandalone reports whether the agent, the API and the web UI are one
 // process on one server, connected to Winterflow cloud or not.
 func (c *ServerConfig) IsStandalone() bool {
-	return c.mode == "standalone" || c.IsConnected()
+	return c.mode == "standalone" || c.EverConnected()
 }
 
 // IsConnected reports whether that server is connected to Winterflow cloud,
@@ -715,6 +740,17 @@ func (c *ServerConfig) IsStandalone() bool {
 func (c *ServerConfig) IsConnected() bool {
 	return c.mode == "connected"
 }
+
+// IsDisconnected reports whether that server is a standalone that left
+// Winterflow cloud (serverstate.DisconnectedFile). It has an owner, keeps the
+// address and the database it had, and may never be claimed either.
+func (c *ServerConfig) IsDisconnected() bool {
+	return c.mode == "disconnected"
+}
+
+// EverConnected reports whether the server is or was connected to Winterflow
+// cloud: what stays the same when it leaves. Nobody may claim such a server.
+func (c *ServerConfig) EverConnected() bool { return c.IsConnected() || c.IsDisconnected() }
 
 // GetCloudConnected is CLOUD_CONNECTED, one of the signs that a server is
 // connected to Winterflow cloud; IsConnected is the answer.

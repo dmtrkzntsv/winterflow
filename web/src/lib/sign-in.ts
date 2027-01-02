@@ -8,6 +8,8 @@ const messages: Record<string, string> = {
   provider_error: "The sign-in provider couldn't sign you in. Try again.",
   email_required: "The provider didn't share your email address, which Winterflow needs.",
   email_unverified: "The provider hasn't verified your email address.",
+  email_unusable:
+    "The email address from the provider has characters in it that can't be typed, so no account can be made with it.",
   account_exists:
     "An account with this email already exists. Sign in with your password, then link the provider in Settings → Sign-in methods.",
   registration_closed: "There's no Winterflow account for this email, and registration is closed.",

@@ -81,8 +81,11 @@ var noTitle = map[string]bool{"mqtt": true, "mqtts": true}
 // sender's timeout passes or ctx ends, whichever is first (creating the
 // sender included: Matrix logs in then).
 func (s *Shoutrrr) Send(ctx context.Context, rawURL, title, body string) error {
+	parent := ctx
+	ctx, cancel := context.WithTimeout(parent, s.timeout)
+	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- s.send(ctx, rawURL, title, body) }()
+	go func() { done <- caught(func() error { return s.send(ctx, rawURL, title, body) }) }()
 	select {
 	case err := <-done:
 		if err != nil {
@@ -90,8 +93,22 @@ func (s *Shoutrrr) Send(ctx context.Context, rawURL, title, body string) error {
 		}
 		return nil
 	case <-ctx.Done():
-		return fmt.Errorf("send aborted: %w", ctx.Err())
+		if parent.Err() == nil {
+			return errors.New("the notification service did not answer in time")
+		}
+		return fmt.Errorf("send aborted: %w", parent.Err())
 	}
+}
+
+// caught is send's error, a panic's included: one channel's service must not end
+// the process, which on a server that left the cloud is its agent too.
+func caught(send func() error) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("the notification service failed: %v", p)
+		}
+	}()
+	return send()
 }
 
 func (s *Shoutrrr) send(ctx context.Context, rawURL, title, body string) error {
@@ -101,7 +118,7 @@ func (s *Shoutrrr) send(ctx context.Context, rawURL, title, body string) error {
 	}
 	params := &types.Params{"title": title}
 	if noTitle[scheme(u)] {
-		body, params = title+"\n\n"+body, nil
+		body, params = title+"\n\n"+body, &types.Params{}
 	}
 	if scheme(u) == "matrix" {
 		return s.sendMatrix(ctx, u, body, params)
@@ -111,16 +128,20 @@ func (s *Shoutrrr) send(ctx context.Context, rawURL, title, body string) error {
 		opts.HTTPClient = s.client
 		opts.DialContext = s.dial
 	}
-	r, err := shoutrrr.CreateSenderWithOptions(opts, rawURL)
+	r, err := shoutrrr.CreateSenderWithOptions(opts)
 	if err != nil {
 		return err
 	}
-	for _, e := range r.Send(body, params) {
-		if e != nil {
-			return e
-		}
+	// The service itself is asked, not the router's Send, which does it on a
+	// goroutine of its own, where caught can't catch a panic.
+	service, err := r.Locate(rawURL)
+	if err != nil {
+		return err
 	}
-	return nil
+	if sender, ok := service.(types.ContextSender); ok {
+		return sender.SendContext(ctx, body, params)
+	}
+	return service.Send(body, params)
 }
 
 // sendMatrix builds the Matrix sender itself: it logs in from Initialize,

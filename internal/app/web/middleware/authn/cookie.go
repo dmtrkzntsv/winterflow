@@ -24,11 +24,11 @@ func SetSessionCookie(w http.ResponseWriter, raw string, secure bool) {
 }
 
 // SecureCookies says whether the session cookie r's answer sets or clears is
-// Secure. WEB_URL decides, but on a server connected to Winterflow cloud its
-// local UI's own HTTPS does, or the proxy on this machine in front of it:
-// WEB_URL may still be what it was before, or name nothing.
+// Secure. WEB_URL decides, but on a server that is or was connected to
+// Winterflow cloud its own HTTPS does, or the proxy on this machine in front of
+// it: WEB_URL may still be what it was before, or name nothing.
 func SecureCookies(cfg *config.ServerConfig, r *http.Request) bool {
-	if cfg != nil && cfg.IsConnected() {
+	if cfg != nil && cfg.EverConnected() {
 		return cfg.WebTLS() || realip.ForwardedHTTPS(r)
 	}
 	return cfg.GetSecureCookies()

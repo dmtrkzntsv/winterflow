@@ -6,6 +6,7 @@ import { FiringBanner } from "@/components/alerts/firing-banner";
 import { TargetAlertsCard } from "@/components/alerts/target-alerts-card";
 import { ChartEmpty } from "@/components/chart-parts";
 import { DataFreshness } from "@/components/data-freshness";
+import { DisconnectedNotice } from "@/components/disconnected";
 import { EmptyState } from "@/components/empty-state";
 import { ChartCardSkeleton, MetricChartCard, type ChartSeries } from "@/components/metric-chart";
 import { AppsNowCard, DisksCard } from "@/components/monitoring/overview-cards";
@@ -156,6 +157,7 @@ function DockerDisk({ df, off }: { df: DockerDF | undefined; off: boolean }) {
 // While the agent says metrics don't run (what runs, not the stored switch,
 // which may be a hand edit not applied yet), the charts keep their history
 // under a line that says so, and the live line, which would be stale, goes.
+// A disconnected server likewise, without its processes and alert rules.
 export default function MonitoringPage() {
   const { activeServer, activeServerId } = useServers();
   const { apps, loading: appsLoading, error: appsError } = useApps();
@@ -163,11 +165,14 @@ export default function MonitoringPage() {
   // coarser ranges fill in once their rollup buckets close.
   const [range, setRange] = useState<MetricsRange>("1h");
   const [mode, setMode] = useState<MetricsMode>("avg");
-  const [tab, setTab] = useTabParam<Tab>(TABS, "overview");
+  const [shown, setTab] = useTabParam<Tab>(TABS, "overview");
   const { data, loading, error, updatedAt, refresh } = useServerMetrics(activeServerId, range);
   const { data: overview, refresh: refreshOverview } = useMetricsOverview();
   const settings = useServerSettings(activeServerId ?? "");
-  const monitoringOff = settings.answer?.monitoring?.metrics === false;
+  // A disconnected server has its charts and nothing live: no figures of
+  // now, no processes, no alert rules (nothing raises them).
+  const left = activeServer?.disconnectedAt ?? null;
+  const monitoringOff = !left && settings.answer?.monitoring?.metrics === false;
 
   const points = useMemo(() => withDiskIO(withNetTotal(withPercents(data?.points ?? []))), [data]);
   const names = useMemo(
@@ -186,6 +191,7 @@ export default function MonitoringPage() {
     );
   }
 
+  const tab = left ? "overview" : shown;
   const serverName = activeServer?.name ?? "Server";
   const interval = data?.interval_seconds ?? 60;
   const rows = (fields: string[]) => toChartRows(points, interval, fields, mode);
@@ -259,14 +265,19 @@ export default function MonitoringPage() {
         value={tab}
         onValueChange={setTab}
         label="Monitoring views"
-        items={[
-          { value: "overview", label: "Overview" },
-          { value: "processes", label: "Processes" },
-        ]}
+        items={
+          left
+            ? [{ value: "overview", label: "Overview" }]
+            : [
+                { value: "overview", label: "Overview" },
+                { value: "processes", label: "Processes" },
+              ]
+        }
       >
         <TabsContent value="overview" className="mt-6 space-y-8">
           {error ? <p className="text-sm text-destructive">{error}</p> : null}
 
+          {left ? <DisconnectedNotice at={left} /> : null}
           {monitoringOff ? (
             <p className="rounded-xl border bg-card px-4 py-2.5 text-sm text-muted-foreground">
               Monitoring is off for this server.{" "}
@@ -278,7 +289,7 @@ export default function MonitoringPage() {
               </Link>
             </p>
           ) : null}
-          {initial || monitoringOff ? null : <NowStrip items={strip} />}
+          {initial || monitoringOff || left ? null : <NowStrip items={strip} />}
           {initial ? (
             <div className={CHART_GRID}>
               {HOST_CHARTS.map((t) => (
@@ -389,7 +400,7 @@ export default function MonitoringPage() {
             </>
           )}
 
-          <TargetAlertsCard serverId={activeServerId} targetLabel={activeServer?.name ?? "this server"} />
+          {left ? null : <TargetAlertsCard serverId={activeServerId} targetLabel={activeServer?.name ?? "this server"} />}
         </TabsContent>
         <TabsContent value="processes" className="mt-6">
           {tab === "processes" ? <ProcessesTab key={activeServerId} serverId={activeServerId} /> : null}

@@ -125,6 +125,23 @@ func TestSendStopsOnContext(t *testing.T) {
 	}
 }
 
+// One channel's service that panics is an error of that channel, without the
+// secret its text may quote.
+func TestSendSurvivesAPanic(t *testing.T) {
+	s := NewShoutrrr(time.Second, true)
+	s.client, s.dial = &http.Client{Transport: panicking{}}, nil
+	err := s.Send(context.Background(), "generic://hooks.example.com/SECRETTOKEN123", "t", "b")
+	if err == nil || !strings.Contains(err.Error(), "the notification service failed") || strings.Contains(err.Error(), "SECRETTOKEN123") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+type panicking struct{}
+
+func (panicking) RoundTrip(r *http.Request) (*http.Response, error) {
+	panic("no answer from " + r.URL.String())
+}
+
 func TestSendErrorIsRedacted(t *testing.T) {
 	raw := "generic://127.0.0.1:9/hook-SECRETPATH?disabletls=yes"
 	err := NewShoutrrr(2*time.Second, true).Send(context.Background(), raw, "T", "B")

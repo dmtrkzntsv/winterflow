@@ -35,6 +35,10 @@ func (sqliteQuerier) ListAppIDsByServer(ctx context.Context, db backend.DBTX, se
 	return sqlitegen.New(db).ListAppIDsByServer(ctx, serverID)
 }
 
+func (sqliteQuerier) LockServerForProblems(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
+	return sqlitegen.New(db).LockServerForProblems(ctx, serverID)
+}
+
 func (sqliteQuerier) PutFullerMetricSample(ctx context.Context, db backend.DBTX, p fullerParams) (int64, error) {
 	return sqlitegen.New(db).PutFullerMetricSample(ctx, p)
 }

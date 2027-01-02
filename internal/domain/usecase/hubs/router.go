@@ -2,6 +2,7 @@ package hubs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"winterflow/internal/domain/model"
@@ -13,7 +14,9 @@ import (
 // model.ErrConflict, so a route answers 409 with the message.
 var ErrServerHasNoHub error = model.ErrServerHasNoHub
 
-// Router names the request queue a command for a server is published to.
+// Router names the request queue a command for a server is published to. A
+// server that left the cloud has none (model.ErrServerDisconnected), so no
+// command can be sent to it from anywhere.
 type Router interface {
 	QueueFor(ctx context.Context, serverID string) (string, error)
 }
@@ -36,6 +39,9 @@ func NewRouter(servers ServerHubs, cfg *config.ServerConfig) Router {
 
 func (r *hubRouter) QueueFor(ctx context.Context, serverID string) (string, error) {
 	hub, err := r.servers.ServerHub(ctx, serverID)
+	if errors.Is(err, model.ErrServerDisconnected) {
+		return "", model.ErrServerDisconnected // the whole answer, as no hub is
+	}
 	if err != nil {
 		return "", fmt.Errorf("server %s hub: %w", serverID, err)
 	}

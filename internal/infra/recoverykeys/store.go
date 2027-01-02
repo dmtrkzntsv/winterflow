@@ -27,6 +27,11 @@ const (
 	fileName = "recovery-keys.json"
 	// lockName is never replaced: every process locks the same file.
 	lockName = "recovery-keys.lock"
+
+	// File and LockFile are those names, in the agent's data folder.
+	File     = fileName
+	LockFile = lockName
+
 	// tempPattern names the files written before they take fileName's place.
 	tempPattern = ".recovery-keys-*.tmp"
 
@@ -261,10 +266,13 @@ func (s *Store) empty() (bool, error) {
 	return len(temps) == 0, err
 }
 
-// CheckClear reports whether Clear could take the lock now.
+// CheckClear reports whether Clear could take the lock now. It leaves nothing.
 func (s *Store) CheckClear() error {
 	if empty, err := s.empty(); empty || err != nil {
 		return err
+	}
+	if _, err := os.Lstat(s.lockPath); errors.Is(err, fs.ErrNotExist) {
+		return fsutil.CheckWritable(filepath.Dir(s.lockPath))
 	}
 	unlock, err := s.lock()
 	if err != nil {

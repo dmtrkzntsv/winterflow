@@ -6,6 +6,7 @@ describe("signInErrorText", () => {
   it("explains the callback's codes", () => {
     expect(signInErrorText("account_exists")).toMatch(/already exists/);
     expect(signInErrorText("invalid_state")).toMatch(/expired/);
+    expect(signInErrorText("email_unusable")).toMatch(/can't be typed/);
   });
 
   it("falls back for an unknown code", () => {

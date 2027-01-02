@@ -4,6 +4,7 @@ import { ExternalLink } from "lucide-react";
 import { toast } from "sonner";
 
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { DisconnectedNotice } from "@/components/disconnected";
 import { Disclosure } from "@/components/disclosure";
 import { ErrorText } from "@/components/error-text";
 import { PageHeader } from "@/components/page-header";
@@ -134,7 +135,8 @@ function AgentUpdate({ docker, running }: { docker: Docker; running: string }) {
 
 // RemoveServer takes the server out of Winterflow (distributed only: the
 // standalone build's one server is the process itself).
-function RemoveServer({ id, name }: { id: string; name: string }) {
+// A disconnected server has left already: what goes is its history.
+function RemoveServer({ id, name, disconnected }: { id: string; name: string; disconnected: boolean }) {
   const [open, setOpen] = useState(false);
   const { refresh } = useServers();
   const navigate = useNavigate();
@@ -154,7 +156,9 @@ function RemoveServer({ id, name }: { id: string; name: string }) {
   return (
     <Section title="Remove server">
       <p className="text-sm text-muted-foreground">
-        Disconnects this server from Winterflow. Its apps keep running on the machine.
+        {disconnected
+          ? "Takes this server and its history out of Winterflow. Nothing changes on the machine."
+          : "Disconnects this server from Winterflow. Its apps keep running on the machine."}
       </p>
       <div>
         <Button variant="outline" onClick={() => setOpen(true)}>
@@ -166,13 +170,17 @@ function RemoveServer({ id, name }: { id: string; name: string }) {
         onOpenChange={setOpen}
         title={`Remove ${name}?`}
         description={
-          <>
-            The server disconnects at once. Its apps disappear from Winterflow but keep running on the machine. To
-            connect it again, run the installer on it with --reenroll:
-            <code data-testid="reenroll-command" className="mt-2 block select-all break-all font-mono text-xs">
-              {buildReenrollCommand(apiBase)}
-            </code>
-          </>
+          disconnected ? (
+            "Its apps, charts and the rest of its history disappear from Winterflow. Nothing changes on the machine."
+          ) : (
+            <>
+              The server disconnects at once. Its apps disappear from Winterflow but keep running on the machine. To
+              connect it again, run the installer on it with --reenroll:
+              <code data-testid="reenroll-command" className="mt-2 block select-all break-all font-mono text-xs">
+                {buildReenrollCommand(apiBase)}
+              </code>
+            </>
+          )
         }
         confirmLabel="Remove server"
         pendingLabel="Removing…"
@@ -184,7 +192,8 @@ function RemoveServer({ id, name }: { id: string; name: string }) {
 
 // ServerGeneralPage is the server's General page: its name, whether its
 // agent is connected, what the agent reported about the machine (read-only:
-// the API has no rename) and the agent update.
+// the API has no rename) and the agent update. A disconnected server has the
+// facts as last reported, and can only be removed.
 export function ServerGeneralPage() {
   const docker = useDocker();
   const { activeServer, statusByServer } = useServers();
@@ -194,16 +203,22 @@ export function ServerGeneralPage() {
   const status = serverStatus({
     liveness: statusByServer[activeServer.id],
     lastSeenAt: activeServer.lastSeenAt,
+    disconnectedAt: activeServer.disconnectedAt,
     standalone: oneServer,
   });
+  const left = activeServer.disconnectedAt;
   return (
     <div className="space-y-8">
       <PageHeader title="Overview" subtitle="This server and the agent that runs it." />
-      <RecoveryKeyReminder
-        key={`keys-${activeServer.id}`}
-        server={activeServer}
-        online={oneServer || statusByServer[activeServer.id] === "online"}
-      />
+      {left ? (
+        <DisconnectedNotice at={left} />
+      ) : (
+        <RecoveryKeyReminder
+          key={`keys-${activeServer.id}`}
+          server={activeServer}
+          online={oneServer || statusByServer[activeServer.id] === "online"}
+        />
+      )}
       <Section title="Server">
         <dl className="divide-y divide-border/70 rounded-xl border bg-card">
           <Fact label="Name">{activeServer.name}</Fact>
@@ -217,8 +232,10 @@ export function ServerGeneralPage() {
           ))}
         </dl>
       </Section>
-      <AgentUpdate key={activeServer.id} docker={docker} running={caps.version ?? ""} />
-      {oneServer ? null : <RemoveServer key={`remove-${activeServer.id}`} id={activeServer.id} name={activeServer.name} />}
+      {left ? null : <AgentUpdate key={activeServer.id} docker={docker} running={caps.version ?? ""} />}
+      {oneServer ? null : (
+        <RemoveServer key={`remove-${activeServer.id}`} id={activeServer.id} name={activeServer.name} disconnected={Boolean(left)} />
+      )}
     </div>
   );
 }

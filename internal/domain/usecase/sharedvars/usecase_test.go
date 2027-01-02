@@ -763,3 +763,62 @@ func TestLateSyncResultKeepsNewerCiphertexts(t *testing.T) {
 		t.Fatalf("the current result kept an undecryptable copy: %v", cts)
 	}
 }
+
+// A server that left the cloud is reached by no save, and a request that
+// names it says why; the other servers go on as before.
+func TestDisconnectedServerIsLeftOut(t *testing.T) {
+	e := newEnv(t)
+	ctx := dbtest.Ctx(t)
+	local, err := e.uc.SaveServer(ctx, "u1", srvB, sharedvars.SaveInput{Name: "LOCAL", Value: ptr("x")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbtest.Exec(t, e.d, `UPDATE servers SET disconnected_at = ? WHERE server_id = ?`, types.NewDateTime(), srvB)
+	before := len(e.disp.of(command.TypeVarsSync))
+
+	for name, call := range map[string]func() error{
+		"save": func() error {
+			_, err := e.uc.SaveServer(ctx, "u1", srvB, sharedvars.SaveInput{Name: "OTHER", Value: ptr("x")})
+			return err
+		},
+		"a copy for it": func() error {
+			_, err := e.uc.SaveOrg(ctx, "u1", org1, sharedvars.SaveInput{Name: "TOKEN", IsSecret: true,
+				Ciphertexts: map[string]string{srvA: "ct", srvB: "ct"}})
+			return err
+		},
+		"resync": func() error {
+			_, err := e.uc.Resync(ctx, org1, sharedvars.ResyncInput{ServerID: srvB})
+			return err
+		},
+		"resync by its variable": func() error {
+			_, err := e.uc.Resync(ctx, org1, sharedvars.ResyncInput{VariableID: local.ID})
+			return err
+		},
+		"reload": func() error {
+			_, err := e.uc.Reload(ctx, "u1", org1, sharedvars.ReloadInput{ServerID: srvB})
+			return err
+		},
+	} {
+		if err := call(); !errors.Is(err, model.ErrServerDisconnected) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// Another organization learns nothing of it.
+	if _, err := e.uc.Resync(ctx, org2, sharedvars.ResyncInput{ServerID: srvB}); !errors.Is(err, sharedvars.ErrForbidden) {
+		t.Errorf("foreign org: %v", err)
+	}
+
+	if _, err := e.uc.SaveOrg(ctx, "u1", org1, sharedvars.SaveInput{Name: "HOST", Value: ptr("x")}); err != nil {
+		t.Fatal(err)
+	}
+	if got := agents(e.disp.of(command.TypeVarsSync)[before:]); !reflect.DeepEqual(got, []string{srvA, srvP}) {
+		t.Fatalf("synced %v", got)
+	}
+	if keys, err := e.uc.EncryptionKeys(ctx, org1); err != nil || len(keys.Servers) != 1 || keys.Servers[0].ServerID != srvA {
+		t.Fatalf("keys = %+v, %v", keys, err)
+	}
+	// Its own variables stay readable.
+	if got, err := e.uc.ListServer(ctx, srvB); err != nil || len(got.Variables) != 1 {
+		t.Fatalf("list = %+v, %v", got, err)
+	}
+}

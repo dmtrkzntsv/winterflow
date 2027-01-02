@@ -69,6 +69,15 @@ describe("ServerHealthStrip", () => {
     overview = [sample];
   });
 
+  it("says that a server is disconnected and since when, and still opens Monitoring", () => {
+    statusByServer = {};
+    renderStrip({ ...server("2026-10-13T10:00:00Z"), disconnectedAt: new Date(Date.now() - 2 * 3_600_000).toISOString() });
+    const strip = screen.getByRole("region", { name: "Server health" });
+    expect(strip).toHaveTextContent("Disconnected· 2 hours ago");
+    expect(strip).not.toHaveTextContent(/Waiting|last seen|CPU|Checking/);
+    expect(within(strip).getByRole("link", { name: "Monitoring" })).toHaveAttribute("href", "/server/s1/monitoring");
+  });
+
   it("shows the same live line as Monitoring, and leads to Monitoring", () => {
     renderStrip(server("2026-10-13T10:00:00Z"));
     const strip = screen.getByRole("region", { name: "Server health" });

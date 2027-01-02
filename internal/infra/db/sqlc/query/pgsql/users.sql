@@ -92,3 +92,16 @@ WHERE user_id = $4;
 UPDATE user_credentials
 SET password_hash = $1, updated_at = $2
 WHERE user_id = $3 AND password_hash = sqlc.arg(old_hash);
+
+-- name: RenameUser :exec
+UPDATE users SET name = $1 WHERE user_id = $2;
+
+-- name: DeleteOtherUsers :exec
+-- Everybody but this one.
+DELETE FROM users WHERE user_id <> $1;
+
+-- name: DeleteConnectedAccounts :exec
+DELETE FROM user_connected_accounts WHERE user_id = $1;
+
+-- name: DeleteCredentials :exec
+DELETE FROM user_credentials WHERE user_id = $1;

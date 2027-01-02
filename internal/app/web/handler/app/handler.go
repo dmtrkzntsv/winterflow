@@ -40,6 +40,8 @@ type Deps struct {
 	// Servers authorizes server-addressed operations: every handler that takes
 	// a server_id verifies the caller's org owns it before acting.
 	Servers webutil.ServerAccess
+	// Cloud is useapp.Deps.Cloud.
+	Cloud useapp.ServerCloud
 	// Instances knows the apps template instances manage (nil: none do).
 	Instances port.InstanceLinks
 	// Features answers the agents' reported features: the app command
@@ -71,6 +73,7 @@ func NewHandler(d *Deps) *Handler {
 		ServerDomainRepository:  d.ServerDomainRepository,
 		ServerStorageRepository: d.ServerStorageRepository,
 		Servers:                 d.Servers,
+		Cloud:                   d.Cloud,
 		Instances:               d.Instances,
 		Features:                d.Features,
 		CommandRuns:             d.CommandRuns,

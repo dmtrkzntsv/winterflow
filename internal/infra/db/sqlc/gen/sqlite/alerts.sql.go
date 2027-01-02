@@ -123,7 +123,8 @@ const countFiringAlertsByServer = `-- name: CountFiringAlertsByServer :many
 SELECT s.server_id, COUNT(*) AS firing
 FROM alert_states AS s
 JOIN alert_rules AS r ON r.rule_id = s.rule_id
-WHERE s.state = 'firing' AND r.enabled
+JOIN servers AS sv ON sv.server_id = s.server_id
+WHERE s.state = 'firing' AND r.enabled AND sv.disconnected_at IS NULL
 GROUP BY s.server_id
 `
 
@@ -484,7 +485,7 @@ const getServerAlertsRevision = `-- name: GetServerAlertsRevision :one
 SELECT s.organization_id, o.alerts_revision
 FROM servers AS s
 JOIN organizations AS o ON o.organization_id = s.organization_id
-WHERE s.server_id = ?
+WHERE s.server_id = ? AND s.disconnected_at IS NULL
 `
 
 type GetServerAlertsRevisionRow struct {
@@ -679,7 +680,7 @@ func (q *Queries) ListAlertDirectoryApps(ctx context.Context) ([]ListAlertDirect
 }
 
 const listAlertDirectoryServers = `-- name: ListAlertDirectoryServers :many
-SELECT server_id, organization_id, name FROM servers ORDER BY server_id ASC
+SELECT server_id, organization_id, name FROM servers WHERE disconnected_at IS NULL ORDER BY server_id ASC
 `
 
 type ListAlertDirectoryServersRow struct {
@@ -688,6 +689,7 @@ type ListAlertDirectoryServersRow struct {
 	Name           string
 }
 
+// Without those that left the cloud: their silence is no alert.
 func (q *Queries) ListAlertDirectoryServers(ctx context.Context) ([]ListAlertDirectoryServersRow, error) {
 	rows, err := q.db.QueryContext(ctx, listAlertDirectoryServers)
 	if err != nil {
@@ -974,7 +976,7 @@ FROM alert_states AS s
 JOIN alert_rules AS r ON r.rule_id = s.rule_id
 JOIN servers AS sv ON sv.server_id = s.server_id
 LEFT JOIN apps AS a ON a.app_id = s.app_id
-WHERE r.organization_id = ? AND s.state = 'firing' AND r.enabled
+WHERE r.organization_id = ? AND s.state = 'firing' AND r.enabled AND sv.disconnected_at IS NULL
 ORDER BY s.since DESC, s.rule_id ASC
 `
 
@@ -1083,6 +1085,7 @@ SELECT s.server_id
 FROM servers AS s
 JOIN server_features AS f ON f.server_id = s.server_id
 WHERE s.organization_id = ?1 AND f.name = ?2 AND f.is_enabled
+  AND s.disconnected_at IS NULL
 ORDER BY s.server_id ASC
 `
 
@@ -1296,12 +1299,12 @@ func (q *Queries) ListUnseededOrganizationIDs(ctx context.Context) ([]string, er
 }
 
 const lockServerForProblems = `-- name: LockServerForProblems :one
-SELECT server_id FROM servers WHERE server_id = ?
+SELECT server_id FROM servers WHERE server_id = ? AND disconnected_at IS NULL
 `
 
 // LockServerForProblems is the first statement of a reconcile and of a
-// capabilities save: whether the server still exists (Postgres also holds
-// its row). No row: the server is gone.
+// capabilities save: whether the server still exists and is in the cloud
+// (Postgres also holds its row). No row: it is gone or left.
 func (q *Queries) LockServerForProblems(ctx context.Context, serverID string) (string, error) {
 	row := q.db.QueryRowContext(ctx, lockServerForProblems, serverID)
 	var server_id string

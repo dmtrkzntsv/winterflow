@@ -6,10 +6,12 @@
 -- its own runs in a transaction that locked it.
 
 -- LockServerInOrg keeps the server from being deleted until the end of the
--- transaction. No row: it is gone, or another organization's.
+-- transaction. No row: it is gone, left the cloud, or is another
+-- organization's.
 -- name: LockServerInOrg :one
 SELECT server_id FROM servers
-WHERE server_id = sqlc.arg(server_id) AND organization_id = sqlc.arg(org_id);
+WHERE server_id = sqlc.arg(server_id) AND organization_id = sqlc.arg(org_id)
+  AND disconnected_at IS NULL;
 
 -- name: GetCloudflareConnection :one
 SELECT * FROM cloudflare_connections WHERE org_id = sqlc.arg(org_id);

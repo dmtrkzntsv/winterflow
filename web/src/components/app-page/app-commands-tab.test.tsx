@@ -22,7 +22,7 @@ const encryptSecret = vi.hoisted(() => vi.fn(async (plain: string, key: string) 
 vi.mock("@/lib/ecies", () => ({ encryptSecret }));
 
 const servers = vi.hoisted(() => ({
-  list: [] as { id: string; features?: Record<string, boolean> }[],
+  list: [] as { id: string; disconnectedAt?: string; features?: Record<string, boolean> }[],
   status: {} as Record<string, string>,
 }));
 vi.mock("@/context/use-servers", () => ({
@@ -643,6 +643,29 @@ describe("AppCommandsTab", () => {
     await user.click(within(row).getByRole("button", { name: "View sleep 100" }));
     expect(await screen.findByText("The server is offline, so the output can't be read")).toBeInTheDocument();
     expect(api.calls.some((c) => c.path === "/api/v1/app/exec/get-runs" || c.path === "/api/v1/app/exec/get-run")).toBe(false);
+  });
+
+  it("keeps the history of a disconnected server, without Stop or a word on updating its agent", async () => {
+    const user = userEvent.setup();
+    servers.status = {};
+    servers.list = [{ id: "srv-1", disconnectedAt: "2027-01-01T10:00:00Z", features: { exec: true, exec_env: true } }];
+    history.live = [stored({ run_id: "run-0005-eeee", argv: ["sleep", "100"], ...live })];
+    renderTab({ running: false });
+    const row = await screen.findByTestId("run-run-0005-eeee");
+    expect(row).toHaveTextContent("Running when the server was disconnected");
+    expect(within(row).queryByRole("button", { name: /^Stop/ })).not.toBeInTheDocument();
+    expect(screen.queryByText(/offline|Start the app|Update the server/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Run/ })).not.toBeInTheDocument();
+    await user.click(within(row).getByRole("button", { name: "View sleep 100" }));
+    expect(await screen.findByText("The server is disconnected, so the output can't be read")).toBeInTheDocument();
+  });
+
+  it("says that a disconnected server whose agent kept no history has none", () => {
+    servers.status = {};
+    servers.list = [{ id: "srv-1", disconnectedAt: "2027-01-01T10:00:00Z", features: {} }];
+    renderTab({ running: false });
+    expect(screen.getByText("No command history")).toBeInTheDocument();
+    expect(screen.queryByText(/Update the server/)).not.toBeInTheDocument();
   });
 
   describe("variables and secrets", () => {

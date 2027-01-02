@@ -39,6 +39,7 @@ type (
 	membershipParams  = sqlitegen.InsertOrganizationUserParams
 	memberKeyParams   = sqlitegen.LockOrganizationMemberParams
 	isMemberParams    = sqlitegen.IsOrganizationMemberParams
+	renameParams      = sqlitegen.RenameUserParams
 )
 
 type querier interface {
@@ -60,6 +61,10 @@ type querier interface {
 	LockUserCreation(ctx context.Context, db backend.DBTX) error
 	UpdatePassword(ctx context.Context, db backend.DBTX, p passwordParams) (int64, error)
 	RehashPassword(ctx context.Context, db backend.DBTX, p rehashParams) (int64, error)
+	RenameUser(ctx context.Context, db backend.DBTX, p renameParams) error
+	DeleteOtherUsers(ctx context.Context, db backend.DBTX, userID string) error
+	DeleteConnectedAccounts(ctx context.Context, db backend.DBTX, userID string) error
+	DeleteCredentials(ctx context.Context, db backend.DBTX, userID string) error
 	// organizations.sql
 	InsertOrganization(ctx context.Context, db backend.DBTX, p insertOrgParams) error
 	GetOrganization(ctx context.Context, db backend.DBTX, organizationID string) (organizationRow, error)
@@ -70,6 +75,8 @@ type querier interface {
 	LockOrganizationMember(ctx context.Context, db backend.DBTX, p memberKeyParams) (string, error)
 	IsOrganizationMember(ctx context.Context, db backend.DBTX, p isMemberParams) (bool, error)
 	ListOrganizationMembers(ctx context.Context, db backend.DBTX, organizationID string) ([]userRow, error)
+	DeleteMemberships(ctx context.Context, db backend.DBTX, userID string) error
+	DeleteEmptyOrganizations(ctx context.Context, db backend.DBTX, keep string) error
 }
 
 // Repo is the users repository.
@@ -150,7 +157,7 @@ func (r *Repo) CreateUser(ctx context.Context, d dto.UserDTO) (model.User, error
 			return err
 		}
 		db := r.tx.Querier(ctx)
-		if err := r.q.InsertOrganization(ctx, db, insertOrgParams{OrganizationID: orgID, Name: strings.ToLower(d.Name) + "'s org", CreatedAt: now}); err != nil {
+		if err := r.q.InsertOrganization(ctx, db, insertOrgParams{OrganizationID: orgID, Name: ownOrg(strings.ToLower(d.Name)), CreatedAt: now}); err != nil {
 			return err
 		}
 		if err := r.q.InsertUser(ctx, db, user); err != nil {
@@ -280,16 +287,33 @@ func (r *Repo) localAccount(ctx context.Context, orgID, role string, user insert
 	if err := r.q.InsertUser(ctx, db, user); err != nil {
 		return err
 	}
-	if err := r.q.InsertOrganizationUser(ctx, db, membershipParams{OrganizationID: orgID, UserID: user.UserID, Role: role, CreatedAt: types.NewDateTime()}); err != nil {
+	return r.localSignIn(ctx, orgID, role, user.UserID, email, hash, mustChange)
+}
+
+// localSignIn is localAccount without the user's own row.
+func (r *Repo) localSignIn(ctx context.Context, orgID, role, userID, email, hash string, mustChange bool) error {
+	db := r.tx.Querier(ctx)
+	if err := r.q.InsertOrganizationUser(ctx, db, membershipParams{OrganizationID: orgID, UserID: userID, Role: role, CreatedAt: types.NewDateTime()}); err != nil {
 		return err
 	}
-	if err := r.q.InsertConnectedAccount(ctx, db, accountParams{Provider: localProvider, ExternalID: email, UserID: user.UserID}); err != nil {
+	if err := r.q.InsertConnectedAccount(ctx, db, accountParams{Provider: localProvider, ExternalID: email, UserID: userID}); err != nil {
 		return err
 	}
 	return r.q.InsertCredentials(ctx, db, credentialsParams{
-		UserID: user.UserID, Email: email, PasswordHash: hash, MustChangePassword: mustChange, UpdatedAt: types.NewDateTime(),
+		UserID: userID, Email: email, PasswordHash: hash, MustChangePassword: mustChange, UpdatedAt: types.NewDateTime(),
 	})
 }
+
+// nameOf is what somebody is called who gave only an address.
+func nameOf(email string) string {
+	if i := strings.IndexByte(email, '@'); i > 0 {
+		return email[:i]
+	}
+	return email
+}
+
+// ownOrg is what the organization made with an account is called.
+func ownOrg(name string) string { return name + "'s org" }
 
 func newUser(name string) insertUserParams {
 	now := types.NewDateTime()
@@ -313,10 +337,7 @@ func (r *Repo) BootstrapLocalAdmin(ctx context.Context, name, email, pw string) 
 	}
 	name = strings.TrimSpace(name)
 	if name == "" {
-		name = email
-		if i := strings.IndexByte(email, '@'); i > 0 {
-			name = email[:i]
-		}
+		name = nameOf(email)
 	}
 	orgID := util.GenerateID()
 	user := newUser(name)
@@ -331,7 +352,7 @@ func (r *Repo) BootstrapLocalAdmin(ctx context.Context, name, email, pw string) 
 		if n > 0 {
 			return model.ErrNotBootstrap
 		}
-		if err := r.q.InsertOrganization(ctx, r.tx.Querier(ctx), insertOrgParams{OrganizationID: orgID, Name: name + "'s org", CreatedAt: types.NewDateTime()}); err != nil {
+		if err := r.q.InsertOrganization(ctx, r.tx.Querier(ctx), insertOrgParams{OrganizationID: orgID, Name: ownOrg(name), CreatedAt: types.NewDateTime()}); err != nil {
 			return err
 		}
 		return r.localAccount(ctx, orgID, model.RoleOwner.Value(), user, email, hash, false)
@@ -560,7 +581,7 @@ func (r *Repo) RegisterLocalUser(ctx context.Context, name, email, pw string) (m
 		if err := r.beginCreate(ctx, email); err != nil {
 			return err
 		}
-		if err := r.q.InsertOrganization(ctx, r.tx.Querier(ctx), insertOrgParams{OrganizationID: orgID, Name: name + "'s org", CreatedAt: types.NewDateTime()}); err != nil {
+		if err := r.q.InsertOrganization(ctx, r.tx.Querier(ctx), insertOrgParams{OrganizationID: orgID, Name: ownOrg(name), CreatedAt: types.NewDateTime()}); err != nil {
 			return err
 		}
 		return r.localAccount(ctx, orgID, model.RoleOwner.Value(), user, email, hash, false)
@@ -596,7 +617,7 @@ func (r *Repo) CreateProviderUser(ctx context.Context, name string, id model.Ide
 			}
 		}
 		now := types.NewDateTime()
-		if err := r.q.InsertOrganization(ctx, db, insertOrgParams{OrganizationID: orgID, Name: name + "'s org", CreatedAt: now}); err != nil {
+		if err := r.q.InsertOrganization(ctx, db, insertOrgParams{OrganizationID: orgID, Name: ownOrg(name), CreatedAt: now}); err != nil {
 			return err
 		}
 		if err := r.q.InsertUser(ctx, db, user); err != nil {
@@ -614,6 +635,58 @@ func (r *Repo) CreateProviderUser(ctx context.Context, name string, id model.Ide
 		return model.User{}, err
 	}
 	return created(user), nil
+}
+
+// ConvertToLocalOwner makes userID the one account of this instance: the owner
+// of orgID, who signs in with email and the password that hash is of, and with
+// nothing else. Every other account is deleted, and so is every other
+// organization that no row but a membership names. The account keeps its id and
+// is named after the address; an organization that had the account's name follows.
+// Access tokens are the caller's (identity.EndEverySignIn).
+func (r *Repo) ConvertToLocalOwner(ctx context.Context, userID, orgID, email, hash string) error {
+	email = normalizeEmail(email)
+	if !model.ValidEmail(email) {
+		return errors.New("the owner's address is missing or can't be used")
+	}
+	if !password.IsHash(hash) {
+		// With it nobody could ever sign in.
+		return errors.New("the owner's password hash is missing or damaged")
+	}
+	name := nameOf(email)
+	return r.tx.WithTx(ctx, func(ctx context.Context) error {
+		if err := r.beginCreate(ctx, ""); err != nil {
+			return err
+		}
+		user, err := r.GetUser(ctx, userID)
+		if err != nil {
+			return err
+		}
+		org, err := r.GetOrganization(ctx, orgID)
+		if err != nil {
+			return fmt.Errorf("organization %s: %w", orgID, err)
+		}
+		if org.Name == ownOrg(strings.ToLower(user.Name)) {
+			if err := r.UpdateOrganization(ctx, orgID, ownOrg(name), org.Icon, org.Color); err != nil {
+				return err
+			}
+		}
+		db := r.tx.Querier(ctx)
+		// The others first: one of them may have this address.
+		for _, clear := range []func(context.Context, backend.DBTX, string) error{
+			r.q.DeleteOtherUsers, r.q.DeleteConnectedAccounts, r.q.DeleteCredentials, r.q.DeleteMemberships,
+		} {
+			if err := clear(ctx, db, userID); err != nil {
+				return err
+			}
+		}
+		if err := r.q.DeleteEmptyOrganizations(ctx, db, orgID); err != nil {
+			return err
+		}
+		if err := r.q.RenameUser(ctx, db, renameParams{Name: name, UserID: userID}); err != nil {
+			return err
+		}
+		return r.localSignIn(ctx, orgID, model.RoleOwner.Value(), userID, email, hash, false)
+	})
 }
 
 // GetOrganization returns the org's identity; model.ErrorUserNotFound when

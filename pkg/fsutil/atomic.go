@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"syscall"
 )
 
@@ -86,14 +87,31 @@ func writeAtomic(path string, data []byte, perm os.FileMode, pattern string, own
 	return nil
 }
 
-// CheckWritable reports why no file can be made in dir, nil when one can.
+// checkFile are the names that CheckWritable makes.
+var checkFile = regexp.MustCompile(`^\.check-[0-9]+$`)
+
+// CheckWritable reports why no file can be made in dir, nil when one can. It also
+// removes the empty file that one which was killed left.
 func CheckWritable(dir string) error {
 	f, err := os.CreateTemp(dir, ".check-*")
 	if err != nil {
 		return err
 	}
 	_ = f.Close()
-	return os.Remove(f.Name())
+	// Another check at the same time may have taken it for a left one.
+	if err := os.Remove(f.Name()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if !checkFile.MatchString(e.Name()) {
+			continue
+		}
+		if fi, err := e.Info(); err == nil && fi.Mode().IsRegular() && fi.Size() == 0 {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+	return nil
 }
 
 // Variables for the tests: what MoveNew tries, in this order.
@@ -130,11 +148,14 @@ var (
 // MatchOwner gives what root just made the owner of its folder, so that the
 // service that owns the folder can read it. Anybody else's files are theirs.
 // It takes the open file, since that user can put another under its name.
-func MatchOwner(f *os.File) error {
+func MatchOwner(f *os.File) error { return ownLike(f, filepath.Dir(f.Name())) }
+
+// ownLike gives what root just made the owner of the file or folder like.
+func ownLike(f *os.File, like string) error {
 	if geteuid() != 0 {
 		return nil
 	}
-	fi, err := os.Stat(filepath.Dir(f.Name()))
+	fi, err := os.Stat(like)
 	if err != nil {
 		return err
 	}
@@ -143,6 +164,39 @@ func MatchOwner(f *os.File) error {
 		return nil
 	}
 	return fchown(f, int(st.Uid), int(st.Gid))
+}
+
+// WriteNew writes a file that nothing has the name of yet, and answers
+// fs.ErrExist when something does. The name is there only once the whole content
+// is on the disk. Made by root it gets the owner of the file or folder like, or
+// with "" its folder's.
+func WriteNew(path string, data []byte, perm os.FileMode, pattern, like string) error {
+	f, err := os.CreateTemp(filepath.Dir(path), pattern)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name()) // gone once it has its name
+	err = fillSynced(f, func(f *os.File) error {
+		if err := f.Chmod(perm); err != nil {
+			return err
+		}
+		if like == "" {
+			like = filepath.Dir(path)
+		}
+		if err := ownLike(f, like); err != nil {
+			return err
+		}
+		_, err := f.Write(data)
+		return err
+	})
+	if err == nil {
+		err = MoveNew(f.Name(), path)
+	}
+	if err != nil {
+		return err
+	}
+	SyncDir(filepath.Dir(path))
+	return nil
 }
 
 // MkdirAll is os.MkdirAll, with MatchOwner for every folder it makes.

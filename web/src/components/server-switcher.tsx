@@ -158,7 +158,7 @@ export function ServerSwitcher({ onAddServer }: { onAddServer?: () => void }) {
   }
 
   const statusOf = (s: Server) =>
-    serverStatus({ liveness: statusByServer?.[s.id], lastSeenAt: s.lastSeenAt, standalone: false });
+    serverStatus({ liveness: statusByServer?.[s.id], lastSeenAt: s.lastSeenAt, disconnectedAt: s.disconnectedAt, standalone: false });
   const current = statusOf(activeServer);
   const pick = (id: string) => {
     selectServer(id);

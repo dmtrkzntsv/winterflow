@@ -79,12 +79,21 @@ func TestDeletingAppThatStays(t *testing.T) {
 
 // One that is gone takes its state with it.
 func TestDeletingAppThatIsGone(t *testing.T) {
-	e := newEngine(planned("app-1", "db", recipe.TypeSQLite, true, recipe.Manual))
-	s, clock, dir := start(t, e)
+	e := &gateEngine{fakeEngine: newEngine(planned("app-1", "db", recipe.TypeSQLite, true, recipe.Manual)),
+		entered: make(chan struct{}), release: make(chan struct{})}
+	dir := t.TempDir()
+	s, clock := startOn(t, e, dir)
 	idle(t, clock)
 	if o := outcome(t, s.RunNow("app-1", "db")); o.Err != nil {
 		t.Fatal(o.Err)
 	}
+	// This engine lists the app for ever: the read after the delete waits.
+	e.gate.Store(true)
+	defer func() {
+		<-e.entered
+		e.gate.Store(false)
+		e.release <- struct{}{}
+	}()
 	s.Deleting("app-1")(true)
 	if h := s.Health("app-1", clock.Now(), nil); len(h) != 0 {
 		t.Errorf("health = %+v", h)

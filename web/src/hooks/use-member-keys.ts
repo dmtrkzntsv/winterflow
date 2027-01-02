@@ -24,7 +24,7 @@ export type KeysLeft = { servers: string[]; reasons: string[] };
 // connectedServers are the servers with recovery keys, by whether they can
 // be asked now.
 function connectedServers(servers: ServersContextValue | undefined | null): { online: Server[]; offline: string[] } {
-  const all = (servers?.servers ?? []).filter((s) => s.features?.[FEATURE_RECOVERY_KEYS]);
+  const all = (servers?.servers ?? []).filter((s) => s.features?.[FEATURE_RECOVERY_KEYS] && !s.disconnectedAt);
   const isOnline = (s: Server) => servers?.statusByServer[s.id] === "online";
   return { online: all.filter(isOnline), offline: all.filter((s) => !isOnline(s)).map((s) => s.name) };
 }

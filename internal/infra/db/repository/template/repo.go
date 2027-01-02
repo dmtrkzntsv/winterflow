@@ -52,6 +52,7 @@ type (
 )
 
 type querier interface {
+	LockServerForProblems(ctx context.Context, db backend.DBTX, serverID string) (string, error)
 	InsertTemplate(ctx context.Context, db backend.DBTX, p insertParams) (int64, error)
 	BumpTemplateRevision(ctx context.Context, db backend.DBTX, p bumpParams) (int64, error)
 	GetTemplate(ctx context.Context, db backend.DBTX, p getParams) (templateRow, error)
@@ -288,7 +289,9 @@ func (r *Repo) DeleteTemplate(ctx context.Context, orgID, templateID string) err
 }
 
 // ClaimInstance inserts inst as pending, or returns the live instance that
-// holds its key (the partial unique index makes the insert a no-op).
+// holds its key (the partial unique index makes the insert a no-op). The
+// server's row is held: one that left the cloud takes no instance
+// (model.ErrServerDisconnected).
 func (r *Repo) ClaimInstance(ctx context.Context, inst model.Instance) (model.Instance, bool, error) {
 	params, names, hosts, err := encodeValues(inst.Params, inst.SecretNames, inst.Hosts)
 	if err != nil {
@@ -308,6 +311,11 @@ func (r *Repo) ClaimInstance(ctx context.Context, inst model.Instance) (model.In
 			ID: inst.ID, OrgID: inst.OrgID, InstanceKey: inst.Key, AppID: inst.AppID, ServerID: inst.ServerID,
 			TemplateID: util.RefString(inst.TemplateID), Revision: inst.Revision, Name: inst.Name, Params: params,
 			SecretNames: names, Hosts: hosts, Backups: backups, RequestHash: inst.RequestHash, CreatedAt: now, UpdatedAt: now,
+		}
+		if _, err := r.q.LockServerForProblems(ctx, r.tx.Querier(ctx), inst.ServerID); errors.Is(err, sql.ErrNoRows) {
+			return model.ErrServerDisconnected
+		} else if err != nil {
+			return err
 		}
 		n, err := r.q.ClaimTemplateInstance(ctx, r.tx.Querier(ctx), p)
 		if err != nil {

@@ -12,6 +12,7 @@ import (
 
 	"winterflow/internal/app/web/api"
 	hagenthub "winterflow/internal/app/web/handler/agenthub"
+	hagentleave "winterflow/internal/app/web/handler/agentleave"
 	halerts "winterflow/internal/app/web/handler/alerts"
 	happ "winterflow/internal/app/web/handler/app"
 	hauth "winterflow/internal/app/web/handler/auth"
@@ -81,13 +82,16 @@ func (s *Server) registerRoutes() {
 		// join or move between; the routes answer 404.
 		routes = slices.DeleteFunc(routes, func(rt api.Route) bool { return rt.Tag == "enroll" })
 	}
-	// The hub join and agent hub routes are mounted only where their
+	// The hub join, agent hub and agent disconnect routes are mounted only where their
 	// usecase is wired (a nil one would panic on the first request).
 	if s.Deps.HubJoin == nil {
 		routes = slices.DeleteFunc(routes, func(rt api.Route) bool { return rt.Path == hhubjoin.EnrollPath })
 	}
 	if s.Deps.AgentHub == nil {
 		routes = slices.DeleteFunc(routes, func(rt api.Route) bool { return rt.Path == hagenthub.HubPath })
+	}
+	if s.Deps.AgentLeave == nil {
+		routes = slices.DeleteFunc(routes, func(rt api.Route) bool { return rt.Path == hagentleave.DisconnectPath })
 	}
 	// Only a connected server's local UI is signed in to with a recovery key,
 	// and only there is a connection to tell of.
@@ -123,7 +127,7 @@ func APIRoutes() []api.Route {
 // to it, so every handler MUST receive the same instance from d.
 func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 	var afterSignIn func(context.Context, string)
-	if d.Cfg != nil && d.Cfg.IsStandalone() && !d.Cfg.IsConnected() {
+	if d.Cfg != nil && d.Cfg.IsStandalone() && !d.Cfg.EverConnected() {
 		// The embedded agent self-registered at boot with a pairing code but
 		// belongs to no org: claim it into the signing-in user's org, so the
 		// server "just appears".
@@ -193,11 +197,12 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 	// table has no repositories.
 	var (
 		features    port.ServerFeatures
+		cloud       appuc.ServerCloud
 		credentials happ.CredentialReader
 		history     port.CommandRunRepository
 	)
 	if d.ServerRepository != nil {
-		features = d.ServerRepository
+		features, cloud = d.ServerRepository, d.ServerRepository
 	}
 	if d.UserService != nil {
 		credentials = d.UserService
@@ -214,6 +219,7 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		ServerStorageRepository: d.ServerStorageRepository,
 		StatusCache:             d.StatusCache,
 		Servers:                 d.ServerRepository,
+		Cloud:                   cloud,
 		Instances:               d.TemplateRepository,
 		Features:                features,
 		Users:                   credentials,
@@ -252,6 +258,11 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		locator = d.AgentHub
 	}
 	agentHubAPI := hagenthub.NewHandler(&hagenthub.Deps{Logger: d.Log, Locator: locator})
+	var leaver hagentleave.Leaver
+	if d.AgentLeave != nil {
+		leaver = d.AgentLeave
+	}
+	agentLeaveAPI := hagentleave.NewHandler(&hagentleave.Deps{Logger: d.Log, Leaver: leaver})
 	agentUC := appuc.NewUseCase(&appuc.Deps{
 		CommandDispatcher: d.CommandDispatcher, ServerSettings: d.ServerSettingsRepository,
 		Features: features, Log: d.Log,
@@ -387,6 +398,7 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		enrollAPI.Routes(g),
 		hubJoinAPI.Routes(g),
 		agentHubAPI.Routes(g),
+		agentLeaveAPI.Routes(g),
 		authAPI.Routes(g),
 		recoveryAPI.Routes(g),
 		cloudstate.NewHandler(cloudState, alertRulesSent).Routes(g),

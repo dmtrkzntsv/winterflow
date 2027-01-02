@@ -48,6 +48,10 @@
 # unless --reenroll is given (after the server was removed in Winterflow):
 #   curl -fsSL https://get.winterflow.dev/agent | sudo bash -s -- --url <url> --reenroll
 #
+# On a server that was disconnected from Winterflow cloud a run only replaces
+# the program and restarts the service: its settings stay, and it can't be
+# connected again yet.
+#
 # Options:
 #   --url URL        Control plane API to enroll with (default:
 #                    https://api.winterflow.dev). Asked interactively with the
@@ -923,7 +927,7 @@ connection_traces() {
         case "$name" in *"(can't be read)") echo "$f"; continue ;; esac
         case "$theirs" in *" ${dir} "*) continue ;; esac
         case "$name" in
-            hub.json|hub.json.old-*|recovery-keys.json|console.sqlite*|console.key|console.crt|enroll.env|agent.crt.old-*|agent.key.old-*|ca.crt.old-*) found=1 ;;
+            hub.json|hub.json.old-*|disconnected.json|recovery-keys.json|console.sqlite*|console.key|console.crt|enroll.env|agent.crt.old-*|agent.key.old-*|ca.crt.old-*) found=1 ;;
             agent.crt) self_made "$f" || own_ca "$dir" || found=1 ;;
             ca.crt) own_ca "$dir" || found=1 ;;
             agent.key) [ -e "${dir}/agent.crt" ] || found=1 ;;
@@ -960,6 +964,87 @@ put_program() {
     if install -m 755 -o root -g root "$1" "$tmp" && mv -fT "$tmp" "$2"; then return 0; fi
     rm -f "$tmp"
     return 1
+}
+# --- end shared ---
+
+# --- shared: disconnected ---
+# A server that was disconnected from Winterflow cloud is a standalone with an
+# owner, whatever its settings say: they may still have CLOUD_CONNECTED, and its
+# certificate is one it made itself. Installers only update its program.
+env_disconnected() {
+    # env_disconnected FILE: whether the server with that env file is one, as
+    # the service decides it. Without the file: whether the data of one is in a
+    # folder where an installer puts it.
+    local f
+    f="$(env_path "$1" AGENT_DATA_DIR data)/disconnected.json"
+    if [ -e "$f" ] || [ -L "$f" ]; then return 0; fi
+    [ ! -f "$1" ] || return 1
+    f="${DATA_DIR}/disconnected.json"
+    [ -e "$f" ] || [ -L "$f" ]
+}
+
+update_disconnected() {
+    # update_disconnected GET_PROGRAM: replaces the program and restarts the
+    # service. The settings, unit, certificate and key stay. GET_PROGRAM sets
+    # BINARY_SRC. A unit is only written when --uninstall removed it.
+    local data kept owner made=0 tmp
+    data="$(env_path "$ENV_FILE" AGENT_DATA_DIR data)"
+    log "This server was disconnected from Winterflow cloud: only its program is updated"
+    [ -s "$ENV_FILE" ] || die "${ENV_FILE} is $([ -e "$ENV_FILE" ] && echo empty || echo missing), and the server in ${DATA_DIR} was disconnected from Winterflow cloud. Nothing was changed. Put its settings file back and rerun, or move ${DATA_DIR} away to install a new server."
+    if [ -e "$UNIT_FILE" ] || [ -L "$UNIT_FILE" ]; then
+        [ "$(unit_program "$UNIT_FILE")" = "$BINARY_DEST" ] \
+            || die "the service ${SERVICE_NAME} (${UNIT_FILE}) was not written by this installer: it starts $(unit_program "$UNIT_FILE"). Nothing was changed. Update it with what installed it (ship, for one)."
+        kept="$(installed_user "$SERVICE_NAME" "$UNIT_FILE")"
+        if [ "$USER_EXPLICIT" -eq 1 ] && [ -n "$kept" ] && [ "$SERVICE_USER" != "$kept" ]; then
+            warn "--user ${SERVICE_USER} is not applied: the service keeps its user ${kept}"
+        fi
+    else
+        made=1
+        # Its files are the earlier service's user's.
+        owner="$(stat -Lc %U "$(env_path "$ENV_FILE" HUB_CERT_DIR "${DATA_DIR}/certs")/agent.key" 2>/dev/null)" || owner=""
+        case "$owner" in ''|root|UNKNOWN) ;; *) SERVICE_USER="$owner" ;; esac
+        validate_user_name "$SERVICE_USER"
+        resolve_group
+    fi
+    if [ "$DRY_RUN" -eq 1 ]; then
+        log "Dry run: would replace ${BINARY_DEST} and restart ${SERVICE_NAME}, changing nothing now."
+        [ "$made" -eq 0 ] || echo "Would also write ${UNIT_FILE}, which is missing, and enable it."
+        echo "Kept as they are: ${ENV_FILE}, and the certificate, key and data."
+        return 0
+    fi
+    # A restore that is cut short leaves the app stopped.
+    [ ! -e "${data}/backups/restoring.json" ] || ! systemctl is-active --quiet "$SERVICE_NAME" \
+        || die "a backup of one of the apps is being restored, and restarting ${SERVICE_NAME} would stop it midway. Nothing was changed. Rerun when it has finished."
+    "$1"
+    [ -x "$BINARY_SRC" ] || die "binary is not executable: ${BINARY_SRC}"
+    # An older one would take it for a connected server, or for a new one that
+    # anybody can register on.
+    LC_ALL=C grep -aqF disconnected.json "$BINARY_SRC" \
+        || die "this release is older and doesn't know servers that were disconnected from Winterflow cloud. Nothing was changed. Install a newer release."
+    log "Installing ${BINARY_DEST}"
+    put_program "$BINARY_SRC" "$BINARY_DEST" || die "could not write ${BINARY_DEST}; the service still runs the program that was there"
+    if [ "$made" -eq 1 ]; then
+        log "Writing ${UNIT_FILE}"
+        tmp="$(mktemp "${UNIT_FILE%/*}/.winterflow.XXXXXX")" || die "could not write ${UNIT_FILE}"
+        if ! { render_unit > "$tmp" && chmod 644 "$tmp" && mv -fT "$tmp" "$UNIT_FILE"; }; then
+            rm -f "$tmp"
+            die "could not write ${UNIT_FILE}"
+        fi
+        systemctl daemon-reload
+        systemctl enable "$SERVICE_NAME"
+    fi
+    log "Restarting ${SERVICE_NAME}.service"
+    systemctl restart "$SERVICE_NAME" || true
+    sleep 2
+    systemctl is-active --quiet "$SERVICE_NAME" \
+        || die "the service did not come up; see why with: systemctl status ${SERVICE_NAME}"
+    log "Service is running."
+    echo
+    if [ "$(web_env_port "$ENV_FILE")" -eq 0 ]; then
+        echo "The web UI is switched off (WEB_PORT=0 in ${ENV_FILE})."
+    else
+        echo "Open Winterflow at the same address as before and sign in with your email address and password."
+    fi
 }
 # --- end shared ---
 
@@ -1363,6 +1448,36 @@ refuse_others() {
     esac
 }
 
+find_disconnected() {
+    # Whether the server here was disconnected from Winterflow cloud. Then the
+    # names are those it has. refuse_others has the last word on a machine
+    # with a service that isn't this script's, or with two servers.
+    local n k
+    KIND_NEW="$(install_kind winterflow)"; KIND_OLD="$(install_kind winterflow-agent)"
+    case "${KIND_NEW},${KIND_OLD}" in
+        *foreign*|*unread*) return 1 ;;
+        standalone,agent|unsure,agent|agent,agent) [ "$(folders_of "$(env_of winterflow)")" = "$(folders_of "$(env_of winterflow-agent)")" ] || return 1 ;;
+    esac
+    for n in winterflow winterflow-agent; do
+        k="$KIND_NEW"; [ "$n" = winterflow ] || k="$KIND_OLD"
+        [ "$k" != none ] && env_disconnected "$(env_of "$n")" || continue
+        if [ "$n" = winterflow ]; then use_layout new; else use_layout old; fi
+        return 0
+    done
+    # Its data without any settings.
+    [ "${KIND_NEW},${KIND_OLD}" = none,none ] && env_disconnected "$ENV_FILE"
+}
+
+get_same_program() {
+    # Sets BINARY_SRC to a program of the kind the server runs. An agent that
+    # updated itself may have the newest release under its old name.
+    if [ "$LAYOUT" = old ]; then ASSET=agent; else repo_program; fi
+    [ -n "$BINARY_SRC" ] || download_release
+    [ -x "$BINARY_SRC" ] || die "binary is not executable: ${BINARY_SRC}"
+    [ "$LAYOUT" = new ] || [ "$(program_layout "$BINARY_SRC")" = old ] \
+        || die "the service on this machine is winterflow-agent, and ${BINARY_SRC} is not a winterflow-agent. Nothing was changed. Rerun without --binary, or with that program."
+}
+
 find_move() {
     # Sets FROM when the server has to be moved to this layout's names. The
     # service under those names counts as the server's only once it is enabled,
@@ -1638,6 +1753,7 @@ render_unit() {
         about="WinterFlow (connected to a control plane)"
         # Two of them on one server's data would fight over its apps. Only
         # while a move is under way are both there.
+        ! env_disconnected "$ENV_FILE" || about="WinterFlow"
         other=$'\n'"Conflicts=winterflow-agent.service"$'\n'"After=winterflow-agent.service"
     fi
     cat <<EOF
@@ -2159,6 +2275,20 @@ undo_move() {
 
 # --- Enrollment ----------------------------------------------------------------
 
+refuse_away() {
+    # Stops for a server that was disconnected from Winterflow cloud when the
+    # disk with its data isn't mounted. Nothing but the mark of its database,
+    # which is beside the certificate, tells it from a connected one then.
+    local n dir mark
+    for n in winterflow winterflow-agent; do
+        [ -f "$(env_of "$n")" ] || continue
+        mark="$(env_path "$(env_of "$n")" HUB_CERT_DIR "${DATA_DIR}/certs")/database.mark"
+        grep -qs '"state":"owned"' "$mark" || continue
+        dir="$(env_path "$(env_of "$n")" AGENT_DATA_DIR data)"
+        die "this server was disconnected from Winterflow cloud and has an owner (${mark}), but ${dir}/disconnected.json is not there. Nothing was changed. Check that the disk with ${dir} is mounted, then rerun. If that disk is gone for good, remove ${mark} and rerun with --reenroll to connect the server again."
+    done
+}
+
 needs_enrollment() {
     ! agent_enrolled || [ "$REENROLL" -eq 1 ]
 }
@@ -2431,10 +2561,11 @@ enroll_old() {
 }
 
 refuse_unsure_purge() {
-    # refuse_unsure_purge OURS BESIDE UNSURE: --purge deletes data only when
+    # refuse_unsure_purge OURS BESIDE UNSURE LEFT: --purge deletes data only when
     # everything there is says that it is a connected server's. What a
-    # standalone may have left is not this script's to delete.
-    local env found="" real=0 why="" f n db own=$'\n'
+    # standalone may have left is not this script's to delete. LEFT: the server
+    # was connected and then disconnected; its certificate is its own since.
+    local env found="" real="$4" why="" f n db own=$'\n'
     env="$(env_of winterflow)"
     if [ "$3" -eq 1 ]; then
         why="${env} doesn't say that winterflow is connected, but there is $(some_of "$(connection_traces "$env")")"
@@ -2465,7 +2596,7 @@ refuse_unsure_purge() {
         while IFS= read -r f; do
             case "${f##*/}" in
                 '') ;;
-                agent.crt) ! self_made "$f" || why="${f} is a standalone's" ;;
+                agent.crt) ! self_made "$f" || { [ "$4" -eq 1 ] && [ "${f%/*}" = "${CERT_DIR%/}" ]; } || why="${f} is a standalone's" ;;
                 database.mark) [ "${f%/*}" = "${CERT_DIR%/}" ] || why="${f} is a standalone's" ;;
                 *)
                     # With its copies. One that was a standalone first has its key.
@@ -2482,7 +2613,7 @@ refuse_unsure_purge() {
 uninstall() {
     # Removes this script's services under either name. A standalone server on
     # the machine is install.sh's and stays.
-    local n unit ours="" foreign="" beside=0 kept="" f="" bins="" connector=0 unsure=0 db="" standalone="" user=()
+    local n unit ours="" foreign="" beside=0 kept="" f="" bins="" connector=0 unsure=0 left=0 db="" standalone="" user=()
     KIND_NEW="$(install_kind winterflow)"; KIND_OLD="$(install_kind winterflow-agent)"
     for n in winterflow winterflow-agent; do
         case "$([ "$n" = winterflow ] && echo "$KIND_NEW" || echo "$KIND_OLD")" in
@@ -2502,7 +2633,10 @@ uninstall() {
     # Ship's winterflow, for one, has the same settings and data folders.
     [ "$PURGE" -eq 0 ] || [ -z "$foreign" ] \
         || die "the service ${foreign} was not written by this installer, and may keep its data in the same folders: --purge could delete its database, keys and apps. Nothing was changed. Use --uninstall, which removes ${ours} and keeps all files, or remove ${foreign} first with what installed it (ship, for one)."
-    for n in $ours; do use_folders "$(env_of "$n")"; done
+    for n in $ours; do
+        use_folders "$(env_of "$n")"
+        ! env_disconnected "$(env_of "$n")" || left=1
+    done
     if [ "$ours" = winterflow ] && [ ! -e "$(env_of winterflow)" ]; then found_folders || true; fi
     if [ "$USER_EXPLICIT" -eq 0 ]; then
         for n in $ours; do
@@ -2516,7 +2650,7 @@ uninstall() {
         kept="$(units_using "winterflow winterflow-agent" "$DATA_DIR" ${user[@]+"${user[@]}"} | tr '\n' ' ')"
         [ -z "$kept" ] || die "other services on this machine use ${DATA_DIR} or the user '${SERVICE_USER}': ${kept% }. --purge would delete what is theirs. Nothing was changed. Use --uninstall, which keeps all files, or remove those services first."
     fi
-    [ "$PURGE" -eq 0 ] || refuse_unsure_purge "$ours" "$beside" "$unsure"
+    [ "$PURGE" -eq 0 ] || refuse_unsure_purge "$ours" "$beside" "$unsure" "$left"
     # There is one connector container on a machine. Beside another server it
     # may be that one's, unless this server has the token it runs with.
     if { [ "$beside" -eq 0 ] && [ -z "$foreign" ]; } || [ -e "${AGENT_DIR}/tunnel/token" ]; then connector=1; fi
@@ -2534,10 +2668,11 @@ uninstall() {
             die "refusing to purge without a terminal to confirm on; rerun with --yes to proceed"
         fi
         echo "This will PERMANENTLY delete ${f}, ${AGENT_DIR} (the server's"
-        echo "certificate, deployed app repos, backups state) and the"
+        echo "certificate, history, deployed app repos, backups state) and the"
         echo "'${SERVICE_USER}' user, if it is a dedicated service account."
+        [ "$left" -eq 0 ] || echo "The owner's account, its password and the encryption key go with them."
         echo "Running app containers are NOT stopped; stop them first if needed."
-        echo "The server stays listed in the web UI until you remove it there."
+        [ "$left" -eq 1 ] || echo "The server stays listed in the web UI until you remove it there."
         confirm "Purge everything?" || die "aborted"
     fi
     for n in $ours; do
@@ -2581,8 +2716,9 @@ uninstall() {
             rm -rf "$CERT_DIR"
         fi
         if there "$AGENT_DIR" && [ "$AGENT_DIR" != "$(env_path "$(env_of winterflow)" AGENT_DATA_DIR data)" ]; then
-            (enter_folder "$AGENT_DIR" && rm -f recovery-keys.json recovery-keys.lock console.sqlite* hub.json hub.json.old-* serve.lock disconnect.lock) \
-                || warn "could not delete the agent's recovery keys, hub.json and locks in ${AGENT_DIR}, or it is a link or in a folder behind one. Delete them by hand if they are the agent's."
+            (enter_folder "$AGENT_DIR" && rm -f recovery-keys.json recovery-keys.lock console.sqlite* hub.json hub.json.old-* serve.lock disconnect.lock \
+                disconnected.json disconnected.failed .disconnected-*.tmp encryption.key database-copy.request database-copy.answer .database-copy-*.tmp) \
+                || warn "could not delete the agent's recovery keys, hub.json, encryption key and locks in ${AGENT_DIR}, or it is a link or in a folder behind one. Delete them by hand if they are the agent's."
         fi
         if [ -n "$db" ] && standalone="$(standalone_database "$(env_of winterflow)")"; then purge_database "$db" "$standalone"; else database_stays; fi
         log "Purged the agent's config and certificate."
@@ -2801,13 +2937,27 @@ main() {
 
     if [ "$UNINSTALL" -eq 1 ]; then uninstall; fi
 
-    refuse_others
+    local disconnected=0
+    if find_disconnected; then
+        disconnected=1
+        [ "$REENROLL" -eq 0 ] || die "Connecting a server that is already in use is not available yet. Nothing was changed."
+    else
+        refuse_others
+        refuse_away
+    fi
 
     # Journald namespaces (LogNamespace=) need systemd >= 245. Older systems fall
     # back to the shared system journal (still rotated by global journald policy).
     sysd_ver="$(systemctl --version 2>/dev/null | awk 'NR==1{print $2; exit}')"
     if [ -n "${sysd_ver:-}" ] && [ "$sysd_ver" -ge 245 ] 2>/dev/null; then
         HAS_LOG_NAMESPACE=1
+    fi
+
+    if [ "$disconnected" -eq 1 ]; then
+        update_disconnected get_same_program
+        [ -z "$WEB_PORT" ] || warn "--port ${WEB_PORT} is not applied: ${ENV_FILE} is kept; set WEB_PORT there and restart the service"
+        [ -z "$WEB_LISTEN_ADDR" ] || warn "--listen ${WEB_LISTEN_ADDR} is not applied: ${ENV_FILE} is kept; set WEB_LISTEN_ADDR there and restart the service"
+        exit 0
     fi
 
     # --- Dry run --------------------------------------------------------------

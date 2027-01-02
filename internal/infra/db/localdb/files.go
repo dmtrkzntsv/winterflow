@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"winterflow/internal/infra/db/sqlite"
+	"winterflow/internal/infra/serverstate"
 	"winterflow/pkg/fsutil"
 )
 
@@ -405,6 +406,9 @@ var besideKinds = []string{`\.restore(-by-hand)?`, `\.replaced-[0-9]+`, `\.copy-
 // removeTemps removes what an ended process left. Best effort: it is only in
 // the way of the disk's space.
 func removeTemps(path string) {
+	// A copy on request has every secret in it.
+	_ = remove(path + serverstate.RehearsalSuffix)
+	_ = removeSides(path + serverstate.RehearsalSuffix)
 	// The temporary files of a copy have the copy's name in theirs. Another
 	// database's name may begin with this one's.
 	made := regexp.MustCompile(`^` + regexp.QuoteMeta(tempPrefix(path)) + `(` + strings.Join(besideKinds, "|") + `)?-[0-9]+\.tmp(-wal|-shm|-journal)?$`)

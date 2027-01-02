@@ -221,7 +221,7 @@ func TestFeatures(t *testing.T) {
 // The organization's alert rules are kept by a connected server alone, and what
 // it reports of them names their revision.
 func TestAlertRules(t *testing.T) {
-	for mode, connected := range map[string]bool{"standalone": false, "connected": true} {
+	for mode, connected := range map[string]bool{"standalone": false, "connected": true, "disconnected": false} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("AGENT_ID", "srv-1")
 			rt, cfg, _, ctx := newTestRuntimeIn(t, mode)
@@ -239,8 +239,13 @@ func TestAlertRules(t *testing.T) {
 			if (err == nil) != connected {
 				t.Errorf("snapshot file: %v", err)
 			}
-			docker := "#!/bin/sh\nexit 0\n"
-			if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), "docker"), []byte(docker), 0o755); err != nil {
+			// Put in place by a rename: the runtime may be running the old one,
+			// and a program that runs can't be written to.
+			docker := filepath.Join(os.Getenv("PATH"), "docker")
+			if err := os.WriteFile(docker+".new", []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(docker+".new", docker); err != nil {
 				t.Fatal(err)
 			}
 			report, err := rt.status.StatusReport(ctx)
@@ -256,7 +261,7 @@ func TestAlertRules(t *testing.T) {
 
 // Recovery keys are a connected server's alone.
 func TestRecoveryKeys(t *testing.T) {
-	for mode, connected := range map[string]bool{"standalone": false, "connected": true} {
+	for mode, connected := range map[string]bool{"standalone": false, "connected": true, "disconnected": false} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("AGENT_ID", "srv-1")
 			rt, cfg, _, ctx := newTestRuntimeIn(t, mode)

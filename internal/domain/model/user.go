@@ -2,7 +2,10 @@ package model
 
 import (
 	"errors"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 type User struct {
@@ -36,6 +39,20 @@ var (
 // MinPasswordLen is the minimum accepted password length (registration,
 // change-password, admin resets keep their generated 16-char temps).
 const MinPasswordLen = 4
+
+// ValidEmail reports whether an account can be made with that address, trimmed and
+// in lower case. A sign-in doesn't ask.
+func ValidEmail(email string) bool {
+	at := strings.IndexByte(email, '@')
+	return at > 0 && at < len(email)-1 && len(email) <= 255 && !strings.Contains(email, " ") && TypableEmail(email)
+}
+
+// TypableEmail is all that is asked of an address that a provider vouched for. What
+// no browser sends, such as an arrow key's bytes or what stands for a byte that is
+// no text, would make an account that nobody can sign in to with a password.
+func TypableEmail(email string) bool {
+	return !strings.ContainsFunc(email, func(r rune) bool { return r == utf8.RuneError || unicode.IsControl(r) })
+}
 
 // Credentials is the non-secret slice of a user's local login (the hash
 // never leaves the repository layer).

@@ -141,7 +141,7 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 			util.Error(w, err.Error(), nil)
 			return
 		}
-		util.Error(w, "failed to update the settings", nil)
+		util.NotSent(w, err, http.StatusBadRequest, "failed to update the settings")
 		return
 	}
 	util.Accepted(w, "update settings dispatched", accepted{RequestID: reqID})

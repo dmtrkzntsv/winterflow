@@ -166,3 +166,7 @@ func (pgsqlQuerier) WithdrawCatalogTemplate(ctx context.Context, db backend.DBTX
 func (pgsqlQuerier) StampCatalogTemplates(ctx context.Context, db backend.DBTX, feedAt *types.DateTime) error {
 	return pgsqlgen.New(db).StampCatalogTemplates(ctx, feedAt)
 }
+
+func (pgsqlQuerier) LockServerForProblems(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
+	return pgsqlgen.New(db).LockServerForProblems(ctx, serverID)
+}

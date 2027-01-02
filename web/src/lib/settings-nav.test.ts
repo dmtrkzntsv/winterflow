@@ -54,6 +54,16 @@ describe("settingsSections", () => {
   });
 });
 
+describe("settingsSections of a disconnected server", () => {
+  it("has the Overview, where it is removed, and nothing its agent would answer", () => {
+    const server = { id: "s1", name: "homelab", recoveryKeys: true, disconnected: true };
+    const [first, ...rest] = settingsSections({ server, hasPassword: true });
+    expect(first.title).toBe("Server · homelab");
+    expect(first.items.map((i) => i.label)).toEqual(["Overview"]);
+    expect(rest.map((s) => s.title)).toEqual(["Organization", "Account"]);
+  });
+});
+
 describe("settingsSections, account", () => {
   it("adds Sign-in methods with providers and Connected apps with the OAuth server", () => {
     const sections = settingsSections({ server: null, hasPassword: true, hasProviders: true, oauthServer: true });

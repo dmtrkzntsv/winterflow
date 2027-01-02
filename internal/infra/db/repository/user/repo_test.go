@@ -10,6 +10,7 @@ import (
 
 	"winterflow/internal/domain/dto"
 	"winterflow/internal/domain/model"
+	"winterflow/internal/infra/auth/password"
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/dbtest"
 
@@ -864,5 +865,66 @@ func TestJoinOrganizationOf(t *testing.T) {
 	}
 	if got := mustPrimaryOrg(t, r, key.ID); got != dbtest.ID(1) {
 		t.Errorf("organization %s, want the server's", got)
+	}
+}
+
+func TestConvertToLocalOwner(t *testing.T) {
+	r, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	ann := mustBootstrap(t, r, "Ann", "ann@example.com", "password-1")
+	org := mustPrimaryOrg(t, r, ann.ID)
+	dbtest.Exec(t, d, `INSERT INTO servers (server_id, organization_id, name, created_at) VALUES (?, ?, 'box', '2026-01-01 00:00:00')`, dbtest.ID(1), org)
+	mustMember(t, r, org, "Sam", "sam@example.com", "password-2")
+	keys := mustCreateUser(t, r, dto.UserDTO{Name: "Recovery key", Provider: "recovery-key", AccountID: dbtest.ID(1)})
+	own := mustPrimaryOrg(t, r, keys.ID)
+	if err := r.JoinOrganizationOf(ctx, keys.ID, dbtest.ID(1)); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := password.Hash(ctx, "password-3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct{ user, org, email, hash string }{
+		"no such user":         {dbtest.ID(404), org, "sam@example.com", hash},
+		"no such organization": {keys.ID, dbtest.ID(404), "sam@example.com", hash},
+		"no address":           {keys.ID, org, " ", hash},
+		"an arrow key":         {keys.ID, org, "sam\x1b[d@example.com", hash},
+		"no hash":              {keys.ID, org, "sam@example.com", ""},
+		"a password":           {keys.ID, org, "sam@example.com", "password-3"},
+		"a cut hash":           {keys.ID, org, "sam@example.com", hash[:len(hash)-10]},
+	} {
+		if err := r.ConvertToLocalOwner(ctx, c.user, c.org, c.email, c.hash); err == nil {
+			t.Errorf("%s: no error", name)
+		} else if c.hash != "" && strings.Contains(err.Error(), c.hash) {
+			t.Errorf("%s: the error has the hash", name)
+		}
+		if n, _ := r.CountUsers(ctx); n != 3 {
+			t.Fatalf("%s: %d users, want 3", name, n)
+		}
+	}
+
+	if err := r.ConvertToLocalOwner(ctx, keys.ID, org, " Sam@Example.com", hash); err != nil {
+		t.Fatal(err)
+	}
+	if u, err := r.VerifyLocalCredentials(ctx, "sam@example.com", "password-3"); err != nil || u.ID != keys.ID || u.Name != "sam" {
+		t.Errorf("signed in as %+v, %v", u, err)
+	}
+	if n, err := r.CountUsers(ctx); n != 1 || err != nil {
+		t.Errorf("%d users, %v", n, err)
+	}
+	if _, err := r.GetByConnectedAccount(ctx, "recovery-key", dbtest.ID(1)); !errors.Is(err, model.ErrorUserNotFound) {
+		t.Errorf("the recovery keys' identity: %v", err)
+	}
+	if got := mustPrimaryOrg(t, r, keys.ID); got != org {
+		t.Errorf("organization %s, want %s", got, org)
+	}
+	if o, err := r.GetOrganization(ctx, org); err != nil || o.Name != "Ann's org" {
+		t.Errorf("the organization keeps the name somebody gave it: %+v, %v", o, err)
+	}
+	if _, err := r.GetOrganization(ctx, own); !errors.Is(err, model.ErrorUserNotFound) {
+		t.Errorf("the empty organization: %v", err)
+	}
+	if role := dbtest.QueryString(t, d, `SELECT role FROM organization_users`); role != "owner" {
+		t.Errorf("role %q", role)
 	}
 }

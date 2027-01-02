@@ -102,13 +102,14 @@ func autoClaimStandaloneServer(ctx context.Context, d *bootstrap.Deps, userID st
 }
 
 // registrationOpen mirrors the register endpoint's policy, for sign-ins that
-// may create an account (sign-in providers): a fresh instance (zero users)
-// is always claimable; afterwards standalone is closed and distributed
-// follows REGISTRATION_ENABLED. firstOnly marks an opening that exists only
-// because the instance is fresh (the claim step), so the account creation
-// re-checks that no user exists by then. A connected server is never open.
+// may create an account (sign-in providers): a fresh instance (zero users) is
+// always claimable; afterwards standalone is closed and distributed follows
+// REGISTRATION_ENABLED. firstOnly marks an opening that exists only because the
+// instance is fresh (the claim step), so the account creation re-checks that no
+// user exists by then. A server that is or was connected to Winterflow cloud is
+// never open.
 func registrationOpen(ctx context.Context, d *bootstrap.Deps) (open, firstOnly bool) {
-	if d.Cfg.IsConnected() {
+	if d.Cfg.EverConnected() {
 		return false, false
 	}
 	n, err := d.UserService.CountUsers(ctx)

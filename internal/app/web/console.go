@@ -145,7 +145,23 @@ func NewConsoleServer(ctx context.Context, d *bootstrap.Deps) *http.Server {
 		}
 	}
 	s.serveUI()
+	return s.consoleServer(ctx)
+}
 
+// NewDisconnectedServer is the UI and API of a server that left Winterflow cloud
+// (bootstrap.BootstrapLocal): NewServer's routes and sign-in, at the address and
+// within the limits of the local UI it had. The caller listens, as for
+// NewConsoleServer.
+func NewDisconnectedServer(ctx context.Context, d *bootstrap.Deps) *http.Server {
+	s := Server{Logger: d.Log, Cfg: d.Cfg, Deps: d, Router: chi.NewRouter()}
+	s.Router.Use(bodyDeadline)
+	s.registerMiddleware()
+	s.registerRoutes()
+	return s.consoleServer(ctx)
+}
+
+// consoleServer is the HTTP server for whoever can reach this machine.
+func (s *Server) consoleServer(ctx context.Context) *http.Server {
 	var protocols http.Protocols
 	protocols.SetHTTP1(true)
 	return &http.Server{
@@ -157,7 +173,7 @@ func NewConsoleServer(ctx context.Context, d *bootstrap.Deps) *http.Server {
 		MaxHeaderBytes:    consoleHeaderBytes,
 		// Every browser that doesn't trust the certificate yet would
 		// otherwise leave a line in the log.
-		ErrorLog: slog.NewLogLogger(d.Log.Logger.Handler(), slog.LevelDebug),
+		ErrorLog: slog.NewLogLogger(s.Logger.Logger.Handler(), slog.LevelDebug),
 	}
 }
 

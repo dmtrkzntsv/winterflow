@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -41,6 +42,10 @@ func (t *tools) requestSecrets(ctx context.Context, in requestSecretsInput) *sdk
 	userID, fail := t.owner(ctx, in.ServerID)
 	if fail != nil {
 		return fail
+	}
+	// The user would fill in a link nothing can use.
+	if _, err := t.Servers.ServerHub(ctx, in.ServerID); errors.Is(err, model.ErrServerDisconnected) {
+		return t.fail(err, "create the secret request")
 	}
 	var appID *string
 	if in.AppID != "" {

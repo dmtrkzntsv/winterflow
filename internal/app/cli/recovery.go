@@ -165,17 +165,16 @@ func recoveryConfig(p Program, files []string) (*config.ServerConfig, error) {
 	cfg := config.NewServerConfig("connected")
 	// An agent's file is a connected server's, also when this is winterflow.
 	p.Connected = p.Connected || samePath(file, agentEnvFile)
+	if left, err := disconnected(cfg); err != nil {
+		return nil, fmt.Errorf("Whether this server was disconnected from Winterflow cloud can't be checked: %w", err)
+	} else if left {
+		return nil, fmt.Errorf("This server was disconnected from Winterflow cloud (settings: %s), so it has no recovery keys. Sign in to it with your password.", file)
+	}
 	switch isConnected, err := connected(p, cfg); {
 	case err != nil:
 		return nil, fmt.Errorf("Whether this server is connected to Winterflow cloud can't be checked: %w", err)
 	case !isConnected:
-		other := ""
-		for _, name := range files {
-			if _, err := os.Lstat(name); err == nil && name != file {
-				other = fmt.Sprintf(" There is %[1]s too: if this server runs with that one, run this again with --env-file %[1]s.", name)
-			}
-		}
-		return nil, fmt.Errorf("This server is not connected to Winterflow cloud (settings: %s), so it has no recovery keys. Sign in to it with your password.%s", file, other)
+		return nil, fmt.Errorf("This server is not connected to Winterflow cloud (settings: %s), so it has no recovery keys. Sign in to it with your password.%s", file, otherSettings(files, file))
 	}
 	// Never made here: a wrong path would get a key that opens nothing.
 	if err := folderThere("data", cfg.GetAgentDataDir(), file); err != nil {
@@ -197,6 +196,17 @@ func firstSettings(files []string) (*settings, string, error) {
 		return s, name, err
 	}
 	return nil, "", fmt.Errorf("This server's settings are not there: %s. Name the file with --env-file.", strings.Join(files, ", "))
+}
+
+// otherSettings says which of files is there too, beside the one that was used.
+func otherSettings(files []string, used string) string {
+	other := ""
+	for _, name := range files {
+		if _, err := os.Lstat(name); err == nil && name != used {
+			other = fmt.Sprintf(" There is %[1]s too: if this server runs with that one, run this again with --env-file %[1]s.", name)
+		}
+	}
+	return other
 }
 
 // folderThere refuses a folder of the server that is not there. file is where

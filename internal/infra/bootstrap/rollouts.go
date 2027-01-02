@@ -11,6 +11,7 @@ import (
 	"winterflow/internal/domain/usecase/rollouts"
 	"winterflow/internal/domain/usecase/templates"
 	cf "winterflow/internal/infra/cloudflare"
+	"winterflow/pkg/guard"
 	"winterflow/pkg/logger"
 )
 
@@ -20,7 +21,7 @@ import (
 // after the response subscriber WireCore starts), because the first pass may
 // resume an expired-lease rollout and dispatch immediately.
 func StartRollouts(ctx context.Context, d *Deps) {
-	go d.Rollouts.Run(ctx)
+	guard.Go(ctx, func() { d.Rollouts.Run(ctx) })
 }
 
 // CoreOption adjusts WireCore.
@@ -84,6 +85,7 @@ func newInstances(r repos, d port.CommandDispatcher, lists port.ServerLists, tun
 		ServerDomainRepository:  r.serverDomain,
 		ServerStorageRepository: r.serverStorage,
 		Servers:                 r.server,
+		Cloud:                   r.server,
 		Features:                r.server,
 		Tunnels:                 tunnels,
 		Lists:                   lists,
@@ -98,6 +100,6 @@ func newInstances(r repos, d port.CommandDispatcher, lists port.ServerLists, tun
 func newRollouts(r repos, instances *templates.UseCase, d port.CommandDispatcher, cache *status.Cache, nm port.NotificationManager, t rollouts.Timing, log *logger.Logger) *rollouts.UseCase {
 	return rollouts.New(rollouts.Deps{
 		Repo: r.rollout, Templates: r.template, Instances: instances, Dispatcher: d, Status: cache,
-		Apps: r.app, Members: r.server, Notifications: nm, Log: log, Timing: t,
+		Apps: r.app, Servers: r.server, Members: r.server, Notifications: nm, Log: log, Timing: t,
 	})
 }

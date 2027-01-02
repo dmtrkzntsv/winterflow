@@ -351,6 +351,11 @@ func TestSQLiteTimestampsAreDateTimeText(t *testing.T) {
 		}
 	}
 
+	// The enrolled server leaves the cloud; the other one keeps its rows.
+	if first, err := servers.DisconnectServer(ctx, dbtest.ID(103)); err != nil || !first {
+		t.Fatalf("disconnect: %v, %v", first, err)
+	}
+
 	columns := timestampColumns(t, d)
 	if len(columns) == 0 {
 		t.Fatal("found no TIMESTAMP columns")

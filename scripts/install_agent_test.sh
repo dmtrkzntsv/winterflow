@@ -863,6 +863,97 @@ STUB
     first="$(grep -m1 -nE 'systemctl (enable|restart|start) winterflow' <<<"$M_CALLS" | cut -d: -f1)"; conn="$(grep -n '^new connect' <<<"$M_CALLS" | cut -d: -f1)"
     [ "${conn:-99}" -lt "${first:-0}" ] && pass "new machine: not started before it is connected" || fail "new machine: not started before it is connected" "$M_CALLS"
 
+    # A server that was disconnected from Winterflow cloud: a standalone, whose
+    # settings still say that it is connected, with a certificate of its own.
+    for p in new new-agent; do sed 's/^# .*CLOUD_CONNECTED/& disconnected.json/' "$mv_tmp/$p" > "$mv_tmp/left-${p#new}"; done
+    chmod +x "$mv_tmp"/left-*
+    # left_server NAME ENV_LINE...: it runs under NAME.
+    left_server() {
+        local n="$1" f="$etc/winterflow.env" serve=" serve"; shift
+        [ "$n" = winterflow ] || { f="$etc/agent.env"; serve=""; }
+        clear_root
+        printf '%s\n' "AGENT_DATA_DIR=$lib" "HUB_CERT_DIR=$lib/certs" "WEB_PORT=7443" "$@" > "$f"
+        printf '[Service]\nUser=%s\nEnvironmentFile=%s\nExecStart=%s%s\n' "$me" "$f" "$prog/$n" "$serve" > "$units/$n.service"
+        echo installed-before > "$prog/$n"
+        put_certs self "$lib/certs"
+        echo '{"finished":true}' > "$lib/disconnected.json"
+        mkdir -p "$lib/apps-data/app1"; echo 'services: {}' > "$lib/apps-data/app1/compose.yml"
+        : > "$sd/enabled/$n"; echo 1 > "$sd/active/$n"
+        BEFORE="$(tree)"
+    }
+    but_program() { grep -v " \./usr/local/bin/$1\$"; }
+    # updated TEST NAME PROGRAM: only the program is another one, and it runs.
+    updated() {
+        local only=""
+        only="$(grep -E '^systemctl (stop|start|restart|enable|disable|daemon-reload)' <<<"$M_CALLS")" || true
+        if [ "$M_STATUS" = 0 ] && cmp -s "$3" "$prog/$2" && [ "$(tree | but_program "$2")" = "$(but_program "$2" <<<"$BEFORE")" ] \
+            && [ "$only" = "systemctl restart $2" ] && [ "$(state)" = "enabled: $2 active: $2 " ] && ! grep -qE '^(new connect|docker)' <<<"$M_CALLS"; then pass "$1"
+        else fail "$1" "status $M_STATUS, $(state), $only: $(diff <(echo "$BEFORE") <(tree)) $(tail -n 5 <<<"$M_OUT")"; fi
+        assert_contains "$1: how to sign in" "$M_OUT" "sign in with your email address and password"
+        assert_not_contains "$1: no recovery key" "$M_OUT" "recovery-key"
+        assert_not_contains "$1: no hub" "$M_OUT" "connects to its hub"
+    }
+    left_server winterflow CLOUD_CONNECTED=true; wf --binary "$mv_tmp/left-"
+    updated "disconnected server: only the program is updated" winterflow "$mv_tmp/left-"
+    left_server winterflow; wf --binary "$mv_tmp/left-"
+    updated "disconnected server without CLOUD_CONNECTED" winterflow "$mv_tmp/left-"
+    left_server winterflow CLOUD_CONNECTED=true; zap "$rl/disconnected.json"; ln -s gone "$lib/disconnected.json"; BEFORE="$(tree)"; wf --binary "$mv_tmp/left-"
+    updated "disconnected server, the file is a broken link" winterflow "$mv_tmp/left-"
+    left_server winterflow CLOUD_CONNECTED=true; wf --binary "$mv_tmp/left-" --port 9000 --listen 127.0.0.1 --user nobody
+    updated "disconnected server with options" winterflow "$mv_tmp/left-"
+    for o in "--port 9000" "--listen 127.0.0.1" "--user nobody"; do assert_contains "disconnected server: says $o is not applied" "$M_OUT" "$o is not applied"; done
+    left_server winterflow CLOUD_CONNECTED=true WEB_PORT=0; wf --binary "$mv_tmp/left-"
+    assert_contains "disconnected server without a UI: says so" "$M_OUT" "WEB_PORT=0"
+    # A download, under both names: an agent that updated itself keeps its own.
+    mkdir -p "$mv_tmp/release"; cp "$mv_tmp/left-" "$mv_tmp/release/winterflow-linux-amd64"; cp "$mv_tmp/left--agent" "$mv_tmp/release/agent-linux-amd64"
+    (cd "$mv_tmp/release" && sha256sum winterflow-linux-amd64 agent-linux-amd64 > checksums.txt)
+    mkdir -p "$mv_tmp/alone"; cp "$SCRIPT" "$mv_tmp/alone/"
+    SCRIPT_WAS="$SCRIPT"; SCRIPT="$mv_tmp/alone/${SCRIPT##*/}"
+    left_server winterflow CLOUD_CONNECTED=true; wf; updated "disconnected server, a download" winterflow "$mv_tmp/left-"
+    left_server winterflow-agent; wf; updated "disconnected winterflow-agent, a download" winterflow-agent "$mv_tmp/left--agent"
+    SCRIPT="$SCRIPT_WAS"; zap release alone; mkdir -p "$mv_tmp/release"
+    left_server winterflow-agent; wf --binary "$mv_tmp/left--agent"
+    updated "disconnected winterflow-agent" winterflow-agent "$mv_tmp/left--agent"
+    left_server winterflow-agent; wf --binary "$mv_tmp/left-"
+    refused "disconnected winterflow-agent, the other program" "is not a winterflow-agent"
+
+    for o in --reenroll "--reenroll --new-key" "--reenroll --new-owner"; do
+        left_server winterflow CLOUD_CONNECTED=true
+        # shellcheck disable=SC2086
+        wf --binary "$mv_tmp/left-" $o
+        refused "disconnected server, $o" "Connecting a server that is already in use is not available yet."
+    done
+    left_server winterflow CLOUD_CONNECTED=true; wf --binary "$mv_tmp/new"
+    refused "disconnected server, an older program" "doesn't know servers that were disconnected"
+    left_server winterflow CLOUD_CONNECTED=true; mkdir -p "$lib/backups"; echo '{}' > "$lib/backups/restoring.json"; BEFORE="$(tree)"; wf --binary "$mv_tmp/left-"
+    refused "disconnected server, a restore runs" "is being restored"
+    left_server winterflow CLOUD_CONNECTED=true; zap "$ru/winterflow.service"; printf '[Service]\nExecStart=/opt/winterflow/winterflow serve\n' > "$units/winterflow.service"; BEFORE="$(tree)"; wf --binary "$mv_tmp/left-"
+    refused "disconnected server of another installer" "was not written by this installer"
+    left_server winterflow CLOUD_CONNECTED=true; zap root/etc/winterflow/winterflow.env; BEFORE="$(tree)"; wf --binary "$mv_tmp/left-"
+    refused "disconnected server without its settings" "winterflow.env is missing"
+    zap "$ru/winterflow.service"; BEFORE="$(tree)"; wf --binary "$mv_tmp/left-"
+    refused "disconnected server without its settings and unit" "winterflow.env is missing"
+    assert_not_contains "disconnected server without its settings and unit: not taken for an enrolled one" "$M_OUT" "nrolled"
+    left_server winterflow CLOUD_CONNECTED=true; : > "$mv_tmp/disk-full"; wf --binary "$mv_tmp/left-"
+    refused "disconnected server, disk full" "still runs the program that was there"
+    left_server winterflow CLOUD_CONNECTED=true; echo fail > "$mv_tmp/fail/winterflow"; wf --binary "$mv_tmp/left-"
+    [ "$M_STATUS" = 1 ] && pass "disconnected server that doesn't start: fails" || fail "disconnected server that doesn't start: fails" "status $M_STATUS"
+    assert_contains "disconnected server that doesn't start: says so" "$M_OUT" "did not come up"
+    left_server winterflow CLOUD_CONNECTED=true; wf --dry-run --binary "$mv_tmp/left-"
+    check "disconnected server, --dry-run: nothing changed" "$M_STATUS $(tree)" "0 $BEFORE"
+    assert_contains "disconnected server, --dry-run: the plan" "$M_OUT" "would replace $prog/winterflow and restart winterflow"
+    assert_not_contains "disconnected server, --dry-run: no enrollment" "$M_OUT" "enroll"
+
+    # After --uninstall the data is still a disconnected server's.
+    left_server winterflow CLOUD_CONNECTED=true; wf --uninstall; BEFORE="$(tree)"; wf --binary "$mv_tmp/left-"
+    check "disconnected server, uninstalled and installed again" "$M_STATUS $(state)" "0 $on_new"
+    check "disconnected server, installed again: nothing else is new" "$(tree | grep -vE ' \./(usr/local/bin/winterflow|etc/systemd/system/winterflow\.service)$')" "$BEFORE"
+    assert_contains "disconnected server, installed again: runs as the files' owner" "$(cat "$units/winterflow.service")" "User=${me}"
+    assert_contains "disconnected server, installed again: unit runs serve" "$(cat "$units/winterflow.service")" "ExecStart=$prog/winterflow serve"
+    assert_not_contains "disconnected server, installed again: no word of a control plane" "$(cat "$units/winterflow.service")" "connected to a control plane"
+    left_server winterflow CLOUD_CONNECTED=true; wf --purge
+    assert_not_contains "disconnected server, --purge: not in the cloud" "$M_OUT" "stays listed"
+
     for ip in 8.8.4.4 2a01:4f8:1::2; do
         clear_root; echo "10.0.0.5 $ip" > "$mv_tmp/ips"; wf --binary "$mv_tmp/new" --user "$me"
         assert_contains "public address ($ip): says the internet reaches it" "$M_OUT" "This server has a public address ($ip)"
@@ -1208,12 +1299,12 @@ $was"
     # connected again has all of it, and its settings still name it. With
     # --new-owner it is gone exactly when the new certificate is there.
     for owner in "" --new-owner; do for how in "no code" "TERM before" "TERM after"; do
-        seed; move; own_database "$lib"; echo '{"server_id":"srv-1","state":"owned"}' > "$lib/certs/database.mark"; was="$(history_sum)"
+        seed; move; own_database "$lib"; echo '{"server_id":"srv-1","state":"claiming"}' > "$lib/certs/database.mark"; was="$(history_sum)"
         if [ "$how" = "no code" ]; then echo 2 > "$mv_tmp/enroll"; else echo "$how" > "$mv_tmp/hang"; fi
         wf --binary "$mv_tmp/new" --reenroll $owner; want="$was"
         [ "$how,$owner" != "TERM after,--new-owner" ] || want="$(grep -v 'winterflow\.sqlite' <<<"$was")"
         what="reenroll $owner, $how"
-        [ "$M_STATUS" != 0 ] && [ "$(state)" = "$on_new" ] && [ "$(history_sum)" = "$want" ] && [ "$(grep '^DATABASE_URL=' "$etc/winterflow.env")" = "DATABASE_URL=sqlite://$lib/winterflow.sqlite" ] \
+        [ "$M_STATUS" != 0 ] && grep -q 'new connect .*--reenroll' <<<"$M_CALLS" && [ "$(state)" = "$on_new" ] && [ "$(history_sum)" = "$want" ] && [ "$(grep '^DATABASE_URL=' "$etc/winterflow.env")" = "DATABASE_URL=sqlite://$lib/winterflow.sqlite" ] \
             && pass "$what: the history is as it should be" || fail "$what: the history is as it should be" "$M_STATUS $(state) $(diff <(echo "$want") <(history_sum)) $(tail -n 4 <<<"$M_OUT")"
     done; done
     # The history is gone and the certificate not there: that is said.
@@ -1286,6 +1377,22 @@ $was"
     seed; sed -i '/^HUB_HOST/d' "$etc/agent.env"; BEFORE="$(tree)"; move; refused "no hub known" "rerun this installer with --reenroll"
     move --reenroll; DATA="$(data_sum)"; moved "no hub known: --reenroll moves and connects it"
 
+    # A disconnected server whose data disk isn't mounted reads as a connected
+    # one. Only the mark of its database, beside the certificate, is there.
+    for n in winterflow winterflow-agent; do
+        for o in "" --reenroll --dry-run; do
+            left_server "$n" CLOUD_CONNECTED=true; zap "$rl/disconnected.json"; echo '{"server_id":"srv-1","state":"owned"}' > "$lib/certs/database.mark"; BEFORE="$(tree)"
+            # shellcheck disable=SC2086
+            wf --binary "$mv_tmp/left-" $o
+            refused "disconnected $n without its data ${o:-}" "Check that the disk with"
+            assert_contains "disconnected $n without its data ${o:-}: the way out" "$M_OUT" "remove $lib/certs/database.mark and rerun with --reenroll"
+        done
+    done
+    left_server winterflow CLOUD_CONNECTED=true; echo '{"server_id":"srv-1","state":"owned"}' > "$lib/certs/database.mark"; BEFORE="$(tree)"; wf --binary "$mv_tmp/left-"
+    updated "disconnected server with its data and the mark" winterflow "$mv_tmp/left-"
+    # An enrolled server has none, or one of a registration that never ended.
+    seed; echo '{"server_id":"srv-1","state":"claiming"}' > "$lib/certs/database.mark"; DATA="$(data_sum)"; move; moved "connected server, a mark without an owner"
+
     # --uninstall and --purge, from either name.
     for from in old new; do
         seed; [ "$from" = old ] || move
@@ -1297,6 +1404,50 @@ $was"
         wf --purge
         [ "$M_STATUS" = 0 ] && [ "$(state)" = "enabled: active: " ] && [ -z "$(tree)" ] && [ ! -d "$lib" ] && pass "--purge of the $from name: nothing left" || fail "--purge of the $from name: nothing left" "$M_STATUS $(state) $(tree)"
     done
+    # Beside a standalone that has its own data folder and database, nothing of a
+    # server that was disconnected stays.
+    for db in sqlite:///var/lib/other/w.sqlite sqlite://data/winterflow.sqlite postgres://u@h/d; do
+        left_server winterflow-agent DATABASE_URL=sqlite://agent.sqlite
+        printf 'ENCRYPTION_KEY=x\nAGENT_DATA_DIR=%s/data\nHUB_CERT_DIR=%s/data/hub-certs\nDATABASE_URL=%s\n' "$lib" "$lib" "$db" > "$etc/winterflow.env"
+        mkdir -p "$lib/data"
+        for f in disconnected.failed .disconnected-12.tmp encryption.key agent.sqlite agent.sqlite-wal agent.sqlite.copy-1 agent.sqlite.copied winterflow.sqlite winterflow.env.mine database-copy.request data/encryption.key data/winterflow.sqlite; do echo x > "$lib/$f"; done
+        wf --purge
+        check "--purge of a disconnected server beside a standalone ($db)" "$M_STATUS $(cd "$lib" && ls -dA ./* .[!.]* data/* 2>/dev/null | LC_ALL=C sort | tr '\n' ' ')" \
+            "0 ./apps-data ./data ./winterflow.env.mine ./winterflow.sqlite data/encryption.key data/winterflow.sqlite "
+        assert_contains "--purge of a disconnected server ($db): the account goes" "$M_OUT" "The owner's account"
+    done
+    # A database on another disk is named, and stays.
+    left_server winterflow-agent "DATABASE_URL=sqlite://$R/mnt/w.sqlite"; mkdir -p "$R/mnt"; echo x > "$R/mnt/w.sqlite"; wf --purge
+    [ "$M_STATUS" = 0 ] && [ -f "$R/mnt/w.sqlite" ] && pass "--purge of a disconnected server, database elsewhere: kept" || fail "--purge of a disconnected server, database elsewhere: kept" "$M_STATUS $M_OUT"
+    assert_contains "--purge of a disconnected server, database elsewhere: says so" "$M_OUT" "$R/mnt/w.sqlite is outside"
+
+    # Alone it goes with everything, when nothing there may be a standalone's:
+    # its own certificate is self-made, and an early standalone's key may still
+    # be in the settings.
+    for from in winterflow "winterflow ENCRYPTION_KEY=x" winterflow-agent; do
+        # shellcheck disable=SC2086
+        left_server $from CLOUD_CONNECTED=true 'DATABASE_URL="sqlite://winterflow.sqlite"'; own_database "$lib"; echo '{"state":"owned"}' > "$lib/certs/database.mark"
+        wf --purge
+        [ "$M_STATUS" = 0 ] && [ -z "$(tree)" ] && [ ! -d "$lib" ] && pass "--purge of a disconnected server ($from): nothing left" || fail "--purge of a disconnected server ($from): nothing left" "$M_STATUS $(tree) $M_OUT"
+        # shellcheck disable=SC2086
+        left_server $from CLOUD_CONNECTED=true; put_certs self "$lib/data/hub-certs"; BEFORE="$(tree)"; wf --purge
+        refused "--purge of a disconnected server ($from), a standalone's certificate elsewhere" "$lib/data/hub-certs/agent.crt is a standalone's"
+    done
+    # What goes beside a standalone is deleted through no link.
+    left_server winterflow-agent "AGENT_DATA_DIR=$lib/agent"; zap "$rl/disconnected.json"
+    mkdir -p "$R/mnt"; echo '{"finished":true}' > "$R/mnt/disconnected.json"; echo k > "$R/mnt/encryption.key"; ln -s "$R/mnt" "$lib/agent"
+    sed -i '1d' "$etc/agent.env"; printf 'ENCRYPTION_KEY=x\nAGENT_DATA_DIR=%s/data\n' "$lib" > "$etc/winterflow.env"; wf --purge
+    [ "$M_STATUS" = 0 ] && [ -f "$R/mnt/encryption.key" ] && [ -f "$R/mnt/disconnected.json" ] && pass "--purge of a disconnected server, its folder is a link: nothing behind it goes" || fail "--purge of a disconnected server, its folder is a link: nothing behind it goes" "$M_STATUS $M_OUT"
+    assert_contains "--purge of a disconnected server, its folder is a link: says so" "$M_OUT" "encryption key and locks in $lib/agent"
+    # A settings file that was emptied doesn't hide that it was disconnected.
+    for from in winterflow winterflow-agent; do
+        left_server "$from" CLOUD_CONNECTED=true; : > "$etc/$([ "$from" = winterflow ] && echo winterflow || echo agent).env"; BEFORE="$(tree)"
+        for o in "" --reenroll; do
+            # shellcheck disable=SC2086
+            wf --binary "$mv_tmp/new" $o; refused "disconnected $from, emptied settings $o" "Put that file back"
+        done
+    done
+
     # A connected server has a database, which goes with it when its settings name it.
     for from in old new; do
         seed; [ "$from" = old ] || move

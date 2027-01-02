@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"winterflow/internal/domain/command"
+	"winterflow/internal/domain/model"
 )
 
 // Liveness is a server's current reachability.
@@ -173,6 +174,15 @@ func (c *Cache) ServerLiveness(serverID string, now time.Time) Liveness {
 		return LivenessUnknown
 	}
 	return LivenessOnline
+}
+
+// LivenessOf is ServerLiveness of a server that may have left the cloud: a last
+// report of its agent can still be cached then, but it is not online.
+func (c *Cache) LivenessOf(s model.Server, now time.Time) Liveness {
+	if s.DisconnectedAt != nil {
+		return LivenessUnknown
+	}
+	return c.ServerLiveness(s.ID, now)
 }
 
 // AppStatuses returns the cached container statuses for a server, or nil if

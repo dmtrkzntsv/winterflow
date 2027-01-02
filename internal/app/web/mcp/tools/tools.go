@@ -100,6 +100,7 @@ func FromDeps(d *bootstrap.Deps) Deps {
 			ServerDomainRepository:  d.ServerDomainRepository,
 			ServerStorageRepository: d.ServerStorageRepository,
 			Servers:                 d.ServerRepository,
+			Cloud:                   d.ServerRepository,
 			Instances:               instanceLinks(d),
 			ServerSettings:          d.ServerSettingsRepository,
 			Lists:                   d.ServerLists,

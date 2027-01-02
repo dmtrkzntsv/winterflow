@@ -448,6 +448,18 @@ func (r *rig) removeServer(id string) {
 	}))
 }
 
+// disconnectServer has the server leave the cloud, as its repository does.
+func (r *rig) disconnectServer(id string) {
+	r.t.Helper()
+	r.agents[id].setOffline(true)
+	r.must(r.d.Tx.WithTx(r.ctx(), func(ctx context.Context) error {
+		if _, err := r.d.Tx.Querier(ctx).ExecContext(ctx, `UPDATE servers SET disconnected_at = '2027-01-01 00:00:00' WHERE server_id = '`+id+`'`); err != nil {
+			return err
+		}
+		return r.repo.RemoveForServer(ctx, id)
+	}))
+}
+
 // busy: a server has work, waits for another try, a pass that ended early, or held ports.
 func (r *rig) busy() bool {
 	for _, id := range []string{srv1, srv2, srv3} {

@@ -47,6 +47,8 @@ func wireAlerts(ctx context.Context, repo *alertrepo.Repo, history alerting.Hist
 		legacyKeyWarning.Do(func() {
 			log.Warn(config.LegacyEncryptionKeyEnv + " is deprecated; rename it to " + config.EncryptionKeyEnv)
 		})
+	case key.Problem != "":
+		log.Error(key.Problem + " Until then notification channels and Cloudflare don't work.")
 	case key.LegacyIgnored:
 		legacyKeyWarning.Do(func() {
 			log.Warn(config.LegacyEncryptionKeyEnv + " is ignored: " + config.EncryptionKeyEnv +

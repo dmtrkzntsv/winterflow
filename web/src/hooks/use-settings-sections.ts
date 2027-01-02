@@ -30,11 +30,12 @@ export function useSettingsSections(): SettingsSection[] {
   const id = activeServer?.id ?? null;
   const name = activeServer?.name ?? "";
   const recoveryKeys = activeServer?.features?.[FEATURE_RECOVERY_KEYS] === true;
+  const disconnected = Boolean(activeServer?.disconnectedAt);
   const hasPassword = Boolean(profile?.email);
   const { hasProviders, oauthServer } = auth;
   return useMemo(
     () =>
-      settingsSections({ server: id ? { id, name, recoveryKeys } : null, hasPassword, hasProviders, oauthServer, connected }),
-    [id, name, recoveryKeys, hasPassword, hasProviders, oauthServer, connected],
+      settingsSections({ server: id ? { id, name, recoveryKeys, disconnected } : null, hasPassword, hasProviders, oauthServer, connected }),
+    [id, name, recoveryKeys, disconnected, hasPassword, hasProviders, oauthServer, connected],
   );
 }

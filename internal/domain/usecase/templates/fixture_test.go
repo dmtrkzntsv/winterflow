@@ -15,6 +15,7 @@ import (
 	"winterflow/internal/domain/usecase/templates"
 	"winterflow/internal/infra/db/dbtest"
 	apprepo "winterflow/internal/infra/db/repository/app"
+	serverrepo "winterflow/internal/infra/db/repository/server"
 	templaterepo "winterflow/internal/infra/db/repository/template"
 	"winterflow/pkg/crypto/cryptotest"
 )
@@ -80,6 +81,7 @@ type fixture struct {
 	repo *templaterepo.Repo
 	apps *apprepo.Repo
 	disp *dispatcher
+	srvs *serverrepo.Repo
 	tpl  templates.SavedTemplate
 	// secret is the KEY ciphertext create sends.
 	secret string
@@ -135,8 +137,12 @@ func newFixtureWith(t *testing.T, storages port.ServerStorageRepository, status 
 	if err != nil {
 		t.Fatal(err)
 	}
+	srvs, err := serverrepo.New(d.Tx, d.Driver, dbtest.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
 	disp := &dispatcher{}
-	appDeps := &appuc.Deps{CommandDispatcher: disp, AppRepository: apps, Log: dbtest.Log}
+	appDeps := &appuc.Deps{CommandDispatcher: disp, AppRepository: apps, Cloud: srvs, Log: dbtest.Log}
 	if storages != nil {
 		appDeps.ServerStorageRepository = storages
 	}
@@ -145,5 +151,5 @@ func newFixtureWith(t *testing.T, storages port.ServerStorageRepository, status 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return fixture{uc: uc, repo: repo, apps: apps, disp: disp, tpl: tpl, secret: cryptotest.Ciphertext(t, "key")}
+	return fixture{uc: uc, repo: repo, apps: apps, disp: disp, srvs: srvs, tpl: tpl, secret: cryptotest.Ciphertext(t, "key")}
 }

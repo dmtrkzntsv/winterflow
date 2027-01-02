@@ -2,7 +2,6 @@ package bootstrap
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 	enrollmentrepo "winterflow/internal/infra/db/repository/enrollment"
@@ -11,7 +10,6 @@ import (
 	hubtokenrepo "winterflow/internal/infra/db/repository/hubtoken"
 
 	"winterflow/internal/domain/metrics"
-	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/domain/service/alerting"
 	notificationsvc "winterflow/internal/domain/service/notification"
@@ -208,6 +206,10 @@ func wireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 		publishing = newCloudflare(r, conn, dispatcher, nm, o, cfg, log)
 		tunnels = publishing
 	}
+	var known *knownServers
+	if !cfg.IsStandalone() {
+		known = newKnownServers(r.server)
+	}
 	alertRules := port.AlertRepository(cloudRules{r.alert})
 	if !o.withoutCloudOwned {
 		rulesSync := newAlertsSync(ctx, dispatcher, r.alert, r.server.ServerHasFeature, log)
@@ -221,7 +223,7 @@ func wireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 	if gaps != nil {
 		syncs = append(syncs, gaps)
 	}
-	if err := startEventsSubscriber(ctx, b, statusCache, r.server, nm, cfg, log, syncs,
+	if err := startEventsSubscriber(ctx, b, statusCache, r.server, nm, known, cfg, log, syncs,
 		vars, rules, ms, latest, observer, runs, lists, samples, settings, tunnels); err != nil {
 		return nil, nil, err
 	}
@@ -278,6 +280,7 @@ func wireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 		StatusCache:              statusCache,
 		MetricRepository:         r.metric,
 		LatestMetrics:            latest,
+		knownServers:             known,
 		AlertRepository:          alertRules,
 		AlertNotifier:            al.notifier,
 		ChannelBox:               al.box,
@@ -289,15 +292,12 @@ func wireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 	}, r.server, nil
 }
 
-// serverExists answers whether a server is still there (deleted ones are
-// model.ErrNotFound).
+// serverExists answers whether a server is still there: not deleted, and not
+// gone from the cloud.
 func serverExists(l serverLookup) func(ctx context.Context, serverID string) (bool, error) {
 	return func(ctx context.Context, serverID string) (bool, error) {
 		_, err := l.ServerHub(ctx, serverID)
-		if errors.Is(err, model.ErrNotFound) {
-			return false, nil
-		}
-		return err == nil, err
+		return inCloud(err)
 	}
 }
 

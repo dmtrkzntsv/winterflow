@@ -30,7 +30,8 @@ export type SettingsSection = { title: string; items: SettingsItem[] };
 // sign-in provider is configured, Connected apps only when MCP clients can
 // connect). A server connected to the cloud has Recovery keys; on its own
 // local UI (connected) the rest is the shared variables, as the cloud last
-// sent them. The layout and the ⌘K palette both read it.
+// sent them. A disconnected server has only its Overview, where it is
+// removed: the rest is its agent's. The layout and the ⌘K palette both read it.
 export function settingsSections({
   server,
   hasPassword,
@@ -38,7 +39,7 @@ export function settingsSections({
   oauthServer = false,
   connected = false,
 }: {
-  server: { id: string; name: string; recoveryKeys?: boolean } | null;
+  server: { id: string; name: string; recoveryKeys?: boolean; disconnected?: boolean } | null;
   hasPassword: boolean;
   hasProviders?: boolean;
   oauthServer?: boolean;
@@ -46,8 +47,13 @@ export function settingsSections({
 }): SettingsSection[] {
   const sections: SettingsSection[] = [];
   if (server) {
-    const items: SettingsItem[] = [
-      { label: "Overview", to: serverSettingsPath(server.id, "general"), icon: Server, keywords: ["general", "version", "update"] },
+    const overview: SettingsItem = {
+      label: "Overview",
+      to: serverSettingsPath(server.id, "general"),
+      icon: Server,
+      keywords: ["general", "version", "update"],
+    };
+    const ofAgent: SettingsItem[] = [
       {
         label: "Agent",
         to: serverSettingsPath(server.id, "agent"),
@@ -59,14 +65,14 @@ export function settingsSections({
       { label: "Docker", to: serverSettingsPath(server.id, "docker"), icon: Container, keywords: ["volumes", "networks", "registries", "images"] },
     ];
     if (connected || server.recoveryKeys) {
-      items.push({
+      ofAgent.push({
         label: "Recovery keys",
         to: serverSettingsPath(server.id, "recovery-keys"),
         icon: LifeBuoy,
         keywords: ["local", "offline", "sign in", "fingerprint", "certificate"],
       });
     }
-    sections.push({ title: `Server · ${server.name}`, items });
+    sections.push({ title: `Server · ${server.name}`, items: server.disconnected ? [overview] : [overview, ...ofAgent] });
   }
   const variables: SettingsItem = {
     label: "Shared variables",

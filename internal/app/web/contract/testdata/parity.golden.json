@@ -21,6 +21,7 @@
       "data": {
         "server": {
           "created_at": "<time>Z",
+          "disconnected_at": null,
           "id": "<id-2>",
           "last_seen_at": null,
           "name": "contract",

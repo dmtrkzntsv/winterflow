@@ -25,6 +25,7 @@ import (
 	serverrepo "winterflow/internal/infra/db/repository/server"
 	userrepo "winterflow/internal/infra/db/repository/user"
 	"winterflow/internal/infra/recoverykeys"
+	"winterflow/internal/infra/serverstate"
 	"winterflow/internal/infra/transport/bus"
 	"winterflow/pkg/cert"
 	"winterflow/pkg/config"
@@ -123,18 +124,22 @@ func BootstrapConsole(ctx context.Context, b bus.Bus, in ConsoleInput) (*Deps, e
 		return nil, err
 	}
 	conn := database.Conn
+	ctx, cancel := context.WithCancel(ctx)
+	done := false // also after a panic, which the caller may catch
+	defer func() {
+		if !done {
+			cancel()
+			shutdown(conn)
+		}
+	}()
 	alerts, err := alertrepo.New(conn.Tx, conn.Driver, in.Log, util.GenerateID)
 	if err != nil {
-		_ = conn.Shutdown()
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(ctx)
 	// Before the evaluator reads which alerts are firing.
 	followAlertRules(ctx, alerts, in.AlertRules, in.ServerID, in.Log)
 	deps, _, err := wireCore(ctx, b, conn, in.Cfg, in.Log, WithoutCloudOwned())
 	if err != nil {
-		cancel()
-		_ = conn.Shutdown()
 		return nil, err
 	}
 	unset := func() {}
@@ -147,8 +152,9 @@ func BootstrapConsole(ctx context.Context, b bus.Bus, in ConsoleInput) (*Deps, e
 		defer close(closed)
 		unset()
 		cancel()
-		shutdown(conn)
+		database.Close()
 	})
+	done = true // ctx's end closes it from here on
 	sessions := &KeySessions{tokens: deps.Authn, keys: in.Keys, userID: userID, log: in.Log}
 	startHourlyMaintenance(ctx, in.Log, hourlyJob{name: "recovery keys: forget those whose sessions ended", run: sessions.Forget})
 	startDailyCopy(ctx, in.Cfg, database, in.Log)
@@ -176,14 +182,23 @@ func openConsoleDB(ctx context.Context, in ConsoleInput) (_ *Database, userID st
 	if err != nil {
 		return nil, "", err
 	}
+	done := false
 	defer func() {
-		if err != nil {
-			_ = conn.Shutdown()
+		if !done {
+			shutdown(conn)
 		}
 	}()
+	// The server left the cloud, which only its data folder says.
+	if owned, err := converted(ctx, conn, in.ServerID, in.Log); err != nil {
+		return nil, "", fmt.Errorf("prepare the database: %w", err)
+	} else if owned {
+		data := in.Cfg.GetAgentDataDir()
+		return nil, "", fmt.Errorf("%s belongs to this server as a standalone: it was disconnected from Winterflow cloud. But %s, which says so, is not there, so the server started as a connected one. The database was left as it is. Check that the disk with %s is mounted, then restart Winterflow.", path, filepath.Join(data, serverstate.DisconnectedFile), data)
+	}
 	if userID, err = prepareConsoleDB(ctx, conn, in); err != nil {
 		return nil, "", fmt.Errorf("prepare the database: %w", err)
 	}
+	done = true
 	return &Database{Conn: conn, Path: path}, userID, nil
 }
 
@@ -203,24 +218,78 @@ func checkOwn(ctx context.Context, path string) error {
 	return nil
 }
 
-// prepareConsoleDB adds the account and the server where they are missing, in
-// one transaction. So nothing that could be claimed is ever in it, whenever the
-// process ends. Nothing of the server's traffic may run yet.
+// prepareConsoleDB makes the database a connected server's.
 func prepareConsoleDB(ctx context.Context, conn *db.DB, in ConsoleInput) (userID string, err error) {
-	servers, err := serverrepo.New(conn.Tx, conn.Driver, in.Log)
+	certPEM, expires := consoleServerCert(in.Cfg)
+	return prepareConnected(ctx, conn, in.ServerID, certPEM, expires, in.Log)
+}
+
+// PrepareConnected makes the database that of the connected server serverID, as
+// its local UI does when it opens it: with the recovery keys' account, its
+// organization and the server, where they are missing, and with what it holds of
+// an earlier id of this server moved to this one. Nobody can claim it then.
+//
+// One that was converted for this server's disconnect has its owner and is left
+// alone.
+func PrepareConnected(ctx context.Context, conn *db.DB, serverID string) error {
+	log := quietLog()
+	if done, err := converted(ctx, conn, serverID, log); err != nil || done {
+		return err
+	}
+	_, err := prepareConnected(ctx, conn, serverID, nil, time.Now(), log)
+	return err
+}
+
+// converted reports whether the database has the owner it got when serverID was
+// disconnected: a server that is connected again has another id.
+func converted(ctx context.Context, conn *db.DB, serverID string, log *logger.Logger) (bool, error) {
+	ids, err := identity.New(conn.Tx, conn.Driver)
+	if err != nil {
+		return false, err
+	}
+	if id, err := ids.DisconnectID(ctx); err != nil || id == "" {
+		return false, err
+	}
+	servers, err := serverrepo.New(conn.Tx, conn.Driver, log)
+	if err != nil {
+		return false, err
+	}
+	if known, err := serverExists(servers)(ctx, serverID); err != nil || !known {
+		return false, err
+	}
+	users, err := userrepo.New(conn.Tx, conn.Driver, log)
+	if err != nil {
+		return false, err
+	}
+	_, err = users.GetByConnectedAccount(ctx, consoleProvider, serverID)
+	if errors.Is(err, model.ErrorUserNotFound) {
+		return true, nil
+	}
+	return false, err
+}
+
+// prepareConnected adds the account and the server where they are missing, in
+// one transaction. So nothing that could be claimed is ever in it, whenever the
+// process ends. Nothing of the server's traffic may run yet. certPEM is recorded
+// with a server that is added.
+func prepareConnected(ctx context.Context, conn *db.DB, serverID string, certPEM []byte, expires time.Time, log *logger.Logger) (userID string, err error) {
+	if serverID == "" {
+		return "", errors.New("the server's id is not known")
+	}
+	servers, err := serverrepo.New(conn.Tx, conn.Driver, log)
 	if err != nil {
 		return "", err
 	}
-	users, err := userrepo.New(conn.Tx, conn.Driver, in.Log)
+	users, err := userrepo.New(conn.Tx, conn.Driver, log)
 	if err != nil {
 		return "", err
 	}
-	known, err := serverExists(servers)(ctx, in.ServerID)
+	known, err := serverExists(servers)(ctx, serverID)
 	if err != nil {
 		return "", err
 	}
 	if !known {
-		if known, err = takeOver(ctx, conn, servers, in); err != nil {
+		if known, err = takeOver(ctx, conn, servers, serverID, log); err != nil {
 			return "", err
 		}
 	}
@@ -230,23 +299,23 @@ func prepareConsoleDB(ctx context.Context, conn *db.DB, in ConsoleInput) (userID
 		if err := servers.ClearPendingRegistrations(ctx); err != nil {
 			return err
 		}
-		user, err := users.FindOrCreateUser(ctx, dto.UserDTO{Name: consoleUserName, Provider: consoleProvider, AccountID: in.ServerID})
+		user, err := users.FindOrCreateUser(ctx, dto.UserDTO{Name: consoleUserName, Provider: consoleProvider, AccountID: serverID})
 		if err != nil {
 			return err
 		}
 		userID = user.ID
 		if known {
 			// The server may be a former owner's of a standalone.
-			if owns, err := servers.UserOwnsServer(ctx, userID, in.ServerID); err != nil || owns {
+			if owns, err := servers.UserOwnsServer(ctx, userID, serverID); err != nil || owns {
 				return err
 			}
-			return users.JoinOrganizationOf(ctx, userID, in.ServerID)
+			return users.JoinOrganizationOf(ctx, userID, serverID)
 		}
 		orgID, err := users.PrimaryOrganizationID(ctx, userID)
 		if err != nil {
 			return err
 		}
-		return registerConsoleServer(ctx, servers, orgID, in)
+		return registerConsoleServer(ctx, servers, orgID, serverID, certPEM, expires)
 	})
 	return userID, err
 }
@@ -255,7 +324,7 @@ func prepareConsoleDB(ctx context.Context, conn *db.DB, in ConsoleInput) (userID
 // one, and answers whether there was one. Everybody is signed out. The alert
 // rules are the earlier connection's and go first: an end in between leaves the
 // old id, and this is done again.
-func takeOver(ctx context.Context, conn *db.DB, servers *serverrepo.Repo, in ConsoleInput) (bool, error) {
+func takeOver(ctx context.Context, conn *db.DB, servers *serverrepo.Repo, serverID string, log *logger.Logger) (bool, error) {
 	old, has, err := servers.FirstServerID(ctx)
 	if err != nil || !has {
 		return false, err
@@ -264,28 +333,27 @@ func takeOver(ctx context.Context, conn *db.DB, servers *serverrepo.Repo, in Con
 	if err != nil {
 		return false, err
 	}
-	alerts, err := alertrepo.New(conn.Tx, conn.Driver, in.Log, util.GenerateID)
+	alerts, err := alertrepo.New(conn.Tx, conn.Driver, log, util.GenerateID)
 	if err != nil {
 		return false, err
 	}
 	if err := alerts.ReplaceRules(ctx, old, nil, nil); err != nil {
 		return false, err
 	}
-	if err := ids.RekeyServer(ctx, old, in.ServerID); err != nil {
+	if err := ids.RekeyServer(ctx, old, serverID); err != nil {
 		return false, err
 	}
-	in.Log.Info("The history in the database was recorded under another server id, and now belongs to this server.", "old_id", old, "server_id", in.ServerID)
+	log.Info("The history in the database was recorded under another server id, and now belongs to this server.", "old_id", old, "server_id", serverID)
 	return true, nil
 }
 
 // registerConsoleServer adds the server to the organization. The code exists
 // only inside the caller's transaction.
-func registerConsoleServer(ctx context.Context, servers *serverrepo.Repo, orgID string, in ConsoleInput) error {
+func registerConsoleServer(ctx context.Context, servers *serverrepo.Repo, orgID, serverID string, certPEM []byte, expires time.Time) error {
 	code := util.GenerateID()
 	hostname, _ := os.Hostname()
-	certPEM, expires := consoleServerCert(in.Cfg)
 	if err := servers.RegisterServer(ctx, dto.ServerRegistrationDTO{
-		ServerID: in.ServerID, CertificateID: util.GenerateID(), Hostname: hostname,
+		ServerID: serverID, CertificateID: util.GenerateID(), Hostname: hostname,
 		Code: code, ExpiresAt: time.Now().Add(time.Hour),
 		Certificate: certPEM, CertificateExpiresAt: expires,
 	}); err != nil {

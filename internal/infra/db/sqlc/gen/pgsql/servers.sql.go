@@ -13,7 +13,7 @@ import (
 
 const countServersByHub = `-- name: CountServersByHub :many
 SELECT hub_id, count(*) AS servers FROM servers
-WHERE hub_id IS NOT NULL
+WHERE hub_id IS NOT NULL AND disconnected_at IS NULL
 GROUP BY hub_id
 ORDER BY hub_id
 `
@@ -23,7 +23,8 @@ type CountServersByHubRow struct {
 	Servers int64
 }
 
-// How many servers each hub carries (the hub picker's assigned counts).
+// How many servers each hub carries (the hub picker's assigned counts); one
+// that left the cloud takes no place.
 func (q *Queries) CountServersByHub(ctx context.Context) ([]CountServersByHubRow, error) {
 	rows, err := q.db.QueryContext(ctx, countServersByHub)
 	if err != nil {
@@ -47,6 +48,15 @@ func (q *Queries) CountServersByHub(ctx context.Context) ([]CountServersByHubRow
 	return items, nil
 }
 
+const deactivateServerCertificates = `-- name: DeactivateServerCertificates :exec
+UPDATE server_certificates SET is_active = FALSE WHERE server_id = $1
+`
+
+func (q *Queries) DeactivateServerCertificates(ctx context.Context, serverID string) error {
+	_, err := q.db.ExecContext(ctx, deactivateServerCertificates, serverID)
+	return err
+}
+
 const deleteAllRegistrations = `-- name: DeleteAllRegistrations :exec
 DELETE FROM server_registrations
 `
@@ -62,6 +72,16 @@ DELETE FROM server_registrations WHERE server_id = $1
 
 func (q *Queries) DeleteRegistration(ctx context.Context, serverID string) error {
 	_, err := q.db.ExecContext(ctx, deleteRegistration, serverID)
+	return err
+}
+
+const deleteServerAlertStates = `-- name: DeleteServerAlertStates :exec
+DELETE FROM alert_states WHERE server_id = $1
+`
+
+// Nothing would ever end the alerts of a server that no longer reports.
+func (q *Queries) DeleteServerAlertStates(ctx context.Context, serverID string) error {
+	_, err := q.db.ExecContext(ctx, deleteServerAlertStates, serverID)
 	return err
 }
 
@@ -122,6 +142,24 @@ UPDATE server_features SET is_enabled = FALSE WHERE server_id = $1
 func (q *Queries) DisableServerFeatures(ctx context.Context, serverID string) error {
 	_, err := q.db.ExecContext(ctx, disableServerFeatures, serverID)
 	return err
+}
+
+const disconnectServer = `-- name: DisconnectServer :execrows
+UPDATE servers SET disconnected_at = $1 WHERE server_id = $2 AND disconnected_at IS NULL
+`
+
+type DisconnectServerParams struct {
+	DisconnectedAt *types.DateTime
+	ServerID       string
+}
+
+// The first disconnect dates it, a repeated one changes nothing.
+func (q *Queries) DisconnectServer(ctx context.Context, arg DisconnectServerParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, disconnectServer, arg.DisconnectedAt, arg.ServerID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const getActiveServerCertificate = `-- name: GetActiveServerCertificate :one
@@ -214,15 +252,39 @@ func (q *Queries) GetServerFeature(ctx context.Context, arg GetServerFeaturePara
 }
 
 const getServerHub = `-- name: GetServerHub :one
-SELECT hub_id FROM servers WHERE server_id = $1
+SELECT hub_id, disconnected_at FROM servers WHERE server_id = $1
 `
 
-// The hub the server was assigned to (NULL: none; no row: no server).
-func (q *Queries) GetServerHub(ctx context.Context, serverID string) (*string, error) {
+type GetServerHubRow struct {
+	HubID          *string
+	DisconnectedAt *types.DateTime
+}
+
+// The hub the server was assigned to (NULL: none; no row: no server), and
+// when it left the cloud (NULL: it has not).
+func (q *Queries) GetServerHub(ctx context.Context, serverID string) (GetServerHubRow, error) {
 	row := q.db.QueryRowContext(ctx, getServerHub, serverID)
-	var hub_id *string
-	err := row.Scan(&hub_id)
-	return hub_id, err
+	var i GetServerHubRow
+	err := row.Scan(&i.HubID, &i.DisconnectedAt)
+	return i, err
+}
+
+const getServerLeaveCertificate = `-- name: GetServerLeaveCertificate :one
+SELECT c.certificate FROM server_certificates AS c
+JOIN servers AS s ON s.server_id = c.server_id
+WHERE s.server_id = $1 AND (c.is_active = TRUE OR s.disconnected_at IS NOT NULL)
+ORDER BY c.created_at DESC
+LIMIT 1
+`
+
+// The certificate a server's disconnect request is checked against: the
+// newest active one or, once the server left the cloud and none is active
+// any more, its newest (no row: none).
+func (q *Queries) GetServerLeaveCertificate(ctx context.Context, serverID string) (string, error) {
+	row := q.db.QueryRowContext(ctx, getServerLeaveCertificate, serverID)
+	var certificate string
+	err := row.Scan(&certificate)
+	return certificate, err
 }
 
 const hasAnyServer = `-- name: HasAnyServer :one
@@ -440,7 +502,7 @@ func (q *Queries) ListServerUserIDs(ctx context.Context, serverID string) ([]str
 
 const listServersByUser = `-- name: ListServersByUser :many
 
-SELECT server_id, organization_id, name, created_at, last_seen, vars_revision, hub_id FROM servers
+SELECT server_id, organization_id, name, created_at, last_seen, vars_revision, hub_id, disconnected_at FROM servers
 WHERE organization_id IN (SELECT organization_id FROM organization_users WHERE user_id = $1)
 ORDER BY created_at ASC, server_id ASC
 `
@@ -463,6 +525,7 @@ func (q *Queries) ListServersByUser(ctx context.Context, userID string) ([]Serve
 			&i.LastSeen,
 			&i.VarsRevision,
 			&i.HubID,
+			&i.DisconnectedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -475,6 +538,35 @@ func (q *Queries) ListServersByUser(ctx context.Context, userID string) ([]Serve
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockServerForDisconnect = `-- name: LockServerForDisconnect :one
+SELECT server_id FROM servers WHERE server_id = $1
+FOR UPDATE
+`
+
+// Holds the server row until the end of the transaction, against every
+// writer that holds it too (a claim, a report, a delete). Answers the id as
+// it is stored.
+func (q *Queries) LockServerForDisconnect(ctx context.Context, serverID string) (string, error) {
+	row := q.db.QueryRowContext(ctx, lockServerForDisconnect, serverID)
+	var server_id string
+	err := row.Scan(&server_id)
+	return server_id, err
+}
+
+const renameServer = `-- name: RenameServer :exec
+UPDATE servers SET name = $1 WHERE server_id = $2
+`
+
+type RenameServerParams struct {
+	Name     string
+	ServerID string
+}
+
+func (q *Queries) RenameServer(ctx context.Context, arg RenameServerParams) error {
+	_, err := q.db.ExecContext(ctx, renameServer, arg.Name, arg.ServerID)
+	return err
 }
 
 const serverInOrganization = `-- name: ServerInOrganization :one
@@ -497,7 +589,7 @@ func (q *Queries) ServerInOrganization(ctx context.Context, arg ServerInOrganiza
 
 const setServerHub = `-- name: SetServerHub :execrows
 UPDATE servers SET hub_id = $1
-WHERE server_id = $2 AND COALESCE(hub_id, '') = $3
+WHERE server_id = $2 AND COALESCE(hub_id, '') = $3 AND disconnected_at IS NULL
 `
 
 type SetServerHubParams struct {
@@ -507,7 +599,8 @@ type SetServerHubParams struct {
 }
 
 // Moves a server to another hub only while it is still on from_hub (empty for
-// none): a replica that moved it first wins, the caller reads that hub.
+// none) and has not left the cloud: a replica that moved it first wins, the
+// caller reads that hub.
 func (q *Queries) SetServerHub(ctx context.Context, arg SetServerHubParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, setServerHub, arg.ToHub, arg.ServerID, arg.FromHub)
 	if err != nil {
@@ -517,7 +610,7 @@ func (q *Queries) SetServerHub(ctx context.Context, arg SetServerHubParams) (int
 }
 
 const touchServerLastSeen = `-- name: TouchServerLastSeen :exec
-UPDATE servers SET last_seen = $1 WHERE server_id = $2
+UPDATE servers SET last_seen = $1 WHERE server_id = $2 AND disconnected_at IS NULL
 `
 
 type TouchServerLastSeenParams struct {
@@ -525,6 +618,7 @@ type TouchServerLastSeenParams struct {
 	ServerID string
 }
 
+// Nothing for a server that left the cloud: its last report stays the last.
 func (q *Queries) TouchServerLastSeen(ctx context.Context, arg TouchServerLastSeenParams) error {
 	_, err := q.db.ExecContext(ctx, touchServerLastSeen, arg.LastSeen, arg.ServerID)
 	return err

@@ -22,6 +22,34 @@ func (q *Queries) CountUsers(ctx context.Context) (int64, error) {
 	return count, err
 }
 
+const deleteConnectedAccounts = `-- name: DeleteConnectedAccounts :exec
+DELETE FROM user_connected_accounts WHERE user_id = ?
+`
+
+func (q *Queries) DeleteConnectedAccounts(ctx context.Context, userID string) error {
+	_, err := q.db.ExecContext(ctx, deleteConnectedAccounts, userID)
+	return err
+}
+
+const deleteCredentials = `-- name: DeleteCredentials :exec
+DELETE FROM user_credentials WHERE user_id = ?
+`
+
+func (q *Queries) DeleteCredentials(ctx context.Context, userID string) error {
+	_, err := q.db.ExecContext(ctx, deleteCredentials, userID)
+	return err
+}
+
+const deleteOtherUsers = `-- name: DeleteOtherUsers :exec
+DELETE FROM users WHERE user_id <> ?
+`
+
+// Everybody but this one.
+func (q *Queries) DeleteOtherUsers(ctx context.Context, userID string) error {
+	_, err := q.db.ExecContext(ctx, deleteOtherUsers, userID)
+	return err
+}
+
 const deleteUser = `-- name: DeleteUser :exec
 DELETE FROM users WHERE user_id = ?
 `
@@ -263,6 +291,20 @@ func (q *Queries) RehashPassword(ctx context.Context, arg RehashPasswordParams) 
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const renameUser = `-- name: RenameUser :exec
+UPDATE users SET name = ? WHERE user_id = ?
+`
+
+type RenameUserParams struct {
+	Name   string
+	UserID string
+}
+
+func (q *Queries) RenameUser(ctx context.Context, arg RenameUserParams) error {
+	_, err := q.db.ExecContext(ctx, renameUser, arg.Name, arg.UserID)
+	return err
 }
 
 const updatePassword = `-- name: UpdatePassword :execrows

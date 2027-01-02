@@ -5,13 +5,16 @@ package metric
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
 	"time"
 
 	"winterflow/internal/domain/metrics"
+	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/infra/db/backend"
 	sqlitegen "winterflow/internal/infra/db/sqlc/gen/sqlite"
@@ -38,6 +41,7 @@ type (
 )
 
 type querier interface {
+	LockServerForProblems(ctx context.Context, db backend.DBTX, serverID string) (string, error)
 	InsertMetricSample(ctx context.Context, db backend.DBTX, p insertParams) error
 	ListMetricSamples(ctx context.Context, db backend.DBTX, p listParams) ([]sampleRow, error)
 	ListServerAppMetricSamples(ctx context.Context, db backend.DBTX, p appsParams) ([]sampleRow, error)
@@ -78,11 +82,17 @@ func New(tx *backend.TxManager, driver string, log *logger.Logger) (*Repo, error
 // InsertSample writes the server row and the known apps' rows at tier 1. An
 // empty server map or an app with no values (a stopped one) gets no row. It
 // answers the apps with values that the server does not have here, whose rows
-// are not stored.
+// are not stored. The server's row is held, so nothing is written once it is
+// gone or has left the cloud: model.ErrNotFound.
 func (r *Repo) InsertSample(ctx context.Context, serverID string, at time.Time, server metrics.Values, apps map[string]metrics.Values) (unknownApps []string, err error) {
 	bucket := types.DateTime(metrics.Tier1.BucketStart(at))
 	err = r.tx.WithTx(ctx, func(ctx context.Context) error {
 		q := r.tx.Querier(ctx)
+		if _, err := r.q.LockServerForProblems(ctx, q, serverID); errors.Is(err, sql.ErrNoRows) {
+			return model.ErrNotFound
+		} else if err != nil {
+			return err
+		}
 		if len(server) > 0 { // never store an empty server row
 			if err := r.insert(ctx, q, serverID, "", metrics.Tier1, bucket, 1, server); err != nil {
 				return err

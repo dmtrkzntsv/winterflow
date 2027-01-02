@@ -20,17 +20,7 @@ func TestMetricsRoutes(t *testing.T) {
 	owner := e.claim(t)
 	sid := owner.serverID(t)
 
-	cpu, appCPU := 37.5, 4.0
-	body, err := json.Marshal(metrics.Sample{
-		TS: time.Now().Unix(),
-		Server: metrics.ServerSample{CPU: &cpu, MemUsed: 2e9, MemTotal: 8e9,
-			Disks: []metrics.Disk{{Mount: "/", Used: 40, Total: 100}}},
-		Apps: []metrics.AppSample{{AppID: anApp, CPU: &appCPU}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.publishEvent(t, bus.EventMessage{ServerID: sid, Kind: bus.EventServerMetrics, Payload: body})
+	e.publishEvent(t, bus.EventMessage{ServerID: sid, Kind: bus.EventServerMetrics, Payload: metricsSample(t, 37.5)})
 
 	q := url.Values{"server_id": {sid}, "range": {"1h"}}
 	var series monitoring.ServerSeriesResponse
@@ -63,4 +53,21 @@ func TestMetricsRoutes(t *testing.T) {
 	// An unknown range is outside the documented enum: 400, not a guess.
 	owner.do(t, call{Method: http.MethodGet, Path: "/api/v1/metrics/server", Invalid: true,
 		Query: url.Values{"server_id": {sid}, "range": {"2h"}}}).expect(t, http.StatusBadRequest)
+}
+
+// metricsSample is an agent's sample of now: the host at cpu percent, and an
+// app's.
+func metricsSample(t *testing.T, cpu float64) []byte {
+	t.Helper()
+	appCPU := 4.0
+	body, err := json.Marshal(metrics.Sample{
+		TS: time.Now().Unix(),
+		Server: metrics.ServerSample{CPU: &cpu, MemUsed: 2e9, MemTotal: 8e9,
+			Disks: []metrics.Disk{{Mount: "/", Used: 40, Total: 100}}},
+		Apps: []metrics.AppSample{{AppID: anApp, CPU: &appCPU}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
 }

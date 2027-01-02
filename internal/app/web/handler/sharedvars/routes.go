@@ -2,7 +2,6 @@ package sharedvars
 
 import (
 	"net/http"
-	"slices"
 
 	"winterflow/internal/app/web/api"
 	svuc "winterflow/internal/domain/usecase/sharedvars"
@@ -70,6 +69,8 @@ type ReloadRequest struct {
 func (h *Handler) Routes(api.Guards) []api.Route {
 	bad := []int{http.StatusBadRequest}
 	both := []int{http.StatusBadRequest, http.StatusForbidden}
+	// 409: a server it names was disconnected from the cloud.
+	conflict := []int{http.StatusBadRequest, http.StatusForbidden, http.StatusConflict}
 	const pushed = "Answers once the change is stored; each affected server's agent then gets the new snapshot " +
 		"(vars.synced / vars.sync_failed over SSE)."
 	return []api.Route{
@@ -81,7 +82,7 @@ func (h *Handler) Routes(api.Guards) []api.Route {
 		{
 			Method: http.MethodPost, Path: "/api/v1/org/save-shared-variable", Handler: h.SaveOrg, Auth: api.User,
 			Summary: "Create or update an org-level shared variable", Tag: "variables", Description: pushed,
-			Request: SaveVariableRequest{}, Response: svuc.VariableView{}, Errors: both,
+			Request: SaveVariableRequest{}, Response: svuc.VariableView{}, Errors: conflict,
 		},
 		{
 			Method: http.MethodPost, Path: "/api/v1/org/delete-shared-variable", Handler: h.DeleteOrg, Auth: api.User,
@@ -101,7 +102,7 @@ func (h *Handler) Routes(api.Guards) []api.Route {
 		{
 			Method: http.MethodPost, Path: "/api/v1/server/save-shared-variable", Handler: h.SaveServer, Auth: api.User,
 			Summary: "Create or update a server-level shared variable", Tag: "variables", Description: pushed,
-			Request: SaveServerVariableRequest{}, Response: svuc.VariableView{}, Errors: both,
+			Request: SaveServerVariableRequest{}, Response: svuc.VariableView{}, Errors: conflict,
 		},
 		{
 			Method: http.MethodPost, Path: "/api/v1/server/delete-shared-variable", Handler: h.DeleteServer, Auth: api.User,
@@ -112,15 +113,15 @@ func (h *Handler) Routes(api.Guards) []api.Route {
 			Method: http.MethodPost, Path: "/api/v1/shared-variables/resync", Handler: h.Resync, Auth: api.User,
 			Summary: "Push the full shared-variables snapshot again", Tag: "variables",
 			Description: "Answers with the servers dispatched to; outcomes arrive as vars.synced / vars.sync_failed over SSE.",
-			Request:     ResyncRequest{}, Response: svuc.DispatchedServers{}, Errors: both,
+			Request:     ResyncRequest{}, Response: svuc.DispatchedServers{}, Errors: conflict,
 		},
 		{
 			Method: http.MethodPost, Path: "/api/v1/shared-variables/reload", Handler: h.Reload, Auth: api.User,
 			Summary: "Reload running apps whose shared variables changed", Tag: "variables",
 			Description: "Queues, or extends, the org's vars_reload rollout: the stale running apps in scope reload one " +
-				"at a time and the first failure stops it; 409 while the org's reload rollout is being stopped. Answers with the " +
+				"at a time and the first failure stops it; 409 while the org's reload rollout is being stopped, or when the server was disconnected. Answers with the " +
 				"servers in scope; progress arrives as rollout events, each app's outcome as vars.reloaded over SSE.",
-			Request: ReloadRequest{}, Response: svuc.DispatchedServers{}, Errors: append(slices.Clone(both), http.StatusConflict),
+			Request: ReloadRequest{}, Response: svuc.DispatchedServers{}, Errors: conflict,
 		},
 	}
 }

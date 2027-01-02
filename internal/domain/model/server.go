@@ -20,11 +20,14 @@ type Capability struct {
 }
 
 type Server struct {
-	ID             string       `json:"id"`
-	OrganizationID string       `json:"organization_id"`
-	Name           string       `json:"name"`
-	CreatedAt      time.Time    `json:"created_at"`
-	LastSeenAt     *time.Time   `json:"last_seen_at"`
+	ID             string     `json:"id"`
+	OrganizationID string     `json:"organization_id"`
+	Name           string     `json:"name"`
+	CreatedAt      time.Time  `json:"created_at"`
+	LastSeenAt     *time.Time `json:"last_seen_at"`
+	// DisconnectedAt is when the server left the cloud (null: it has not).
+	// Its history stays readable and nothing else works on it.
+	DisconnectedAt *time.Time   `json:"disconnected_at"`
 	Capabilities   []Capability `json:"capabilities,omitempty"`
 	// Features are agent-advertised booleans (can_install, ingress, ...);
 	// the UI gates capability-dependent panels on them.

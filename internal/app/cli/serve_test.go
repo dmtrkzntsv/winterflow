@@ -877,7 +877,7 @@ func TestNoCopyOnRequestOfADamagedDatabase(t *testing.T) {
 	}
 	defer conn.Shutdown()
 	d := &bootstrap.Database{Conn: conn, Path: path}
-	if err := rehearsalCopy(t.Context(), d); err != nil {
+	if _, err := rehearsalCopy(t.Context(), d); err != nil {
 		t.Fatal(err)
 	}
 	made := path + serverstate.RehearsalSuffix
@@ -885,10 +885,42 @@ func TestNoCopyOnRequestOfADamagedDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.Damaged = true
-	if err := rehearsalCopy(t.Context(), d); err == nil || !strings.Contains(err.Error(), "damaged") {
+	if _, err := rehearsalCopy(t.Context(), d); err == nil || !strings.Contains(err.Error(), "damaged") {
 		t.Errorf("error %v", err)
 	}
 	if _, err := os.Stat(made); err == nil {
 		t.Error("a copy was made")
+	}
+}
+
+// Whoever reads the environment while it is restored finds what stays the same.
+func TestRestoreEnv(t *testing.T) {
+	t.Setenv("WF_TEST_KEPT", "a=b")
+	t.Setenv("WF_TEST_CHANGED", "old")
+	t.Setenv("WF_TEST_GONE", "")
+	os.Unsetenv("WF_TEST_GONE")
+	env := os.Environ()
+	ctx, cancel := context.WithCancel(t.Context())
+	missed := make(chan int, 1)
+	go func() {
+		n := 0
+		for ctx.Err() == nil {
+			if os.Getenv("WF_TEST_KEPT") != "a=b" {
+				n++
+			}
+		}
+		missed <- n
+	}()
+	for range 200 {
+		os.Setenv("WF_TEST_CHANGED", "new")
+		os.Setenv("WF_TEST_GONE", "here")
+		restoreEnv(env)
+	}
+	cancel()
+	if n := <-missed; n > 0 {
+		t.Errorf("a variable that stays was missing %d times", n)
+	}
+	if _, ok := os.LookupEnv("WF_TEST_GONE"); ok || os.Getenv("WF_TEST_CHANGED") != "old" {
+		t.Errorf("the environment is not as it was: %q", os.Environ())
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/infra/transport/bus"
+	"winterflow/pkg/guard"
 )
 
 // stateTimeout bounds the database work of one report: it runs on the
@@ -31,12 +32,12 @@ func (u *UseCase) OnState(ctx context.Context, serverID string, st command.Tunne
 	process := ctx // what is sent outlives this call, not the process
 	ctx, cancel := context.WithTimeout(ctx, stateTimeout)
 	defer cancel()
-	info, err := u.serverOrg(ctx, serverID)
-	if errors.Is(err, model.ErrNotFound) {
+	info, err := u.liveServer(ctx, serverID)
+	if errors.Is(err, model.ErrNotFound) || errors.Is(err, model.ErrServerDisconnected) {
 		u.mu.Lock()
 		delete(u.nudges, serverID)
 		u.mu.Unlock()
-		return // deleted meanwhile
+		return // deleted, or left the cloud, meanwhile
 	}
 	if err != nil {
 		u.d.Log.Error("cloudflare: a report's server", "error", err, "server_id", serverID)
@@ -185,7 +186,7 @@ func (u *UseCase) send(ctx context.Context, serverID string, req command.TunnelS
 		return
 	}
 	u.sending[serverID] = true
-	go func() {
+	guard.Go(ctx, func() {
 		defer func() {
 			u.mu.Lock()
 			delete(u.sending, serverID)
@@ -194,7 +195,7 @@ func (u *UseCase) send(ctx context.Context, serverID string, req command.TunnelS
 		if err := u.tunnelSet(ctx, serverID, req); err != nil {
 			u.d.Log.Warn("cloudflare: tunnel.set", "error", err, "server_id", serverID)
 		}
-	}()
+	})
 }
 
 // tunnelSet sends tunnel.set and waits for its outcome, at most

@@ -92,6 +92,8 @@ type RetryRequest struct {
 func (h *Handler) Routes(g api.Guards) []api.Route {
 	bad := []int{http.StatusBadRequest}
 	onServer := []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound}
+	// 409: the server was disconnected from the cloud.
+	conflict := []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict}
 	return []api.Route{
 		{
 			Method: http.MethodGet, Path: "/api/v1/cloudflare/get-connection", Handler: h.GetConnection, Auth: api.User,
@@ -149,7 +151,7 @@ func (h *Handler) Routes(g api.Guards) []api.Route {
 			Method: http.MethodGet, Path: "/api/v1/cloudflare/check-hostname", Handler: h.CheckHostname, Auth: api.User,
 			Summary: "Whether an app could publish a hostname through Cloudflare, or why not", Tag: "cloudflare",
 			Description: "Asks the database only, not Cloudflare: a DNS record in the way shows up after the save.",
-			Query:       CheckHostnameQuery{}, Response: HostnameCheck{}, Errors: onServer,
+			Query:       CheckHostnameQuery{}, Response: HostnameCheck{}, Errors: conflict,
 		},
 		{
 			Method: http.MethodGet, Path: "/api/v1/cloudflare/get-publications", Handler: h.GetPublications, Auth: api.User,
@@ -160,12 +162,12 @@ func (h *Handler) Routes(g api.Guards) []api.Route {
 			Method: http.MethodPost, Path: "/api/v1/cloudflare/replace-records", Handler: h.ReplaceRecords, Auth: api.User,
 			Summary: "Replace the DNS records in the way of a hostname", Tag: "cloudflare",
 			Description: "Refused (400) when the records are no longer the ones sent.",
-			Request:     ReplaceRecordsRequest{}, Errors: onServer,
+			Request:     ReplaceRecordsRequest{}, Errors: conflict,
 		},
 		{
 			Method: http.MethodPost, Path: "/api/v1/cloudflare/publish-hostname", Handler: h.PublishHostname, Auth: api.User,
 			Summary: "Publish a hostname the app has on its server but nobody claimed (status unclaimed)", Tag: "cloudflare",
-			Request: PublishHostnameRequest{}, Errors: onServer,
+			Request: PublishHostnameRequest{}, Errors: conflict,
 		},
 		{
 			Method: http.MethodPost, Path: "/api/v1/cloudflare/release-hostname", Handler: h.ReleaseHostname, Auth: api.User,
@@ -175,7 +177,7 @@ func (h *Handler) Routes(g api.Guards) []api.Route {
 		{
 			Method: http.MethodPost, Path: "/api/v1/cloudflare/retry", Handler: h.Retry, Auth: api.User,
 			Summary: "Look at a server's tunnel and DNS records now", Tag: "cloudflare",
-			Request: RetryRequest{}, Errors: onServer,
+			Request: RetryRequest{}, Errors: conflict,
 		},
 	}
 }

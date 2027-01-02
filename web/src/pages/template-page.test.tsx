@@ -21,7 +21,7 @@ vi.mock("@/layouts/use-page-title", () => ({
   useHeadingInView: () => ({ current: null }),
 }));
 vi.mock("@/context/use-auth", () => ({ useAuth: () => ({ isAuthenticated: true }) }));
-const serverList = vi.hoisted(() => ({ servers: [{ id: "s1", name: "alpha" }] }));
+const serverList = vi.hoisted(() => ({ servers: [{ id: "s1", name: "alpha" }] as { id: string; name: string; disconnectedAt?: string }[] }));
 vi.mock("@/context/use-servers", () => ({ useServers: () => ({ servers: serverList.servers, activeServerId: "s1" }) }));
 vi.mock("@/components/code-editor", () => ({
   CodeEditor: ({ value, onChange, filename }: { value: string; onChange?: (v: string) => void; filename?: string }) => (
@@ -295,6 +295,23 @@ describe("TemplatePage", () => {
     // The save re-reads the template only: its instances didn't change.
     await waitFor(() => expect(api.calls.filter((c) => c.path === "/api/v1/template/get-template")).toHaveLength(2));
     expect(api.calls.filter((c) => c.path === "/api/v1/instance/get-instances")).toHaveLength(1);
+  });
+
+  it("creates no app on a disconnected server", async () => {
+    fakeAPI({ "/api/v1/template/get-template": view(3), "/api/v1/instance/get-instances": { instances: [] } });
+    const before = serverList.servers;
+    serverList.servers = [{ id: "s1", name: "alpha", disconnectedAt: "2027-01-01T10:00:00Z" }, { id: "s2", name: "beta" }];
+    try {
+      const { unmount } = renderPage("/templates/t1");
+      expect(await screen.findByRole("link", { name: "Create app" })).toHaveAttribute("href", "/server/s2/new?from=template&template=t1");
+      unmount();
+      serverList.servers = [serverList.servers[0]];
+      renderPage("/templates/t1");
+      await screen.findByRole("tablist");
+      expect(screen.queryByRole("link", { name: "Create app" })).not.toBeInTheDocument();
+    } finally {
+      serverList.servers = before;
+    }
   });
 
   it("creates an app from the template on the server, asking which one when there are several", async () => {

@@ -247,6 +247,11 @@ type HubJoinToken struct {
 	CreatedAt types.DateTime
 }
 
+type Installation struct {
+	Name  string
+	Value string
+}
+
 type MetricSample struct {
 	ServerID    string
 	AppID       string
@@ -393,6 +398,7 @@ type Server struct {
 	LastSeen       *types.DateTime
 	VarsRevision   int64
 	HubID          *string
+	DisconnectedAt *types.DateTime
 }
 
 type ServerCapability struct {

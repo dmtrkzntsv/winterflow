@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"winterflow/internal/domain/model"
+	"winterflow/pkg/guard"
 )
 
 // runner is one kind's step logic.
@@ -140,10 +141,10 @@ func (uc *UseCase) pass(ctx context.Context) (waiting bool) {
 func (uc *UseCase) drive(parent context.Context, id string) (waiting bool) {
 	ctx, cancel := context.WithCancel(parent)
 	renewing := make(chan struct{})
-	go func() {
+	guard.Go(ctx, func() {
 		defer close(renewing)
 		uc.keepLease(ctx, cancel, id)
-	}()
+	})
 	defer func() {
 		cancel()
 		<-renewing
@@ -266,9 +267,12 @@ func (uc *UseCase) step(ctx context.Context, r model.Rollout) then {
 	}
 	name := uc.appName(ctx, p.appID)
 	uc.changed(ctx, r.ID, p.appID, name)
-	res := k.run(ctx, r, p)
+	res := uc.runStep(ctx, k, r, p)
 	if ctx.Err() != nil {
 		return end // the lease is gone or the process stops: the step is redone
+	}
+	if res.outcome == stepFailed && uc.left(ctx, p.serverID) {
+		res = skipped() // it left before or during the step
 	}
 	if res.outcome == stepFailed {
 		uc.finish(ctx, r, model.RolloutFailed, res.err, p.appID, p.serverID)
@@ -287,6 +291,40 @@ func (uc *UseCase) step(ctx context.Context, r model.Rollout) then {
 	}
 	uc.changed(ctx, r.ID, p.appID, name)
 	return again
+}
+
+// runStep runs the step, cut short once its server leaves the cloud: its
+// answer and its health then never come, and the step would hold the rollout,
+// and every other, for the whole wait. The app is passed over.
+func (uc *UseCase) runStep(ctx context.Context, k runner, r model.Rollout, p pick) stepResult {
+	if uc.d.Servers == nil {
+		return k.run(ctx, r, p)
+	}
+	sctx, cancel := context.WithCancel(ctx)
+	watched := make(chan bool, 1)
+	guard.Go(ctx, func() {
+		t := time.NewTicker(uc.t.Renew)
+		defer t.Stop()
+		for {
+			select {
+			case <-sctx.Done():
+				watched <- false
+				return
+			case <-t.C:
+			}
+			if uc.left(sctx, p.serverID) {
+				cancel()
+				watched <- true
+				return
+			}
+		}
+	})
+	res := k.run(sctx, r, p)
+	cancel()
+	if left := <-watched; left && res.outcome == stepFailed {
+		return skipped()
+	}
+	return res
 }
 
 // finish ends r stopped or failed.

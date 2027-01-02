@@ -130,3 +130,14 @@ func TestCheckMoved(t *testing.T) {
 		t.Fatalf("no hub: got %q", v)
 	}
 }
+
+// The hub is told no, not left without an answer: an agent that still dials
+// stops for good.
+func TestCheckDisconnectedIsRevoked(t *testing.T) {
+	pemA, fpA := newCert(t, "srv-1")
+	repo := fakeRepo{err: model.ErrServerDisconnected, cert: map[string]string{"srv-1": pemA}}
+	v, _, err := Check(context.Background(), repo, "srv-1", fpA, "")
+	if err != nil || v != bus.VerdictRevoked {
+		t.Fatalf("verdict = %q, %v", v, err)
+	}
+}

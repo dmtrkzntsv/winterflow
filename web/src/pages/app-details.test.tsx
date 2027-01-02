@@ -91,7 +91,7 @@ vi.mock("@/lib/ecies", () => ({
 }));
 // Links point into the active server's scope (/server/:id/...).
 // No built-in proxy unless a test says so: the HTTPS state then reads no domains.
-const serverList: { id: string; features?: Record<string, boolean>; capabilities?: Record<string, string> }[] = [];
+const serverList: { id: string; disconnectedAt?: string; features?: Record<string, boolean>; capabilities?: Record<string, string> }[] = [];
 vi.mock("@/context/use-servers", () => ({ useServers: () => ({ activeServerId: "srv-1", servers: serverList }) }));
 
 const remove = vi.fn();
@@ -242,6 +242,29 @@ describe("AppDetailsPage", () => {
       drop();
       act(() => void document.dispatchEvent(new Event("visibilitychange")));
       await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    });
+  });
+
+  describe("on a disconnected server", () => {
+    beforeEach(() => void serverList.push({ id: "s", disconnectedAt: "2027-01-01T10:00:00Z", features: { exec: true, exec_env: true } }));
+    afterEach(() => void serverList.splice(0));
+
+    it("shows its charts and runs, without asking the agent or offering an action", async () => {
+      fakeAPI({ "/api/v1/app/exec/get-history": { runs: [], next_cursor: "" } });
+      const getApp = vi.fn();
+      const getRevisions = vi.fn();
+      renderPage("/app/a1?tab=settings", {}, { ctx: { getApp, getRevisions } });
+      expect(await screen.findByRole("heading", { level: 1, name: "Shop" })).toBeInTheDocument();
+      expect(screen.getByText(/^This server was disconnected/)).toBeInTheDocument();
+      expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Metrics", "Commands"]);
+      expect(screen.getByRole("tab", { name: "Metrics", selected: true })).toBeInTheDocument();
+      for (const name of [/Restart/, /Stop/, /Start/, /Delete/, /Back up/, /More/, /Open/]) {
+        expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+      }
+      expect(screen.queryByRole("list", { name: "Palette actions" })?.children ?? []).toHaveLength(0);
+      expect(getApp).not.toHaveBeenCalled();
+      expect(getRevisions).not.toHaveBeenCalled();
+      vi.unstubAllGlobals();
     });
   });
 

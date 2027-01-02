@@ -642,7 +642,7 @@ func (q *Queries) ListTemplates(ctx context.Context, arg ListTemplatesParams) ([
 
 const listUpgradableInstances = `-- name: ListUpgradableInstances :many
 SELECT i.id, i.org_id, i.instance_key, i.app_id, i.server_id, i.template_id, i.revision, i.name, i.params, i.secret_names, i.hosts, i.backups, i.request_hash, i.state, i.last_error, i.created_at, i.updated_at FROM template_instances AS i
-JOIN servers AS s ON s.server_id = i.server_id AND s.organization_id = i.org_id
+JOIN servers AS s ON s.server_id = i.server_id AND s.organization_id = i.org_id AND s.disconnected_at IS NULL
 WHERE i.org_id = ? AND i.template_id = ? AND i.state = 'created' AND i.revision < ?
 ORDER BY i.created_at ASC, i.id ASC
 `
@@ -654,7 +654,7 @@ type ListUpgradableInstancesParams struct {
 }
 
 // The org's created instances of a template below a revision on the org's
-// own servers, oldest first: what a template_upgrade rollout of the org may
+// own servers that are still in the cloud, oldest first: what a template_upgrade rollout of the org may
 // still touch.
 func (q *Queries) ListUpgradableInstances(ctx context.Context, arg ListUpgradableInstancesParams) ([]TemplateInstance, error) {
 	rows, err := q.db.QueryContext(ctx, listUpgradableInstances, arg.OrgID, arg.TemplateID, arg.Revision)
@@ -802,6 +802,25 @@ WHERE source = 'catalog' AND (catalog_feed_at IS NULL OR catalog_feed_at < ?1)
 // feed is refused as a whole.
 func (q *Queries) StampCatalogTemplates(ctx context.Context, feedAt *types.DateTime) error {
 	_, err := q.db.ExecContext(ctx, stampCatalogTemplates, feedAt)
+	return err
+}
+
+const unlinkServerTemplateInstances = `-- name: UnlinkServerTemplateInstances :exec
+UPDATE template_instances
+SET state = 'unlinked', last_error = '', updated_at = ?1
+WHERE server_id = ?2 AND state IN ('pending', 'created')
+`
+
+type UnlinkServerTemplateInstancesParams struct {
+	UpdatedAt types.DateTime
+	ServerID  string
+}
+
+// The instances of a server that leaves the cloud are ordinary apps of that
+// server from then on: they count nowhere, hold no template back and free
+// their keys. The rows stay until the server is removed.
+func (q *Queries) UnlinkServerTemplateInstances(ctx context.Context, arg UnlinkServerTemplateInstancesParams) error {
+	_, err := q.db.ExecContext(ctx, unlinkServerTemplateInstances, arg.UpdatedAt, arg.ServerID)
 	return err
 }
 

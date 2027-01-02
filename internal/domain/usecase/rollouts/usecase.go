@@ -8,6 +8,7 @@ package rollouts
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"winterflow/internal/domain/model"
@@ -107,15 +108,24 @@ type Publisher interface {
 	Publish(userID string, n model.Notification)
 }
 
+// ServerHubs is the slice of port.ServerRepository that tells a server that
+// left the cloud.
+type ServerHubs interface {
+	ServerHub(ctx context.Context, serverID string) (string, error)
+}
+
 // Deps wires the usecase. With zero Deps (route documentation) it is never
 // called.
 type Deps struct {
-	Repo          port.RolloutRepository
-	Templates     port.TemplateRepository
-	Instances     InstanceUpgrader
-	Dispatcher    port.CommandDispatcher
-	Status        Reports
-	Apps          AppNames
+	Repo       port.RolloutRepository
+	Templates  port.TemplateRepository
+	Instances  InstanceUpgrader
+	Dispatcher port.CommandDispatcher
+	Status     Reports
+	Apps       AppNames
+	// Servers says which servers left the cloud, and so are passed over (nil:
+	// none did).
+	Servers       ServerHubs
 	Members       Members
 	Notifications Publisher
 	Log           *logger.Logger
@@ -284,4 +294,14 @@ func (uc *UseCase) publish(ctx context.Context, orgID string, v model.RolloutVie
 	for _, id := range users {
 		uc.d.Notifications.Publish(id, n)
 	}
+}
+
+// left reports whether the server left the cloud, so that no step can ever
+// succeed there.
+func (uc *UseCase) left(ctx context.Context, serverID string) bool {
+	if uc.d.Servers == nil {
+		return false
+	}
+	_, err := uc.d.Servers.ServerHub(ctx, serverID)
+	return errors.Is(err, model.ErrServerDisconnected)
 }

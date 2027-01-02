@@ -119,3 +119,7 @@ func (sqliteQuerier) WithdrawCatalogTemplate(ctx context.Context, db backend.DBT
 func (sqliteQuerier) StampCatalogTemplates(ctx context.Context, db backend.DBTX, feedAt *types.DateTime) error {
 	return sqlitegen.New(db).StampCatalogTemplates(ctx, feedAt)
 }
+
+func (sqliteQuerier) LockServerForProblems(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
+	return sqlitegen.New(db).LockServerForProblems(ctx, serverID)
+}

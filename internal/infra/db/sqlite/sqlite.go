@@ -226,31 +226,36 @@ func Absent(url string) error {
 	return fsutil.Absent(path)
 }
 
-// snapshot copies the database at path and its -wal into dir, and answers the
-// copy's path. A write meanwhile could leave two files that don't belong
-// together, so it copies again until both stayed as they were.
+// snapshot is CopyFiles into dir, and answers the copy's path.
 func snapshot(ctx context.Context, path, dir string) (string, error) {
 	to := filepath.Join(dir, "copy.sqlite")
+	return to, CopyFiles(ctx, path, to)
+}
+
+// CopyFiles copies the files of the database at path and its -wal to to, without
+// opening it. A write meanwhile could leave two files that don't belong
+// together, so it copies again until both stayed as they were.
+func CopyFiles(ctx context.Context, path, to string) error {
 	for {
 		before, err := state(path)
 		if err != nil {
-			return "", err
+			return err
 		}
 		for _, suffix := range []string{"", "-wal"} {
 			if err := copyFile(ctx, path+suffix, to+suffix); err != nil {
-				return "", err
+				return err
 			}
 		}
 		after, err := state(path)
 		if err != nil {
-			return "", err
+			return err
 		}
 		if before == after {
-			return to, nil
+			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return ctx.Err()
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
@@ -290,9 +295,13 @@ func state(path string) (string, error) {
 	return s.String(), nil
 }
 
-// copyFile copies from to to, which is empty after when there is no from.
+// copyFile copies from to to, which is empty after when there is no from. What is
+// there is replaced: a link in somebody else's folder is never written through.
 func copyFile(ctx context.Context, from, to string) error {
-	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err := os.Remove(to); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}

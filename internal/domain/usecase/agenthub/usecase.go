@@ -5,8 +5,6 @@ package agenthub
 
 import (
 	"context"
-	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"time"
@@ -21,15 +19,15 @@ import (
 )
 
 // MaxSkew is how far a request's timestamp may be from the API's clock.
-const MaxSkew = 5 * time.Minute
+const MaxSkew = agentauth.MaxSkew
 
 var (
 	// ErrUnauthorized: the signature does not verify against the server's
 	// active certificate, that certificate has expired, or there is no such
 	// server (401).
-	ErrUnauthorized = errors.New("signature does not verify")
+	ErrUnauthorized = agentauth.ErrUnauthorized
 	// ErrStaleRequest: the timestamp is more than MaxSkew off (400).
-	ErrStaleRequest = errors.New("timestamp is more than 5 minutes off")
+	ErrStaleRequest = agentauth.ErrStaleRequest
 	// ErrPinsUnavailable: the trusted hub certificate set could not be
 	// read (503; the agent asks again).
 	ErrPinsUnavailable = hubpins.ErrUnavailable
@@ -111,25 +109,15 @@ func (u *UseCase) verify(ctx context.Context, serverID string, ts int64, nonce, 
 		}
 		return fmt.Errorf("read certificate: %w", err)
 	}
-	certPEM := agentauth.CertPEM(stored)
-	if agentsig.Verify(certPEM, agentsig.Payload(serverID, ts, nonce), sig) != nil {
-		return ErrUnauthorized
-	}
-	if expired(certPEM, u.now()) {
-		return ErrUnauthorized
-	}
-	now := u.now().Unix()
-	skew := int64(MaxSkew / time.Second)
-	if ts < now-skew || ts > now+skew {
-		return ErrStaleRequest
-	}
-	return nil
+	return agentauth.CheckSigned(stored, func(certPEM string) error {
+		return agentsig.Verify(certPEM, agentsig.Payload(serverID, ts, nonce), sig)
+	}, ts, u.now())
 }
 
 func (u *UseCase) locate(ctx context.Context, serverID string) (string, bool, error) {
 	current, err := u.servers.ServerHub(ctx, serverID)
 	if err != nil {
-		if errors.Is(err, model.ErrNotFound) {
+		if errors.Is(err, model.ErrNotFound) || errors.Is(err, model.ErrServerDisconnected) {
 			return "", false, ErrUnauthorized
 		}
 		return "", false, fmt.Errorf("read hub: %w", err)
@@ -147,7 +135,7 @@ func (u *UseCase) locate(ctx context.Context, serverID string) (string, bool, er
 	}
 	got, err := u.servers.SetServerHub(ctx, serverID, current, pick.ID)
 	if err != nil {
-		if errors.Is(err, model.ErrNotFound) {
+		if errors.Is(err, model.ErrNotFound) || errors.Is(err, model.ErrServerDisconnected) {
 			return "", false, ErrUnauthorized
 		}
 		return "", false, fmt.Errorf("move server: %w", err)
@@ -168,20 +156,6 @@ func (u *UseCase) locate(ctx context.Context, serverID string) (string, bool, er
 	}
 	// Its hub dropped out of the list meanwhile: the agent asks again.
 	return "", false, fmt.Errorf("server moved to hub %q, which is not listed: %w", got, hubs.ErrNoHub)
-}
-
-// expired reports whether the PEM certificate's NotAfter is before now (an
-// unreadable one counts as expired; Verify has refused it already).
-func expired(certPEM string, now time.Time) bool {
-	block, _ := pem.Decode([]byte(certPEM))
-	if block == nil {
-		return true
-	}
-	crt, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		return true
-	}
-	return crt.NotAfter.Before(now)
 }
 
 func find(listed []model.Hub, id string) (model.Hub, bool) {

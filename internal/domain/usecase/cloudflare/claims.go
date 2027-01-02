@@ -23,6 +23,16 @@ func (u *UseCase) serverOrg(ctx context.Context, serverID string) (model.ServerV
 	return info, err
 }
 
+// liveServer is serverOrg for a server that something is to be done on;
+// model.ErrServerDisconnected when it left the cloud.
+func (u *UseCase) liveServer(ctx context.Context, serverID string) (model.ServerVarsInfo, error) {
+	info, err := u.serverOrg(ctx, serverID)
+	if err == nil && info.Disconnected {
+		err = model.ErrServerDisconnected
+	}
+	return info, err
+}
+
 // ownServer is serverOrg for a server that must be orgID's; another
 // organization's is as unknown as one that does not exist.
 func (u *UseCase) ownServer(ctx context.Context, orgID, serverID string) (string, error) {
@@ -36,6 +46,16 @@ func (u *UseCase) ownServer(ctx context.Context, orgID, serverID string) (string
 	return info.ServerID, nil
 }
 
+// ownLiveServer is ownServer for a server that something is to be done on,
+// as liveServer.
+func (u *UseCase) ownLiveServer(ctx context.Context, orgID, serverID string) (string, error) {
+	id, err := u.ownServer(ctx, orgID, serverID)
+	if err == nil {
+		_, err = u.liveServer(ctx, id)
+	}
+	return id, err
+}
+
 // normal is a hostname as it is stored.
 func normal(hostname string) string { return strings.ToLower(strings.TrimSpace(hostname)) }
 
@@ -47,7 +67,7 @@ func (u *UseCase) CheckTunnel(ctx context.Context, serverID, appID string, hostn
 	if len(hostnames) == 0 {
 		return nil
 	}
-	info, err := u.serverOrg(ctx, serverID)
+	info, err := u.liveServer(ctx, serverID)
 	if err != nil {
 		return err
 	}
@@ -148,7 +168,7 @@ func (u *UseCase) ClaimTunnel(ctx context.Context, serverID, appID string, hostn
 	if len(hostnames) == 0 {
 		return nil
 	}
-	info, err := u.serverOrg(ctx, serverID)
+	info, err := u.liveServer(ctx, serverID)
 	if err != nil {
 		return err
 	}
@@ -201,7 +221,7 @@ func (u *UseCase) EndGraceTunnel(ctx context.Context, serverID, appID string, ke
 // CheckHostname says whether the app ("" for a new one) could publish the
 // hostname, or why not.
 func (u *UseCase) CheckHostname(ctx context.Context, orgID, serverID, appID, hostname string) (ok bool, reason string, err error) {
-	serverID, err = u.ownServer(ctx, orgID, serverID)
+	serverID, err = u.ownLiveServer(ctx, orgID, serverID)
 	if err != nil {
 		return false, "", err
 	}
@@ -239,7 +259,7 @@ func (u *UseCase) notInUse(ctx context.Context, serverID, appID, hostname string
 // Publish claims a hostname the server's last report names for the app but
 // nobody claimed, as after a rollback that brought it back.
 func (u *UseCase) Publish(ctx context.Context, orgID, serverID, appID, hostname string) error {
-	serverID, err := u.ownServer(ctx, orgID, serverID)
+	serverID, err := u.ownLiveServer(ctx, orgID, serverID)
 	if err != nil {
 		return err
 	}
@@ -357,7 +377,7 @@ func (u *UseCase) claim(ctx context.Context, orgID, hostname string) (model.Clou
 // must be the ones the user was shown. The worker compares them with
 // Cloudflare's once more.
 func (u *UseCase) Replace(ctx context.Context, orgID, serverID, hostname string, shown []model.DNSRecord) error {
-	serverID, err := u.ownServer(ctx, orgID, serverID)
+	serverID, err := u.ownLiveServer(ctx, orgID, serverID)
 	if err != nil {
 		return err
 	}
@@ -391,7 +411,7 @@ func (u *UseCase) Replace(ctx context.Context, orgID, serverID, hostname string,
 
 // Retry has the server's tunnel looked at now.
 func (u *UseCase) Retry(ctx context.Context, orgID, serverID string) error {
-	serverID, err := u.ownServer(ctx, orgID, serverID)
+	serverID, err := u.ownLiveServer(ctx, orgID, serverID)
 	if err != nil {
 		return err
 	}

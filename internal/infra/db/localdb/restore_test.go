@@ -470,7 +470,7 @@ func TestRestoredCopyHasNoCredentials(t *testing.T) {
 	c, done, err := sqlite.OpenReadOnly(context.Background(), sqlite.Scheme+path)
 	ok(t, err)
 	defer done()
-	for _, table := range credentialTables {
+	for _, table := range CredentialTables {
 		if has, err := hasTable(context.Background(), c, table); err != nil || !has {
 			if table != "user_tokens" {
 				t.Errorf("no table %s: %v", table, err)
@@ -513,8 +513,8 @@ func TestEveryCredentialTableIsKnown(t *testing.T) {
 		var table string
 		ok(t, rows.Scan(&table))
 		seen++
-		if !slices.Contains(credentialTables, table) && kept[table] == "" {
-			t.Errorf("%s: should a restored copy keep it? Add it to credentialTables or to this test.", table)
+		if !slices.Contains(CredentialTables, table) && kept[table] == "" {
+			t.Errorf("%s: should a restored copy keep it? Add it to CredentialTables or to this test.", table)
 		}
 	}
 	ok(t, rows.Err())

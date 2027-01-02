@@ -154,7 +154,8 @@ function needsLook(code: number | undefined, failed: boolean): boolean {
 
 export function AppGrid() {
   const { apps, statusByApp, backupsByApp, staleVarsByApp, deployFailures, loading, error } = useApps();
-  const { activeServerId } = useServers();
+  const { activeServerId, servers } = useServers();
+  const disconnected = Boolean(servers?.find((s) => s.id === activeServerId)?.disconnectedAt);
   const registrations = useAddressRegistrations(activeServerId);
   // One read for the server's cards, only if one has a Cloudflare address.
   const publishes = apps.some((a) => (a.domains ?? []).some((d) => d.via === TUNNEL));
@@ -192,7 +193,7 @@ export function AppGrid() {
   const problem = error ? <p className="text-sm text-destructive">{error}</p> : null;
   if (problem && apps.length === 0) return problem;
   if (apps.length === 0) {
-    return <NoApps />;
+    return disconnected ? <EmptyState icon={Boxes} title="No apps." /> : <NoApps />;
   }
 
   // Only an app list long enough to show the filter box is filtered by it.
@@ -252,7 +253,7 @@ export function AppGrid() {
                   publications={publications}
                   index={index}
                   template={currentCatalog.templates.find((t) => t.id === app.templateId)}
-                  instance={currentCatalog.instances.find((i) => i.app_id === app.id && i.template_id === app.templateId)}
+                  instance={disconnected ? undefined : currentCatalog.instances.find((i) => i.app_id === app.id && i.template_id === app.templateId)}
                 />
               ))}
             </ul>

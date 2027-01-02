@@ -27,14 +27,15 @@ func (q *Queries) GetServerIndexRev(ctx context.Context, serverID string) (Serve
 
 const lockServerForIndex = `-- name: LockServerForIndex :one
 
-SELECT server_id FROM servers WHERE server_id = ?
+SELECT server_id FROM servers WHERE server_id = ? AND disconnected_at IS NULL
 `
 
 // The revision each server's stored lists came from (server_index_revs).
 // LockServerForIndex is the first statement of everything that writes the
 // lists: it puts them in one order, and keeps the server from being deleted
 // meanwhile. SQLite has no row locks (its writers are serialized), so this is a
-// plain SELECT; Postgres adds FOR NO KEY UPDATE.
+// plain SELECT; Postgres adds FOR NO KEY UPDATE. No row: the server is gone or
+// left the cloud.
 func (q *Queries) LockServerForIndex(ctx context.Context, serverID string) (string, error) {
 	row := q.db.QueryRowContext(ctx, lockServerForIndex, serverID)
 	var server_id string

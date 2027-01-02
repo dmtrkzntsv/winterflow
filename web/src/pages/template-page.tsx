@@ -200,13 +200,15 @@ function sameDraft(d: TemplateDraft, base: TemplateDraft): boolean {
 // asks which one.
 function CreateAppButton({
   templateId,
-  servers,
+  servers: all,
   activeServerId,
 }: {
   templateId: string;
-  servers: { id: string; name: string }[];
+  servers: { id: string; name: string; disconnectedAt?: string | null }[];
   activeServerId: string | null;
 }) {
+  // A disconnected server takes no new app.
+  const servers = all.filter((s) => !s.disconnectedAt);
   const label = (
     <>
       <Plus className="size-4" aria-hidden /> Create app
@@ -228,7 +230,7 @@ function CreateAppButton({
       </DropdownMenu>
     );
   }
-  const serverId = servers[0]?.id ?? activeServerId;
+  const serverId = servers[0]?.id ?? (all.length === 0 ? activeServerId : null);
   if (!serverId) return null;
   return (
     <Button asChild>

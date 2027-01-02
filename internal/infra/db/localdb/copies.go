@@ -89,6 +89,24 @@ func Room(path string) error {
 	return room(filepath.Dir(path), path, 2*size)
 }
 
+// RoomFor is ErrNoRoom when the disk of the database at path has less free space
+// than n times that one and more together. One that is not there has no size.
+func RoomFor(n uint64, path string, more ...string) error {
+	path, err := resolve(path)
+	if err != nil {
+		return err
+	}
+	var all uint64
+	for _, file := range append([]string{path}, more...) {
+		size, err := sizeOf(file)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		all += size
+	}
+	return room(filepath.Dir(path), path, n*all)
+}
+
 // CopyTo writes a copy of the open database to dst, whole and checked or not at
 // all. The database can't be used meanwhile.
 func CopyTo(ctx context.Context, conn *db.DB, dst string) error {

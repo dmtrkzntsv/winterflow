@@ -13,7 +13,10 @@ import { DEPLOY_FAILURE_PREFIX, FAILED_ELSEWHERE, FAILURE_TTL_MS } from "@/lib/d
 
 vi.mock("@/context/use-auth", () => ({ useAuth: () => ({ isAuthenticated: true }) }));
 let activeServerId = "srv-1";
-vi.mock("@/context/use-servers", () => ({ useServers: () => ({ activeServerId }) }));
+let disconnectedAt: string | null = null;
+vi.mock("@/context/use-servers", () => ({
+  useServers: () => ({ activeServerId, activeServer: { id: activeServerId, disconnectedAt } }),
+}));
 const waitFor = vi.fn();
 const handlers: ((n: { type: string; ref?: string; payload?: unknown }) => void)[] = [];
 vi.mock("@/context/use-notifications", () => ({
@@ -103,6 +106,21 @@ describe("AppsProvider app list", () => {
     down = false;
     await act(() => result.current.refresh());
     expect(result.current.error).toBeNull();
+  });
+
+  it("asks the agent of a disconnected server for nothing", async () => {
+    serve(() => false);
+    const asked = () => fetchMock.mock.calls.filter(([url]) => String(url).includes("/refresh-apps")).length;
+    fetchMock.mockClear();
+    disconnectedAt = "2027-01-01T00:00:00Z";
+    try {
+      const { result } = renderHook(() => useApps(), { wrapper });
+      await waitUntil(() => expect(result.current.apps).toHaveLength(1));
+      await act(() => result.current.refresh());
+      expect(asked()).toBe(0);
+    } finally {
+      disconnectedAt = null;
+    }
   });
 
   it("doesn't show one server's apps on another whose list can't be read", async () => {

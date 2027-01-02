@@ -31,7 +31,7 @@ func (h *Handler) GetServersStatus(w http.ResponseWriter, r *http.Request) {
 	for _, s := range servers {
 		out = append(out, status.ServerStatus{
 			ServerID: s.ID,
-			Liveness: h.status.ServerLiveness(s.ID, now),
+			Liveness: h.status.LivenessOf(s, now),
 		})
 	}
 	util.Success(w, "ok", GetServersStatusResponse{Servers: out})

@@ -114,7 +114,7 @@ func (q *Queries) GetServerSharedVariableByName(ctx context.Context, arg GetServ
 }
 
 const getServerVarsInfo = `-- name: GetServerVarsInfo :one
-SELECT server_id, organization_id, name, vars_revision FROM servers WHERE server_id = ?
+SELECT server_id, organization_id, name, vars_revision, disconnected_at FROM servers WHERE server_id = ?
 `
 
 type GetServerVarsInfoRow struct {
@@ -122,6 +122,7 @@ type GetServerVarsInfoRow struct {
 	OrganizationID string
 	Name           string
 	VarsRevision   int64
+	DisconnectedAt *types.DateTime
 }
 
 func (q *Queries) GetServerVarsInfo(ctx context.Context, serverID string) (GetServerVarsInfoRow, error) {
@@ -132,6 +133,7 @@ func (q *Queries) GetServerVarsInfo(ctx context.Context, serverID string) (GetSe
 		&i.OrganizationID,
 		&i.Name,
 		&i.VarsRevision,
+		&i.DisconnectedAt,
 	)
 	return i, err
 }
@@ -247,7 +249,7 @@ const listOrgPublicKeys = `-- name: ListOrgPublicKeys :many
 SELECT c.server_id, c.value
 FROM server_capabilities AS c
 JOIN servers AS s ON s.server_id = c.server_id
-WHERE s.organization_id = ? AND c.name = 'public_key'
+WHERE s.organization_id = ? AND c.name = 'public_key' AND s.disconnected_at IS NULL
 `
 
 type ListOrgPublicKeysRow struct {
@@ -279,7 +281,7 @@ func (q *Queries) ListOrgPublicKeys(ctx context.Context, organizationID string) 
 }
 
 const listOrgServers = `-- name: ListOrgServers :many
-SELECT server_id, name FROM servers WHERE organization_id = ? ORDER BY created_at ASC, server_id ASC
+SELECT server_id, name FROM servers WHERE organization_id = ? AND disconnected_at IS NULL ORDER BY created_at ASC, server_id ASC
 `
 
 type ListOrgServersRow struct {
@@ -287,6 +289,7 @@ type ListOrgServersRow struct {
 	Name     string
 }
 
+// Without those that left the cloud: no variable reaches them.
 func (q *Queries) ListOrgServers(ctx context.Context, organizationID string) ([]ListOrgServersRow, error) {
 	rows, err := q.db.QueryContext(ctx, listOrgServers, organizationID)
 	if err != nil {

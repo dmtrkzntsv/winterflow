@@ -2,16 +2,23 @@ package alert
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"slices"
 
 	"winterflow/internal/domain/alert"
+	"winterflow/internal/domain/model"
 )
 
 // Fire moves k to firing and, if this call made the transition, appends
 // ev in the same transaction. won is false when k was already firing
-// (another API replica got there first, or a replay).
+// (another API replica got there first, or a replay). A server that is gone or
+// left the cloud fires nothing: model.ErrNotFound.
 func (r *Repo) Fire(ctx context.Context, k alert.Key, value, threshold float64, ev alert.Event) (won bool, err error) {
 	err = r.tx.WithTx(ctx, func(ctx context.Context) error {
+		if err := r.holdServer(ctx, k.ServerID); err != nil {
+			return err
+		}
 		n, err := r.q.FireAlertState(ctx, r.tx.Querier(ctx), fireParams{
 			RuleID: k.RuleID, ServerID: k.ServerID, AppID: k.AppID,
 			Since: stamp(ev.CreatedAt), Value: value, Threshold: threshold,
@@ -26,9 +33,12 @@ func (r *Repo) Fire(ctx context.Context, k alert.Key, value, threshold float64, 
 }
 
 // Resolve moves k from firing to ok and, if this call made the
-// transition, appends ev in the same transaction.
+// transition, appends ev in the same transaction. model.ErrNotFound as Fire.
 func (r *Repo) Resolve(ctx context.Context, k alert.Key, value float64, ev alert.Event) (won bool, err error) {
 	err = r.tx.WithTx(ctx, func(ctx context.Context) error {
+		if err := r.holdServer(ctx, k.ServerID); err != nil {
+			return err
+		}
 		n, err := r.q.ResolveAlertState(ctx, r.tx.Querier(ctx), resolveParams{
 			Since: stamp(ev.CreatedAt), Value: value, RuleID: k.RuleID, ServerID: k.ServerID, AppID: k.AppID,
 		})
@@ -39,6 +49,18 @@ func (r *Repo) Resolve(ctx context.Context, k alert.Key, value float64, ev alert
 		return r.insertEvent(ctx, ev)
 	})
 	return won, err
+}
+
+// holdServer keeps the server's row as it is until ctx's transaction ends. It
+// comes first in every transition: a disconnect and a delete hold that row
+// before they touch the alerts, so neither can wait for a transition that waits
+// for it. model.ErrNotFound when the server is gone or left the cloud.
+func (r *Repo) holdServer(ctx context.Context, serverID string) error {
+	_, err := r.q.LockServerForProblems(ctx, r.tx.Querier(ctx), serverID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.ErrNotFound
+	}
+	return err
 }
 
 // ClearState forgets k's state without an event (the rule or override was

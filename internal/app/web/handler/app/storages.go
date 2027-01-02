@@ -40,7 +40,7 @@ func (h *Handler) ListStorages(w http.ResponseWriter, r *http.Request) {
 	}
 	reqID, err := h.usecase.ListServerStorages(r.Context(), userID, serverID)
 	if err != nil {
-		webutil.Error(w, "failed to list storages", nil)
+		webutil.NotSent(w, err, http.StatusBadRequest, "failed to list storages")
 		return
 	}
 	accepted(w, "list storages dispatched", reqID)

@@ -9,6 +9,7 @@ import (
 	cf "winterflow/internal/infra/cloudflare"
 	"winterflow/internal/infra/db"
 	"winterflow/pkg/config"
+	"winterflow/pkg/guard"
 	"winterflow/pkg/logger"
 	"winterflow/pkg/secretbox"
 )
@@ -25,7 +26,7 @@ var errCloudflareURL = errors.New("the address in CLOUDFLARE_API_URL is not usab
 // lease per server. Like StartRollouts, call it only once commands can flow:
 // its first pass may send an agent its tunnel at once.
 func StartCloudflare(ctx context.Context, d *Deps) {
-	go d.Cloudflare.Run(ctx)
+	guard.Go(ctx, func() { d.Cloudflare.Run(ctx) })
 }
 
 // WithCloudflare points publishing at the Cloudflare API at url (a fake one)

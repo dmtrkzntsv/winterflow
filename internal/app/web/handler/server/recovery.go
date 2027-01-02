@@ -78,8 +78,8 @@ func (h *Handler) DeleteRecoveryKey(w http.ResponseWriter, r *http.Request) {
 }
 
 // dispatchRecovery checks the caller's access to the server and answers 202
-// for what send sent. A 400 means nothing was sent; any other failure is a
-// 503, since the command may have gone out before it.
+// for what send sent. A 400 or a 409 means nothing was sent; any other failure
+// is a 503, since the command may have gone out before it.
 func (h *Handler) dispatchRecovery(w http.ResponseWriter, r *http.Request, serverID, what string, send func(userID, serverID string) (string, error)) {
 	serverID, ok := h.ownedServer(w, r, serverID)
 	if !ok {
@@ -99,8 +99,10 @@ func (h *Handler) dispatchRecovery(w http.ResponseWriter, r *http.Request, serve
 		return
 	}
 	if err != nil {
-		h.log.Error(what, "error", err, "server_id", serverID)
-		util.ErrorStatus(w, http.StatusServiceUnavailable, "failed to "+what)
+		if !errors.Is(err, model.ErrServerDisconnected) { // that one is an answer, no failure
+			h.log.Error(what, "error", err, "server_id", serverID)
+		}
+		util.NotSent(w, err, http.StatusServiceUnavailable, "failed to "+what)
 		return
 	}
 	util.Accepted(w, what+" dispatched", accepted{RequestID: reqID})

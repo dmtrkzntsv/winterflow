@@ -99,7 +99,9 @@ Upgrading from a release that read backup, monitoring, app port or ingress
 options from the env file? See [docs/upgrading-settings.md](docs/upgrading-settings.md).
 To connect Claude or Codex over MCP, see [docs/mcp-setup.md](docs/mcp-setup.md).
 To manage a server connected to Winterflow cloud when the cloud can't be
-reached, see [docs/local-control.md](docs/local-control.md). Updating a server
+reached, or to take it out of the cloud, see
+[docs/local-control.md](docs/local-control.md). Where the database is, and how to
+restore a copy of it: [docs/database.md](docs/database.md). Updating a server
 that runs `winterflow-agent`? See
 [docs/upgrading-local-control.md](docs/upgrading-local-control.md).
 
@@ -155,6 +157,12 @@ agent, and the Docker Compose orchestrator — in one process over SQLite.
 The same codebase also builds a horizontally scalable **distributed** topology
 (`api` ⇄ Redis ⇄ `hub` ⇄ `agent` over mTLS gRPC) for managing many servers
 from one control plane; see [CLAUDE.md](CLAUDE.md) for how the pieces fit.
+
+A server **connected** to Winterflow cloud (or to your own control plane) runs
+the same `winterflow` program and has its own web UI for when the cloud can't be
+reached. It can leave the cloud again with `winterflow disconnect` and then is a
+standalone with its apps and its history. See
+[docs/local-control.md](docs/local-control.md).
 
 ## License
 

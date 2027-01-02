@@ -168,7 +168,7 @@ func TestConsoleFailureKeepsAgent(t *testing.T) {
 			}
 			return func() { _ = localdb.Remove(e.database()) }
 		}, "its database can't be used: "},
-		"no server id":    {map[string]string{"AGENT_ID": ""}, nil, "this server's id is missing"},
+		"no server id":    {map[string]string{"AGENT_ID": ""}, nil, "Check that the disk with its data is mounted. If it is, connect the server to Winterflow cloud again"},
 		"no such address": {map[string]string{"WEB_LISTEN_ADDR": "secret.invalid"}, nil, "the address in WEB_LISTEN_ADDR"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -776,6 +776,32 @@ func TestPanicWithoutTheUI(t *testing.T) {
 	e.waitFor("a new one", func() bool { a := e.current(); return a != nil && a != first && e.sample() })
 }
 
+// Whoever asked and ended since gets nothing that it would leave behind.
+func TestCopyRequestWithdrawn(t *testing.T) {
+	e := newConsoleEnv(t, map[string]string{"WEB_TLS": "off"})
+	e.start()
+	e.waitFor("the local UI", func() bool { return e.info().Enabled })
+	data := filepath.Join(e.dir, "data")
+	request := filepath.Join(data, serverstate.CopyRequestFile)
+	for name, open := range map[string]func() (*bootstrap.Database, string){
+		"a copy":  e.ui.database,
+		"no copy": func() (*bootstrap.Database, string) { return nil, "It is not open." },
+	} {
+		write(t, request, "")
+		answerCopyRequest(e.ctx, data, func() (*bootstrap.Database, string) {
+			if err := os.Remove(request); err != nil {
+				t.Error(err)
+			}
+			return open()
+		}, time.Time{}, e.ui.log)
+		for _, left := range []string{request, filepath.Join(data, serverstate.CopyAnswerFile), e.database() + serverstate.RehearsalSuffix} {
+			if _, err := os.Lstat(left); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("%s: %s is there: %v", name, left, err)
+			}
+		}
+	}
+}
+
 // Another program gets a copy of the open database, or why there is none.
 func TestCopyOnRequest(t *testing.T) {
 	old := copyLook
@@ -792,7 +818,7 @@ func TestCopyOnRequest(t *testing.T) {
 	t.Cleanup(func() { stop(); <-done })
 	go func() {
 		defer close(done)
-		answerCopyRequests(ctx, data, e.ui.database, e.ui.log)
+		answerCopyRequests(ctx, copyLook, data, e.ui.database, e.ui.log)
 	}()
 	request, answer, copied := filepath.Join(data, serverstate.CopyRequestFile), filepath.Join(data, serverstate.CopyAnswerFile), e.database()+serverstate.RehearsalSuffix
 	ask := func() {

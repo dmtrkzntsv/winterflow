@@ -9,7 +9,7 @@ import HomePage from "@/pages/home";
 import { fakeAPI } from "@/test/fake-api";
 
 const homelab = { id: "s1", organizationId: "o", name: "homelab", createdAt: "", lastSeenAt: null, capabilities: {} };
-let servers: { activeServer: typeof homelab | null; loading: boolean; refresh: () => Promise<void> };
+let servers: { activeServer: (typeof homelab & { disconnectedAt?: string }) | null; loading: boolean; refresh: () => Promise<void> };
 vi.mock("@/context/use-servers", () => ({ useServers: () => servers }));
 let appsState: { apps: { id: string }[]; loading: boolean };
 let statusState: Record<string, number> = {};
@@ -95,6 +95,13 @@ describe("HomePage", () => {
     expect(compose).toHaveAttribute("href", "/server/s1/new?from=compose");
     await user.click(compose);
     expect(await screen.findByText("new app page")).toBeInTheDocument();
+  });
+
+  it("offers no New app on a disconnected server", () => {
+    servers = { ...servers, activeServer: { ...homelab, disconnectedAt: "2027-01-01T10:00:00Z" } };
+    renderHome();
+    expect(screen.getByTestId("grid")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "New app" })).not.toBeInTheDocument();
   });
 
   it("asks for a server when there is none", async () => {

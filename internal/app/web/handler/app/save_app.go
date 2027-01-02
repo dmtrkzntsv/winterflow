@@ -125,7 +125,7 @@ func (h *Handler) SaveApp(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, model.ErrRejected), errors.Is(err, model.ErrConflict):
 			webutil.ErrorStatus(w, webutil.StatusFor(err), err.Error())
 		default:
-			webutil.Error(w, "failed to save app", nil)
+			webutil.NotSent(w, err, http.StatusBadRequest, "failed to save app")
 		}
 		return
 	}

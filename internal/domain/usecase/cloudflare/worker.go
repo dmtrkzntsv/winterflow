@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"winterflow/internal/domain/model"
+	"winterflow/pkg/guard"
 )
 
 // maxOrgs bounds the organizations worked on at once, those that only wait for
@@ -120,13 +121,13 @@ func (w *worker) endGrants(ctx context.Context) {
 	}
 	w.ending = true
 	w.wg.Add(1)
-	go func() {
+	guard.Go(ctx, func() {
 		defer w.wg.Done()
 		w.u.endGrants(ctx)
 		w.mu.Lock()
 		w.ending = false
 		w.mu.Unlock()
-	}()
+	})
 }
 
 // endDisconnect deletes the org's connection when it is being disconnected
@@ -181,7 +182,7 @@ func (w *worker) look(ctx context.Context) {
 		}
 		w.busy[org] = true
 		w.wg.Add(1)
-		go w.turn(ctx, org, servers[org])
+		guard.Go(ctx, func() { w.turn(ctx, org, servers[org]) })
 	}
 }
 

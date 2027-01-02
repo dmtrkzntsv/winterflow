@@ -82,10 +82,12 @@ type Querier interface {
 	CountPendingEnrollmentsByIP(ctx context.Context, clientIp string) (int64, error)
 	CountRolloutStep(ctx context.Context, arg CountRolloutStepParams) (int64, error)
 	CountServerProblemErrors(ctx context.Context) ([]CountServerProblemErrorsRow, error)
-	// How many servers each hub carries (the hub picker's assigned counts).
+	// How many servers each hub carries (the hub picker's assigned counts); one
+	// that left the cloud takes no place.
 	CountServersByHub(ctx context.Context) ([]CountServersByHubRow, error)
 	CountUnusedOAuthClients(ctx context.Context) (int64, error)
 	CountUsers(ctx context.Context) (int64, error)
+	DeactivateServerCertificates(ctx context.Context, serverID string) error
 	DeleteAccessToken(ctx context.Context, id string) error
 	DeleteAlertEventsBefore(ctx context.Context, createdAt types.DateTime) (int64, error)
 	DeleteAlertEventsByApp(ctx context.Context, arg DeleteAlertEventsByAppParams) error
@@ -107,18 +109,28 @@ type Querier interface {
 	DeleteCloudflareGrant(ctx context.Context, arg DeleteCloudflareGrantParams) (int64, error)
 	DeleteCloudflareHostname(ctx context.Context, arg DeleteCloudflareHostnameParams) error
 	DeleteCloudflareTunnel(ctx context.Context, arg DeleteCloudflareTunnelParams) (int64, error)
+	DeleteConnectedAccounts(ctx context.Context, userID string) error
+	DeleteCredentials(ctx context.Context, userID string) error
 	DeleteDeadAccessTokens(ctx context.Context, arg DeleteDeadAccessTokensParams) (int64, error)
 	DeleteDeadOAuthGrants(ctx context.Context, arg DeleteDeadOAuthGrantsParams) (int64, error)
+	// Those that no row but a membership names, and not the given one.
+	// Three of the tables have the id as text.
+	DeleteEmptyOrganizations(ctx context.Context, organizationID string) error
 	DeleteExpiredCloudflareOAuthFlows(ctx context.Context, now types.DateTime) error
 	DeleteExpiredOAuthLoginStates(ctx context.Context, expiresAt types.DateTime) (int64, error)
 	DeleteIdentityByUserProvider(ctx context.Context, arg DeleteIdentityByUserProviderParams) (int64, error)
+	DeleteMemberships(ctx context.Context, userID string) error
 	DeleteMetricSamplesBefore(ctx context.Context, arg DeleteMetricSamplesBeforeParams) (int64, error)
 	DeleteMetricSamplesByApp(ctx context.Context, arg DeleteMetricSamplesByAppParams) error
 	DeleteNotificationChannel(ctx context.Context, arg DeleteNotificationChannelParams) (int64, error)
 	DeleteOAuthLoginState(ctx context.Context, stateHash string) (int64, error)
 	DeleteOAuthLoginStatesByLinkUser(ctx context.Context, linkUserID *string) (int64, error)
+	// Everybody but this one.
+	DeleteOtherUsers(ctx context.Context, userID string) error
 	DeleteRegistration(ctx context.Context, serverID string) error
 	DeleteRemovingCloudflareHostname(ctx context.Context, arg DeleteRemovingCloudflareHostnameParams) (int64, error)
+	// Nothing would ever end the alerts of a server that no longer reports.
+	DeleteServerAlertStates(ctx context.Context, serverID string) error
 	DeleteServerDomain(ctx context.Context, arg DeleteServerDomainParams) error
 	// app_domains carries no foreign key to servers.
 	DeleteServerDomainRows(ctx context.Context, serverID string) error
@@ -147,10 +159,17 @@ type Querier interface {
 	// Before a capabilities report's upserts: a feature the agent no longer
 	// reports reads disabled.
 	DisableServerFeatures(ctx context.Context, serverID string) error
+	// The first disconnect dates it, a repeated one changes nothing.
+	DisconnectServer(ctx context.Context, arg DisconnectServerParams) (int64, error)
 	DispatchSecretRequest(ctx context.Context, arg DispatchSecretRequestParams) (int64, error)
 	DropEveryAccessToken(ctx context.Context) error
+	DropEveryCloudflareOauthFlow(ctx context.Context) error
+	DropEveryEnrollment(ctx context.Context) error
+	DropEveryHubJoinToken(ctx context.Context) error
 	DropEveryOauthCode(ctx context.Context) error
 	DropEveryOauthGrant(ctx context.Context) error
+	DropEveryOauthLoginState(ctx context.Context) error
+	DropEverySecretRequest(ctx context.Context) error
 	DropOrganizationRow(ctx context.Context, organizationID string) error
 	DropServerCertificates(ctx context.Context, serverID string) error
 	DropServerEnrollments(ctx context.Context, serverID *string) error
@@ -219,6 +238,7 @@ type Querier interface {
 	// in-flight states.
 	GetIdentityByProviderSubject(ctx context.Context, arg GetIdentityByProviderSubjectParams) (UserConnectedAccount, error)
 	GetIdentityByUserProvider(ctx context.Context, arg GetIdentityByUserProviderParams) (UserConnectedAccount, error)
+	GetInstallationValue(ctx context.Context, name string) (string, error)
 	GetLatestRegistrationCode(ctx context.Context) (string, error)
 	GetLiveTemplateInstance(ctx context.Context, arg GetLiveTemplateInstanceParams) (TemplateInstance, error)
 	// The pending or created instance an app is, with its template's name
@@ -244,9 +264,14 @@ type Querier interface {
 	GetServerFeature(ctx context.Context, arg GetServerFeatureParams) (bool, error)
 	// server_history_sync: how far each server's history is complete here.
 	GetServerHistorySync(ctx context.Context, serverID string) (GetServerHistorySyncRow, error)
-	// The hub the server was assigned to (NULL: none; no row: no server).
-	GetServerHub(ctx context.Context, serverID string) (*string, error)
+	// The hub the server was assigned to (NULL: none; no row: no server), and
+	// when it left the cloud (NULL: it has not).
+	GetServerHub(ctx context.Context, serverID string) (GetServerHubRow, error)
 	GetServerIndexRev(ctx context.Context, serverID string) (ServerIndexRev, error)
+	// The certificate a server's disconnect request is checked against: the
+	// newest active one or, once the server left the cloud and none is active
+	// any more, its newest (no row: none).
+	GetServerLeaveCertificate(ctx context.Context, serverID string) (string, error)
 	GetServerOrganizationID(ctx context.Context, serverID string) (string, error)
 	GetServerSettings(ctx context.Context, serverID string) (ServerSetting, error)
 	GetServerSharedVariableByName(ctx context.Context, arg GetServerSharedVariableByNameParams) (SharedVariable, error)
@@ -329,6 +354,7 @@ type Querier interface {
 	ListAccessTokensByUser(ctx context.Context, arg ListAccessTokensByUserParams) ([]AccessToken, error)
 	ListActiveHubCertificates(ctx context.Context) ([]string, error)
 	ListAlertDirectoryApps(ctx context.Context) ([]ListAlertDirectoryAppsRow, error)
+	// Without those that left the cloud: their silence is no alert.
 	ListAlertDirectoryServers(ctx context.Context) ([]ListAlertDirectoryServersRow, error)
 	// ListAlertEvents pages an org's history newest first; an empty filter
 	// matches everything, the events of an app its agent no longer reports
@@ -396,6 +422,7 @@ type Querier interface {
 	// ListOrgServerProblems is an org's open problems with their server's
 	// name, newest first.
 	ListOrgServerProblems(ctx context.Context, organizationID string) ([]ListOrgServerProblemsRow, error)
+	// Without those that left the cloud: no variable reaches them.
 	ListOrgServers(ctx context.Context, organizationID string) ([]ListOrgServersRow, error)
 	ListOrgServersWithFeature(ctx context.Context, arg ListOrgServersWithFeatureParams) ([]string, error)
 	// Org- and server-level shared variables and their per-server ciphertexts.
@@ -452,7 +479,7 @@ type Querier interface {
 	// Alerts: channels, rules, overrides, states, events (see migration 0013).
 	ListUnseededOrganizationIDs(ctx context.Context) ([]string, error)
 	// The org's created instances of a template below a revision on the org's
-	// own servers, oldest first: what a template_upgrade rollout of the org may
+	// own servers that are still in the cloud, oldest first: what a template_upgrade rollout of the org may
 	// still touch.
 	ListUpgradableInstances(ctx context.Context, arg ListUpgradableInstancesParams) ([]TemplateInstance, error)
 	// LockAppOnServer reads the app's row on the server inside a run write's
@@ -477,17 +504,22 @@ type Querier interface {
 	// inside RemoveMember's transaction, so two members removing each other
 	// concurrently cannot empty the org.
 	LockOrganizationMember(ctx context.Context, arg LockOrganizationMemberParams) (string, error)
+	// Holds the server row until the end of the transaction, against every
+	// writer that holds it too (a claim, a report, a delete). Answers the id as
+	// it is stored.
+	LockServerForDisconnect(ctx context.Context, serverID string) (string, error)
 	// The revision each server's stored lists came from (server_index_revs).
 	// LockServerForIndex is the first statement of everything that writes the
 	// lists: it puts them in one order, and keeps the server from being deleted
 	// meanwhile. NO KEY, so that an insert of a row that names the server
 	// (a command run, made while its app is locked) does not wait for it.
+	// No row: the server is gone or left the cloud.
 	LockServerForIndex(ctx context.Context, serverID string) (string, error)
 	// LockServerForProblems is the first statement of a reconcile and of a
 	// capabilities save: it holds the server row as their later writes would
 	// (their foreign keys), so a server delete, which locks that row first
 	// too, waits for them or is waited for instead of deadlocking. No row: the
-	// server is gone.
+	// server is gone or left the cloud.
 	LockServerForProblems(ctx context.Context, serverID string) (string, error)
 	// A server's or an organization's rows move to another id. There is one
 	// statement for every column that holds such an id, listed by column name in
@@ -501,6 +533,7 @@ type Querier interface {
 	// LockServerForRuns comes before the app locks of a run write: the inserts'
 	// foreign keys take this lock anyway, and taken after them it makes a ring
 	// with the server's deletion, which locks the server first and then its apps.
+	// No row: the server is gone or left the cloud.
 	LockServerForRuns(ctx context.Context, serverID string) (string, error)
 	// Cloudflare connections, tunnels and hostname claims.
 	//
@@ -509,7 +542,8 @@ type Querier interface {
 	// a server's claims: each writer below that has no lease condition of its own
 	// runs in a transaction that locked it.
 	// LockServerInOrg keeps the server from being deleted until the end of the
-	// transaction. No row: it is gone, or another organization's.
+	// transaction. No row: it is gone, left the cloud, or is another
+	// organization's.
 	LockServerInOrg(ctx context.Context, arg LockServerInOrgParams) (string, error)
 	// LockServerProblems answers what a reconcile of a server's problems
 	// checks: the stored settings, the server's name and organization and
@@ -537,6 +571,9 @@ type Querier interface {
 	// otherwise see neither, leaving both live). FOR NO KEY UPDATE leaves
 	// inserts that only reference the user (KEY SHARE) unblocked.
 	LockUserOAuthGrants(ctx context.Context, userID string) (string, error)
+	// Ends the live runs of a server that leaves the cloud: nothing would ever
+	// tell how they ended.
+	LoseServerCommandRuns(ctx context.Context, arg LoseServerCommandRunsParams) error
 	// MarkAlertDefaultsSeeded also raises the revision of the rules, for the
 	// defaults that the same transaction adds.
 	MarkAlertDefaultsSeeded(ctx context.Context, organizationID string) (int64, error)
@@ -636,6 +673,8 @@ type Querier interface {
 	// request's ciphertexts may have reached the agent.
 	ReleaseSecretRequest(ctx context.Context, arg ReleaseSecretRequestParams) (int64, error)
 	RenameApp(ctx context.Context, arg RenameAppParams) error
+	RenameServer(ctx context.Context, arg RenameServerParams) error
+	RenameUser(ctx context.Context, arg RenameUserParams) error
 	// RenewCloudflareGrant asks for the generation, not for the lease: a late
 	// answer still holds the only refresh token that works.
 	RenewCloudflareGrant(ctx context.Context, arg RenewCloudflareGrantParams) (int64, error)
@@ -683,8 +722,10 @@ type Querier interface {
 	SetCloudflareTunnelIDs(ctx context.Context, arg SetCloudflareTunnelIDsParams) (int64, error)
 	// SetCloudflareZones: a token that lists zones is accepted again.
 	SetCloudflareZones(ctx context.Context, arg SetCloudflareZonesParams) (int64, error)
+	SetInstallationValue(ctx context.Context, arg SetInstallationValueParams) error
 	// Moves a server to another hub only while it is still on from_hub (empty for
-	// none): a replica that moved it first wins, the caller reads that hub.
+	// none) and has not left the cloud: a replica that moved it first wins, the
+	// caller reads that hub.
 	SetServerHub(ctx context.Context, arg SetServerHubParams) (int64, error)
 	// A pending instance's backup settings; a confirmed one's belong to the app.
 	SetTemplateInstanceBackups(ctx context.Context, arg SetTemplateInstanceBackupsParams) error
@@ -711,8 +752,13 @@ type Querier interface {
 	TouchAccessToken(ctx context.Context, arg TouchAccessTokenParams) (int64, error)
 	// TouchCloudflareReport takes a report that says what the stored one says.
 	TouchCloudflareReport(ctx context.Context, arg TouchCloudflareReportParams) error
+	// Nothing for a server that left the cloud: its last report stays the last.
 	TouchServerLastSeen(ctx context.Context, arg TouchServerLastSeenParams) error
 	UnhideApp(ctx context.Context, arg UnhideAppParams) error
+	// The instances of a server that leaves the cloud are ordinary apps of that
+	// server from then on: they count nowhere, hold no template back and free
+	// their keys. The rows stay until the server is removed.
+	UnlinkServerTemplateInstances(ctx context.Context, arg UnlinkServerTemplateInstancesParams) error
 	UpdateAlertRule(ctx context.Context, arg UpdateAlertRuleParams) (int64, error)
 	// A catalog template's name and metadata in place, withdrawn_at cleared:
 	// 0 rows when a newer feed wrote it.

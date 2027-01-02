@@ -126,3 +126,27 @@ func (pgsqlQuerier) ListOrganizationMembers(ctx context.Context, db backend.DBTX
 func (pgsqlQuerier) LockUserCreation(ctx context.Context, db backend.DBTX) error {
 	return pgsqlgen.New(db).LockUserCreation(ctx)
 }
+
+func (pgsqlQuerier) DeleteOtherUsers(ctx context.Context, db backend.DBTX, userID string) error {
+	return pgsqlgen.New(db).DeleteOtherUsers(ctx, userID)
+}
+
+func (pgsqlQuerier) DeleteConnectedAccounts(ctx context.Context, db backend.DBTX, userID string) error {
+	return pgsqlgen.New(db).DeleteConnectedAccounts(ctx, userID)
+}
+
+func (pgsqlQuerier) DeleteCredentials(ctx context.Context, db backend.DBTX, userID string) error {
+	return pgsqlgen.New(db).DeleteCredentials(ctx, userID)
+}
+
+func (pgsqlQuerier) DeleteMemberships(ctx context.Context, db backend.DBTX, userID string) error {
+	return pgsqlgen.New(db).DeleteMemberships(ctx, userID)
+}
+
+func (pgsqlQuerier) DeleteEmptyOrganizations(ctx context.Context, db backend.DBTX, keep string) error {
+	return pgsqlgen.New(db).DeleteEmptyOrganizations(ctx, keep)
+}
+
+func (pgsqlQuerier) RenameUser(ctx context.Context, db backend.DBTX, p renameParams) error {
+	return pgsqlgen.New(db).RenameUser(ctx, pgsqlgen.RenameUserParams(p))
+}

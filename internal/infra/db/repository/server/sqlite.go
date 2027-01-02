@@ -95,7 +95,7 @@ func (sqliteQuerier) InsertCertificate(ctx context.Context, db backend.DBTX, p c
 	return sqlitegen.New(db).InsertCertificate(ctx, p)
 }
 
-func (sqliteQuerier) GetServerHub(ctx context.Context, db backend.DBTX, serverID string) (*string, error) {
+func (sqliteQuerier) GetServerHub(ctx context.Context, db backend.DBTX, serverID string) (hubRow, error) {
 	return sqlitegen.New(db).GetServerHub(ctx, serverID)
 }
 
@@ -137,4 +137,36 @@ func (sqliteQuerier) DeleteServerProblems(ctx context.Context, db backend.DBTX, 
 
 func (sqliteQuerier) LockServerForProblems(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
 	return sqlitegen.New(db).LockServerForProblems(ctx, serverID)
+}
+
+func (sqliteQuerier) GetServerLeaveCertificate(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
+	return sqlitegen.New(db).GetServerLeaveCertificate(ctx, serverID)
+}
+
+func (sqliteQuerier) LockServerForDisconnect(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
+	return sqlitegen.New(db).LockServerForDisconnect(ctx, serverID)
+}
+
+func (sqliteQuerier) DisconnectServer(ctx context.Context, db backend.DBTX, p disconnectParams) (int64, error) {
+	return sqlitegen.New(db).DisconnectServer(ctx, p)
+}
+
+func (sqliteQuerier) DeactivateServerCertificates(ctx context.Context, db backend.DBTX, serverID string) error {
+	return sqlitegen.New(db).DeactivateServerCertificates(ctx, serverID)
+}
+
+func (sqliteQuerier) DeleteServerAlertStates(ctx context.Context, db backend.DBTX, serverID string) error {
+	return sqlitegen.New(db).DeleteServerAlertStates(ctx, serverID)
+}
+
+func (sqliteQuerier) LoseServerCommandRuns(ctx context.Context, db backend.DBTX, p loseRunsParams) error {
+	return sqlitegen.New(db).LoseServerCommandRuns(ctx, p)
+}
+
+func (sqliteQuerier) UnlinkServerTemplateInstances(ctx context.Context, db backend.DBTX, p unlinkParams) error {
+	return sqlitegen.New(db).UnlinkServerTemplateInstances(ctx, p)
+}
+
+func (sqliteQuerier) RenameServer(ctx context.Context, db backend.DBTX, p renameParams) error {
+	return sqlitegen.New(db).RenameServer(ctx, p)
 }

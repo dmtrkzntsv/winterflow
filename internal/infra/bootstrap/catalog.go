@@ -7,6 +7,7 @@ import (
 	feed "winterflow/internal/domain/catalog"
 	catalogsync "winterflow/internal/domain/usecase/catalog"
 	"winterflow/internal/infra/catalogfeed"
+	"winterflow/pkg/guard"
 )
 
 // StartCatalog starts the catalog sync (api, standalone): one goroutine per
@@ -26,7 +27,7 @@ func StartCatalog(ctx context.Context, d *Deps) {
 func startCatalog(ctx context.Context, d *Deps, sch catalogsync.Schedule) *catalogsync.Syncer {
 	url := d.Cfg.GetCatalogURL()
 	if url == "" {
-		go func() {
+		guard.Go(ctx, func() {
 			ctx, cancel := context.WithTimeout(ctx, catalogsync.DefaultTimeout)
 			defer cancel()
 			n, err := catalogsync.WithdrawAll(ctx, d.CatalogRepository, time.Now())
@@ -37,7 +38,7 @@ func startCatalog(ctx context.Context, d *Deps, sch catalogsync.Schedule) *catal
 			if n > 0 {
 				d.Log.Info("catalog off (CATALOG_URL is empty): withdrew the catalog templates", "count", n)
 			}
-		}()
+		})
 		return nil
 	}
 	key, err := feed.ParsePublicKey(d.Cfg.GetCatalogPublicKey())
@@ -51,6 +52,6 @@ func startCatalog(ctx context.Context, d *Deps, sch catalogsync.Schedule) *catal
 		return nil
 	}
 	s := catalogsync.New(catalogsync.Deps{Repo: d.CatalogRepository, Fetcher: fetcher, Key: key, Log: d.Log})
-	go s.Run(ctx, sch)
+	guard.Go(ctx, func() { s.Run(ctx, sch) })
 	return s
 }

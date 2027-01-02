@@ -337,3 +337,19 @@ func TestWherePinsUnavailable(t *testing.T) {
 		t.Fatalf("bad signature: err = %v", err)
 	}
 }
+
+// leavesMeanwhile is a server that leaves the cloud between the check of its
+// signature and the look at its hub.
+type leavesMeanwhile struct{ Servers }
+
+func (leavesMeanwhile) ServerHub(context.Context, string) (string, error) {
+	return "", model.ErrServerDisconnected
+}
+
+func TestWhereDisconnectedMeanwhile(t *testing.T) {
+	f := setup(t, "hub-01", []model.Hub{hub1, hub2})
+	f.uc.servers = leavesMeanwhile{f.servers}
+	if _, _, err := f.where(t); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("err = %v, want ErrUnauthorized", err)
+	}
+}

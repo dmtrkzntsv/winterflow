@@ -23,7 +23,7 @@ afterEach(() => {
 // Links point into the active server's scope (/server/:id/...).
 let activeServerId = "srv-1";
 // srv-1 runs the built-in proxy: its registered domains decide HTTPS.
-const servers = [{ id: "srv-1", features: { ingress: true } }];
+const servers: { id: string; disconnectedAt?: string; features?: Record<string, boolean> }[] = [{ id: "srv-1", features: { ingress: true } }];
 const templatesApi = { listTemplates: async () => listedTemplates, listInstances: async () => listedInstances };
 vi.mock("@/context/use-servers", () => ({ useServers: () => ({ activeServerId, servers }) }));
 vi.mock("@/hooks/use-templates-api", () => ({ useTemplatesApi: () => templatesApi }));
@@ -238,6 +238,19 @@ describe("AppGrid", () => {
     expect(screen.getByRole("searchbox", { name: "Filter apps" })).toHaveValue("");
     expect(within(screen.getByRole("list", { name: "Apps" })).getAllByRole("listitem")).toHaveLength(9);
     activeServerId = "srv-1";
+  });
+
+  it("invites to nothing on a disconnected server without apps", () => {
+    servers.push({ id: "gone", disconnectedAt: "2027-01-01T10:00:00Z" });
+    activeServerId = "gone";
+    try {
+      renderGrid({ apps: [] });
+      expect(screen.getByText("No apps.")).toBeInTheDocument();
+      expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    } finally {
+      activeServerId = "srv-1";
+      servers.pop();
+    }
   });
 
   it("invites to run the first app from a template or a compose file", () => {

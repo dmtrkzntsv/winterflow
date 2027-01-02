@@ -13,6 +13,7 @@ import (
 
 	"winterflow/internal/domain/alert"
 	"winterflow/internal/domain/metrics"
+	"winterflow/internal/domain/model"
 	"winterflow/pkg/logger"
 	"winterflow/pkg/util"
 )
@@ -513,7 +514,8 @@ func (e *Evaluator) evalThresholds(ctx context.Context, dir alert.Directory, srv
 // records it compare-and-set (event included), publishes the SSE notice
 // and, if this evaluator's write made the transition, queues the
 // notification. A store error leaves the local state unchanged so the next
-// evaluation retries.
+// evaluation retries; a server the store no longer has in the cloud
+// (model.ErrNotFound) is dropped here too, and nobody is told.
 func (e *Evaluator) transition(ctx context.Context, dir alert.Directory, srv alert.ServerRef, r alert.Rule, s alert.Settings, k alert.Key, firing bool, value float64, now time.Time) {
 	if _, was := e.firing[k]; was == firing {
 		return
@@ -547,6 +549,11 @@ func (e *Evaluator) transition(ctx context.Context, dir alert.Directory, srv ale
 		won, err = e.cfg.Store.Fire(sctx, k, value, s.Threshold, ev)
 	} else {
 		won, err = e.cfg.Store.Resolve(sctx, k, value, ev)
+	}
+	if errors.Is(err, model.ErrNotFound) {
+		delete(e.firing, k)
+		delete(e.dir.Servers, k.ServerID)
+		return
 	}
 	if err != nil {
 		e.cfg.Log.Warn("alerts: record transition failed", "rule_id", k.RuleID, "server_id", k.ServerID, "app_id", k.AppID, "error", err)

@@ -809,3 +809,143 @@ func TestDeleteServerOtherSpelling(t *testing.T) {
 		}
 	}
 }
+
+// A disconnect ends everything that could act on the server and keeps what
+// was recorded about it.
+func TestDisconnectServer(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	dbtest.SeedServer(t, d, org1, srv1)
+	dbtest.SeedServer(t, d, org2, srv2)
+	dbtest.SeedMember(t, d, alice, org1)
+	dbtest.SeedApp(t, d, dbtest.ID(41), srv1, "one")
+	dbtest.Exec(t, d, `UPDATE servers SET hub_id = 'hub-01'`)
+	for i, s := range []struct{ org, srv string }{{org1, srv1}, {org2, srv2}} {
+		rule := dbtest.ID(60 + i)
+		dbtest.Exec(t, d, `INSERT INTO server_certificates (certificate_id, server_id, certificate, is_active, expires_at, created_at)
+			VALUES (?, ?, 'CERT', TRUE, '2030-01-01 00:00:00', '2026-01-01 00:00:00')`, dbtest.ID(70+i), s.srv)
+		dbtest.Exec(t, d, `INSERT INTO alert_rules (rule_id, organization_id, target_kind, metric, duration_minutes, created_at)
+			VALUES (?, ?, 'server', 'down', 1, '2026-01-01 00:00:00')`, rule, s.org)
+		dbtest.Exec(t, d, `INSERT INTO alert_states (rule_id, server_id, state, since) VALUES (?, ?, 'firing', '2026-01-01 00:00:00')`, rule, s.srv)
+		dbtest.Exec(t, d, `INSERT INTO alert_events (event_id, organization_id, rule_id, server_id, target_kind, metric, kind, title, message, created_at)
+			VALUES (?, ?, ?, ?, 'server', 'down', 'fired', 't', 'm', '2026-01-01 00:00:00')`, dbtest.ID(80+i), s.org, rule, s.srv)
+		dbtest.Exec(t, d, `INSERT INTO server_problems (server_id, problem_id, section, severity, message, since)
+			VALUES (?, 'ingress.running', 'ingress', 'error', 'm', '2026-01-01 00:00:00')`, s.srv)
+		dbtest.Exec(t, d, `INSERT INTO cloudflare_tunnels (server_id, org_id, tunnel_id) VALUES (?, ?, 't')`, s.srv, s.org)
+		dbtest.Exec(t, d, `INSERT INTO cloudflare_hostnames (org_id, hostname, server_id, app_id, claimed_at, updated_at)
+			VALUES (?, 'a.example.com', ?, 'x', '2026-12-23 00:00:00', '2026-12-23 00:00:00')`, s.org, s.srv)
+	}
+	dbtest.Exec(t, d, `INSERT INTO templates (id, source, org_id, name, latest_revision, created_by, created_at, updated_at)
+		VALUES (?, 'org', ?, 'shop', 1, 'u', '2026-01-01 00:00:00', '2026-01-01 00:00:00')`, dbtest.ID(90), org1)
+	dbtest.SeedApp(t, d, dbtest.ID(42), srv2, "two")
+	for i, s := range []struct{ srv, state, app string }{{srv1, "pending", dbtest.ID(41)}, {srv1, "created", dbtest.ID(43)},
+		{srv1, "deleted", dbtest.ID(44)}, {srv2, "created", dbtest.ID(42)}} {
+		dbtest.Exec(t, d, `INSERT INTO template_instances (id, org_id, instance_key, name, app_id, server_id, template_id, revision, params,
+			secret_names, hosts, backups, request_hash, state, last_error, created_at, updated_at)
+			VALUES (?, ?, ?, 'n', ?, ?, ?, 1, '{}', '[]', '[]', '{}', 'h', ?, 'e', '2026-01-01 00:00:00', '2026-01-01 00:00:00')`,
+			dbtest.ID(91+i), org1, s.srv+s.state, s.app, s.srv, dbtest.ID(90), s.state)
+	}
+	for _, s := range []struct{ srv, app string }{{srv1, dbtest.ID(41)}, {srv2, dbtest.ID(42)}} {
+		dbtest.Exec(t, d, `INSERT INTO command_runs (server_id, app_id, run_id, command, service, argv, argv_truncated, run_user, workdir,
+			variables, status, started_at, timeout_seconds, output_bytes, truncated, output_lost, error, started_by, started_by_user)
+			VALUES (?, ?, 'run-0001', '', 'web', '[]', FALSE, '', '', '[]', 'running', 1000, 60, 0, FALSE, FALSE, '', 'ui:x', '')`, s.srv, s.app)
+	}
+	if got, err := repo.LeaveCertificate(ctx, srv1); err != nil || got != "CERT" {
+		t.Fatalf("connected: %q, %v", got, err)
+	}
+
+	before := time.Now().Add(-time.Second)
+	if first, err := repo.DisconnectServer(ctx, srv1); err != nil || !first {
+		t.Fatalf("disconnect = %v, %v", first, err)
+	}
+	servers := mustServers(t, repo, alice)
+	if len(servers) != 1 || servers[0].DisconnectedAt == nil || servers[0].DisconnectedAt.Before(before.Truncate(time.Second)) {
+		t.Fatalf("servers = %+v", servers)
+	}
+	for table, want := range map[string]string{
+		"apps": "1", "alert_events": "1", "server_certificates": "1",
+		"alert_states": "0", "server_problems": "0",
+		"(SELECT * FROM cloudflare_hostnames WHERE removing = TRUE) AS h":                                                           "1",
+		"(SELECT * FROM server_certificates WHERE is_active = TRUE) AS c":                                                           "0",
+		"(SELECT * FROM template_instances WHERE state = 'unlinked' AND last_error = '') AS i":                                      "2",
+		"(SELECT * FROM template_instances WHERE state = 'deleted') AS i":                                                           "1",
+		"(SELECT * FROM command_runs WHERE status = 'lost' AND ended_at > 1000 AND error LIKE 'the server was disconnected%') AS r": "1",
+	} {
+		if got := countRows(t, d, table, srv1); got != want {
+			t.Errorf("%s has %s rows, want %s", table, got, want)
+		}
+	}
+	// The other server is untouched.
+	for _, table := range []string{"alert_states", "server_problems",
+		"(SELECT * FROM cloudflare_hostnames WHERE removing = FALSE) AS h",
+		"(SELECT * FROM server_certificates WHERE is_active = TRUE) AS c",
+		"(SELECT * FROM template_instances WHERE state = 'created') AS i",
+		"(SELECT * FROM command_runs WHERE status = 'running' AND ended_at IS NULL) AS r",
+		"(SELECT * FROM servers WHERE disconnected_at IS NULL) AS s"} {
+		if got := countRows(t, d, table, srv2); got != "1" {
+			t.Errorf("%s of the other server = %s", table, got)
+		}
+	}
+	if _, err := repo.ServerHub(ctx, srv1); !errors.Is(err, model.ErrServerDisconnected) {
+		t.Errorf("hub of a disconnected server: %v", err)
+	}
+	if _, err := repo.SetServerHub(ctx, srv1, "hub-01", "hub-02"); !errors.Is(err, model.ErrServerDisconnected) {
+		t.Errorf("a disconnected server moved: %v", err)
+	}
+	if got, err := repo.CountServersByHub(ctx); err != nil || got["hub-01"] != 1 {
+		t.Errorf("counts = %v, %v", got, err)
+	}
+	if _, err := repo.SaveCapabilities(ctx, srv1, map[string]string{"k": "late"}, nil); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("a late report was stored: %v", err)
+	}
+
+	if err := repo.TouchLastSeen(ctx, srv1); err != nil {
+		t.Error(err)
+	}
+	if got := countRows(t, d, "(SELECT * FROM servers WHERE last_seen IS NOT NULL) AS s", srv1); got != "0" {
+		t.Error("a late report changed when the server was last seen")
+	}
+
+	// Again: the certificate still proves who asks, and the time stays.
+	if got, err := repo.LeaveCertificate(ctx, srv1); err != nil || got != "CERT" {
+		t.Fatalf("disconnected: %q, %v", got, err)
+	}
+	dbtest.Exec(t, d, `UPDATE servers SET disconnected_at = '2026-05-05 05:05:05' WHERE server_id = ?`, srv1)
+	if first, err := repo.DisconnectServer(ctx, srv1); err != nil || first {
+		t.Fatalf("again = %v, %v", first, err)
+	}
+	if got := mustServers(t, repo, alice)[0].DisconnectedAt; got.Format("2006-01-02") != "2026-05-05" {
+		t.Errorf("disconnected_at moved to %v", got)
+	}
+	// And it can be removed.
+	if err := repo.DeleteServer(ctx, srv1); err != nil || countRows(t, d, "servers", srv1) != "0" {
+		t.Fatalf("delete: %v", err)
+	}
+}
+
+// Whoever asks learns nothing from an id that can't name a server, in
+// Postgres' eyes malformed or not.
+func TestLeaveCertificateUnknown(t *testing.T) {
+	repo, d := newRepo(t)
+	dbtest.SeedServer(t, d, org1, srv1) // without a certificate
+	for _, id := range []string{srv1, dbtest.ID(99), "", "nope", "a\x00b", "\xff", "{" + srv1 + "}"} {
+		if got, err := repo.LeaveCertificate(dbtest.Ctx(t), id); !errors.Is(err, model.ErrNotFound) {
+			t.Errorf("%q: %q, %v", id, got, err)
+		}
+	}
+	if _, err := repo.DisconnectServer(dbtest.Ctx(t), dbtest.ID(99)); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("unknown server: %v", err)
+	}
+}
+
+// A replaced certificate is worth nothing while the server is connected.
+func TestLeaveCertificateIsTheActiveOne(t *testing.T) {
+	repo, d := newRepo(t)
+	dbtest.SeedServer(t, d, org1, srv1)
+	dbtest.Exec(t, d, `INSERT INTO server_certificates (certificate_id, server_id, certificate, is_active, expires_at, created_at)
+		VALUES (?, ?, 'OLD', FALSE, '2030-01-01 00:00:00', '2026-02-01 00:00:00'), (?, ?, 'LIVE', TRUE, '2030-01-01 00:00:00', '2026-01-01 00:00:00')`,
+		dbtest.ID(70), srv1, dbtest.ID(71), srv1)
+	if got, err := repo.LeaveCertificate(dbtest.Ctx(t), srv1); err != nil || got != "LIVE" {
+		t.Fatalf("%q, %v", got, err)
+	}
+}

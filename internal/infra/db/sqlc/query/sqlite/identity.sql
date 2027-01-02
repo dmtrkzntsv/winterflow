@@ -14,8 +14,8 @@ SELECT organization_id FROM organizations WHERE organization_id = sqlc.arg(organ
 
 -- name: CopyServerRow :exec
 -- Every column of servers but the id.
-INSERT INTO servers (server_id, organization_id, name, created_at, last_seen, vars_revision, hub_id)
-SELECT CAST(sqlc.arg(to_id) AS TEXT), old.organization_id, old.name, old.created_at, old.last_seen, old.vars_revision, old.hub_id
+INSERT INTO servers (server_id, organization_id, name, created_at, last_seen, vars_revision, hub_id, disconnected_at)
+SELECT CAST(sqlc.arg(to_id) AS TEXT), old.organization_id, old.name, old.created_at, old.last_seen, old.vars_revision, old.hub_id, old.disconnected_at
 FROM servers AS old WHERE old.server_id = sqlc.arg(from_id);
 
 -- name: CopyOrganizationRow :exec
@@ -122,6 +122,28 @@ DELETE FROM oauth_codes;
 
 -- name: DropEveryOauthGrant :exec
 DELETE FROM oauth_grants;
+
+-- name: DropEveryOauthLoginState :exec
+DELETE FROM oauth_login_states;
+
+-- name: DropEveryCloudflareOauthFlow :exec
+DELETE FROM cloudflare_oauth_flows;
+
+-- name: DropEverySecretRequest :exec
+DELETE FROM secret_requests;
+
+-- name: DropEveryHubJoinToken :exec
+DELETE FROM hub_join_tokens;
+
+-- name: DropEveryEnrollment :exec
+DELETE FROM agent_enrollments;
+
+-- name: GetInstallationValue :one
+SELECT value FROM installation WHERE name = sqlc.arg(name);
+
+-- name: SetInstallationValue :exec
+INSERT INTO installation (name, value) VALUES (sqlc.arg(name), sqlc.arg(value))
+ON CONFLICT (name) DO UPDATE SET value = excluded.value;
 
 -- name: DropServerRow :exec
 DELETE FROM servers WHERE server_id = sqlc.arg(server_id);

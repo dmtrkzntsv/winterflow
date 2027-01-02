@@ -18,6 +18,7 @@ import (
 	"winterflow/internal/domain/port"
 	cf "winterflow/internal/infra/cloudflare"
 	"winterflow/pkg/crypto"
+	"winterflow/pkg/guard"
 	"winterflow/pkg/util"
 )
 
@@ -158,10 +159,10 @@ func (w *worker) pass(ctx context.Context, serverID string) (ok bool) {
 func (p *pass) underLease(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	kept := make(chan struct{})
-	go func() {
+	guard.Go(ctx, func() {
 		defer close(kept)
 		p.keep(ctx, cancel)
-	}()
+	})
 	defer func() {
 		cancel()
 		<-kept
@@ -315,7 +316,7 @@ func (p *pass) load(ctx context.Context) error {
 	if p.conn, err = p.u.connection(ctx, p.t.OrgID); err != nil {
 		return stored(err)
 	}
-	if _, err = p.u.serverOrg(ctx, p.t.ServerID); errors.Is(err, model.ErrNotFound) {
+	if _, err = p.u.liveServer(ctx, p.t.ServerID); errors.Is(err, model.ErrNotFound) || errors.Is(err, model.ErrServerDisconnected) {
 		p.gone = true
 	} else if err != nil {
 		return stored(err)

@@ -11,6 +11,10 @@ import { relativeTime } from "@/lib/utils";
 // connected: it was running when the server went offline.
 export const OFFLINE_LIVE = "Running when the server went offline";
 
+// DISCONNECTED_LIVE is the same on a server that was disconnected from
+// Winterflow: nobody will tell how the run ended.
+export const DISCONNECTED_LIVE = "Running when the server was disconnected";
+
 // RunRow is one run in a RowList: its command, outcome and running time,
 // who started it and when; Stop while live on a connected server, and
 // View. place names where it ran (a page of several apps); testId
@@ -20,6 +24,7 @@ export function RunRow({
   title,
   now,
   offline,
+  disconnected,
   place,
   canStop,
   stopping,
@@ -33,6 +38,8 @@ export function RunRow({
   title: string;
   now: number;
   offline?: boolean;
+  // disconnected: the server is offline for good.
+  disconnected?: boolean;
   place?: ReactNode;
   canStop?: boolean;
   stopping?: boolean;
@@ -43,7 +50,7 @@ export function RunRow({
   testId?: string;
 }) {
   const live = isLive(run);
-  const status = live && offline ? OFFLINE_LIVE : runStatusText(run, now);
+  const status = live && offline ? (disconnected ? DISCONNECTED_LIVE : OFFLINE_LIVE) : runStatusText(run, now);
   return (
     <Row
       testId={testId ?? `run-${run.run_id}`}

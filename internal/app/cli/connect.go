@@ -46,6 +46,11 @@ func enrollAgent(args []string, stdout, stderr io.Writer) int {
 		return enroll.ExitError
 	}
 	defer release()
+	// Before its certificate is looked at, which is a standalone's.
+	if err := checkNotLeft(cmd.DataDir); err != nil {
+		fmt.Fprintln(stderr, err)
+		return enroll.ExitError
+	}
 	if own, _ := cert.SelfSigned(filepath.Join(cmd.CertDir, cert.AgentCertFile)); own { // an agent's comes from the control plane
 		fmt.Fprintf(stderr, "%s has the certificate of a standalone Winterflow. Connect that server with: winterflow connect\n", cmd.CertDir)
 		return enroll.ExitError
@@ -133,6 +138,8 @@ type settings struct {
 	env  map[string]string
 	// database is the line for DATABASE_URL that the file needs, "" for none.
 	database string
+	// unit is the service's name where looking for it found one.
+	unit string
 }
 
 // findSettings reads the settings file named, or else the one that is there.
@@ -212,6 +219,9 @@ func (s *settings) restart() string {
 // service is the name of the systemd service with these settings, "" when it
 // isn't known.
 func (s *settings) service() string {
+	if s.unit != "" {
+		return s.unit
+	}
 	if s.installed {
 		return "winterflow"
 	}
@@ -313,6 +323,9 @@ func (s *settings) prepare(cmd *enroll.Command, stderr io.Writer) (release func(
 		}
 		*folder.given = values[folder.setting]
 	}
+	if err := checkNotLeft(cmd.DataDir); err != nil {
+		return release, err
+	}
 	elsewhere := os.Getenv(databaseName)
 	s.apply(values)
 	if s.env[databaseName] == "" {
@@ -324,6 +337,11 @@ func (s *settings) prepare(cmd *enroll.Command, stderr io.Writer) (release func(
 	cmd.Connected, err = connected(Winterflow, config.NewServerConfig("standalone"))
 	if err != nil {
 		return release, unchecked(err)
+	}
+	if cmd.Connected {
+		if err := checkNotAway(cmd.DataDir, cmd.CertDir); err != nil {
+			return release, err
+		}
 	}
 	if s.env[databaseName] == "" {
 		if err := s.findDatabase(cmd.Connected, here, elsewhere); err != nil {
@@ -389,6 +407,11 @@ func (s *settings) prepare(cmd *enroll.Command, stderr io.Writer) (release func(
 	if err != nil {
 		return release, err
 	}
+	// It may have been disconnected until now.
+	if err := checkNotLeft(cmd.DataDir); err != nil {
+		held()
+		return release, err
+	}
 	return held, nil
 }
 
@@ -432,9 +455,39 @@ func (s *settings) checkUnused() error {
 		return fmt.Errorf("Whether this server is already in use can't be checked: %w.%s", err, sudoHint(err))
 	}
 	if used {
-		return errors.New("Connecting a server that is already in use is not available yet.")
+		return errInUse
 	}
 	return nil
+}
+
+var errInUse = errors.New("Connecting a server that is already in use is not available yet.")
+
+// checkNotLeft refuses a server that left Winterflow cloud: it is a standalone
+// with an owner, although its settings still say that it is connected.
+func checkNotLeft(dataDir string) error {
+	d, err := serverstate.ReadDisconnected(dataDir)
+	if err != nil {
+		return fmt.Errorf("Whether this server was disconnected from Winterflow cloud can't be checked: %w.%s", err, sudoHint(err))
+	}
+	if d != nil {
+		return errInUse
+	}
+	return nil
+}
+
+// checkNotAway refuses a server that reads as connected although its certificate
+// folder says that its database has an owner: it left Winterflow cloud, and the
+// disk with its data, which says so, isn't there.
+func checkNotAway(dataDir, certDir string) error {
+	mark, err := serverstate.ReadMark(cmp.Or(certDir, "."))
+	if err != nil {
+		return fmt.Errorf("Whether this server was disconnected from Winterflow cloud can't be checked: %w.%s", err, sudoHint(err))
+	}
+	if mark == nil || mark.State != serverstate.Owned {
+		return nil
+	}
+	path := filepath.Join(certDir, serverstate.MarkFile)
+	return fmt.Errorf("This server was disconnected from Winterflow cloud and has an owner (%s), but %s is not there. Nothing was changed. Check that the disk with %s is mounted. If that disk is gone for good, remove %s and run this again.", path, filepath.Join(dataDir, serverstate.DisconnectedFile), dataDir, path)
 }
 
 // findDatabase is for settings without DATABASE_URL, which here and elsewhere,

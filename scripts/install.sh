@@ -36,6 +36,10 @@
 #
 #   sudo ./scripts/install.sh [options]     # from a repo checkout
 #
+# On a server that was disconnected from Winterflow cloud a run only replaces
+# the program and restarts the service: its settings stay, so options that
+# change them have no effect.
+#
 # Options:
 #   --binary PATH    Prebuilt standalone binary to install. Default: build
 #                    ./cmd/standalone when run from a repo checkout, otherwise
@@ -888,7 +892,7 @@ connection_traces() {
         case "$name" in *"(can't be read)") echo "$f"; continue ;; esac
         case "$theirs" in *" ${dir} "*) continue ;; esac
         case "$name" in
-            hub.json|hub.json.old-*|recovery-keys.json|console.sqlite*|console.key|console.crt|enroll.env|agent.crt.old-*|agent.key.old-*|ca.crt.old-*) found=1 ;;
+            hub.json|hub.json.old-*|disconnected.json|recovery-keys.json|console.sqlite*|console.key|console.crt|enroll.env|agent.crt.old-*|agent.key.old-*|ca.crt.old-*) found=1 ;;
             agent.crt) self_made "$f" || own_ca "$dir" || found=1 ;;
             ca.crt) own_ca "$dir" || found=1 ;;
             agent.key) [ -e "${dir}/agent.crt" ] || found=1 ;;
@@ -925,6 +929,87 @@ put_program() {
     if install -m 755 -o root -g root "$1" "$tmp" && mv -fT "$tmp" "$2"; then return 0; fi
     rm -f "$tmp"
     return 1
+}
+# --- end shared ---
+
+# --- shared: disconnected ---
+# A server that was disconnected from Winterflow cloud is a standalone with an
+# owner, whatever its settings say: they may still have CLOUD_CONNECTED, and its
+# certificate is one it made itself. Installers only update its program.
+env_disconnected() {
+    # env_disconnected FILE: whether the server with that env file is one, as
+    # the service decides it. Without the file: whether the data of one is in a
+    # folder where an installer puts it.
+    local f
+    f="$(env_path "$1" AGENT_DATA_DIR data)/disconnected.json"
+    if [ -e "$f" ] || [ -L "$f" ]; then return 0; fi
+    [ ! -f "$1" ] || return 1
+    f="${DATA_DIR}/disconnected.json"
+    [ -e "$f" ] || [ -L "$f" ]
+}
+
+update_disconnected() {
+    # update_disconnected GET_PROGRAM: replaces the program and restarts the
+    # service. The settings, unit, certificate and key stay. GET_PROGRAM sets
+    # BINARY_SRC. A unit is only written when --uninstall removed it.
+    local data kept owner made=0 tmp
+    data="$(env_path "$ENV_FILE" AGENT_DATA_DIR data)"
+    log "This server was disconnected from Winterflow cloud: only its program is updated"
+    [ -s "$ENV_FILE" ] || die "${ENV_FILE} is $([ -e "$ENV_FILE" ] && echo empty || echo missing), and the server in ${DATA_DIR} was disconnected from Winterflow cloud. Nothing was changed. Put its settings file back and rerun, or move ${DATA_DIR} away to install a new server."
+    if [ -e "$UNIT_FILE" ] || [ -L "$UNIT_FILE" ]; then
+        [ "$(unit_program "$UNIT_FILE")" = "$BINARY_DEST" ] \
+            || die "the service ${SERVICE_NAME} (${UNIT_FILE}) was not written by this installer: it starts $(unit_program "$UNIT_FILE"). Nothing was changed. Update it with what installed it (ship, for one)."
+        kept="$(installed_user "$SERVICE_NAME" "$UNIT_FILE")"
+        if [ "$USER_EXPLICIT" -eq 1 ] && [ -n "$kept" ] && [ "$SERVICE_USER" != "$kept" ]; then
+            warn "--user ${SERVICE_USER} is not applied: the service keeps its user ${kept}"
+        fi
+    else
+        made=1
+        # Its files are the earlier service's user's.
+        owner="$(stat -Lc %U "$(env_path "$ENV_FILE" HUB_CERT_DIR "${DATA_DIR}/certs")/agent.key" 2>/dev/null)" || owner=""
+        case "$owner" in ''|root|UNKNOWN) ;; *) SERVICE_USER="$owner" ;; esac
+        validate_user_name "$SERVICE_USER"
+        resolve_group
+    fi
+    if [ "$DRY_RUN" -eq 1 ]; then
+        log "Dry run: would replace ${BINARY_DEST} and restart ${SERVICE_NAME}, changing nothing now."
+        [ "$made" -eq 0 ] || echo "Would also write ${UNIT_FILE}, which is missing, and enable it."
+        echo "Kept as they are: ${ENV_FILE}, and the certificate, key and data."
+        return 0
+    fi
+    # A restore that is cut short leaves the app stopped.
+    [ ! -e "${data}/backups/restoring.json" ] || ! systemctl is-active --quiet "$SERVICE_NAME" \
+        || die "a backup of one of the apps is being restored, and restarting ${SERVICE_NAME} would stop it midway. Nothing was changed. Rerun when it has finished."
+    "$1"
+    [ -x "$BINARY_SRC" ] || die "binary is not executable: ${BINARY_SRC}"
+    # An older one would take it for a connected server, or for a new one that
+    # anybody can register on.
+    LC_ALL=C grep -aqF disconnected.json "$BINARY_SRC" \
+        || die "this release is older and doesn't know servers that were disconnected from Winterflow cloud. Nothing was changed. Install a newer release."
+    log "Installing ${BINARY_DEST}"
+    put_program "$BINARY_SRC" "$BINARY_DEST" || die "could not write ${BINARY_DEST}; the service still runs the program that was there"
+    if [ "$made" -eq 1 ]; then
+        log "Writing ${UNIT_FILE}"
+        tmp="$(mktemp "${UNIT_FILE%/*}/.winterflow.XXXXXX")" || die "could not write ${UNIT_FILE}"
+        if ! { render_unit > "$tmp" && chmod 644 "$tmp" && mv -fT "$tmp" "$UNIT_FILE"; }; then
+            rm -f "$tmp"
+            die "could not write ${UNIT_FILE}"
+        fi
+        systemctl daemon-reload
+        systemctl enable "$SERVICE_NAME"
+    fi
+    log "Restarting ${SERVICE_NAME}.service"
+    systemctl restart "$SERVICE_NAME" || true
+    sleep 2
+    systemctl is-active --quiet "$SERVICE_NAME" \
+        || die "the service did not come up; see why with: systemctl status ${SERVICE_NAME}"
+    log "Service is running."
+    echo
+    if [ "$(web_env_port "$ENV_FILE")" -eq 0 ]; then
+        echo "The web UI is switched off (WEB_PORT=0 in ${ENV_FILE})."
+    else
+        echo "Open Winterflow at the same address as before and sign in with your email address and password."
+    fi
 }
 # --- end shared ---
 
@@ -1172,6 +1257,14 @@ agent_installed() {
     [ -e "$AGENT_UNIT" ] || { [ -e "$AGENT_BINARY" ] && [ ! -L "$AGENT_BINARY" ]; }
 }
 
+get_standalone() {
+    # --binary PATH, a repo checkout around this script (prebuilt
+    # bin/standalone, or build it), or, the curl | bash path, a prebuilt
+    # release from GitHub.
+    repo_program
+    [ -n "$BINARY_SRC" ] || download_release
+}
+
 refuse_unread() {
     # refuse_unread TRACES: stops when all they say is that folders can't be
     # read, which says nothing about a connection. A dry run may not be root.
@@ -1184,9 +1277,10 @@ refuse_agent() {
     # A server that belongs to Winterflow cloud is install-agent.sh's: this
     # script would put a second Winterflow beside it, or its own unit over it.
     if agent_installed; then
-        die "winterflow-agent is installed on this machine (${AGENT_UNIT}), which connects it to Winterflow cloud. A standalone winterflow beside it is not supported. Nothing was changed. Update the agent with install-agent.sh, or remove it first with: install-agent.sh --uninstall"
+        die "winterflow-agent is installed on this machine (${AGENT_UNIT}), which connects it to Winterflow cloud, or did. A standalone winterflow beside it is not supported. Nothing was changed. Update the agent with install-agent.sh, or remove it first with: install-agent.sh --uninstall"
     fi
     local found
+    ! env_disconnected "$ENV_FILE" || return 0 # update_disconnected's
     found="$(connection_traces "$ENV_FILE")"
     refuse_unread "$found"
     [ -z "$found" ] || die "winterflow on this machine is, or was, connected to Winterflow cloud (found: $(some_of "$found")), so install-agent.sh updates it, as it does winterflow-agent, and not install.sh. Nothing was changed. Run: curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPO}/main/scripts/install-agent.sh | sudo bash"
@@ -1195,8 +1289,10 @@ refuse_agent() {
 refuse_connected() {
     # install-agent.sh moves the agent of earlier releases to this script's
     # names, so the service winterflow may be the one whose server, apps and
-    # certificate belong to Winterflow cloud.
+    # certificate belong to Winterflow cloud. One that was disconnected from it
+    # is a standalone.
     local found
+    ! env_disconnected "$ENV_FILE" || return 0
     found="$(connection_traces "$ENV_FILE")"
     refuse_unread "$found"
     [ -z "$found" ] || die "winterflow on this machine is, or was, connected to Winterflow cloud (found: $(some_of "$found")), so install.sh doesn't remove it. Nothing was removed. Remove the service with install-agent.sh --uninstall, which keeps all files. If you don't need them, delete ${CONFIG_DIR} and ${DATA_DIR} by hand."
@@ -1215,13 +1311,14 @@ refuse_foreign() {
 refuse_unsure_purge() {
     # --purge deletes data only when it is known to be a standalone's. Called
     # after refuse_connected, so nothing speaks for a connection; this asks
-    # what speaks for a standalone. Its settings file always has a key.
+    # what speaks for a standalone. Its settings file always has a key, or
+    # its data says that it was disconnected from Winterflow cloud.
     local why=""
     ! no_files "$DATA_DIR" || return 0
     if [ ! -f "$ENV_FILE" ]; then why="is missing"
     elif [ ! -r "$ENV_FILE" ]; then why="can't be read"
     elif [ ! -s "$ENV_FILE" ]; then why="is empty"
-    elif [ -z "$(env_file_value "$ENV_FILE" ENCRYPTION_KEY)$(env_file_value "$ENV_FILE" JWT_SECRET)" ]; then why="has no ENCRYPTION_KEY"
+    elif [ -z "$(env_file_value "$ENV_FILE" ENCRYPTION_KEY)$(env_file_value "$ENV_FILE" JWT_SECRET)" ] && ! env_disconnected "$ENV_FILE"; then why="has no ENCRYPTION_KEY"
     fi
     [ -z "$why" ] || die "${ENV_FILE} ${why}, so this script can't tell whose data is in ${DATA_DIR}. Nothing was removed. --uninstall removes the service and keeps all files. If you don't need them, delete ${CONFIG_DIR} and ${DATA_DIR} by hand."
 }
@@ -1397,6 +1494,12 @@ main() {
         HAS_LOG_NAMESPACE=1
     fi
 
+    if env_disconnected "$ENV_FILE"; then
+        update_disconnected get_standalone
+        [ "$DRY_RUN" -eq 1 ] || warn_kept_flags "$ENV_FILE"
+        exit 0
+    fi
+
     # --- Dry run --------------------------------------------------------------
 
     if [ "$DRY_RUN" -eq 1 ]; then
@@ -1438,13 +1541,7 @@ main() {
 
     ensure_docker
 
-    # Locate the binary: --binary PATH, a repo checkout around this script
-    # (prebuilt bin/standalone, or build it), or — the curl | bash path —
-    # download a prebuilt release from GitHub.
-    repo_program
-    if [ -z "$BINARY_SRC" ]; then
-        download_release
-    fi
+    get_standalone
     [ -x "$BINARY_SRC" ] || die "binary is not executable: ${BINARY_SRC}"
     check_web_names "$BINARY_SRC"
     refuse_web_off "$ENV_FILE"

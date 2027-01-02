@@ -26,7 +26,7 @@ func (h *Handler) RefreshApps(w http.ResponseWriter, r *http.Request) {
 
 	requestID, err := h.usecase.RefreshApps(r.Context(), userID, serverID)
 	if err != nil {
-		webutil.Error(w, "failed to refresh apps", nil)
+		webutil.NotSent(w, err, http.StatusBadRequest, "failed to refresh apps")
 		return
 	}
 

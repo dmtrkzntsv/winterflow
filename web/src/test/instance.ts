@@ -9,11 +9,11 @@ export const CONNECTED_STATE = {
   registration_enabled: false,
   providers: [],
   oauth_server: false,
-  recovery: { usable_keys: true, server_name: "homelab" },
+  recovery: { usable_keys: true, server_name: "homelab", command: "sudo /opt/wf/winterflow-agent recovery-key" },
 };
 
 // connectInstance makes the UI the one of a connected server (test/setup.ts
 // forgets it after each test).
-export function connectInstance(recovery: { usableKeys?: boolean; serverName?: string } = {}) {
-  act(() => recordInstance({ usableKeys: true, serverName: "homelab", ...recovery }));
+export function connectInstance(recovery: { usableKeys?: boolean; serverName?: string; command?: string } = {}) {
+  act(() => recordInstance({ usableKeys: true, serverName: "homelab", command: "sudo /opt/wf/winterflow-agent recovery-key", ...recovery }));
 }

@@ -1,13 +1,12 @@
 import { useState, type FormEvent } from "react";
 
 import { AuthHeading } from "@/components/auth-screen";
+import { KeyCommand } from "@/components/key-command";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { ApiError } from "@/lib/api";
 import { useRecovery } from "@/lib/instance";
-
-const COMMAND = "sudo winterflow recovery-key";
 
 // RecoverySignIn is the whole sign-in of a server connected to Winterflow
 // cloud: one field for a recovery key, sent as it was typed (the server
@@ -71,7 +70,7 @@ export function RecoverySignIn({ onSubmit }: { onSubmit: (key: string) => Promis
         {recovery && !recovery.usableKeys ? (
           <FieldDescription data-testid="no-keys" className="text-sm">
             This server has no recovery key. Make one in Winterflow cloud, or run{" "}
-            <code className="font-mono text-foreground">{COMMAND}</code> on the server.
+            <KeyCommand command={recovery.command} /> on the server.
           </FieldDescription>
         ) : null}
       </FieldGroup>

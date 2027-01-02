@@ -29,6 +29,9 @@ const connectedAgain = "This server was connected to Winterflow cloud again. Res
 // unavailable says nothing of the key.
 const unavailable = "You can't be signed in at the moment. Try again in a moment."
 
+// keySpent comes before the command that makes another key.
+const keySpent = "The sign-in failed after the recovery key was used up. Sign in with another one, or make a new one on the server: "
+
 // Sessions signs in with a key (bootstrap.KeySessions). The error is
 // recoverykeys.ErrNoKey only when there is no such key.
 type Sessions interface {
@@ -42,6 +45,8 @@ type Deps struct {
 	// Reconnected reports that the server was connected to the cloud again and
 	// not restarted since.
 	Reconnected func() bool
+	// Command makes a key on the server, as it can be typed there.
+	Command string
 }
 
 type Handler struct {
@@ -49,10 +54,11 @@ type Handler struct {
 	cfg         *config.ServerConfig
 	sessions    Sessions
 	reconnected func() bool
+	command     string
 }
 
 func NewHandler(d *Deps) *Handler {
-	return &Handler{log: d.Logger, cfg: d.Cfg, sessions: d.Sessions, reconnected: d.Reconnected}
+	return &Handler{log: d.Logger, cfg: d.Cfg, sessions: d.Sessions, reconnected: d.Reconnected, command: d.Command}
 }
 
 // refuse answers a key that opens nothing.
@@ -99,7 +105,7 @@ func (h *Handler) Recover(w http.ResponseWriter, r *http.Request) {
 		h.log.Error("a sign-in with a recovery key failed", "error", err)
 		msg := unavailable
 		if errors.Is(err, bootstrap.ErrKeySpent) {
-			msg = bootstrap.ErrKeySpent.Error()
+			msg = keySpent + h.command
 		}
 		webutil.ErrorStatus(w, http.StatusServiceUnavailable, msg)
 		return

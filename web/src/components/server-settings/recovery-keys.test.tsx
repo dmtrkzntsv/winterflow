@@ -104,7 +104,7 @@ describe("RecoveryKeysSettings", () => {
   });
 
   it("says when the local UI is off", async () => {
-    show(fakeAgent({ console: { enabled: false, urls: [], fingerprint: "" } }));
+    show(fakeAgent({ console: { ...LOCAL_UI, enabled: false, urls: [], fingerprint: "" } }));
     expect(await screen.findByText(/The local UI is off on this server/)).toHaveTextContent("WEB_PORT=0");
     expect(screen.queryByText(/has no recovery key that signs in/)).not.toBeInTheDocument();
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
@@ -366,14 +366,17 @@ describe("RecoveryKeysSettings", () => {
     expect(agent.posted("/api/v1/server/delete-recovery-key")).toEqual([{ server_id: "s1", id: "k1" }]);
   });
 
-  it("over plain HTTP it says why no key can be made", async () => {
+  it.each([
+    ["the server's command", LOCAL_UI.command, LOCAL_UI.command],
+    ["both programs for an older agent", "", "sudo winterflow recovery-key or sudo winterflow-agent recovery-key"],
+  ])("over plain HTTP it says why no key can be made, with %s", async (_name, command, shown) => {
     vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
-    show(fakeAgent({ keys: { s1: [recoveryKey()] } }));
+    show(fakeAgent({ keys: { s1: [recoveryKey()] }, console: { ...LOCAL_UI, command } }));
     await rows();
     expect(screen.queryByRole("button", { name: "Add key" })).not.toBeInTheDocument();
-    expect(
-      screen.getByText("This page is open over plain HTTP, where the browser can't make a key. Open it over HTTPS, or run sudo winterflow recovery-key on the server."),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/This page is open over plain HTTP/)).toHaveTextContent(
+      `This page is open over plain HTTP, where the browser can't make a key. Open it over HTTPS, or run ${shown} on the server.`,
+    );
   });
 
   it("asks an offline server and an older agent nothing", async () => {
@@ -418,7 +421,7 @@ describe("RecoveryKeyReminder", () => {
   it("is silent with a key, without the local UI, and when it can't ask", async () => {
     const cases: [Parameters<typeof fakeAgent>[0], Server, boolean][] = [
       [{ keys: { s1: [recoveryKey()] } }, SERVER, true],
-      [{ console: { enabled: false, urls: [], fingerprint: "" } }, SERVER, true],
+      [{ console: { ...LOCAL_UI, enabled: false, urls: [], fingerprint: "" } }, SERVER, true],
       [{ keys: { s1: new WaitTimeoutError() } }, SERVER, true],
       [{}, SERVER, false],
       [{}, { ...SERVER, features: {} }, true],

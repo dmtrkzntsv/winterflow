@@ -24,10 +24,19 @@ func cleanEnv(t *testing.T) {
 		os.Unsetenv(name)
 	}
 	oldSystem, oldAgent, oldDir := systemEnvFile, agentEnvFile, serviceDir
-	t.Cleanup(func() { systemEnvFile, agentEnvFile, serviceDir = oldSystem, oldAgent, oldDir })
+	oldRoot, oldExe := shipRoot, executable
+	t.Cleanup(func() {
+		systemEnvFile, agentEnvFile, serviceDir = oldSystem, oldAgent, oldDir
+		shipRoot, executable = oldRoot, oldExe
+	})
+	shipRoot = t.TempDir()
+	runsAt("/usr/local/bin/winterflow")
 	etc := t.TempDir()
 	systemEnvFile, agentEnvFile, serviceDir = filepath.Join(etc, "winterflow.env"), filepath.Join(etc, "agent.env"), t.TempDir()
 }
+
+// runsAt makes path the program's own.
+func runsAt(path string) { executable = func() (string, error) { return path, nil } }
 
 func write(t *testing.T, path, content string) {
 	t.Helper()

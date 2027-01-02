@@ -5,6 +5,7 @@ import { toast } from "sonner";
 
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CopyField } from "@/components/copy-field";
+import { KeyCommand } from "@/components/key-command";
 import { ListPlaceholder } from "@/components/list-placeholder";
 import { PageHeader } from "@/components/page-header";
 import { ResponsiveDialog } from "@/components/responsive-dialog";
@@ -40,8 +41,6 @@ import { newUUID } from "@/lib/uuid";
 const SUBTITLE = "A key signs in to this server's own address, for when Winterflow cloud can't be reached. Each key signs in once.";
 const NO_KEY = "This server has no recovery key that signs in.";
 const NO_LABEL = "No label";
-const PLAIN_HTTP =
-  "This page is open over plain HTTP, where the browser can't make a key. Open it over HTTPS, or run sudo winterflow recovery-key on the server.";
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : "");
 const signsIn = (list: RecoveryKeyList) => list.keys.some((k) => k.still_opens);
@@ -158,7 +157,12 @@ export function RecoveryKeysSettings({ server, online }: { server: Server; onlin
             </p>
           )}
           {shown.console.enabled && !signsIn(shown) ? <Notice>{NO_KEY}</Notice> : null}
-          {canMake ? null : <p className="text-sm text-muted-foreground">{PLAIN_HTTP}</p>}
+          {canMake ? null : (
+            <p className="text-sm text-muted-foreground">
+              This page is open over plain HTTP, where the browser can't make a key. Open it over HTTPS, or run{" "}
+              <KeyCommand command={shown.console.command} /> on the server.
+            </p>
+          )}
           {shown.keys.length > 0 ? (
             <RowList label="Recovery keys">
               {shown.keys.map((key) => (

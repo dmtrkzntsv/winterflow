@@ -9,6 +9,7 @@ export const LOCAL_UI: LocalConsole = {
   enabled: true,
   urls: ["https://192.0.2.7:7443"],
   fingerprint: "AB:CD:EF:01",
+  command: "sudo /opt/wf/winterflow-agent recovery-key",
 };
 
 export const recoveryKey = (over: Partial<RecoveryKey> = {}): RecoveryKey => ({

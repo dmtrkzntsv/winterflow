@@ -104,11 +104,11 @@ func TestRecoveryCommands(t *testing.T) {
 	}
 
 	s.SetConsole(func() command.ConsoleInfo {
-		return command.ConsoleInfo{Enabled: true, URLs: []string{"https://192.0.2.1:7443"}, Fingerprint: "ab:cd"}
+		return command.ConsoleInfo{Enabled: true, URLs: []string{"https://192.0.2.1:7443"}, Fingerprint: "ab:cd", Command: "sudo x recovery-key"}
 	})
 	resp := recovery(d, command.TypeRecoveryList, command.RecoveryListRequest{})
 	answers = append(answers, string(resp.Payload))
-	if c := listRecovery(t, d).Console; !c.Enabled || len(c.URLs) != 1 || c.Fingerprint != "ab:cd" {
+	if c := listRecovery(t, d).Console; !c.Enabled || len(c.URLs) != 1 || c.Fingerprint != "ab:cd" || c.Command != "sudo x recovery-key" {
 		t.Errorf("console = %+v", c)
 	}
 	s.SetConsole(func() command.ConsoleInfo { return command.ConsoleInfo{} })

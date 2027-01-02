@@ -530,6 +530,7 @@ func TestRecoveryState(t *testing.T) {
 				Recovery *struct {
 					UsableKeys bool   `json:"usable_keys"`
 					ServerName string `json:"server_name"`
+					Command    string `json:"command"`
 				} `json:"recovery"`
 			} `json:"data"`
 		}
@@ -539,6 +540,9 @@ func TestRecoveryState(t *testing.T) {
 		}
 		if got := out.Data.Recovery.ServerName; got != host {
 			t.Errorf("server_name = %q, want %q", got, host)
+		}
+		if got := out.Data.Recovery.Command; got != makeKey {
+			t.Errorf("command = %q", got)
 		}
 		return out.Data.Recovery.UsableKeys
 	}

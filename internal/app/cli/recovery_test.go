@@ -306,7 +306,7 @@ func TestRecoveryKeyNamesSudo(t *testing.T) {
 				t.Cleanup(func() { _ = os.Chmod(path, 0o700) })
 			}
 			code, out, errs := recovery(t, Winterflow)
-			if code != 1 || out != "" || !strings.Contains(errs, "sudo winterflow recovery-key") {
+			if code != 1 || out != "" || !strings.Contains(errs, "sudo /usr/local/bin/winterflow recovery-key") {
 				t.Errorf("exit code %d\n%s%s", code, out, errs)
 			}
 		})
@@ -329,11 +329,11 @@ func TestRecoveryKeySudoRepeatsTheFlags(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"--label", "$(id) x", "--env-file", file}, "sudo winterflow recovery-key --env-file " + quoted + " --label '$(id) x'\n"},
-		{[]string{"--label", "", "--env-file", file}, "sudo winterflow recovery-key --env-file " + quoted + " --label ''\n"},
-		{[]string{"list", "--env-file", file}, "sudo winterflow recovery-key --env-file " + quoted + " list\n"},
-		{[]string{"--env-file", file, "delete", "abc; ls"}, "sudo winterflow recovery-key --env-file " + quoted + " delete 'abc; ls'\n"},
-		{[]string{"--env-file", file, "delete", "--", "-abc"}, "sudo winterflow recovery-key --env-file " + quoted + " delete -- -abc\n"},
+		{[]string{"--label", "$(id) x", "--env-file", file}, "sudo /usr/local/bin/winterflow recovery-key --env-file " + quoted + " --label '$(id) x'\n"},
+		{[]string{"--label", "", "--env-file", file}, "sudo /usr/local/bin/winterflow recovery-key --env-file " + quoted + " --label ''\n"},
+		{[]string{"list", "--env-file", file}, "sudo /usr/local/bin/winterflow recovery-key --env-file " + quoted + " list\n"},
+		{[]string{"--env-file", file, "delete", "abc; ls"}, "sudo /usr/local/bin/winterflow recovery-key --env-file " + quoted + " delete 'abc; ls'\n"},
+		{[]string{"--env-file", file, "delete", "--", "-abc"}, "sudo /usr/local/bin/winterflow recovery-key --env-file " + quoted + " delete -- -abc\n"},
 	} {
 		if code, _, errs := recovery(t, Winterflow, tt.args...); code != 1 || !strings.HasSuffix(errs, tt.want) {
 			t.Errorf("%q: %d, %s\nwant %s", tt.args, code, errs, tt.want)

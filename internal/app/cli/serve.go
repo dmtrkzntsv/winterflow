@@ -74,7 +74,7 @@ func serve(p Program, args []string, stderr io.Writer) int {
 	}
 	switch {
 	case cfg.IsConnected():
-		return runConnected(ctx, cfg, log)
+		return runConnected(ctx, cfg, recoveryCommand(p, *envFile, loaded, given), log)
 	case web.ReportWebEnv(cfg, log).Port == 0:
 		runWithoutWeb(ctx, cfg, log)
 	default:
@@ -122,8 +122,9 @@ func runWithoutWeb(ctx context.Context, cfg *config.ServerConfig, log *logger.Lo
 // commands come over its stream to a hub, and from the local UI, which runs
 // beside it. Each gets the answers to its own, and both the events. It returns
 // the exit code once ctx is done, and not before: without the cloud, for
-// however long, the apps, the backups and the local UI go on.
-func runConnected(ctx context.Context, cfg *config.ServerConfig, log *logger.Logger) int {
+// however long, the apps, the backups and the local UI go on. makeKey is the
+// command that makes a recovery key, which the UI shows.
+func runConnected(ctx context.Context, cfg *config.ServerConfig, makeKey string, log *logger.Logger) int {
 	// Without an id there is no certificate either, and without a certificate
 	// the agent doesn't connect and says why.
 	agentID := appagent.ConnectedServerID(cfg)
@@ -133,7 +134,7 @@ func runConnected(ctx context.Context, cfg *config.ServerConfig, log *logger.Log
 	rt, ui := newConnected(ctx, cfg, func(kind bus.EventKind, payload []byte) error {
 		return agent.SendEvent(string(kind), payload)
 	}, log)
-	ui.cloud = agent.CloudState
+	ui.cloud, ui.command = agent.CloudState, makeKey
 
 	agent.SetCapabilities(rt.Capabilities())
 	agent.SetFeatures(rt.Features())

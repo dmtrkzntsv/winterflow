@@ -63,7 +63,9 @@ type ConsoleInput struct {
 	// SameConnection reports whether the server still has the connection to the
 	// cloud that the agent started with; nil means yes.
 	SameConnection func() bool
-	Log            *logger.Logger
+	// Command makes a recovery key on this server, as it can be typed there.
+	Command string
+	Log     *logger.Logger
 }
 
 // Console is what the local UI of a connected server has beyond the other
@@ -76,6 +78,8 @@ type Console struct {
 	// Name is the machine's host name, without a domain.
 	Name string
 	Keys *recoverykeys.Store
+	// Command makes a key on the server, as it can be typed there.
+	Command string
 	// Sessions signs in with a key. It is the only thing that authenticates
 	// a request here: Deps.Authn does not look at the keys.
 	Sessions   *KeySessions
@@ -127,7 +131,7 @@ func BootstrapConsole(ctx context.Context, b bus.Bus, in ConsoleInput) (*Deps, e
 	sessions := &KeySessions{tokens: deps.Authn, keys: in.Keys, userID: userID, log: in.Log}
 	startHourlyMaintenance(ctx, in.Log, hourlyJob{name: "recovery keys: forget those whose sessions ended", run: sessions.Forget})
 	hostname, _ := os.Hostname()
-	deps.Console = &Console{ServerID: in.ServerID, UserID: userID, Name: firstLabel(hostname), Keys: in.Keys, Sessions: sessions, Vars: in.Vars, CloudState: in.CloudState, Closed: closed,
+	deps.Console = &Console{ServerID: in.ServerID, UserID: userID, Name: firstLabel(hostname), Keys: in.Keys, Command: in.Command, Sessions: sessions, Vars: in.Vars, CloudState: in.CloudState, Closed: closed,
 		Reconnected: func() bool { return in.SameConnection != nil && !in.SameConnection() }}
 	return deps, nil
 }

@@ -43,10 +43,7 @@ Flags:
 // recoveryKey manages the recovery keys in the server's data folder, whether
 // or not the agent runs. It returns the exit code.
 func recoveryKey(p Program, args []string, stdout, stderr io.Writer) int {
-	files := []string{systemEnvFile, agentEnvFile}
-	if p == Agent {
-		files = []string{agentEnvFile, systemEnvFile}
-	}
+	files := recoveryEnvFiles(p)
 	flags := flag.NewFlagSet("recovery-key", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() { fmt.Fprintf(stderr, recoveryUsage, p.Name, strings.Join(files, ", then ")) }
@@ -76,7 +73,7 @@ func recoveryKey(p Program, args []string, stdout, stderr io.Writer) int {
 	case labelled:
 	case len(words) == 1 && words[0] == "list":
 		run = func(cfg *config.ServerConfig, keys *recoverykeys.Store) error {
-			return listKeys(p, cfg, keys, stdout)
+			return listKeys(cfg, keys, makeKeyCommand(p, *envFile), stdout)
 		}
 	case len(words) == 2 && words[0] == "delete":
 		run = func(_ *config.ServerConfig, keys *recoverykeys.Store) error {
@@ -116,7 +113,7 @@ func recoveryKey(p Program, args []string, stdout, stderr io.Writer) int {
 
 // withSudo is the command that was typed, for root to run.
 func withSudo(p Program, flags *flag.FlagSet, words []string) string {
-	out := []string{"sudo", p.Name, "recovery-key"}
+	out := sudoRecoveryKey(p)
 	flags.Visit(func(f *flag.Flag) { out = append(out, "--"+f.Name, shellWord(f.Value.String())) })
 	for _, w := range words {
 		if strings.HasPrefix(w, "-") {
@@ -166,7 +163,10 @@ func recoveryConfig(p Program, files []string) (*config.ServerConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	shipEnv, shipData := shipService(p)
 	switch dir := filepath.Dir(s.path); {
+	case shipEnv != "" && samePath(dir, filepath.Dir(shipEnv)):
+		s.base = shipData
 	case samePath(dir, filepath.Dir(systemEnvFile)): // an installer's
 		s.base = serviceDir
 	case samePath(dir, here): // as ./.env, for connect
@@ -262,13 +262,14 @@ func makeKey(cfg *config.ServerConfig, keys *recoverykeys.Store, label string, s
 
 const uiOff = "This server's local UI is off (WEB_PORT=0)."
 
-func listKeys(p Program, cfg *config.ServerConfig, keys *recoverykeys.Store, stdout io.Writer) error {
+// listKeys prints the keys. makeOne is the command that makes one.
+func listKeys(cfg *config.ServerConfig, keys *recoverykeys.Store, makeOne string, stdout io.Writer) error {
 	all, err := keys.List()
 	if err != nil {
 		return err
 	}
 	if len(all) == 0 {
-		fmt.Fprintf(stdout, "This server has no recovery keys. Make one with: sudo %s recovery-key\n", p.Name)
+		fmt.Fprintf(stdout, "This server has no recovery keys. Make one with: %s\n", makeOne)
 	} else {
 		table := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(table, "ID\tLABEL\tMADE BY\tCREATED\tSTATE")

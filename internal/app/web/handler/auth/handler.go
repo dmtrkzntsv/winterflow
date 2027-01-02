@@ -318,9 +318,12 @@ type StateResponse struct {
 
 // RecoveryState is what the page to sign in with a recovery key shows.
 // usable_keys is false only when the server surely has no key that opens it.
+// command makes one there; its path is the only thing about the installation
+// that somebody who is not signed in sees.
 type RecoveryState struct {
 	UsableKeys bool   `json:"usable_keys"`
 	ServerName string `json:"server_name"`
+	Command    string `json:"command"`
 }
 
 // State reports what the login/register pages need: whether this is a

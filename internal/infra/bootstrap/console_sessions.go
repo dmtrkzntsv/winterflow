@@ -19,7 +19,7 @@ import (
 const keySessionTimeout = 2 * time.Second
 
 // ErrKeySpent is a sign-in that failed after its key was marked used.
-var ErrKeySpent = errors.New("The sign-in failed after the recovery key was used up. Sign in with another one, or make a new one on the server: sudo winterflow recovery-key")
+var ErrKeySpent = errors.New("the sign-in failed after the recovery key was used up")
 
 // KeySessions are the sessions of a connected server's local UI. Each comes
 // from a recovery key and lives only as long as that key is in the file, so

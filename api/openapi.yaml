@@ -9768,6 +9768,10 @@ components:
       type: object
     ConsoleInfo:
       properties:
+        command:
+          description: The command that makes a recovery key on the server, as it
+            can be typed there; empty from an agent that does not say.
+          type: string
         enabled:
           description: Whether the local UI runs.
           type: boolean
@@ -9781,6 +9785,7 @@ components:
       - enabled
       - urls
       - fingerprint
+      - command
       type: object
     ContainerStatus:
       properties:
@@ -12566,6 +12571,8 @@ components:
       type: object
     RecoveryState:
       properties:
+        command:
+          type: string
         server_name:
           type: string
         usable_keys:
@@ -12573,6 +12580,7 @@ components:
       required:
       - usable_keys
       - server_name
+      - command
       type: object
     RegisterRequest:
       properties:

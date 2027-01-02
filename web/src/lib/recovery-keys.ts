@@ -23,8 +23,9 @@ export type RecoveryKey = {
 
 // LocalConsole is the server's local UI, which the keys open: enabled is
 // false when it is turned off (WEB_PORT=0). fingerprint is its
-// certificate's SHA-256, empty without one.
-export type LocalConsole = { enabled: boolean; urls: string[]; fingerprint: string };
+// certificate's SHA-256, empty without one. command makes a key on the
+// server, empty from an older agent.
+export type LocalConsole = { enabled: boolean; urls: string[]; fingerprint: string; command: string };
 
 export type RecoveryKeyList = { keys: RecoveryKey[]; console: LocalConsole };
 
@@ -89,7 +90,12 @@ export async function readRecoveryKeys(waitFor: WaitFor, serverId: string): Prom
   );
   return {
     keys: list?.keys ?? [],
-    console: { enabled: list?.console?.enabled ?? false, urls: list?.console?.urls ?? [], fingerprint: list?.console?.fingerprint ?? "" },
+    console: {
+      enabled: list?.console?.enabled ?? false,
+      urls: list?.console?.urls ?? [],
+      fingerprint: list?.console?.fingerprint ?? "",
+      command: list?.console?.command ?? "",
+    },
   };
 }
 

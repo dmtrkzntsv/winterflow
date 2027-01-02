@@ -49,6 +49,8 @@ type ConsoleInfo struct {
 	URLs    []string `json:"urls" nullable:"false"`
 	// Fingerprint is the SHA-256 of the local UI's certificate, "" for none.
 	Fingerprint string `json:"fingerprint"`
+	// Command makes a key on the server, as it can be typed there.
+	Command string `json:"command" description:"The command that makes a recovery key on the server, as it can be typed there; empty from an agent that does not say."`
 }
 
 type RecoveryListRequest struct{}

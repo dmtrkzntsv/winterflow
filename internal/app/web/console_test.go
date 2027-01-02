@@ -41,6 +41,9 @@ type console struct {
 	http http.Handler
 }
 
+// makeKey is the command that the server says makes a key.
+const makeKey = "sudo /opt/wf/winterflow-agent recovery-key"
+
 // newConsole starts one. prepare, when given, runs before it with the
 // certificate folder.
 func newConsole(t *testing.T, prepare func(certs string)) *console {
@@ -76,6 +79,7 @@ func newConsoleLogging(t *testing.T, prepare func(certs string), log *logger.Log
 	deps, err := bootstrap.BootstrapConsole(ctx, b, bootstrap.ConsoleInput{
 		Cfg: cfg, ServerID: consoleServer, Keys: keys, Log: log,
 		CloudState: func() model.CloudState { return model.CloudState{State: model.CloudConnected} },
+		Command:    makeKey,
 		Vars: func() (sharedvars.Snapshot, error) {
 			in, err := orchestrator.SharedSnapshot()
 			return sharedvars.SnapshotOf(consoleServer, in), err

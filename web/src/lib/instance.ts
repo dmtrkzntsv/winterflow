@@ -11,7 +11,7 @@ export type InstanceMode = "standalone" | "distributed" | "connected";
 
 // Recovery is what the sign-in page of a connected server needs: whether a
 // recovery key can sign in, and the server's name.
-export type Recovery = { usableKeys: boolean; serverName: string };
+export type Recovery = { usableKeys: boolean; serverName: string; command: string };
 
 export type Instance = {
   mode: InstanceMode;
@@ -69,7 +69,7 @@ const listeners = new Set<() => void>();
 // recordInstance keeps what the server said about itself (fetchAuthState
 // calls it with every answer).
 export function recordInstance(next: Recovery | null) {
-  if (next?.usableKeys === recovery?.usableKeys && next?.serverName === recovery?.serverName) return;
+  if (next?.usableKeys === recovery?.usableKeys && next?.serverName === recovery?.serverName && next?.command === recovery?.command) return;
   recovery = next;
   listeners.forEach((l) => l());
 }

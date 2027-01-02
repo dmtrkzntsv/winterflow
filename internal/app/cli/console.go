@@ -66,6 +66,7 @@ type console struct {
 	listen          func(network, address string) (net.Listener, error)
 	agent           appagent.CommandRunner // takes the commands
 	cloud           func() model.CloudState
+	command         string // makes a recovery key on this server
 
 	mu     sync.Mutex
 	api    *consoleAPI   // nil until it is wired; only run's goroutine sets it
@@ -142,9 +143,9 @@ func (c *console) info() command.ConsoleInfo {
 	on, holder := c.on, c.holder
 	c.mu.Unlock()
 	if !on {
-		return command.ConsoleInfo{URLs: []string{}}
+		return command.ConsoleInfo{URLs: []string{}, Command: c.command}
 	}
-	out := command.ConsoleInfo{Enabled: true, URLs: consoleURLs(c.cfg)}
+	out := command.ConsoleInfo{Enabled: true, URLs: consoleURLs(c.cfg), Command: c.command}
 	if holder != nil {
 		out.Fingerprint = holder.Fingerprint()
 	}
@@ -348,7 +349,7 @@ func (c *console) wire(ctx context.Context, serverID string) (err error) {
 		return err
 	}
 	deps, err := bootstrap.BootstrapConsole(ctx, bus.Bus(b), bootstrap.ConsoleInput{
-		Cfg: c.cfg, ServerID: serverID, Keys: c.rt.RecoveryKeys, CloudState: c.cloud, SameConnection: c.rt.SameConnection, Log: c.log,
+		Cfg: c.cfg, ServerID: serverID, Keys: c.rt.RecoveryKeys, CloudState: c.cloud, SameConnection: c.rt.SameConnection, Log: c.log, Command: c.command,
 		Vars: func() (sharedvars.Snapshot, error) {
 			in, err := c.rt.Orchestrator.SharedSnapshot()
 			return sharedvars.SnapshotOf(serverID, in), err

@@ -298,7 +298,7 @@ describe("LoginPage while it isn't known what the server is", () => {
 
 describe("LoginPage on a server connected to the cloud", () => {
   const connected = (usable: boolean) => ({
-    "/api/v1/auth/state": { ...CONNECTED_STATE, recovery: { usable_keys: usable, server_name: "homelab" } },
+    "/api/v1/auth/state": { ...CONNECTED_STATE, recovery: { ...CONNECTED_STATE.recovery, usable_keys: usable } },
   });
 
   it("asks for a recovery key and nothing else", async () => {
@@ -309,7 +309,7 @@ describe("LoginPage on a server connected to the cloud", () => {
     expect(screen.queryByLabelText("Email")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
     expect(screen.getAllByRole("textbox")).toHaveLength(1);
-    expect(screen.queryByText(/winterflow recovery-key/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/recovery-key/)).not.toBeInTheDocument();
   });
 
   it("says where a key comes from when none can be used", async () => {
@@ -317,8 +317,16 @@ describe("LoginPage on a server connected to the cloud", () => {
     renderLogin();
     await screen.findByLabelText("Recovery key");
     const hint = screen.getByTestId("no-keys");
-    expect(hint).toHaveTextContent("Make one in Winterflow cloud, or run sudo winterflow recovery-key on the server.");
-    expect(hint.querySelector("code")).toHaveTextContent("sudo winterflow recovery-key");
+    expect(hint).toHaveTextContent("Make one in Winterflow cloud, or run sudo /opt/wf/winterflow-agent recovery-key on the server.");
+    expect(hint.querySelector("code")).toHaveTextContent(/^sudo \/opt\/wf\/winterflow-agent recovery-key$/);
+  });
+
+  it("names both programs when the server doesn't say which command it is", async () => {
+    fakeAPI({ "/api/v1/auth/state": { ...CONNECTED_STATE, recovery: { usable_keys: false, server_name: "homelab" } } });
+    renderLogin();
+    expect(await screen.findByTestId("no-keys")).toHaveTextContent(
+      "or run sudo winterflow recovery-key or sudo winterflow-agent recovery-key on the server.",
+    );
   });
 
   it("never goes to the setup screen, even when the server calls itself unclaimed", async () => {

@@ -88,7 +88,7 @@ describe("recovery keys", () => {
   });
 
   it("writes the key with its server, addresses and fingerprint into the file", () => {
-    const text = keyFile("WFR-1", "homelab", { enabled: true, urls: ["https://192.0.2.1:7443"], fingerprint: "AB:CD" });
+    const text = keyFile("WFR-1", "homelab", { enabled: true, urls: ["https://192.0.2.1:7443"], fingerprint: "AB:CD", command: "" });
     expect(text).toContain("WFR-1");
     expect(text).toContain("homelab");
     expect(text).toContain("https://192.0.2.1:7443");

@@ -34,8 +34,9 @@ function parseProviders(v: unknown): SignInProvider[] {
 
 function parseRecovery(v: unknown): Recovery | null {
   if (typeof v !== "object" || v === null) return null;
-  const { usable_keys, server_name } = v as { usable_keys?: unknown; server_name?: unknown };
-  return { usableKeys: usable_keys !== false, serverName: typeof server_name === "string" ? server_name : "" };
+  const { usable_keys, server_name, command } = v as { usable_keys?: unknown; server_name?: unknown; command?: unknown };
+  const text = (t: unknown) => (typeof t === "string" ? t : "");
+  return { usableKeys: usable_keys !== false, serverName: text(server_name), command: text(command) };
 }
 
 // fetchAuthState reads the instance's auth state (no session needed) and

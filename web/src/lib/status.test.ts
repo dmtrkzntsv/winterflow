@@ -56,6 +56,14 @@ describe("serverStatus", () => {
       label: "Offline",
     });
   });
+
+  it("calls a server that left the cloud disconnected, whatever was last heard of it", () => {
+    const left = { disconnectedAt: "2027-01-01T10:00:00Z", standalone: false };
+    for (const liveness of ["online", "unknown", undefined] as const) {
+      expect(serverStatus({ ...left, liveness, lastSeenAt: "2026-10-01T00:00:00Z" })).toEqual({ tone: "idle", label: "Disconnected" });
+    }
+    expect(serverStatus({ ...left, lastSeenAt: null })).toEqual({ tone: "idle", label: "Disconnected" });
+  });
 });
 
 describe("backupStatus", () => {

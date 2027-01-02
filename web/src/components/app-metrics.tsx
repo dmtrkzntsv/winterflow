@@ -121,8 +121,19 @@ export function AppMetricBlocks({ serverId, appId }: { serverId: string; appId: 
 }
 
 // AppMetricsTab is the app page's Metrics tab: CPU, memory, network and
-// disk over the selected range, the app's alert rules (a collapsed section of their own) below.
-export function AppMetricsTab({ serverId, appId, appName }: { serverId: string; appId: string; appName?: string }) {
+// disk over the selected range, the app's alert rules (a collapsed section of
+// their own) below; not where nothing raises them (alerts false).
+export function AppMetricsTab({
+  serverId,
+  appId,
+  appName,
+  alerts = true,
+}: {
+  serverId: string;
+  appId: string;
+  appName?: string;
+  alerts?: boolean;
+}) {
   // 1h has data from the first minute (raw samples); see MonitoringPage.
   const [range, setRange] = useState<MetricsRange>("1h");
   const [mode, setMode] = useState<MetricsMode>("avg");
@@ -192,7 +203,7 @@ export function AppMetricsTab({ serverId, appId, appName }: { serverId: string; 
           />
         </div>
       )}
-      <TargetAlertsCard serverId={serverId} appId={appId} targetLabel={appName || "this app"} />
+      {alerts ? <TargetAlertsCard serverId={serverId} appId={appId} targetLabel={appName || "this app"} /> : null}
     </div>
   );
 }

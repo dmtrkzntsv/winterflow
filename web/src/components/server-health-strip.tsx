@@ -12,10 +12,11 @@ import { useInstance } from "@/lib/instance";
 import { lastSeenText, liveFigures, nowItems } from "@/lib/kpi";
 import { monitoringPath } from "@/lib/routes";
 import { serverStatus } from "@/lib/status";
+import { relativeTime } from "@/lib/utils";
 
 // ServerHealthStrip is the Apps page's one line about this server: the same
 // live figures as Monitoring's line (CPU, memory, the fullest disk, load,
-// temperature, network, disk I/O) — or why there are none (offline, never
+// temperature, network, disk I/O) — or why there are none (offline, disconnected, never
 // connected, no data yet) — and the way to Monitoring. The server's
 // IP, cores and agent version live in Settings → Server → General. The whole
 // strip opens Monitoring (on a phone it ends in a "›", the word hidden, so
@@ -29,13 +30,21 @@ export function ServerHealthStrip({ server }: { server: Server }) {
   // should the context's seed have failed); until then nothing is claimed.
   const liveness = oneServer ? "online" : (statusByServer[server.id] ?? entry?.liveness);
   // The same mapping as the server switcher and Settings → General.
-  const status = serverStatus({ liveness, lastSeenAt: server.lastSeenAt, standalone: oneServer });
+  const status = serverStatus({ liveness, lastSeenAt: server.lastSeenAt, disconnectedAt: server.disconnectedAt, standalone: oneServer });
   // The clock ticks only while an offline server's age is on screen.
   const now = useNow(60_000, status.tone === "bad");
   const latest = entry?.latest?.server;
 
   let body: ReactNode;
-  if (liveness === undefined) {
+  if (server.disconnectedAt && !oneServer) {
+    body = (
+      <span className="inline-flex items-center gap-2">
+        <StatusDot tone={status.tone} />
+        <span className="font-medium">{status.label}</span>
+        <span className="text-muted-foreground">· {relativeTime(new Date(server.disconnectedAt))}</span>
+      </span>
+    );
+  } else if (liveness === undefined) {
     body = <span className="text-muted-foreground">Checking this server…</span>;
   } else if (status.tone === "bad") {
     body = (

@@ -160,7 +160,14 @@ describe("removing a member who made recovery keys", () => {
   const CARL = { ...BOB, id: "u-carl", name: "Carl", provider: "cloudflare" };
   const bobs = (id: string) => recoveryKey({ id, made_by: BOB.email, made_by_id: BOB.id });
   const server = (id: string, name: string, features: Record<string, boolean> = { recovery_keys: true }) => ({ id, name, features });
-  const SERVERS = [server("s1", "homelab"), server("s2", "attic"), server("s3", "garage"), server("s4", "cloudless", {})];
+  const SERVERS = [
+    server("s1", "homelab"),
+    server("s2", "attic"),
+    server("s3", "garage"),
+    server("s4", "cloudless", {}),
+    // It left the cloud: nobody can ask it, and it isn't offline either.
+    { ...server("s5", "gone"), disconnectedAt: "2027-01-01T10:00:00Z" },
+  ];
   const DELETE = "/api/v1/server/delete-recovery-key";
 
   function renderMembers(agent: ReturnType<typeof fakeAgent>, online = ["s1", "s2", "s4"]) {
@@ -216,6 +223,7 @@ describe("removing a member who made recovery keys", () => {
     expect(within(dialog).getAllByRole("checkbox")).toHaveLength(1);
     expect(dialog).not.toHaveTextContent("offline");
     expect(dialog).not.toHaveTextContent("cloudless");
+    expect(dialog).not.toHaveTextContent("gone");
     await confirm(user, dialog);
     expect(agent.posted(DELETE)).toEqual([{ server_id: "s1", id: "k1" }, { server_id: "s2", id: "k3" }]);
     // The member goes first: a refused removal deletes nothing.

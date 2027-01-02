@@ -49,7 +49,7 @@ export function paletteNavEntries({
   serverId: string | null;
   // apps may span servers; only the active server's are offered.
   apps: { id: string; name: string; serverId: string }[];
-  servers: { id: string; name: string }[];
+  servers: { id: string; name: string; disconnectedAt?: string | null }[];
   settings: SettingsSection[];
   standalone: boolean;
   // connected: the local UI of a server the cloud manages (lib/instance).
@@ -58,6 +58,8 @@ export function paletteNavEntries({
   templateSummaries?: Record<string, string>;
 }): PaletteNavEntry[] {
   const entries: PaletteNavEntry[] = [];
+  // createOn is the server New app is for: none while it is disconnected.
+  const createOn = servers.find((s) => s.id === serverId)?.disconnectedAt ? null : serverId;
   if (serverId) {
     for (const app of apps) {
       if (app.serverId !== serverId) continue;
@@ -78,9 +80,9 @@ export function paletteNavEntries({
     if (template.source === "catalog" && template.withdrawn_at) continue;
     entries.push({
       id: `template:${template.id}`, group: "Templates", label: template.name,
-      to: serverId ? newAppFromTemplatePath(serverId, template.id) : templatePath(template.id),
+      to: createOn ? newAppFromTemplatePath(createOn, template.id) : templatePath(template.id),
       // With a server, Enter opens the create form: say so.
-      hint: serverId ? "Create app" : undefined,
+      hint: createOn ? "Create app" : undefined,
       keywords: [templateSummaries[template.id] ?? template.catalog?.summary ?? "", ...(template.catalog?.keywords ?? []), ...(template.catalog?.alternative_to ?? [])].filter(Boolean),
       templateId: template.id,
     });
@@ -104,8 +106,8 @@ export function paletteNavEntries({
       entries.push({ id: `server:${server.id}`, group: "Servers", label: server.name, to: serverPath(server.id), hint: "Switch server", keywords: ["server", "switch"], serverId: server.id, icon: Server });
     }
   }
-  if (serverId) {
-    entries.push({ id: "action:new-app", group: "Actions", label: "New app", to: newAppPath(serverId), keywords: ["create", "add", "deploy"], icon: Plus });
+  if (createOn) {
+    entries.push({ id: "action:new-app", group: "Actions", label: "New app", to: newAppPath(createOn), keywords: ["create", "add", "deploy"], icon: Plus });
   }
   return entries;
 }

@@ -107,6 +107,7 @@ export function RunOutputPanel({
   initial,
   commands,
   online = true,
+  disconnected = false,
   stopping,
   stopError,
   canStop,
@@ -122,6 +123,8 @@ export function RunOutputPanel({
   commands?: DeclaredCommand[] | null;
   // online: the server is connected, so its agent can be read.
   online?: boolean;
+  // disconnected: the server was disconnected, so it is never online again.
+  disconnected?: boolean;
   stopping: boolean;
   stopError: string;
   canStop: boolean;
@@ -266,7 +269,7 @@ export function RunOutputPanel({
   const noOutput = view.pruned
     ? "The output of this run is no longer kept"
     : !online && empty
-      ? "The server is offline, so the output can't be read"
+      ? `The server is ${disconnected ? "disconnected" : "offline"}, so the output can't be read`
       : "";
 
   return (

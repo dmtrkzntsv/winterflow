@@ -61,19 +61,23 @@ export function containerStatus(code: number | undefined): StatusInfo {
   return APP[code ?? AppStatusCode.Unknown] ?? APP[AppStatusCode.Unknown];
 }
 
-// serverStatus says whether a server's agent is connected: live liveness
-// first, then whether it ever reported in. A standalone install's server
+// serverStatus says whether a server's agent is connected: a server that was
+// disconnected on purpose reads so and never Offline, then live liveness,
+// then whether it ever reported in. A standalone install's server
 // is the process itself.
 export function serverStatus({
   liveness,
   lastSeenAt,
+  disconnectedAt,
   standalone,
 }: {
   liveness?: ServerLiveness;
   lastSeenAt: string | null;
+  disconnectedAt?: string | null;
   standalone: boolean;
 }): StatusInfo {
   if (standalone) return { tone: "ok", label: "This server" };
+  if (disconnectedAt) return { tone: "idle", label: "Disconnected" };
   if (liveness === "online") return { tone: "ok", label: "Online" };
   if (!lastSeenAt) return { tone: "idle", label: "Never connected" };
   return { tone: "bad", label: "Offline" };

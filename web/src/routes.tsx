@@ -1,6 +1,7 @@
 import type { RouteObject } from "react-router-dom";
 
 import { CloudOnly, CloudOnlyScreen } from "@/components/cloud-managed";
+import { WhileInCloud } from "@/components/disconnected";
 import { LegacyRedirect } from "@/components/legacy-redirect";
 import { RequireAuth } from "@/components/require-auth";
 import { NotFound } from "@/components/not-found";
@@ -48,7 +49,8 @@ import UserTokensPage from "@/pages/user-tokens";
 // appRoutes is everything inside the signed-in shell (AppLayout): the
 // route table of the UX rebuild (spec §2), then every pre-rebuild URL sent
 // to its new place, so bookmarks, alert e-mails and open tabs keep working.
-// CloudOnly marks the pages a server connected to the cloud doesn't have.
+// CloudOnly marks the pages a server connected to the cloud doesn't have,
+// WhileInCloud those a server disconnected from it no longer has.
 export const appRoutes: RouteObject[] = [
   { path: "/", element: <DefaultServer fallback={<HomePage />} /> },
   {
@@ -60,7 +62,9 @@ export const appRoutes: RouteObject[] = [
         path: "new",
         element: (
           <CloudOnly title="New app from a template" when={(search) => search.get("from") === "template"}>
-            <NewAppPage />
+            <WhileInCloud title="New app">
+              <NewAppPage />
+            </WhileInCloud>
           </CloudOnly>
         ),
       },
@@ -80,11 +84,11 @@ export const appRoutes: RouteObject[] = [
             ),
           },
           { path: "general", element: <ServerGeneralPage /> },
-          { path: "agent", element: <ServerAgentPage /> },
-          { path: "domains", element: <ServerDomainsPage /> },
-          { path: "storages", element: <ServerStoragesPage /> },
-          { path: "docker", element: <ServerDockerPage /> },
-          { path: "recovery-keys", element: <ServerRecoveryKeysPage /> },
+          { path: "agent", element: <WhileInCloud title="Agent"><ServerAgentPage /></WhileInCloud> },
+          { path: "domains", element: <WhileInCloud title="Domains"><ServerDomainsPage /></WhileInCloud> },
+          { path: "storages", element: <WhileInCloud title="Storage"><ServerStoragesPage /></WhileInCloud> },
+          { path: "docker", element: <WhileInCloud title="Docker"><ServerDockerPage /></WhileInCloud> },
+          { path: "recovery-keys", element: <WhileInCloud title="Recovery keys"><ServerRecoveryKeysPage /></WhileInCloud> },
         ],
       },
       // Before the rebuild: Add app and From template.

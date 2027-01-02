@@ -40,6 +40,7 @@ type ServerResponse = {
   name: string;
   created_at: string;
   last_seen_at: string | null;
+  disconnected_at?: string | null;
   capabilities?: { name: string; value: string }[] | null;
   features?: Record<string, boolean> | null;
 };
@@ -64,6 +65,7 @@ const toServer = (s: ServerResponse): Server => ({
   name: s.name,
   createdAt: s.created_at,
   lastSeenAt: s.last_seen_at,
+  disconnectedAt: s.disconnected_at ?? null,
   capabilities: Object.fromEntries(
     (s.capabilities ?? []).map((c) => [c.name, c.value]),
   ),
@@ -81,9 +83,17 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   const [lastServerId, setLastServerId] = useState<string | null>(null);
   const navigate = useNavigate();
   const { pathname } = useLocation();
-  const [statusByServer, setStatusByServer] = useState<
+  const [heard, setStatusByServer] = useState<
     Record<string, ServerLiveness>
   >({});
+  // A disconnected server is never online, whatever was last heard of it:
+  // nothing offers to do something on it.
+  const statusByServer = useMemo(() => {
+    const left = servers.filter((s) => s.disconnectedAt && heard[s.id]);
+    if (left.length === 0) return heard;
+    const masked = Object.fromEntries(left.map((s) => [s.id, "unknown" as const]));
+    return { ...heard, ...masked };
+  }, [heard, servers]);
   const [loading, setLoading] = useState(true);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -252,7 +262,8 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   const activeServerId = activeServer?.id ?? null;
 
   // selectServer moves the tab to another server. Server settings keep the
-  // section (every server has each one); Monitoring stays Monitoring, and
+  // section (every server has each one, but a disconnected server only its
+  // Overview); Monitoring stays Monitoring, and
   // the organization's pages (Inbox, Runs, Templates, the organization's
   // and the account's Settings) stay where they are with only the active
   // server changing. Every other page (Apps, an app, New app) belongs to
@@ -270,7 +281,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   }, [pathname, urlServerId, activeServerId, navigate, servers]);
   const selectServer = useCallback(
     (id: string) => {
-      const { pathname: at, urlServerId: inServer, activeServerId: active, navigate } = placeRef.current;
+      const { pathname: at, urlServerId: inServer, activeServerId: active, navigate, servers } = placeRef.current;
       if (id === active) return;
       const orgWide = [INBOX_PATH, RUNS_PATH, TEMPLATES_PATH, SETTINGS_PATH];
       if (!inServer && orgWide.some((p) => isNavActive(at, p))) {
@@ -281,7 +292,8 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       if (isNavActive(sub, "/settings")) {
         const section = /^\/settings\/([^/]+)/.exec(sub)?.[1];
         const keep: ServerSettingsSection[] = ["agent", "domains", "storages", "docker"];
-        navigate(serverSettingsPath(id, keep.find((k) => k === section)));
+        const left = servers.some((s) => s.id === id && s.disconnectedAt);
+        navigate(serverSettingsPath(id, left ? undefined : keep.find((k) => k === section)));
       } else if (isNavActive(sub, "/monitoring")) {
         navigate(monitoringPath(id));
       } else {

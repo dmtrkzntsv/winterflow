@@ -9,7 +9,7 @@ vi.mock("@/lib/ecies", () => ({
   encryptSecret: vi.fn(async (value: string, key: string) => `ct(${key}):${value}`),
 }));
 const active = vi.hoisted(() => ({
-  server: null as { id: string; name: string } | null,
+  server: null as { id: string; name: string; disconnectedAt?: string } | null,
   status: {} as Record<string, "online" | "unknown">,
   // The org's servers: two unless a test says otherwise.
   servers: [{ id: "srv-a" }, { id: "srv-b" }] as { id: string }[],
@@ -147,6 +147,15 @@ describe("SharedVariablesSettingsPage", () => {
     expect(rows[2]).toHaveTextContent("Missing on alpha");
     // Status in words and a dot, not coloured text.
     expect(within(rows[2]).getByText(/Missing on alpha/)).toHaveClass("text-foreground");
+  });
+
+  it("lists the organization's alone beside a disconnected server", async () => {
+    active.server = { id: "srv-a", name: "alpha", disconnectedAt: "2027-01-01T10:00:00Z" };
+    const api = fakeApi();
+    renderPage(api);
+    const rows = await listRows();
+    expect(rows.map((r) => within(r).getByText(/^SMTP_/).textContent)).toEqual(["SMTP_HOST", "SMTP_PASS"]);
+    expect(api.listServer).not.toHaveBeenCalled();
   });
 
   it("never prints a secret's value", async () => {

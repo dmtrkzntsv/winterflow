@@ -16,7 +16,7 @@ vi.mock("@/lib/ecies", () => ({
   encryptSecret: vi.fn(async (value: string, key: string) => `ct(${key}):${value}`),
 }));
 vi.mock("@/context/use-servers", () => ({
-  useServers: () => ({ servers: [{ id: "s1", name: "alpha" }, { id: "s2", name: "beta" }] }),
+  useServers: () => ({ servers: [{ id: "s1", name: "alpha" }, { id: "s2", name: "beta" }, { id: "s3", name: "gone", disconnectedAt: "2027-01-01T10:00:00Z" }] }),
 }));
 
 const notifications = { connected: true, subscribe: () => () => {}, waitFor: vi.fn() } as NotificationsContextValue;
@@ -126,6 +126,27 @@ describe("TemplateInstances", () => {
     expect(within(rows[1]).getByText("Not created yet").closest("[title]")).toHaveAttribute("title", "pull failed");
     expect(rows[1]).toHaveTextContent("Version 3");
     expect(within(rows[1]).queryByRole("button", { name: "Update" })).not.toBeInTheDocument();
+  });
+
+  it("offers no Update or Delete for an app on a disconnected server", () => {
+    renderInstances([
+      inst({ server_id: "s3" }),
+      inst({ key: "k2", server_id: "s3", app_id: "a2", state: "pending", last_error: "pull failed" }),
+    ]);
+    const rows = screen.getAllByRole("listitem");
+    expect(rows[0]).toHaveTextContent("on gone (disconnected)");
+    for (const row of rows) expect(within(row).queryByRole("button", { name: /^(Update|Delete)$/ })).not.toBeInTheDocument();
+  });
+
+  it("counts only the apps an update reaches", () => {
+    render(
+      <MemoryRouter>
+        <NotificationsContext.Provider value={notifications}>
+          <TemplateInstances view={VIEW} instances={[inst({}), inst({ key: "k2", app_id: "a2", server_id: "s3" })]} onChanged={onChanged} onUpgradeAll={vi.fn()} />
+        </NotificationsContext.Provider>
+      </MemoryRouter>,
+    );
+    expect(screen.getByText(/^1 app uses an older version/)).toBeInTheDocument();
   });
 
   it("shows a renamed app by its current name, the created one for an app no longer listed", async () => {

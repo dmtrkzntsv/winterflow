@@ -14,6 +14,7 @@ import { AppLogsTab } from "@/components/app-page/app-logs-tab";
 import { AppOverview } from "@/components/app-page/app-overview";
 import { DeployFailedBanner } from "@/components/app-page/deploy-failed-banner";
 import { AppSettingsTab } from "@/components/app-page/app-settings-tab";
+import { DisconnectedApp } from "@/components/app-page/disconnected-app";
 import { HistorySheet } from "@/components/app-page/history-sheet";
 import type { Ownership } from "@/components/app-page/ownership";
 import { DeleteAppDialog } from "@/components/delete-app-dialog";
@@ -83,11 +84,22 @@ const CONTROL_PROGRESS: Record<ControlAction, string> = {
   update: "Pulling images…",
 };
 
-// AppDetailsPage is /server/:id/app/:appId: the header, the banners that
+// AppDetailsPage is /server/:id/app/:appId: the app's page, or what is left
+// of it on a disconnected server.
+export default function AppDetailsPage() {
+  const { appId = "" } = useParams();
+  const { apps } = useApps();
+  const { servers } = useServers();
+  const serverId = apps.find((a) => a.id === appId)?.serverId;
+  const left = servers.find((s) => s.id === serverId)?.disconnectedAt;
+  return left ? <DisconnectedApp appId={appId} disconnectedAt={left} /> : <AppPage />;
+}
+
+// AppPage is the page of an app its server's agent answers for: the header, the banners that
 // matter now, and the tabs (Overview first). History is a side sheet
 // (?history=1). The page stays mounted from app to app, so every per-app
 // part is keyed by the app's id.
-export default function AppDetailsPage() {
+function AppPage() {
   const { appId = "" } = useParams();
   const { apps, statusByApp, containersByApp, backupsByApp, deployFailures, loading, control, refresh } = useApps();
   const templatesApi = useTemplatesApi();

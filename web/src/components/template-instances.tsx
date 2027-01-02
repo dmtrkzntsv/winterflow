@@ -54,6 +54,8 @@ export function TemplateInstances({
   const confirmDelete = useConfirmTarget<InstanceView>();
   const [confirmAll, setConfirmAll] = useState(false);
   const serverName = (id: string) => servers.find((s) => s.id === id)?.name ?? "a server";
+  // An app on a disconnected server stays as it is: nothing reaches it.
+  const disconnected = (id: string) => Boolean(servers.find((s) => s.id === id)?.disconnectedAt);
   // An app renamed since it was created goes by its current name; the
   // created one stands in for an app the catalog doesn't list.
   const current = useAppNames(instances.map((i) => i.server_id));
@@ -89,7 +91,7 @@ export function TemplateInstances({
   }
 
   const latest = view.latest_revision;
-  const behind = instances.filter((i) => i.state === "created" && i.revision < latest).length;
+  const behind = instances.filter((i) => i.state === "created" && i.revision < latest && !disconnected(i.server_id)).length;
 
   return (
     <div className="space-y-3">
@@ -113,13 +115,14 @@ export function TemplateInstances({
           const name = nameOf(inst);
           const old = inst.revision < latest;
           const pending = inst.state === "pending";
+          const gone = disconnected(inst.server_id);
           return (
             <Row
               key={inst.key}
               to={appPath(inst.server_id, inst.app_id)}
               leading={view.source === "catalog" ? <CatalogLogo template={view} icon={view.body.icon} color={view.body.color} className="size-8 shrink-0 text-sm" /> : <AppIcon name={name} icon={view.body.icon} color={view.body.color} className="size-8 shrink-0 text-sm" />}
               title={name}
-              description={`on ${serverName(inst.server_id)}`}
+              description={`on ${serverName(inst.server_id)}${gone ? " (disconnected)" : ""}`}
               detail={pending && inst.last_error ? <ErrorText text={inst.last_error} /> : null}
               meta={old ? `Version ${inst.revision} (latest is ${latest})${view.source === "catalog" ? " · Upgrade available" : ""}` : `Version ${inst.revision}`}
               actions={
@@ -133,12 +136,12 @@ export function TemplateInstances({
                     // no containers: it reads a neutral Unknown here.
                     <StatusPill status={inst.status_code ? appStatus(inst.status_code) : { tone: "idle", label: "Unknown" }} />
                   )}
-                  {old ? (
+                  {old && !gone ? (
                     <Button size="sm" variant="outline" className="ml-1" onClick={() => setUpgrading(inst)}>
                       Update
                     </Button>
                   ) : null}
-                  {pending ? (
+                  {pending && !gone ? (
                     <Button
                       size="sm"
                       variant="outline"

@@ -56,9 +56,7 @@ export default function HomePage() {
             ? activeServer.name
             : appsSubtitle(activeServer.name, apps.length, countApps(apps, statusByApp, deployFailures))
         }
-        actions={
-          <NewAppButton serverId={activeServer.id} />
-        }
+        actions={activeServer.disconnectedAt ? undefined : <NewAppButton serverId={activeServer.id} />}
       />
       <div className="space-y-2">
         <ServerHealthStrip server={activeServer} />

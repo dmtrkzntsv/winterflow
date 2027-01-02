@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -40,13 +40,16 @@ afterEach(() => vi.unstubAllGlobals());
 // the switcher's action.
 function Probe() {
   const { pathname, search } = useLocation();
-  const { activeServer, selectServer } = useServers();
+  const { activeServer, selectServer, statusByServer } = useServers();
   return (
     <div>
       <span data-testid="at">{pathname + search}</span>
       <span data-testid="server">{activeServer?.name ?? "-"}</span>
+      <span data-testid="liveness">{JSON.stringify(statusByServer)}</span>
+      <span data-testid="left">{activeServer?.disconnectedAt ?? "-"}</span>
       <button onClick={() => selectServer("s2")}>switch</button>
       <button onClick={() => selectServer("s3")}>switch to ingress</button>
+      <button onClick={() => selectServer("s4")}>switch to disconnected</button>
       <button onClick={() => selectServer(activeServer?.id ?? "")}>same</button>
     </div>
   );
@@ -231,5 +234,40 @@ describe("server-scoped URLs", () => {
   it("falls back to the first server outside a server's scope", async () => {
     renderAt("/user/tokens");
     expect(await screen.findByText("Alpha")).toBeInTheDocument();
+  });
+});
+
+describe("a disconnected server", () => {
+  const LEFT = "2027-01-01T10:00:00Z";
+  beforeEach(() => {
+    const list = [...SERVERS, { id: "s4", organization_id: "o", name: "Delta", created_at: "", last_seen_at: LEFT, disconnected_at: LEFT }];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify(
+              url.includes("get-servers-status")
+                ? { data: { servers: ["s1", "s4"].map((server_id) => ({ server_id, liveness: "online" })) } }
+                : { success: true, data: { servers: list } },
+            ),
+          ),
+        ),
+      ),
+    );
+  });
+
+  it("never reads online, whatever was last heard of it", async () => {
+    renderAt("/server/s4");
+    expect(await screen.findByText("Delta")).toBeInTheDocument();
+    expect(screen.getByTestId("left")).toHaveTextContent(LEFT);
+    await waitFor(() => expect(JSON.parse(screen.getByTestId("liveness").textContent ?? "{}")).toEqual({ s1: "online", s4: "unknown" }));
+  });
+
+  it("opens its Overview when switching from a settings section it doesn't have", async () => {
+    renderAt("/server/s1/settings/storages");
+    await screen.findByText("Alpha");
+    act(() => screen.getByText("switch to disconnected").click());
+    expect(at()).toBe("/server/s4/settings/general");
   });
 });

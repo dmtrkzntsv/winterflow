@@ -6,6 +6,9 @@ export type Server = {
   name: string;
   createdAt: string;
   lastSeenAt: string | null;
+  // When the server was disconnected from Winterflow on its own machine; its
+  // history stays until it is removed. Null (or absent) on any other.
+  disconnectedAt?: string | null;
   // Agent-reported facts (server_ip, system_cpu_cores, system_memory_total,
   // system_disk_total, version, os, arch, hostname, public_key, ...).
   capabilities: Record<string, string>;

@@ -127,7 +127,8 @@ function newestRecord(run: Run, known: Run | undefined, listed: Run | undefined)
 // files declare, a free-form command line with its variables, the app's
 // stored runs, and the output of the run opened. The tab always opens: a
 // stopped app, an offline server or an old agent replace the forms with a
-// hint, and the stored runs stay readable.
+// hint, a disconnected server leaves them out, and the stored runs stay
+// readable.
 export function AppCommandsTab({
   appId,
   serverId,
@@ -150,6 +151,7 @@ export function AppCommandsTab({
   const hasExec = !!server?.features?.exec;
   // hasEnv: the agent reports its runs (the history) and takes variables.
   const hasEnv = !!server?.features?.exec_env;
+  const disconnected = !!server?.disconnectedAt;
   const hint = commandsHint({ hasExec, running });
   const { oneServer } = useInstance();
   const online = oneServer || statusByServer?.[serverId] === "online";
@@ -366,16 +368,18 @@ export function AppCommandsTab({
 
   return (
     <div className="space-y-8">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm text-muted-foreground">Run commands inside the app's containers.</p>
-        {header ? (
-          <p data-testid="commands-limits" className="text-xs tabular-nums text-muted-foreground">
-            {header}
-          </p>
-        ) : null}
-      </div>
+      {disconnected ? null : (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm text-muted-foreground">Run commands inside the app's containers.</p>
+          {header ? (
+            <p data-testid="commands-limits" className="text-xs tabular-nums text-muted-foreground">
+              {header}
+            </p>
+          ) : null}
+        </div>
+      )}
 
-      {hint ? (
+      {disconnected ? null : hint ? (
         <EmptyState icon={TerminalSquare} title={hint} />
       ) : !online ? (
         <EmptyState icon={TerminalSquare} title="Server is offline" />
@@ -420,6 +424,7 @@ export function AppCommandsTab({
           initial={open}
           commands={commands}
           online={online}
+          disconnected={disconnected}
           stopping={!!stopping[open.run_id]}
           stopError={stopErrors[open.run_id] ?? ""}
           canStop={canStop}
@@ -453,7 +458,9 @@ export function AppCommandsTab({
         }
       >
         {!hasEnv ? (
-          <p className="text-sm text-muted-foreground">Update the server's agent to see its command history</p>
+          <p className="text-sm text-muted-foreground">
+            {disconnected ? "No command history" : "Update the server's agent to see its command history"}
+          </p>
         ) : (
           <>
             {historyError ? <ErrorText text={historyError} prefix="Couldn't read the runs: " /> : null}
@@ -474,6 +481,7 @@ export function AppCommandsTab({
                     title={runTitle(run, commands)}
                     now={shownAt}
                     offline={!online}
+                    disconnected={disconnected}
                     canStop={canStop}
                     stopping={!!stopping[run.run_id]}
                     stopError={open?.run_id !== run.run_id ? stopErrors[run.run_id] : undefined}

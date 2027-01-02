@@ -14,14 +14,14 @@ import { DELIVERY_FAILED, type HistoryRun, type Run } from "@/lib/app-commands";
 import RunsPage from "@/pages/runs";
 import { flushPending } from "@/test/flush";
 
-type FakeServer = { id: string; name: string; features?: Record<string, boolean> };
+type FakeServer = { id: string; name: string; disconnectedAt?: string; features?: Record<string, boolean> };
 const FULL = { exec: true, exec_env: true };
 const ALPHA: FakeServer = { id: "s1", name: "Alpha", features: FULL };
 const BETA: FakeServer = { id: "s2", name: "Beta", features: FULL };
 const GAMMA: FakeServer = { id: "s3", name: "Gamma", features: { exec: true } };
 
 const servers = vi.hoisted(() => ({
-  list: [] as { id: string; name: string; features?: Record<string, boolean> }[],
+  list: [] as { id: string; name: string; disconnectedAt?: string; features?: Record<string, boolean> }[],
   status: {} as Record<string, string>,
 }));
 vi.mock("@/context/use-servers", () => ({
@@ -441,6 +441,20 @@ describe("RunsPage", () => {
     const panel = await screen.findByRole("region", { name: "Run output" });
     expect(panel).toHaveTextContent("The server is offline, so the output can't be read");
     expect(calls.some((c) => c.path === "/api/v1/app/exec/get-run")).toBe(false);
+  });
+
+  it("keeps a disconnected server's runs, without Stop, its output or a word on updating its agent", async () => {
+    servers.status = { s1: "online" };
+    servers.list = [ALPHA, { ...BETA, disconnectedAt: "2027-01-01T10:00:00Z" }, { ...GAMMA, disconnectedAt: "2027-01-01T10:00:00Z" }];
+    store = [stored({ run_id: "run-off-0001", server_id: "s2", app_id: "b1", argv: ["sleep", "9"], ...live })];
+    renderAt();
+    const user = userEvent.setup();
+    const row = await screen.findByTestId("run-s2-b1-run-off-0001");
+    expect(row).toHaveTextContent("Running when the server was disconnected");
+    expect(within(row).queryByRole("button", { name: /Stop/ })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Update the/)).not.toBeInTheDocument();
+    await user.click(within(row).getByRole("button", { name: "View sleep 9" }));
+    expect(await screen.findByRole("region", { name: "Run output" })).toHaveTextContent("The server is disconnected, so the output can't be read");
   });
 
   it("opens a run's output under its row, read from the run's own server", async () => {

@@ -13,6 +13,7 @@ type FakeServer = {
   id: string;
   name: string;
   lastSeenAt: string | null;
+  disconnectedAt?: string;
   capabilities: Record<string, string>;
   features?: Record<string, boolean>;
 };
@@ -344,6 +345,37 @@ describe("server settings pages", () => {
     mode.standalone = true;
     renderPage(<ServerGeneralPage />);
     expect(screen.queryByRole("button", { name: "Remove server" })).not.toBeInTheDocument();
+  });
+});
+
+describe("a disconnected server's Overview", () => {
+  beforeEach(() => {
+    state.server = { ...ALPHA, disconnectedAt: "2027-01-01T10:00:00Z", features: { recovery_keys: true } };
+    state.online = false;
+    mode.standalone = false;
+    refresh.mockReset();
+  });
+
+  it("says Disconnected, keeps the facts and offers only to remove it", () => {
+    renderPage(<ServerGeneralPage />);
+    expect(screen.getByText("Disconnected")).toBeInTheDocument();
+    expect(screen.getByText("203.0.113.7")).toBeInTheDocument();
+    expect(screen.queryByText("Offline")).not.toBeInTheDocument();
+    expect(screen.queryByText(/key reminder/)).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Remove server"]);
+  });
+
+  it("removes it with its history, without a word on connecting it again", async () => {
+    const user = userEvent.setup({ delay: null });
+    const api = fakeAPI({ "/api/v1/server/delete-server": {} });
+    renderPage(<ServerGeneralPage />);
+    await user.click(screen.getByRole("button", { name: "Remove server" }));
+    const dialog = screen.getByRole("alertdialog", { name: "Remove Alpha?" });
+    expect(dialog).toHaveTextContent("history");
+    expect(within(dialog).queryByTestId("reenroll-command")).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Remove server" }));
+    await waitFor(() => expect(refresh).toHaveBeenCalled());
+    expect(api.posted("/api/v1/server/delete-server")).toEqual([{ server_id: "s1" }]);
   });
 });
 

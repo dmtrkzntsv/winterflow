@@ -98,7 +98,8 @@ export default function RunsPage() {
   const multi = servers.length > 1;
   const scope = serverId ? servers.filter((s) => s.id === serverId) : servers;
   const withHistory = scope.filter((s) => s.features?.exec_env);
-  const old = scope.filter((s) => !s.features?.exec_env);
+  // A disconnected server's agent is not updated from here.
+  const old = scope.filter((s) => !s.features?.exec_env && !s.disconnectedAt);
   const enabled = withHistory.length > 0;
 
   const liveRuns = useRunHistory({ serverId: serverId || undefined, appId: appId || undefined, live: true, allPages: true, limit: LIVE_PAGE, enabled });
@@ -202,6 +203,7 @@ export default function RunsPage() {
 
   const { oneServer } = useInstance();
   const online = (id: string) => oneServer || statusByServer?.[id] === "online";
+  const disconnected = (id: string) => !!servers.find((s) => s.id === id)?.disconnectedAt;
   const canStop = (id: string) => online(id) && !!servers.find((s) => s.id === id)?.features?.exec;
 
   const stop = async (r: HistoryRun) => {
@@ -278,6 +280,7 @@ export default function RunsPage() {
               title={title}
               now={now}
               offline={!online(r.server_id)}
+              disconnected={disconnected(r.server_id)}
               place={place(r)}
               canStop={canStop(r.server_id)}
               stopping={!!stopping[k]}
@@ -295,6 +298,7 @@ export default function RunsPage() {
                   appId={open.app_id}
                   initial={open}
                   online={online(open.server_id)}
+                  disconnected={disconnected(open.server_id)}
                   stopping={!!stopping[k]}
                   stopError={stopErrors[k] ?? ""}
                   canStop={canStop(open.server_id)}

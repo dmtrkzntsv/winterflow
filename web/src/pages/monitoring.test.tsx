@@ -28,8 +28,10 @@ vi.mock("recharts", async (importOriginal) => {
   };
 });
 
+// left is when the server was disconnected (null: it wasn't).
+const left = vi.hoisted(() => ({ at: null as string | null }));
 vi.mock("@/context/use-servers", () => ({
-  useServers: () => ({ activeServer: { id: "s1", name: "prod-1" }, activeServerId: "s1" }),
+  useServers: () => ({ activeServer: { id: "s1", name: "prod-1", disconnectedAt: left.at }, activeServerId: "s1" }),
 }));
 vi.mock("@/context/use-apps", () => ({
   useApps: () => ({
@@ -123,6 +125,7 @@ describe("MonitoringPage", { timeout: 20_000 }, () => {
     latestServer = undefined;
     settings.monitoring = { metrics: true, disk_scan: true };
     settings.enabled = true;
+    left.at = null;
     data = {
       interval_seconds: 60,
       points: [
@@ -155,6 +158,23 @@ describe("MonitoringPage", { timeout: 20_000 }, () => {
     const banner = screen.getByTestId("firing-banner");
     expect(banner).toHaveTextContent("s1");
     expect(banner.compareDocumentPosition(screen.getByTestId("chart-CPU")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("keeps a disconnected server's charts, without live figures, processes or alert rules", () => {
+    left.at = "2027-01-01T10:00:00Z";
+    settings.monitoring = { metrics: false, disk_scan: false };
+    latestServer = { cpu: 42, mem_used: 1, mem_total: 2 };
+    renderPage();
+    expect(screen.getByText(/^This server was disconnected/)).toBeInTheDocument();
+    const host = screen.getByTestId("host-charts");
+    for (const title of ["CPU", "Memory", "Network", "Disk I/O"]) {
+      expect(within(host).getByTestId(`chart-${title}`)).toBeInTheDocument();
+    }
+    expect(screen.getByRole("button", { name: "Range: Last hour" })).toBeInTheDocument();
+    expect(screen.queryByTestId("now-strip")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Monitoring is off/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "Processes" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("alerts-card")).not.toBeInTheDocument();
   });
 
   it("shows everything at once: four host cards, Storage, Apps and System, nothing folded", () => {

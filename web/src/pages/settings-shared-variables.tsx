@@ -81,7 +81,9 @@ export default function SharedVariablesSettingsPage({
   standalone?: boolean;
 }) {
   const api = useMemo(() => injected ?? createSharedVariablesApi(), [injected]);
-  const { activeServer, statusByServer, servers, loaded } = useServers();
+  const { activeServer: selected, statusByServer, servers, loaded } = useServers();
+  // A disconnected server takes no variables: the page is the organization's.
+  const activeServer = selected?.disconnectedAt ? null : selected;
   // One server only once the servers are read (no flash of one-server words).
   const { oneServer, connected: readOnly } = useInstance();
   const single = (standalone ?? oneServer) || (loaded && (servers ?? []).length <= 1);

@@ -68,6 +68,21 @@ describe("paletteNavEntries", () => {
   });
 });
 
+describe("paletteNavEntries on a disconnected server", () => {
+  it("offers its pages, no New app, and templates as their own pages", () => {
+    const templates = [
+      { id: "org1", source: "org" as const, slug: "org1", name: "Org stack", latest_revision: 1, instances: 0, behind: 0, withdrawn_at: null, updated_at: "" },
+    ];
+    const left = [{ id: "s1", name: "Alpha", disconnectedAt: "2027-01-01T10:00:00Z" }, servers[1]];
+    const entries = paletteNavEntries({ serverId: "s1", apps: [], servers: left, settings, standalone: false, templates });
+    expect(entries.find((e) => e.id === "page:monitoring")).toBeDefined();
+    expect(entries.find((e) => e.id === "action:new-app")).toBeUndefined();
+    const template = entries.find((e) => e.templateId === "org1");
+    expect(template?.to).toBe("/templates/org1");
+    expect(template?.hint).toBeUndefined();
+  });
+});
+
 describe("recent items", () => {
   afterEach(() => localStorage.clear());
 

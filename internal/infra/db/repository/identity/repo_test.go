@@ -374,7 +374,7 @@ func TestRekeyIsAllOrNothing(t *testing.T) {
 		{"organization: no such organization", (*Repo).RekeyOrganization, dbtest.ID(50), newID, "", ErrMissing},
 		// The account moves after every column, so all else was done by then.
 		{"server: a late step fails", (*Repo).RekeyServer, ours.server, newID,
-			`UPDATE user_connected_accounts SET external_id = ? WHERE external_id = '` + theirs.server + `'`, errAny},
+			`UPDATE user_connected_accounts SET external_id = ? WHERE external_id = '` + theirs.server + `'`, errLate},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d, r := open(t)
@@ -385,7 +385,10 @@ func TestRekeyIsAllOrNothing(t *testing.T) {
 			before := content(t, d)
 			check := func(err error) {
 				t.Helper()
-				if c.want == errAny && err != nil {
+				if c.want == errLate {
+					if err == nil || !strings.Contains(err.Error(), ": "+recoveryAccount+": ") {
+						t.Errorf("error = %v, want one of %s", err, recoveryAccount)
+					}
 					return
 				}
 				if !errors.Is(err, c.want) {
@@ -414,7 +417,8 @@ func TestRekeyIsAllOrNothing(t *testing.T) {
 	}
 }
 
-var errAny = errors.New("any error")
+// errLate stands for a failure of the step that moves the recovery account.
+var errLate = errors.New("the recovery account's step fails")
 
 // A caller that fails after the move takes it back.
 func TestRekeyUsesTheCallersTransaction(t *testing.T) {

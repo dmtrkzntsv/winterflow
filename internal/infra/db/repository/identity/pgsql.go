@@ -50,14 +50,14 @@ func (pgsqlQuerier) server(db backend.DBTX) rekey {
 			"server_registrations.server_id":      drop(q.DropServerRegistrations),
 			"agent_enrollments.server_id":         dropNull(q.DropServerEnrollments),
 		},
-		rest: []step{
-			moveText(q.RekeyRolloutScopesServer),
-			func(ctx context.Context, from, to string) error {
+		rest: []namedStep{
+			{"rollouts.scope", moveText(q.RekeyRolloutScopesServer)},
+			{recoveryAccount, func(ctx context.Context, from, to string) error {
 				return q.RekeyRecoveryAccount(ctx, pgsqlgen.RekeyRecoveryAccountParams{ToID: to, Provider: RecoveryProvider, FromID: from})
-			},
-			all(q.DropEveryAccessToken),
-			all(q.DropEveryOauthCode),
-			all(q.DropEveryOauthGrant),
+			}},
+			{"access_tokens", all(q.DropEveryAccessToken)},
+			{"oauth_codes", all(q.DropEveryOauthCode)},
+			{"oauth_grants", all(q.DropEveryOauthGrant)},
 		},
 		dropRow: drop(q.DropServerRow),
 	}
@@ -85,7 +85,7 @@ func (pgsqlQuerier) organization(db backend.DBTX) rekey {
 			"template_instances.org_id":             move(q.RekeyTemplateInstancesOrganization),
 			"templates.org_id":                      moveNull(q.RekeyTemplatesOrganization),
 		},
-		rest:    []step{moveText(q.RekeyRolloutScopeKeysOrganization)},
+		rest:    []namedStep{{"rollouts.scope_key", moveText(q.RekeyRolloutScopeKeysOrganization)}},
 		dropRow: drop(q.DropOrganizationRow),
 	}
 }

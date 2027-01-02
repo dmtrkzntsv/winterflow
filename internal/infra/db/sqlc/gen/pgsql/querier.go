@@ -460,8 +460,10 @@ type Querier interface {
 	// A server's or an organization's rows move to another id. There is one
 	// statement for every column that holds such an id, listed by column name in
 	// repository/identity; its tests say which one a new column needs.
-	// Nobody can add rows to the server until the transaction ends: they would
-	// be deleted with the old row (SQLite has one writer anyway).
+	// Until the transaction ends nobody can add rows that would be deleted with
+	// the old one. It only blocks tables with a foreign key to servers: a row that
+	// is added to another one meanwhile keeps the old id (SQLite has one writer
+	// anyway).
 	LockServerForRekey(ctx context.Context, serverID string) (string, error)
 	// The history of app command runs (command_runs).
 	// LockServerForRuns comes before the app locks of a run write: the inserts'

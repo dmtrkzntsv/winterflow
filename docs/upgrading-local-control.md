@@ -95,6 +95,8 @@ It changes nothing in these cases, and the message says what to do:
 - **A backup is being restored.** Run the installer again when that is done.
 - **The settings file of a connected server is missing, empty or cut** and it
   isn't certain where its files are. Put the file back.
+- **The settings file ends within its `DATABASE_URL` line** and it isn't certain
+  which file the server's database is. Complete the line.
 - **A drop-in names the old program or settings file**, or comes from somewhere
   other than `/etc/systemd/system`. Change or remove it.
 - **A folder from the settings isn't there**, for example because its disk is

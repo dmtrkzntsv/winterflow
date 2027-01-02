@@ -47,6 +47,15 @@ func TestReadCloudUse(t *testing.T) {
 			t.Errorf("%s: %q, want %q", what, got[0], got[1])
 		}
 	}
+	// What can't be read may use one.
+	if os.Geteuid() != 0 {
+		if err := os.Chmod(filepath.Join(apps, "a-tunnel", "compose.yml"), 0); err != nil {
+			t.Fatal(err)
+		}
+		if use, err := ReadCloudUse(r.cfg); err != nil || !slices.Equal(use.Variables, []string{"a-tunnel", "b-shared", "c-server"}) {
+			t.Errorf("an unreadable file: %q, %v", use.Variables, err)
+		}
+	}
 	// A disk that is not mounted must not read as a server without apps.
 	if err := os.RemoveAll(apps); err != nil {
 		t.Fatal(err)

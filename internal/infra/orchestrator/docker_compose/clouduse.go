@@ -76,8 +76,18 @@ func ReadCloudUse(cfg *config.ServerConfig) (CloudUse, error) {
 }
 
 // usesAny reports whether the app in dir refers to one of names, or to a shared
-// variable: one that it was rendered with.
+// variable: one that it was rendered with. One with a file that can't be read
+// may.
 func (r *Repository) usesAny(dir string, names []string) bool {
+	for _, rel := range append([]string{envRel, envSharedRel, envSharedSecretsRel}, r.appComposeFiles(dir)...) {
+		f, err := os.Open(filepath.Join(dir, rel))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
+		if err == nil {
+			_ = f.Close()
+		}
+	}
 	refs := r.scanRefs(dir)
 	if slices.ContainsFunc(names, func(name string) bool { return refs[name] }) {
 		return true

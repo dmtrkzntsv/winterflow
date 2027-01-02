@@ -880,7 +880,7 @@ func TestNoCopyOnRequestOfADamagedDatabase(t *testing.T) {
 	}
 	defer conn.Shutdown()
 	d := &bootstrap.Database{Conn: conn, Path: path}
-	if err := rehearsalCopy(t.Context(), d); err != nil {
+	if _, err := rehearsalCopy(t.Context(), d); err != nil {
 		t.Fatal(err)
 	}
 	made := path + serverstate.RehearsalSuffix
@@ -888,7 +888,7 @@ func TestNoCopyOnRequestOfADamagedDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.Damaged = true
-	if err := rehearsalCopy(t.Context(), d); err == nil || !strings.Contains(err.Error(), "damaged") {
+	if _, err := rehearsalCopy(t.Context(), d); err == nil || !strings.Contains(err.Error(), "damaged") {
 		t.Errorf("error %v", err)
 	}
 	if _, err := os.Stat(made); err == nil {

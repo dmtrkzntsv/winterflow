@@ -76,16 +76,30 @@ var errNoHistory = errors.New("This server's history can't be read at the moment
 // history answers history.list. The source comes and goes with the database
 // while commands are served.
 type history struct {
-	source atomic.Pointer[HistorySource]
+	source atomic.Pointer[openHistory]
 	now    func() time.Time
 }
 
+// openHistory is a source until ctx ends, which unset does.
+type openHistory struct {
+	HistorySource
+	ctx context.Context
+}
+
 // SetHistory gives history.list the open local database. Call unset before it
-// is closed: until another one is set, the command answers an error. An unset
-// that comes after the next SetHistory changes nothing.
+// is closed: it ends the pages that are being read from it, whose transaction
+// would keep the file busy for the next one to open it, and until another one
+// is set, the command answers an error. An unset that comes after the next
+// SetHistory leaves that one alone.
 func (d *Dispatcher) SetHistory(s HistorySource) (unset func()) {
-	d.history.source.Store(&s)
-	return func() { d.history.source.CompareAndSwap(&s, nil) }
+	ctx, cancel := context.WithCancel(context.Background())
+	open := &openHistory{s, ctx}
+	d.history.source.Store(open)
+	return func() {
+		// In this order, so that a page that was ended knows why.
+		d.history.source.CompareAndSwap(open, nil)
+		cancel()
+	}
 }
 
 func (h *history) list(ctx context.Context, in command.HistoryRequest) (command.HistoryResponse, error) {
@@ -95,7 +109,8 @@ func (h *history) list(ctx context.Context, in command.HistoryRequest) (command.
 	}
 	ctx, cancel := context.WithTimeout(ctx, historyTimeout)
 	defer cancel()
-	out, err := h.page(ctx, *open, in)
+	defer context.AfterFunc(open.ctx, cancel)()
+	out, err := h.page(ctx, open, in)
 	if err != nil && h.source.Load() != open {
 		return command.HistoryResponse{}, errNoHistory // it was closed meanwhile
 	}

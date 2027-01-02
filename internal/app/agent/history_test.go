@@ -150,10 +150,10 @@ func pagesOf(t *testing.T, size int) {
 // order, as it is stored and as the API stores it.
 func TestHistoryPagesEverythingOnce(t *testing.T) {
 	for name, c := range map[string]struct {
-		pageMax, padding, minPages int
+		pageMax, sensors, minPages int
 	}{
-		// 1 MiB, by rows that are big.
-		"full pages": {1 << 20, 3000, 3},
+		// 1 MiB, by the rows of a server with many sensors.
+		"full pages": {1 << 20, 40, 3},
 		// One page of more rows than one read takes.
 		"several reads": {1 << 20, 0, 1},
 		// A few rows each: pages end within a minute's rows and at a tier's end.
@@ -165,7 +165,11 @@ func TestHistoryPagesEverythingOnce(t *testing.T) {
 			pagesOf(t, c.pageMax)
 			now := histDay.Add(30 * time.Hour)
 			e := newHistoryEnv(t, now)
-			pad := strings.Repeat("x", c.padding)
+			sensors := ""
+			for i := range c.sensors {
+				name := fmt.Sprintf("%snct6798_systin_%d", metrics.TempPrefix, i)
+				sensors += fmt.Sprintf(`,"%s":41.53125,"%s%s":43.0625`, name, name, metrics.MaxSuffix)
+			}
 			want := []string{}
 			since := histDay.Add(24 * time.Hour)
 			for _, tier := range metrics.Tiers {
@@ -175,7 +179,7 @@ func TestHistoryPagesEverythingOnce(t *testing.T) {
 						break // not closed yet
 					}
 					for _, app := range []string{"", histA, histB} {
-						e.put(histSrv, app, tier, start, int(tier), fmt.Sprintf(`{"cpu":%d.5,"f%s":1}`, i, pad))
+						e.put(histSrv, app, tier, start, int(tier), fmt.Sprintf(`{"cpu":%d.5,"mem_used":1%s}`, i, sensors))
 						want = append(want, rowKey(command.HistoryRow{Tier: int(tier), Start: start.UnixMilli(), AppID: app}))
 					}
 				}
@@ -207,6 +211,61 @@ func TestHistoryPagesEverythingOnce(t *testing.T) {
 				if err := in.Check(in.Start.Add(in.Tier.Duration())); err != nil {
 					t.Fatalf("the API refuses %s: %v", rowKey(r), err)
 				}
+			}
+		})
+	}
+}
+
+// What a server stored before rows had limits costs that row alone: the rows
+// around it come, and the API stores every one that comes.
+func TestHistoryLeavesOutRowsNoAPITakes(t *testing.T) {
+	many := map[string]float64{}
+	for i := range 129 {
+		many[fmt.Sprintf("field%d", i)] = 1
+	}
+	tooMany, err := json.Marshal(many)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := []string{
+		`{"cpu":null}`,
+		`{"cpu":1,"mem_used":null}`,
+		`{"cpu":1,"` + strings.Repeat("x", 129) + `":1}`,
+		`{"cpu":1,"":1}`,
+		`{"cpu":1,"t":1}`,
+		"{\"cpu\":1,\"\xff\":1}",
+		`{"cpu":1e999}`,
+		`{"cpu":"1"}`,
+		`null`,
+		`{}`,
+		string(tooMany),
+		`{"cpu":1` + strings.Repeat(" ", metrics.MaxImportData) + `}`,
+	}
+	for name, size := range map[string]int{"one page": 1 << 20, "a row per page": historyPageRoom + 1} {
+		t.Run(name, func(t *testing.T) {
+			pagesOf(t, size)
+			e := newHistoryEnv(t, histDay.Add(20*time.Minute))
+			want := []string{}
+			for i, data := range bad {
+				// A good row, a bad one of the same minute, and last a bad one.
+				start := histDay.Add(time.Duration(i) * time.Minute)
+				e.put(histSrv, "", metrics.Tier1, start, 1, `{"cpu":1}`)
+				e.put(histSrv, histA, metrics.Tier1, start, 1, data)
+				want = append(want, rowKey(command.HistoryRow{Tier: 1, Start: start.UnixMilli()}))
+			}
+			all, _, _ := e.read(command.HistoryRequest{Kind: command.HistoryMetrics, Since: histDay.UnixMilli()})
+			var minutes []command.HistoryRow
+			for _, r := range all {
+				if r.Tier == 1 {
+					minutes = append(minutes, r)
+				}
+				in := metrics.ImportRow{AppID: r.AppID, Tier: metrics.Tier(r.Tier), Start: time.UnixMilli(r.Start), Samples: r.Samples, Data: r.Data}
+				if err := in.Check(e.now); err != nil {
+					t.Errorf("the API refuses %s: %v", rowKey(r), err)
+				}
+			}
+			if got := rowKeys(minutes); !slices.Equal(got, want) {
+				t.Errorf("minutes = %v, want %v", got, want)
 			}
 		})
 	}
@@ -403,6 +462,38 @@ func TestHistoryWithoutDatabase(t *testing.T) {
 	var unset func()
 	unset = e.d.SetHistory(closingSource{func() { unset() }})
 	refused("while it closes")
+}
+
+// A page that is being read ends with its database: in its rollup it has a
+// transaction, and the database opens again only once that is over.
+func TestHistoryUnsetEndsAPage(t *testing.T) {
+	e := newHistoryEnv(t, histDay)
+	reading := make(chan struct{})
+	unset := e.d.SetHistory(busySource{reading: reading})
+	answer := make(chan *proto.ResponseEnvelope, 1)
+	go func() { answer <- e.send(command.HistoryRequest{Kind: command.HistoryMetrics}) }()
+	<-reading
+	unset()
+	select {
+	case resp := <-answer:
+		if resp.Base.Detail != errNoHistory.Error() {
+			t.Errorf("answer = %+v", resp.Base)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the page goes on after its database closed")
+	}
+}
+
+// busySource is a database whose rollup ends only when it is cancelled.
+type busySource struct {
+	HistorySource
+	reading chan struct{}
+}
+
+func (s busySource) Rollup(ctx context.Context, _ time.Time) (int, error) {
+	close(s.reading)
+	<-ctx.Done()
+	return 0, ctx.Err()
 }
 
 // closingSource is a database that closes when it is read.

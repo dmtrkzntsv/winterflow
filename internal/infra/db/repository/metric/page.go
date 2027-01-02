@@ -20,6 +20,12 @@ const historyChunk = 500
 func (r *Repo) History(ctx context.Context, serverID string, since, notBefore, through time.Time, after port.HistoryKey, maxBytes int) ([]command.HistoryRow, *port.HistoryKey, error) {
 	out := []command.HistoryRow{}
 	size, last := 0, after
+	leftOut := map[string]int{}
+	defer func() {
+		if len(leftOut) > 0 {
+			r.log.Warn("metric_samples: rows that no API takes are left out of the history", "server_id", serverID, "rows", leftOut)
+		}
+	}()
 	for _, tier := range metrics.Tiers {
 		if int(tier) < after.Tier {
 			continue
@@ -40,9 +46,11 @@ func (r *Repo) History(ctx context.Context, serverID string, since, notBefore, t
 				return nil, nil, err
 			}
 			for _, row := range rows {
-				// One that can't be read is passed over, like in a chart:
-				// it would stop every catch-up at this page.
-				if h, n, ok := r.historyRow(row); ok {
+				// One that the API would refuse, such as one from before rows
+				// had limits, is passed over: it costs itself and no page.
+				if h, n, err := historyRow(row); err != nil {
+					leftOut[err.Error()]++
+				} else {
 					if len(out) > 0 && size+n > maxBytes {
 						return out, &last, nil
 					}
@@ -60,20 +68,16 @@ func (r *Repo) History(ctx context.Context, serverID string, since, notBefore, t
 	return out, nil, nil
 }
 
-// historyRow is a row as it is sent, and its length in a JSON array.
-func (r *Repo) historyRow(row sampleRow) (command.HistoryRow, int, bool) {
-	b, ok := r.hydrate(row)
-	if !ok {
-		return command.HistoryRow{}, 0, false
-	}
-	if len(b.Data) == 0 || len(row.Data) > metrics.MaxImportData {
-		r.log.Warn("metric_samples: a row that no API takes is left out", "server_id", row.ServerID, "app_id", row.AppID, "bytes", len(row.Data))
-		return command.HistoryRow{}, 0, false
-	}
+// historyRow is a row as it is sent, and its length in a JSON array. A row
+// that no API would store is an error.
+func historyRow(row sampleRow) (command.HistoryRow, int, error) {
 	h := command.HistoryRow{AppID: row.AppID, Tier: int(row.Tier), Start: row.BucketStart.Time().UnixMilli(),
 		Samples: int(row.Samples), Data: json.RawMessage(row.Data)}
+	if err := metrics.CheckData(h.Data); err != nil {
+		return h, 0, err
+	}
 	raw, err := json.Marshal(h)
-	return h, len(raw) + 1, err == nil
+	return h, len(raw) + 1, err
 }
 
 func later(a, b time.Time) time.Time {

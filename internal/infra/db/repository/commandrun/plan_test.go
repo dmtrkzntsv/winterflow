@@ -45,8 +45,7 @@ func TestListQueryPlans(t *testing.T) {
 		{"ListAppCommandRuns", false, "idx_command_runs_app_started"},
 		{"ListEndedCommandRuns", false, "idx_command_runs_ended"},
 		{"ListLiveCommandRuns", true, "idx_command_runs_live"},
-		// It reads the server's runs, at most 1000 an app, and sorts them.
-		{"ListServerEndedCommandRuns", true, "(server_id=?)"},
+		{"ListServerEndedCommandRuns", false, "idx_command_runs_server_ended (server_id=? AND ended_at>? AND ended_at<?)"},
 	} {
 		q := query(c.name)
 		args := make([]any, strings.Count(q, "?"))

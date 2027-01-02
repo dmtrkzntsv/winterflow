@@ -157,6 +157,10 @@ the third, put the lines of `agent/enroll.env` into `/etc/<service>/agent.env`
 afterwards, in place of the old ones. With a control plane of your own, add
 `--url <its address>`.
 
+If the installer is stopped while it waits for the code (Ctrl-C, a lost
+connection) or nobody enters the code, the server goes on with the connection
+it had, but without its recovery keys: make a new one.
+
 Then:
 
 - Your apps, their data and their stored secrets stay. The server keeps its

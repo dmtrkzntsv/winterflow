@@ -98,6 +98,14 @@ It changes nothing in these cases, and the message says what to do:
 - **A folder from the settings isn't there**, for example because its disk is
   not mounted.
 - **The service was not written by this installer**, for example with ship.
+- **`--binary` names a standalone from an earlier release**, which can't run a
+  connected server. Build it again.
+
+Removing is as careful. `install.sh --uninstall` and `--purge` refuse a
+connected server, since its service is called `winterflow` too: remove it with
+`install-agent.sh --uninstall`. `--purge` of either script also stops when
+another service on the machine uses the same folders or user, because it would
+delete what is that one's; `--uninstall` keeps all files.
 
 ## Going back
 

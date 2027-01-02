@@ -30,7 +30,7 @@ var errUnfit = errors.New("this copy can't be used")
 // Restore puts the newest sound copy in the place of the database at path,
 // which nobody may have open, and sets that one aside. accept may refuse a
 // copy, and the one before it is tried; clean changes what is put in place.
-// Nobody stays signed in: the copy's credentialTables are always emptied. Both
+// Nobody stays signed in: the copy's CredentialTables are always emptied. Both
 // may be nil. ErrNoCopy means that there is none, or that each was read and is
 // no good; one that the disk can't read may be read another time.
 //
@@ -137,10 +137,10 @@ func prepare(ctx context.Context, path string, c CopyInfo, accept func(CopyInfo,
 	})
 }
 
-// credentialTables are what somebody could sign in with, finish a sign-in with
+// CredentialTables are what somebody could sign in with, finish a sign-in with
 // or use once: a copy may bring back what was revoked or used since. Passwords
 // are not among them, nor cloudflare_grants, which is how the server publishes.
-var credentialTables = []string{
+var CredentialTables = []string{
 	"access_tokens",
 	"user_tokens", // in a copy from before migration 21, which moves them over
 	"oauth_codes",
@@ -154,9 +154,9 @@ var credentialTables = []string{
 	"secret_requests",
 }
 
-// dropCredentials empties credentialTables. A copy may be older than some.
+// dropCredentials empties CredentialTables. A copy may be older than some.
 func dropCredentials(ctx context.Context, c *sql.DB) error {
-	for _, table := range credentialTables {
+	for _, table := range CredentialTables {
 		if has, err := hasTable(ctx, c, table); err != nil {
 			return err
 		} else if !has {

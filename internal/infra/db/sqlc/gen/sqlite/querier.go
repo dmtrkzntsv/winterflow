@@ -105,8 +105,7 @@ type Querier interface {
 	DeleteCredentials(ctx context.Context, userID string) error
 	DeleteDeadAccessTokens(ctx context.Context, arg DeleteDeadAccessTokensParams) (int64, error)
 	DeleteDeadOAuthGrants(ctx context.Context, arg DeleteDeadOAuthGrantsParams) (int64, error)
-	// Those with nothing that would be lost with them, but the given one. What is
-	// at Cloudflare keeps its organization too (the foreign keys want it).
+	// Those that no row but a membership names, and not the given one.
 	DeleteEmptyOrganizations(ctx context.Context, organizationID string) error
 	DeleteExpiredCloudflareOAuthFlows(ctx context.Context, now types.DateTime) error
 	DeleteExpiredOAuthLoginStates(ctx context.Context, expiresAt types.DateTime) (int64, error)

@@ -3,6 +3,8 @@ package password
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -149,9 +151,28 @@ func TestIsHash(t *testing.T) {
 	if !IsHash(hash) {
 		t.Error("what Hash makes is none")
 	}
-	for _, s := range []string{"", "password-1", "$2a$10$"} {
+	parts := strings.Split(hash, "$")
+	with := func(i int, s string) string {
+		changed := slices.Clone(parts)
+		changed[i] = s
+		return strings.Join(changed, "$")
+	}
+	for name, s := range map[string]string{
+		"nothing":             "",
+		"a password":          "password-1",
+		"bcrypt":              "$2a$10$",
+		"only its start":      argon2idPrefix,
+		"a cut key":           hash[:len(hash)-10],
+		"no key":              with(5, ""),
+		"a cut salt":          with(4, parts[4][:10]),
+		"no base64":           with(5, "!"+parts[5][1:]),
+		"another version":     with(2, "v=1"),
+		"no parameters":       with(3, ""),
+		"too much memory":     with(3, fmt.Sprintf("m=%d,t=2,p=1", maxMemoryKiB+1)),
+		"something behind it": hash + "$",
+	} {
 		if IsHash(s) {
-			t.Errorf("%q is one", s)
+			t.Errorf("%s is one", name)
 		}
 	}
 }

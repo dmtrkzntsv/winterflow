@@ -14,15 +14,24 @@ import (
 const deleteEmptyOrganizations = `-- name: DeleteEmptyOrganizations :exec
 DELETE FROM organizations
 WHERE organizations.organization_id <> $1
-  AND NOT EXISTS (SELECT 1 FROM servers s WHERE s.organization_id = organizations.organization_id)
-  AND NOT EXISTS (SELECT 1 FROM templates t WHERE t.org_id = organizations.organization_id)
-  AND NOT EXISTS (SELECT 1 FROM cloudflare_connections c WHERE c.org_id = organizations.organization_id)
-  AND NOT EXISTS (SELECT 1 FROM cloudflare_tunnels c WHERE c.org_id = organizations.organization_id)
-  AND NOT EXISTS (SELECT 1 FROM cloudflare_hostnames c WHERE c.org_id = organizations.organization_id)
+  AND NOT EXISTS (SELECT 1 FROM servers x WHERE x.organization_id = organizations.organization_id)
+  AND NOT EXISTS (SELECT 1 FROM alert_events x WHERE x.organization_id = organizations.organization_id)
+  AND NOT EXISTS (SELECT 1 FROM alert_rules x WHERE x.organization_id = organizations.organization_id)
+  AND NOT EXISTS (SELECT 1 FROM notification_channels x WHERE x.organization_id = organizations.organization_id)
+  AND NOT EXISTS (SELECT 1 FROM cloudflare_connections x WHERE x.org_id = organizations.organization_id)
+  AND NOT EXISTS (SELECT 1 FROM cloudflare_grants x WHERE x.org_id = organizations.organization_id)
+  AND NOT EXISTS (SELECT 1 FROM cloudflare_hostnames x WHERE x.org_id = organizations.organization_id)
+  AND NOT EXISTS (SELECT 1 FROM cloudflare_oauth_flows x WHERE x.org_id = organizations.organization_id)
+  AND NOT EXISTS (SELECT 1 FROM cloudflare_tunnels x WHERE x.org_id = organizations.organization_id)
+  AND NOT EXISTS (SELECT 1 FROM command_results x WHERE x.org_id = organizations.organization_id)
+  AND NOT EXISTS (SELECT 1 FROM rollouts x WHERE x.org_id = organizations.organization_id)
+  AND NOT EXISTS (SELECT 1 FROM secret_requests x WHERE x.org_id = organizations.organization_id)
+  AND NOT EXISTS (SELECT 1 FROM shared_variables x WHERE x.org_id = organizations.organization_id)
+  AND NOT EXISTS (SELECT 1 FROM template_instances x WHERE x.org_id = organizations.organization_id)
+  AND NOT EXISTS (SELECT 1 FROM templates x WHERE x.org_id = organizations.organization_id)
 `
 
-// Those with nothing that would be lost with them, but the given one. What is
-// at Cloudflare keeps its organization too (the foreign keys want it).
+// Those that no row but a membership names, and not the given one.
 func (q *Queries) DeleteEmptyOrganizations(ctx context.Context, organizationID string) error {
 	_, err := q.db.ExecContext(ctx, deleteEmptyOrganizations, organizationID)
 	return err

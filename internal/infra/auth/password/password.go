@@ -79,9 +79,12 @@ func encode(pw string, salt []byte, m, t uint32, p uint8, kl uint32) string {
 // argon2idPrefix starts every hash that Hash makes.
 const argon2idPrefix = "$argon2id$"
 
-// IsHash reports whether s looks like what Hash makes, which a password or an
-// empty text does not.
-func IsHash(s string) bool { return strings.HasPrefix(s, argon2idPrefix) }
+// IsHash reports whether s is a whole hash as Hash makes them, which some
+// password can verify against: a password, an empty or a cut text is none.
+func IsHash(s string) bool {
+	h, ok := parseArgon2id(s)
+	return ok && len(h.salt) == saltLen && uint32(len(h.key)) == keyLen
+}
 
 // Verify checks pw against an argon2id PHC or a bcrypt ($2a$/$2b$/$2y$) hash.
 // A mismatch or malformed/unknown hash is ok=false with a nil error.
@@ -114,6 +117,23 @@ func Verify(ctx context.Context, hash, pw string) (ok bool, needsRehash bool, er
 // verifyArgon2id recomputes the key with the stored parameters and compares in
 // constant time. Anything malformed fails closed.
 func verifyArgon2id(stored, pw string) (m, t uint32, p uint8, ok bool) {
+	h, ok := parseArgon2id(stored)
+	if !ok {
+		return
+	}
+	computed := argon2.IDKey([]byte(pw), h.salt, h.t, h.m, h.p, uint32(len(h.key)))
+	return h.m, h.t, h.p, subtle.ConstantTimeCompare(computed, h.key) == 1
+}
+
+// argon2idHash is a PHC string's parts.
+type argon2idHash struct {
+	m, t      uint32
+	p         uint8
+	salt, key []byte
+}
+
+// parseArgon2id reads a PHC string; not ok is one that nothing verifies against.
+func parseArgon2id(stored string) (h argon2idHash, ok bool) {
 	parts := strings.Split(stored, "$")
 	if len(parts) != 6 || parts[0] != "" || parts[1] != "argon2id" {
 		return
@@ -122,24 +142,21 @@ func verifyArgon2id(stored, pw string) (m, t uint32, p uint8, ok bool) {
 	if _, err := fmt.Sscanf(parts[2], "v=%d", &version); err != nil || version != argon2.Version {
 		return
 	}
-	if n, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &m, &t, &p); err != nil || n != 3 || m == 0 || t == 0 || p == 0 {
+	if n, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &h.m, &h.t, &h.p); err != nil || n != 3 || h.m == 0 || h.t == 0 || h.p == 0 {
 		return
 	}
-	if m > maxMemoryKiB || t > maxPasses || p > maxLanes {
+	if h.m > maxMemoryKiB || h.t > maxPasses || h.p > maxLanes {
 		return
 	}
 	b64 := base64.RawStdEncoding
-	salt, err := b64.DecodeString(parts[4])
-	if err != nil {
+	var err error
+	if h.salt, err = b64.DecodeString(parts[4]); err != nil {
 		return
 	}
-	key, err := b64.DecodeString(parts[5])
-	if err != nil || len(key) == 0 {
+	if h.key, err = b64.DecodeString(parts[5]); err != nil || len(h.key) == 0 {
 		return
 	}
-	computed := argon2.IDKey([]byte(pw), salt, t, m, p, uint32(len(key)))
-	ok = subtle.ConstantTimeCompare(computed, key) == 1
-	return
+	return h, true
 }
 
 var (

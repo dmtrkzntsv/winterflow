@@ -890,6 +890,7 @@ func TestConvertToLocalOwner(t *testing.T) {
 		"no address":           {keys.ID, org, " ", hash},
 		"no hash":              {keys.ID, org, "sam@example.com", ""},
 		"a password":           {keys.ID, org, "sam@example.com", "password-3"},
+		"a cut hash":           {keys.ID, org, "sam@example.com", hash[:len(hash)-10]},
 	} {
 		if err := r.ConvertToLocalOwner(ctx, c.user, c.org, c.email, c.hash); err == nil {
 			t.Errorf("%s: no error", name)
@@ -929,29 +930,3 @@ func TestConvertToLocalOwner(t *testing.T) {
 
 // An organization with something in it is not deleted: nobody may lose that, or
 // it can't be.
-func TestConvertToLocalOwnerDeletesOnlyEmptyOrganizations(t *testing.T) {
-	r, d := newRepo(t)
-	ctx := dbtest.Ctx(t)
-	keys := mustCreateUser(t, r, dto.UserDTO{Name: "Recovery key", Provider: "recovery-key", AccountID: dbtest.ID(1)})
-	for n := 11; n <= 15; n++ {
-		dbtest.SeedOrg(t, d, dbtest.ID(n))
-	}
-	const at = `'2026-01-01 00:00:00'`
-	dbtest.SeedServer(t, d, dbtest.ID(10), dbtest.ID(2))
-	dbtest.Exec(t, d, `INSERT INTO templates (id, source, org_id, name, latest_revision, created_at, updated_at) VALUES (?, 'org', ?, 'Blog', 1, `+at+`, `+at+`)`, dbtest.ID(3), dbtest.ID(11))
-	dbtest.Exec(t, d, `INSERT INTO cloudflare_connections (org_id, account_id, account_name, token_encrypted, state, zones, error, created_at, updated_at) VALUES (?, '', '', '', '', '', '', `+at+`, `+at+`)`, dbtest.ID(12))
-	dbtest.Exec(t, d, `INSERT INTO cloudflare_tunnels (server_id, org_id) VALUES (?, ?)`, dbtest.ID(2), dbtest.ID(13))
-	dbtest.Exec(t, d, `INSERT INTO cloudflare_hostnames (org_id, hostname, server_id, app_id, claimed_at, updated_at) VALUES (?, 'a.example.com', ?, ?, `+at+`, `+at+`)`, dbtest.ID(14), dbtest.ID(2), dbtest.ID(21))
-	hash, err := password.Hash(ctx, "password-3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := r.ConvertToLocalOwner(ctx, keys.ID, mustPrimaryOrg(t, r, keys.ID), "sam@example.com", hash); err != nil {
-		t.Fatal(err)
-	}
-	for n := 10; n <= 15; n++ {
-		if _, err := r.GetOrganization(ctx, dbtest.ID(n)); (err == nil) != (n < 15) {
-			t.Errorf("organization %d: %v", n, err)
-		}
-	}
-}

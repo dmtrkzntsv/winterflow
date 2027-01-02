@@ -640,8 +640,8 @@ func (r *Repo) CreateProviderUser(ctx context.Context, name string, id model.Ide
 // ConvertToLocalOwner makes userID the one account of this instance: the owner
 // of orgID, who signs in with email and the password that hash is of, and with
 // nothing else. Every other account is deleted, and so is every other
-// organization, unless it has something in it. The account keeps its id and is
-// named after the address; an organization that had the account's name follows.
+// organization that no row but a membership names. The account keeps its id and
+// is named after the address; an organization that had the account's name follows.
 // Access tokens are the caller's (identity.EndEverySignIn).
 func (r *Repo) ConvertToLocalOwner(ctx context.Context, userID, orgID, email, hash string) error {
 	email = normalizeEmail(email)
@@ -650,7 +650,7 @@ func (r *Repo) ConvertToLocalOwner(ctx context.Context, userID, orgID, email, ha
 	}
 	if !password.IsHash(hash) {
 		// With it nobody could ever sign in.
-		return errors.New("the owner's password is missing, or it is not a hash")
+		return errors.New("the owner's password hash is missing or damaged")
 	}
 	name := nameOf(email)
 	return r.tx.WithTx(ctx, func(ctx context.Context) error {

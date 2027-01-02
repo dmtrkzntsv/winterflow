@@ -289,15 +289,26 @@ func TestConversionEndsEveryToken(t *testing.T) {
 		`INSERT INTO cloudflare_oauth_flows (state_hash, flow_hash, org_id, user_id, verifier, expires_at) VALUES ('h', 'h', '` + org + `', '` + user + `', 'v', ` + later + `)`,
 		`INSERT INTO secret_requests (id, org_id, server_id, created_by, names, notes, message, token_hash, status, expires_at) VALUES ('s1', '` + org + `', 'srv-1', '` + user + `', '[]', '{}', '', 'h', 'pending', ` + later + `)`,
 		`INSERT INTO hub_join_tokens (token_hash, expires_at, created_at) VALUES ('h', ` + later + `, ` + at + `)`,
+		`INSERT INTO agent_enrollments (enrollment_id, poll_secret_hash, csr, hostname, code, codes_issued, state) VALUES ('e1', 'h', '', '', 'ABC123', 1, 'pending')`,
+		`INSERT INTO server_registrations (server_id, certificate_id, hostname, code, expires_at, certificate, certificate_expires_at) VALUES ('srv-9', 'c', '', 'ABC123', ` + later + `, '', ` + later + `)`,
 	} {
 		dbtest.Exec(t, conn, q)
 	}
+	before := dump(t, conn)
 	convert(t, conn, conversion("srv-1", nil))
-	for _, table := range []string{"access_tokens", "oauth_codes", "oauth_grants", "oauth_refresh_tokens_spent", "oauth_login_states",
-		"cloudflare_oauth_flows", "secret_requests", "hub_join_tokens", "agent_enrollments", "server_registrations"} {
-		if n := countOf(t, conn, table); n != 0 {
-			t.Errorf("%d rows in %s", n, table)
+	after := dump(t, conn)
+	// What a restored copy loses, a converted database loses, and nothing else.
+	want := slices.DeleteFunc(slices.Sorted(slices.Values(localdb.CredentialTables)), func(table string) bool {
+		return table == "user_tokens" // only an older copy has it
+	})
+	var emptied []string
+	for _, table := range slices.Sorted(maps.Keys(before)) {
+		if after[table] == nil {
+			emptied = append(emptied, table)
 		}
+	}
+	if !slices.Equal(emptied, want) {
+		t.Errorf("emptied are\n%v\nwant\n%v\n(a new one needs a row here, and a statement in signIns of repository/identity)", emptied, want)
 	}
 	if n := countOf(t, conn, "user_connected_accounts WHERE provider = '"+consoleProvider+"'"); n != 0 {
 		t.Error("the recovery keys' account is still known as that")
@@ -321,6 +332,9 @@ func seedEverybodysHistory(t *testing.T, conn *db.DB, server, app, org, user str
 	dbtest.Exec(t, conn, `INSERT INTO server_problems (server_id, problem_id, section, severity, message, since) VALUES (?, 'p', 'ingress', 'error', 'm', `+at+`)`, server)
 	dbtest.Exec(t, conn, `INSERT INTO templates (id, source, org_id, name, latest_revision, created_at, created_by, updated_at) VALUES ('tpl-1', 'org', ?, 'Blog', 1, `+at+`, ?, `+at+`)`, org, user)
 	dbtest.Exec(t, conn, `INSERT INTO template_revisions (template_id, revision, body, created_at, created_by) VALUES ('tpl-1', 1, '{}', `+at+`, ?)`, user)
+	dbtest.Exec(t, conn, `INSERT INTO template_instances (id, org_id, instance_key, app_id, server_id, template_id, revision, name, params, secret_names, hosts, backups, request_hash, state, created_at, updated_at) VALUES ('inst-1', ?, 'k', ?, ?, 'tpl-1', 1, 'Blog', '{}', '[]', '[]', '[]', 'h', 'created', `+at+`, `+at+`)`, org, app, server)
+	dbtest.Exec(t, conn, `INSERT INTO server_settings (server_id, settings, updated_at) VALUES (?, '{}', `+at+`)`, server)
+	dbtest.Exec(t, conn, `INSERT INTO notification_channels (channel_id, organization_id, name, service, url_encrypted, created_at) VALUES ('channel-1', ?, 'Mail', 'smtp', 'sealed', `+at+`)`, org)
 	dbtest.Exec(t, conn, `INSERT INTO shared_variables (id, org_id, name, value, is_secret, updated_at, updated_by) VALUES ('var-1', ?, 'HOST', 'a', FALSE, `+at+`, ?)`, org, user)
 }
 
@@ -336,7 +350,7 @@ func TestConversionKeepsHistory(t *testing.T) {
 	ann := dbtest.QueryString(t, conn, `SELECT user_id FROM users`)
 	seedEverybodysHistory(t, conn, old, app, org, ann)
 	tables := []string{"apps", "command_runs", "metric_samples", "alert_rules", "alert_overrides", "alert_states", "alert_events", "server_problems",
-		"templates", "template_revisions", "shared_variables"}
+		"server_settings", "notification_channels", "templates", "template_revisions", "template_instances", "shared_variables"}
 	want := dump(t, conn)
 
 	convert(t, conn, conversion(server, &command.SyncVarsRequest{ServerID: server, Revision: 1, ServerName: "box", OrgID: "org-cloud",
@@ -519,12 +533,12 @@ func TestFailedConversionChangesNothing(t *testing.T) {
 		"no address":      func(c *Conversion) { c.Email = " " },
 		"no hash":         func(c *Conversion) { c.PasswordHash = "" },
 		"no hash of ours": func(c *Conversion) { c.PasswordHash = leaverPass },
+		"a cut hash":      func(c *Conversion) { c.PasswordHash = leaverHash()[:len(leaverHash())-10] },
 		"no public key":   func(c *Conversion) { c.PublicKey = "" },
 		"a broken snapshot": func(c *Conversion) {
 			c.Snapshot = &command.SyncVarsRequest{ServerID: "srv-1", Org: []command.SharedVar{{Name: "no such"}}}
 		},
-		"another server too": func(c *Conversion) {
-			c.ServerID = "srv-1"
+		"a negative revision": func(c *Conversion) {
 			c.Snapshot = &command.SyncVarsRequest{ServerID: "srv-1", Revision: -1}
 		},
 	} {
@@ -534,7 +548,7 @@ func TestFailedConversionChangesNothing(t *testing.T) {
 		if err == nil {
 			t.Fatalf("%s: converted", name)
 		}
-		if strings.Contains(err.Error(), leaverHash()) || strings.Contains(err.Error(), leaverPass) {
+		if strings.Contains(err.Error(), leaverHash()[:40]) || strings.Contains(err.Error(), leaverPass) {
 			t.Errorf("%s: the error has the secret in it", name)
 		}
 		sameRows(t, name, dump(t, conn), want)

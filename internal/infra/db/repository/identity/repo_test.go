@@ -10,9 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"winterflow/internal/infra/auth/password"
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/backend"
 	"winterflow/internal/infra/db/dbtest"
+	userrepo "winterflow/internal/infra/db/repository/user"
 	"winterflow/internal/infra/db/types"
 )
 
@@ -464,6 +466,48 @@ func TestEndEverySignIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	compare(t, content(t, d), want)
+}
+
+// A conversion deletes the organizations that hold nothing. Every table with an
+// organization's id counts, be it a new one: only a membership holds nothing.
+func TestConvertToLocalOwnerKeepsWhatAnOrganizationHolds(t *testing.T) {
+	d, _ := open(t)
+	seed(t, d, ours, theirs)
+	holds := map[string]string{} // an organization, and the one column that names it
+	for table, columns := range schema(t, d) {
+		for _, c := range columns {
+			if kindOf(c.name) != "organization" || table == "organizations" {
+				continue
+			}
+			org := dbtest.ID(200 + len(holds))
+			holds[org] = table + "." + c.name
+			dbtest.SeedOrg(t, d, org)
+			dbtest.Exec(t, d, fmt.Sprintf(`UPDATE %s SET %[2]s = ? WHERE %[2]s = ?`, table, c.name), org, ours.org)
+		}
+	}
+	users, err := userrepo.New(d.Tx, d.Driver, dbtest.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, err := password.Hash(dbtest.Ctx(t), "password-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := users.ConvertToLocalOwner(dbtest.Ctx(t), ours.row, theirs.org, "sam@example.com", hash); err != nil {
+		t.Fatal(err)
+	}
+	for org, column := range holds {
+		want := 1
+		if column == "organization_users.organization_id" {
+			want = 0
+		}
+		if n := count(t, d, `SELECT count(*) FROM organizations WHERE organization_id = ?`, org); n != want {
+			t.Errorf("%d organizations that only %s names, want %d. Add the table to DeleteEmptyOrganizations in sqlc/query/sqlite/organizations.sql and sqlc/query/pgsql/organizations.sql and run make sqlc.", n, column, want)
+		}
+	}
+	if n := count(t, d, `SELECT count(*) FROM organizations WHERE organization_id = ?`, ours.org); n != 0 {
+		t.Error("an organization that nothing names is kept")
+	}
 }
 
 func TestDisconnectID(t *testing.T) {

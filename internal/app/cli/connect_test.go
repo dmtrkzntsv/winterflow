@@ -473,6 +473,24 @@ func TestConnectSettingsReadAlike(t *testing.T) {
 }
 
 // Its apps and users are no reason to refuse a server that is connected.
+// ship gives a service of another name its own folders, and its settings count
+// their paths from the data folder.
+func TestConnectAShipService(t *testing.T) {
+	cleanEnv(t)
+	t.Chdir(t.TempDir())
+	runsAt(filepath.Join(shipRoot, "opt/wf-home/winterflow"))
+	data := filepath.Join(shipRoot, "var/lib/wf-home")
+	if err := os.MkdirAll(data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(shipRoot, "etc/wf-home/winterflow.env")
+	write(t, file, "AGENT_DATA_DIR=data\nHUB_CERT_DIR=data/hub-certs\nDATABASE_URL=sqlite://winterflow.sqlite\nCLOUD_CONNECTED=true\n")
+	code, stderr := connecting(t, Winterflow, "--reenroll", "--env-file", file)
+	if id, _ := cert.AgentIdentityID(filepath.Join(data, "data/hub-certs")); code != 0 || id != "srv-1" {
+		t.Errorf("exit code %d, server %q: %s", code, id, stderr)
+	}
+}
+
 func TestConnectAgain(t *testing.T) {
 	for name, setup := range map[string]func(t *testing.T, dir string){
 		"the settings say so": func(t *testing.T, dir string) {

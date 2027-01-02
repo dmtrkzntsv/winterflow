@@ -29,13 +29,14 @@ WHERE organization_id = sqlc.arg(organization_id) AND alerts_revision < sqlc.arg
 SELECT s.organization_id, o.alerts_revision
 FROM servers AS s
 JOIN organizations AS o ON o.organization_id = s.organization_id
-WHERE s.server_id = ?;
+WHERE s.server_id = ? AND s.disconnected_at IS NULL;
 
 -- name: ListOrgServersWithFeature :many
 SELECT s.server_id
 FROM servers AS s
 JOIN server_features AS f ON f.server_id = s.server_id
 WHERE s.organization_id = sqlc.arg(organization_id) AND f.name = sqlc.arg(feature) AND f.is_enabled
+  AND s.disconnected_at IS NULL
 ORDER BY s.server_id ASC;
 
 -- name: GetAlertServerOrganizationID :one

@@ -485,7 +485,7 @@ const getServerAlertsRevision = `-- name: GetServerAlertsRevision :one
 SELECT s.organization_id, o.alerts_revision
 FROM servers AS s
 JOIN organizations AS o ON o.organization_id = s.organization_id
-WHERE s.server_id = $1
+WHERE s.server_id = $1 AND s.disconnected_at IS NULL
 `
 
 type GetServerAlertsRevisionRow struct {
@@ -1085,6 +1085,7 @@ SELECT s.server_id
 FROM servers AS s
 JOIN server_features AS f ON f.server_id = s.server_id
 WHERE s.organization_id = $1 AND f.name = $2 AND f.is_enabled
+  AND s.disconnected_at IS NULL
 ORDER BY s.server_id ASC
 `
 

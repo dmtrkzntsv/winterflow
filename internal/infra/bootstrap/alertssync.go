@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"math"
 	"sync"
 	"time"
@@ -50,7 +51,8 @@ type alertsSyncStore interface {
 //     when they get lost, and changes that send nothing themselves: seeded
 //     default rules, and the overrides that go with a deleted app.
 //
-// An agent without alerts_sync gets none. A standalone has no such agent.
+// An agent without alerts_sync gets none, nor does a server that left the cloud
+// (the store answers alert.ErrNotFound for it), whatever it still reports. A standalone has no such agent.
 type alertsSync struct {
 	*indexSync
 	store alertsSyncStore
@@ -85,7 +87,10 @@ func newAlertsSync(ctx context.Context, d port.CommandDispatcher, store alertsSy
 		if !ok {
 			return errSyncSkipped
 		}
-		return s.send(ctx, serverID, 0)
+		if err := s.send(ctx, serverID, 0); !errors.Is(err, alert.ErrNotFound) {
+			return err
+		}
+		return errSyncSkipped
 	}
 	return s
 }
@@ -94,6 +99,10 @@ func newAlertsSync(ctx context.Context, d port.CommandDispatcher, store alertsSy
 // sent for a report, else 0.
 func (s *alertsSync) send(ctx context.Context, serverID string, push int64) error {
 	req, err := s.snapshot(ctx, serverID)
+	if errors.Is(err, alert.ErrNotFound) {
+		s.forget(serverID)
+		return err
+	}
 	if err != nil {
 		s.failed(serverID, push, math.MaxInt64)
 		return err
@@ -116,6 +125,13 @@ func (s *alertsSync) send(ctx context.Context, serverID string, push int64) erro
 		s.failed(serverID, push, req.Revision)
 	}
 	return err
+}
+
+// forget drops what is kept of a server that is gone or left the cloud.
+func (s *alertsSync) forget(serverID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.pushed, serverID)
 }
 
 // failed has a later report send the rules again, which serverID did not take
@@ -194,7 +210,7 @@ func (s *alertsSync) changed(orgID string) {
 		return
 	}
 	for _, id := range servers {
-		if err := s.send(ctx, id, 0); err != nil {
+		if err := s.send(ctx, id, 0); err != nil && !errors.Is(err, alert.ErrNotFound) {
 			s.log.Warn("sync alert rules: send a change", "server_id", id, "error", err)
 		}
 		if ctx.Err() != nil {
@@ -208,6 +224,9 @@ func (s *alertsSync) changedOn(serverID string) {
 	ctx, cancel := context.WithTimeout(s.ctx, indexSyncPublishTimeout)
 	defer cancel()
 	orgID, _, err := s.store.AlertsRevision(ctx, serverID)
+	if errors.Is(err, alert.ErrNotFound) {
+		return
+	}
 	if err != nil {
 		s.log.Warn("sync alert rules: find the organization", "server_id", serverID, "error", err)
 		return
@@ -221,6 +240,10 @@ func (s *alertsSync) changedOn(serverID string) {
 // so that it counts as behind, as do the organization's other servers then.
 func (s *alertsSync) revision(ctx context.Context, serverID string, held int64) {
 	orgID, rev, err := s.store.AlertsRevision(ctx, serverID)
+	if errors.Is(err, alert.ErrNotFound) {
+		s.forget(serverID)
+		return
+	}
 	if err != nil {
 		s.log.Debug("sync alert rules: read the revision", "server_id", serverID, "error", err)
 		return
@@ -263,7 +286,7 @@ func (s *alertsSync) revision(ctx context.Context, serverID string, held int64) 
 	s.mu.Unlock()
 	pctx, cancel := context.WithTimeout(s.ctx, indexSyncPublishTimeout)
 	defer cancel()
-	if err := s.send(pctx, serverID, push); err != nil {
+	if err := s.send(pctx, serverID, push); err != nil && !errors.Is(err, alert.ErrNotFound) {
 		s.log.Warn("sync alert rules: send again", "server_id", serverID, "error", err)
 	}
 }

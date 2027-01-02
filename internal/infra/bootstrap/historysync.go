@@ -523,10 +523,17 @@ func (s *historySync) settleLocked(st *historyServer) {
 }
 
 // skip tells whether a server is not to be asked at all. This is the one place
-// where that is decided; the server is looked at again when it registers.
+// where that is decided; the server is looked at again when it registers. One
+// that is gone, or left the cloud, keeps what the cloud has of it: what its
+// agent still sends until its stream ends starts no question.
 func (s *historySync) skip(serverID string) (bool, error) {
 	ctx, cancel := context.WithTimeout(s.ctx, historyCallTimeout)
 	defer cancel()
+	if s.exists != nil {
+		if ok, err := s.exists(ctx, serverID); err != nil || !ok {
+			return !ok, err
+		}
+	}
 	ok, err := s.has(ctx, serverID, command.FeatureHistory)
 	return !ok, err
 }

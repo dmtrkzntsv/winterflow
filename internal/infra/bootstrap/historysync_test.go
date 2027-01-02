@@ -36,6 +36,7 @@ import (
 	enrollmentrepo "winterflow/internal/infra/db/repository/enrollment"
 	historysyncrepo "winterflow/internal/infra/db/repository/historysync"
 	metricrepo "winterflow/internal/infra/db/repository/metric"
+	serverrepo "winterflow/internal/infra/db/repository/server"
 	dockercompose "winterflow/internal/infra/orchestrator/docker_compose"
 	"winterflow/internal/infra/transport/bus"
 	"winterflow/internal/infra/transport/dispatch"
@@ -2369,5 +2370,33 @@ func TestUnknownAppAsksNoRunsAgain(t *testing.T) {
 	defer w.mu.Unlock()
 	if len(w.asked) != 1 || w.asked[0].Kind != command.HistoryMetrics {
 		t.Errorf("asked %+v, want the metrics once", w.asked)
+	}
+}
+
+// A server that left the cloud is asked nothing, whatever its agent still sends:
+// its history goes on without the cloud.
+func TestServerThatLeftIsNotAsked(t *testing.T) {
+	w := newHistoryWorld(t)
+	servers, err := serverrepo.New(w.cloud.Tx, w.cloud.Driver, w.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := w.process()
+	a.h.exists = serverExists(servers)
+	w.connect()
+	w.run(20)
+	if len(w.questions()) == 0 {
+		t.Fatal("it was never asked")
+	}
+	if first, err := servers.DisconnectServer(w.ctx, hsSrv); err != nil || !first {
+		t.Fatal(first, err)
+	}
+	asked := len(w.types)
+	w.disconnect()
+	w.run(10)
+	w.connect()
+	w.run(90)
+	if got := w.types[asked:]; len(got) != 0 {
+		t.Errorf("a server that left was sent %v", got)
 	}
 }

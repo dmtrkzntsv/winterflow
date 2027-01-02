@@ -533,3 +533,38 @@ func TestAlertsSyncSurvivesAnyReport(t *testing.T) {
 		})
 	}
 }
+
+// A server that left the cloud runs its own rules. What its agent still
+// reports, and the organization's changes, send it none, and its revision
+// raises nothing.
+func TestServerThatLeftGetsNoRules(t *testing.T) {
+	e := newAlertsEnv(t)
+	ctx := dbtest.Ctx(t)
+	r := e.rule(t, alert.Rule{TargetKind: alert.TargetServer, Metric: alert.MetricCPU, Threshold: 90})
+	e.forget()
+	rev := e.revision(t)
+	e.s.revision(ctx, alertsOther, rev-1)
+	e.wantSent(t, "before it left", alertsOther)
+	if first, err := e.servers.DisconnectServer(ctx, alertsOther); err != nil || !first {
+		t.Fatal(first, err)
+	}
+	if got := dbtest.QueryString(t, e.db, `SELECT CAST(count(*) AS TEXT) FROM server_features WHERE server_id = ? AND is_enabled`, alertsOther); got != "1" {
+		t.Fatalf("%s features: it would be left out for having none", got)
+	}
+	e.ahead += time.Hour
+	e.s.online(alertsOther)
+	e.s.heartbeat(alertsOther)
+	e.s.revision(ctx, alertsOther, 0)
+	e.s.revision(ctx, alertsOther, rev+50)
+	e.wantSent(t, "late reports")
+	if got := e.revision(t); got != rev {
+		t.Errorf("a late report moved the revision from %d to %d", rev, got)
+	}
+	if len(e.s.pushed) != 0 || len(e.s.pending) != 0 {
+		t.Errorf("kept: %v, %v", e.s.pushed, e.s.pending)
+	}
+	if err := e.rules.SaveOverride(ctx, alert.Override{RuleID: r.ID, ServerID: alertsSrv, Disabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	e.wantSent(t, "a change", alertsSrv)
+}

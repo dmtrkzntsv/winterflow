@@ -39,8 +39,12 @@ func (sqliteQuerier) PutFullerMetricSample(ctx context.Context, db backend.DBTX,
 	return sqlitegen.New(db).PutFullerMetricSample(ctx, p)
 }
 
-func (sqliteQuerier) ListServerMetricSamplesInRange(ctx context.Context, db backend.DBTX, p serverRangeParams) ([]sampleRow, error) {
-	return sqlitegen.New(db).ListServerMetricSamplesInRange(ctx, p)
+func (sqliteQuerier) ListTargetMetricSamplesInRange(ctx context.Context, db backend.DBTX, p targetRangeParams) ([]sampleRow, error) {
+	return sqlitegen.New(db).ListTargetMetricSamplesInRange(ctx, p)
+}
+
+func (sqliteQuerier) ListServerMetricHistory(ctx context.Context, db backend.DBTX, p historyParams) ([]sampleRow, error) {
+	return sqlitegen.New(db).ListServerMetricHistory(ctx, p)
 }
 
 func (sqliteQuerier) ListServerMetricSampleCounts(ctx context.Context, db backend.DBTX, p countParams) ([]countRow, error) {
@@ -53,4 +57,8 @@ func (sqliteQuerier) LockServerForRuns(ctx context.Context, db backend.DBTX, ser
 
 func (sqliteQuerier) LockAppsForSamples(ctx context.Context, db backend.DBTX, serverID string) ([]string, error) {
 	return sqlitegen.New(db).LockAppsForSamples(ctx, serverID)
+}
+
+func (sqliteQuerier) ListLiveMetricSamplesInRange(ctx context.Context, db backend.DBTX, p liveParams) ([]sampleRow, error) {
+	return sqlitegen.New(db).ListLiveMetricSamplesInRange(ctx, p)
 }

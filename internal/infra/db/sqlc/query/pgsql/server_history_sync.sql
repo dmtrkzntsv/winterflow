@@ -1,7 +1,7 @@
 -- server_history_sync: how far each server's history is complete here.
 
 -- name: GetServerHistorySync :one
-SELECT s.created_at, h.metrics_synced_at, h.runs_synced_at
+SELECT s.created_at, h.metrics_synced_at, h.runs_synced_at, h.day_asked_at
 FROM servers AS s
 LEFT JOIN server_history_sync AS h ON h.server_id = s.server_id
 WHERE s.server_id = sqlc.arg(server_id);
@@ -20,3 +20,9 @@ INSERT INTO server_history_sync (server_id, runs_synced_at)
 SELECT s.server_id, sqlc.arg(synced_at)::bigint FROM servers AS s WHERE s.server_id = sqlc.arg(server_id)
 ON CONFLICT (server_id) DO UPDATE SET runs_synced_at = EXCLUDED.runs_synced_at
 WHERE server_history_sync.runs_synced_at IS NULL OR server_history_sync.runs_synced_at < EXCLUDED.runs_synced_at;
+
+-- name: AdvanceDayAsked :exec
+INSERT INTO server_history_sync (server_id, day_asked_at)
+SELECT s.server_id, sqlc.arg(synced_at)::bigint FROM servers AS s WHERE s.server_id = sqlc.arg(server_id)
+ON CONFLICT (server_id) DO UPDATE SET day_asked_at = EXCLUDED.day_asked_at
+WHERE server_history_sync.day_asked_at IS NULL OR server_history_sync.day_asked_at < EXCLUDED.day_asked_at;

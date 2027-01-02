@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 
 	"winterflow/internal/infra/db/sqlite"
@@ -97,7 +98,7 @@ func adopt(ctx context.Context, path string, o Options, copied bool) error {
 	}
 	fromInfo, err := os.Stat(from)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return remove(moving(from))
 	}
 	if err != nil {
 		return err
@@ -133,7 +134,7 @@ func adopt(ctx context.Context, path string, o Options, copied bool) error {
 
 	// It is in the way of nothing, so the next start may try again.
 	leftOver := func() error {
-		if err := setAside(from, from+".adopted"); err != nil {
+		if _, err := setAside(from, from+".adopted"); err != nil {
 			o.Log.Warn("The local UI's earlier database, which was taken over, can't be renamed.", "file", from, "error", err)
 		}
 		return nil
@@ -147,7 +148,7 @@ func adopt(ctx context.Context, path string, o Options, copied bool) error {
 		if !o.AutoRestore {
 			return damagedError(from, err)
 		}
-		to, merr := setAsideBroken(from)
+		to, merr := setAsideAs(from, automatic)
 		if merr != nil {
 			return merr
 		}
@@ -214,7 +215,7 @@ func adopt(ctx context.Context, path string, o Options, copied bool) error {
 		return err
 	}
 	if has {
-		err = setAside(path, path+".before-connect")
+		_, err = setAside(path, path+".before-connect")
 	}
 	if err == nil && (has || goingOn) {
 		err = removeEmptyCopies(ctx, path)
@@ -235,8 +236,13 @@ func adopt(ctx context.Context, path string, o Options, copied bool) error {
 // from, whatever the copies hold. One that has this server's account was made
 // after an adoption, so the database was lost later and is to be restored.
 func interrupted(ctx context.Context, path, from, serverID string) (bool, error) {
-	if aside, err := exists(path + ".before-connect"); err != nil || !aside {
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
 		return false, err
+	}
+	made := regexp.MustCompile(`^` + regexp.QuoteMeta(filepath.Base(path)) + `\.before-connect(-[0-9]+)?$`)
+	if !slices.ContainsFunc(entries, func(e os.DirEntry) bool { return made.MatchString(e.Name()) }) {
+		return false, nil
 	}
 	found, err := look(ctx, from, path)
 	if sqlite.Corrupt(err) {

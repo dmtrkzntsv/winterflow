@@ -2,6 +2,7 @@ package metric
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -41,7 +42,7 @@ func count(t *testing.T, d *db.DB, where string, args ...any) string {
 
 func mustInsert(t *testing.T, ctx context.Context, r *Repo, serverID string, at time.Time, server metrics.Values, apps map[string]metrics.Values) {
 	t.Helper()
-	if err := r.InsertSample(ctx, serverID, at, server, apps); err != nil {
+	if _, err := r.InsertSample(ctx, serverID, at, server, apps); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -222,5 +223,45 @@ func TestTier1RangeReturnsAllTargets(t *testing.T) {
 		if got[i].ServerID != w.server || got[i].AppID != w.app || got[i].Data["cpu"] != w.cpu {
 			t.Errorf("row %d = %+v, want %+v", i, got[i], w)
 		}
+	}
+}
+
+// The apps whose values were left out are named, but not one that had none.
+func TestInsertSampleNamesUnknownApps(t *testing.T) {
+	repo, _ := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	got, err := repo.InsertSample(ctx, srv1, t0, metrics.Values{"cpu": 1},
+		map[string]metrics.Values{appA: {"cpu": 1}, appGone: {"cpu": 1}, dbtest.ID(77): {}})
+	if err != nil || !reflect.DeepEqual(got, []string{appGone}) {
+		t.Errorf("unknown = %v, %v", got, err)
+	}
+	if got, err := repo.InsertSample(ctx, srv1, t0, metrics.Values{"cpu": 1}, map[string]metrics.Values{appA: {"cpu": 1}}); err != nil || got != nil {
+		t.Errorf("unknown = %v, %v, want none", got, err)
+	}
+}
+
+// What came in as history is not among the live minutes; a live one that
+// history brings again stays there.
+func TestTier1RangeLeavesOutHistory(t *testing.T) {
+	repo, _ := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	at(repo, t0.Add(40*time.Minute))
+	mustInsert(t, ctx, repo, srv1, t0, metrics.Values{"cpu": 1}, nil)
+	rows := []metrics.ImportRow{}
+	for i := range 3 {
+		rows = append(rows, metrics.ImportRow{Tier: metrics.Tier1, Start: t0.Add(time.Duration(i) * time.Minute), Samples: 1, Data: []byte(`{"cpu":2}`)})
+	}
+	if _, err := repo.ImportSamples(ctx, srv1, rows); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.Tier1Range(ctx, t0.Add(-time.Hour), t0.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !got[0].Start.Equal(t0) || got[0].Data["cpu"] != 1 {
+		t.Errorf("live minutes = %+v", got)
+	}
+	if all, err := repo.Series(ctx, srv1, "", metrics.Tier1, t0); err != nil || len(all) != 3 {
+		t.Errorf("stored minutes = %+v, %v", all, err)
 	}
 }

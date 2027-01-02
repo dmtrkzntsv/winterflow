@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,8 +19,19 @@ import (
 // ErrNoCopy: no copy can take the database's place.
 var ErrNoCopy = errors.New("there is no copy that can be used")
 
-// keptBroken is how many damaged databases are kept.
-const keptBroken = 2
+// kind is who decided a restore. Each has names of its own, so that a start
+// that finishes one still knows.
+type kind struct {
+	ready string // what the prepared database is called
+	aside string // what the one that was there is called, before the time
+	keep  int    // how many of these are kept, 0 for all
+}
+
+var (
+	automatic = kind{ready: ".restore", aside: ".broken-", keep: 2}
+	// Somebody may have replaced a sound one, so nothing of it is ever deleted.
+	byHand = kind{ready: ".restore-by-hand", aside: ".replaced-"}
+)
 
 // checkCopy is a variable for the tests, which have no bad disk.
 var checkCopy = sqlite.Check
@@ -27,7 +39,12 @@ var checkCopy = sqlite.Check
 // errUnfit: this copy can't be used, an older one may.
 var errUnfit = errors.New("this copy can't be used")
 
-// Restore puts the newest sound copy in the place of the database at path,
+// Restore is for somebody who decided it: what was there is kept for good.
+func Restore(ctx context.Context, path string, accept func(CopyInfo, *sql.DB) error, clean func(*sql.DB) error) (CopyInfo, error) {
+	return restore(ctx, path, byHand, accept, clean)
+}
+
+// restore puts the newest sound copy in the place of the database at path,
 // which nobody may have open, and sets that one aside. accept may refuse a
 // copy, and the one before it is tried; clean changes what is put in place.
 // Nobody stays signed in: the copy's credentialTables are always emptied. Both
@@ -35,8 +52,9 @@ var errUnfit = errors.New("this copy can't be used")
 // no good; one that the disk can't read may be read another time.
 //
 // Once the prepared file has its name the restore is decided: a crash or an
-// error after that is made up for by the next Open.
-func Restore(ctx context.Context, path string, accept func(*sql.DB) error, clean func(*sql.DB) error) (CopyInfo, error) {
+// error after that is made up for by the next Open. The copy is then answered
+// with the error.
+func restore(ctx context.Context, path string, k kind, accept func(CopyInfo, *sql.DB) error, clean func(*sql.DB) error) (CopyInfo, error) {
 	path, err := resolve(path)
 	if err != nil {
 		return CopyInfo{}, err
@@ -45,9 +63,12 @@ func Restore(ctx context.Context, path string, accept func(*sql.DB) error, clean
 	all, lookErr := copies(path)
 	var why []error
 	for _, c := range all {
-		file, err := prepare(ctx, path, c.Path, accept, clean)
+		for _, err := range why {
+			c.Skipped = append(c.Skipped, err.Error())
+		}
+		file, err := prepare(ctx, path, c, accept, clean)
 		if errors.Is(err, errUnfit) || sqlite.Corrupt(err) {
-			err = fmt.Errorf("%s: %w", c.Path, err)
+			err = &fileError{text: c.Path + ": " + strings.TrimPrefix(err.Error(), errUnfit.Error()+": "), kinds: []error{err}}
 			why = append(why, err)
 			if sqlite.Unreadable(err) {
 				lookErr = errors.Join(lookErr, err)
@@ -57,15 +78,16 @@ func Restore(ctx context.Context, path string, accept func(*sql.DB) error, clean
 		if err != nil {
 			return CopyInfo{}, err
 		}
-		if err := os.Rename(file, prepared(path)); err != nil {
+		if err := os.Rename(file, path+k.ready); err != nil {
 			_ = remove(file)
 			return CopyInfo{}, err
 		}
 		did("prepared")
 		if err := syncDir(filepath.Dir(path)); err != nil {
-			return CopyInfo{}, err
+			return c, err
 		}
-		return c, finish(path)
+		_, err = finish(path)
+		return c, err
 	}
 	if lookErr != nil {
 		return CopyInfo{}, cantRead(lookErr)
@@ -82,10 +104,9 @@ func cantRead(err error) error {
 	return fmt.Errorf("The copies of the database can't be read: %v. If this stays, move that copy to another folder and it starts without it.", err)
 }
 
-func prepared(path string) string { return path + ".restore" }
-
 // prepare writes what the copy becomes to a temporary file.
-func prepare(ctx context.Context, path, from string, accept, clean func(*sql.DB) error) (string, error) {
+func prepare(ctx context.Context, path string, c CopyInfo, accept func(CopyInfo, *sql.DB) error, clean func(*sql.DB) error) (string, error) {
+	from := c.Path
 	size, err := sizeOf(from)
 	if err == nil {
 		err = room(filepath.Dir(path), from, size)
@@ -110,7 +131,7 @@ func prepare(ctx context.Context, path, from string, accept, clean func(*sql.DB)
 		return "", fmt.Errorf("%w: it has no tables", errUnfit)
 	}
 	if accept != nil {
-		err := accept(src)
+		err := accept(c, src)
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
@@ -167,50 +188,113 @@ func dropCredentials(ctx context.Context, c *sql.DB) error {
 	return nil
 }
 
-// finish puts a prepared database in its place, if there is one. What is there
-// is damaged, or its owner gave it up, and may already have lost its -wal.
-func finish(path string) error {
-	if ready, err := exists(prepared(path)); err != nil || !ready {
-		return err
+// Finish puts a database in its place that an earlier restore prepared, and
+// reports whether there was one.
+func Finish(path string) (bool, error) {
+	path, err := resolve(path)
+	if err != nil {
+		return false, err
 	}
-	if has, err := exists(path); err != nil {
-		return err
-	} else if has {
-		if _, err := setAsideBroken(path); err != nil {
-			return err
-		}
-	}
-	return place(prepared(path), path)
+	return finish(path)
 }
 
-// setAsideBroken renames the database at path to .broken-<time>, which it
-// answers, and forgets all but the newest ones of these.
-func setAsideBroken(path string) (string, error) {
-	found, err := broken(path)
+// finish is Finish of a resolved path. What is there is damaged, or its owner
+// gave it up, and may already have lost its -wal.
+func finish(path string) (done bool, err error) {
+	if has, err := exists(path); err != nil {
+		return false, err
+	} else if !has { // whatever was set aside is whole
+		if err := remove(moving(path)); err != nil {
+			return false, err
+		}
+	}
+	for _, k := range []kind{automatic, byHand} {
+		if ready, err := exists(path + k.ready); err != nil {
+			return done, err
+		} else if !ready {
+			continue
+		}
+		if has, err := exists(path); err != nil {
+			return done, err
+		} else if has {
+			if _, err := setAsideAs(path, k); err != nil {
+				return done, err
+			}
+		}
+		if err := place(path+k.ready, path); err != nil {
+			return done, err
+		}
+		done = true
+	}
+	return done, nil
+}
+
+// File is a file with its size.
+type File struct {
+	Path string
+	Size uint64
+}
+
+// SetAside lists the files of the databases that were set aside from path, also
+// those whose database is gone.
+func SetAside(path string) ([]File, error) {
+	path, err := resolve(path)
+	if err != nil {
+		return nil, err
+	}
+	var out []File
+	for _, k := range []kind{byHand, automatic} {
+		times, err := asideAt(path, k)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, at := range times {
+			found, err := files(asideName(path, k, at))
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, found...)
+		}
+	}
+	return out, nil
+}
+
+// setAsideAs renames the database at path to a name of k with the time, which it
+// answers, and forgets the oldest of these when only some are kept.
+func setAsideAs(path string, k kind) (string, error) {
+	found, err := asideAt(path, k)
 	if err != nil {
 		return "", err
 	}
 	// Never below an earlier one: a clock may have been wrong.
 	at := time.Now().Unix()
 	if len(found) > 0 {
-		newest := found[0]
-		at = max(at, newest+1)
-		// A crash left this one without its database, which is the one at path.
-		if whole, err := exists(brokenName(path, newest)); err != nil {
+		at = max(at, found[0]+1)
+	}
+	to, err := setAside(path, asideName(path, k, at))
+	if err != nil {
+		return "", err
+	}
+	if k.keep == 0 {
+		return to, nil
+	}
+	if found, err = asideAt(path, k); err != nil {
+		return "", err
+	}
+	kept := 0
+	for _, old := range found {
+		name := asideName(path, k, old)
+		if whole, err := exists(name); err != nil {
 			return "", err
-		} else if !whole {
-			at = newest
+		} else if !whole { // somebody else's leftover
+			continue
 		}
-	}
-	to := brokenName(path, at)
-	if err := setAside(path, to); err != nil {
-		return "", err
-	}
-	if found, err = broken(path); err != nil {
-		return "", err
-	}
-	for _, old := range found[min(keptBroken, len(found)):] {
-		name := brokenName(path, old)
+		if kept++; kept <= k.keep {
+			continue
+		}
 		if err := errors.Join(removeSides(name), remove(name)); err != nil {
 			return "", err
 		}
@@ -218,18 +302,20 @@ func setAsideBroken(path string) (string, error) {
 	return to, nil
 }
 
-func brokenName(path string, at int64) string { return fmt.Sprintf("%s.broken-%d", path, at) }
+func asideName(path string, k kind, at int64) string {
+	return fmt.Sprintf("%s%s%d", path, k.aside, at)
+}
 
-// broken lists the times of the databases set aside, newest first, also of one
-// of which only a part was renamed.
-func broken(path string) ([]int64, error) {
+// asideAt lists the times of the databases set aside, newest first, also of one
+// of which only a -wal is left.
+func asideAt(path string, k kind) ([]int64, error) {
 	entries, err := os.ReadDir(filepath.Dir(path))
 	if err != nil {
 		return nil, err
 	}
 	var out []int64
 	for _, e := range entries {
-		rest, ok := strings.CutPrefix(e.Name(), filepath.Base(path)+".broken-")
+		rest, ok := strings.CutPrefix(e.Name(), filepath.Base(path)+k.aside)
 		if !ok {
 			continue
 		}

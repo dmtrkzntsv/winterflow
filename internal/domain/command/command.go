@@ -129,14 +129,15 @@ func (t Type) Detached() bool {
 // goroutine of its own: the detached ones, plus process.list, whose /proc
 // reads can block on a hung process, app.exec (resolves the container and
 // starts the process, bounded at 30 s), exec.stop (a helper container),
-// exec.history (reads every app's records), settings.save (applies the
+// exec.history (reads every app's records), history.list (reads the local
+// database, which another reader or writer may have), settings.save (applies the
 // settings, which can reload the ingress), tunnel.set (pulls an image and
 // starts the connector) and the recovery commands (wait up to 5 s for the key
 // file's lock, which the command line takes too). The gRPC agent runs every
 // request on its own goroutine already.
 func (t Type) OffBridge() bool {
 	return t.Detached() || t == TypeProcessList || t == TypeAppExec || t == TypeExecStop || t == TypeExecHistory ||
-		t == TypeSettingsSave || t == TypeTunnelSet || t == TypeRecoveryList || t == TypeRecoveryCreate || t == TypeRecoveryDelete
+		t == TypeHistoryList || t == TypeSettingsSave || t == TypeTunnelSet || t == TypeRecoveryList || t == TypeRecoveryCreate || t == TypeRecoveryDelete
 }
 
 // OutlivesStream reports whether the gRPC agent runs a command on its own

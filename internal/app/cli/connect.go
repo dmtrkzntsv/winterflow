@@ -19,6 +19,7 @@ import (
 	"winterflow/internal/app/agent/enroll"
 	"winterflow/internal/infra/appsfolder"
 	"winterflow/internal/infra/db"
+	"winterflow/internal/infra/db/localdb"
 	"winterflow/internal/infra/db/sqlite"
 	"winterflow/internal/infra/serverstate"
 	"winterflow/pkg/cert"
@@ -204,15 +205,32 @@ func (s *settings) restart() string {
 	return "restart Winterflow"
 }
 
-// stop is what ends the service, so that it lets go of its files.
-func (s *settings) stop() string {
+// service is the name of the systemd service with these settings, "" when it
+// isn't known.
+func (s *settings) service() string {
 	if s.installed {
-		return "stop the service (sudo systemctl stop winterflow)"
+		return "winterflow"
 	}
 	if own, _ := shipService(Winterflow); own != "" && samePath(s.path, own) {
-		return "stop the service (sudo systemctl stop " + shellWord(filepath.Base(filepath.Dir(own))) + ")"
+		return shellWord(filepath.Base(filepath.Dir(own)))
+	}
+	return ""
+}
+
+// stop is what ends the service, so that it lets go of its files.
+func (s *settings) stop() string {
+	if name := s.service(); name != "" {
+		return "stop the service (sudo systemctl stop " + name + ")"
 	}
 	return "stop it"
+}
+
+// start is what begins it again.
+func (s *settings) start() string {
+	if name := s.service(); name != "" {
+		return "start the service (sudo systemctl start " + name + ")"
+	}
+	return "start Winterflow"
 }
 
 // lockChange keeps other commands from connecting or disconnecting the server
@@ -340,6 +358,11 @@ func (s *settings) prepare(cmd *enroll.Command, stderr io.Writer) (release func(
 		if cmd.Database = config.NewServerConfig(mode).DatabasePath(); cmd.Database == "" {
 			return release, fmt.Errorf("DATABASE_URL in %s doesn't name a file, so --new-owner can't tell which database to remove.", s.path)
 		}
+		if cmd.Connected && !strings.HasPrefix(s.env[databaseName], sqlite.Scheme) {
+			if err := s.checkOwnDatabase(cmd.Database); err != nil {
+				return release, err
+			}
+		}
 	}
 	// A code can be claimed only once, so find out now.
 	lines := s.missing(cmd.URL)
@@ -358,6 +381,21 @@ func (s *settings) prepare(cmd *enroll.Command, stderr io.Writer) (release func(
 		return release, err
 	}
 	return held, nil
+}
+
+// checkOwnDatabase refuses to remove the file with the default name when it is a
+// standalone's, which early releases could put beside a connected server.
+func (s *settings) checkOwnDatabase(path string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	foreign, err := localdb.Foreign(ctx, path)
+	if err != nil {
+		return fmt.Errorf("Whose database %s is can't be checked, so nothing was changed: %w.%s", path, err, sudoHint(err))
+	}
+	if foreign {
+		return fmt.Errorf("%s is the database of another Winterflow on this machine, a standalone with its own accounts. Nothing was changed. Name this server's own database in %s with a line DATABASE_URL=sqlite:// and the file's full path, then run this again. If that file is to be removed, name it there.", path, s.path)
+	}
+	return nil
 }
 
 func (s *settings) unset(name string) error {

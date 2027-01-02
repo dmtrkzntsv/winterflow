@@ -270,7 +270,10 @@ func TestConnectedNeverClaimable(t *testing.T) {
 		},
 		"old tokens": func(string) { old = oldTokens(t) },
 		// Somebody could sign in to it with the password tried below.
-		"a former standalone's database": func(string) { old = formerStandalone(t, database()) },
+		"a former standalone's database": func(string) {
+			old = formerStandalone(t, database())
+			t.Setenv("DATABASE_URL", "sqlite://"+database()) // as connect writes it
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			old = nil

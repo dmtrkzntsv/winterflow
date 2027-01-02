@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -664,6 +665,39 @@ func TestConsoleHasTheCloudsAlertRules(t *testing.T) {
 	}
 }
 
+// After its database was closed and opened again, the local UI raises and ends
+// alerts in the open one.
+func TestConsoleAlertsAfterARetry(t *testing.T) {
+	e := newConsoleEnv(t, map[string]string{"WEB_PORT": "0"})
+	rule := command.AlertRuleCopy{ID: "00000000-0000-7000-8000-000000000051", TargetKind: alert.TargetServer, Metric: alert.MetricCPU,
+		Threshold: 90, DurationMinutes: 1, Enabled: true, CreatedAt: time.Now()}
+	if _, err := e.rt.AlertRules.Apply(command.AlertsSyncRequest{Revision: 1, ServerID: "srv-1", Rules: []command.AlertRuleCopy{rule}}); err != nil {
+		t.Fatal(err)
+	}
+	e.start()
+	start := time.Now().Add(2 * time.Minute) // after the samples of this machine, which the agent reports too
+	for i, cpu := range []int{97, 1, 97} {
+		e.waitFor("the database", func() bool { return e.current() != nil })
+		a := e.current()
+		payload := fmt.Sprintf(`{"ts":%d,"server":{"cpu":%d}}`, start.Add(time.Duration(i)*time.Minute).Unix(), cpu)
+		if err := e.ui.event(bus.EventServerMetrics, []byte(payload)); err != nil {
+			t.Fatal(err)
+		}
+		org, err := a.deps.AlertRepository.ServerOrgID(e.ctx, "srv-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.waitFor(fmt.Sprintf("the alert at %d%%", cpu), func() bool {
+			active, err := a.deps.AlertRepository.ListActive(e.ctx, org)
+			firing := slices.ContainsFunc(active, func(a alert.Active) bool { return a.RuleID == rule.ID }) // not a settings problem
+			return err == nil && firing == (cpu > 90)
+		})
+		guard.Go(a.ctx, func() { panic("bug") })
+		<-a.deps.Console.Closed
+		e.waitFor("a new database", func() bool { b := e.current(); return b != nil && b != a })
+	}
+}
+
 // sample has the agent report one minute, and answers whether the database has
 // one.
 func (e *consoleEnv) sample() bool {
@@ -720,11 +754,15 @@ func (e *consoleEnv) recordsUntil(problem string, repair func()) {
 	e.start()
 	e.waitFor("the problem", func() bool { return strings.Contains(e.problem("console.running"), problem) })
 	e.waitFor("a sample in the database", e.sample)
+	e.answersHistory()
 	a := e.current()
 	repair()
 	e.waitFor("the local UI", func() bool { return e.info().Enabled })
 	if e.current() != a {
 		e.t.Error("the database was opened again")
+	}
+	if out, refusal := e.history(); refusal != "" || len(out.Rows) == 0 {
+		e.t.Errorf("history = %+v, %q", out, refusal)
 	}
 }
 

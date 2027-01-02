@@ -22,3 +22,7 @@ func (sqliteQuerier) AdvanceMetricsSync(ctx context.Context, db backend.DBTX, p 
 func (sqliteQuerier) AdvanceRunsSync(ctx context.Context, db backend.DBTX, p runsParams) error {
 	return sqlitegen.New(db).AdvanceRunsSync(ctx, p)
 }
+
+func (sqliteQuerier) AdvanceDayAsked(ctx context.Context, db backend.DBTX, p dayParams) error {
+	return sqlitegen.New(db).AdvanceDayAsked(ctx, p)
+}

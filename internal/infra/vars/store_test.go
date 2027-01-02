@@ -163,3 +163,37 @@ func TestStoreReadReportsAFailure(t *testing.T) {
 		t.Errorf("put right: %+v, %v", got, err)
 	}
 }
+
+// ReadFile is for who must tell no snapshot from one that can't be read, and
+// reads what is there now, not what the store remembers.
+func TestReadFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "snapshot.json")
+	s := NewStore(dir)
+	if _, present, err := s.ReadFile(); present || err != nil {
+		t.Fatalf("without a file: %v, %v", present, err)
+	}
+	want := command.SyncVarsRequest{Revision: 3, ServerID: "srv-1", Org: []command.SharedVar{{Name: "A", Value: "x"}}}
+	if _, err := s.Apply(want); err != nil {
+		t.Fatal(err)
+	}
+	if got, present, err := s.ReadFile(); !present || err != nil || got.Revision != 3 || got.ServerID != "srv-1" || len(got.Org) != 1 {
+		t.Errorf("got %+v, %v, %v", got, present, err)
+	}
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, present, err := s.ReadFile(); !present || err == nil {
+		t.Errorf("an empty file: %v, %v", present, err)
+	}
+	// Its disk may not be mounted.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "away", "snapshot.json"), path); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.ReadFile(); err == nil {
+		t.Error("a link that leads nowhere reads as no snapshot")
+	}
+}

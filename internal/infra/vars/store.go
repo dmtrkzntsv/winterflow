@@ -95,6 +95,23 @@ func (s *Store) loadLocked() {
 	s.cur = snap
 }
 
+// ReadFile reads the snapshot from the disk, whatever is in memory. present is
+// false only when there is no file and nothing says that there should be one: a
+// server without a snapshot is not one whose variables were all deleted.
+func (s *Store) ReadFile() (snap command.SyncVarsRequest, present bool, err error) {
+	raw, err := os.ReadFile(s.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return snap, false, fsutil.Absent(s.path)
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &snap)
+	}
+	if err != nil {
+		return command.SyncVarsRequest{}, true, err
+	}
+	return snap, true, nil
+}
+
 // Apply stores snap unless it is older than the stored one, so a reconnect
 // sync racing a change push cannot roll values back. Each server id counts
 // its own revisions: one that was connected again starts over. It reports

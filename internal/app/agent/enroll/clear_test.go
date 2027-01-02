@@ -9,12 +9,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"winterflow/internal/infra/db/sqlite"
 	"winterflow/internal/infra/recoverykeys"
 	"winterflow/pkg/crypto/cryptotest"
 )
@@ -394,7 +396,10 @@ func TestNewOwnerLeavesNothing(t *testing.T) {
 	o := opts(srv.URL, dir, &bytes.Buffer{})
 	o.reenroll, o.newOwner, o.database = true, true, filepath.Join(dir, "winterflow.sqlite")
 	o.sleep = func(context.Context, time.Duration) {
-		if gone := missingOf(dir, history); len(gone) != 0 {
+		gone := missingOf(dir, history)
+		// Looking whether a program has a database open writes its -wal back.
+		gone = slices.DeleteFunc(gone, func(name string) bool { return strings.HasSuffix(name, "-wal") })
+		if len(gone) != 0 {
 			t.Errorf("removed before the code was entered: %v", gone)
 		}
 	}
@@ -448,6 +453,37 @@ func TestNewOwnerChecksTheDatabase(t *testing.T) {
 			code, err := run(context.Background(), o)
 			if asked := atomic.LoadInt32(&s.starts) == 1; (code == ExitOK) != tt.ok || asked != tt.ok {
 				t.Errorf("code %d, asked for a code: %v, %v", code, asked, err)
+			}
+		})
+	}
+}
+
+// An older release that still runs takes no lock, and would go on writing to the
+// files that were removed.
+func TestNewOwnerNoticesAnOpenDatabase(t *testing.T) {
+	for _, name := range []string{"winterflow.sqlite", "console.sqlite"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			enrolled(t, dir)
+			open, err := sqlite.Open(t.Context(), sqlite.Scheme+filepath.Join(dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer open.Close()
+			if _, err := open.Exec(`CREATE TABLE t (x)`); err != nil {
+				t.Fatal(err)
+			}
+			s := &script{t: t, statuses: []string{"claimed"}}
+			srv := httptest.NewServer(s.handler())
+			defer srv.Close()
+			o := opts(srv.URL, dir, &bytes.Buffer{})
+			o.reenroll, o.newOwner, o.database = true, true, filepath.Join(dir, "winterflow.sqlite")
+			code, err := run(context.Background(), o)
+			if code != ExitError || err == nil || !strings.Contains(err.Error(), filepath.Join(dir, name)+" open") || atomic.LoadInt32(&s.starts) != 0 {
+				t.Errorf("code %d, %v, asked %d times for a code", code, err, atomic.LoadInt32(&s.starts))
+			}
+			if _, err := open.Exec(`INSERT INTO t VALUES (1)`); err != nil {
+				t.Errorf("the one that has it open: %v", err)
 			}
 		})
 	}

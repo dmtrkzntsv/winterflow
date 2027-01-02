@@ -71,9 +71,54 @@ func (q *Queries) InsertMetricSample(ctx context.Context, arg InsertMetricSample
 	return err
 }
 
+const listLiveMetricSamplesInRange = `-- name: ListLiveMetricSamplesInRange :many
+SELECT server_id, app_id, tier, bucket_start, samples, data, imported FROM metric_samples
+WHERE tier = $1 AND bucket_start >= $2 AND bucket_start < $3
+  AND NOT imported
+ORDER BY server_id ASC, app_id ASC, bucket_start ASC
+`
+
+type ListLiveMetricSamplesInRangeParams struct {
+	Tier     int64
+	FromTime types.DateTime
+	ToTime   types.DateTime
+}
+
+// Without what came in later, as a server's history.
+func (q *Queries) ListLiveMetricSamplesInRange(ctx context.Context, arg ListLiveMetricSamplesInRangeParams) ([]MetricSample, error) {
+	rows, err := q.db.QueryContext(ctx, listLiveMetricSamplesInRange, arg.Tier, arg.FromTime, arg.ToTime)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MetricSample{}
+	for rows.Next() {
+		var i MetricSample
+		if err := rows.Scan(
+			&i.ServerID,
+			&i.AppID,
+			&i.Tier,
+			&i.BucketStart,
+			&i.Samples,
+			&i.Data,
+			&i.Imported,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMetricSamples = `-- name: ListMetricSamples :many
 
-SELECT server_id, app_id, tier, bucket_start, samples, data FROM metric_samples
+SELECT server_id, app_id, tier, bucket_start, samples, data, imported FROM metric_samples
 WHERE metric_samples.server_id = $1 AND metric_samples.app_id = $2 AND tier = $3
   AND bucket_start >= $4
   AND metric_samples.app_id NOT IN (
@@ -111,6 +156,7 @@ func (q *Queries) ListMetricSamples(ctx context.Context, arg ListMetricSamplesPa
 			&i.BucketStart,
 			&i.Samples,
 			&i.Data,
+			&i.Imported,
 		); err != nil {
 			return nil, err
 		}
@@ -126,7 +172,7 @@ func (q *Queries) ListMetricSamples(ctx context.Context, arg ListMetricSamplesPa
 }
 
 const listMetricSamplesInRange = `-- name: ListMetricSamplesInRange :many
-SELECT server_id, app_id, tier, bucket_start, samples, data FROM metric_samples
+SELECT server_id, app_id, tier, bucket_start, samples, data, imported FROM metric_samples
 WHERE tier = $1 AND bucket_start >= $2 AND bucket_start < $3
 ORDER BY server_id ASC, app_id ASC, bucket_start ASC
 `
@@ -153,6 +199,7 @@ func (q *Queries) ListMetricSamplesInRange(ctx context.Context, arg ListMetricSa
 			&i.BucketStart,
 			&i.Samples,
 			&i.Data,
+			&i.Imported,
 		); err != nil {
 			return nil, err
 		}
@@ -168,7 +215,7 @@ func (q *Queries) ListMetricSamplesInRange(ctx context.Context, arg ListMetricSa
 }
 
 const listServerAppMetricSamples = `-- name: ListServerAppMetricSamples :many
-SELECT server_id, app_id, tier, bucket_start, samples, data FROM metric_samples
+SELECT server_id, app_id, tier, bucket_start, samples, data, imported FROM metric_samples
 WHERE metric_samples.server_id = $1 AND metric_samples.app_id <> '' AND tier = $2
   AND bucket_start >= $3
   AND metric_samples.app_id NOT IN (
@@ -198,6 +245,72 @@ func (q *Queries) ListServerAppMetricSamples(ctx context.Context, arg ListServer
 			&i.BucketStart,
 			&i.Samples,
 			&i.Data,
+			&i.Imported,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listServerMetricHistory = `-- name: ListServerMetricHistory :many
+SELECT server_id, app_id, tier, bucket_start, samples, data, imported FROM metric_samples
+WHERE metric_samples.server_id = $1 AND tier = $2
+  AND bucket_start >= $3 AND bucket_start < $4
+  AND (bucket_start > $5
+       OR (bucket_start = $5 AND metric_samples.app_id > $6))
+  AND (metric_samples.app_id = '' OR EXISTS (
+    SELECT 1 FROM apps AS a
+    WHERE a.app_id::text = metric_samples.app_id AND a.server_id = metric_samples.server_id AND a.missing_since IS NULL))
+ORDER BY bucket_start ASC, metric_samples.app_id ASC
+LIMIT $7::bigint
+`
+
+type ListServerMetricHistoryParams struct {
+	ServerID  string
+	Tier      int64
+	FromTime  types.DateTime
+	ToTime    types.DateTime
+	AfterTime types.DateTime
+	AfterApp  string
+	RowLimit  int64
+}
+
+// One server's rows of a tier by time and app, after (after_time, after_app).
+// Only of apps the server has: its API would wait for any other's list entry
+// for ever. One its agent no longer reports (apps.missing_since) is none.
+func (q *Queries) ListServerMetricHistory(ctx context.Context, arg ListServerMetricHistoryParams) ([]MetricSample, error) {
+	rows, err := q.db.QueryContext(ctx, listServerMetricHistory,
+		arg.ServerID,
+		arg.Tier,
+		arg.FromTime,
+		arg.ToTime,
+		arg.AfterTime,
+		arg.AfterApp,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MetricSample{}
+	for rows.Next() {
+		var i MetricSample
+		if err := rows.Scan(
+			&i.ServerID,
+			&i.AppID,
+			&i.Tier,
+			&i.BucketStart,
+			&i.Samples,
+			&i.Data,
+			&i.Imported,
 		); err != nil {
 			return nil, err
 		}
@@ -259,23 +372,26 @@ func (q *Queries) ListServerMetricSampleCounts(ctx context.Context, arg ListServ
 	return items, nil
 }
 
-const listServerMetricSamplesInRange = `-- name: ListServerMetricSamplesInRange :many
-SELECT server_id, app_id, tier, bucket_start, samples, data FROM metric_samples
-WHERE server_id = $1 AND tier = $2
-  AND bucket_start >= $3 AND bucket_start < $4
-ORDER BY app_id ASC, bucket_start ASC
+const listTargetMetricSamplesInRange = `-- name: ListTargetMetricSamplesInRange :many
+SELECT server_id, app_id, tier, bucket_start, samples, data, imported FROM metric_samples
+WHERE server_id = $1 AND app_id = $2 AND tier = $3
+  AND bucket_start >= $4 AND bucket_start < $5
+ORDER BY bucket_start ASC
 `
 
-type ListServerMetricSamplesInRangeParams struct {
+type ListTargetMetricSamplesInRangeParams struct {
 	ServerID string
+	AppID    string
 	Tier     int64
 	FromTime types.DateTime
 	ToTime   types.DateTime
 }
 
-func (q *Queries) ListServerMetricSamplesInRange(ctx context.Context, arg ListServerMetricSamplesInRangeParams) ([]MetricSample, error) {
-	rows, err := q.db.QueryContext(ctx, listServerMetricSamplesInRange,
+// The rows of a server (”) or of one of its apps, also of a missing one.
+func (q *Queries) ListTargetMetricSamplesInRange(ctx context.Context, arg ListTargetMetricSamplesInRangeParams) ([]MetricSample, error) {
+	rows, err := q.db.QueryContext(ctx, listTargetMetricSamplesInRange,
 		arg.ServerID,
+		arg.AppID,
 		arg.Tier,
 		arg.FromTime,
 		arg.ToTime,
@@ -294,6 +410,7 @@ func (q *Queries) ListServerMetricSamplesInRange(ctx context.Context, arg ListSe
 			&i.BucketStart,
 			&i.Samples,
 			&i.Data,
+			&i.Imported,
 		); err != nil {
 			return nil, err
 		}
@@ -341,11 +458,12 @@ func (q *Queries) LockAppsForSamples(ctx context.Context, serverID string) ([]st
 }
 
 const putFullerMetricSample = `-- name: PutFullerMetricSample :execrows
-INSERT INTO metric_samples (server_id, app_id, tier, bucket_start, samples, data)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO metric_samples (server_id, app_id, tier, bucket_start, samples, data, imported)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT (server_id, app_id, tier, bucket_start) DO UPDATE
 SET samples = EXCLUDED.samples,
-    data = EXCLUDED.data
+    data = EXCLUDED.data,
+    imported = EXCLUDED.imported
 WHERE EXCLUDED.samples > metric_samples.samples
 `
 
@@ -356,6 +474,7 @@ type PutFullerMetricSampleParams struct {
 	BucketStart types.DateTime
 	Samples     int64
 	Data        string
+	Imported    bool
 }
 
 // A row that stands for more samples than the stored one replaces it.
@@ -367,6 +486,7 @@ func (q *Queries) PutFullerMetricSample(ctx context.Context, arg PutFullerMetric
 		arg.BucketStart,
 		arg.Samples,
 		arg.Data,
+		arg.Imported,
 	)
 	if err != nil {
 		return 0, err

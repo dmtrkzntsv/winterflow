@@ -19,9 +19,9 @@ type ImportRow struct {
 	Data    json.RawMessage
 }
 
-// maxImportData bounds one row's data. A row of a server with every sensor
-// has a few kilobytes.
-const maxImportData = 64 << 10
+// MaxImportData bounds one row's data, where it is offered and where it is
+// stored. A row of a server with every sensor has a few kilobytes.
+const MaxImportData = 64 << 10
 
 // importMargin is how long before the end of its retention a row is no longer
 // taken, so that an import never writes a row that pruning, maybe in another
@@ -49,12 +49,18 @@ func (r ImportRow) Check(now time.Time) error {
 	case r.Samples < 1 || r.Samples > int(r.Tier):
 		// A count too high would win over every true one.
 		return errors.New("impossible number of samples")
-	case len(r.Data) > maxImportData:
+	}
+	return CheckData(r.Data)
+}
+
+// CheckData is the part of Check that is about the row's data.
+func CheckData(data json.RawMessage) error {
+	if len(data) > MaxImportData {
 		return errors.New("too large")
 	}
 	// A null would read as a 0 that nobody measured.
 	var v map[string]*float64
-	if !utf8.Valid(r.Data) || json.Unmarshal(r.Data, &v) != nil || len(v) == 0 {
+	if !utf8.Valid(data) || json.Unmarshal(data, &v) != nil || len(v) == 0 {
 		return errors.New("unreadable data")
 	}
 	fields := 0

@@ -170,22 +170,24 @@ func TestRestoreAsksAboutEachCopy(t *testing.T) {
 	path := withCopies(t, t.TempDir())
 	before := tree(t, filepath.Dir(path))
 	no := errors.New("this copy has no account")
-	if _, err := Restore(context.Background(), path, func(*sql.DB) error { return no }, nil); !errors.Is(err, ErrNoCopy) || !errors.Is(err, no) {
+	if _, err := Restore(context.Background(), path, func(CopyInfo, *sql.DB) error { return no }, nil); !errors.Is(err, ErrNoCopy) || !errors.Is(err, no) {
 		t.Fatalf("error %v", err)
 	}
 	if _, err := Restore(context.Background(), path, nil, func(*sql.DB) error { return no }); !errors.Is(err, no) {
 		t.Fatalf("error %v", err)
 	}
 	sameTree(t, before, tree(t, filepath.Dir(path)))
-	info, err := Restore(context.Background(), path, func(c *sql.DB) error {
+	var asked []string
+	info, err := Restore(context.Background(), path, func(i CopyInfo, c *sql.DB) error {
+		asked = append(asked, i.Path)
 		if samples(t, c, "old") == 0 {
 			return no
 		}
 		return nil
 	}, nil)
 	ok(t, err)
-	if info.Path != path+".copy-2" {
-		t.Errorf("took %s", info.Path)
+	if info.Path != path+".copy-2" || !slices.Equal(asked, []string{path + ".copy-1", path + ".copy-2"}) {
+		t.Errorf("asked about %v, took %s", asked, info.Path)
 	}
 }
 
@@ -318,21 +320,66 @@ func TestRestoreThroughALink(t *testing.T) {
 	noFile(t, filepath.Join(dir, "disk"))
 }
 
+// Of what the server set aside by itself two are kept, and of what somebody
+// replaced by hand all: it may be the only one with what came after the copy.
 func TestOnlyTwoBrokenOnesAreKept(t *testing.T) {
 	path := withCopies(t, t.TempDir())
+	populated(t, path, "original")
 	for range 4 {
 		_, err := Restore(context.Background(), path, nil, nil)
 		ok(t, err)
 	}
+	byHand := matching(t, path+".replaced-*")
+	if len(byHand) != 4 || reads(t, byHand[0], "original") != dataRows {
+		t.Errorf("set aside by hand: %v", byHand)
+	}
+	for range 4 {
+		_, err := restore(context.Background(), path, automatic, nil, nil)
+		ok(t, err)
+	}
 	if m := matching(t, path+".broken-*"); len(m) != 2 {
 		t.Errorf("set aside: %v", m)
+	}
+	if m := matching(t, path+".replaced-*"); len(m) != 4 {
+		t.Errorf("the automatic one left %v of those by hand", m)
+	}
+	files, err := SetAside(path)
+	ok(t, err)
+	if len(files) != 6 || files[0].Size == 0 {
+		t.Errorf("listed: %+v", files)
+	}
+}
+
+// What is wrong with the copies that were passed over is told with the copy.
+func TestRestoreSaysWhyItPassedCopiesOver(t *testing.T) {
+	path := withCopies(t, t.TempDir())
+	truncate(t, path+".copy-1")
+	_, err := Restore(context.Background(), path, func(c CopyInfo, _ *sql.DB) error {
+		if len(c.Skipped) != 1 || !strings.Contains(c.Skipped[0], path+".copy-1: ") {
+			t.Errorf("skipped %q", c.Skipped)
+		}
+		return nil
+	}, nil)
+	ok(t, err)
+}
+
+func TestFinish(t *testing.T) {
+	path := withCopies(t, t.TempDir())
+	if done, err := Finish(path); done || err != nil {
+		t.Errorf("nothing to finish: %v, %v", done, err)
+	}
+	for _, ready := range []string{".restore", ".restore-by-hand"} {
+		populated(t, path+ready, ready)
+		if done, err := Finish(path); !done || err != nil || reads(t, path, ready) != dataRows {
+			t.Errorf("%s: %v, %v", ready, done, err)
+		}
 	}
 }
 
 func TestRemoveLeavesNothing(t *testing.T) {
 	dir := t.TempDir()
 	path := withCopies(t, dir)
-	for _, name := range []string{"", ".copy-1", ".copy-2", ".restore", ".before-connect", ".broken", ".broken-17", ".broken-18", ".adopted", ".rehearsal", ".copied"} {
+	for _, name := range []string{"", ".copy-1", ".copy-2", ".restore", ".restore-by-hand", ".replaced-17", ".before-connect", ".before-connect-2", ".broken", ".broken-17", ".broken-18", ".adopted", ".adopted-2", ".setting-aside", ".rehearsal", ".copied"} {
 		for _, side := range []string{"", "-wal", "-shm", "-journal"} {
 			ok(t, os.WriteFile(path+name+side, []byte("x"), 0o600))
 		}
@@ -378,7 +425,7 @@ func TestDecidedRestoreIsFinished(t *testing.T) {
 				return
 			}
 			openedWith(t, path, Options{Log: dbtest.Log}, "new")
-			m := matching(t, path+".broken-*[0-9]")
+			m := matching(t, path+".replaced-*[0-9]")
 			if len(m) != 1 || reads(t, m[0], "now") != dataRows {
 				t.Errorf("set aside: %v, not whole", m)
 			}
@@ -465,4 +512,129 @@ func TestEveryCredentialTableIsKnown(t *testing.T) {
 	if seen < 12 {
 		t.Errorf("only %d tables were looked at", seen)
 	}
+}
+
+// Somebody deletes a database that was set aside, but not its -wal. The next
+// one must not be put beside that: SQLite would read the old -wal into it.
+func TestALeftoverNeverJoinsWhatIsSetAside(t *testing.T) {
+	leftovers := func(t *testing.T, pattern string) []string {
+		var left []string
+		for _, f := range matching(t, pattern) {
+			if strings.HasSuffix(f, "-wal") {
+				left = append(left, f)
+			} else {
+				ok(t, os.Remove(f))
+			}
+		}
+		if len(left) != 1 {
+			t.Fatalf("leftovers: %v", left)
+		}
+		return left
+	}
+	check := func(t *testing.T, pattern string, left []string) {
+		t.Helper()
+		var whole []string
+		for _, f := range matching(t, pattern) {
+			if !strings.HasSuffix(f, "-wal") {
+				whole = append(whole, f)
+			}
+		}
+		if len(whole) != 1 || reads(t, whole[0], "second") != dataRows || reads(t, whole[0], "first") != 0 {
+			t.Errorf("set aside: %v, not as it was", whole)
+		}
+		if !there(left[0]) {
+			t.Error("the leftover was deleted")
+		}
+	}
+	for name, k := range map[string]kind{"by hand": byHand, "automatic": automatic} {
+		t.Run(name, func(t *testing.T) {
+			path := withCopies(t, t.TempDir())
+			again := func(mark string, inWAL bool) {
+				makeDB(t, path, inWAL, func(c *sql.DB) { seed(t, c, recoveryProvider, mark) })
+				_, err := restore(context.Background(), path, k, nil, nil)
+				ok(t, err)
+			}
+			again("first", true)
+			left := leftovers(t, path+k.aside+"*")
+			files, err := SetAside(path)
+			ok(t, err)
+			if len(files) != 1 || files[0].Path != left[0] {
+				t.Errorf("listed: %+v", files)
+			}
+			ok(t, os.Remove(path))
+			again("second", false) // with its own -wal it would hide the mistake
+			check(t, path+k.aside+"*", left)
+		})
+	}
+	for _, suffix := range []string{".before-connect", ".adopted"} {
+		t.Run(suffix, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "x.sqlite")
+			again := func(mark string, inWAL bool) {
+				makeDB(t, path, inWAL, func(c *sql.DB) { seed(t, c, recoveryProvider, mark) })
+				_, err := setAside(path, path+suffix)
+				ok(t, err)
+			}
+			again("first", true)
+			left := leftovers(t, path+suffix+"*")
+			again("second", false) // with its own -wal it would hide the mistake
+			check(t, path+suffix+"*", left)
+		})
+	}
+}
+
+// A crash left a -wal under the new name, and then the database was used
+// again. That -wal is not what it has now.
+func TestSetAsideStartsAnewOnceTheDatabaseWasUsed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.sqlite")
+	populated(t, path, "x")
+	ok(t, os.WriteFile(path+".setting-aside", []byte("x.sqlite.replaced-17"), 0o600))
+	ok(t, os.WriteFile(path+".replaced-17-wal", []byte("old"), 0o600))
+	openedWith(t, path, connected(""), "x")
+	noFile(t, path+".setting-aside")
+	to, err := setAsideAs(path, byHand)
+	ok(t, err)
+	if to == path+".replaced-17" || !there(path+".replaced-17-wal") || reads(t, to, "x") != dataRows {
+		t.Errorf("set aside as %s", to)
+	}
+	noFile(t, path+".setting-aside")
+}
+
+// The database is in use as soon as it is open, also when its update fails.
+func TestSetAsideStartsAnewAfterAFailedUpdate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.sqlite")
+	oldSchema(t, path, "x")
+	c, err := sqlite.Open(context.Background(), sqlite.Scheme+path)
+	ok(t, err)
+	exec(t, c, `CREATE TRIGGER no BEFORE INSERT ON schema_migrations BEGIN SELECT RAISE(ABORT, 'no'); END`)
+	ok(t, c.Close())
+	ok(t, os.WriteFile(path+".setting-aside", []byte("x.sqlite.replaced-17"), 0o600))
+	if _, err := Open(context.Background(), path, connected("")); err == nil {
+		t.Fatal("it was updated")
+	}
+	noFile(t, path+".setting-aside")
+}
+
+func TestSoundCopy(t *testing.T) {
+	path := withCopies(t, t.TempDir())
+	want := func(when string, sound bool) {
+		t.Helper()
+		if got, err := SoundCopy(context.Background(), path); err != nil || got != sound {
+			t.Errorf("%s: %v, %v; want %v", when, got, err, sound)
+		}
+	}
+	want("both", true)
+	truncate(t, path+".copy-1")
+	want("only the older one", true)
+	good, err := os.ReadFile(path + ".copy-2")
+	ok(t, err)
+	truncate(t, path+".copy-2")
+	want("none", false)
+	// The answer is remembered for a file that stays as it is.
+	old := checkCopy
+	defer func() { checkCopy = old }()
+	checkCopy = func(context.Context, *sql.DB) error { t.Error("read again"); return nil }
+	want("none, again", false)
+	checkCopy = old
+	ok(t, os.WriteFile(path+".copy-1", good, 0o600))
+	want("one put back", true)
 }

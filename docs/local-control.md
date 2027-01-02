@@ -121,6 +121,18 @@ server is connected again. If the same app was changed on the other side while
 you were editing, your save is refused with "This app was changed meanwhile.
 Reload and try again." Nothing is overwritten.
 
+While the cloud can't be reached, the server goes on recording its charts and
+the commands that were run. When it is connected again, the cloud asks for what
+it missed, so the charts there have no gap and all commands are listed. This
+takes about a minute, and up to 20 minutes for the last of it. Alerts are not
+sent afterwards for what happened meanwhile. This works with `WEB_PORT=0` too.
+Two things to know:
+
+- The server's clock must be right. If it is more than 5 minutes off, the cloud
+  takes nothing until it is corrected.
+- Charts keep the last hour by the minute and older times in longer steps, in
+  the cloud and on the server alike.
+
 ## Alerts
 
 The server checks your organization's alert rules itself and lists its alerts
@@ -151,7 +163,9 @@ line it uses the file in the data folder.
 Winterflow makes a copy beside it every day and before an update changes the
 database. It keeps the newest two, `.copy-1` and `.copy-2`, and skips a copy
 when the disk has no room for it; the log says so. They protect you from a
-damaged file, not from a broken disk.
+damaged file, not from a broken disk. A connected server takes one by itself
+when the file is damaged. On a server that isn't connected you do it, see
+[database.md](database.md).
 
 The `console.sqlite` of an older release is taken over once.
 
@@ -242,6 +256,11 @@ They are listed in Settings → Server → Agent and in the log.
   meanwhile.
 - **Opening the database with another program fails ("database is locked")**:
   the running service holds it. Stop the service first.
+- **"... is the database of another Winterflow on this machine"**: early
+  installers could put a standalone beside a connected server, in the same
+  folders. The connected one leaves the standalone's database alone, so it has
+  no local UI. Remove one of the two, or give the connected one a file of its
+  own with a `DATABASE_URL=sqlite://<full path>` line in its settings.
 - **"Winterflow is running on this server"** when you connect a server or use
   `--new-owner`: stop the service, run the command again, and start the service
   when it has finished.

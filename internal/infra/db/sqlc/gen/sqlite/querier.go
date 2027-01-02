@@ -14,6 +14,7 @@ type Querier interface {
 	// AcquireCloudflareLease sets next_at too: a bump during the pass sets it
 	// back to NULL, which is how the pass's end sees it.
 	AcquireCloudflareLease(ctx context.Context, arg AcquireCloudflareLeaseParams) error
+	AdvanceDayAsked(ctx context.Context, arg AdvanceDayAskedParams) error
 	// The times never go back, whichever process writes last. Nothing is stored
 	// for a server that is gone.
 	AdvanceMetricsSync(ctx context.Context, arg AdvanceMetricsSyncParams) error
@@ -379,6 +380,8 @@ type Querier interface {
 	// Live runs, from idx_command_runs_live (few rows, sorted here). An empty
 	// server or app id is no filter.
 	ListLiveCommandRuns(ctx context.Context, arg ListLiveCommandRunsParams) ([]CommandRun, error)
+	// Without what came in later, as a server's history.
+	ListLiveMetricSamplesInRange(ctx context.Context, arg ListLiveMetricSamplesInRangeParams) ([]MetricSample, error)
 	ListLiveTemplateInstances(ctx context.Context, orgID string) ([]TemplateInstance, error)
 	// The two series leave out an app its agent no longer reports
 	// (apps.missing_since); its samples are kept.
@@ -416,8 +419,14 @@ type Querier interface {
 	ListServerCloudflareHostnames(ctx context.Context, serverID string) ([]CloudflareHostname, error)
 	// The server_domains index (mirrors each agent's domain registrations).
 	ListServerDomains(ctx context.Context, serverID string) ([]ServerDomain, error)
+	// One server's ended runs by their end, app and run id, after the cursor, for
+	// its API. Only of apps the server has, as ListServerMetricHistory.
+	ListServerEndedCommandRuns(ctx context.Context, arg ListServerEndedCommandRunsParams) ([]CommandRun, error)
+	// One server's rows of a tier by time and app, after (after_time, after_app).
+	// Only of apps the server has: its API would wait for any other's list entry
+	// for ever. One its agent no longer reports (apps.missing_since) is none.
+	ListServerMetricHistory(ctx context.Context, arg ListServerMetricHistoryParams) ([]MetricSample, error)
 	ListServerMetricSampleCounts(ctx context.Context, arg ListServerMetricSampleCountsParams) ([]ListServerMetricSampleCountsRow, error)
-	ListServerMetricSamplesInRange(ctx context.Context, arg ListServerMetricSamplesInRangeParams) ([]MetricSample, error)
 	ListServerProblems(ctx context.Context, serverID string) ([]ServerProblem, error)
 	// The stored settings of the servers of the user's organizations.
 	ListServerSettingsByUser(ctx context.Context, userID string) ([]ListServerSettingsByUserRow, error)
@@ -429,6 +438,8 @@ type Querier interface {
 	ListServersByUser(ctx context.Context, userID string) ([]Server, error)
 	ListSharedCiphertextsForServer(ctx context.Context, serverID string) ([]ListSharedCiphertextsForServerRow, error)
 	ListTargetAlertOverrides(ctx context.Context, arg ListTargetAlertOverridesParams) ([]AlertOverride, error)
+	// The rows of a server ('') or of one of its apps, also of a missing one.
+	ListTargetMetricSamplesInRange(ctx context.Context, arg ListTargetMetricSamplesInRangeParams) ([]MetricSample, error)
 	// The names of the templates the org may read (the instance list shows
 	// them).
 	ListTemplateNames(ctx context.Context, orgID *string) ([]ListTemplateNamesRow, error)

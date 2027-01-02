@@ -400,6 +400,96 @@ func TestRestoredDatabaseTakesTheRulesAgain(t *testing.T) {
 	}
 }
 
+// jobs takes what would be sent.
+type jobs []alerting.Job
+
+func (j *jobs) Enqueue(job alerting.Job) bool {
+	*j = append(*j, job)
+	return true
+}
+
+// A restored copy is from before some alerts. One that was firing in it and still
+// is was announced then, and is not announced again.
+func TestRestoredDatabaseSendsNoOldAlert(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "winterflow.sqlite")
+	conn, err := db.Open(dbtest.Log, "sqlite://"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, org := dbtest.ID(1), dbtest.ID(2)
+	dbtest.SeedServer(t, conn, org, server)
+	start := time.Now().Add(-30 * time.Minute).Truncate(time.Minute)
+	evaluator := func(conn *db.DB, sent *jobs) (*alerting.Evaluator, *alertrepo.Repo) {
+		repo, err := alertrepo.New(conn.Tx, conn.Driver, dbtest.Log, util.GenerateID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := newEvaluator(t.Context(), alerting.Config{Store: repo, Queue: sent, Log: dbtest.Log})
+		return e, repo
+	}
+	var before, after jobs
+	e, repo := evaluator(conn, &before)
+	if _, err := repo.CreateRule(t.Context(), alert.Rule{OrgID: org, TargetKind: alert.TargetServer, Metric: alert.MetricCPU, Threshold: 90, DurationMinutes: 1, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	e.ObserveMetrics(t.Context(), server, start, metrics.Values{"cpu": 97}, nil)
+	if len(before) != 1 {
+		t.Fatalf("%d sent, want the alert", len(before))
+	}
+	if err := localdb.Copy(t.Context(), conn, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := localdb.Restore(t.Context(), path, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if conn, err = db.Open(dbtest.Log, "sqlite://"+path); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Shutdown() })
+	e, repo = evaluator(conn, &after)
+	e.ObserveMetrics(t.Context(), server, start.Add(10*time.Minute), metrics.Values{"cpu": 97}, nil)
+	active, err := repo.ListActive(t.Context(), org)
+	if err != nil || len(active) != 1 || len(after) != 0 {
+		t.Errorf("%d active, %v, sent again: %+v", len(active), err, after)
+	}
+}
+
+// Minutes that came in later say nothing of now: the rules start with those the
+// agent reported itself.
+func TestConsoleRulesStartWithoutImportedMinutes(t *testing.T) {
+	for name, imported := range map[string]bool{"imported": true, "live": false} {
+		t.Run(name, func(t *testing.T) {
+			in, _ := alertInput(t, dbtest.ID(1))
+			rule := ruleCopy(51, alert.TargetServer, alert.MetricCPU, 90)
+			rule.DurationMinutes = 5
+			sendRules(t, in, 1, rule)
+			c := startAlertConsole(t, in)
+			now := time.Now().UTC().Truncate(time.Minute)
+			for i := 1; i <= 4; i++ {
+				at := now.Add(-time.Duration(i) * time.Minute)
+				var err error
+				if imported {
+					_, err = c.MetricRepository.ImportSamples(t.Context(), in.ServerID, []metrics.ImportRow{{Tier: metrics.Tier1, Start: at, Samples: 1, Data: json.RawMessage(`{"cpu":97}`)}})
+				} else {
+					_, err = c.MetricRepository.InsertSample(t.Context(), in.ServerID, at, metrics.Values{"cpu": 97}, nil)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			c.stop()
+			c = startAlertConsole(t, in)
+			c.evaluate(t).ObserveMetrics(t.Context(), in.ServerID, now, metrics.Values{"cpu": 97}, nil)
+			if got := len(c.active(t)); (got == 0) != imported {
+				t.Errorf("%d active", got)
+			}
+		})
+	}
+}
+
 // An organization without rules wants none: not here, and not once the server is
 // a standalone, which gives every other one the defaults.
 func TestNoDefaultRulesEver(t *testing.T) {

@@ -310,7 +310,7 @@ func TestCancelledWhileAskingAboutACopy(t *testing.T) {
 	path := withCopies(t, t.TempDir())
 	ok(t, os.Remove(path+".copy-2"))
 	ctx, cancel := context.WithCancel(context.Background())
-	_, err := Restore(ctx, path, func(c *sql.DB) error { cancel(); return c.PingContext(ctx) }, nil)
+	_, err := Restore(ctx, path, func(_ CopyInfo, c *sql.DB) error { cancel(); return c.PingContext(ctx) }, nil)
 	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrNoCopy) {
 		t.Errorf("error %v", err)
 	}

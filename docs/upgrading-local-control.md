@@ -99,6 +99,20 @@ It changes nothing in these cases, and the message says what to do:
   not mounted.
 - **The service was not written by this installer**, for example with ship.
 
+## What changes on a standalone
+
+- **Its SQLite database is locked while Winterflow runs.** Other programs get
+  "database is locked", also a nightly `sqlite3 winterflow.sqlite .backup`. Back
+  up `winterflow.sqlite.copy-1` beside it instead, which Winterflow makes every
+  day.
+- **The database is checked at every start.** If it is damaged, Winterflow goes
+  on with it as before, but reports it in the Inbox and makes no copies of it.
+  If there is a good copy, the web UI stays off until you decide, and the log
+  names the command.
+- **Without its database** (missing, locked, a Postgres that is down) Winterflow
+  no longer ends. The apps, their ingress, backups and source updates go on, the
+  web UI stays off, the log says why, and it is tried again by itself.
+
 ## Going back
 
 ```sh

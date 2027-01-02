@@ -1,6 +1,7 @@
 package contract_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"sort"
@@ -420,6 +421,12 @@ func defaultScript(typ command.Type) script {
 		return func(json.RawMessage) reply {
 			return reply{Payload: command.ExecHistoryResponse{Runs: []command.Run{}, Live: []command.RunKey{}, Rev: command.RunsRev{Epoch: "fake-agent"}}}
 		}
+	case command.TypeHistoryList:
+		return func(raw json.RawMessage) reply {
+			now := time.Now().UnixMilli()
+			in := decode[command.HistoryRequest](raw)
+			return reply{Payload: command.HistoryResponse{Through: cmp.Or(in.Through, now-2*time.Minute.Milliseconds()), Now: now}}
+		}
 	case command.TypeTunnelSet:
 		return func(json.RawMessage) reply { return reply{Payload: command.TunnelSetResponse{}} }
 	case command.TypeRecoveryList:
@@ -511,7 +518,7 @@ func TestFakeAgentAnswersEveryCommandType(t *testing.T) {
 		command.TypeStorageList, command.TypeStorageTest, command.TypeStorageSave, command.TypeStorageDelete,
 		command.TypeBackupUpdate, command.TypeBackupPoints, command.TypeBackupRun, command.TypeBackupDeletePoint,
 		command.TypeBackupRestore, command.TypeStorageOrphans, command.TypeStorageDeleteOrphan,
-		command.TypeAppExec, command.TypeExecGet, command.TypeExecStop, command.TypeExecList, command.TypeExecHistory,
+		command.TypeAppExec, command.TypeExecGet, command.TypeExecStop, command.TypeExecList, command.TypeExecHistory, command.TypeHistoryList,
 		command.TypeSettingsGet, command.TypeSettingsSave, command.TypeTunnelSet,
 		command.TypeRecoveryList, command.TypeRecoveryCreate, command.TypeRecoveryDelete,
 	} {

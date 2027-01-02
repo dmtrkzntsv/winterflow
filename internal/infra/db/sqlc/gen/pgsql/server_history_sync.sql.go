@@ -11,6 +11,23 @@ import (
 	"winterflow/internal/infra/db/types"
 )
 
+const advanceDayAsked = `-- name: AdvanceDayAsked :exec
+INSERT INTO server_history_sync (server_id, day_asked_at)
+SELECT s.server_id, $1::bigint FROM servers AS s WHERE s.server_id = $2
+ON CONFLICT (server_id) DO UPDATE SET day_asked_at = EXCLUDED.day_asked_at
+WHERE server_history_sync.day_asked_at IS NULL OR server_history_sync.day_asked_at < EXCLUDED.day_asked_at
+`
+
+type AdvanceDayAskedParams struct {
+	SyncedAt int64
+	ServerID string
+}
+
+func (q *Queries) AdvanceDayAsked(ctx context.Context, arg AdvanceDayAskedParams) error {
+	_, err := q.db.ExecContext(ctx, advanceDayAsked, arg.SyncedAt, arg.ServerID)
+	return err
+}
+
 const advanceMetricsSync = `-- name: AdvanceMetricsSync :exec
 
 INSERT INTO server_history_sync (server_id, metrics_synced_at)
@@ -50,7 +67,7 @@ func (q *Queries) AdvanceRunsSync(ctx context.Context, arg AdvanceRunsSyncParams
 
 const getServerHistorySync = `-- name: GetServerHistorySync :one
 
-SELECT s.created_at, h.metrics_synced_at, h.runs_synced_at
+SELECT s.created_at, h.metrics_synced_at, h.runs_synced_at, h.day_asked_at
 FROM servers AS s
 LEFT JOIN server_history_sync AS h ON h.server_id = s.server_id
 WHERE s.server_id = $1
@@ -60,12 +77,18 @@ type GetServerHistorySyncRow struct {
 	CreatedAt       types.DateTime
 	MetricsSyncedAt *int64
 	RunsSyncedAt    *int64
+	DayAskedAt      *int64
 }
 
 // server_history_sync: how far each server's history is complete here.
 func (q *Queries) GetServerHistorySync(ctx context.Context, serverID string) (GetServerHistorySyncRow, error) {
 	row := q.db.QueryRowContext(ctx, getServerHistorySync, serverID)
 	var i GetServerHistorySyncRow
-	err := row.Scan(&i.CreatedAt, &i.MetricsSyncedAt, &i.RunsSyncedAt)
+	err := row.Scan(
+		&i.CreatedAt,
+		&i.MetricsSyncedAt,
+		&i.RunsSyncedAt,
+		&i.DayAskedAt,
+	)
 	return i, err
 }

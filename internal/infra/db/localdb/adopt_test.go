@@ -129,7 +129,7 @@ func TestAdoptedThenOlderReleaseThenAgain(t *testing.T) {
 	populated(t, from, "y")
 	openedWith(t, path, connected(from), "x")
 	noFile(t, from)
-	if n := reads(t, from+".adopted", "y"); n != dataRows {
+	if n := reads(t, from+".adopted-2", "y"); n != dataRows {
 		t.Errorf("the left-over was not kept: %d rows", n)
 	}
 }

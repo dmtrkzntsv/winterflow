@@ -50,7 +50,7 @@ func newKey(n int) command.RecoveryCreateRequest {
 func TestRecoveryCommands(t *testing.T) {
 	d, s, store, log := recoveryDispatcher(t)
 	first := recovery(d, command.TypeRecoveryList, command.RecoveryListRequest{})
-	if got := string(first.Payload); got != `{"keys":[],"console":{"enabled":false,"urls":[],"fingerprint":""}}` {
+	if got := string(first.Payload); got != `{"keys":[],"console":{"enabled":false,"urls":[],"fingerprint":"","command":""}}` {
 		t.Fatalf("before any key: %s", got)
 	}
 

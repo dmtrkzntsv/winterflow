@@ -68,6 +68,9 @@ UPDATE server_domains SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg
 -- name: RekeyServerFeaturesServer :exec
 UPDATE server_features SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);
 
+-- name: RekeyServerHistorySyncServer :exec
+UPDATE server_history_sync SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);
+
 -- name: RekeyServerIndexRevsServer :exec
 UPDATE server_index_revs SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);
 

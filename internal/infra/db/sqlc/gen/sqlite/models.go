@@ -254,6 +254,7 @@ type MetricSample struct {
 	BucketStart types.DateTime
 	Samples     int64
 	Data        string
+	Imported    bool
 }
 
 type NotificationChannel struct {
@@ -422,6 +423,13 @@ type ServerFeature struct {
 	ServerID  string
 	Name      string
 	IsEnabled bool
+}
+
+type ServerHistorySync struct {
+	ServerID        string
+	MetricsSyncedAt *int64
+	RunsSyncedAt    *int64
+	DayAskedAt      *int64
 }
 
 type ServerIndexRev struct {

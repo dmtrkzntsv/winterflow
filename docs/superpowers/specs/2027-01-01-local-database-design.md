@@ -64,6 +64,7 @@ Command `history.list` `{kind: "metrics"|"runs", since, not_before, through, cur
 - Several API processes may do the same; every write can be repeated.
 - An agent's clock more than 5 minutes off: nothing is imported, and it is logged.
 - The server offers only rows of apps it has. So one the API does not know waits for its app list: the time does not move, and it is tried again with the next list and hourly.
+- Known limit: an app that drops out of the server's list during an outage and comes back only later keeps that gap in the cloud, since it is left out of the answers meanwhile.
 - An API that stores no metrics asks for none. An older agent has no `history` and goes on as today. An older API goes on with `exec.history`, which stays.
 - **Runs.** The catch-up by revision over the 20 runs per app in files stays as it is, with live runs. With `history` the API also asks for the runs that ended since `runs_synced_at` (by `ended_at`, then app and run id; none that started before the enrollment) and stores them through the same `UpsertRuns`. An end that was seen is never replaced by `lost`, which is only a conclusion; the reverse replaces. That time only moves with a completed answer.
 

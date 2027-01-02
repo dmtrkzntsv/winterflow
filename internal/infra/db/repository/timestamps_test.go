@@ -219,7 +219,7 @@ func TestSQLiteTimestampsAreDateTimeText(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := metricSamples.InsertSample(ctx, srv.ID, at, metrics.Values{"cpu": 1}, nil); err != nil {
+	if _, err := metricSamples.InsertSample(ctx, srv.ID, at, metrics.Values{"cpu": 1}, nil); err != nil {
 		t.Fatal(err)
 	}
 

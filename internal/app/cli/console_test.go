@@ -699,11 +699,15 @@ func (e *consoleEnv) recordsUntil(problem string, repair func()) {
 	e.start()
 	e.waitFor("the problem", func() bool { return strings.Contains(e.problem("console.running"), problem) })
 	e.waitFor("a sample in the database", e.sample)
+	e.answersHistory()
 	a := e.current()
 	repair()
 	e.waitFor("the local UI", func() bool { return e.info().Enabled })
 	if e.current() != a {
 		e.t.Error("the database was opened again")
+	}
+	if out, refusal := e.history(); refusal != "" || len(out.Rows) == 0 {
+		e.t.Errorf("history = %+v, %q", out, refusal)
 	}
 }
 

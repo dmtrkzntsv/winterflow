@@ -83,3 +83,15 @@ func (pgsqlQuerier) ListLiveCommandRuns(ctx context.Context, db backend.DBTX, p 
 	}
 	return out, nil
 }
+
+func (pgsqlQuerier) ListServerEndedCommandRuns(ctx context.Context, db backend.DBTX, p recentParams) ([]runRow, error) {
+	rows, err := pgsqlgen.New(db).ListServerEndedCommandRuns(ctx, pgsqlgen.ListServerEndedCommandRunsParams(p))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]runRow, len(rows))
+	for i, row := range rows {
+		out[i] = runRow(row)
+	}
+	return out, nil
+}

@@ -424,7 +424,7 @@ func (c *console) wire(ctx context.Context, serverID string) (err error) {
 		return err
 	}
 	deps, err := bootstrap.BootstrapConsole(ctx, bus.Bus(b), bootstrap.ConsoleInput{
-		Cfg: c.cfg, ServerID: serverID, Keys: c.rt.RecoveryKeys, CloudState: c.cloud, SameConnection: c.rt.SameConnection, Log: c.log, Command: c.command,
+		Cfg: c.cfg, ServerID: serverID, Keys: c.rt.RecoveryKeys, CloudState: c.cloud, SameConnection: c.rt.SameConnection, Log: c.log, Command: c.command, SetHistory: c.rt.Dispatcher.SetHistory,
 		Vars: func() (sharedvars.Snapshot, error) {
 			in, err := c.rt.Orchestrator.SharedSnapshot()
 			return sharedvars.SnapshotOf(serverID, in), err

@@ -35,6 +35,38 @@ func (pgsqlQuerier) ListAppIDsByServer(ctx context.Context, db backend.DBTX, ser
 	return pgsqlgen.New(db).ListAppIDsByServer(ctx, serverID)
 }
 
+func (pgsqlQuerier) PutFullerMetricSample(ctx context.Context, db backend.DBTX, p fullerParams) (int64, error) {
+	return pgsqlgen.New(db).PutFullerMetricSample(ctx, pgsqlgen.PutFullerMetricSampleParams(p))
+}
+
+func (pgsqlQuerier) ListTargetMetricSamplesInRange(ctx context.Context, db backend.DBTX, p targetRangeParams) ([]sampleRow, error) {
+	return convert(pgsqlgen.New(db).ListTargetMetricSamplesInRange(ctx, pgsqlgen.ListTargetMetricSamplesInRangeParams(p)))
+}
+
+func (pgsqlQuerier) ListServerMetricHistory(ctx context.Context, db backend.DBTX, p historyParams) ([]sampleRow, error) {
+	return convert(pgsqlgen.New(db).ListServerMetricHistory(ctx, pgsqlgen.ListServerMetricHistoryParams(p)))
+}
+
+func (pgsqlQuerier) ListServerMetricSampleCounts(ctx context.Context, db backend.DBTX, p countParams) ([]countRow, error) {
+	rows, err := pgsqlgen.New(db).ListServerMetricSampleCounts(ctx, pgsqlgen.ListServerMetricSampleCountsParams(p))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]countRow, len(rows))
+	for i, row := range rows {
+		out[i] = countRow(row)
+	}
+	return out, nil
+}
+
+func (pgsqlQuerier) LockServerForRuns(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
+	return pgsqlgen.New(db).LockServerForRuns(ctx, serverID)
+}
+
+func (pgsqlQuerier) LockAppsForSamples(ctx context.Context, db backend.DBTX, serverID string) ([]string, error) {
+	return pgsqlgen.New(db).LockAppsForSamples(ctx, serverID)
+}
+
 func convert(rows []pgsqlgen.MetricSample, err error) ([]sampleRow, error) {
 	if err != nil {
 		return nil, err
@@ -44,4 +76,8 @@ func convert(rows []pgsqlgen.MetricSample, err error) ([]sampleRow, error) {
 		out[i] = sampleRow(row)
 	}
 	return out, nil
+}
+
+func (pgsqlQuerier) ListLiveMetricSamplesInRange(ctx context.Context, db backend.DBTX, p liveParams) ([]sampleRow, error) {
+	return convert(pgsqlgen.New(db).ListLiveMetricSamplesInRange(ctx, pgsqlgen.ListLiveMetricSamplesInRangeParams(p)))
 }

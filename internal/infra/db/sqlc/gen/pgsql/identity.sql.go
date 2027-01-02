@@ -577,6 +577,20 @@ func (q *Queries) RekeyServerFeaturesServer(ctx context.Context, arg RekeyServer
 	return err
 }
 
+const rekeyServerHistorySyncServer = `-- name: RekeyServerHistorySyncServer :exec
+UPDATE server_history_sync SET server_id = $1 WHERE server_id = $2
+`
+
+type RekeyServerHistorySyncServerParams struct {
+	ToID   string
+	FromID string
+}
+
+func (q *Queries) RekeyServerHistorySyncServer(ctx context.Context, arg RekeyServerHistorySyncServerParams) error {
+	_, err := q.db.ExecContext(ctx, rekeyServerHistorySyncServer, arg.ToID, arg.FromID)
+	return err
+}
+
 const rekeyServerIndexRevsServer = `-- name: RekeyServerIndexRevsServer :exec
 UPDATE server_index_revs SET server_id = $1 WHERE server_id = $2
 `

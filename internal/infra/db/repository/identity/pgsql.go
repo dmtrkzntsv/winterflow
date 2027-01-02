@@ -38,6 +38,7 @@ func (pgsqlQuerier) server(db backend.DBTX) rekey {
 			"server_capabilities.server_id":       move(q.RekeyServerCapabilitiesServer),
 			"server_domains.server_id":            move(q.RekeyServerDomainsServer),
 			"server_features.server_id":           move(q.RekeyServerFeaturesServer),
+			"server_history_sync.server_id":       move(q.RekeyServerHistorySyncServer),
 			"server_index_revs.server_id":         move(q.RekeyServerIndexRevsServer),
 			"server_problems.server_id":           move(q.RekeyServerProblemsServer),
 			"server_settings.server_id":           move(q.RekeyServerSettingsServer),

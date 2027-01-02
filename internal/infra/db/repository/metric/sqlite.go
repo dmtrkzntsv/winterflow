@@ -34,3 +34,31 @@ func (sqliteQuerier) ListMetricSamplesInRange(ctx context.Context, db backend.DB
 func (sqliteQuerier) ListAppIDsByServer(ctx context.Context, db backend.DBTX, serverID string) ([]string, error) {
 	return sqlitegen.New(db).ListAppIDsByServer(ctx, serverID)
 }
+
+func (sqliteQuerier) PutFullerMetricSample(ctx context.Context, db backend.DBTX, p fullerParams) (int64, error) {
+	return sqlitegen.New(db).PutFullerMetricSample(ctx, p)
+}
+
+func (sqliteQuerier) ListTargetMetricSamplesInRange(ctx context.Context, db backend.DBTX, p targetRangeParams) ([]sampleRow, error) {
+	return sqlitegen.New(db).ListTargetMetricSamplesInRange(ctx, p)
+}
+
+func (sqliteQuerier) ListServerMetricHistory(ctx context.Context, db backend.DBTX, p historyParams) ([]sampleRow, error) {
+	return sqlitegen.New(db).ListServerMetricHistory(ctx, p)
+}
+
+func (sqliteQuerier) ListServerMetricSampleCounts(ctx context.Context, db backend.DBTX, p countParams) ([]countRow, error) {
+	return sqlitegen.New(db).ListServerMetricSampleCounts(ctx, p)
+}
+
+func (sqliteQuerier) LockServerForRuns(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
+	return sqlitegen.New(db).LockServerForRuns(ctx, serverID)
+}
+
+func (sqliteQuerier) LockAppsForSamples(ctx context.Context, db backend.DBTX, serverID string) ([]string, error) {
+	return sqlitegen.New(db).LockAppsForSamples(ctx, serverID)
+}
+
+func (sqliteQuerier) ListLiveMetricSamplesInRange(ctx context.Context, db backend.DBTX, p liveParams) ([]sampleRow, error) {
+	return sqlitegen.New(db).ListLiveMetricSamplesInRange(ctx, p)
+}

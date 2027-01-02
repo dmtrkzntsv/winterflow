@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1846,25 +1847,64 @@ func TestAnswersStayBytes(t *testing.T) {
 	}
 }
 
-// What waits for a slot is bounded too.
+// What waits for a slot is bounded too. A page that finds no room is asked for
+// again a few times, from where the question was.
 func TestPagesWaitingForASlot(t *testing.T) {
-	w := newHistoryWorld(t)
-	w.run(20)
-	a := w.process()
-	a.h.held.Store(historyMaxHeld - 10)
-	w.connect()
-	if n := len(w.cloud.rows(t, metrics.Tier1)[""]); n != 0 {
-		t.Fatalf("%d minutes stored", n)
-	}
-	if got := a.h.held.Load(); got != historyMaxHeld-10 {
-		t.Fatalf("held = %d", got)
-	}
-	a.h.held.Store(0)
-	w.run(30)
-	w.compare()
-	if got := a.h.held.Load(); got != 0 {
-		t.Errorf("held = %d at the end", got)
-	}
+	was := historyBusyWait
+	historyBusyWait = time.Millisecond
+	defer func() { historyBusyWait = was }()
+	t.Run("for a while", func(t *testing.T) {
+		w := newHistoryWorld(t)
+		a := w.process()
+		var asked []string
+		busy := 0
+		w.scripted(func(in command.HistoryRequest) command.HistoryResponse {
+			if in.Kind == command.HistoryRuns {
+				return command.HistoryResponse{}
+			}
+			asked = append(asked, in.Cursor)
+			a.h.held.Store(0)
+			if in.Cursor == "p2" && busy < historyBusyTries-1 {
+				busy++
+				a.h.held.Store(historyMaxHeld)
+			}
+			next := map[string]string{"": "p2", "p2": "p3"}[in.Cursor]
+			return command.HistoryResponse{NextCursor: next}
+		})
+		w.connect()
+		want := append([]string{""}, slices.Repeat([]string{"p2"}, historyBusyTries)...)
+		if want = append(want, "p3"); !slices.Equal(asked, want) {
+			t.Errorf("asked for %q, want %q", asked, want)
+		}
+		if n := w.logs.lines("level=WARN"); n != 0 {
+			t.Errorf("%d warnings:\n%s", n, w.logs.String())
+		}
+	})
+	t.Run("for long", func(t *testing.T) {
+		w := newHistoryWorld(t)
+		w.run(20)
+		a := w.process()
+		a.h.held.Store(historyMaxHeld - 10)
+		w.connect()
+		if n := len(w.cloud.rows(t, metrics.Tier1)[""]); n != 0 {
+			t.Fatalf("%d minutes stored", n)
+		}
+		if got := a.h.held.Load(); got != historyMaxHeld-10 {
+			t.Fatalf("held = %d", got)
+		}
+		w.mu.Lock()
+		asked := len(w.asked)
+		w.mu.Unlock()
+		if asked != historyBusyTries {
+			t.Errorf("asked %d times, want %d", asked, historyBusyTries)
+		}
+		a.h.held.Store(0)
+		w.run(30)
+		w.compare()
+		if got := a.h.held.Load(); got != 0 {
+			t.Errorf("held = %d at the end", got)
+		}
+	})
 }
 
 // What an agent sends is read as json.Unmarshal reads it.

@@ -125,9 +125,9 @@ While the cloud can't be reached, the server goes on recording its charts and
 the commands that were run. When it is connected again, the cloud asks for what
 it missed, so the charts there have no gap and all commands are listed. This
 takes about a minute, and up to 20 minutes for the last of it. Alerts are not
-sent afterwards for what happened meanwhile. Three things to know:
+sent afterwards for what happened meanwhile. This works with `WEB_PORT=0` too.
+Two things to know:
 
-- It needs the local database, so nothing is recorded with `WEB_PORT=0`.
 - The server's clock must be right. If it is more than 5 minutes off, the cloud
   takes nothing until it is corrected.
 - Charts keep the last hour by the minute and older times in longer steps, in

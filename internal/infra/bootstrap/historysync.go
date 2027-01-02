@@ -74,6 +74,9 @@ const (
 	historySlots = 4
 	// historyMaxHeld bounds the pages that wait for a slot.
 	historyMaxHeld = 64 << 20
+	// historyBusyTries is how often one page is asked for while there is no
+	// room for it.
+	historyBusyTries = 5
 	// historyRunsChunk is how many runs are stored in one transaction.
 	historyRunsChunk = 300
 
@@ -86,6 +89,11 @@ const (
 // historyDelayMax spreads the questions of servers that come back together (a
 // variable so that tests shorten it).
 var historyDelayMax = 30 * time.Second
+
+// historyBusyWait is the pause before a page that found no room is asked for
+// again, doubled each time: half a minute in all (a variable so that tests
+// shorten it).
+var historyBusyWait = 2 * time.Second
 
 var (
 	errHistoryNoAnswer = errors.New("the agent did not answer in time")
@@ -466,7 +474,7 @@ func (s *historySync) ask(serverID string, st *historyServer) {
 	metricsDone, err := s.askMetrics(&q, st, times, open)
 	// These would only be the same again.
 	runsDone := false
-	if !errors.Is(err, errHistoryNoAnswer) && !errors.Is(err, errHistoryOffline) && !errors.Is(err, errHistoryClock) {
+	if !errors.Is(err, errHistoryNoAnswer) && !errors.Is(err, errHistoryOffline) && !errors.Is(err, errHistoryClock) && !errors.Is(err, errHistoryBusy) {
 		if runsDone = q.noRuns; !runsDone {
 			var runsErr error
 			runsDone, runsErr = s.askRuns(&q, times)
@@ -691,6 +699,12 @@ func (s *historySync) pages(q *question, kind string, since time.Time, store fun
 	q.pages, q.rows, q.work = 0, 0, 0
 	for {
 		next, err := s.page(q, in, store)
+		for try := range historyBusyTries - 1 {
+			if !errors.Is(err, errHistoryBusy) || !sleep(s.ctx, historyBusyWait<<try) {
+				break
+			}
+			next, err = s.page(q, in, store)
+		}
 		if errors.Is(err, errHistoryClock) {
 			return time.Time{}, err // the same for both kinds
 		}

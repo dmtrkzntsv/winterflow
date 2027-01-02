@@ -645,8 +645,8 @@ func (r *Repo) CreateProviderUser(ctx context.Context, name string, id model.Ide
 // Access tokens are the caller's (identity.EndEverySignIn).
 func (r *Repo) ConvertToLocalOwner(ctx context.Context, userID, orgID, email, hash string) error {
 	email = normalizeEmail(email)
-	if email == "" {
-		return errors.New("the owner's address is missing")
+	if !model.ValidEmail(email) {
+		return errors.New("the owner's address is missing or can't be used")
 	}
 	if !password.IsHash(hash) {
 		// With it nobody could ever sign in.

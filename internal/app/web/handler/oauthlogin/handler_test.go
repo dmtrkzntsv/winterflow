@@ -334,6 +334,20 @@ func TestProviderLoginNewUserRegistrationOpen(t *testing.T) {
 	}
 }
 
+// An address that can't be typed makes no account.
+func TestProviderLoginEmailNobodyCanType(t *testing.T) {
+	h := newHarness(t, model.ProviderOIDC)
+	h.passwordUser("someone@example.test")
+	h.open = true
+	h.fake.Email = "sam\x1b[d@example.test"
+	if loc, _ := h.flow(h.client(), nil); loc != "/login?error=email_required" {
+		t.Errorf("redirect = %q", loc)
+	}
+	if n := h.countUsers(); n != 1 {
+		t.Errorf("users = %d, want 1", n)
+	}
+}
+
 // TestProviderLoginFailureKeepsReturnTo: a failed sign-in lands on the login
 // page with the flow's return path as ?next=, so a retry resumes there (an
 // /oauth/authorize request a connector started, say).

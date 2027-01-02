@@ -888,6 +888,7 @@ func TestConvertToLocalOwner(t *testing.T) {
 		"no such user":         {dbtest.ID(404), org, "sam@example.com", hash},
 		"no such organization": {keys.ID, dbtest.ID(404), "sam@example.com", hash},
 		"no address":           {keys.ID, org, " ", hash},
+		"an arrow key":         {keys.ID, org, "sam\x1b[d@example.com", hash},
 		"no hash":              {keys.ID, org, "sam@example.com", ""},
 		"a password":           {keys.ID, org, "sam@example.com", "password-3"},
 		"a cut hash":           {keys.ID, org, "sam@example.com", hash[:len(hash)-10]},

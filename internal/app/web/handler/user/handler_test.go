@@ -300,6 +300,7 @@ func TestSetPassword(t *testing.T) {
 	}{
 		{"too short", `{"email":"a@b.io","new_password":"abc"}`, nil, http.StatusBadRequest},
 		{"no email", `{"email":" ","new_password":"long-enough"}`, nil, http.StatusBadRequest},
+		{"an email nobody can type", `{"email":"a\u001b[d@b.io","new_password":"long-enough"}`, nil, http.StatusBadRequest},
 		{"has a password", `{"email":"a@b.io","new_password":"long-enough"}`, model.ErrPasswordAlreadySet, http.StatusConflict},
 		{"email of another account", `{"email":"a@b.io","new_password":"long-enough"}`, model.ErrEmailTaken, http.StatusConflict},
 		{"not an identity's email", `{"email":"x@b.io","new_password":"long-enough"}`, model.ErrNotIdentityEmail, http.StatusBadRequest},

@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 type User struct {
@@ -38,11 +40,14 @@ var (
 // change-password, admin resets keep their generated 16-char temps).
 const MinPasswordLen = 4
 
-// ValidEmail reports whether an account can have that address, trimmed and in
-// lower case.
+// ValidEmail reports whether a new account can have that address, trimmed and in
+// lower case. What a terminal or a provider sends and no browser does, such as an
+// arrow key, would make one that nobody can sign in to, and so would what stands
+// for a byte that is no text. A sign-in doesn't ask.
 func ValidEmail(email string) bool {
 	at := strings.IndexByte(email, '@')
-	return at > 0 && at < len(email)-1 && len(email) <= 255 && !strings.ContainsAny(email, " \t")
+	return at > 0 && at < len(email)-1 && len(email) <= 255 &&
+		!strings.ContainsFunc(email, func(r rune) bool { return r == ' ' || r == utf8.RuneError || unicode.IsControl(r) })
 }
 
 // Credentials is the non-secret slice of a user's local login (the hash

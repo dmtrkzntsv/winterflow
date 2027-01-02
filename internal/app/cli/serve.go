@@ -62,6 +62,9 @@ func serve(p Program, args []string, stderr io.Writer) int {
 		log.Error("The settings file can't be read, so Winterflow doesn't start. Fix it, or name another one with -env-file.", "error", err)
 		return 1
 	}
+	if err != nil {
+		loaded = "" // it was only looked for
+	}
 	log.Info("Service starting", "pid", os.Getpid(), "version", version.GetVersion())
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -58,6 +59,53 @@ func TestSignVerify(t *testing.T) {
 	}
 	if err := Verify("not a pem", payload, sig); err == nil {
 		t.Fatal("garbage certificate verified")
+	}
+}
+
+func TestDisconnectPayload(t *testing.T) {
+	if got := string(DisconnectPayload("srv-1", 1700000000, "abc")); got != "winterflow-agent-disconnect-v1\nsrv-1\n1700000000\nabc" {
+		t.Fatalf("payload = %q", got)
+	}
+}
+
+func TestSignVerifyDisconnect(t *testing.T) {
+	key, certPEM := newKeyCert(t)
+	sig, err := SignDisconnect(key, "srv-1", 1700000000, "n1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyDisconnect(certPEM, "srv-1", 1700000000, "n1", sig); err != nil {
+		t.Fatalf("round trip: %v", err)
+	}
+	_, otherPEM := newKeyCert(t)
+	for name, err := range map[string]error{
+		"other key":    VerifyDisconnect(otherPEM, "srv-1", 1700000000, "n1", sig),
+		"other server": VerifyDisconnect(certPEM, "srv-2", 1700000000, "n1", sig),
+		"other time":   VerifyDisconnect(certPEM, "srv-1", 1700000001, "n1", sig),
+		"other nonce":  VerifyDisconnect(certPEM, "srv-1", 1700000000, "n2", sig),
+	} {
+		if !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v, want ErrInvalid", name, err)
+		}
+	}
+}
+
+// A signature made for one purpose is worth nothing for the other.
+func TestPurposesDoNotMix(t *testing.T) {
+	key, certPEM := newKeyCert(t)
+	hub, err := Sign(key, Payload("srv-1", 1700000000, "n1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyDisconnect(certPEM, "srv-1", 1700000000, "n1", hub); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a hub signature disconnects: %v", err)
+	}
+	leave, err := SignDisconnect(key, "srv-1", 1700000000, "n1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Verify(certPEM, Payload("srv-1", 1700000000, "n1"), leave); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a disconnect signature asks for a hub: %v", err)
 	}
 }
 

@@ -26,10 +26,24 @@ var ErrInvalid = errors.New("signature does not verify")
 // (the TLS handshake among them): it is the first line of every payload.
 const Domain = "winterflow-agent-hub-v1"
 
+// DisconnectDomain is the first line of the payload that takes a server out
+// of the cloud. It is its own, so a request for a hub's address, which an
+// agent sends all the time, can never be replayed as this one.
+const DisconnectDomain = "winterflow-agent-disconnect-v1"
+
 // Payload is the signed form of a request: Domain, serverID, ts and nonce,
 // each on its own line.
 func Payload(serverID string, ts int64, nonce string) []byte {
-	return []byte(Domain + "\n" + serverID + "\n" + strconv.FormatInt(ts, 10) + "\n" + nonce)
+	return payload(Domain, serverID, ts, nonce)
+}
+
+// DisconnectPayload is Payload for a disconnect, under DisconnectDomain.
+func DisconnectPayload(serverID string, ts int64, nonce string) []byte {
+	return payload(DisconnectDomain, serverID, ts, nonce)
+}
+
+func payload(domain, serverID string, ts int64, nonce string) []byte {
+	return []byte(domain + "\n" + serverID + "\n" + strconv.FormatInt(ts, 10) + "\n" + nonce)
 }
 
 // LoadKey reads the agent's PEM private key (SEC 1 "EC PRIVATE KEY" or
@@ -101,4 +115,14 @@ func Verify(certPEM string, payload []byte, sig string) error {
 		return ErrInvalid
 	}
 	return nil
+}
+
+// SignDisconnect signs the request that takes serverID out of the cloud.
+func SignDisconnect(key *ecdsa.PrivateKey, serverID string, ts int64, nonce string) (string, error) {
+	return Sign(key, DisconnectPayload(serverID, ts, nonce))
+}
+
+// VerifyDisconnect is Verify for SignDisconnect's signature.
+func VerifyDisconnect(certPEM, serverID string, ts int64, nonce, sig string) error {
+	return Verify(certPEM, DisconnectPayload(serverID, ts, nonce), sig)
 }

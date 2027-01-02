@@ -1366,15 +1366,15 @@ $was"
     check "--purge beside a standalone, the agent's folder is a link: nothing behind it goes" "$M_STATUS $(ls "$o" | tr '\n' ' ')" "0 console.sqlite hub.json recovery-keys.json serve.lock "
     assert_contains "--purge beside a standalone, the agent's folder is a link: says so" "$M_OUT" "$lib/agent, or it is a link"
     # A standalone on Postgres has no file, and one without the line has its
-    # default: the agent's own is not that one.
+    # default: the agent's own is not that one. The default file of one on
+    # Postgres may be from its time on SQLite, and stays.
     for url in "DATABASE_URL=postgres://u:p@db/wf" "DATABASE_URL='postgresql://db/wf'" "DATABASE_URL=" LOG_LEVEL=info; do
         seed; mkdir -p "$lib/agent"; own_database "$lib/agent"; own_database "$lib"; sed -i "s#^AGENT_DATA_DIR=.*#AGENT_DATA_DIR=$lib/agent#" "$etc/agent.env"; printf '\nDATABASE_URL=sqlite://%s/agent/winterflow.sqlite\n' "$lib" >> "$etc/agent.env"
         printf 'ENCRYPTION_KEY=x\nAGENT_DATA_DIR=%s/data\n%s\n' "$lib" "$url" > "$etc/winterflow.env"; new_unit; was="$(cd "$lib" && ls winterflow.sqlite*)"; wf --purge
         check "--purge beside a standalone with $url: the agent's database goes" "$M_STATUS $(ls -A "$lib/agent" | tr '\n' ' ')" "0 "
         check "--purge beside a standalone with $url: its own files stay" "$(cd "$lib" && ls winterflow.sqlite*)" "$was"
         seed; own_database "$lib"; printf '\nDATABASE_URL=sqlite://%s/winterflow.sqlite\n' "$lib" >> "$etc/agent.env"; printf 'ENCRYPTION_KEY=x\nAGENT_DATA_DIR=%s/data\n%s\n' "$lib" "$url" > "$etc/winterflow.env"; new_unit; wf --purge
-        want=yes; case "$url" in *postgres*) want=no ;; esac
-        check "--purge beside a standalone with $url: the file both could have" "$M_STATUS $([ -e "$lib/winterflow.sqlite" ] && echo yes || echo no)" "0 $want"
+        check "--purge beside a standalone with $url: the file both could have stays" "$M_STATUS $(cd "$lib" && ls winterflow.sqlite* | tr '\n' ' ')" "0 $(echo $was) "
     done
     seed; sed -i "s#^AGENT_DATA_DIR=.*#AGENT_DATA_DIR=$lib/gone#" "$etc/agent.env"; printf 'ENCRYPTION_KEY=x\nAGENT_DATA_DIR=%s/data\n' "$lib" > "$etc/winterflow.env"; new_unit; wf --purge
     check "--purge beside a standalone, the agent's folder isn't there" "$M_STATUS" 0; assert_not_contains "--purge beside a standalone, the agent's folder isn't there: no warning" "$M_OUT" "could not delete"

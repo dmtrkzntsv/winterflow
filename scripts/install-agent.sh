@@ -1203,8 +1203,10 @@ purge_database() (
         return 0
     fi
     # Only when none of its files is the standalone's: a name that was cut or
-    # written by hand may be the beginning of that one's, or a copy of it.
-    for f in ${2:+"$2" "${DATA_DIR}/winterflow.sqlite"}; do
+    # written by hand may be the beginning of that one's, or a copy of it. The
+    # default file counts for one on Postgres too: from its time on SQLite it
+    # may hold the only copy of its accounts.
+    for f in ${2:+"$2"} "${DATA_DIR}/winterflow.sqlite"; do
         f="$(realpath -m "$f")"
         while IFS= read -r -d '' theirs; do
             while IFS= read -r -d '' own; do

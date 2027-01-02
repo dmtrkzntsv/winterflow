@@ -1,11 +1,14 @@
 package bootstrap
 
 import (
+	"bytes"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
@@ -14,10 +17,12 @@ import (
 	"winterflow/internal/infra/db/dbtest"
 	serverrepo "winterflow/internal/infra/db/repository/server"
 	"winterflow/internal/infra/db/repository/sharedvar"
+	"winterflow/internal/infra/db/sqlite"
 	"winterflow/internal/infra/vars"
 	"winterflow/pkg/cert"
 	"winterflow/pkg/config"
 	"winterflow/pkg/crypto"
+	"winterflow/pkg/logger"
 )
 
 // varsServer is a standalone with an account whose database has one shared
@@ -168,7 +173,7 @@ func TestVariablesThatCantBeTakenStopTheStart(t *testing.T) {
 	if err := conn.Shutdown(); err != nil {
 		t.Fatal(err)
 	}
-	agent := StartEmbedded(t.Context(), dbtest.Log, s.cfg)
+	agent := embedded(t, s.cfg)
 	for range 2 {
 		if _, err = BootstrapStandalone(t.Context(), dbtest.Log, s.cfg, agent); err == nil || !strings.Contains(err.Error(), "shared variables") {
 			t.Fatalf("error %v", err)
@@ -191,4 +196,63 @@ func TestVariablesThatCantBeTakenStopTheStart(t *testing.T) {
 	if err := deps.Database.Conn.SQL.QueryRow(`SELECT value FROM shared_variables WHERE name = 'HOST'`).Scan(&value); err != nil || value != "new" {
 		t.Errorf("value %q, %v", value, err)
 	}
+}
+
+// A damaged database that is used all the same must not stay closed because the
+// variables are on the damaged page. The agent's are left as they are.
+func TestDamagedVariablesDontStopTheStart(t *testing.T) {
+	s := newVarsServer(t)
+	in := command.SyncVarsRequest{Revision: 9, ServerID: s.id, Org: []command.SharedVar{{Name: "HOST", Value: "new"}}}
+	s.agentHas(t, in)
+	spoilTable(t, s.cfg.DatabasePath(), "shared_variables")
+	var out bytes.Buffer
+	log := &logger.Logger{Logger: slog.New(slog.NewTextHandler(&out, nil))}
+	conn, o, err := openStandaloneDB(t.Context(), log, s.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sqlite.Corrupt(o.damage) || !strings.Contains(out.String(), "The apps keep the agent's") {
+		t.Errorf("damage %v, log:\n%s", o.damage, out.String())
+	}
+	shutdown(conn)
+	// The whole start too, and nothing it sends changes what the agent has.
+	deps, err := BootstrapStandalone(t.Context(), dbtest.Log, s.cfg, embedded(t, s.cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { shutdown(deps.Database.Conn) })
+	uc := sharedvars.New(&sharedvars.Deps{Repo: s.repo(t, deps.Database.Conn), Dispatcher: &varsDispatcher{}, Log: dbtest.Log})
+	if err := uc.Sync(t.Context(), s.id); err == nil {
+		t.Error("variables that can't be read were sent")
+	}
+	if got, _, err := s.store.ReadFile(); err != nil || !reflect.DeepEqual(got, in) {
+		t.Errorf("the agent has %+v, %v", got, err)
+	}
+}
+
+// embedded is the agent of a standalone, without the machine's Docker. Its
+// goroutines end by themselves shortly after the test, and one may still write
+// in its folders, so these are removed until they stay away.
+func embedded(t *testing.T, cfg *config.ServerConfig) *Embedded {
+	t.Helper()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("DOCKER_HOST", "unix://"+filepath.Join(bin, "none.sock"))
+	dirs := []string{cfg.GetAgentDataDir(), cfg.GetHubCertDir()}
+	t.Cleanup(func() {
+		for gone, tries := 0, 0; gone < 5 && tries < 200; tries++ {
+			gone++
+			for _, dir := range dirs {
+				if _, err := os.Lstat(dir); err == nil {
+					gone = 0
+					_ = os.RemoveAll(dir)
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+	return StartEmbedded(t.Context(), dbtest.Log, cfg)
 }

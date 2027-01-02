@@ -361,6 +361,7 @@ export async function sealSecrets(
     if (e instanceof Error && e.message.includes(NO_KEY)) {
       throw new Error(
         "This server has no encryption key yet (its agent hasn't connected), so secrets can't be encrypted for it. Try again once it is online.",
+        { cause: e },
       );
     }
     throw e;

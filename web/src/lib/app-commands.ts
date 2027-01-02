@@ -270,11 +270,11 @@ export const NO_KEY_TEXT = "This server has no encryption key yet, so secrets ca
 // secrets for its agent.
 export async function getPublicKey(serverId: string): Promise<string> {
   const path = `/api/v1/server/get-public-key?server_id=${encodeURIComponent(serverId)}`;
-  let key = "";
+  let key: string;
   try {
     key = (await createJsonClient(apiBase).call<{ public_key?: string }>(path)).public_key ?? "";
   } catch (e) {
-    if (e instanceof ApiError && /public key unavailable/i.test(e.message)) throw new Error(NO_KEY_TEXT);
+    if (e instanceof ApiError && /public key unavailable/i.test(e.message)) throw new Error(NO_KEY_TEXT, { cause: e });
     throw e;
   }
   if (!key) throw new Error(NO_KEY_TEXT);

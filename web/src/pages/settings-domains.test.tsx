@@ -447,14 +447,14 @@ describe("DomainsSettings", () => {
     renderPage(docker);
 
     await user.click(await screen.findByRole("button", { name: /Add domain/ }));
-    let dialog = await screen.findByRole("dialog");
+    const dialog = await screen.findByRole("dialog");
     await user.type(within(dialog).getByLabelText("Name"), "late.example.com");
     await user.click(within(dialog).getByRole("button", { name: "Add" }));
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 
     await user.click(screen.getByRole("button", { name: /Add domain/ }));
-    dialog = await screen.findByRole("dialog");
+    await screen.findByRole("dialog");
     await act(async () => finish({ domain: { name: "late.example.com", tls: "auto", apps: [] }, warnings: [] }));
     // The domain was stored, so it is listed; the dialog now open is not the one that saved.
     expect(await screen.findByText("late.example.com")).toBeInTheDocument();

@@ -69,12 +69,20 @@ func (r ExecStopRunRequest) server() string { return r.ServerID }
 
 // caller names who starts a run in its record.
 type caller struct {
-	startedBy string // "ui:" and their email, or their user id
+	startedBy string // "ui:" and their email, else their user id, or recoveryUser
 	email     string // their email ("" when they have none)
 }
 
+// recoveryUser starts every run of a local UI: nobody has an address there, and
+// the one account's id says nothing to whoever reads the record, here or in the
+// cloud.
+const recoveryUser = "ui:recovery key"
+
 // callerOf names the user starting a run.
 func (h *Handler) callerOf(ctx context.Context, userID string) caller {
+	if h.localUI {
+		return caller{startedBy: recoveryUser}
+	}
 	if h.users != nil {
 		if creds, err := h.users.GetCredentials(ctx, userID); err == nil && creds.Email != "" {
 			return caller{startedBy: "ui:" + creds.Email, email: creds.Email}

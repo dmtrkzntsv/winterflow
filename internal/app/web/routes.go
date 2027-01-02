@@ -216,6 +216,7 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		Instances:               d.TemplateRepository,
 		Features:                features,
 		Users:                   credentials,
+		LocalUI:                 d.Console != nil,
 		CommandRuns:             history,
 		Lists:                   d.ServerLists,
 		Tunnels:                 d.TunnelClaims(),

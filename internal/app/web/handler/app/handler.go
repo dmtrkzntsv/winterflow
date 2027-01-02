@@ -17,6 +17,7 @@ type Handler struct {
 	status  *status.Cache
 	servers webutil.ServerAccess
 	users   CredentialReader
+	localUI bool
 	log     *logger.Logger
 }
 
@@ -46,6 +47,9 @@ type Deps struct {
 	Features port.ServerFeatures
 	// Users names the caller in the runs they start (nil: by user id).
 	Users CredentialReader
+	// LocalUI: this is a connected server's own UI, whose users are whoever
+	// has a recovery key.
+	LocalUI bool
 	// CommandRuns is the API's command history (nil: the history route
 	// fails).
 	CommandRuns port.CommandRunRepository
@@ -75,7 +79,7 @@ func NewHandler(d *Deps) *Handler {
 		Background:              d.Background,
 		Log:                     d.Logger,
 	})
-	return &Handler{usecase: *uc, status: d.StatusCache, servers: d.Servers, users: d.Users, log: d.Logger}
+	return &Handler{usecase: *uc, status: d.StatusCache, servers: d.Servers, users: d.Users, localUI: d.LocalUI, log: d.Logger}
 }
 
 // authorize resolves the caller and enforces that serverID belongs to one of

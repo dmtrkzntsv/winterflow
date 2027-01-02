@@ -133,9 +133,9 @@ func Open(ctx context.Context, path string, o Options) (*db.DB, error) {
 	if _, again := restored.Load(path); again {
 		return nil, err
 	}
-	var accept func(*sql.DB) error
+	var accept func(CopyInfo, *sql.DB) error
 	if o.NeedAccount {
-		accept = func(c *sql.DB) error {
+		accept = func(_ CopyInfo, c *sql.DB) error {
 			if n, err := count(ctx, c, "users"); err != nil || n > 0 {
 				return err
 			}

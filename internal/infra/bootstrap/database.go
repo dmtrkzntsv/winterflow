@@ -15,6 +15,7 @@ import (
 	"winterflow/internal/infra/db/backend"
 	"winterflow/internal/infra/db/localdb"
 	userrepo "winterflow/internal/infra/db/repository/user"
+	"winterflow/internal/infra/db/sqlite"
 	"winterflow/internal/infra/serverstate"
 	"winterflow/pkg/cert"
 	"winterflow/pkg/config"
@@ -44,12 +45,14 @@ func openStandaloneDB(ctx context.Context, log *logger.Logger, cfg *config.Serve
 		conn, err = db.Open(log, cfg.GetDbURL())
 	} else {
 		if mark != nil && !owned && lost(path) {
-			return nil, nil, fmt.Errorf("The database %s is missing. It was lost while the first account of this server was made, and maybe with it. Put it back. If nobody has an account here, delete %s and start Winterflow again: then whoever opens it first can register.",
-				path, filepath.Join(o.dir, serverstate.MarkFile))
+			return nil, nil, fmt.Errorf("The database %s is missing. It was lost while the first account of this server was made, and maybe with it. Put it back. If nobody has an account here, delete %s and start Winterflow again: then whoever opens it first can register.%s",
+				path, filepath.Join(o.dir, serverstate.MarkFile), restoreHint(cfg, path))
 		}
 		conn, err = localdb.Open(ctx, path, localdb.Options{Log: log, NeedAccount: owned})
 		if errors.Is(err, localdb.ErrMissing) {
-			err = fmt.Errorf("%w Winterflow doesn't make a new one, which anybody could register on. Put the database back.", err)
+			err = fmt.Errorf("%w Winterflow doesn't make a new one, which anybody could register on. Put the database back.%s", err, restoreHint(cfg, path))
+		} else if sqlite.Corrupt(err) {
+			err = fmt.Errorf("%w%s", err, restoreHint(cfg, path))
 		}
 	}
 	if err != nil {
@@ -73,7 +76,18 @@ func openStandaloneDB(ctx context.Context, log *logger.Logger, cfg *config.Serve
 	case n > 0 && !owned:
 		o.markOwned()
 	}
+	if err = takeAgentsVariables(ctx, conn, cfg, log); err != nil {
+		return nil, nil, fmt.Errorf("the agent's newer shared variables can't be taken: %w", err)
+	}
 	return conn, o, nil
+}
+
+// restoreHint names the command that restores a copy, where there is one.
+func restoreHint(cfg *config.ServerConfig, path string) string {
+	if len(localdb.Copies(path)) == 0 {
+		return ""
+	}
+	return " To restore the newest good copy, stop Winterflow and run: " + cfg.GetRestoreCommand()
 }
 
 // lost reports whether there is no database at path, or nothing in it.

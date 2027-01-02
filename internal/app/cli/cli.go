@@ -41,6 +41,8 @@ Commands:
   serve         run the server%[2]s (flags: -env-file PATH)
   connect       connect this server to Winterflow cloud (also: enroll; flags: %[1]s connect -help)
   recovery-key  make a key for this server's local UI (also: list, delete ID)
+  restore-database
+                put the newest copy of this server's database in its place (flags: %[1]s restore-database -help)
   version       print the build version
   help          show this help
 `
@@ -83,6 +85,8 @@ func dispatch(p Program, args []string, stdout, stderr io.Writer, serve func(Pro
 		return connect(args, stdout, stderr)
 	case "recovery-key":
 		return recoveryKey(p, args, stdout, stderr)
+	case restoreName:
+		return restoreDatabase(p, args, stdout, stderr)
 	case "version", "-v", "--version":
 		fmt.Fprintln(stdout, version.GetVersion())
 		return 0

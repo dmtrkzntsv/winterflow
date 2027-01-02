@@ -204,15 +204,32 @@ func (s *settings) restart() string {
 	return "restart Winterflow"
 }
 
-// stop is what ends the service, so that it lets go of its files.
-func (s *settings) stop() string {
+// service is the name of the systemd service with these settings, "" when it
+// isn't known.
+func (s *settings) service() string {
 	if s.installed {
-		return "stop the service (sudo systemctl stop winterflow)"
+		return "winterflow"
 	}
 	if own, _ := shipService(Winterflow); own != "" && samePath(s.path, own) {
-		return "stop the service (sudo systemctl stop " + shellWord(filepath.Base(filepath.Dir(own))) + ")"
+		return shellWord(filepath.Base(filepath.Dir(own)))
+	}
+	return ""
+}
+
+// stop is what ends the service, so that it lets go of its files.
+func (s *settings) stop() string {
+	if name := s.service(); name != "" {
+		return "stop the service (sudo systemctl stop " + name + ")"
 	}
 	return "stop it"
+}
+
+// start is what begins it again.
+func (s *settings) start() string {
+	if name := s.service(); name != "" {
+		return "start the service (sudo systemctl start " + name + ")"
+	}
+	return "start Winterflow"
 }
 
 // lockChange keeps other commands from connecting or disconnecting the server

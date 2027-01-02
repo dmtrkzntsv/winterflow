@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"crypto/tls"
 	"fmt"
 	"net"
@@ -16,6 +17,8 @@ import (
 type ServerConfig struct {
 	mode         string
 	releaseAsset string
+	// restoreCommand is what SetRestoreCommand was given.
+	restoreCommand string
 }
 
 // NewServerConfig is the configuration of one mode: "standalone",
@@ -30,6 +33,14 @@ func NewServerConfig(mode string) *ServerConfig {
 func (c *ServerConfig) SetReleaseAsset(name string) { c.releaseAsset = name }
 
 func (c *ServerConfig) GetReleaseAsset() string { return c.releaseAsset }
+
+// SetRestoreCommand says what people are told to type to restore this server's
+// database from a copy.
+func (c *ServerConfig) SetRestoreCommand(command string) { c.restoreCommand = command }
+
+func (c *ServerConfig) GetRestoreCommand() string {
+	return cmp.Or(c.restoreCommand, "sudo winterflow restore-database")
+}
 
 func (c *ServerConfig) GetLogLevel() string {
 	return os.Getenv("LOG_LEVEL")

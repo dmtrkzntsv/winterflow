@@ -406,3 +406,47 @@ func TestConsoleAfterFailureCanOpenAgain(t *testing.T) {
 	}
 	startConsole(t, in)
 }
+
+// Where a copy can help, the server says which command takes it.
+func TestRestoreCommandIsNamed(t *testing.T) {
+	for name, tt := range map[string]struct {
+		state string
+		copy  bool
+		spoil func(path string) error
+		named bool
+	}{
+		"damaged":                 {serverstate.Owned, true, func(p string) error { return os.WriteFile(p, []byte("not a database"), 0o600) }, true},
+		"missing":                 {serverstate.Owned, true, os.Remove, true},
+		"missing while claimed":   {serverstate.Claiming, true, os.Remove, true},
+		"damaged, without copies": {serverstate.Owned, false, func(p string) error { return os.WriteFile(p, []byte("not a database"), 0o600) }, false},
+		"missing, without copies": {serverstate.Owned, false, os.Remove, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, _ := testStandalone(t)
+			conn, o := openStandalone(t, cfg)
+			register(t, o)
+			path := cfg.DatabasePath()
+			if tt.copy {
+				if err := localdb.Copy(t.Context(), conn, path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := conn.Shutdown(); err != nil {
+				t.Fatal(err)
+			}
+			if err := o.write(tt.state); err != nil {
+				t.Fatal(err)
+			}
+			if err := tt.spoil(path); err != nil {
+				t.Fatal(err)
+			}
+			for _, command := range []string{"sudo winterflow restore-database", "sudo /opt/x/winterflow restore-database"} {
+				_, _, err := openStandaloneDB(t.Context(), dbtest.Log, cfg)
+				if err == nil || strings.Contains(err.Error(), command) != tt.named {
+					t.Errorf("error %v, want %q in it: %v", err, command, tt.named)
+				}
+				cfg.SetRestoreCommand("sudo /opt/x/winterflow restore-database")
+			}
+		})
+	}
+}

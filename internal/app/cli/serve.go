@@ -135,6 +135,7 @@ func serve(p Program, args []string, stderr io.Writer) int {
 		log.Error("Whether another process runs this server can't be checked, so Winterflow doesn't start.", "data_dir", dataDir, "error", lockErr)
 		return 1
 	}
+	cfg.SetRestoreCommand(restoreCommand(p, *envFile, loaded, given))
 	runStandalone(ctx, cfg, log)
 	return 0
 }

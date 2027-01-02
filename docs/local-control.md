@@ -135,7 +135,9 @@ line it uses the file in the data folder.
 Winterflow makes a copy beside it every day and before an update changes the
 database. It keeps the newest two, `.copy-1` and `.copy-2`, and skips a copy
 when the disk has no room for it; the log says so. They protect you from a
-damaged file, not from a broken disk.
+damaged file, not from a broken disk. A connected server takes one by itself
+when the file is damaged. On a server that isn't connected you do it, see
+[database.md](database.md).
 
 The `console.sqlite` of an older release is taken over once.
 

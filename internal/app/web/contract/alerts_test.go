@@ -462,4 +462,24 @@ func TestAlertRulesReachTheAgent(t *testing.T) {
 		now, _ := last()
 		return now.Revision > got.Revision && slices.ContainsFunc(now.Overrides, func(o command.AlertOverrideCopy) bool { return o.RuleID == rule.ID && o.Disabled })
 	})
+
+	// The wiring of the events: an agent that comes online is sent the rules,
+	// and so is one whose report has another revision, but not one that is
+	// up to date.
+	sent := func() int { return len(e.agent.seen(command.TypeAlertsSync)) }
+	n := sent()
+	e.publishEvent(t, bus.EventMessage{ServerID: sid, Kind: bus.EventCapabilities, Payload: []byte(`{"capabilities":{},"features":{"alerts_sync":true}}`)})
+	eventually(t, func() bool { return sent() == n+1 })
+	now, _ := last()
+	for _, held := range []int64{now.Revision, 0} {
+		raw, err := json.Marshal(command.GetAppsStatusResponse{AlertsRevision: &held})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.publishEvent(t, bus.EventMessage{ServerID: sid, Kind: bus.EventAppsStatus, Payload: raw})
+	}
+	eventually(t, func() bool { return sent() == n+2 })
+	if again, _ := last(); again.Revision != now.Revision {
+		t.Fatalf("sent revision %d for the report, want %d", again.Revision, now.Revision)
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -358,4 +359,41 @@ func TestOldAgentGetsNone(t *testing.T) {
 	e.features(t, alertsSrv, map[string]bool{command.FeatureExec: true})
 	e.s.online(alertsSrv)
 	e.wantSent(t, "downgraded")
+}
+
+// Whatever one server reports, the organization's next changes still count and
+// still reach a server that missed them.
+func TestAlertsSyncSurvivesAnyReport(t *testing.T) {
+	for _, held := range []int64{maxAlertsRevision - 2, maxAlertsRevision - 1, maxAlertsRevision, maxAlertsRevision + 1, math.MaxInt64, math.MinInt64} {
+		t.Run(strconv.FormatInt(held, 10), func(t *testing.T) {
+			e := newAlertsEnv(t)
+			ctx := dbtest.Ctx(t)
+			e.s.revision(ctx, alertsSrv, held)
+			if got := e.revision(t); got < 1 || got > maxAlertsRevision {
+				t.Fatalf("the report left the revision at %d", got)
+			}
+			for range 3 {
+				before := e.revision(t)
+				e.rule(t, alert.Rule{TargetKind: alert.TargetServer, Metric: alert.MetricCPU, Threshold: 90})
+				now := e.revision(t)
+				if now != before+1 {
+					t.Fatalf("a change moved the revision from %d to %d", before, now)
+				}
+				e.forget() // the other server missed it
+				e.s.revision(ctx, alertsOther, before)
+				if got := e.wantSent(t, "missed change", alertsOther)[alertsOther].Revision; got != now {
+					t.Fatalf("sent %d, want %d", got, now)
+				}
+				e.s.revision(ctx, alertsOther, now)
+				e.wantSent(t, "caught up")
+			}
+			// The one that reported it can't push the revision on either.
+			at := e.revision(t)
+			e.s.revision(ctx, alertsSrv, math.MaxInt64)
+			e.s.revision(ctx, alertsSrv, maxAlertsRevision+100)
+			if got := e.revision(t); got != at {
+				t.Fatalf("a later report moved the revision from %d to %d", at, got)
+			}
+		})
+	}
 }

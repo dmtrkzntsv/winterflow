@@ -141,31 +141,50 @@ func (r *Repo) AppServer(ctx context.Context, appID string) (string, error) {
 // name, version, icon, color and template_id are replaced, and an app that
 // was missing is back. Nothing happens when the app is another server's.
 func (r *Repo) SaveApp(ctx context.Context, a model.App) error {
-	return r.tx.WithTx(ctx, func(ctx context.Context) error { return r.upsertApp(ctx, a) })
+	return r.tx.WithTx(ctx, func(ctx context.Context) error {
+		overrides, err := r.upsertApp(ctx, a)
+		if err != nil {
+			return err
+		}
+		return r.raiseAlerts(ctx, a.ServerID, overrides)
+	})
 }
 
 // upsertApp is SaveApp in the caller's transaction. A row another server of
 // the same organization keeps only as missing is dropped with its history:
 // the app has moved here. Any other row of another server stays as it is.
-func (r *Repo) upsertApp(ctx context.Context, a model.App) error {
+// overrides says that alert overrides went with a dropped row: the caller then
+// owes raiseAlerts.
+func (r *Repo) upsertApp(ctx context.Context, a model.App) (overrides bool, err error) {
 	q := r.tx.Querier(ctx)
 	n, err := r.q.UpsertApp(ctx, q, r.upsertFor(a))
 	if err != nil || n > 0 {
-		return err
+		return false, err
 	}
 	holder, err := r.q.GetMissingAppServer(ctx, q, holderParams{AppID: a.ID, ServerID: a.ServerID})
 	if errors.Is(err, sql.ErrNoRows) {
 		r.log.Warn("apps: an app of another server was not changed", "app_id", a.ID, "server_id", a.ServerID)
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
-	if _, err := r.deleteApp(ctx, holder, a.ID); err != nil {
-		return err
+	if _, overrides, err = r.deleteApp(ctx, holder, a.ID); err != nil {
+		return false, err
 	}
 	_, err = r.q.UpsertApp(ctx, q, r.upsertFor(a))
-	return err
+	return overrides, err
+}
+
+// raiseAlerts raises the revision of the alert rules of serverID's organization
+// when overrides went: its servers hold a copy of them. It locks the
+// organization's row, so it comes last in a transaction, after every app's:
+// another one may hold an app or an override and wait for the organization.
+func (r *Repo) raiseAlerts(ctx context.Context, serverID string, overrides bool) error {
+	if !overrides {
+		return nil
+	}
+	return r.q.BumpServerAlertsRevision(ctx, r.tx.Querier(ctx), serverID)
 }
 
 // DeleteApp removes the app's row on serverID with its monitoring samples,
@@ -177,11 +196,14 @@ func (r *Repo) upsertApp(ctx context.Context, a model.App) error {
 // (deleteApp).
 func (r *Repo) DeleteApp(ctx context.Context, serverID, appID string) error {
 	return r.tx.WithTx(ctx, func(ctx context.Context) error {
-		held, err := r.deleteApp(ctx, serverID, appID)
+		held, overrides, err := r.deleteApp(ctx, serverID, appID)
 		if err != nil {
 			return err
 		}
-		return r.claims.RemoveForApp(ctx, serverID, held)
+		if err := r.claims.RemoveForApp(ctx, serverID, held); err != nil {
+			return err
+		}
+		return r.raiseAlerts(ctx, serverID, overrides)
 	})
 }
 
@@ -189,18 +211,19 @@ func (r *Repo) DeleteApp(ctx context.Context, serverID, appID string) error {
 // alert data and the row; ctx must carry the caller's transaction. An empty
 // id is a no-op: app_id = "" marks the servers' own metric rows and alert
 // targets. Every statement is scoped by server. held is the id the row had,
-// appID when there was none.
-func (r *Repo) deleteApp(ctx context.Context, serverID, appID string) (held string, err error) {
+// appID when there was none; overrides says that alert overrides went with it:
+// the caller then owes raiseAlerts.
+func (r *Repo) deleteApp(ctx context.Context, serverID, appID string) (held string, overrides bool, err error) {
 	if appID == "" || !r.validID(serverID) || !r.validID(appID) {
-		return appID, nil
+		return appID, false, nil
 	}
 	q := r.tx.Querier(ctx)
 	held, err = r.q.LockAppOnServer(ctx, q, lockParams{AppID: appID, ServerID: serverID})
 	if errors.Is(err, sql.ErrNoRows) {
-		return appID, nil
+		return appID, false, nil
 	}
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	p := scopeParams{ServerID: serverID, AppID: held}
 	for _, del := range []func(context.Context, backend.DBTX, scopeParams) error{
@@ -209,18 +232,14 @@ func (r *Repo) deleteApp(ctx context.Context, serverID, appID string) (held stri
 		r.q.DeleteAlertEventsByApp,
 	} {
 		if err := del(ctx, q, p); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
-	overrides, err := r.q.DeleteAlertOverridesByApp(ctx, q, p)
+	n, err := r.q.DeleteAlertOverridesByApp(ctx, q, p)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	if err := r.q.DeleteApp(ctx, q, p); err != nil || overrides == 0 {
-		return held, err
-	}
-	// The servers hold a copy of the overrides, by the organization's revision.
-	return held, r.q.BumpServerAlertsRevision(ctx, q, serverID)
+	return held, n > 0, r.q.DeleteApp(ctx, q, p)
 }
 
 // validID reports whether id can name a row: Postgres compares app and
@@ -290,12 +309,15 @@ func (r *Repo) SyncApps(ctx context.Context, serverID string, apps []model.App, 
 			}
 		}
 		now := r.now()
+		overrides := false // some went with an app
 		sort.Strings(ids)
 		for _, id := range ids {
 			if a, ok := reported[id]; ok {
-				if err := r.upsertApp(ctx, a); err != nil {
+				went, err := r.upsertApp(ctx, a)
+				if err != nil {
 					return err
 				}
+				overrides = overrides || went
 				continue
 			}
 			if unread[id] {
@@ -308,16 +330,20 @@ func (r *Repo) SyncApps(ctx context.Context, serverID string, apps []model.App, 
 				continue
 			}
 			if since := missing[id]; since != nil && now.Sub(since.Time()) > missingKept {
-				if _, err := r.deleteApp(ctx, serverID, id); err != nil {
+				_, went, err := r.deleteApp(ctx, serverID, id)
+				if err != nil {
 					return err
 				}
+				overrides = overrides || went
 				continue
 			}
 			if err := r.markMissing(ctx, serverID, id, now); err != nil {
 				return err
 			}
 		}
-		return nil
+		// Once, and for a moved app too: it came from a server of the same
+		// organization.
+		return r.raiseAlerts(ctx, serverID, overrides)
 	})
 }
 

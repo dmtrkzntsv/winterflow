@@ -3,9 +3,11 @@ package alert
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"winterflow/internal/domain/alert"
+	"winterflow/internal/infra/db/backend"
 	"winterflow/internal/infra/db/dbtest"
 )
 
@@ -66,24 +68,66 @@ func TestAlertChangesRaiseTheRevision(t *testing.T) {
 	}
 }
 
-// A change that fails leaves the revision alone.
-func TestFailedRuleChangeKeepsTheRevision(t *testing.T) {
+// noRaise is a querier whose raises fail.
+type noRaise struct{ querier }
+
+var errNoRaise = errors.New("no raise")
+
+func (noRaise) BumpAlertsRevision(context.Context, backend.DBTX, string) error { return errNoRaise }
+
+func (noRaise) BumpServerAlertsRevision(context.Context, backend.DBTX, string) error {
+	return errNoRaise
+}
+
+// A change and its raise are one transaction: when the raise fails, the change,
+// which ran before it, is gone too.
+func TestRuleChangesAreUndoneWithoutTheRaise(t *testing.T) {
 	r, _ := newRepo(t)
 	ctx := dbtest.Ctx(t)
-	if _, err := r.SeedDefaults(ctx); err != nil {
-		t.Fatal(err)
-	}
-	rules, err := r.ListRules(ctx, org1)
+	rule, err := r.CreateRule(ctx, alert.Rule{OrgID: org1, TargetKind: alert.TargetServer, Metric: alert.MetricCPU, Threshold: 80, DurationMinutes: 5, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, before, _ := r.AlertsRevision(ctx, srv1)
-	r.newID = func() string { return rules[0].ID }
-	if _, err := r.CreateRule(ctx, alert.Rule{OrgID: org1, TargetKind: alert.TargetServer, Metric: alert.MetricCPU}); err == nil {
-		t.Fatal("two rules with one id")
+	over := alert.Override{RuleID: rule.ID, ServerID: srv1, Disabled: true}
+	if err := r.SaveOverride(ctx, over); err != nil {
+		t.Fatal(err)
 	}
-	if _, got, _ := r.AlertsRevision(ctx, srv1); got != before {
-		t.Fatalf("revision %d -> %d", before, got)
+	state := func() string {
+		t.Helper()
+		rules, err := r.ListRules(ctx, org1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		overrides, err := r.ServerOverrides(ctx, srv1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, rev, err := r.AlertsRevision(ctx, srv1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("%d %+v %+v", rev, rules, overrides)
+	}
+	before := state()
+	r.q = noRaise{r.q}
+	changed, enabled := rule, over
+	changed.Threshold, enabled.Disabled = 10, false
+	for _, c := range []struct {
+		name string
+		do   func() error
+	}{
+		{"create", func() error { _, err := r.CreateRule(ctx, rule); return err }},
+		{"update", func() error { return r.UpdateRule(ctx, changed) }},
+		{"save override", func() error { return r.SaveOverride(ctx, enabled) }},
+		{"delete override", func() error { return r.DeleteOverride(ctx, over.Key()) }},
+		{"delete", func() error { return r.DeleteRule(ctx, org1, rule.ID) }},
+	} {
+		if err := c.do(); !errors.Is(err, errNoRaise) {
+			t.Fatalf("%s: %v, want the failed raise", c.name, err)
+		}
+		if got := state(); got != before {
+			t.Errorf("%s was kept:\n%s\nwant\n%s", c.name, got, before)
+		}
 	}
 }
 

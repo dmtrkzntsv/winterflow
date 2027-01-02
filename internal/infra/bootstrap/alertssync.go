@@ -11,9 +11,10 @@ import (
 	"winterflow/pkg/logger"
 )
 
-// maxAlertsRevision is far above any revision that changes could reach. A server
-// that reports more is not believed: raising the organization's past it could
-// leave no number for the next change.
+// maxAlertsRevision is the highest revision an organization is raised to for a
+// server's report, far above any that changes could reach. Changes count on past
+// it, one by one: what one server reports can't use the numbers up. So it limits
+// the raise alone, never what is done for a report the organization is ahead of.
 const maxAlertsRevision = 1 << 53
 
 // alertsSyncStore is the slice of the alert repository the sync reads.
@@ -162,11 +163,11 @@ func (s *alertsSync) revision(ctx context.Context, serverID string, held int64) 
 		s.log.Debug("sync alert rules: read the revision", "server_id", serverID, "error", err)
 		return
 	}
-	if held > maxAlertsRevision {
-		s.log.Debug("sync alert rules: a server reports an impossible revision", "server_id", serverID, "revision", held)
-		return
-	}
 	if held > rev {
+		if held >= maxAlertsRevision {
+			s.log.Debug("sync alert rules: a server reports an impossible revision", "server_id", serverID, "revision", held)
+			return
+		}
 		if err := s.store.RaiseAlertsRevision(ctx, orgID, held+1); err != nil {
 			s.log.Warn("sync alert rules: raise the revision", "server_id", serverID, "error", err)
 			return

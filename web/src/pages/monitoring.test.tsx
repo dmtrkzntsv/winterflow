@@ -252,6 +252,14 @@ describe("MonitoringPage", { timeout: 20_000 }, () => {
     expect(document.body).not.toHaveTextContent(/[A-Z]{3,}_[A-Z]{3,}/);
   });
 
+  it("says that the disk scan is off instead of when it runs", () => {
+    data = { interval_seconds: 60, points: [{ t: 0, cpu: 1 }], apps: [] };
+    settings.monitoring = { metrics: true, disk_scan: false };
+    renderPage();
+    expect(screen.getByText("The disk scan is off.")).toBeInTheDocument();
+    expect(screen.queryByText(/once an hour/)).not.toBeInTheDocument();
+  });
+
   it("shows the latest Docker disk scan whatever the range", () => {
     data!.points = [{ t: 0, cpu: 1 }]; // a coarse range without the scan
     latestDF = { images: 2 * 1024 ** 3, volumes: 0, build_cache: 0, reclaimable: 0 };

@@ -10,7 +10,9 @@ import {
   channelSummary,
   effective,
   entryPath,
+  activeText,
   formatAlertValue,
+  formatThreshold,
   problemLabel,
   routingText,
   ruleSummary,
@@ -39,14 +41,22 @@ describe("alert wording", () => {
   it("summarises rules", () => {
     expect(ruleSummary(rule)).toBe("CPU above 90% for 10 min");
     expect(ruleSummary({ ...rule, metric: "down", duration_minutes: 5 })).toBe("Server down for 5 min");
-    expect(ruleSummary({ ...rule, target_kind: "app", metric: "disk", threshold: 50 })).toBe("Disk above 50.0 GB for 10 min");
-    expect(ruleSummary({ ...rule, metric: "load5", threshold: 4 })).toBe("Load 5m above 4.00 for 10 min");
+    expect(ruleSummary({ ...rule, target_kind: "app", metric: "disk", threshold: 50 })).toBe("Disk above 50 GB for 10 min");
+    expect(ruleSummary({ ...rule, metric: "load5", threshold: 4 })).toBe("Load 5m above 4 for 10 min");
   });
 
   it("formats values like the notifications", () => {
     expect(formatAlertValue("%", 93.4)).toBe("93%");
     expect(formatAlertValue("MB/s", 12.44)).toBe("12.4 MB/s");
     expect(formatAlertValue("°C", 70.6)).toBe("71 °C");
+  });
+
+  it("shows a threshold as it is set", () => {
+    expect(ruleSummary({ ...rule, metric: "disk", threshold: 92.5 })).toBe("Disk above 92.5% for 10 min");
+    expect(ruleSummary({ ...rule, metric: "load1", threshold: 1.25 })).toBe("Load 1m above 1.25 for 10 min");
+    expect(formatThreshold("°C", 70.5)).toBe("70.5 °C");
+    expect(formatThreshold("MB/s", 12)).toBe("12 MB/s");
+    expect(activeText({ target_kind: "server", metric: "disk", value: 92.6, threshold: 92.5 })).toBe("Disk 93% > 92.5%");
   });
 
   it("words routing", () => {

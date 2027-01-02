@@ -30,11 +30,19 @@ func (r *Repo) GetRule(ctx context.Context, orgID, id string) (alert.Rule, error
 	return r.rule(row), nil
 }
 
-// CreateRule stores a new rule, minting its id and creation time.
+// CreateRule stores a new rule, minting its id and creation time. Like every
+// change of a rule or an override it raises the organization's revision, in the
+// same transaction and as its last statement: each of them takes the
+// organization's row after the others, so that two never deadlock.
 func (r *Repo) CreateRule(ctx context.Context, rule alert.Rule) (alert.Rule, error) {
 	rule.ID = r.newID()
 	rule.CreatedAt = time.Now().UTC().Truncate(time.Second)
-	return rule, r.insertRule(ctx, rule)
+	return rule, r.tx.WithTx(ctx, func(ctx context.Context) error {
+		if err := r.insertRule(ctx, rule); err != nil {
+			return err
+		}
+		return r.q.BumpAlertsRevision(ctx, r.tx.Querier(ctx), rule.OrgID)
+	})
 }
 
 func (r *Repo) insertRule(ctx context.Context, rule alert.Rule) error {
@@ -49,37 +57,42 @@ func (r *Repo) insertRule(ctx context.Context, rule alert.Rule) error {
 // flag (kind and metric are fixed); alert.ErrNotFound when the org has no
 // such rule.
 func (r *Repo) UpdateRule(ctx context.Context, rule alert.Rule) error {
-	n, err := r.q.UpdateAlertRule(ctx, r.tx.Querier(ctx), updateRuleParams{
-		Threshold: rule.Threshold, DurationMinutes: int64(rule.DurationMinutes), ChannelIds: encodeIDs(rule.ChannelIDs),
-		Enabled: rule.Enabled, OrganizationID: rule.OrgID, RuleID: rule.ID,
+	return r.changeRule(ctx, rule.OrgID, func(ctx context.Context) (int64, error) {
+		return r.q.UpdateAlertRule(ctx, r.tx.Querier(ctx), updateRuleParams{
+			Threshold: rule.Threshold, DurationMinutes: int64(rule.DurationMinutes), ChannelIds: encodeIDs(rule.ChannelIDs),
+			Enabled: rule.Enabled, OrganizationID: rule.OrgID, RuleID: rule.ID,
+		})
 	})
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return alert.ErrNotFound
-	}
-	return nil
 }
 
 // DeleteRule removes a rule; its overrides and states cascade, its
 // history stays.
 func (r *Repo) DeleteRule(ctx context.Context, orgID, id string) error {
-	n, err := r.q.DeleteAlertRule(ctx, r.tx.Querier(ctx), deleteRuleParams{OrganizationID: orgID, RuleID: id})
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return alert.ErrNotFound
-	}
-	return nil
+	return r.changeRule(ctx, orgID, func(ctx context.Context) (int64, error) {
+		return r.q.DeleteAlertRule(ctx, r.tx.Querier(ctx), deleteRuleParams{OrganizationID: orgID, RuleID: id})
+	})
+}
+
+// changeRule runs a change of one of the org's rules and raises the revision;
+// alert.ErrNotFound when it changed none.
+func (r *Repo) changeRule(ctx context.Context, orgID string, change func(ctx context.Context) (int64, error)) error {
+	return r.tx.WithTx(ctx, func(ctx context.Context) error {
+		n, err := change(ctx)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return alert.ErrNotFound
+		}
+		return r.q.BumpAlertsRevision(ctx, r.tx.Querier(ctx), orgID)
+	})
 }
 
 // SeedDefaults gives every org that has not had them yet the default rules
 // (alert.DefaultRules) and reports how many orgs it seeded. Marking the
 // org and inserting its rules share one transaction, and the mark is
 // compare-and-set, so concurrent API replicas seed an org once. The flag
-// also makes deleting a default permanent.
+// also makes deleting a default permanent. The mark raises the revision too.
 func (r *Repo) SeedDefaults(ctx context.Context) (int, error) {
 	orgs, err := r.q.ListUnseededOrganizationIDs(ctx, r.tx.Querier(ctx))
 	if err != nil {
@@ -138,6 +151,15 @@ func (r *Repo) TargetOverrides(ctx context.Context, t alert.Target) ([]alert.Ove
 
 // SaveOverride creates or replaces a (rule, target) override.
 func (r *Repo) SaveOverride(ctx context.Context, o alert.Override) error {
+	return r.tx.WithTx(ctx, func(ctx context.Context) error {
+		if err := r.upsertOverride(ctx, o); err != nil {
+			return err
+		}
+		return r.q.BumpServerAlertsRevision(ctx, r.tx.Querier(ctx), o.ServerID)
+	})
+}
+
+func (r *Repo) upsertOverride(ctx context.Context, o alert.Override) error {
 	var dur *int64
 	if o.DurationMinutes != nil {
 		d := int64(*o.DurationMinutes)
@@ -152,8 +174,13 @@ func (r *Repo) SaveOverride(ctx context.Context, o alert.Override) error {
 // DeleteOverride removes a (rule, target) override; deleting one that does
 // not exist is not an error.
 func (r *Repo) DeleteOverride(ctx context.Context, k alert.Key) error {
-	_, err := r.q.DeleteAlertOverride(ctx, r.tx.Querier(ctx), deleteOvrParams{RuleID: k.RuleID, ServerID: k.ServerID, AppID: k.AppID})
-	return err
+	return r.tx.WithTx(ctx, func(ctx context.Context) error {
+		n, err := r.q.DeleteAlertOverride(ctx, r.tx.Querier(ctx), deleteOvrParams{RuleID: k.RuleID, ServerID: k.ServerID, AppID: k.AppID})
+		if err != nil || n == 0 {
+			return err
+		}
+		return r.q.BumpServerAlertsRevision(ctx, r.tx.Querier(ctx), k.ServerID)
+	})
 }
 
 func (r *Repo) rule(row ruleRow) alert.Rule {

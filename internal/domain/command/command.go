@@ -57,6 +57,9 @@ const (
 	// Shared variables (org- and server-level).
 	TypeVarsSync   Type = "vars.sync"   // store the server's full shared-variables snapshot
 	TypeVarsReload Type = "vars.reload" // re-render and compose up the selected apps
+	// The organization's alert rules, kept by a connected server.
+	TypeAlertsSync Type = "alerts.sync" // store the rules and the server's overrides
+
 	// Storages (local folders and S3-compatible buckets).
 	TypeStorageList   Type = "storage.list"
 	TypeStorageTest   Type = "storage.test"

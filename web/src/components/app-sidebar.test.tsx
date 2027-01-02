@@ -273,10 +273,10 @@ describe("AppSidebar", () => {
     expect(setOpenMobile).toHaveBeenCalledWith(false);
   });
 
-  it("has no Inbox and no Templates on a connected server", () => {
+  it("has the Inbox and no Templates on a connected server", () => {
     connectInstance();
     renderAt("/server/s1");
-    expect(screen.getByRole("link", { name: "Runs" })).toBeInTheDocument();
-    for (const name of ["Inbox", "Templates"]) expect(screen.queryByRole("link", { name })).not.toBeInTheDocument();
+    for (const name of ["Inbox", "Runs"]) expect(screen.getByRole("link", { name })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Templates" })).not.toBeInTheDocument();
   });
 });

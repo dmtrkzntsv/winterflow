@@ -152,6 +152,9 @@ type eventSink struct {
 	// vars, when set, receives the shared-variable signals: key changes,
 	// reported snapshot revisions and reload outcomes.
 	vars varsEvents
+	// rules, when set, receives the revision of the alert rules that a
+	// connected server reports.
+	rules alertRuleEvents
 	// runs, when set, stores the command runs agents publish and reads an
 	// agent's history when a report shows one was missed.
 	runs runsEvents
@@ -290,6 +293,17 @@ type varsDriver interface {
 	varsEvents
 }
 
+// alertRuleEvents is the alert rule hook of the event sink (alertsSync).
+type alertRuleEvents interface {
+	revision(ctx context.Context, serverID string, held int64)
+}
+
+// alertRulesDriver is alertsSync as the subscriber sees it.
+type alertRulesDriver interface {
+	serverSync
+	alertRuleEvents
+}
+
 // fanSync drives several per-server syncs from the same online/heartbeat
 // signals.
 type fanSync []serverSync
@@ -366,6 +380,9 @@ func (s *eventSink) handle(ctx context.Context, ev bus.EventMessage) {
 		// drift-push to them.
 		if s.vars != nil && body.VarsRevision != nil {
 			s.vars.revision(ctx, ev.ServerID, *body.VarsRevision)
+		}
+		if s.rules != nil && body.AlertsRevision != nil {
+			s.rules.revision(ctx, ev.ServerID, *body.AlertsRevision)
 		}
 		if s.runs != nil {
 			s.runs.report(ev.ServerID, body.RunsRev)
@@ -552,7 +569,7 @@ func (s *eventSink) sweep(ctx context.Context, cache *status.Cache, now time.Tim
 // liveness, capabilities, status), updating the in-memory status cache and the
 // DB, and pushing transitions over SSE. It also runs the expiry sweeper. It is
 // the API's consumer of events:<region>.
-func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, serverRepo port.ServerRepository, nm port.NotificationManager, cfg *config.ServerConfig, log *logger.Logger, indexSync serverSync, vars varsDriver, ms metricsStore, latest *metrics.LatestStore, alerts alertObserver, runs runsEvents, lists listEvents, history historyEvents, settings settingsEvents, tunnels tunnelEvents) error {
+func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, serverRepo port.ServerRepository, nm port.NotificationManager, cfg *config.ServerConfig, log *logger.Logger, indexSync serverSync, vars varsDriver, rules alertRulesDriver, ms metricsStore, latest *metrics.LatestStore, alerts alertObserver, runs runsEvents, lists listEvents, history historyEvents, settings settingsEvents, tunnels tunnelEvents) error {
 	sink := &eventSink{
 		cache:    cache,
 		store:    serverRepo,
@@ -573,7 +590,11 @@ func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, 
 	}
 	if vars != nil {
 		sink.vars = vars
-		sink.sync = fanSync{indexSync, vars}
+		sink.sync = fanSync{sink.sync, vars}
+	}
+	if rules != nil {
+		sink.rules = rules
+		sink.sync = fanSync{sink.sync, rules}
 	}
 	err := bus.SubscribeJSON(ctx, b, cfg.GetBusEventsQueue(), log, func(ev bus.EventMessage) {
 		sink.handle(ctx, ev)

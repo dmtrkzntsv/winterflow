@@ -63,6 +63,16 @@ const INSTANCES: Record<InstanceMode, Instance> = {
 export const CLOUD_MANAGED = "This is managed in Winterflow cloud.";
 export const CHANGE_IN_CLOUD = "Change this in Winterflow cloud.";
 
+// RULES_IN_CLOUD is beside the alert rules that a connected server shows, and
+// CLOUD_NOTIFIES there and on its Inbox: the server raises alerts itself but sends nothing.
+export const RULES_IN_CLOUD = "Managed in Winterflow cloud.";
+// RULES_NOT_SENT is in place of "No rules yet." until the cloud sent a list, which may be empty.
+export const RULES_NOT_SENT = "Winterflow cloud hasn't sent this server's rules yet.";
+// CLOUD_WATCHES is on its "server down" rule: it can't say that of itself.
+export const CLOUD_WATCHES = "Only Winterflow cloud watches for this.";
+export const CLOUD_NOTIFIES =
+  "Winterflow cloud sends the notifications. While it can't be reached, alerts only show here.";
+
 let recovery: Recovery | null = null;
 const listeners = new Set<() => void>();
 

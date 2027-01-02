@@ -9467,6 +9467,10 @@ components:
       type: object
     CloudStateResponse:
       properties:
+        alert_rules_sent:
+          description: Whether Winterflow cloud ever sent this server's alert rules;
+            the list it sent may be empty.
+          type: boolean
         reason:
           description: Why it is refused or off and what to do about it, for people;
             else empty.
@@ -9489,6 +9493,7 @@ components:
       - state
       - since
       - reason
+      - alert_rules_sent
       type: object
     CloudflarePayload:
       properties:
@@ -11027,6 +11032,10 @@ components:
       type: object
     GetAppsStatusResponse:
       properties:
+        alerts_revision:
+          type:
+          - "null"
+          - integer
         apps:
           items:
             $ref: '#/components/schemas/AppStatus'

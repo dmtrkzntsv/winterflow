@@ -19,7 +19,7 @@ export type SidebarNav = { apps: NavItem; pages: NavItem[]; settings: NavItem };
 // sidebarNav builds the sidebar for the active server: Apps and Monitoring
 // are the server's, Inbox, Runs, Templates and Settings the organization's
 // (Settings also lights on the server's own settings pages). A server
-// connected to the cloud has no Inbox and no Templates of its own.
+// connected to the cloud has no Templates of its own.
 export function sidebarNav(serverId: string | null, { connected = false }: { connected?: boolean } = {}): SidebarNav {
   const apps = serverId ? appsPath(serverId) : "/";
   const pages: NavItem[] = [];
@@ -28,13 +28,9 @@ export function sidebarNav(serverId: string | null, { connected = false }: { con
     pages.push({ title: "Monitoring", url: monitoring, icon: Activity, isActive: (p) => isNavActive(p, monitoring) });
   }
   const runs: NavItem = { title: "Runs", url: RUNS_PATH, icon: TerminalSquare, isActive: (p) => isNavActive(p, RUNS_PATH) };
-  if (connected) pages.push(runs);
-  else {
-    pages.push(
-      { title: "Inbox", url: INBOX_PATH, icon: Inbox, badge: "inbox", isActive: (p) => isNavActive(p, INBOX_PATH) },
-      runs,
-      { title: "Templates", url: TEMPLATES_PATH, icon: LayoutTemplate, isActive: (p) => isNavActive(p, TEMPLATES_PATH) },
-    );
+  pages.push({ title: "Inbox", url: INBOX_PATH, icon: Inbox, badge: "inbox", isActive: (p) => isNavActive(p, INBOX_PATH) }, runs);
+  if (!connected) {
+    pages.push({ title: "Templates", url: TEMPLATES_PATH, icon: LayoutTemplate, isActive: (p) => isNavActive(p, TEMPLATES_PATH) });
   }
   const serverSettings = serverId ? serverPath(serverId, "/settings") : null;
   return {

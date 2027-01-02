@@ -2,6 +2,7 @@ package alert
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -48,6 +49,19 @@ func FormatValue(info MetricInfo, v float64) string {
 	return fmt.Sprintf("%g", v)
 }
 
+// FormatThreshold renders a rule's threshold in the metric's unit as it is
+// set, neither rounded nor padded ("92.5%", "4", "50 GB").
+func FormatThreshold(info MetricInfo, v float64) string {
+	n := strconv.FormatFloat(v, 'f', -1, 64)
+	switch info.Unit {
+	case UnitPercent:
+		return n + "%"
+	case UnitNone, UnitLoad:
+		return n
+	}
+	return n + " " + string(info.Unit)
+}
+
 // shortDuration renders whole minutes as "10m", whole hours as "1h".
 func shortDuration(d time.Duration) string {
 	if d >= time.Hour && d%time.Hour == 0 {
@@ -74,13 +88,13 @@ func Compose(t Transition) Message {
 		line = "It is reporting normally again."
 	case t.Kind == EventFired:
 		title = fmt.Sprintf("🔥 %s · %s %s > %s for %s", target, t.Info.Label,
-			FormatValue(t.Info, t.Value), FormatValue(t.Info, t.Threshold), shortDuration(t.Duration))
+			FormatValue(t.Info, t.Value), FormatThreshold(t.Info, t.Threshold), shortDuration(t.Duration))
 		line = fmt.Sprintf("%s averaged %s over %d min (threshold %s).", t.Info.Label,
-			FormatValue(t.Info, t.Value), int(t.Duration/time.Minute), FormatValue(t.Info, t.Threshold))
+			FormatValue(t.Info, t.Value), int(t.Duration/time.Minute), FormatThreshold(t.Info, t.Threshold))
 	default:
 		title = fmt.Sprintf("✅ Resolved · %s · %s %s", target, t.Info.Label, FormatValue(t.Info, t.Value))
 		line = fmt.Sprintf("%s is back to %s (threshold %s).", t.Info.Label,
-			FormatValue(t.Info, t.Value), FormatValue(t.Info, t.Threshold))
+			FormatValue(t.Info, t.Value), FormatThreshold(t.Info, t.Threshold))
 	}
 	lines := []string{"Server: " + t.Names.Server}
 	if t.Names.App != "" {

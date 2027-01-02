@@ -268,7 +268,6 @@ describe("route table", () => {
 
   describe("on a server connected to the cloud", () => {
     it.each([
-      "/inbox",
       "/templates",
       "/templates/new",
       "/templates/t1",
@@ -294,6 +293,7 @@ describe("route table", () => {
       ["/server/s1/new?from=compose", "new app page compose"],
       ["/server/s1/app/a1", "app page"],
       ["/server/s1/monitoring", "monitoring page"],
+      ["/inbox", "inbox page"],
       ["/runs", "runs page"],
       ["/server/s1/settings/general", "server general"],
       ["/server/s1/settings/recovery-keys", "recovery keys page"],

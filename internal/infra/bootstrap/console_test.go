@@ -98,7 +98,7 @@ func TestConsoleAccountAndServer(t *testing.T) {
 			t.Errorf("a registration waits to be claimed: %v, %v", pending, err)
 		}
 		for name, missing := range map[string]bool{
-			"sign-in providers": deps.SignIns == nil, "OAuth server": deps.AuthServer == nil, "alerts": deps.AlertNotifier == nil,
+			"sign-in providers": deps.SignIns == nil, "OAuth server": deps.AuthServer == nil, "notifications": deps.AlertNotifier == nil,
 			"instances": deps.Instances == nil, "rollouts": deps.Rollouts == nil, "Cloudflare": deps.Cloudflare == nil,
 		} {
 			if !missing {
@@ -409,7 +409,7 @@ func TestConsoleGoroutinesAreGuarded(t *testing.T) {
 	// Files of parts a connected server does not have (WithoutCloudOwned).
 	// The in-memory bus's goroutine only waits and closes.
 	elsewhere := map[string]bool{
-		"alerts.go": true, "catalog.go": true, "rollouts.go": true, "cloudflare.go": true, "standalone.go": true,
+		"catalog.go": true, "rollouts.go": true, "cloudflare.go": true, "standalone.go": true,
 		"agentauth/responder.go": true, "cloudflare/worker.go": true, "cloudflare/pass.go": true,
 		"cloudflare/reports.go": true, "rollouts/worker.go": true, "mem/bus/bus.go": true,
 	}

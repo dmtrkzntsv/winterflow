@@ -79,7 +79,10 @@ type Config struct {
 	// DownGrace is the least silence before a server counts as down: the
 	// liveness TTL, so one or two missed heartbeats never fire.
 	DownGrace time.Duration
-	Log       *logger.Logger
+	// NoServerDown leaves out the down rules of servers: a server can't say
+	// of itself that it is down.
+	NoServerDown bool
+	Log          *logger.Logger
 	// Now and NewID default to time.Now and util.GenerateID.
 	Now   func() time.Time
 	NewID func() string
@@ -385,7 +388,8 @@ func (e *Evaluator) ObserveAppStatus(ctx context.Context, serverID string, probl
 // started counts from the start, not from a stale last_seen. App rules
 // need samples or status reports, which a down server does not send, so
 // they are naturally suppressed while it is down. It first retries the
-// stored firing states when Load could not read them.
+// stored firing states when Load could not read them. With NoServerDown that
+// is all it does.
 func (e *Evaluator) Sweep(ctx context.Context) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -393,6 +397,9 @@ func (e *Evaluator) Sweep(ctx context.Context) {
 		if err := e.loadFiring(ctx); err != nil {
 			e.cfg.Log.Warn("alerts: load firing states failed; retrying next sweep", "error", err)
 		}
+	}
+	if e.cfg.NoServerDown {
+		return
 	}
 	now := e.cfg.Now()
 	dir := e.directory(ctx, now, "")

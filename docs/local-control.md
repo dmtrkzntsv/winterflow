@@ -94,7 +94,7 @@ turn the local UI on again.
 | Works | In Winterflow cloud only |
 |---|---|
 | Apps: create, edit, start, stop, restart, update, rename, roll back, delete | Templates, the catalog, upgrading all apps of a template |
-| Logs, commands and their history | Alerts and notifications |
+| Logs, commands and their history, the Inbox | Changing alert rules, notifications and their channels |
 | Domains, storages, backups and restores | Members, accounts, API tokens |
 | Registries, networks, volumes, processes | The Cloudflare connection |
 | Server settings, charts, recovery keys | MCP |
@@ -132,6 +132,22 @@ Two things to know:
   takes nothing until it is corrected.
 - Charts keep the last hour by the minute and older times in longer steps, in
   the cloud and on the server alike.
+
+## Alerts
+
+The server checks your organization's alert rules itself and lists its alerts
+and its settings problems in the local Inbox, also while the cloud can't be
+reached. The rules are the ones the cloud sent last, and you change them in the
+cloud.
+
+- **Only Winterflow cloud sends notifications.** While it can't be reached, no
+  e-mail or message goes out: an alert then only shows in the local UI.
+- There is no "server down" alert here. A server that is down can't say so, and
+  the cloud does.
+- The local Inbox and the one in the cloud are separate lists. Archiving an item
+  in one leaves it in the other.
+- Before the cloud has sent any rules, and with a Winterflow API too old to send
+  them, the Inbox lists the settings problems only.
 
 ## The server's history
 

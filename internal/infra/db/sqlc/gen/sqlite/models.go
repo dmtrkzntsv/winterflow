@@ -330,6 +330,7 @@ type Organization struct {
 	Icon                string
 	Color               string
 	AlertDefaultsSeeded bool
+	AlertsRevision      int64
 }
 
 type OrganizationUser struct {

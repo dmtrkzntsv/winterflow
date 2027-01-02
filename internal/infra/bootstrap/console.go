@@ -17,8 +17,10 @@ import (
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/domain/usecase/sharedvars"
+	"winterflow/internal/infra/alertrules"
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/localdb"
+	alertrepo "winterflow/internal/infra/db/repository/alert"
 	"winterflow/internal/infra/db/repository/identity"
 	serverrepo "winterflow/internal/infra/db/repository/server"
 	userrepo "winterflow/internal/infra/db/repository/user"
@@ -55,7 +57,10 @@ type ConsoleInput struct {
 	ServerID string
 	Keys     *recoverykeys.Store
 	// Vars reads the shared variables the cloud last sent the agent.
-	Vars       func() (sharedvars.Snapshot, error)
+	Vars func() (sharedvars.Snapshot, error)
+	// AlertRules are the organization's alert rules, as the cloud last sent
+	// them to the agent; nil for none.
+	AlertRules *alertrules.Store
 	CloudState func() model.CloudState
 	// SameConnection reports whether the server still has the connection to the
 	// cloud that the agent started with; nil means yes.
@@ -85,6 +90,9 @@ type Console struct {
 	Sessions   *KeySessions
 	Vars       func() (sharedvars.Snapshot, error)
 	CloudState func() model.CloudState
+	// AlertRulesSent reports whether the cloud ever sent this server's alert
+	// rules, which may be none.
+	AlertRulesSent func() bool
 	// Reconnected reports that the server was connected to the cloud again
 	// since the agent started: until it restarts, keys made since open nothing.
 	Reconnected func() bool
@@ -115,7 +123,14 @@ func BootstrapConsole(ctx context.Context, b bus.Bus, in ConsoleInput) (*Deps, e
 		return nil, err
 	}
 	conn := database.Conn
+	alerts, err := alertrepo.New(conn.Tx, conn.Driver, in.Log, util.GenerateID)
+	if err != nil {
+		_ = conn.Shutdown()
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(ctx)
+	// Before the evaluator reads which alerts are firing.
+	followAlertRules(ctx, alerts, in.AlertRules, in.ServerID, in.Log)
 	deps, _, err := wireCore(ctx, b, conn, in.Cfg, in.Log, WithoutCloudOwned())
 	if err != nil {
 		cancel()
@@ -140,7 +155,8 @@ func BootstrapConsole(ctx context.Context, b bus.Bus, in ConsoleInput) (*Deps, e
 	deps.Database = database
 	hostname, _ := os.Hostname()
 	deps.Console = &Console{ServerID: in.ServerID, UserID: userID, Name: firstLabel(hostname), Keys: in.Keys, Command: in.Command, Sessions: sessions, Vars: in.Vars, CloudState: in.CloudState, Closed: closed,
-		Reconnected: func() bool { return in.SameConnection != nil && !in.SameConnection() }}
+		AlertRulesSent: func() bool { return alertRulesSent(in.AlertRules, in.ServerID) },
+		Reconnected:    func() bool { return in.SameConnection != nil && !in.SameConnection() }}
 	return deps, nil
 }
 
@@ -236,7 +252,9 @@ func prepareConsoleDB(ctx context.Context, conn *db.DB, in ConsoleInput) (userID
 }
 
 // takeOver moves what the database holds of the server's earlier id to its new
-// one, and answers whether there was one. Everybody is signed out.
+// one, and answers whether there was one. Everybody is signed out. The alert
+// rules are the earlier connection's and go first: an end in between leaves the
+// old id, and this is done again.
 func takeOver(ctx context.Context, conn *db.DB, servers *serverrepo.Repo, in ConsoleInput) (bool, error) {
 	old, has, err := servers.FirstServerID(ctx)
 	if err != nil || !has {
@@ -244,6 +262,13 @@ func takeOver(ctx context.Context, conn *db.DB, servers *serverrepo.Repo, in Con
 	}
 	ids, err := identity.New(conn.Tx, conn.Driver)
 	if err != nil {
+		return false, err
+	}
+	alerts, err := alertrepo.New(conn.Tx, conn.Driver, in.Log, util.GenerateID)
+	if err != nil {
+		return false, err
+	}
+	if err := alerts.ReplaceRules(ctx, old, nil, nil); err != nil {
 		return false, err
 	}
 	if err := ids.RekeyServer(ctx, old, in.ServerID); err != nil {

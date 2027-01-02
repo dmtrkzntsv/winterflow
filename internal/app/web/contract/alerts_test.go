@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -413,5 +414,72 @@ func TestSettingsProblemsInInbox(t *testing.T) {
 		if ev.Type == model.NotificationAlert {
 			t.Fatalf("mallory heard %s", ev.Raw)
 		}
+	}
+}
+
+// TestAlertRulesReachTheAgent: what the alert routes change goes to a server
+// whose agent keeps the rules, without the channels; an agent without the
+// feature is sent nothing.
+func TestAlertRulesReachTheAgent(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	owner := e.claim(t)
+	sid := owner.serverID(t)
+	var ch alert.Channel
+	owner.post(t, "/api/v1/alerts/save-channel", map[string]any{"name": "Night pager", "url": deadHook, "enabled": true}).
+		expect(t, http.StatusOK).data(t, &ch)
+	save := map[string]any{"target_kind": "server", "metric": "cpu", "threshold": 77, "duration_minutes": 5,
+		"channel_ids": []string{ch.ID}, "enabled": true}
+	owner.post(t, "/api/v1/alerts/save-rule", save).expect(t, http.StatusOK)
+	if n := len(e.agent.seen(command.TypeAlertsSync)); n != 0 {
+		t.Fatalf("%d snapshots sent to an agent without the feature", n)
+	}
+
+	if _, err := e.deps.ServerRepository.SaveCapabilities(e.dbCtx(t), sid, nil, map[string]bool{command.FeatureAlertsSync: true}); err != nil {
+		t.Fatal(err)
+	}
+	var rule alert.Rule
+	save["threshold"] = 78
+	owner.post(t, "/api/v1/alerts/save-rule", save).expect(t, http.StatusOK).data(t, &rule)
+	last := func() (command.AlertsSyncRequest, string) {
+		seen := e.agent.seen(command.TypeAlertsSync)
+		if len(seen) == 0 {
+			return command.AlertsSyncRequest{}, ""
+		}
+		raw := seen[len(seen)-1].Payload
+		return decode[command.AlertsSyncRequest](raw), string(raw)
+	}
+	eventually(t, func() bool {
+		got, _ := last()
+		return slices.ContainsFunc(got.Rules, func(r command.AlertRuleCopy) bool { return r.ID == rule.ID && r.Threshold == 78 })
+	})
+	got, raw := last()
+	if got.ServerID != sid || strings.Contains(raw, "SECRETPATH") || strings.Contains(raw, "Night pager") || strings.Contains(raw, ch.ID) {
+		t.Fatalf("snapshot = %s", raw)
+	}
+	owner.post(t, "/api/v1/alerts/save-override", map[string]any{"rule_id": rule.ID, "server_id": sid, "disabled": true}).expect(t, http.StatusOK)
+	eventually(t, func() bool {
+		now, _ := last()
+		return now.Revision > got.Revision && slices.ContainsFunc(now.Overrides, func(o command.AlertOverrideCopy) bool { return o.RuleID == rule.ID && o.Disabled })
+	})
+
+	// The wiring of the events: an agent that comes online is sent the rules,
+	// and so is one whose report has another revision, but not one that is
+	// up to date.
+	sent := func() int { return len(e.agent.seen(command.TypeAlertsSync)) }
+	n := sent()
+	e.publishEvent(t, bus.EventMessage{ServerID: sid, Kind: bus.EventCapabilities, Payload: []byte(`{"capabilities":{},"features":{"alerts_sync":true}}`)})
+	eventually(t, func() bool { return sent() == n+1 })
+	now, _ := last()
+	for _, held := range []int64{now.Revision, 0} {
+		raw, err := json.Marshal(command.GetAppsStatusResponse{AlertsRevision: &held})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.publishEvent(t, bus.EventMessage{ServerID: sid, Kind: bus.EventAppsStatus, Payload: raw})
+	}
+	eventually(t, func() bool { return sent() == n+2 })
+	if again, _ := last(); again.Revision != now.Revision {
+		t.Fatalf("sent revision %d for the report, want %d", again.Revision, now.Revision)
 	}
 }

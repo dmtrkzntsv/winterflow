@@ -11,6 +11,7 @@ import { InboxUnreadProvider } from "@/context/inbox-unread-context";
 import { ProfileContext, type ProfileContextValue } from "@/context/profile-context-base";
 import { useInboxUnread } from "@/hooks/use-inbox-unread";
 import { fakeAPI } from "@/test/fake-api";
+import { connectInstance } from "@/test/instance";
 
 function Probe() {
   return <span data-testid="count">{useInboxUnread().count}</span>;
@@ -79,6 +80,13 @@ describe("useInboxUnread", () => {
     await waitFor(() => expect(count()).toHaveTextContent("3"));
     // One event is enough: only the count is wanted.
     expect(new URLSearchParams(api.calls[0].query).get("limit")).toBe("1");
+  });
+
+  it("counts on a connected server, which has no profile", async () => {
+    connectInstance();
+    fakeAPI({ "/api/v1/alerts/get-events": page(3) });
+    renderProbe(null);
+    await waitFor(() => expect(count()).toHaveTextContent("3"));
   });
 
   it("serves every consumer from one read, also when an alert fires", async () => {

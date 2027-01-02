@@ -390,6 +390,10 @@ func defaultScript(typ command.Type) script {
 		}
 	case command.TypeVarsReload:
 		return func(json.RawMessage) reply { return reply{Payload: command.ReloadVarsResponse{Queued: true}} }
+	case command.TypeAlertsSync:
+		return func(raw json.RawMessage) reply {
+			return reply{Payload: command.AlertsSyncResponse{Revision: decode[command.AlertsSyncRequest](raw).Revision}}
+		}
 	case command.TypeAppExec:
 		return func(raw json.RawMessage) reply {
 			in := decode[command.ExecRequest](raw)
@@ -510,7 +514,7 @@ func TestFakeAgentAnswersEveryCommandType(t *testing.T) {
 		command.TypeNetworkCreate, command.TypeNetworkDelete, command.TypeVolumeList,
 		command.TypeProcessList, command.TypeVolumeCreate, command.TypeVolumeDelete, command.TypeImageTags, command.TypeAgentUpdate,
 		command.TypeDomainList, command.TypeDomainCreate, command.TypeDomainDelete,
-		command.TypeVarsSync, command.TypeVarsReload,
+		command.TypeVarsSync, command.TypeVarsReload, command.TypeAlertsSync,
 		command.TypeStorageList, command.TypeStorageTest, command.TypeStorageSave, command.TypeStorageDelete,
 		command.TypeBackupUpdate, command.TypeBackupPoints, command.TypeBackupRun, command.TypeBackupDeletePoint,
 		command.TypeBackupRestore, command.TypeStorageOrphans, command.TypeStorageDeleteOrphan,

@@ -71,6 +71,13 @@ func (uc *UseCase) live(ctx context.Context, orgID, serverID, key string) (model
 // the stored ones (the create's), less any backup the revision no longer
 // declares.
 func (uc *UseCase) UpdateInstance(ctx context.Context, userID, orgID string, in UpdateInput) (Outcome, error) {
+	// Said before the instance is looked up: one on a server that left the
+	// cloud is none any more.
+	if uc.apps != nil {
+		if err := uc.apps.RequireConnected(ctx, in.ServerID); err != nil {
+			return Outcome{}, err
+		}
+	}
 	inst, err := uc.live(ctx, orgID, in.ServerID, in.Key)
 	if err != nil {
 		return Outcome{}, err

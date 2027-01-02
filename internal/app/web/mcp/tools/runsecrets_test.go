@@ -12,6 +12,7 @@ import (
 	"winterflow/internal/app/web/mcp/tools"
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/compose/xwinterflow"
+	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/infra/bootstrap"
 	"winterflow/internal/infra/db/dbtest"
@@ -447,5 +448,48 @@ func TestRunAppCommandSecretsUnmarked(t *testing.T) {
 		"app_id": "app-1", "service": "web", "argv": []string{"env"}, "secrets_from": id}); !isErr ||
 		!strings.Contains(text, "already being used") && !strings.Contains(text, "used already") {
 		t.Fatalf("a second run with it = %q", text)
+	}
+}
+
+// Nothing of a secret link is spent on a server that left the cloud: the run
+// and the save are refused before the link is taken, and a new link is
+// refused before the user fills it in.
+func TestSecretsOfADisconnectedServer(t *testing.T) {
+	fastPoll(t)
+	e := newEnv(t, nil)
+	alice := e.newUser(t, "alice@example.test")
+	e.withExecEnv(t, alice)
+	started := recordedRuns(e)
+	run, cts := askRunSecrets(t, e, alice, map[string]string{"DB_PASS": "s3cret"})
+	save, raw := askSecrets(t, e, alice, map[string]any{"names": []string{"API_KEY"}})
+	e.submit(t, alice, raw, map[string]string{"API_KEY": "key-1"})
+	if _, err := e.deps.ServerRepository.DisconnectServer(dbtest.Ctx(t), alice.serverID); err != nil {
+		t.Fatal(err)
+	}
+	s := e.session(t, alice)
+	left := model.ErrServerDisconnected.Error()
+
+	text, isErr := call(t, s, "run_app_command", map[string]any{"server_id": alice.serverID, "app_id": "app-1",
+		"service": "web", "argv": []string{"true"}, "secrets_from": run})
+	if !isErr || !strings.Contains(text, left) {
+		t.Errorf("run = %s", text)
+	}
+	noCiphertext(t, text, cts)
+	text, isErr = call(t, s, "save_app", map[string]any{"server_id": alice.serverID, "name": "web", "secrets_from": save.RequestID,
+		"files": []map[string]any{{"name": "compose.yml", "content": secretCompose}}})
+	if !isErr || !strings.Contains(text, left) || strings.Contains(text, "app_id") {
+		t.Errorf("save = %s", text)
+	}
+	for _, id := range []string{run, save.RequestID} {
+		if st := secretStatus(t, e, alice, id); st != "submitted" {
+			t.Errorf("request %s reads %s", id, st)
+		}
+	}
+	text, isErr = call(t, s, "request_secrets", map[string]any{"server_id": alice.serverID, "names": []string{"API_KEY"}})
+	if !isErr || !strings.Contains(text, left) {
+		t.Errorf("request_secrets = %s", text)
+	}
+	if n := len(started()); n != 0 {
+		t.Errorf("%d runs reached the agent", n)
 	}
 }

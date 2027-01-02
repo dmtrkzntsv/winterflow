@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -29,6 +30,7 @@ type UseCase struct {
 	// servers answers whether a user's organizations own a server (nil: no
 	// server is known to be theirs).
 	servers ServerAccess
+	cloud   ServerCloud
 	// instances knows the apps template instances manage (nil: none do).
 	instances port.InstanceLinks
 	// serverSettings mirrors each agent's settings file (nil: no mirror).
@@ -54,6 +56,13 @@ type UseCase struct {
 // organizations (port.ServerRepository satisfies it).
 type ServerAccess = port.ServerOwnership
 
+// ServerCloud answers whether a server is still in the cloud
+// (port.ServerRepository satisfies it).
+type ServerCloud interface {
+	// ServerHub: model.ErrServerDisconnected when the server left.
+	ServerHub(ctx context.Context, serverID string) (string, error)
+}
+
 type Deps struct {
 	CommandDispatcher      port.CommandDispatcher
 	AppRepository          port.AppRepository
@@ -64,6 +73,9 @@ type Deps struct {
 	// Servers lets a lookup in the catalog stay within the caller's
 	// organizations.
 	Servers ServerAccess
+	// Cloud has a save and a run on a server that left the cloud refused
+	// before anything is claimed for them (nil: only the dispatch refuses).
+	Cloud ServerCloud
 	// Instances knows the apps template instances manage: save-app and
 	// rollback-app refuse them, delete-app retires their keys (nil: no
 	// templates).
@@ -101,6 +113,7 @@ func NewUseCase(d *Deps) *UseCase {
 		serverDomains:  d.ServerDomainRepository,
 		serverStorages: d.ServerStorageRepository,
 		servers:        d.Servers,
+		cloud:          d.Cloud,
 		instances:      d.Instances,
 		serverSettings: d.ServerSettings,
 		features:       d.Features,
@@ -111,6 +124,19 @@ func NewUseCase(d *Deps) *UseCase {
 		background:     cmp.Or(d.Background, context.Background()),
 		log:            d.Log,
 	}
+}
+
+// RequireConnected refuses a server that left the cloud
+// (model.ErrServerDisconnected). Nothing else is an answer here: whether the
+// server exists and can be reached is the dispatch's.
+func (uc *UseCase) RequireConnected(ctx context.Context, serverID string) error {
+	if uc.cloud == nil {
+		return nil
+	}
+	if _, err := uc.cloud.ServerHub(ctx, serverID); errors.Is(err, model.ErrServerDisconnected) {
+		return model.ErrServerDisconnected
+	}
+	return nil
 }
 
 // GetApps returns the app list from the DB cache (API-local, synchronous). The
@@ -661,7 +687,11 @@ func (uc *UseCase) requireUnmanaged(ctx context.Context, serverID, appID string)
 // domain coverage and claims, storage and backup references) without
 // dispatching anything: a template instance claims its key only once its
 // rendered app passes them. An empty app.ID gets check.NewAppID or a new id.
+// A server that left the cloud is refused first.
 func (uc *UseCase) CheckSave(ctx context.Context, serverID string, app model.App, payload command.AppPayload, draft bool, check SaveCheck) (CheckedSave, error) {
+	if err := uc.RequireConnected(ctx, serverID); err != nil {
+		return CheckedSave{}, err
+	}
 	// A new app gets its id here, used both on the wire (the agent keys its
 	// on-disk storage by app id) and on the persisted catalog record.
 	create := app.ID == ""

@@ -82,6 +82,7 @@ func newInstances(r repos, d port.CommandDispatcher, lists port.ServerLists, tun
 		ServerDomainRepository:  r.serverDomain,
 		ServerStorageRepository: r.serverStorage,
 		Servers:                 r.server,
+		Cloud:                   r.server,
 		Features:                r.server,
 		Tunnels:                 tunnels,
 		Lists:                   lists,

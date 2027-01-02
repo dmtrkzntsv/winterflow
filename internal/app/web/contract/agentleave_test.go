@@ -151,6 +151,8 @@ var refusesLeft = map[string]bool{
 	"POST /api/v1/shared-variables/reload":     true,
 	"GET /api/v1/cloudflare/check-hostname":    true,
 	"POST /api/v1/cloudflare/replace-records":  true,
+	"POST /api/v1/instance/update-instance":    true,
+	"POST /api/v1/instance/upgrade-instance":   true,
 	"POST /api/v1/cloudflare/publish-hostname": true,
 	"POST /api/v1/cloudflare/retry":            true,
 }
@@ -178,7 +180,7 @@ func TestDisconnectedServerGetsNoCommand(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := owner.do(t, p.valid(sid))
 			switch {
-			case rt.Tag == "instances" && rt.Method == http.MethodPost:
+			case rt.Tag == "instances" && rt.Method == http.MethodPost && !refusesLeft[name]:
 				r.expect(t, http.StatusNotFound) // the probes' template and instance are nowhere
 			case rt.Accepted || refusesLeft[name]:
 				if got := r.expect(t, http.StatusConflict).data(t, nil); got.Message != model.ErrServerDisconnected.Error() {

@@ -74,6 +74,9 @@ func (uc *UseCase) RunCommand(ctx context.Context, userID, serverID string, req 
 // dispatched there.
 func (uc *UseCase) RunCommandGated(ctx context.Context, userID, serverID string, req command.ExecRequest, observe Observer,
 	before func(context.Context) error) (string, error) {
+	if err := uc.RequireConnected(ctx, serverID); err != nil {
+		return "", err
+	}
 	if err := uc.checkExec(ctx, serverID, req); err != nil {
 		return "", err
 	}

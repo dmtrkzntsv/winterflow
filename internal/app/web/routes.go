@@ -196,11 +196,12 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 	// table has no repositories.
 	var (
 		features    port.ServerFeatures
+		cloud       appuc.ServerCloud
 		credentials happ.CredentialReader
 		history     port.CommandRunRepository
 	)
 	if d.ServerRepository != nil {
-		features = d.ServerRepository
+		features, cloud = d.ServerRepository, d.ServerRepository
 	}
 	if d.UserService != nil {
 		credentials = d.UserService
@@ -217,6 +218,7 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		ServerStorageRepository: d.ServerStorageRepository,
 		StatusCache:             d.StatusCache,
 		Servers:                 d.ServerRepository,
+		Cloud:                   cloud,
 		Instances:               d.TemplateRepository,
 		Features:                features,
 		Users:                   credentials,

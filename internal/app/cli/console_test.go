@@ -818,7 +818,7 @@ func TestCopyOnRequest(t *testing.T) {
 	t.Cleanup(func() { stop(); <-done })
 	go func() {
 		defer close(done)
-		answerCopyRequests(ctx, data, e.ui.database, e.ui.log)
+		answerCopyRequests(ctx, copyLook, data, e.ui.database, e.ui.log)
 	}()
 	request, answer, copied := filepath.Join(data, serverstate.CopyRequestFile), filepath.Join(data, serverstate.CopyAnswerFile), e.database()+serverstate.RehearsalSuffix
 	ask := func() {

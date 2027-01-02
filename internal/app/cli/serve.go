@@ -155,11 +155,23 @@ func serve(p Program, args []string, stderr io.Writer) int {
 // beforeLock is a variable for the tests.
 var beforeLock = func() {}
 
-// restoreEnv makes the process's environment env again.
+// restoreEnv makes the process's environment env again. What is right already is
+// left alone, so that nobody who reads it meanwhile misses it.
 func restoreEnv(env []string) {
-	os.Clearenv()
+	want := make(map[string]string, len(env))
 	for _, v := range env {
 		if name, value, ok := strings.Cut(v, "="); ok && name != "" {
+			want[name] = value
+		}
+	}
+	for _, v := range os.Environ() {
+		name, _, _ := strings.Cut(v, "=")
+		if _, ok := want[name]; !ok {
+			_ = os.Unsetenv(name)
+		}
+	}
+	for name, value := range want {
+		if now, ok := os.LookupEnv(name); !ok || now != value {
 			_ = os.Setenv(name, value)
 		}
 	}
@@ -179,7 +191,7 @@ func runStandalone(ctx context.Context, cfg *config.ServerConfig, log *logger.Lo
 	}
 	agent := bootstrap.StartEmbedded(ctx, log, cfg)
 	s := &standalone{}
-	go answerCopyRequests(ctx, cfg.GetAgentDataDir(), s.database, log)
+	go answerCopyRequests(ctx, copyLook, cfg.GetAgentDataDir(), s.database, log)
 	opened := make(chan *bootstrap.Deps, 1)
 	go func() {
 		defer close(opened)
@@ -348,7 +360,7 @@ func runConnected(ctx context.Context, cfg *config.ServerConfig, makeKey string,
 
 	consoleCtx, stopConsole := context.WithCancel(ctx)
 	consoleEnded := ui.start(consoleCtx)
-	go answerCopyRequests(ctx, cfg.GetAgentDataDir(), ui.database, log)
+	go answerCopyRequests(ctx, copyLook, cfg.GetAgentDataDir(), ui.database, log)
 	defer func() {
 		stopConsole()
 		waitForConsole(consoleEnded, consoleWait, log)

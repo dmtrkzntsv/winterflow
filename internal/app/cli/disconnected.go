@@ -86,7 +86,7 @@ func runDisconnected(ctx context.Context, cfg *config.ServerConfig, lock func() 
 	}
 	rt.Run(ctx)
 	ended := ui.start(ctx)
-	go answerCopyRequests(ctx, cfg.GetAgentDataDir(), ui.database, log)
+	go answerCopyRequests(ctx, copyLook, cfg.GetAgentDataDir(), ui.database, log)
 	log.Info("Winterflow is running on this server, which was disconnected from Winterflow cloud.")
 	<-ctx.Done()
 	select {

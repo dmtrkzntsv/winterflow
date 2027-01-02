@@ -73,10 +73,10 @@ func checkCopyRequest(request, dataDir string, d *bootstrap.Database) error {
 }
 
 // answerCopyRequests copies the database whenever another program asks for it
-// (serverstate.CopyRequestFile in dataDir), until ctx is done. open answers the
+// (serverstate.CopyRequestFile in dataDir), until ctx is done. It looks every so often. open answers the
 // database, or why there is none. Nothing that goes wrong ends the process.
-func answerCopyRequests(ctx context.Context, dataDir string, open func() (*bootstrap.Database, string), log *logger.Logger) {
-	ticker := time.NewTicker(copyLook)
+func answerCopyRequests(ctx context.Context, every time.Duration, dataDir string, open func() (*bootstrap.Database, string), log *logger.Logger) {
+	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	var last time.Time // of a request that can't be removed
 	for {

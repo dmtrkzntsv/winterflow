@@ -219,7 +219,7 @@ func (c *conversion) mayGiveUp(ctx context.Context) (may bool) {
 		}
 	}()
 	d, err := serverstate.ReadDisconnected(c.cfg.GetAgentDataDir())
-	if err != nil || d == nil || d.Converted || d.Finished {
+	if err != nil || d == nil || d.Converted || d.Finished || c.owned() {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(ctx, convertAtMost)
@@ -250,9 +250,12 @@ func (c *conversion) bug(p any) error {
 // hadDatabase reports whether the server had a database when it was
 // disconnected, or got one since: the mark and Converted are written after that.
 func (c *conversion) hadDatabase(d *serverstate.Disconnected) bool {
-	if d.HadDatabase || d.Converted {
-		return true
-	}
+	return d.HadDatabase || d.Converted || c.owned()
+}
+
+// owned reports whether the mark says, or may say, that the database has an
+// owner. A connected server never has such a mark.
+func (c *conversion) owned() bool {
 	mark, err := serverstate.ReadMark(c.certDir())
 	return err != nil || mark != nil && mark.State == serverstate.Owned
 }
@@ -273,7 +276,7 @@ func (c *conversion) waitForDatabase(d *serverstate.Disconnected) error {
 	if err != nil || !gone || !c.hadDatabase(d) {
 		return err
 	}
-	return databaseGone(fmt.Sprintf("The database %s is missing, and this server had one. If it is on another disk, mount it. If it is gone for good, make an empty file in its place, and the server starts without its history: %s", path, emptyFileCommand(path)))
+	return databaseGone(fmt.Sprintf("The database %s is missing, and this server had one. If it is on another disk, mount it. If it is gone for good, this makes an empty file in its place: %s - and the server then starts without its history.", path, emptyFileCommand(path)))
 }
 
 // emptyFileCommand makes an empty file at path that the user this runs as can

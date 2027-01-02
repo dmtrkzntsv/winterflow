@@ -746,7 +746,7 @@ func TestMissingDatabaseIsWaitedFor(t *testing.T) {
 					return false
 				}
 				got := log()
-				for _, want := range []string{"settings problem", "The database " + disk + "/w.sqlite is missing", "mount it", "touch " + disk + "/w.sqlite"} {
+				for _, want := range []string{"settings problem", "The database " + disk + "/w.sqlite is missing", "mount it", "touch " + disk + "/w.sqlite - and"} {
 					if !strings.Contains(got, want) {
 						t.Errorf("the log lacks %q:\n%s", want, got)
 					}
@@ -848,6 +848,38 @@ func TestCommittedConversionNeverGoesBack(t *testing.T) {
 	}
 }
 
+// Only a server without a converted database, and without one that is merely
+// away, may be connected again.
+func TestMayGiveUp(t *testing.T) {
+	for name, tt := range map[string]struct {
+		do   func(l *leftServer) error
+		want bool
+	}{
+		"not converted":       {func(l *leftServer) error { l.leave(); return nil }, true},
+		"none was ever there": {func(l *leftServer) error { l.leaveWithout(); return localdb.Remove(l.db()) }, true},
+		"it is away":          {func(l *leftServer) error { l.leave(); return localdb.Remove(l.db()) }, false},
+		"the mark says it has an owner": {func(l *leftServer) error {
+			l.leave()
+			return serverstate.WriteMark(l.certs(), serverstate.Mark{ServerID: "srv-1", State: serverstate.Owned})
+		}, false},
+		"the mark can't be read": {func(l *leftServer) error {
+			l.leave()
+			return os.WriteFile(filepath.Join(l.certs(), serverstate.MarkFile), []byte("{"), 0o600)
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newLeftServer(t, nil)
+			if err := tt.do(l); err != nil {
+				t.Fatal(err)
+			}
+			c := &conversion{cfg: config.NewServerConfig("disconnected"), log: logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error"})}
+			if got := c.mayGiveUp(t.Context()); got != tt.want {
+				t.Errorf("%v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 // A panic while it is looked up whether the server may go back doesn't end the
 // agent, and doesn't bring it back.
 func TestPanicWhileGivingUpKeepsTheAgent(t *testing.T) {
@@ -867,7 +899,7 @@ func TestPanicWhileGivingUpKeepsTheAgent(t *testing.T) {
 	if code := l.serveUntil(t, Winterflow, []string{"serve"}, l.answers); code != 0 {
 		t.Errorf("exit code %d", code)
 	}
-	if !strings.Contains(log(), "panicked") {
+	if !strings.Contains(log(), "making this server a standalone panicked") || strings.Contains(log(), "the local UI panicked") {
 		t.Errorf("the log:\n%s", log())
 	}
 	l.isDone()
@@ -957,7 +989,7 @@ func TestUnreadableDatabaseNeverGoesBack(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
-		// It is made anew and can be read, but not converted.
+		// It is waited for.
 		"gone, with all copies": func() { write(t, snapshot, "{") },
 	} {
 		t.Run(name, func(t *testing.T) {

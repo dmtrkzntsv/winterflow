@@ -34,6 +34,7 @@ type (
 	inOrgParams        = sqlitegen.ServerInOrganizationParams
 	insertServerParams = sqlitegen.InsertServerParams
 	touchParams        = sqlitegen.TouchServerLastSeenParams
+	renameParams       = sqlitegen.RenameServerParams
 	capabilityParams   = sqlitegen.UpsertCapabilityParams
 	featureParams      = sqlitegen.UpsertFeatureParams
 	getCapParams       = sqlitegen.GetCapabilityParams
@@ -63,6 +64,7 @@ type querier interface {
 	TouchServerLastSeen(ctx context.Context, db backend.DBTX, p touchParams) error
 	UpsertCapability(ctx context.Context, db backend.DBTX, p capabilityParams) error
 	UpsertFeature(ctx context.Context, db backend.DBTX, p featureParams) error
+	RenameServer(ctx context.Context, db backend.DBTX, p renameParams) error
 	GetCapability(ctx context.Context, db backend.DBTX, p getCapParams) (string, error)
 	GetServerFeature(ctx context.Context, db backend.DBTX, p getFeatureParams) (bool, error)
 	DisableServerFeatures(ctx context.Context, db backend.DBTX, serverID string) error
@@ -339,6 +341,11 @@ func (r *Repo) SaveCapabilities(ctx context.Context, serverID string, capabiliti
 // agent reports.
 func (r *Repo) SetPublicKey(ctx context.Context, serverID, key string) error {
 	return r.q.UpsertCapability(ctx, r.tx.Querier(ctx), capabilityParams{ServerID: serverID, Name: "public_key", Value: key, UpdatedAt: types.NewDateTime()})
+}
+
+// RenameServer changes what the server is called.
+func (r *Repo) RenameServer(ctx context.Context, serverID, name string) error {
+	return r.q.RenameServer(ctx, r.tx.Querier(ctx), renameParams{Name: name, ServerID: serverID})
 }
 
 // GetCapability returns one capability value; ok is false when the server

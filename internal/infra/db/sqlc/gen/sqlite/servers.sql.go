@@ -554,6 +554,20 @@ func (q *Queries) LockServerForDisconnect(ctx context.Context, serverID string) 
 	return server_id, err
 }
 
+const renameServer = `-- name: RenameServer :exec
+UPDATE servers SET name = ? WHERE server_id = ?
+`
+
+type RenameServerParams struct {
+	Name     string
+	ServerID string
+}
+
+func (q *Queries) RenameServer(ctx context.Context, arg RenameServerParams) error {
+	_, err := q.db.ExecContext(ctx, renameServer, arg.Name, arg.ServerID)
+	return err
+}
+
 const serverInOrganization = `-- name: ServerInOrganization :one
 SELECT EXISTS (SELECT 1 FROM servers WHERE server_id = ? AND organization_id = ?)
 `

@@ -11,6 +11,32 @@ import (
 	"winterflow/internal/infra/db/types"
 )
 
+const deleteEmptyOrganizations = `-- name: DeleteEmptyOrganizations :exec
+DELETE FROM organizations
+WHERE organizations.organization_id <> ?
+  AND NOT EXISTS (SELECT 1 FROM servers s WHERE s.organization_id = organizations.organization_id)
+  AND NOT EXISTS (SELECT 1 FROM templates t WHERE t.org_id = organizations.organization_id)
+  AND NOT EXISTS (SELECT 1 FROM cloudflare_connections c WHERE c.org_id = organizations.organization_id)
+  AND NOT EXISTS (SELECT 1 FROM cloudflare_tunnels c WHERE c.org_id = organizations.organization_id)
+  AND NOT EXISTS (SELECT 1 FROM cloudflare_hostnames c WHERE c.org_id = organizations.organization_id)
+`
+
+// Those with nothing that would be lost with them, but the given one. What is
+// at Cloudflare keeps its organization too (the foreign keys want it).
+func (q *Queries) DeleteEmptyOrganizations(ctx context.Context, organizationID string) error {
+	_, err := q.db.ExecContext(ctx, deleteEmptyOrganizations, organizationID)
+	return err
+}
+
+const deleteMemberships = `-- name: DeleteMemberships :exec
+DELETE FROM organization_users WHERE user_id = ?
+`
+
+func (q *Queries) DeleteMemberships(ctx context.Context, userID string) error {
+	_, err := q.db.ExecContext(ctx, deleteMemberships, userID)
+	return err
+}
+
 const getOrganization = `-- name: GetOrganization :one
 SELECT organization_id, name, created_at, icon, color, alert_defaults_seeded FROM organizations WHERE organization_id = ?
 `

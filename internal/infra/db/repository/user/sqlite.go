@@ -114,3 +114,27 @@ func (sqliteQuerier) ListOrganizationMembers(ctx context.Context, db backend.DBT
 func (sqliteQuerier) LockUserCreation(ctx context.Context, db backend.DBTX) error {
 	return sqlitegen.New(db).LockUserCreation(ctx)
 }
+
+func (sqliteQuerier) DeleteOtherUsers(ctx context.Context, db backend.DBTX, userID string) error {
+	return sqlitegen.New(db).DeleteOtherUsers(ctx, userID)
+}
+
+func (sqliteQuerier) DeleteConnectedAccounts(ctx context.Context, db backend.DBTX, userID string) error {
+	return sqlitegen.New(db).DeleteConnectedAccounts(ctx, userID)
+}
+
+func (sqliteQuerier) DeleteCredentials(ctx context.Context, db backend.DBTX, userID string) error {
+	return sqlitegen.New(db).DeleteCredentials(ctx, userID)
+}
+
+func (sqliteQuerier) DeleteMemberships(ctx context.Context, db backend.DBTX, userID string) error {
+	return sqlitegen.New(db).DeleteMemberships(ctx, userID)
+}
+
+func (sqliteQuerier) DeleteEmptyOrganizations(ctx context.Context, db backend.DBTX, keep string) error {
+	return sqlitegen.New(db).DeleteEmptyOrganizations(ctx, keep)
+}
+
+func (sqliteQuerier) RenameUser(ctx context.Context, db backend.DBTX, p renameParams) error {
+	return sqlitegen.New(db).RenameUser(ctx, p)
+}

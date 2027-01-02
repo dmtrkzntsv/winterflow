@@ -89,3 +89,25 @@ func (pgsqlQuerier) organization(db backend.DBTX) rekey {
 		dropRow: drop(q.DropOrganizationRow),
 	}
 }
+
+func (pgsqlQuerier) signIns(db backend.DBTX) []namedStep {
+	q := pgsqlgen.New(db)
+	return []namedStep{
+		{"access_tokens", all(q.DropEveryAccessToken)},
+		{"oauth_codes", all(q.DropEveryOauthCode)},
+		{"oauth_grants", all(q.DropEveryOauthGrant)}, // and with them their spent refresh tokens
+		{"oauth_login_states", all(q.DropEveryOauthLoginState)},
+		{"cloudflare_oauth_flows", all(q.DropEveryCloudflareOauthFlow)},
+		{"secret_requests", all(q.DropEverySecretRequest)},
+		{"hub_join_tokens", all(q.DropEveryHubJoinToken)},
+		{"agent_enrollments", all(q.DropEveryEnrollment)},
+	}
+}
+
+func (pgsqlQuerier) value(ctx context.Context, db backend.DBTX, name string) (string, error) {
+	return pgsqlgen.New(db).GetInstallationValue(ctx, name)
+}
+
+func (pgsqlQuerier) setValue(ctx context.Context, db backend.DBTX, name, value string) error {
+	return pgsqlgen.New(db).SetInstallationValue(ctx, pgsqlgen.SetInstallationValueParams{Name: name, Value: value})
+}

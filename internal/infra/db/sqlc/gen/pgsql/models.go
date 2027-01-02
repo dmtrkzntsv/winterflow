@@ -247,6 +247,11 @@ type HubJoinToken struct {
 	CreatedAt types.DateTime
 }
 
+type Installation struct {
+	Name  string
+	Value string
+}
+
 type MetricSample struct {
 	ServerID    string
 	AppID       string

@@ -166,3 +166,7 @@ func (sqliteQuerier) LoseServerCommandRuns(ctx context.Context, db backend.DBTX,
 func (sqliteQuerier) UnlinkServerTemplateInstances(ctx context.Context, db backend.DBTX, p unlinkParams) error {
 	return sqlitegen.New(db).UnlinkServerTemplateInstances(ctx, p)
 }
+
+func (sqliteQuerier) RenameServer(ctx context.Context, db backend.DBTX, p renameParams) error {
+	return sqlitegen.New(db).RenameServer(ctx, p)
+}

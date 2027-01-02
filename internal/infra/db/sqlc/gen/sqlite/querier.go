@@ -101,16 +101,24 @@ type Querier interface {
 	DeleteCloudflareGrant(ctx context.Context, arg DeleteCloudflareGrantParams) (int64, error)
 	DeleteCloudflareHostname(ctx context.Context, arg DeleteCloudflareHostnameParams) error
 	DeleteCloudflareTunnel(ctx context.Context, arg DeleteCloudflareTunnelParams) (int64, error)
+	DeleteConnectedAccounts(ctx context.Context, userID string) error
+	DeleteCredentials(ctx context.Context, userID string) error
 	DeleteDeadAccessTokens(ctx context.Context, arg DeleteDeadAccessTokensParams) (int64, error)
 	DeleteDeadOAuthGrants(ctx context.Context, arg DeleteDeadOAuthGrantsParams) (int64, error)
+	// Those with nothing that would be lost with them, but the given one. What is
+	// at Cloudflare keeps its organization too (the foreign keys want it).
+	DeleteEmptyOrganizations(ctx context.Context, organizationID string) error
 	DeleteExpiredCloudflareOAuthFlows(ctx context.Context, now types.DateTime) error
 	DeleteExpiredOAuthLoginStates(ctx context.Context, expiresAt types.DateTime) (int64, error)
 	DeleteIdentityByUserProvider(ctx context.Context, arg DeleteIdentityByUserProviderParams) (int64, error)
+	DeleteMemberships(ctx context.Context, userID string) error
 	DeleteMetricSamplesBefore(ctx context.Context, arg DeleteMetricSamplesBeforeParams) (int64, error)
 	DeleteMetricSamplesByApp(ctx context.Context, arg DeleteMetricSamplesByAppParams) error
 	DeleteNotificationChannel(ctx context.Context, arg DeleteNotificationChannelParams) (int64, error)
 	DeleteOAuthLoginState(ctx context.Context, stateHash string) (int64, error)
 	DeleteOAuthLoginStatesByLinkUser(ctx context.Context, linkUserID *string) (int64, error)
+	// Everybody but this one.
+	DeleteOtherUsers(ctx context.Context, userID string) error
 	DeleteRegistration(ctx context.Context, serverID string) error
 	DeleteRemovingCloudflareHostname(ctx context.Context, arg DeleteRemovingCloudflareHostnameParams) (int64, error)
 	// Nothing would ever end the alerts of a server that no longer reports.
@@ -147,8 +155,13 @@ type Querier interface {
 	DisconnectServer(ctx context.Context, arg DisconnectServerParams) (int64, error)
 	DispatchSecretRequest(ctx context.Context, arg DispatchSecretRequestParams) (int64, error)
 	DropEveryAccessToken(ctx context.Context) error
+	DropEveryCloudflareOauthFlow(ctx context.Context) error
+	DropEveryEnrollment(ctx context.Context) error
+	DropEveryHubJoinToken(ctx context.Context) error
 	DropEveryOauthCode(ctx context.Context) error
 	DropEveryOauthGrant(ctx context.Context) error
+	DropEveryOauthLoginState(ctx context.Context) error
+	DropEverySecretRequest(ctx context.Context) error
 	DropOrganizationRow(ctx context.Context, organizationID string) error
 	DropServerCertificates(ctx context.Context, serverID string) error
 	DropServerEnrollments(ctx context.Context, serverID *string) error
@@ -217,6 +230,7 @@ type Querier interface {
 	// in-flight states.
 	GetIdentityByProviderSubject(ctx context.Context, arg GetIdentityByProviderSubjectParams) (UserConnectedAccount, error)
 	GetIdentityByUserProvider(ctx context.Context, arg GetIdentityByUserProviderParams) (UserConnectedAccount, error)
+	GetInstallationValue(ctx context.Context, name string) (string, error)
 	GetLatestRegistrationCode(ctx context.Context) (string, error)
 	GetLiveTemplateInstance(ctx context.Context, arg GetLiveTemplateInstanceParams) (TemplateInstance, error)
 	// The pending or created instance an app is, with its template's name
@@ -609,6 +623,8 @@ type Querier interface {
 	// request's ciphertexts may have reached the agent.
 	ReleaseSecretRequest(ctx context.Context, arg ReleaseSecretRequestParams) (int64, error)
 	RenameApp(ctx context.Context, arg RenameAppParams) error
+	RenameServer(ctx context.Context, arg RenameServerParams) error
+	RenameUser(ctx context.Context, arg RenameUserParams) error
 	// RenewCloudflareGrant asks for the generation, not for the lease: a late
 	// answer still holds the only refresh token that works.
 	RenewCloudflareGrant(ctx context.Context, arg RenewCloudflareGrantParams) (int64, error)
@@ -656,6 +672,7 @@ type Querier interface {
 	SetCloudflareTunnelIDs(ctx context.Context, arg SetCloudflareTunnelIDsParams) (int64, error)
 	// SetCloudflareZones: a token that lists zones is accepted again.
 	SetCloudflareZones(ctx context.Context, arg SetCloudflareZonesParams) (int64, error)
+	SetInstallationValue(ctx context.Context, arg SetInstallationValueParams) error
 	// Moves a server to another hub only while it is still on from_hub (empty for
 	// none) and has not left the cloud: a replica that moved it first wins, the
 	// caller reads that hub.

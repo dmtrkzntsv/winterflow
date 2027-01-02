@@ -161,24 +161,78 @@ func openConsoleDB(ctx context.Context, in ConsoleInput) (_ *Database, userID st
 	return &Database{Conn: conn, Path: path}, userID, nil
 }
 
-// prepareConsoleDB adds the account and the server where they are missing, in
-// one transaction. So nothing that could be claimed is ever in it, whenever the
-// process ends. Nothing of the server's traffic may run yet.
+// prepareConsoleDB makes the database a connected server's.
 func prepareConsoleDB(ctx context.Context, conn *db.DB, in ConsoleInput) (userID string, err error) {
-	servers, err := serverrepo.New(conn.Tx, conn.Driver, in.Log)
+	certPEM, expires := consoleServerCert(in.Cfg)
+	return prepareConnected(ctx, conn, in.ServerID, certPEM, expires, in.Log)
+}
+
+// PrepareConnected makes the database that of the connected server serverID, as
+// its local UI does when it opens it: with the recovery keys' account, its
+// organization and the server, where they are missing, and with what it holds of
+// an earlier id of this server moved to this one. Nobody can claim it then.
+//
+// One that was converted for this server's disconnect has its owner and is left
+// alone.
+func PrepareConnected(ctx context.Context, conn *db.DB, serverID string) error {
+	log := quietLog()
+	if done, err := converted(ctx, conn, serverID, log); err != nil || done {
+		return err
+	}
+	_, err := prepareConnected(ctx, conn, serverID, nil, time.Now(), log)
+	return err
+}
+
+// converted reports whether the database has the owner it got when serverID was
+// disconnected: a server that is connected again has another id.
+func converted(ctx context.Context, conn *db.DB, serverID string, log *logger.Logger) (bool, error) {
+	ids, err := identity.New(conn.Tx, conn.Driver)
+	if err != nil {
+		return false, err
+	}
+	if id, err := ids.DisconnectID(ctx); err != nil || id == "" {
+		return false, err
+	}
+	servers, err := serverrepo.New(conn.Tx, conn.Driver, log)
+	if err != nil {
+		return false, err
+	}
+	if known, err := serverExists(servers)(ctx, serverID); err != nil || !known {
+		return false, err
+	}
+	users, err := userrepo.New(conn.Tx, conn.Driver, log)
+	if err != nil {
+		return false, err
+	}
+	_, err = users.GetByConnectedAccount(ctx, consoleProvider, serverID)
+	if errors.Is(err, model.ErrorUserNotFound) {
+		return true, nil
+	}
+	return false, err
+}
+
+// prepareConnected adds the account and the server where they are missing, in
+// one transaction. So nothing that could be claimed is ever in it, whenever the
+// process ends. Nothing of the server's traffic may run yet. certPEM is recorded
+// with a server that is added.
+func prepareConnected(ctx context.Context, conn *db.DB, serverID string, certPEM []byte, expires time.Time, log *logger.Logger) (userID string, err error) {
+	if serverID == "" {
+		return "", errors.New("the server's id is not known")
+	}
+	servers, err := serverrepo.New(conn.Tx, conn.Driver, log)
 	if err != nil {
 		return "", err
 	}
-	users, err := userrepo.New(conn.Tx, conn.Driver, in.Log)
+	users, err := userrepo.New(conn.Tx, conn.Driver, log)
 	if err != nil {
 		return "", err
 	}
-	known, err := serverExists(servers)(ctx, in.ServerID)
+	known, err := serverExists(servers)(ctx, serverID)
 	if err != nil {
 		return "", err
 	}
 	if !known {
-		if known, err = takeOver(ctx, conn, servers, in); err != nil {
+		if known, err = takeOver(ctx, conn, servers, serverID, log); err != nil {
 			return "", err
 		}
 	}
@@ -188,30 +242,30 @@ func prepareConsoleDB(ctx context.Context, conn *db.DB, in ConsoleInput) (userID
 		if err := servers.ClearPendingRegistrations(ctx); err != nil {
 			return err
 		}
-		user, err := users.FindOrCreateUser(ctx, dto.UserDTO{Name: consoleUserName, Provider: consoleProvider, AccountID: in.ServerID})
+		user, err := users.FindOrCreateUser(ctx, dto.UserDTO{Name: consoleUserName, Provider: consoleProvider, AccountID: serverID})
 		if err != nil {
 			return err
 		}
 		userID = user.ID
 		if known {
 			// The server may be a former owner's of a standalone.
-			if owns, err := servers.UserOwnsServer(ctx, userID, in.ServerID); err != nil || owns {
+			if owns, err := servers.UserOwnsServer(ctx, userID, serverID); err != nil || owns {
 				return err
 			}
-			return users.JoinOrganizationOf(ctx, userID, in.ServerID)
+			return users.JoinOrganizationOf(ctx, userID, serverID)
 		}
 		orgID, err := users.PrimaryOrganizationID(ctx, userID)
 		if err != nil {
 			return err
 		}
-		return registerConsoleServer(ctx, servers, orgID, in)
+		return registerConsoleServer(ctx, servers, orgID, serverID, certPEM, expires)
 	})
 	return userID, err
 }
 
 // takeOver moves what the database holds of the server's earlier id to its new
 // one, and answers whether there was one. Everybody is signed out.
-func takeOver(ctx context.Context, conn *db.DB, servers *serverrepo.Repo, in ConsoleInput) (bool, error) {
+func takeOver(ctx context.Context, conn *db.DB, servers *serverrepo.Repo, serverID string, log *logger.Logger) (bool, error) {
 	old, has, err := servers.FirstServerID(ctx)
 	if err != nil || !has {
 		return false, err
@@ -220,21 +274,20 @@ func takeOver(ctx context.Context, conn *db.DB, servers *serverrepo.Repo, in Con
 	if err != nil {
 		return false, err
 	}
-	if err := ids.RekeyServer(ctx, old, in.ServerID); err != nil {
+	if err := ids.RekeyServer(ctx, old, serverID); err != nil {
 		return false, err
 	}
-	in.Log.Info("This server was connected again and has a new id. Its history was kept.", "old_id", old, "server_id", in.ServerID)
+	log.Info("This server was connected again and has a new id. Its history was kept.", "old_id", old, "server_id", serverID)
 	return true, nil
 }
 
 // registerConsoleServer adds the server to the organization. The code exists
 // only inside the caller's transaction.
-func registerConsoleServer(ctx context.Context, servers *serverrepo.Repo, orgID string, in ConsoleInput) error {
+func registerConsoleServer(ctx context.Context, servers *serverrepo.Repo, orgID, serverID string, certPEM []byte, expires time.Time) error {
 	code := util.GenerateID()
 	hostname, _ := os.Hostname()
-	certPEM, expires := consoleServerCert(in.Cfg)
 	if err := servers.RegisterServer(ctx, dto.ServerRegistrationDTO{
-		ServerID: in.ServerID, CertificateID: util.GenerateID(), Hostname: hostname,
+		ServerID: serverID, CertificateID: util.GenerateID(), Hostname: hostname,
 		Code: code, ExpiresAt: time.Now().Add(time.Hour),
 		Certificate: certPEM, CertificateExpiresAt: expires,
 	}); err != nil {

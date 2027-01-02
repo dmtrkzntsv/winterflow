@@ -168,3 +168,6 @@ UPDATE server_certificates SET is_active = FALSE WHERE server_id = ?;
 -- name: DeleteServerAlertStates :exec
 -- Nothing would ever end the alerts of a server that no longer reports.
 DELETE FROM alert_states WHERE server_id = ?;
+
+-- name: RenameServer :exec
+UPDATE servers SET name = ? WHERE server_id = ?;

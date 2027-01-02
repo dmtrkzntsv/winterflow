@@ -52,6 +52,33 @@ func (q *Queries) DropEveryAccessToken(ctx context.Context) error {
 	return err
 }
 
+const dropEveryCloudflareOauthFlow = `-- name: DropEveryCloudflareOauthFlow :exec
+DELETE FROM cloudflare_oauth_flows
+`
+
+func (q *Queries) DropEveryCloudflareOauthFlow(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, dropEveryCloudflareOauthFlow)
+	return err
+}
+
+const dropEveryEnrollment = `-- name: DropEveryEnrollment :exec
+DELETE FROM agent_enrollments
+`
+
+func (q *Queries) DropEveryEnrollment(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, dropEveryEnrollment)
+	return err
+}
+
+const dropEveryHubJoinToken = `-- name: DropEveryHubJoinToken :exec
+DELETE FROM hub_join_tokens
+`
+
+func (q *Queries) DropEveryHubJoinToken(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, dropEveryHubJoinToken)
+	return err
+}
+
 const dropEveryOauthCode = `-- name: DropEveryOauthCode :exec
 DELETE FROM oauth_codes
 `
@@ -67,6 +94,24 @@ DELETE FROM oauth_grants
 
 func (q *Queries) DropEveryOauthGrant(ctx context.Context) error {
 	_, err := q.db.ExecContext(ctx, dropEveryOauthGrant)
+	return err
+}
+
+const dropEveryOauthLoginState = `-- name: DropEveryOauthLoginState :exec
+DELETE FROM oauth_login_states
+`
+
+func (q *Queries) DropEveryOauthLoginState(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, dropEveryOauthLoginState)
+	return err
+}
+
+const dropEverySecretRequest = `-- name: DropEverySecretRequest :exec
+DELETE FROM secret_requests
+`
+
+func (q *Queries) DropEverySecretRequest(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, dropEverySecretRequest)
 	return err
 }
 
@@ -113,6 +158,17 @@ DELETE FROM servers WHERE server_id = $1
 func (q *Queries) DropServerRow(ctx context.Context, serverID string) error {
 	_, err := q.db.ExecContext(ctx, dropServerRow, serverID)
 	return err
+}
+
+const getInstallationValue = `-- name: GetInstallationValue :one
+SELECT value FROM installation WHERE name = $1
+`
+
+func (q *Queries) GetInstallationValue(ctx context.Context, name string) (string, error) {
+	row := q.db.QueryRowContext(ctx, getInstallationValue, name)
+	var value string
+	err := row.Scan(&value)
+	return value, err
 }
 
 const lockOrganizationForRekey = `-- name: LockOrganizationForRekey :one
@@ -728,5 +784,20 @@ type RekeyTemplatesOrganizationParams struct {
 
 func (q *Queries) RekeyTemplatesOrganization(ctx context.Context, arg RekeyTemplatesOrganizationParams) error {
 	_, err := q.db.ExecContext(ctx, rekeyTemplatesOrganization, arg.ToID, arg.FromID)
+	return err
+}
+
+const setInstallationValue = `-- name: SetInstallationValue :exec
+INSERT INTO installation (name, value) VALUES ($1, $2)
+ON CONFLICT (name) DO UPDATE SET value = excluded.value
+`
+
+type SetInstallationValueParams struct {
+	Name  string
+	Value string
+}
+
+func (q *Queries) SetInstallationValue(ctx context.Context, arg SetInstallationValueParams) error {
+	_, err := q.db.ExecContext(ctx, setInstallationValue, arg.Name, arg.Value)
 	return err
 }

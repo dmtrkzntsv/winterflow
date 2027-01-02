@@ -56,6 +56,11 @@ type querier interface {
 	lockOrganization(ctx context.Context, db backend.DBTX, id string) (string, error)
 	server(db backend.DBTX) rekey
 	organization(db backend.DBTX) rekey
+	// signIns empties every table somebody could sign in with, or finish
+	// something begun as somebody.
+	signIns(db backend.DBTX) []namedStep
+	value(ctx context.Context, db backend.DBTX, name string) (string, error)
+	setValue(ctx context.Context, db backend.DBTX, name, value string) error
 }
 
 // Repo moves ids.
@@ -101,6 +106,40 @@ func (r *Repo) RekeyOrganization(ctx context.Context, from, to string) error {
 		return fmt.Errorf("move organization %s to %s: %w", from, to, err)
 	}
 	return nil
+}
+
+// EndEverySignIn signs everybody out and ends what was begun as somebody: every
+// access token, the OAuth grants and codes, sign-ins under way, secret links and
+// what servers and hubs join with. Passwords and sign-in providers stay.
+func (r *Repo) EndEverySignIn(ctx context.Context) error {
+	return r.tx.WithTx(ctx, func(ctx context.Context) error {
+		for _, s := range r.q.signIns(r.tx.Querier(ctx)) {
+			if err := s.do(ctx, "", ""); err != nil {
+				return fmt.Errorf("empty %s: %w", s.name, err)
+			}
+		}
+		return nil
+	})
+}
+
+// disconnectID is the name that the last disconnect has in the table
+// installation.
+const disconnectID = "disconnect_id"
+
+// DisconnectID is the disconnect from the cloud that gave this database its
+// owner, "" when there was none.
+func (r *Repo) DisconnectID(ctx context.Context) (string, error) {
+	id, err := r.q.value(ctx, r.tx.Querier(ctx), disconnectID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+// SetDisconnectID writes down that the disconnect id gave this database its
+// owner.
+func (r *Repo) SetDisconnectID(ctx context.Context, id string) error {
+	return r.q.setValue(ctx, r.tx.Querier(ctx), disconnectID, id)
 }
 
 func (r *Repo) move(ctx context.Context, lock func(context.Context, backend.DBTX, string) (string, error),

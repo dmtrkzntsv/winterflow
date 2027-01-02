@@ -76,6 +76,13 @@ func encode(pw string, salt []byte, m, t uint32, p uint8, kl uint32) string {
 		argon2.Version, m, t, p, b64.EncodeToString(salt), b64.EncodeToString(key))
 }
 
+// argon2idPrefix starts every hash that Hash makes.
+const argon2idPrefix = "$argon2id$"
+
+// IsHash reports whether s looks like what Hash makes, which a password or an
+// empty text does not.
+func IsHash(s string) bool { return strings.HasPrefix(s, argon2idPrefix) }
+
 // Verify checks pw against an argon2id PHC or a bcrypt ($2a$/$2b$/$2y$) hash.
 // A mismatch or malformed/unknown hash is ok=false with a nil error.
 // needsRehash is set only when ok is true and the hash is bcrypt or argon2id
@@ -88,7 +95,7 @@ func Verify(ctx context.Context, hash, pw string) (ok bool, needsRehash bool, er
 	}
 	defer release()
 	switch {
-	case strings.HasPrefix(hash, "$argon2id$"):
+	case strings.HasPrefix(hash, argon2idPrefix):
 		m, t, p, good := verifyArgon2id(hash, pw)
 		if !good {
 			return false, false, nil

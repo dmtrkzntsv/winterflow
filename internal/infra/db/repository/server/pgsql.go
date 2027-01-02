@@ -208,3 +208,7 @@ func (pgsqlQuerier) LoseServerCommandRuns(ctx context.Context, db backend.DBTX, 
 func (pgsqlQuerier) UnlinkServerTemplateInstances(ctx context.Context, db backend.DBTX, p unlinkParams) error {
 	return pgsqlgen.New(db).UnlinkServerTemplateInstances(ctx, pgsqlgen.UnlinkServerTemplateInstancesParams(p))
 }
+
+func (pgsqlQuerier) RenameServer(ctx context.Context, db backend.DBTX, p renameParams) error {
+	return pgsqlgen.New(db).RenameServer(ctx, pgsqlgen.RenameServerParams(p))
+}

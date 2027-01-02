@@ -447,3 +447,35 @@ func TestRekeyUsesTheCallersTransaction(t *testing.T) {
 	}
 	compare(t, content(t, d), before)
 }
+
+// What a person signs in with, finishes something begun with, or is asked with
+// goes; the history stays.
+func TestEndEverySignIn(t *testing.T) {
+	d, r := open(t)
+	seed(t, d, ours, theirs)
+	want := content(t, d)
+	for _, table := range append([]string{"oauth_login_states", "cloudflare_oauth_flows", "secret_requests", "hub_join_tokens", "agent_enrollments"}, signIns...) {
+		if len(want[table]) != 2 {
+			t.Fatalf("%s has no rows to delete", table)
+		}
+		want[table] = []string{}
+	}
+	if err := r.EndEverySignIn(dbtest.Ctx(t)); err != nil {
+		t.Fatal(err)
+	}
+	compare(t, content(t, d), want)
+}
+
+func TestDisconnectID(t *testing.T) {
+	_, r := open(t)
+	for _, want := range []string{"", "leave-1", "leave-2"} {
+		if want != "" {
+			if err := r.SetDisconnectID(dbtest.Ctx(t), want); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, err := r.DisconnectID(dbtest.Ctx(t)); err != nil || got != want {
+			t.Errorf("id %q, %v; want %q", got, err, want)
+		}
+	}
+}

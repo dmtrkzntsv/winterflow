@@ -140,3 +140,18 @@ func TestVerifyDummyFails(t *testing.T) {
 		t.Errorf("dummy hash does not use the current parameters: %s", dummyHash)
 	}
 }
+
+func TestIsHash(t *testing.T) {
+	hash, err := Hash(t.Context(), "password-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !IsHash(hash) {
+		t.Error("what Hash makes is none")
+	}
+	for _, s := range []string{"", "password-1", "$2a$10$"} {
+		if IsHash(s) {
+			t.Errorf("%q is one", s)
+		}
+	}
+}

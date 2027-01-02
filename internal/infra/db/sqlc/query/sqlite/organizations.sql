@@ -42,3 +42,17 @@ FROM organization_users AS ou
 JOIN users AS u ON u.user_id = ou.user_id
 WHERE ou.organization_id = ?
 ORDER BY ou.created_at ASC, ou.user_id ASC;
+
+-- name: DeleteMemberships :exec
+DELETE FROM organization_users WHERE user_id = ?;
+
+-- name: DeleteEmptyOrganizations :exec
+-- Those with nothing that would be lost with them, but the given one. What is
+-- at Cloudflare keeps its organization too (the foreign keys want it).
+DELETE FROM organizations
+WHERE organizations.organization_id <> ?
+  AND NOT EXISTS (SELECT 1 FROM servers s WHERE s.organization_id = organizations.organization_id)
+  AND NOT EXISTS (SELECT 1 FROM templates t WHERE t.org_id = organizations.organization_id)
+  AND NOT EXISTS (SELECT 1 FROM cloudflare_connections c WHERE c.org_id = organizations.organization_id)
+  AND NOT EXISTS (SELECT 1 FROM cloudflare_tunnels c WHERE c.org_id = organizations.organization_id)
+  AND NOT EXISTS (SELECT 1 FROM cloudflare_hostnames c WHERE c.org_id = organizations.organization_id);

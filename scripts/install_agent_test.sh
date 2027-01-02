@@ -7,6 +7,8 @@ set -uo pipefail
 SCRIPT="$(cd "$(dirname "$0")" && pwd)/install-agent.sh"
 STANDALONE="$(cd "$(dirname "$0")" && pwd)/install.sh"
 FAILURES=0
+# No test sees or changes the accounts of this machine.
+. "$(dirname "$0")/fake_users.sh"
 
 pass() { printf 'ok   %s\n' "$1"; }
 fail() { printf 'FAIL %s\n     %s\n' "$1" "$2"; FAILURES=$((FAILURES + 1)); }
@@ -73,7 +75,7 @@ assert_contains "the service runs as the service user" "$out_url" "started as 'w
 # --- rerun --------------------------------------------------------------------
 
 root="$(mktemp -d)"
-trap 'rm -rf "$root" "$empty"' EXIT
+trap 'rm -rf "$root" "$empty"; fake_users_remove' EXIT
 mkdir -p "$root/var/lib/winterflow/certs"
 : > "$root/var/lib/winterflow/certs/agent.crt"
 out_rerun="$(WF_INSTALL_ROOT="$root" bash "$SCRIPT" --dry-run 2>&1)" || fail "rerun dry-run exits 0" "exit $?"
@@ -694,7 +696,7 @@ STUB
     printf '#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo x86_64;; esac\n' > "$bin/uname"
     printf '#!/bin/sh\n[ "$1" = -I ] && cat "$T/ips" 2>/dev/null || echo testhost\n' > "$bin/hostname"
     printf '#!/bin/sh\nshift 3\nexec "$@"\n' > "$bin/runuser"
-    for c in usermod userdel sleep sync journalctl; do printf '#!/bin/sh\nexit 0\n' > "$bin/$c"; done
+    for c in sleep sync journalctl; do printf '#!/bin/sh\nexit 0\n' > "$bin/$c"; done
     chmod +x "$bin"/*
     # The programs: this release's winterflow, and the agent of an earlier one.
     cat > "$mv_tmp/new" <<'STUB'
@@ -711,12 +713,24 @@ cp "$env" "$T/connect.env"
 grep -q '^AGENT_ID=' "$env" && { echo "AGENT_ID in $env"; exit 1; }
 for k in AGENT_DATA_DIR HUB_CERT_DIR DATABASE_URL; do grep -q "^$k=" "$env" || { echo "no $k in $env"; exit 1; }; done
 echo "CODE: NEW123"
+# hang: "SIGNAL before|after": the installer gets it while this one waits for
+# the code, or once the certificate is there.
+sig=""; when=""
+[ ! -f "$T/hang" ] || read -r sig when < "$T/hang"
+wait_for_signal() {
+    unlink "$T/hang"; mkfifo "$T/never"; exec 9<>"$T/never"; unlink "$T/never"
+    kill -"$sig" "$(cat "$T/pid")"
+    read -r -t 20 -u 9
+    echo "connect was left waiting" >> "$T/calls"
+}
+[ "$when" != before ] || wait_for_signal
 code="$(cat "$T/enroll" 2>/dev/null || echo 0)"
 if [ "$code" = 0 ]; then
     dir="$(sed -n 's/^HUB_CERT_DIR=//p' "$env")"; data="$(sed -n 's/^AGENT_DATA_DIR=//p' "$env")"
     [ -f "$dir/agent.key" ] || echo new-key > "$dir/agent.key"
     echo new-crt > "$dir/agent.crt"; echo '{"host":"new-hub"}' > "$data/hub.json"
 fi
+[ "$when" != after ] || wait_for_signal
 exit "$code"
 STUB
     cat > "$mv_tmp/old" <<'STUB'
@@ -729,19 +743,21 @@ echo k > "$dir/agent.key"; echo c > "$dir/agent.crt"; echo '{}' > "$data/hub.jso
 printf 'HUB_HOST=h\nHUB_PORT=1\nAGENT_ID=s\nWINTERFLOW_API_URL=https://api.winterflow.dev\n' > "$out"
 STUB
     sed 's/winterflow <command>/winterflow-agent <command>/; s/^# CLOUD/# agent build: CLOUD/' "$mv_tmp/new" > "$mv_tmp/new-agent"
-    printf '#!/bin/sh\necho "standalone from before, $*"\n' > "$mv_tmp/old-standalone"
+    printf '#!/bin/sh\necho "old-standalone $*" >> "$T/calls"\n# WinterFlow standalone: what its usage says\nexit 2\n' > "$mv_tmp/old-standalone"
     chmod +x "$mv_tmp"/{new,old,new-agent,old-standalone}
 
     # wf [args] -> a run of the installer: M_OUT, M_STATUS, M_CALLS.
+    # A shell that was started in the background ignores Ctrl-C, and so would it.
     wf() {
         M_STATUS=0; : > "$mv_tmp/calls"; zap steps killed-at
         M_OUT="$(T="$mv_tmp" SYSTEMD_DIR="$units" PATH="$bin:$PATH" WF_INSTALL_ROOT="$R" DOCKER_DAEMON_JSON="$mv_tmp/daemon.json" TMPDIR="$mv_tmp/tmp" \
-            bash -c 'echo $$ > "$T/pid"; exec bash "$@"' - "$SCRIPT" --yes "$@" </dev/null 2>&1)" || M_STATUS=$?
+            env --default-signal=INT bash -c 'echo $$ > "$T/pid"; exec bash "$@"' - "$SCRIPT" --yes "$@" </dev/null 2>&1)" || M_STATUS=$?
         M_CALLS="$(cat "$mv_tmp/calls")"
     }
     move() { wf --binary "$mv_tmp/new" --port 1 "$@"; }
     clear_root() {
-        zap root sd fail connect.env enroll ui-dead disk-full stop-fails enable-fails connector ips
+        zap root sd fail connect.env enroll ui-dead disk-full stop-fails enable-fails connector ips hang
+        fake_users_reset
         mkdir -p "$sd"/{enabled,active,failed} "$mv_tmp/fail" "$units" "$prog" "$etc" "$lib/certs"
         echo '"log-opts"' > "$mv_tmp/daemon.json"
     }
@@ -777,7 +793,7 @@ STUB
     }
     # refused NAME TEXT: exit 1, no file written, no service touched.
     refused() {
-        if [ "$M_STATUS" = 1 ] && [ "$(tree)" = "$BEFORE" ] && ! grep -qE '^systemctl (stop|start|restart|enable|disable|daemon-reload)' <<<"$M_CALLS"; then pass "$1: refused, nothing changed"
+        if [ "$M_STATUS" = 1 ] && [ "$(tree)" = "$BEFORE" ] && ! grep -qE '^(systemctl (stop|start|restart|enable|disable|daemon-reload)|docker (info|compose|rm))' <<<"$M_CALLS"; then pass "$1: refused, nothing changed"
         else fail "$1: refused, nothing changed" "status $M_STATUS: $(diff <(echo "$BEFORE") <(tree)) $(tail -n 3 <<<"$M_OUT")"; fi
         assert_contains "$1: says why" "$M_OUT" "$2"
     }
@@ -796,7 +812,7 @@ STUB
     assert_contains "new machine: unit runs serve" "$(cat "$units/winterflow.service")" "ExecStart=$prog/winterflow serve"
     assert_contains "new machine: unit has 78" "$(cat "$units/winterflow.service")" "RestartPreventExitStatus=78"
     assert_contains "new machine: the code is shown live" "$M_OUT" "CODE: NEW123"
-    assert_contains "new machine: connect gets its settings file" "$M_CALLS" "new connect --env-file $etc/winterflow.env --url https://api.winterflow.dev"
+    assert_contains "new machine: connect gets its settings file" "$M_CALLS" "new connect --no-restart-hint --env-file $etc/winterflow.env --url https://api.winterflow.dev"
     assert_contains "new machine: the address" "$M_OUT" "https://192.168.1.5:7443"
     assert_contains "new machine: the key command, with its full path" "$M_OUT" "sudo $prog/winterflow recovery-key"
     assert_not_contains "new machine: nothing about the internet" "$M_OUT" "internet"
@@ -830,6 +846,17 @@ STUB
         # shellcheck disable=SC2086
         dry $bad >/dev/null 2>&1 && fail "$bad rejected" "exit 0" || pass "$bad rejected"
     done
+
+    # The service user isn't there yet.
+    clear_root; wf --binary "$mv_tmp/new"; DATA="$(data_sum)"; moved "no user winterflow: installed"
+    assert_contains "no user winterflow: it is made" "$(cat "$FAKE_USERS/log")" "useradd --system --user-group --home-dir $lib --no-create-home --shell /usr/sbin/nologin winterflow"
+    assert_contains "no user winterflow: says so" "$M_OUT" "Created system user 'winterflow'"
+    assert_contains "no user winterflow: may use Docker" "$(cat "$FAKE_USERS/log")" "usermod -aG docker winterflow"
+    assert_contains "no user winterflow: the service runs as it" "$(cat "$units/winterflow.service")" "User=winterflow"
+    assert_contains "no user winterflow: its group reads the settings" "$M_CALLS" "chown root:winterflow "
+    wf --binary "$mv_tmp/new"; moved "user winterflow is there: a rerun"
+    check "user winterflow is there: made once" "$(grep -c '^useradd' "$FAKE_USERS/log")" 1
+    wf --purge; assert_contains "--purge: its own user goes" "$(cat "$FAKE_USERS/log")" "userdel winterflow"
 
     # Nobody enters the code.
     clear_root; echo 2 > "$mv_tmp/enroll"; wf --binary "$mv_tmp/new" --user "$me"
@@ -895,9 +922,15 @@ CASES
     assert_contains "move, public address: says the internet reaches it" "$M_OUT" "This server has a public address (8.8.4.4)"
     seed; echo "10.0.0.5 8.8.4.4" > "$mv_tmp/ips"; upd --listen 127.0.0.1
     assert_not_contains "move, public address, --listen 127.0.0.1: no word of it" "$M_OUT" "public address"
-    # Only the installer's own half-written files are swept.
-    seed; echo mine > "$etc/.env.backup"; echo mine > "$etc/.env.secret"; echo x > "$etc/.winterflow-settings.abcdef"; upd
-    check "files of somebody else's in the settings folder stay" "$(cd "$etc" && ls -A | tr '\n' ' ')" ".env.backup .env.secret winterflow.env "
+    # A run removes only the half-written files it made itself: another
+    # installer may be writing one under such a name right now.
+    seed; echo mine > "$etc/.env.backup"; for f in "$etc/.winterflow-settings.abcdef" "$etc/.winterflow-settings.1.abcdef" "$prog/.winterflow.abcdef" "$prog/.winterflow.1.abcdef" "$prog/.winterflow-agent.1" "$units/.winterflow.abcdef" "$units/.winterflow.1.abcdef"; do echo theirs > "$f"; done
+    theirs="$(tree | grep -E '/\.(winterflow|env)')"
+    for a in --help --bad-option "--dry-run --binary $mv_tmp/new" "--binary $mv_tmp/new --port 1" "--uninstall"; do
+        # shellcheck disable=SC2086 # a word list
+        wf $a; check "${a%% *}: temp files of another run stay, and none is left" "$(tree | grep -E '/\.(winterflow|env)')" "$theirs"
+    done
+    wf --purge; check "--purge: half-written settings go" "$(ls -A "$etc" | tr '\n' ' ')" ".env.backup .winterflow-settings.abcdef "
 
     # Drop-ins go along; those that can't stop the run.
     d="$units/winterflow-agent.service.d"
@@ -964,7 +997,7 @@ CASES
             fi
             grep -q 'TWO SERVICES' "$mv_tmp/calls" && bad="$bad; $where: two services ran"
             # The rerun is the same for every cut that leaves the same files.
-            sum="$({ state; tree | sed 's/\.\(winterflow\|winterflow-settings\)\.[A-Za-z0-9]\{6\}$/.tmp/'; } | cksum | tr ' ' -)"
+            sum="$({ state; tree | sed 's/\.\(winterflow\|winterflow-settings\)\.[0-9]*\.[A-Za-z0-9]\{6\}$/.tmp/; s/\.winterflow-agent\.[0-9]*$/.link/'; } | cksum | tr ' ' -)"
             at=$((at + 1))
             case "$seen" in *" $sum "*) continue ;; esac
             seen="$seen$sum "
@@ -1056,6 +1089,77 @@ CASES
     [ "${first:-99}" -lt "${conn:-0}" ] && pass "reenroll: stopped first" || fail "reenroll: stopped first" "$M_CALLS"
     seed; move --reenroll --new-key; assert_contains "reenroll --new-key: passed on" "$M_CALLS" "--reenroll --new-key --yes"
 
+    # Cut short while it connects again: the earlier connection goes on, or the
+    # new one if its certificate is there. HUB_HOST is all that says where the
+    # hub is for a server from an earlier release, so it has to come back.
+    for sig in INT TERM HUP; do
+        seed; move; BEFORE="$(tree)"; was="$(sort "$etc/winterflow.env")"; echo x > "$lib/recovery-keys.json"; echo 'abc123 {"dev.winterflow.tunnel":"t"}' > "$mv_tmp/connector"
+        echo "$sig before" > "$mv_tmp/hang"; wf --binary "$mv_tmp/new" --reenroll
+        [ "$M_STATUS" -gt 128 ] && [ "$(state)" = "$on_new" ] && [ "$(tree | grep -v winterflow.env)" = "$(grep -v winterflow.env <<<"$BEFORE")" ] && [ "$(sort "$etc/winterflow.env")" = "$was" ] && pass "reenroll, $sig before the code: runs on as it was" || fail "reenroll, $sig before the code: runs on as it was" "$M_STATUS $(state) $(diff <(echo "$BEFORE") <(tree)) $(tail -n 4 <<<"$M_OUT")"
+        assert_contains "reenroll, $sig before the code: says so" "$M_OUT" "runs again with its earlier connection"
+        assert_contains "reenroll, $sig before the code: a recovery key has to be made" "$M_OUT" "without recovery keys; make one with: sudo $prog/winterflow recovery-key"
+        assert_not_contains "reenroll, $sig before the code: connect is ended too" "$M_CALLS" "left waiting"
+        assert_not_contains "reenroll, $sig before the code: the connector stays" "$M_CALLS" "docker rm"
+        DATA="$(data_sum)"; wf --binary "$mv_tmp/new"; moved "reenroll, $sig before the code: a plain rerun works"
+
+        seed; move; echo 'abc123 {"dev.winterflow.tunnel":"t"}' > "$mv_tmp/connector"
+        echo "$sig after" > "$mv_tmp/hang"; wf --binary "$mv_tmp/new" --reenroll --url https://api.example.com
+        [ "$M_STATUS" -gt 128 ] && [ "$(state)" = "$on_new" ] && [ "$(cat "$lib/certs/agent.crt")" = new-crt ] && ! grep -qE '^(HUB_HOST|AGENT_ID)' "$etc/winterflow.env" && pass "reenroll, $sig after the code: goes on with the new connection" || fail "reenroll, $sig after the code: goes on with the new connection" "$M_STATUS $(state) $(cat "$lib/certs/agent.crt") $(tail -n 4 <<<"$M_OUT")"
+        check "reenroll, $sig after the code: knows its API" "$(grep -c '^WINTERFLOW_API_URL=https://api.example.com$' "$etc/winterflow.env")" 1
+        assert_contains "reenroll, $sig after the code: says so" "$M_OUT" "got its new certificate"
+        assert_contains "reenroll, $sig after the code: the old connector goes" "$M_CALLS" "docker rm -f abc123"
+        DATA="$(data_sum)"; wf --binary "$mv_tmp/new"; moved "reenroll, $sig after the code: a plain rerun works"
+
+        clear_root; echo "$sig before" > "$mv_tmp/hang"; wf --binary "$mv_tmp/new" --user "$me"
+        [ "$M_STATUS" -gt 128 ] && [ "$(state)" = "enabled: active: " ] && pass "new machine, $sig before the code: nothing enabled" || fail "new machine, $sig before the code: nothing enabled" "$M_STATUS $(state)"
+        assert_contains "new machine, $sig before the code: says to rerun" "$M_OUT" "rerun this installer"
+        wf --binary "$mv_tmp/new"; DATA="$(data_sum)"; moved "new machine, $sig before the code: a rerun connects it"
+        clear_root; echo "$sig after" > "$mv_tmp/hang"; wf --binary "$mv_tmp/new" --user "$me"
+        [ "$M_STATUS" -gt 128 ] && [ "$(state)" = "$on_new" ] && pass "new machine, $sig after the code: it runs" || fail "new machine, $sig after the code: it runs" "$M_STATUS $(state) $M_OUT"
+    done
+    # The same while a server with no known hub is moved.
+    for when in before after; do
+        seed; sed -i '/^HUB_HOST/d' "$etc/agent.env"; BEFORE="$(tree)"; echo "TERM $when" > "$mv_tmp/hang"; move --reenroll
+        if [ "$when" = before ]; then M_STATUS=$((M_STATUS - 142)); back "move and reenroll, TERM before the code: the old one is back"; move --reenroll
+        else check "move and reenroll, TERM after the code: the new one runs" "$M_STATUS $(state)" "143 $on_new"; move; fi
+        DATA="$(data_sum)"; moved "move and reenroll, TERM $when the code: a rerun finishes"
+    done
+    # And at every step of it, which has those between the stop and connect.
+    # One signal: the traps are the same for all of them.
+    for sig in TERM; do
+        bad=""; n=0; at=1
+        while :; do
+            seed; move; was="$(sort "$etc/winterflow.env")"
+            KILL_AT=$at KILL_SIG=$sig wf --binary "$mv_tmp/new" --reenroll
+            [ -f "$mv_tmp/killed-at" ] || break
+            n=$((n + 1)); where="step $at ($(cat "$mv_tmp/killed-at"))"; at=$((at + 1))
+            [ "$(state)" = "$on_new" ] || bad="$bad; $where: $(state)"
+            case "$(cat "$lib/certs/agent.crt")" in
+                crt) [ "$(sort "$etc/winterflow.env")" = "$was" ] || bad="$bad; $where: settings $(diff <(echo "$was") <(sort "$etc/winterflow.env"))" ;;
+                new-crt) ;;
+                *) bad="$bad; $where: no certificate" ;;
+            esac
+            DATA="$(data_sum)"; wf --binary "$mv_tmp/new"; left="$(moved x)"; [ "${left%% *}" = ok ] || bad="$bad; $where, rerun: $left"
+        done
+        [ "$n" -gt 8 ] || bad="$bad; only $n steps"
+        [ -z "$bad" ] && pass "reenroll cut short by $sig at each step: the server runs, and a plain rerun works" || fail "reenroll cut short by $sig at each of $n steps: the server runs, and a plain rerun works" "$bad"
+    done
+
+    # A standalone from before this work starts nothing on a connected server.
+    for how in seed clear_root; do
+        $how; BEFORE="$(tree)"; wf --binary "$mv_tmp/old-standalone"; refused "--binary with an old standalone ($how)" "can't run a connected server"
+        assert_contains "--binary with an old standalone ($how): what to do" "$M_OUT" "Build it again"
+        assert_not_contains "--binary with an old standalone ($how): not run" "$M_CALLS" "old-standalone"
+    done
+    seed; wf --binary "$mv_tmp/old-standalone" --dry-run; check "--binary with an old standalone: the dry run refuses it too" "$M_STATUS" 1
+
+    # The wait for the service has a limit in time, however slow its web UI is.
+    limit="$(bash -c '
+        eval "$(sed -n "/^came_up() {/,/^}/p" "$1")"
+        systemctl() { [ "$1" != show ] || echo 7; }; sleep() { SECONDS=$((SECONDS + 1)); }; ui_answers() { SECONDS=$((SECONDS + 5)); return 1; }
+        SECONDS=0; came_up x env && echo up; echo "$SECONDS"' - "$SCRIPT")"
+    [ "$limit" -ge 85 ] 2>/dev/null && [ "$limit" -le 96 ] && pass "a slow web UI: given up after about 90 s" || fail "a slow web UI: given up after about 90 s" "$limit"
+
     # A certificate and no word of a hub.
     seed; sed -i '/^HUB_HOST/d' "$etc/agent.env"; BEFORE="$(tree)"; move; refused "no hub known" "rerun this installer with --reenroll"
     move --reenroll; DATA="$(data_sum)"; moved "no hub known: --reenroll moves and connects it"
@@ -1078,6 +1182,47 @@ CASES
     check "--purge beside a standalone: its files stay" "$(cd "$lib" && ls -d ./* data/* | LC_ALL=C sort | tr '\n' ' ')" "./apps-data ./data ./winterflow.sqlite data/mine "
     [ "$M_STATUS" = 0 ] && [ -f "$etc/winterflow.env" ] && [ ! -e "$etc/agent.env" ] && [ -f "$units/winterflow.service" ] && [ "$(cat "$prog/winterflow")" = standalone ] && [ "$(state)" = "enabled: winterflow active: " ] && pass "--purge beside a standalone: only the agent goes" || fail "--purge beside a standalone: only the agent goes" "$M_STATUS $(state) $(tree)"
     BEFORE="$(tree)"; wf --purge; refused "--purge with only a standalone" "install.sh --uninstall"
+
+    # A connected server whose settings file is gone is this script's to remove
+    # (install.sh says so), and no standalone.
+    seed; move; rm "$etc/winterflow.env"; wf --uninstall
+    [ "$M_STATUS" = 0 ] && [ "$(state)" = "enabled: active: " ] && [ -f "$lib/certs/agent.key" ] && pass "--uninstall, settings file gone: removed, its files kept" || fail "--uninstall, settings file gone: removed, its files kept" "$M_STATUS $(state) $M_OUT"
+
+    # Somebody else's service that uses the same folders or user, whatever its
+    # name: a purge would take its database, keys and apps.
+    other() { mkdir -p "$lib/data/apps-data/theirs"; for f in winterflow.sqlite data/agent.key data/apps-data/theirs/compose.yml; do echo theirs > "$lib/$f"; done; }
+    for from in old none; do
+        seed; [ "$from" = old ] || { zap sd root/etc root/usr; mkdir -p "$sd"/{enabled,active,failed} "$units" "$prog" "$etc"; }
+        other; printf '[Service]\nUser=winterflow\nWorkingDirectory=%s\nEnvironmentFile=%s/winterflow.env\nExecStart=/opt/winterflow/winterflow serve\n' "$lib" "$etc" > "$units/winterflow.service"
+        echo 'ENCRYPTION_KEY=theirs' > "$etc/winterflow.env"; : > "$sd/enabled/winterflow"
+        for dry in "" --dry-run; do BEFORE="$(tree)"; wf --purge $dry; refused "--purge beside winterflow of another installer ($from $dry)" "not written by this installer"; done
+        [ "$from" = old ] || continue
+        assert_contains "--purge beside winterflow of another installer: what to do" "$M_OUT" "--uninstall"
+        was="$(cd "$R" && sha256sum var/lib/winterflow/winterflow.sqlite var/lib/winterflow/data/agent.key etc/winterflow/winterflow.env etc/systemd/system/winterflow.service)"
+        DATA="$(data_sum)"; echo 'abc123 {"dev.winterflow.tunnel":"t"}' > "$mv_tmp/connector"; wf --uninstall
+        [ "$M_STATUS" = 0 ] && [ "$(state)" = "enabled: winterflow active: " ] && [ "$(cd "$R" && sha256sum var/lib/winterflow/winterflow.sqlite var/lib/winterflow/data/agent.key etc/winterflow/winterflow.env etc/systemd/system/winterflow.service)" = "$was" ] && [ "$(data_sum)" = "$DATA" ] && [ ! -e "$units/winterflow-agent.service" ] \
+            && pass "--uninstall beside winterflow of another installer: only the agent goes" || fail "--uninstall beside winterflow of another installer: only the agent goes" "$M_STATUS $(state) $M_OUT"
+        assert_not_contains "--uninstall beside winterflow of another installer: a connector that may be its own stays" "$M_CALLS" "docker rm"
+        assert_contains "--uninstall beside winterflow of another installer: says so" "$M_OUT" "winterflow-cloudflared"
+    done
+    n=0
+    while read -r line; do
+        n=$((n + 1)); seed; other; echo "AGENT_DATA_DIR=$lib/data" > "$R/other.env"
+        printf '[Service]\n%b\nExecStart=/opt/x/x\n' "$line" > "$units/apps.service"
+        BEFORE="$(tree)"; wf --purge; refused "--purge beside a service with ${line%%=*} ($n)" "apps.service"
+    done <<CASES
+WorkingDirectory=$lib
+ReadWritePaths=-$lib/data /srv
+EnvironmentFile=-$R/other.env
+User=$me
+CASES
+    seed; mkdir "$units/apps.service.d"; printf '[Service]\nExecStart=/opt/x/x\n' > "$units/apps.service"; printf '[Service]\nWorkingDirectory=%s\n' "$lib" > "$units/apps.service.d/x.conf"; BEFORE="$(tree)"; wf --purge; refused "--purge beside a service with a drop-in" "apps.service"
+    # A control plane has folders and users of its own, with similar names.
+    seed; printf '[Service]\nUser=winterflow-api\nEnvironmentFile=%s/control-plane-api.env\nWorkingDirectory=%s-control/api\nExecStart=%s/winterflow-api\n# %s\n' "$etc" "$lib" "$prog" "$lib" > "$units/winterflow-api.service"; echo S=1 > "$etc/control-plane-api.env"; wf --purge
+    [ "$M_STATUS" = 0 ] && [ ! -d "$lib" ] && [ -f "$etc/control-plane-api.env" ] && [ -f "$units/winterflow-api.service" ] && pass "--purge beside a control plane: only the agent goes" || fail "--purge beside a control plane: only the agent goes" "$M_STATUS $M_OUT"
+    # One certificate folder for both.
+    seed; printf 'ENCRYPTION_KEY=x\nHUB_CERT_DIR=%s/certs\n' "$lib" > "$etc/winterflow.env"; new_unit; wf --purge
+    check "--purge beside a standalone with the same certificate folder: it stays" "$(cat "$lib/certs/agent.key")" key
 
     # The dry run says what a move does, and hides secrets.
     seed; printf '\nX_API_KEY=hush\n' >> "$etc/agent.env"; BEFORE="$(tree)"; wf --dry-run

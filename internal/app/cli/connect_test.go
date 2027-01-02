@@ -640,6 +640,19 @@ func TestConnectSaysToRestart(t *testing.T) {
 	}
 }
 
+// An installer starts the service itself, so there is nothing to do and nobody
+// to warn.
+func TestConnectForAnInstaller(t *testing.T) {
+	cleanEnv(t)
+	t.Chdir(t.TempDir())
+	url, dir := claimedAPI(t), t.TempDir()
+	write(t, systemEnvFile, serverSettings(dir))
+	code, stdout, stderr := connectAt(url, "--no-restart-hint")
+	if code != 0 || strings.Contains(stdout, "restart") || strings.Contains(stdout, "register") || !strings.Contains(stdout, "says that this server is connected") {
+		t.Errorf("exit code %d: %s%s", code, stdout, stderr)
+	}
+}
+
 // The code is claimed, so the server is connected whatever happens to the
 // settings then.
 func TestConnectSettingsThatCantBeChangedAnyMore(t *testing.T) {

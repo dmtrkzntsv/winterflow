@@ -8,6 +8,8 @@ set -uo pipefail
 
 SCRIPT="$(cd "$(dirname "$0")" && pwd)/install-hub.sh"
 FAILURES=0
+# No test sees or changes the accounts of this machine.
+. "$(dirname "$0")/fake_users.sh"
 
 pass() { printf 'ok   %s\n' "$1"; }
 fail() { printf 'FAIL %s\n     %s\n' "$1" "$2"; FAILURES=$((FAILURES + 1)); }
@@ -38,7 +40,7 @@ ADDR="hub-02.example.com:50051"
 unset WINTERFLOW_HUB_REDIS_ADDR WINTERFLOW_HUB_REDIS_URL
 
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+trap 'rm -rf "$tmp"; fake_users_remove' EXIT
 
 # fake_pem BODY -> a PEM block whose decoded bytes are BODY (the installer
 # only looks for the winterflow-hub: URI in them).
@@ -488,6 +490,28 @@ STUB
             [ ! -s "$r5/calls" ] && [ "$(cat "$r5/usr/local/bin/winterflow-hub")" = cp-binary ] && [ -f "$r5/etc/systemd/system/winterflow-hub.service" ] \
                 && pass "${marker} host untouched: '${mode}'" || fail "${marker} host untouched: '${mode}'" "$(cat "$r5/calls")"
         done
+    done
+
+    # An agent beside the hub is fine, under its old name and its new one, which
+    # is the standalone's too: the hub is installed, updated and removed.
+    for how in CLOUD_CONNECTED=true hub.json; do
+        r7="$tmp/real7-${how%%=*}"; mkdir -p "$r7"; make_stubs "$r7"; mkdir -p "$r7/etc/winterflow" "$r7/var/lib/winterflow/data"
+        if [ "$how" = hub.json ]; then echo MY_OWN=1 > "$r7/etc/winterflow/winterflow.env"; echo '{}' > "$r7/var/lib/winterflow/data/hub.json"
+        else echo "$how" > "$r7/etc/winterflow/winterflow.env"; fi
+        printf '[Service]\nExecStart=%s/usr/local/bin/winterflow serve\n' "$r7" > "$r7/etc/systemd/system/winterflow.service"
+        was="$(cat "$r7/etc/winterflow/winterflow.env" "$r7/etc/systemd/system/winterflow.service")"
+        for args in "${join_args[*]}" "" "--dry-run" "--dry-run --uninstall" "--uninstall" "--uninstall --purge"; do
+            # shellcheck disable=SC2086 # a word list
+            run_hub "$r7" $args
+            [ "$RUN_STATUS" -eq 0 ] && pass "beside an agent ($how): '${args%% *}' $(wc -w <<<"$args")" || fail "beside an agent ($how): '$args'" "status $RUN_STATUS: $RUN_OUT"
+        done
+        [ "$(cat "$r7/etc/winterflow/winterflow.env" "$r7/etc/systemd/system/winterflow.service")" = "$was" ] && [ ! -e "$r7/etc/winterflow/hub.env" ] \
+            && pass "beside an agent ($how): the agent is untouched" || fail "beside an agent ($how): the agent is untouched" "$(ls "$r7/etc/winterflow")"
+    done
+    for no in CLOUD_CONNECTED=false CLOUD_CONNECTED=; do
+        r7="$tmp/real8"; mkdir -p "$r7"; make_stubs "$r7"; mkdir -p "$r7/etc/winterflow"; echo "$no" > "$r7/etc/winterflow/winterflow.env"
+        run_hub "$r7" "${join_args[@]}"
+        [ "$RUN_STATUS" -ne 0 ] && pass "beside a standalone with $no: refused" || fail "beside a standalone with $no: refused" "exit 0"
     done
 
     # A refused join (exit 2) stops the install and says why; nothing is started.

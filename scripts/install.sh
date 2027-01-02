@@ -69,7 +69,8 @@
 #   --purge          Like --uninstall, but also delete the config, all data
 #                    (database, certs, deployed app repos), logs, and the
 #                    service user — unless it is a real login account, which
-#                    is kept. Irreversible; asks unless --yes.
+#                    is kept. Irreversible; asks unless --yes. Refused when
+#                    another service uses the same folders or user.
 #   -h, --help       Show this help.
 
 set -euo pipefail
@@ -727,27 +728,77 @@ check_web_dropins() {
 }
 # --- end shared ---
 
-# --- shared: server ---
+# --- shared: connected ---
 env_path() {
     # env_path FILE KEY DEFAULT -> the folder KEY names in FILE, else DEFAULT,
-    # as a full path: the units run in DATA_DIR.
+    # as a full path: the server's unit runs in its data folder.
     local v
     v="$(env_file_value "$1" "$2")"
     v="${v#[\"\']}"; v="${v%[\"\']}"
     [ -n "$v" ] || v="$3"
-    case "$v" in /*) ;; *) v="${DATA_DIR}/${v}" ;; esac
+    case "$v" in /*) ;; *) v="${INSTALL_ROOT}/var/lib/winterflow/${v}" ;; esac
     printf '%s' "$v"
 }
 
 env_connected() {
     # env_connected FILE: whether the server with that env file is connected to
-    # Winterflow cloud, as the service decides it.
+    # Winterflow cloud, as the service decides it. The file's name doesn't say:
+    # a standalone's and a connected server's are both winterflow.env.
     local v data
     [ -f "$1" ] || return 1
-    v="$(web_env_bare "$(env_file_value "$1" CLOUD_CONNECTED)")"
+    v="$(env_file_value "$1" CLOUD_CONNECTED | tr -d "\"'[:space:]")"
     [ "$v" != 1 ] && [ "${v,,}" != true ] || return 0
     data="$(env_path "$1" AGENT_DATA_DIR data)"
     [ -e "${data}/hub.json" ] || [ -L "${data}/hub.json" ]
+}
+# --- end shared ---
+
+# --- shared: others ---
+units_using() {
+    # units_using OURS THING... -> the services, but the ones in OURS, that
+    # name a THING: a folder (or something in it), or a whole line of a unit
+    # like User=NAME. Read are the unit, its drop-ins and the settings files it
+    # loads. Whoever deletes a THING asks this first.
+    local ours=" $1 " dir unit name text env thing seen=" "
+    shift
+    for dir in etc/systemd/system run/systemd/system usr/local/lib/systemd/system usr/lib/systemd/system lib/systemd/system; do
+        for unit in "${INSTALL_ROOT}/${dir}"/*.service; do
+            name="${unit##*/}"
+            case "${ours}${seen}" in *" ${name%.service} "*|*" ${name} "*) continue ;; esac
+            [ -f "$unit" ] || continue
+            text="$(cat "$unit" "${unit}.d"/*.conf 2>/dev/null)" || true
+            while IFS= read -r env; do
+                env="${env#-}"
+                [ ! -f "$env" ] || text="${text}"$'\n'"$(cat "$env" 2>/dev/null)" || true
+            done <<<"$(sed -n 's/^[[:space:]]*EnvironmentFile[[:space:]]*=[[:space:]]*//p' <<<"$text")"
+            text="$(sed -e '/^[[:space:]]*[#;]/d' -e 's/[[:space:]]*=[[:space:]]*/=/' -e 's/^[[:space:]]*//;s/[[:space:]]*$//' <<<"$text")"
+            for thing in "$@"; do
+                case "$thing" in
+                    # /var/lib/winterflow-control is another folder.
+                    /*) [[ "$text" =~ (^|[^A-Za-z0-9_.])"$thing"([^A-Za-z0-9_.-]|$) ]] || continue ;;
+                    *) grep -qxF -- "$thing" <<<"$text" || continue ;;
+                esac
+                seen="${seen}${name} "
+                printf '%s\n' "$name"
+                break
+            done
+        done
+    done
+}
+# --- end shared ---
+
+# --- shared: server ---
+server_connected() {
+    # server_connected FILE: env_connected for a server that may have lost that
+    # file: then what connecting leaves in the data folder tells, unless it is
+    # the winterflow-agent's of an earlier release.
+    local f data="${INSTALL_ROOT}/var/lib/winterflow"
+    if [ -f "$1" ]; then env_connected "$1"; return; fi
+    [ ! -e "${1%/*}/agent.env" ] || return 1
+    for f in hub.json data/hub.json certs/agent.crt; do
+        if [ -e "${data}/${f}" ]; then return 0; fi
+    done
+    return 1
 }
 
 unit_program() {
@@ -769,7 +820,7 @@ put_program() {
     # put_program SRC DEST: in one step, so a full disk or a cut leaves the
     # program that was there.
     local tmp
-    tmp="$(mktemp "${2%/*}/.winterflow.XXXXXX")" || return 1
+    tmp="$(mktemp "${2%/*}/.winterflow.$$.XXXXXX")" || return 1
     if install -m 755 -o root -g root "$1" "$tmp" && mv -fT "$tmp" "$2"; then return 0; fi
     rm -f "$tmp"
     return 1
@@ -1026,9 +1077,39 @@ refuse_agent() {
     if agent_installed; then
         die "winterflow-agent is installed on this machine (${AGENT_UNIT}), which connects it to Winterflow cloud. A standalone winterflow beside it is not supported. Nothing was changed. Update the agent with install-agent.sh, or remove it first with: install-agent.sh --uninstall"
     fi
-    if env_connected "$ENV_FILE"; then
-        die "winterflow on this machine is connected to Winterflow cloud (${ENV_FILE}), so install-agent.sh updates it, as it does winterflow-agent, and not install.sh. Nothing was changed. Run: curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPO}/main/scripts/install-agent.sh | sudo bash"
+    if server_connected "$ENV_FILE"; then
+        die "winterflow on this machine is connected to Winterflow cloud (${ENV_FILE} or ${DATA_DIR} says so), so install-agent.sh updates it, as it does winterflow-agent, and not install.sh. Nothing was changed. Run: curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPO}/main/scripts/install-agent.sh | sudo bash"
     fi
+}
+
+refuse_connected() {
+    # install-agent.sh moves the agent of earlier releases to this script's
+    # names, so the service winterflow may be the one whose server, apps and
+    # certificate belong to Winterflow cloud.
+    ! server_connected "$ENV_FILE" \
+        || die "winterflow on this machine is connected to Winterflow cloud (${ENV_FILE} or ${DATA_DIR} says so), and install.sh removes only a standalone server. Nothing was changed. To remove it, run: install-agent.sh --uninstall (with --purge its settings, certificate and apps go too)"
+}
+
+refuse_foreign() {
+    # A winterflow that something else installed (ship, for one) has the same
+    # unit name, and may keep everything in the same folders.
+    local program
+    [ -e "$UNIT_FILE" ] || [ -L "$UNIT_FILE" ] || return 0
+    program="$(unit_program "$UNIT_FILE")"
+    [ "$program" = "$BINARY_DEST" ] \
+        || die "the service winterflow (${UNIT_FILE}) was not written by this installer: it starts ${program:-nothing it can read}. Nothing was changed. Update or remove it with what installed it (ship, for one)."
+}
+
+refuse_shared_purge() {
+    # --purge takes the whole settings and data folders, the logs and the user.
+    local f others
+    ! agent_installed || die "winterflow-agent is installed on this machine too, and --purge would delete its apps and certificate in ${DATA_DIR} with the rest. Nothing was changed. Remove it first with: install-agent.sh --uninstall"
+    for f in agent.env hub.env control-plane.env; do
+        [ ! -e "${CONFIG_DIR}/${f}" ] \
+            || die "${CONFIG_DIR}/${f} belongs to another part of Winterflow on this machine, and --purge would delete it. Nothing was changed. Use --uninstall, which keeps settings and data, or remove that part and its files first."
+    done
+    others="$(units_using winterflow "$CONFIG_DIR" "$DATA_DIR" "User=${SERVICE_USER}" "LogNamespace=${JOURNAL_NAMESPACE}" | tr '\n' ' ')"
+    [ -z "$others" ] || die "other services on this machine use ${CONFIG_DIR}, ${DATA_DIR}, the user '${SERVICE_USER}' or Winterflow's log: ${others% }. --purge would delete what is theirs. Nothing was changed. Use --uninstall, which keeps settings and data, or remove those services first."
 }
 
 on_host() {
@@ -1042,7 +1123,7 @@ render_first_run() {
     # options. DECIDING names the drop-ins' files that set the port or address
     # (or could not be read): then no address is claimed.
     local port addr host
-    if env_connected "$1"; then
+    if server_connected "$1"; then
         echo "This server is managed in Winterflow cloud."
         return 0
     fi
@@ -1129,7 +1210,10 @@ main() {
         command -v systemctl >/dev/null 2>&1 || die "systemd is required (systemctl not found)"
     fi
 
+    refuse_foreign
     if [ "$UNINSTALL" -eq 1 ]; then
+        refuse_connected
+        [ "$PURGE" -eq 0 ] || refuse_shared_purge
         if [ "$DRY_RUN" -eq 1 ]; then
             log "Dry run: would stop and remove the ${SERVICE_NAME} service and binary, changing nothing now."
             [ "$PURGE" -eq 0 ] || echo "Would also delete ${CONFIG_DIR}, ${DATA_DIR}, the logs and the service user."
@@ -1137,7 +1221,6 @@ main() {
             exit 0
         fi
         if [ "$PURGE" -eq 1 ]; then
-            ! agent_installed || die "winterflow-agent is installed on this machine too, and --purge would delete its apps and certificate in ${DATA_DIR} with the rest. Nothing was changed. Remove it first with: install-agent.sh --uninstall"
             # Piped stdin means the confirm below cannot actually ask anyone —
             # never let an irreversible purge default to yes.
             if [ "$ASSUME_YES" -eq 0 ] && [ ! -t 0 ]; then

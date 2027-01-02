@@ -297,6 +297,42 @@ env_file_value() {
 }
 # --- end shared ---
 
+# --- shared: connected ---
+env_path() {
+    # env_path FILE KEY DEFAULT -> the folder KEY names in FILE, else DEFAULT,
+    # as a full path: the server's unit runs in its data folder.
+    local v
+    v="$(env_file_value "$1" "$2")"
+    v="${v#[\"\']}"; v="${v%[\"\']}"
+    [ -n "$v" ] || v="$3"
+    case "$v" in /*) ;; *) v="${INSTALL_ROOT}/var/lib/winterflow/${v}" ;; esac
+    printf '%s' "$v"
+}
+
+env_connected() {
+    # env_connected FILE: whether the server with that env file is connected to
+    # Winterflow cloud, as the service decides it. The file's name doesn't say:
+    # a standalone's and a connected server's are both winterflow.env.
+    local v data
+    [ -f "$1" ] || return 1
+    v="$(env_file_value "$1" CLOUD_CONNECTED | tr -d "\"'[:space:]")"
+    [ "$v" != 1 ] && [ "${v,,}" != true ] || return 0
+    data="$(env_path "$1" AGENT_DATA_DIR data)"
+    [ -e "${data}/hub.json" ] || [ -L "${data}/hub.json" ]
+}
+# --- end shared ---
+
+# --- shared: no-standalone ---
+refuse_standalone() {
+    # refuse_standalone WHY: a standalone server stays alone on its machine. One
+    # that is connected to Winterflow cloud is an agent, which may be here.
+    local env="${CONFIG_DIR}/winterflow.env"
+    [ -e "$env" ] || return 0
+    [ -r "$env" ] || die "cannot read ${env}, so whether the server on this host is a standalone one can't be told; run this as root (sudo)"
+    env_connected "$env" || die "a standalone WinterFlow install exists on this host (${env}); $1"
+}
+# --- end shared ---
+
 env_value() {
     # env_value KEY -> the kept value; each is validated by its user.
     env_file_value "$ENV_FILE" "$1"
@@ -820,9 +856,8 @@ main() {
     cd /
 
     # Before every branch (uninstall and dry runs included): the control plane
-    # and the standalone install use the same unit and binary names.
-    [ ! -f "${CONFIG_DIR}/winterflow.env" ] \
-        || die "a standalone WinterFlow install exists on this host (${CONFIG_DIR}/winterflow.env); this installer is for hub-only hosts"
+    # uses the same unit and binary names.
+    refuse_standalone "this installer is for hub-only hosts"
     [ ! -f "${CONFIG_DIR}/control-plane.env" ] \
         || die "a control plane is installed on this host (${CONFIG_DIR}/control-plane.env); it runs its own hub, and this installer is for hub-only hosts"
 

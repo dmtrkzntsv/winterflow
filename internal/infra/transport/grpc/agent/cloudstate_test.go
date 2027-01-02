@@ -133,7 +133,7 @@ func TestOffWithoutIdentity(t *testing.T) {
 		spoil func(t *testing.T, certs string)
 		want  string
 	}{
-		"no certificate":      {func(t *testing.T, certs string) { _ = os.Remove(filepath.Join(certs, "agent.crt")) }, "certificate is missing"},
+		"no certificate":      {func(t *testing.T, certs string) { _ = os.Remove(filepath.Join(certs, "agent.crt")) }, "Check that the disk with its data is mounted. If it is, connect the server to Winterflow cloud again"},
 		"damaged certificate": {func(t *testing.T, certs string) { put(t, filepath.Join(certs, "agent.crt"), "secret junk") }, "certificate is damaged"},
 		"unreadable certificate": {func(t *testing.T, certs string) {
 			path := filepath.Join(certs, "agent.crt")

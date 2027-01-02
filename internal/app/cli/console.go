@@ -332,7 +332,7 @@ func (c *console) attempt(ctx context.Context) (err error) {
 		return err
 	}
 	if serverID == "" {
-		return errors.New("The local UI isn't running: this server's id is missing from its settings, from its certificate and from hub.json in the agent's data folder. Connect the server to Winterflow cloud again.")
+		return errors.New("The local UI isn't running: this server's id is missing from its settings, from its certificate and from hub.json in the agent's data folder. Check that the disk with its data is mounted. If it is, connect the server to Winterflow cloud again.")
 	}
 	if c.api != nil && c.api.ctx.Err() != nil { // since the last attempt
 		return errConsoleBug

@@ -348,9 +348,9 @@ If the service's folder (`/var/lib/winterflow`) is a disk, name it in
 `/etc/fstab`. Winterflow then starts only when it is mounted.
 
 If you mount it by hand and start Winterflow without it, the server doesn't know
-that it was disconnected, and its log asks you to connect it again. **Don't do
-that**: stop the service, mount the disk and start the service. Everything is
-there again. Nobody can register on the server meanwhile.
+that it was disconnected, and its log says that its certificate is missing.
+**Don't connect it again**: stop the service, mount the disk and start the
+service. Everything is there again. Nobody can register on the server meanwhile.
 
 ### Cloudflare afterwards
 
@@ -394,7 +394,8 @@ They are listed in Settings → Server → Agent and in the log.
 - **You emptied the apps folder on purpose**: delete `apps-folder.mark` in the
   server's certificate folder (`HUB_CERT_DIR` in the settings file) and restart
   the service. The server then starts with no apps.
-- **The certificate is missing**: the server can't reach Winterflow cloud until
+- **The certificate is missing**: check first that the disk with the server's
+  data is mounted. If it is, the server can't reach Winterflow cloud until
   you connect it again, but the local UI still takes recovery keys. It knows the
   server's id from `hub.json` in the agent's data folder, or from `AGENT_ID` in
   the settings file. A server connected by an older release may have neither;

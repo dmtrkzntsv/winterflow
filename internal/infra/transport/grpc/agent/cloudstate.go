@@ -53,7 +53,8 @@ func identityProblem(cfg *config.ServerConfig, serverID string) string {
 	selfSigned, err := cert.SelfSigned(cfg.GetAgentCertPath())
 	switch {
 	case errors.Is(err, fs.ErrNotExist), selfSigned: // one signed by itself is a standalone's
-		return "This server's certificate is missing, so it can't connect to Winterflow cloud." + connectAgain
+		// Connecting again would make a second server beside one whose disk is away.
+		return "This server's certificate is missing, so it can't connect to Winterflow cloud. Check that the disk with its data is mounted. If it is, connect the server to Winterflow cloud again and restart the Winterflow service."
 	case errors.Is(err, cert.ErrDamaged):
 		return "This server's certificate is damaged, so it can't connect to Winterflow cloud." + connectAgain
 	case err != nil:

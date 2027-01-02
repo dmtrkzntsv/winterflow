@@ -25,7 +25,7 @@ Winterflow was installed:
 |---|---|
 | `install-agent.sh` | `sudo winterflow-agent recovery-key` |
 | `install.sh`, then `winterflow connect` | `sudo winterflow recovery-key` |
-| ship | `sudo /opt/<service>/winterflow-agent recovery-key` |
+| ship | `sudo /opt/<service>/winterflow-agent recovery-key` (`/opt/<service>/winterflow` if you connected a standalone) |
 
 It makes a key and prints it. With `list` after it, it lists the keys, and with
 `delete <id>` it deletes one:
@@ -44,9 +44,9 @@ that file: `recovery-key --env-file <file>`.
   you need it. A server can have up to 20 unused keys.
 - Deleting a key signs out every browser that signed in with it. A page that is
   still open there can show live updates for up to 60 seconds more.
-- Restoring a backup that covers Winterflow's own files brings back the keys as
-  they were then, deleted ones too. Look at the list afterwards and delete them
-  again.
+- Restoring a backup that covers Winterflow's own files, which only Winterflow
+  cloud can start, can bring back keys you deleted. Look at the list afterwards
+  and delete them again.
 - A key opens one server only.
 - When you remove a member from your organization, Winterflow offers to delete
   the keys they made.
@@ -71,9 +71,10 @@ renewed.
 
 These lines in the server's settings file change it. The file is
 `/etc/winterflow/winterflow.env`, `/etc/winterflow/agent.env` for the agent
-installer, or `/etc/<service>/agent.env` with ship. Restart the service
-afterwards (`sudo systemctl restart winterflow`, `winterflow-agent`, or the
-name of ship's service):
+installer, or with ship `/etc/<service>/agent.env` (`winterflow.env` for a
+standalone you connected). Restart the service afterwards
+(`sudo systemctl restart winterflow` or `winterflow-agent`, or `sudo ship
+restart` with the name you installed):
 
 | Line | What it does |
 |---|---|

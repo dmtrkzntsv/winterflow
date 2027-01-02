@@ -75,8 +75,8 @@ type Key struct {
 	CreatedAt time.Time `json:"created_at"`
 	// UsedAt is set once the key opens nothing any more.
 	UsedAt *time.Time `json:"used_at,omitempty"`
-	// HeldAt is when the server's last usable key was last signed in with. It
-	// still opens the server; once another key exists this becomes UsedAt.
+	// HeldAt is only read: earlier builds kept the server's last key working
+	// and set this instead of UsedAt. To read it is a used key.
 	HeldAt *time.Time `json:"held_at,omitempty"`
 }
 
@@ -210,10 +210,6 @@ func (s *Store) create(k Key, sessionGen *string) error {
 		if sessionGen != nil && old.Gen == *sessionGen {
 			k.MadeBy, k.MadeByID, hasMaker = old.MadeBy, old.MadeByID, true
 		}
-		// Another key exists now, so the one held open counts as used.
-		if old.HeldAt != nil && old.UsedAt == nil {
-			old.UsedAt, old.HeldAt = old.HeldAt, nil
-		}
 		if old.UsedAt == nil {
 			usable++
 		}
@@ -341,9 +337,8 @@ func tempFiles(dir string) ([]string, error) {
 
 // Use signs in with the key whose hash this is: it marks the key used, then
 // calls session, and answers how many keys still open the server. The mark
-// stays when session fails, so a key never opens two sessions; the server's
-// last usable key is the exception and stays usable. Once ctx has ended no key is
-// marked.
+// stays when session fails, so no key ever opens two sessions. Once ctx has ended
+// no key is marked.
 //
 // session runs under the lock that every reader and writer of the keys waits
 // for: it must be short and must not call the store.
@@ -376,18 +371,14 @@ func (s *Store) Use(ctx context.Context, hash string, session func(k Key) error)
 			return err
 		}
 		now := s.now().UTC()
-		if others > 0 {
-			keys[at].UsedAt, keys[at].HeldAt = &now, nil
-		} else {
-			keys[at].HeldAt = &now
-		}
+		keys[at].UsedAt = &now
 		if err := s.save(keys); err != nil {
 			return err
 		}
 		if err := session(keys[at]); err != nil {
 			return err
 		}
-		left = max(others, 1)
+		left = others
 		return nil
 	})
 	if err == nil && !ran {
@@ -577,10 +568,15 @@ func (s *Store) read() ([]Key, fs.FileInfo, error) {
 	if len(data) > maxFile || json.Unmarshal(data, &in) != nil || in.Keys == nil {
 		return nil, nil, errDamaged
 	}
-	for _, k := range in.Keys {
+	for i := range in.Keys {
+		k := &in.Keys[i]
 		if k.ID == "" || k.Gen == "" || !isHash(k.Hash) {
 			return nil, nil, errDamaged
 		}
+		if k.UsedAt == nil {
+			k.UsedAt = k.HeldAt
+		}
+		k.HeldAt = nil
 	}
 	return in.Keys, fi, nil
 }

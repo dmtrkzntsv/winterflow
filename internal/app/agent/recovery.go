@@ -61,12 +61,8 @@ func (s *RecoveryService) list() (command.RecoveryListResponse, error) {
 
 // RecoveryKeyInfo is what people may see of a stored key.
 func RecoveryKeyInfo(k recoverykeys.Key) command.RecoveryKey {
-	out := command.RecoveryKey{ID: k.ID, Label: k.Label, MadeBy: k.MadeBy, MadeByID: k.MadeByID, CreatedAt: k.CreatedAt,
+	return command.RecoveryKey{ID: k.ID, Label: k.Label, MadeBy: k.MadeBy, MadeByID: k.MadeByID, CreatedAt: k.CreatedAt,
 		UsedAt: k.UsedAt, StillOpens: k.UsedAt == nil}
-	if out.UsedAt == nil {
-		out.UsedAt = k.HeldAt
-	}
-	return out
 }
 
 // create adds a key. Whose it is, the cloud says for its own users; for the

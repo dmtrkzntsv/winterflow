@@ -38,10 +38,11 @@ sudo winterflow-agent recovery-key delete <id>
 If you wrote the service yourself and its settings are in another file, name
 that file: `recovery-key --env-file <file>`.
 
-- A key signs in **once**. The exception is the server's last key: it goes on
-  working until there is another one, so you can't lock yourself out.
+- A key signs in **once**, the last one too. The browser stays signed in
+  afterwards.
 - After signing in, the page says how many keys are left. Make another before
-  you need it. A server can have up to 20 unused keys.
+  you sign out. Without one, make a key in Winterflow cloud or with the command
+  above, which also works when the cloud is down. A server can have up to 20 unused keys.
 - Deleting a key signs out every browser that signed in with it. A page that is
   still open there can show live updates for up to 60 seconds more.
 - Restoring a backup that covers Winterflow's own files, which only Winterflow

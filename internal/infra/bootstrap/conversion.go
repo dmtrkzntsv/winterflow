@@ -12,12 +12,14 @@ import (
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/backend"
 	"winterflow/internal/infra/db/localdb"
+	alertrepo "winterflow/internal/infra/db/repository/alert"
 	"winterflow/internal/infra/db/repository/identity"
 	serverrepo "winterflow/internal/infra/db/repository/server"
 	sharedvarrepo "winterflow/internal/infra/db/repository/sharedvar"
 	userrepo "winterflow/internal/infra/db/repository/user"
 	"winterflow/pkg/config"
 	"winterflow/pkg/logger"
+	"winterflow/pkg/util"
 )
 
 // Conversion is what a server that leaves the cloud makes its database a
@@ -33,6 +35,9 @@ type Conversion struct {
 	// Snapshot is what the cloud last sent the agent, nil for nothing. Another
 	// server's counts as nothing.
 	Snapshot *command.SyncVarsRequest
+	// AlertRules is the alert rules the cloud last sent, none for a server that
+	// got none. They go on. nil: that isn't known, so those in the database stay.
+	AlertRules *command.AlertsSyncRequest
 }
 
 // OpenToConvert opens the database of a server whose disconnect id isn't
@@ -151,6 +156,9 @@ func convertDatabase(ctx context.Context, conn *db.DB, ids *identity.Repo, in Co
 	if err := servers.SetPublicKey(ctx, in.ServerID, in.PublicKey); err != nil {
 		return err
 	}
+	if err := convertAlertRules(ctx, conn, in, log); err != nil {
+		return err
+	}
 	s := in.Snapshot
 	if s == nil || s.ServerID != in.ServerID {
 		return nil
@@ -168,6 +176,25 @@ func convertDatabase(ctx context.Context, conn *db.DB, ids *identity.Repo, in Co
 		orgID = s.OrgID
 	}
 	return variables.Import(ctx, orgID, in.ServerID, *s)
+}
+
+// convertAlertRules has the cloud's alert rules go on, as far as its local UI
+// didn't take them: it may never have run. Firing alerts stay the same ones. No
+// default rules come later. The rules' channels are the cloud's, so they notify
+// this organization's default ones.
+func convertAlertRules(ctx context.Context, conn *db.DB, in Conversion, log *logger.Logger) error {
+	alerts, err := alertrepo.New(conn.Tx, conn.Driver, log, util.GenerateID)
+	if err != nil {
+		return err
+	}
+	r := in.AlertRules
+	if r == nil {
+		return alerts.NeverSeed(ctx)
+	}
+	if r.ServerID != in.ServerID { // an earlier connection's
+		r = &command.AlertsSyncRequest{}
+	}
+	return alerts.ReplaceRules(ctx, in.ServerID, r.Rules, r.Overrides)
 }
 
 // syncDB has everything that was committed on the disk when it returns. SQLite

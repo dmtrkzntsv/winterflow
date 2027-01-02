@@ -221,7 +221,7 @@ func TestFeatures(t *testing.T) {
 // The organization's alert rules are kept by a connected server alone, and what
 // it reports of them names their revision.
 func TestAlertRules(t *testing.T) {
-	for mode, connected := range map[string]bool{"standalone": false, "connected": true} {
+	for mode, connected := range map[string]bool{"standalone": false, "connected": true, "disconnected": false} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("AGENT_ID", "srv-1")
 			rt, cfg, _, ctx := newTestRuntimeIn(t, mode)
@@ -256,7 +256,7 @@ func TestAlertRules(t *testing.T) {
 
 // Recovery keys are a connected server's alone.
 func TestRecoveryKeys(t *testing.T) {
-	for mode, connected := range map[string]bool{"standalone": false, "connected": true} {
+	for mode, connected := range map[string]bool{"standalone": false, "connected": true, "disconnected": false} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("AGENT_ID", "srv-1")
 			rt, cfg, _, ctx := newTestRuntimeIn(t, mode)

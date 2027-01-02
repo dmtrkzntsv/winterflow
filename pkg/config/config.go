@@ -146,6 +146,12 @@ func (c *ServerConfig) GetDbURL() string {
 	return v
 }
 
+// DatabaseNamed reports whether DATABASE_URL names a SQLite file, rather than
+// GetDbURL its default.
+func (c *ServerConfig) DatabaseNamed() bool {
+	return strings.HasPrefix(os.Getenv("DATABASE_URL"), sqliteScheme)
+}
+
 // DatabaseFile is the name of a server's own database where DATABASE_URL names
 // none.
 const DatabaseFile = "winterflow.sqlite"

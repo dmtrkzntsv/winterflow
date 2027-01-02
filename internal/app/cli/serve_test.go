@@ -22,6 +22,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	appagent "winterflow/internal/app/agent"
+	"winterflow/internal/infra/bootstrap"
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/dbtest"
 	userrepo "winterflow/internal/infra/db/repository/user"
@@ -237,8 +239,10 @@ func addOwner(t *testing.T, path string) {
 }
 
 // With WEB_PORT=0 nothing listens, connected or not, and the server's history is
-// recorded all the same: what the agent reports lands in the database.
+// recorded all the same: what the agent reports lands in the database, samples
+// too.
 func TestPortZeroStillRecords(t *testing.T) {
+	sampleSoon(t)
 	connected := map[string]string{"CLOUD_CONNECTED": "true", "AGENT_ID": "srv-1"}
 	for name, tt := range map[string]struct {
 		program Program
@@ -257,7 +261,7 @@ func TestPortZeroStillRecords(t *testing.T) {
 			}
 			before := listeners(t)
 			code := e.serveUntil(t, tt.program, tt.args, func() bool {
-				if !e.reports() || recorded(t, e.database(), "server_capabilities") == 0 {
+				if !e.reports() || recorded(t, e.database(), "server_capabilities") == 0 || recorded(t, e.database(), "metric_samples") == 0 {
 					return false
 				}
 				if got := listeners(t); got != before {
@@ -275,6 +279,173 @@ func TestPortZeroStillRecords(t *testing.T) {
 			}
 		})
 	}
+}
+
+// sampleSoon has the agent measure at once.
+func sampleSoon(t *testing.T) {
+	t.Helper()
+	old := appagent.SampleEvery
+	appagent.SampleEvery = 50 * time.Millisecond
+	t.Cleanup(func() { appagent.SampleEvery = old })
+}
+
+// A standalone whose database can't be opened runs its agent all the same, and
+// nothing listens, so nobody can register. Once the database is there it goes on
+// with it, in the same process.
+func TestStandaloneWithoutItsDatabase(t *testing.T) {
+	old := databaseRetry
+	databaseRetry = 20 * time.Millisecond
+	t.Cleanup(func() { databaseRetry = old })
+	sampleSoon(t)
+	for _, port := range []string{"0", "a free one"} {
+		for name, tt := range map[string]struct {
+			spoil, repair func(t *testing.T, e serveEnv)
+			want          string
+		}{
+			"missing": {
+				func(t *testing.T, e serveEnv) {
+					if err := os.Rename(e.database(), e.database()+".away"); err != nil {
+						t.Fatal(err)
+					}
+				},
+				func(t *testing.T, e serveEnv) {
+					if _, err := os.Lstat(e.database()); !errors.Is(err, fs.ErrNotExist) {
+						t.Errorf("a database was made: %v", err)
+					}
+					if err := os.Rename(e.database()+".away", e.database()); err != nil {
+						t.Fatal(err)
+					}
+				}, "is missing"},
+			"not a database": {
+				func(t *testing.T, e serveEnv) {
+					if err := os.Rename(e.database(), e.database()+".away"); err != nil {
+						t.Fatal(err)
+					}
+					write(t, e.database(), strings.Repeat("no", 4096))
+				},
+				func(t *testing.T, e serveEnv) {
+					if err := os.Rename(e.database()+".away", e.database()); err != nil {
+						t.Fatal(err)
+					}
+				}, "is damaged"},
+		} {
+			t.Run("port "+port+", "+name, func(t *testing.T) {
+				number := port
+				if number != "0" {
+					number = freePort(t)
+				}
+				e := newServeEnv(t, map[string]string{"WEB_PORT": number, "WEB_LISTEN_ADDR": "127.0.0.1"})
+				addOwner(t, e.database())
+				if err := serverstate.WriteMark(filepath.Join(e.dir, "certs"), serverstate.Mark{State: serverstate.Owned}); err != nil {
+					t.Fatal(err)
+				}
+				tt.spoil(t, e)
+				answers := func() bool {
+					conn, err := net.DialTimeout("tcp", "127.0.0.1:"+number, time.Second)
+					if err == nil {
+						conn.Close()
+					}
+					return err == nil
+				}
+				log := captureLog(t)
+				repaired := false
+				code := e.serveUntil(t, Winterflow, []string{"serve"}, func() bool {
+					if !repaired {
+						if !e.reports() || !strings.Contains(log(), "The database can't be used") {
+							return false
+						}
+						if answers() {
+							t.Error("something listens without a database")
+						}
+						tt.repair(t, e)
+						repaired = true
+					}
+					return recorded(t, e.database(), "metric_samples") > 0 && answers() == (number != "0")
+				})
+				if code != 0 {
+					t.Errorf("exit code %d, want 0", code)
+				}
+				if got := log(); strings.Count(got, "The database can't be used") != 1 || !strings.Contains(got, tt.want) {
+					t.Errorf("want the reason once, with %q:\n%s", tt.want, got)
+				}
+			})
+		}
+	}
+}
+
+// A damaged database that no copy can replace is used as it always was, which
+// the server reports, and nobody gets a copy of it.
+func TestStandaloneOnADamagedDatabase(t *testing.T) {
+	old := copyLook
+	copyLook = 5 * time.Millisecond
+	t.Cleanup(func() { copyLook = old })
+	e := newServeEnv(t, nil)
+	addOwner(t, e.database())
+	conn, done, err := sqlite.OpenReadOnly(t.Context(), sqlite.Scheme+e.database())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root int64
+	err = conn.QueryRow(`SELECT rootpage FROM sqlite_master WHERE name = 'metric_samples'`).Scan(&root)
+	done()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(e.database())
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(raw[(root-1)*4096:], bytes.Repeat([]byte{0xa5}, 4096))
+	if err := os.WriteFile(e.database(), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	request, answer := filepath.Join(e.dir, "data", serverstate.CopyRequestFile), filepath.Join(e.dir, "data", serverstate.CopyAnswerFile)
+	write(t, request, "")
+	log := captureLog(t)
+	e.serveUntil(t, Winterflow, []string{"serve"}, func() bool {
+		if _, err := os.Lstat(request); err == nil {
+			return false
+		}
+		if _, err := os.Lstat(answer); err != nil {
+			return false
+		}
+		if recorded(t, e.database(), "server_problems WHERE problem_id = 'database.damaged' AND severity = 'error'") == 0 {
+			write(t, request, "") // the first answers may be from before it was open
+			return false
+		}
+		raw, _ := os.ReadFile(answer)
+		return strings.Contains(string(raw), "it is damaged")
+	})
+	if got := log(); !strings.Contains(got, "there is no sound copy of it") {
+		t.Errorf("the log doesn't say so:\n%s", got)
+	}
+	if copies, _ := filepath.Glob(e.database() + ".*"); len(copies) != 0 {
+		t.Errorf("made: %v", copies)
+	}
+}
+
+// The reason is repeated every hour, and a server that stops doesn't wait.
+func TestDatabaseReasonIsRepeated(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		buf := &lockedBuffer{}
+		log := &logger.Logger{Logger: slog.New(slog.NewTextHandler(buf, nil))}
+		ctx, stop := context.WithTimeout(t.Context(), 150*time.Minute)
+		defer stop()
+		tries := 0
+		s := &standalone{}
+		if deps := s.open(ctx, func() (*bootstrap.Deps, error) { tries++; return nil, errors.New("It is gone") }, log); deps != nil {
+			t.Error("there is a database")
+		}
+		if n := strings.Count(buf.String(), "It is gone."); n != 3 {
+			t.Errorf("logged %d times in two and a half hours, want 3", n)
+		}
+		if tries > 30 {
+			t.Errorf("tried %d times", tries)
+		}
+		if d, why := s.database(); d != nil || !strings.Contains(why, "It is gone.") {
+			t.Errorf("database() = %v, %q", d, why)
+		}
+	})
 }
 
 // Two of them would write one database.

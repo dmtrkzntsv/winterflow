@@ -161,6 +161,38 @@ describe("RecoveryKeysSettings", () => {
     expect(second).toEqual(first);
   });
 
+  it("keeps an unsaved key on screen when the server goes offline", async () => {
+    const user = setupUser();
+    const agent = fakeAgent();
+    const page = (online: boolean) => (
+      <MemoryRouter>
+        <agent.Provider>
+          <RecoveryKeysSettings server={SERVER} online={online} />
+        </agent.Provider>
+      </MemoryRouter>
+    );
+    const { rerender } = render(page(true));
+    const key = (await within(await startKey(user)).findByLabelText<HTMLInputElement>("Recovery key")).value;
+    rerender(page(false));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByLabelText("Recovery key")).toHaveValue(key);
+    await user.click(within(dialog).getByRole("button", { name: "I saved it" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  // Nobody has seen that key, so nobody could use it.
+  it("deletes a key that may have been added when it is given up", async () => {
+    const user = setupUser();
+    const agent = fakeAgent({ create: () => new WaitTimeoutError() });
+    show(agent);
+    const dialog = await startKey(user);
+    await within(dialog).findByRole("alert");
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    const [{ id }] = agent.posted(CREATE) as { id: string }[];
+    await waitFor(() => expect(agent.posted("/api/v1/server/delete-recovery-key")).toEqual([{ server_id: "s1", id }]));
+    await waitFor(() => expect(agent.calls.filter((c) => c.path.endsWith("get-recovery-keys"))).toHaveLength(2));
+  });
+
   it("a refused create says why and adds nothing; the next one is a new key", async () => {
     const user = setupUser();
     let tries = 0;

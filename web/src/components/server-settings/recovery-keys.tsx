@@ -106,26 +106,14 @@ function Notice({ children }: { children: ReactNode }) {
 // RecoveryKeysSettings is one server's Recovery keys page.
 export function RecoveryKeysSettings({ server, online }: { server: Server; online: boolean }) {
   const supported = !!server.features?.[FEATURE_RECOVERY_KEYS];
-  const { list, loading, failed, reload } = useRecoveryKeys(server.id, supported && online);
+  const reachable = supported && online;
+  const { list, loading, failed, reload } = useRecoveryKeys(server.id, reachable);
   const { waitFor } = useNotifications();
   const [adding, setAdding] = useState(false);
   const confirm = useConfirmTarget<RecoveryKey>();
   // The confirmation opens from a row's menu, which leaves with its row.
   const opener = useRef<HTMLElement | null>(null);
   const addButton = useRef<HTMLButtonElement | null>(null);
-
-  if (!supported || !online) {
-    return (
-      <div className="space-y-6">
-        <PageHeader title="Recovery keys" subtitle={SUBTITLE} />
-        <p className="text-sm text-muted-foreground">
-          {supported
-            ? `${server.name} is offline. Its recovery keys can be read and changed once it is back.`
-            : "Update the server's agent to use recovery keys."}
-        </p>
-      </div>
-    );
-  }
 
   const remove = async (key: RecoveryKey) => {
     try {
@@ -139,7 +127,7 @@ export function RecoveryKeysSettings({ server, online }: { server: Server; onlin
   };
 
   const canMake = canGenerateKeys();
-  const shown = failed ? null : list;
+  const shown = reachable && !failed ? list : null;
   return (
     <div className="space-y-8">
       <PageHeader
@@ -153,7 +141,13 @@ export function RecoveryKeysSettings({ server, online }: { server: Server; onlin
           ) : undefined
         }
       />
-      {shown ? (
+      {!reachable ? (
+        <p className="text-sm text-muted-foreground">
+          {supported
+            ? `${server.name} is offline. Its recovery keys can be read and changed once it is back.`
+            : "Update the server's agent to use recovery keys."}
+        </p>
+      ) : shown ? (
         <>
           {shown.console.enabled ? null : (
             <p className="text-sm text-muted-foreground">
@@ -201,6 +195,7 @@ export function RecoveryKeysSettings({ server, online }: { server: Server; onlin
       ) : (
         <ListPlaceholder loading={loading} failed="Couldn't read the recovery keys." onRetry={() => void reload()} />
       )}
+      {/* Also while the server is offline: it may hold a key not saved yet. */}
       {list ? (
         <NewKeyDialog
           open={adding}
@@ -297,8 +292,8 @@ function NewKeyDialog({
   const [made, setMade] = useState<Made | null>(null);
 
   const close = () => {
-    // The list may hold the key whose answer was lost.
-    if (unsure) onChanged();
+    // Nobody saw that key, so nobody can use it if the server added it.
+    if (unsure) void deleteRecoveryKey(waitFor, server.id, unsure.id).catch(() => {}).then(onChanged);
     setLabel("");
     setError("");
     setUnsure(null);

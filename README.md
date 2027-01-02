@@ -99,7 +99,9 @@ Upgrading from a release that read backup, monitoring, app port or ingress
 options from the env file? See [docs/upgrading-settings.md](docs/upgrading-settings.md).
 To connect Claude or Codex over MCP, see [docs/mcp-setup.md](docs/mcp-setup.md).
 To manage a server connected to Winterflow cloud when the cloud can't be
-reached, see [docs/local-control.md](docs/local-control.md).
+reached, see [docs/local-control.md](docs/local-control.md). Updating a server
+that runs `winterflow-agent`? See
+[docs/upgrading-local-control.md](docs/upgrading-local-control.md).
 
 ## Uninstall
 
@@ -135,8 +137,9 @@ the prebuilt binaries.
   workflow (`-f version=v0.2.0`; it must be above the latest release), or
   leave it empty to bump the latest release's patch (`v0.1.0` → `v0.1.1`).
 - **Assets** per release: `winterflow-linux-{amd64|arm64|arm}` (standalone) and
-  `agent-linux-{amd64|arm64|arm}` raw binaries plus `checksums.txt`. The installer and the agent self-updater
-  both rely on this exact naming — it is defined in
+  `agent-linux-{amd64|arm64|arm}` (the same program under its earlier name,
+  for servers that still have it) raw binaries plus `checksums.txt`. The
+  installers and the agent self-updater rely on this exact naming — it is defined in
   [.goreleaser.yaml](.goreleaser.yaml) and must stay in sync with
   `scripts/install.sh` and the self-updater.
 - **Dry run locally**: `goreleaser release --snapshot --clean` builds

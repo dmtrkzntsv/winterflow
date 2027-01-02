@@ -65,10 +65,10 @@ func (s *KeySessions) SignIn(ctx context.Context, hash, userAgent string) (raw s
 		defer cancel()
 		var err error
 		raw, err = s.tokens.IssueNamedSession(ctx, s.userID, k.Gen, userAgent)
-		if err != nil && k.UsedAt != nil {
+		if err != nil {
 			return fmt.Errorf("%w: %w", ErrKeySpent, err)
 		}
-		return err
+		return nil
 	})
 	if err != nil {
 		return "", 0, err

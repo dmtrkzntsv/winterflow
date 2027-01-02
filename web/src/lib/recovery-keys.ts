@@ -6,8 +6,6 @@ import { AgentFailure, DELIVERY_FAILED } from "@/lib/app-commands";
 type WaitFor = NotificationsContextValue["waitFor"];
 
 // RecoveryKey is a key as its server lists it, never the key itself.
-// used_at with still_opens: the last key, which goes on working until
-// there is another one.
 export type RecoveryKey = {
   id: string;
   label: string;

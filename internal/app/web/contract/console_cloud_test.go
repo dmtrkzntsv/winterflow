@@ -269,9 +269,9 @@ func (s *bothSides) restarts() (n int) {
 // apps again once it is back.
 func TestConsoleBesideTheCloud(t *testing.T) {
 	s := newBothSides(t)
-	key, _ := newRecoveryKey(t, s.local.deps, "typed")
-	signIn := func() {
+	signIn := func(label string) {
 		t.Helper()
+		key, _ := newRecoveryKey(t, s.local.deps, label)
 		rec := s.local.do(post("/api/v1/auth/recover", map[string]string{"key": key}))
 		cookies := rec.Result().Cookies()
 		if rec.Code != http.StatusOK || len(cookies) != 1 {
@@ -279,7 +279,7 @@ func TestConsoleBesideTheCloud(t *testing.T) {
 		}
 		s.local.session = cookies[0].Value
 	}
-	signIn()
+	signIn("first")
 
 	// Made in the cloud, seen and changed here.
 	create := func(name string) string {
@@ -320,9 +320,9 @@ func TestConsoleBesideTheCloud(t *testing.T) {
 	blog := change("#101010", "nginx:3", "shop", "blog", old)
 	s.waitForLists(map[string]string{shop: "shop-two/#101010", blog: "blog/#445566"})
 
-	// The hub is gone. Another browser signs in with the last key.
+	// The hub is gone. Another browser signs in with another key.
 	s.link.up.Store(false)
-	signIn()
+	signIn("second")
 	wiki := change("#202020", "nginx:4", "store", "wiki", blog)
 	want := map[string]string{shop: "store-two/#202020", wiki: "wiki/#445566"}
 	s.waitForList("the local UI", want, func() []byte { return s.local.do(get("/api/v1/app/get-apps", sq(s.sid))).Body.Bytes() })

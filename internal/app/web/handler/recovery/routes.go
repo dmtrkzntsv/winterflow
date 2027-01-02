@@ -17,7 +17,7 @@ func (h *Handler) Routes(g api.Guards) []api.Route {
 		Middleware: []api.Middleware{authn.RequireAppRequest, g.AuthLimit},
 		Summary:    "Sign in to a connected server's local UI with a recovery key; sets the wf_session cookie", Tag: "auth",
 		Description: "Only the local UI of a server connected to Winterflow cloud serves this, and there the cookie is the only credential; " +
-			"anywhere else it is a 404. A key works once, but the server's last one until another exists. " +
+			"anywhere else it is a 404. A key works once. " +
 			"One 401 answers every key that opens nothing. A 503 says that the keys or the sessions can't be read or written at the moment. " +
 			"Must send `X-Winterflow-Request: 1` (403 without).",
 		Request: RecoverRequest{}, Response: RecoverResponse{},

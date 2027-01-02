@@ -87,7 +87,6 @@ func TestRecoveryCommands(t *testing.T) {
 		t.Fatalf("keys = %+v", got)
 	}
 
-	// The last key still opens the server after its use; the UI can say so.
 	use := func(n int) {
 		t.Helper()
 		if _, err := store.Use(context.Background(), recoveryHash(n), func(recoverykeys.Key) error { return nil }); err != nil {
@@ -95,7 +94,7 @@ func TestRecoveryCommands(t *testing.T) {
 		}
 	}
 	use(0)
-	if got := listRecovery(t, d).Keys[0]; got.UsedAt == nil || !got.StillOpens {
+	if got := listRecovery(t, d).Keys[0]; got.UsedAt == nil || got.StillOpens {
 		t.Errorf("the last key, used: %+v", got)
 	}
 	create(newKey(1), "")

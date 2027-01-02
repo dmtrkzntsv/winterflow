@@ -36,11 +36,10 @@ type RecoveryKey struct {
 	// MadeByID is whose key it is: an email may be shared or never verified.
 	MadeByID  string    `json:"made_by_id" description:"The id of the user who made it; empty for one made on the server. A key made in the local UI has the maker of the key that was signed in with."`
 	CreatedAt time.Time `json:"created_at"`
-	// UsedAt is when the key was last signed in with, nil when never.
-	UsedAt *time.Time `json:"used_at" description:"When somebody last signed in with it; null when nobody did."`
-	// StillOpens is false once the key was used up. The server's last key
-	// stays true after its use, until another key is made.
-	StillOpens bool `json:"still_opens" description:"Whether it still opens the server. A used key does not, except the server's last one (used_at set and still_opens true), which works until another key is made."`
+	// UsedAt is when the key was signed in with, nil when it wasn't.
+	UsedAt *time.Time `json:"used_at" description:"When somebody signed in with it; null when nobody did."`
+	// StillOpens is false once the key was used.
+	StillOpens bool `json:"still_opens" description:"Whether it still opens the server. A used key does not."`
 }
 
 // ConsoleInfo is how to reach the server's local UI.

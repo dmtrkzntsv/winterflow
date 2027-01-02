@@ -123,19 +123,17 @@ func TestRecover(t *testing.T) {
 			t.Errorf("%s: %d %s", name, rec.Code, rec.Body)
 		}
 	}
-	// The last one opens several sessions, until there is another.
-	for range 2 {
-		rec := c.recover(last)
-		if n := keysLeft(t, rec); n != 1 {
-			t.Errorf("keys_left = %d, want 1", n)
-		}
-		if rec := c.do("GET", aRoute, "", session(t, rec)); rec.Code != http.StatusOK {
-			t.Errorf("with the last key: %d", rec.Code)
-		}
+	// The last one works once too, and its session goes on.
+	rec = c.recover(last)
+	if n := keysLeft(t, rec); n != 0 {
+		t.Errorf("keys_left = %d, want 0", n)
 	}
-	c.key(t, "another")
+	in = session(t, rec)
 	if rec := c.recover(last); rec.Code != http.StatusUnauthorized {
-		t.Errorf("once another key exists: %d", rec.Code)
+		t.Errorf("the last key again: %d", rec.Code)
+	}
+	if rec := c.do("GET", aRoute, "", in); rec.Code != http.StatusOK {
+		t.Errorf("signed in with the last key: %d", rec.Code)
 	}
 }
 
@@ -554,13 +552,6 @@ func TestRecoveryState(t *testing.T) {
 		t.Error("no usable_keys with a key")
 	}
 	session(t, c.recover(key))
-	if !usable() {
-		t.Error("the last key still opens")
-	}
-	c.key(t, "b")
-	if err := c.deps.Console.Keys.Delete("b"); err != nil {
-		t.Fatal(err)
-	}
 	if usable() {
 		t.Error("usable_keys with a used key only")
 	}

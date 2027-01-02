@@ -1229,6 +1229,20 @@ named_database() {
     case "$(env_file_value "$1" DATABASE_URL)" in sqlite://?*|[\"\']sqlite://?*) agent_database "$@" ;; *) return 1 ;; esac
 }
 
+standalone_database() {
+    # standalone_database ENV_FILE -> the full path of a standalone's database,
+    # nothing for one on Postgres. Fails where that can't be told.
+    local v
+    v="$(env_file_value "$1" DATABASE_URL)"
+    v="${v#[\"\']}"; v="${v%[\"\']}"
+    case "$v" in
+        '') printf '%s/winterflow.sqlite' "$DATA_DIR" ;;
+        postgres://?*|postgresql://?*) ;;
+        sqlite://?*) agent_database "$1" ;;
+        *) return 1 ;;
+    esac
+}
+
 # What a database's files have after its name. The same list, in the same order,
 # as besideKinds in internal/infra/db/localdb/files.go: change both.
 DB_BESIDE='\.restore(-by-hand)?|\.replaced-[0-9]+|\.copy-[0-9]+|\.before-connect(-[0-9]+)?|\.broken(-[0-9]+)?|\.adopted(-[0-9]+)?|\.setting-aside|\.rehearsal|\.copied'
@@ -1263,7 +1277,7 @@ enter_folder() {
 
 purge_database() (
     # purge_database DB STANDALONE: deletes the agent's database beside a
-    # standalone, whose database STANDALONE is.
+    # standalone, whose database STANDALONE is, empty for one on Postgres.
     name="${1##*/}"
     if ! there "$1"; then
         warn "${1}, which the agent's settings named as its database, isn't there. If the agent has one, delete it by hand."
@@ -1274,8 +1288,10 @@ purge_database() (
         return 0
     fi
     # Only when none of its files is the standalone's: a name that was cut or
-    # written by hand may be the beginning of that one's, or a copy of it.
-    for f in "$2" "${DATA_DIR}/winterflow.sqlite"; do
+    # written by hand may be the beginning of that one's, or a copy of it. The
+    # default file counts for one on Postgres too: from its time on SQLite it
+    # may hold the only copy of its accounts.
+    for f in ${2:+"$2"} "${DATA_DIR}/winterflow.sqlite"; do
         f="$(realpath -m "$f")"
         while IFS= read -r -d '' theirs; do
             while IFS= read -r -d '' own; do
@@ -1923,6 +1939,22 @@ env_folder_line() {
     case "$2" in *[!A-Za-z0-9_./@:+-]*) printf '%s="%s"\n' "$1" "$2" ;; *) printf '%s=%s\n' "$1" "$2" ;; esac
 }
 
+other_database() {
+    # other_database PIECE FILE: whether PIECE, the beginning of a database's address,
+    # may have named another file than the usual one: one that it fits is there,
+    # or it is too short to say in which folder the file was, and the line isn't
+    # under this script's own comment.
+    local f default
+    default="$(default_database)"
+    while IFS= read -r -d '' f; do
+        [[ "sqlite://$f" == "$1"* ]] && ! [[ "$f" =~ ($DB_BESIDE)(-wal|-shm|-journal)?$ ]] && [ ! "$f" -ef "$default" ] || continue
+        case "${f##*/}" in winterflow.sqlite) return 0 ;; console.sqlite) continue ;; esac
+        [ "$(head -c 15 "$f" 2>/dev/null | tr -d '\0')" != "SQLite format 3" ] || return 0
+    done < <(find "$DATA_DIR" "$AGENT_DIR" -maxdepth 2 \( -name apps-data -o -name apps \) -prune -o -type f -size +0 -print0 2>/dev/null)
+    [[ "$1" != "sqlite://${DATA_DIR}/"* ]] || return 1
+    case "$(tail -n 2 "$2" | head -n 1)" in "$DB_COMMENT"|"$OLD_DB_COMMENT") return 1 ;; esac
+}
+
 database_line() {
     # database_line FILE -> whole; cut: the file ends within the line for the
     # database, and it was the one this script writes; or unsure: it ends there,
@@ -1952,7 +1984,7 @@ database_line() {
         echo whole; return 0
     fi
     # An earlier release's history is in console.sqlite until it is taken over.
-    if [[ "$usual" == "$value"* ]] && { [ -s "${full#sqlite://}" ] || [ -s "${AGENT_DIR}/console.sqlite" ]; }; then echo cut; else echo unsure; fi
+    if [[ "$usual" == "$value"* ]] && { [ -s "${full#sqlite://}" ] || [ -s "${AGENT_DIR}/console.sqlite" ]; } && ! other_database "$value" "$1"; then echo cut; else echo unsure; fi
 }
 
 database_cut() {
@@ -2683,12 +2715,12 @@ uninstall() {
         else
             rm -rf "$CERT_DIR"
         fi
-        if [ "$AGENT_DIR" != "$(env_path "$(env_of winterflow)" AGENT_DATA_DIR data)" ]; then
+        if there "$AGENT_DIR" && [ "$AGENT_DIR" != "$(env_path "$(env_of winterflow)" AGENT_DATA_DIR data)" ]; then
             (enter_folder "$AGENT_DIR" && rm -f recovery-keys.json recovery-keys.lock console.sqlite* hub.json hub.json.old-* serve.lock disconnect.lock \
                 disconnected.json disconnected.failed .disconnected-*.tmp encryption.key database-copy.request database-copy.answer .database-copy-*.tmp) \
                 || warn "could not delete the agent's recovery keys, hub.json, encryption key and locks in ${AGENT_DIR}, or it is a link or in a folder behind one. Delete them by hand if they are the agent's."
         fi
-        if [ -n "$db" ] && standalone="$(agent_database "$(env_of winterflow)")"; then purge_database "$db" "$standalone"; else database_stays; fi
+        if [ -n "$db" ] && standalone="$(standalone_database "$(env_of winterflow)")"; then purge_database "$db" "$standalone"; else database_stays; fi
         log "Purged the agent's config and certificate."
         exit 0
     fi

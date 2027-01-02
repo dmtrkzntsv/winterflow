@@ -887,7 +887,7 @@ STUB
     # No trace: the database with its copies, locks and mark, there or not.
     for how in standalone no-database; do
         empty_data; put_certs self "$d/data/hub-certs"; cp "$web_tmp/env.was" "$envf"; echo '{}' > "$d/data/hub-certs/database.mark"
-        for f in .copy-1 .copy-2 .copied .restore .restore-by-hand .rehearsal .before-connect .broken-20270101T000000Z; do echo x > "$d/winterflow.sqlite$f"; done
+        for f in .copy-1 .copy-2 .copied .restore .restore-by-hand .rehearsal .before-connect .broken-1798761600; do echo x > "$d/winterflow.sqlite$f"; done
         for f in serve.lock disconnect.lock database-copy.request database-copy.answer; do echo x > "$d/data/$f"; done
         [ "$how" = no-database ] || echo x > "$d/winterflow.sqlite"
         for args in --purge --uninstall; do

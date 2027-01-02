@@ -259,6 +259,8 @@ describe("removing a member who made recovery keys", () => {
     renderMembers(agent, ["s1", "s2", "s3"]);
     await confirm(user, await ask(user, "Bob"));
     expect(agent.posted(DELETE)).toHaveLength(3);
+    // They went, but whoever made them may have made another since.
+    warned("New recovery keys were still being made on attic. Look for their keys on its Recovery keys page.");
   });
 
   it("names an offline server before the removal and, until it is closed, after it", async () => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { apiBase, isDistributed } from "@/config";
@@ -7,6 +7,7 @@ import { loadAuthState } from "@/lib/auth-state";
 import { backoffMs } from "@/lib/backoff";
 import { readCloudState } from "@/lib/cloud-state";
 import { isConnectedInstance } from "@/lib/instance";
+import { withDeadline } from "@/lib/one-at-a-time";
 import { AuthContext, LoginError, type LoginPayload } from "./auth-context-base";
 
 // readProfile tells whether this browser has a session on an instance with
@@ -20,6 +21,20 @@ async function readProfile(): Promise<boolean> {
   }
 }
 
+// A server that takes the read and never answers must not hold the page.
+const PROFILE_MS = 10_000;
+
+// askProfile is readProfile while it isn't known what the server is. A
+// connected server has no such route, so only a 401 means signed out.
+async function askProfile(): Promise<"in" | "out" | "unknown"> {
+  try {
+    const { ok, status } = await withDeadline(PROFILE_MS, (signal) => apiFetch(`${apiBase}/api/v1/user/get-profile`, { signal }));
+    return ok ? "in" : status === 401 ? "out" : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
 // AuthProvider knows whether this browser has a session (the wf_session
 // cookie, HttpOnly: it is probed, never read) and signs in and out.
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -28,25 +43,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [retrying, setRetrying] = useState(false);
   const [keysLeft, setKeysLeft] = useState<number | null>(null);
 
+  // A sign-in settles what the first check was asking: a late answer to that
+  // one must not undo it.
+  const settled = useRef(false);
+  const enter = useCallback(() => {
+    settled.current = true;
+    setChecked(true);
+    setIsAuthenticated(true);
+  }, []);
+
   const login = useCallback(async ({ email, password }: LoginPayload) => {
     const res = await apiFetch(`${apiBase}/api/v1/auth/login`, jsonPost({ email, password }));
     if (!res.ok) throw new LoginError(res.status);
-    setIsAuthenticated(true);
-  }, []);
+    enter();
+  }, [enter]);
 
   const recover = useCallback(async (key: string) => {
     const { keys_left } = await createJsonClient(apiBase).call<{ keys_left: number }>("/api/v1/auth/recover", jsonPost({ key }));
     setKeysLeft(keys_left);
-    setChecked(true);
-    setIsAuthenticated(true);
-  }, []);
+    enter();
+  }, [enter]);
   const dismissKeysLeft = useCallback(() => setKeysLeft(null), []);
 
   const recheck = useCallback(async () => {
     if ((await readCloudState()) === "out") setIsAuthenticated(false);
   }, []);
-
-  const signedIn = useCallback(() => setIsAuthenticated(true), []);
 
   // signOut posts to path; the browser is signed out here whatever the
   // answer (a session the server no longer knows is gone anyway). Not on a
@@ -71,6 +92,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let cancelled = false;
+    const over = () => cancelled || settled.current;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const wait = (n: number) =>
       new Promise<void>((resolve) => {
@@ -80,9 +102,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // A connected server has no accounts to ask for. Only its 401 means
     // signed out: a server that is busy or restarting is asked again.
     const probeConnected = async () => {
-      for (let n = 0; !cancelled; n++) {
+      for (let n = 0; !over(); n++) {
         const session = await readCloudState();
-        if (cancelled) return;
+        if (over()) return;
         if (session !== "unknown") {
           setIsAuthenticated(session === "in");
           setRetrying(false);
@@ -95,33 +117,40 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
     const probeProfile = async () => {
       const ok = await readProfile();
-      if (cancelled) return;
+      if (over()) return;
       setIsAuthenticated(ok);
+      setRetrying(false);
       setChecked(true);
     };
 
     const probe = async () => {
       // The cloud's own build never runs on a connected server.
       if (isDistributed) return probeProfile();
-      const known = await loadAuthState().then(
-        () => true,
-        () => false,
-      );
-      if (cancelled) return;
-      if (known) return isConnectedInstance() ? probeConnected() : probeProfile();
-      // What the server is isn't known: go on as the build's own kind, and
-      // ask until it says.
-      await probeProfile();
-      for (let n = 0; !cancelled; n++) {
-        await wait(n);
-        if (cancelled) return;
-        try {
-          await loadAuthState();
-        } catch {
-          continue;
+      let decided = false;
+      for (let n = 0; !over(); n++) {
+        const known = await loadAuthState().then(
+          () => true,
+          () => false,
+        );
+        if (over()) return;
+        if (known) {
+          if (isConnectedInstance()) return probeConnected();
+          return decided ? undefined : probeProfile();
         }
-        if (!cancelled && isConnectedInstance()) await probeConnected();
-        return;
+        // What the server is isn't known. A session, or the lack of one,
+        // can still be; the server is asked what it is until it says.
+        if (!decided) {
+          setRetrying(true);
+          const session = await askProfile();
+          if (over()) return;
+          if (session !== "unknown") {
+            decided = true;
+            setIsAuthenticated(session === "in");
+            setRetrying(false);
+            setChecked(true);
+          }
+        }
+        await wait(n);
       }
     };
     void probe();
@@ -137,7 +166,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       checked,
       retrying,
       login,
-      signedIn,
+      signedIn: enter,
       recover,
       keysLeft,
       dismissKeysLeft,
@@ -145,7 +174,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       logout,
       logoutAll,
     }),
-    [isAuthenticated, checked, retrying, login, signedIn, recover, keysLeft, dismissKeysLeft, recheck, logout, logoutAll],
+    [isAuthenticated, checked, retrying, login, enter, recover, keysLeft, dismissKeysLeft, recheck, logout, logoutAll],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

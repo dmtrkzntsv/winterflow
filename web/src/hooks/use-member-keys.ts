@@ -78,16 +78,21 @@ export function useMemberKeys(memberId: string | null) {
         for (let round = 0; round < ROUNDS; round++) {
           const { online, offline } = connectedServers(latest.current);
           const { keys, unread } = await find(online, waitFor, id);
-          const failed = (await Promise.all(keys.map((k) => remove(k, waitFor)))).filter((f) => f !== null);
+          const results = await Promise.all(keys.map((k) => remove(k, waitFor)));
+          const failed = results.filter((f) => f !== null);
+          const deletedOn = [...new Set(keys.filter((_, i) => results[i] === null).map((k) => k.server.name))];
+          // The last look still found some, so there may be more by now.
+          const more = round === ROUNDS - 1 ? deletedOn : [];
           left = {
-            servers: [...new Set([...offline, ...unread, ...failed.map((f) => f.server)])],
+            servers: [...new Set([...offline, ...unread, ...failed.map((f) => f.server), ...more])],
             reasons: [
               ...offline.map((name) => `${name} is offline.`),
               ...unread.map((name) => `The recovery keys on ${name} couldn't be read.`),
               ...new Set(failed.map((f) => `${f.server}: ${f.reason}`)),
+              ...more.map((name) => `New recovery keys were still being made on ${name}.`),
             ],
           };
-          if (keys.length === failed.length) break; // none was deleted
+          if (deletedOn.length === 0) break;
         }
         return left;
       },

@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, Outlet, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -53,14 +53,31 @@ const ANSWERS: Record<string, unknown> = {
 };
 
 let calls: string[] = [];
+let underWay = 0;
+
+// quiet waits until no request is under way and the page, given several
+// turns to go on with the last answers, has made no other one.
+const quiet = () =>
+  act(async () => {
+    for (let turns = 0, seen = -1; turns < 5; turns++) {
+      if (underWay > 0 || calls.length !== seen) turns = 0;
+      seen = calls.length;
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  });
+
 beforeEach(() => {
   calls = [];
+  underWay = 0;
   resetAuthStateCache();
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       const path = new URL(url, "http://x").pathname;
       calls.push((init?.method ?? "GET") + " " + path);
+      underWay++;
+      await new Promise((r) => setTimeout(r, 0));
+      underWay--;
       const known = path in ANSWERS;
       const data = path === "/api/v1/app/get-app" ? { app: { app_id: "a", config: b64({ name: "x", files: [], variables: [] }), files: [], variables: [] } } : ANSWERS[path];
       return new Response(JSON.stringify({ success: known, message: "not here", data: data ?? null }), { status: known ? 200 : 404 });
@@ -147,6 +164,10 @@ it.each([
   );
   expect((await screen.findAllByText(heading)).length).toBeGreaterThan(0);
   await waitFor(() => expect(calls).toContain("GET /api/v1/app/get-apps"));
-  await act(async () => void (await new Promise((r) => setTimeout(r, 50))));
+  await quiet();
+  // The palette reads what it lists once it opens.
+  fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+  await screen.findByPlaceholderText(/^Search apps, pages and actions/);
+  await quiet();
   expect([...new Set(calls)].filter((c) => !ROUTES.has(c))).toEqual([]);
 });

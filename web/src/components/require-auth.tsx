@@ -1,6 +1,7 @@
 import type { ReactNode } from "react"
 import { Navigate, useLocation } from "react-router-dom"
 
+import { ServerUnreachable } from "@/components/server-unreachable"
 import { useAuth } from "@/context/use-auth"
 import { loginPath } from "@/lib/return-path"
 
@@ -20,11 +21,7 @@ export function RequireAuth({ children }: RequireAuthProps) {
   // would bounce deep links (e.g. a reload on /app/:id) through /login and
   // lose the destination.
   if (!checked) {
-    return retrying ? (
-      <p role="status" className="flex min-h-svh items-center justify-center p-6 text-center text-sm text-muted-foreground">
-        The server can't be reached. Trying again.
-      </p>
-    ) : null
+    return retrying ? <ServerUnreachable className="min-h-svh" /> : null
   }
 
   if (!isAuthenticated) {

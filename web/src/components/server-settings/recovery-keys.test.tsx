@@ -1,9 +1,11 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { RecoveryKeyReminder, RecoveryKeysSettings } from "@/components/server-settings/recovery-keys";
+import { AuthContext, type AuthContextValue } from "@/context/auth-context-base";
 import { WaitTimeoutError } from "@/context/notifications-context-base";
 import type { Server } from "@/context/servers-context-base";
 import { hashRecoveryKey } from "@/lib/recovery-keys";
@@ -11,22 +13,46 @@ import { connectInstance } from "@/test/instance";
 import { stubViewport } from "@/test/media";
 import { fakeAgent, LOCAL_UI, recoveryKey } from "@/test/recovery-keys";
 
-const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
+const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
 
 const SERVER = { id: "s1", name: "homelab", features: { recovery_keys: true } } as unknown as Server;
 const CREATE = "/api/v1/server/create-recovery-key";
+const DELETE = "/api/v1/server/delete-recovery-key";
 const KEY = /^WFR(-[0-9A-HJKMNP-TV-Z]{4}){6}$/;
 
-function show(agent: ReturnType<typeof fakeAgent>, over: { server?: Server; online?: boolean } = {}) {
-  return render(
-    <MemoryRouter>
-      <agent.Provider>
-        <RecoveryKeysSettings server={over.server ?? SERVER} online={over.online ?? true} />
-      </agent.Provider>
-    </MemoryRouter>,
+// show opens the page as the app does, in a data router, with /apps behind it
+// for Back.
+function show(
+  agent: ReturnType<typeof fakeAgent>,
+  over: { server?: Server; online?: boolean; auth?: Partial<AuthContextValue> } = {},
+) {
+  let goOffline = () => {};
+  function Page() {
+    const [online, setOnline] = useState(over.online ?? true);
+    useEffect(() => {
+      goOffline = () => setOnline(false);
+    });
+    return <RecoveryKeysSettings server={over.server ?? SERVER} online={online} />;
+  }
+  const router = createMemoryRouter(
+    [
+      { path: "/apps", element: <p>the apps</p> },
+      { path: "/keys", element: <Page /> },
+    ],
+    { initialEntries: ["/apps", "/keys"], initialIndex: 1 },
   );
+  const view = render(
+    <AuthContext.Provider value={over.auth as AuthContextValue | undefined}>
+      <agent.Provider>
+        <RouterProvider router={router} />
+      </agent.Provider>
+    </AuthContext.Provider>,
+  );
+  return { ...view, goOffline: () => act(() => goOffline()), back: () => act(() => router.navigate(-1)) };
 }
+// reloadAsks is whether the browser would ask before a reload.
+const reloadAsks = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
 const setupUser = () => userEvent.setup({ delay: null });
 const rows = async () => within(await screen.findByRole("list", { name: "Recovery keys" })).getAllByRole("listitem");
 const startKey = async (user: ReturnType<typeof setupUser>, label = "Safe") => {
@@ -163,21 +189,119 @@ describe("RecoveryKeysSettings", () => {
 
   it("keeps an unsaved key on screen when the server goes offline", async () => {
     const user = setupUser();
-    const agent = fakeAgent();
-    const page = (online: boolean) => (
-      <MemoryRouter>
-        <agent.Provider>
-          <RecoveryKeysSettings server={SERVER} online={online} />
-        </agent.Provider>
-      </MemoryRouter>
-    );
-    const { rerender } = render(page(true));
+    const { goOffline } = show(fakeAgent());
     const key = (await within(await startKey(user)).findByLabelText<HTMLInputElement>("Recovery key")).value;
-    rerender(page(false));
+    goOffline();
+    expect(screen.getByText(/homelab is offline/)).toBeInTheDocument();
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByLabelText("Recovery key")).toHaveValue(key);
     await user.click(within(dialog).getByRole("button", { name: "I saved it" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("asks before Back or a reload drops a key that is shown, and not once it is saved", async () => {
+    const user = setupUser();
+    const { back } = show(fakeAgent());
+    const key = (await within(await startKey(user)).findByLabelText<HTMLInputElement>("Recovery key")).value;
+    expect(reloadAsks()).toBe(true);
+    await back();
+    const ask = await screen.findByRole("alertdialog", { name: "Leave without saving this key?" });
+    await user.click(within(ask).getByRole("button", { name: "Stay" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(screen.getByLabelText("Recovery key")).toHaveValue(key);
+    await user.click(screen.getByRole("button", { name: "I saved it" }));
+    expect(reloadAsks()).toBe(false);
+    await back();
+    expect(await screen.findByText("the apps")).toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
+  it("leaves with the key when told to", async () => {
+    const user = setupUser();
+    const agent = fakeAgent();
+    const { back } = show(agent);
+    await within(await startKey(user)).findByLabelText("Recovery key");
+    await back();
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Leave" }));
+    expect(await screen.findByText("the apps")).toBeInTheDocument();
+    // It may have been copied, so it isn't deleted.
+    expect(agent.posted(DELETE)).toEqual([]);
+  });
+
+  it("asks while the key is being made; leaving deletes it once the server answered", async () => {
+    const user = setupUser();
+    const agent = fakeAgent();
+    let answer = () => {};
+    const slow = new Promise<void>((done) => (answer = done));
+    const answered = agent.waitFor.getMockImplementation()!;
+    const { back } = show(agent);
+    await screen.findByRole("button", { name: "Add key" });
+    agent.waitFor.mockImplementationOnce(async (ref: string) => (await slow, answered(ref)));
+    await startKey(user);
+    await waitFor(() => expect(agent.posted(CREATE)).toHaveLength(1));
+    expect(reloadAsks()).toBe(true);
+    await back();
+    await user.click(within(await screen.findByRole("alertdialog", { name: "Leave before the key is added?" })).getByRole("button", { name: "Leave" }));
+    await screen.findByText("the apps");
+    expect(agent.posted(DELETE)).toEqual([]);
+    answer();
+    const [{ id }] = agent.posted(CREATE) as { id: string }[];
+    await waitFor(() => expect(agent.posted(DELETE)).toEqual([{ server_id: "s1", id }]));
+  });
+
+  it("asks while it isn't known whether the key was added; leaving deletes it", async () => {
+    const user = setupUser();
+    const agent = fakeAgent({ create: () => new WaitTimeoutError() });
+    const { back } = show(agent);
+    await within(await startKey(user)).findByRole("alert");
+    expect(reloadAsks()).toBe(true);
+    await back();
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Leave" }));
+    await screen.findByText("the apps");
+    const [{ id }] = agent.posted(CREATE) as { id: string }[];
+    await waitFor(() => expect(agent.posted(DELETE)).toEqual([{ server_id: "s1", id }]));
+  });
+
+  it("keeps a key that may have been added when sending it again is refused", async () => {
+    const user = setupUser();
+    let tries = 0;
+    const busy = { status: 1, error: "The recovery keys are in use. Try again in a moment." };
+    const agent = fakeAgent({ create: () => [new WaitTimeoutError(), busy, {}][tries++] });
+    show(agent);
+    const dialog = await startKey(user);
+    await user.click(await within(dialog).findByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent(busy.error));
+    await user.click(within(dialog).getByRole("button", { name: "Try again" }));
+    await within(dialog).findByLabelText("Recovery key");
+    const [first, second, third] = agent.posted(CREATE);
+    expect(second).toEqual(first);
+    expect(third).toEqual(first);
+  });
+
+  it("says that a key nobody has may be left when it couldn't be deleted after Cancel", async () => {
+    const user = setupUser();
+    const agent = fakeAgent({ create: () => new WaitTimeoutError(), remove: () => new WaitTimeoutError() });
+    show(agent);
+    const dialog = await startKey(user);
+    await within(dialog).findByRole("alert");
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(toast.warning).toHaveBeenCalledWith("A recovery key nobody has may be left on homelab", {
+        description: "It would be in the list as Safe. If it is, delete it there.",
+        duration: Infinity,
+        closeButton: true,
+      }),
+    );
+  });
+
+  it("takes away the count of keys left once there is another key", async () => {
+    const user = setupUser();
+    const dismissKeysLeft = vi.fn();
+    show(fakeAgent(), { auth: { dismissKeysLeft } });
+    await screen.findByRole("button", { name: "Add key" });
+    expect(dismissKeysLeft).not.toHaveBeenCalled();
+    await within(await startKey(user)).findByLabelText("Recovery key");
+    expect(dismissKeysLeft).toHaveBeenCalled();
   });
 
   // Nobody has seen that key, so nobody could use it.

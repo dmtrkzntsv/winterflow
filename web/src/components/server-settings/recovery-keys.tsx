@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { KeyRound, Plus } from "lucide-react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
@@ -10,9 +10,11 @@ import { PageHeader } from "@/components/page-header";
 import { ResponsiveDialog } from "@/components/responsive-dialog";
 import { RowMenu } from "@/components/row-menu";
 import { Row, RowList, Section } from "@/components/section";
+import { UnsavedChangesGuard } from "@/components/unsaved-changes-guard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { AuthContext } from "@/context/auth-context-base";
 import type { Server } from "@/context/servers-context-base";
 import { useNotifications } from "@/context/use-notifications";
 import { useConfirmTarget } from "@/hooks/use-confirm-target";
@@ -37,6 +39,7 @@ import { newUUID } from "@/lib/uuid";
 
 const SUBTITLE = "A key signs in to this server's own address, for when Winterflow cloud can't be reached. Each key signs in once.";
 const NO_KEY = "This server has no recovery key that signs in.";
+const NO_LABEL = "No label";
 const PLAIN_HTTP =
   "This page is open over plain HTTP, where the browser can't make a key. Open it over HTTPS, or run sudo winterflow recovery-key on the server.";
 
@@ -220,7 +223,7 @@ export function RecoveryKeysSettings({ server, online }: { server: Server; onlin
   );
 }
 
-const nameOf = (key: RecoveryKey) => key.label || "No label";
+const nameOf = (key: RecoveryKey) => key.label || NO_LABEL;
 
 function usedText(key: RecoveryKey): string {
   if (!key.used_at) return "Not used";
@@ -267,7 +270,7 @@ type Made = { id: string; label: string; hash: string; shown: string };
 
 // NewKeyDialog makes a key in the browser, sends the server its hash and
 // then shows the key once. It can't be dismissed while the key is being
-// sent or before "I saved it".
+// sent or before "I saved it", and leaving the page asks first.
 function NewKeyDialog({
   open,
   onOpenChange,
@@ -287,13 +290,43 @@ function NewKeyDialog({
   const [label, setLabel] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  // unsure: a key the server may have added, sent again as it was.
+  // unsure: a key the server may have added. It is sent again as it was
+  // until the server added it or it is deleted: a refused try says nothing
+  // about the one before it.
   const [unsure, setUnsure] = useState<Made | null>(null);
   const [made, setMade] = useState<Made | null>(null);
 
+  const dismissKeysLeft = useContext(AuthContext)?.dismissKeysLeft;
+
+  // discard deletes a key that nobody saw, in case the server added it.
+  const discard = async (key: Made) => {
+    try {
+      await deleteRecoveryKey(waitFor, server.id, key.id);
+    } catch {
+      toast.warning(`A recovery key nobody has may be left on ${server.name}`, {
+        description: `It would be in the list as ${key.label || NO_LABEL}. If it is, delete it there.`,
+        duration: Infinity,
+        closeButton: true,
+      });
+    }
+  };
+  // Leaving the page discards it too: an unsure key at once, one on its way
+  // when its create ends (see create).
+  const gone = useRef(false);
+  const leave = useRef(() => {});
+  useEffect(() => {
+    leave.current = () => void (unsure && !busy && discard(unsure));
+  });
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+      leave.current();
+    };
+  }, []);
+
   const close = () => {
-    // Nobody saw that key, so nobody can use it if the server added it.
-    if (unsure) void deleteRecoveryKey(waitFor, server.id, unsure.id).catch(() => {}).then(onChanged);
+    if (unsure) void discard(unsure).then(onChanged);
     setLabel("");
     setError("");
     setUnsure(null);
@@ -313,15 +346,22 @@ function NewKeyDialog({
     try {
       key ??= { id: newUUID(), label: label.trim(), ...(await generateRecoveryKey()) };
       await createRecoveryKey(waitFor, server.id, { id: key.id, label: key.label, hash: key.hash });
+      if (gone.current) return void discard(key);
+      // The line that counts the keys left is out of date now.
+      dismissKeysLeft?.();
       setUnsure(null);
       setMade(key);
       onChanged();
     } catch (e) {
-      if (key && !createRefused(e)) {
+      const unknown = !createRefused(e);
+      if (gone.current) {
+        if (key && (unsure || unknown)) void discard(key);
+        return;
+      }
+      if (key && unknown) {
         setUnsure(key);
         setError("The server didn't answer, so the key may have been added. Try again with the same key.");
       } else {
-        setUnsure(null);
         setError(errorText(e) || "Couldn't add the key.");
       }
     } finally {
@@ -329,81 +369,102 @@ function NewKeyDialog({
     }
   };
 
+  const guard = (
+    <UnsavedChangesGuard
+      when={busy || unsure !== null || made !== null}
+      stays={(next, current) => next.pathname === current.pathname}
+      title={made ? "Leave without saving this key?" : "Leave before the key is added?"}
+      description={
+        made
+          ? "It's shown only once. If you haven't saved it, delete it from the list and add another one."
+          : "You haven't seen this key yet. If the server adds it, it is deleted again."
+      }
+      confirmLabel="Leave"
+      cancelLabel="Stay"
+    />
+  );
+
   if (made) {
     return (
-      <ResponsiveDialog
-        open={open}
-        onOpenChange={() => {}}
-        locked
-        onCloseAutoFocus={onCloseAutoFocus}
-        title="Save this recovery key"
-        description="It's shown only once. Keep it where you can reach it while Winterflow cloud is down."
-        footer={
-          <>
-            <Button type="button" variant="outline" onClick={() => download(made.shown, server.name, console)}>
-              Download
-            </Button>
-            <Button type="button" onClick={close}>
-              I saved it
-            </Button>
-          </>
-        }
-      >
-        <CopyField value={made.shown} label="Recovery key" />
-        {console.enabled ? (
-          <div className="max-sm:mt-4">
-            <ConsoleFacts console={console} />
-          </div>
-        ) : null}
-      </ResponsiveDialog>
+      <>
+        {guard}
+        <ResponsiveDialog
+          open={open}
+          onOpenChange={() => {}}
+          locked
+          onCloseAutoFocus={onCloseAutoFocus}
+          title="Save this recovery key"
+          description="It's shown only once. Keep it where you can reach it while Winterflow cloud is down."
+          footer={
+            <>
+              <Button type="button" variant="outline" onClick={() => download(made.shown, server.name, console)}>
+                Download
+              </Button>
+              <Button type="button" onClick={close}>
+                I saved it
+              </Button>
+            </>
+          }
+        >
+          <CopyField value={made.shown} label="Recovery key" />
+          {console.enabled ? (
+            <div className="max-sm:mt-4">
+              <ConsoleFacts console={console} />
+            </div>
+          ) : null}
+        </ResponsiveDialog>
+      </>
     );
   }
 
   return (
-    <ResponsiveDialog
-      open={open}
-      onOpenChange={(next) => !next && close()}
-      locked={busy}
-      onCloseAutoFocus={onCloseAutoFocus}
-      title="Add recovery key"
-      description="The key is made in this browser. The server gets only its hash."
-      footer={
-        <>
-          <Button type="button" variant="outline" disabled={busy} onClick={close}>
-            Cancel
-          </Button>
-          <Button type="submit" form="recovery-key-form" disabled={busy}>
-            {busy ? "Creating…" : unsure ? "Try again" : "Create key"}
-          </Button>
-        </>
-      }
-    >
-      <form
-        id="recovery-key-form"
-        className="space-y-4"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (!busy) void create();
-        }}
+    <>
+      {guard}
+      <ResponsiveDialog
+        open={open}
+        onOpenChange={(next) => !next && close()}
+        locked={busy}
+        onCloseAutoFocus={onCloseAutoFocus}
+        title="Add recovery key"
+        description="The key is made in this browser. The server gets only its hash."
+        footer={
+          <>
+            <Button type="button" variant="outline" disabled={busy} onClick={close}>
+              Cancel
+            </Button>
+            <Button type="submit" form="recovery-key-form" disabled={busy}>
+              {busy ? "Creating…" : unsure ? "Try again" : "Create key"}
+            </Button>
+          </>
+        }
       >
-        <div className="space-y-2">
-          <Label htmlFor="recovery-key-label">Label</Label>
-          <Input
-            id="recovery-key-label"
-            value={label}
-            placeholder="Where you keep it"
-            autoComplete="off"
-            disabled={busy || unsure !== null}
-            onChange={(e) => setLabel(e.target.value)}
-          />
-        </div>
-        {error ? (
-          <p role="alert" className="text-sm text-destructive">
-            {error}
-          </p>
-        ) : null}
-      </form>
-    </ResponsiveDialog>
+        <form
+          id="recovery-key-form"
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!busy) void create();
+          }}
+        >
+          <div className="space-y-2">
+            <Label htmlFor="recovery-key-label">Label</Label>
+            <Input
+              id="recovery-key-label"
+              value={label}
+              placeholder="Where you keep it"
+              autoComplete="off"
+              disabled={busy || unsure !== null}
+              onChange={(e) => setLabel(e.target.value)}
+            />
+          </div>
+          {error ? (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+          ) : null}
+        </form>
+      </ResponsiveDialog>
+    </>
   );
 }
 

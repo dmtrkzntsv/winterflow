@@ -7,15 +7,22 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 // `when`, a navigation that `stays` does not allow (another tab, another
 // page — the sidebar, ⌘K, Back) is held, and "Discard unsaved changes?"
 // decides: Discard carries it out, Keep editing stays. A reload or closing
-// the tab gets the browser's own prompt. Needs a data router.
+// the tab gets the browser's own prompt. The words can be replaced for
+// something other than edits. Needs a data router.
 export function UnsavedChangesGuard({
   when,
   stays,
   description,
+  title = "Discard unsaved changes?",
+  confirmLabel = "Discard changes",
+  cancelLabel = "Keep editing",
 }: {
   when: boolean;
   stays: (next: Location, current: Location) => boolean;
   description: string;
+  title?: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
 }) {
   const blocker = useBlocker(({ currentLocation, nextLocation }) => when && !stays(nextLocation, currentLocation));
   // proceeding: Discard let the navigation go. The dialog then closes with
@@ -44,10 +51,10 @@ export function UnsavedChangesGuard({
       onOpenChange={(open) => {
         if (!open && blocker.state === "blocked" && !proceeding.current) blocker.reset();
       }}
-      title="Discard unsaved changes?"
+      title={title}
       description={description}
-      confirmLabel="Discard changes"
-      cancelLabel="Keep editing"
+      confirmLabel={confirmLabel}
+      cancelLabel={cancelLabel}
       onConfirm={() => {
         proceeding.current = true;
         blocker.proceed?.();

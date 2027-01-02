@@ -55,6 +55,56 @@ describe("AuthProvider", () => {
     await waitFor(() => expect(screen.getByTestId("state")).toHaveTextContent("checked out"));
   });
 
+  it("keeps asking while neither the state nor the profile can be read, and goes by the profile alone", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      let profile: unknown = Object.assign(new Error("busy"), { status: 503 });
+      fakeAPI({ "/api/v1/auth/state": new Error("down"), "/api/v1/user/get-profile": () => profile });
+      renderAuth();
+      await waitFor(() => expect(ctx.retrying).toBe(true));
+      expect(screen.getByTestId("state")).toHaveTextContent("unknown");
+      profile = { user_id: "u1" };
+      await act(() => vi.advanceTimersByTimeAsync(1_500));
+      await waitFor(() => expect(screen.getByTestId("state")).toHaveTextContent("checked in"));
+      expect(ctx.retrying).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a sign-in made while the first read of the profile was under way", async () => {
+    let answer: (r: Response) => void = () => {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url.endsWith("/auth/state")) return Promise.reject(new Error("down"));
+        if (url.endsWith("/get-profile")) return new Promise<Response>((done) => (answer = done));
+        return Promise.resolve(new Response("{}"));
+      }),
+    );
+    renderAuth();
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([u]) => String(u).endsWith("/get-profile"))).toBe(true));
+    await act(() => ctx.login({ email: "ann@example.test", password: "secret" }));
+    await act(async () => answer(new Response("{}", { status: 401 })));
+    expect(screen.getByTestId("state")).toHaveTextContent("checked in");
+  });
+
+  // A server that takes the request and never answers it.
+  it("says that it is trying again when the profile never answers either", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.stubGlobal("fetch", vi.fn((_: string, init?: RequestInit) => new Promise((_ok, no) => init?.signal?.addEventListener("abort", () => no(new Error("aborted"))))));
+      renderAuth();
+      await act(() => vi.advanceTimersByTimeAsync(8_500));
+      expect(ctx.retrying).toBe(true);
+      await act(() => vi.advanceTimersByTimeAsync(12_000));
+      expect(vi.mocked(fetch).mock.calls.filter(([u]) => String(u).endsWith("/auth/state"))).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("logs in with JSON and the app-request header", async () => {
     const api = fakeAPI({
       "/api/v1/user/get-profile": Object.assign(new Error("unauthorized"), { status: 401 }),
@@ -142,16 +192,20 @@ describe("AuthProvider", () => {
       expect(screen.getByTestId("state")).toHaveTextContent("checked out");
     });
 
-    it("finds out that the server is connected when the first read of its state failed", async () => {
+    // It has no profile route: that 404 doesn't mean signed out.
+    it("doesn't say signed out while the first read of its state fails", async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       vi.spyOn(console, "error").mockImplementation(() => {});
       let state: unknown = refused(503);
       fakeAPI({ "/api/v1/auth/state": () => state, "/api/v1/console/get-cloud-state": CLOUD });
       renderAuth();
-      await waitFor(() => expect(screen.getByTestId("state")).toHaveTextContent("checked out"));
+      await waitFor(() => expect(ctx.retrying).toBe(true));
+      await act(() => vi.advanceTimersByTimeAsync(4_000));
+      expect(screen.getByTestId("state")).toHaveTextContent("unknown");
       state = CONNECTED_STATE;
-      await act(() => vi.advanceTimersByTimeAsync(1_500));
+      await act(() => vi.advanceTimersByTimeAsync(8_000));
       await waitFor(() => expect(screen.getByTestId("state")).toHaveTextContent("checked in"));
+      expect(ctx.retrying).toBe(false);
     });
 
     it("signs in with a recovery key and remembers how many are left, in memory only", async () => {

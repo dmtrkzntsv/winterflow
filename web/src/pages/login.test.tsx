@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,6 +20,13 @@ const auth = vi.hoisted(() => ({
   logoutAll: vi.fn(),
 }));
 vi.mock("@/context/use-auth", () => ({ useAuth: () => auth }));
+const build = vi.hoisted(() => ({ distributed: false }));
+vi.mock("@/config", async (orig) => ({
+  ...(await orig<typeof import("@/config")>()),
+  get isDistributed() {
+    return build.distributed;
+  },
+}));
 
 function Where() {
   const { pathname, search, hash } = useLocation();
@@ -49,6 +56,7 @@ async function signIn(user: ReturnType<typeof userEvent.setup>) {
 beforeEach(() => {
   auth.login.mockReset();
   auth.recover.mockReset();
+  build.distributed = false;
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 afterEach(() => {
@@ -71,7 +79,8 @@ describe("LoginPage", () => {
     expect(screen.queryByText("setup screen")).not.toBeInTheDocument();
   });
 
-  it("still lets people log in when the instance's state can't be read", async () => {
+  it("the cloud still lets people log in when its state can't be read", async () => {
+    build.distributed = true;
     const api = fakeAPI({ "/api/v1/auth/state": new Error("down") });
     renderLogin();
     await waitFor(() => expect(api.calls.some((c) => c.path === "/api/v1/auth/state")).toBe(true));
@@ -263,6 +272,27 @@ describe("LoginPage", () => {
     fakeAPI({ "/api/v1/auth/state": { bootstrap: false, registration_enabled: false } });
     renderLogin(undefined, "?error=weird");
     expect(await screen.findByText("The sign-in didn't work. Try again.")).toBeInTheDocument();
+  });
+});
+
+// The same build runs on a connected server, which has no passwords.
+describe("LoginPage while it isn't known what the server is", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it.each([
+    ["the password form", { bootstrap: false, registration_enabled: false }, "Password"],
+    ["the recovery key field on a connected server", CONNECTED_STATE, "Recovery key"],
+  ])("says the server can't be reached, then shows %s", async (_name, later, label) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let state: unknown = new Error("down");
+    fakeAPI({ "/api/v1/auth/state": () => state });
+    renderLogin();
+    expect(await screen.findByText("The server can't be reached. Trying again.")).toBeInTheDocument();
+    await act(() => vi.advanceTimersByTimeAsync(4_000));
+    expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+    state = later;
+    await act(() => vi.advanceTimersByTimeAsync(8_000));
+    expect(await screen.findByLabelText(label)).toBeInTheDocument();
   });
 });
 

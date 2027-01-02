@@ -136,6 +136,11 @@ func serve(p Program, args []string, stderr io.Writer) int {
 			cfg.SetRestoreCommand(restoreCommand(p, *envFile, loaded, given))
 			return runDisconnected(ctx, cfg, lock, log)
 		}
+		if lockErr == nil {
+			if err := serverstate.ForgetCutCommit(dataDir); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				log.Warn("What is left of a disconnect that was cut short can't be removed. It has the hash of a password.", "data_dir", dataDir, "error", err)
+			}
+		}
 		return runConnected(ctx, cfg, recoveryCommand(p, *envFile, loaded, given), lock, log)
 	}
 	if lockErr != nil {

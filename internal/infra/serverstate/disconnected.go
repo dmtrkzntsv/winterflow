@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"time"
 
 	"winterflow/pkg/fsutil"
@@ -36,7 +37,10 @@ type Disconnected struct {
 	Email        string    `json:"email"`
 	PasswordHash string    `json:"password_hash,omitempty"`
 	At           time.Time `json:"at"`
-	Finished     bool      `json:"finished"`
+	// HadDatabase: the server had a database when it was disconnected. One that is
+	// missing is then on a disk that isn't there, and no new one may take its place.
+	HadDatabase bool `json:"had_database,omitempty"`
+	Finished    bool `json:"finished"`
 	// Converted: the database has its owner, and the cloud may have been told.
 	// From then on the server is never a connected one again, also when the
 	// database is lost after that.
@@ -184,16 +188,50 @@ func replaceDisconnected(dataDir, name string, d Disconnected) error {
 	return fsutil.WriteFileOwned(filepath.Join(dataDir, name), raw, 0o600, disconnectedTemp)
 }
 
-func removeDisconnectedTemps(dataDir string) error {
+// ForgetCutCommit removes what a Commit that was cut left of a server that is
+// still connected: the password's hash. Another process may be in the middle of
+// one, which then holds ChangeLock, and nothing is removed.
+func ForgetCutCommit(dataDir string) error {
+	if temps, err := disconnectedTemps(dataDir); err != nil || len(temps) == 0 {
+		return err
+	}
+	release, err := ChangeLock(dataDir)
+	switch {
+	case errors.As(err, new(ErrChanging)):
+		return nil
+	case errors.Is(err, errors.ErrUnsupported):
+		// A commit that loses its file changes nothing and says so.
+	case err != nil:
+		return err
+	default:
+		defer release()
+	}
+	return removeDisconnectedTemps(dataDir)
+}
+
+// madeTemp are the names that disconnectedTemp makes.
+var madeTemp = regexp.MustCompile(`^\.disconnected-[0-9]+\.tmp$`)
+
+func disconnectedTemps(dataDir string) (names []string, err error) {
 	entries, err := os.ReadDir(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		if madeTemp.MatchString(e.Name()) && e.Type().IsRegular() {
+			names = append(names, e.Name())
+		}
+	}
+	return names, nil
+}
+
+func removeDisconnectedTemps(dataDir string) error {
+	names, err := disconnectedTemps(dataDir)
 	if err != nil {
 		return err
 	}
-	for _, e := range entries {
-		if ok, _ := filepath.Match(disconnectedTemp, e.Name()); !ok {
-			continue
-		}
-		if err := os.Remove(filepath.Join(dataDir, e.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	for _, name := range names {
+		if err := os.Remove(filepath.Join(dataDir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}

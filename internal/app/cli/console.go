@@ -213,10 +213,26 @@ func (c *console) run(ctx context.Context) {
 			c.release()
 		}
 	}()
-	if c.before != nil && !c.before(ctx) {
-		return
-	}
 	wait := c.retry
+	if c.before != nil {
+		for {
+			ready, bug := c.first(ctx)
+			if !bug {
+				if !ready {
+					return
+				}
+				break
+			}
+			c.refused(errConsoleBug.Error())
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+			wait = min(wait*2, c.retryMax)
+		}
+		wait = c.retry
+	}
 	var logged time.Time
 	for {
 		started := time.Now()
@@ -224,11 +240,7 @@ func (c *console) run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		c.fail(err.Error())
-		// The text stays the same between attempts, so it is logged once.
-		c.rt.Board.Set(consoleSource, command.Problem{
-			ID: problemConsole, Section: fileSection, Severity: command.SeverityError, Message: err.Error(),
-		})
+		c.refused(err.Error())
 		if errors.Is(err, errConsoleBug) {
 			c.drop(err)
 		}
@@ -256,11 +268,26 @@ func (c *console) run(ctx context.Context) {
 	}
 }
 
-// fail notes why there is no API.
-func (c *console) fail(why string) {
+// first is before, and whether it panicked.
+func (c *console) first(ctx context.Context) (ready, bug bool) {
+	defer func() {
+		if p := recover(); p != nil {
+			c.bug(p, debug.Stack())
+			ready, bug = false, true
+		}
+	}()
+	return c.before(ctx), false
+}
+
+// refused notes why there is no API, and puts it on the board, which logs it
+// when it changes.
+func (c *console) refused(why string) {
 	c.mu.Lock()
 	c.failed = why
 	c.mu.Unlock()
+	c.rt.Board.Set(consoleSource, command.Problem{
+		ID: problemConsole, Section: fileSection, Severity: command.SeverityError, Message: why,
+	})
 }
 
 // database is the server's database, or why it is not open.

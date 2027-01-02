@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -70,6 +71,10 @@ func newLeftServer(t *testing.T, env map[string]string) *leftServer {
 		if r.URL.Path != "/api/v1/agent/disconnect" {
 			http.NotFound(w, r)
 			return
+		}
+		// From here on there is no way back, which has to be written down before.
+		if d, err := serverstate.ReadDisconnected(os.Getenv("AGENT_DATA_DIR")); err != nil || d == nil || !d.Converted {
+			t.Errorf("the cloud is told before the file says so: %+v, %v", d, err)
 		}
 		l.told.Add(1)
 	}))
@@ -147,7 +152,17 @@ func (l *leftServer) newKey() string {
 // leave disconnects it, as the command does.
 func (l *leftServer) leave() {
 	l.t.Helper()
-	d := serverstate.Disconnected{ID: "leave-1", ServerID: "srv-1", Email: leaverMail, PasswordHash: leaverHash(), At: time.Now()}
+	_, err := os.Stat(l.db())
+	l.commit(err == nil)
+}
+
+// leaveWithout is leave by a command that doesn't say whether there was a
+// database.
+func (l *leftServer) leaveWithout() { l.t.Helper(); l.commit(false) }
+
+func (l *leftServer) commit(hadDatabase bool) {
+	l.t.Helper()
+	d := serverstate.Disconnected{ID: "leave-1", ServerID: "srv-1", Email: leaverMail, PasswordHash: leaverHash(), At: time.Now(), HadDatabase: hadDatabase}
 	if err := serverstate.Commit(l.data(), d, filepath.Join(l.certs(), cert.AgentKeyFile)); err != nil {
 		l.t.Fatal(err)
 	}
@@ -385,14 +400,45 @@ func TestConversionEveryCrashPoint(t *testing.T) {
 	if len(cuts) != stepFinish+1 {
 		t.Fatalf("%d steps, want %d", len(cuts)-1, stepFinish)
 	}
+	starts := map[string]string{}
 	for step := 0; step <= stepFinish; step++ {
-		t.Run(fmt.Sprintf("after step %d", step), func(t *testing.T) {
-			if got, want := cuts[step].told, step >= stepTell; got != want {
-				t.Errorf("the cloud was told: %v, want %v", got, want)
-			}
+		if got, want := cuts[step].told, step >= stepTell; got != want {
+			t.Errorf("after step %d the cloud was told: %v, want %v", step, got, want)
+		}
+		starts[fmt.Sprintf("after step %d", step)] = cuts[step].dir
+	}
+	// Inside a step.
+	for name, in := range map[string]struct {
+		after int
+		do    func(l *leftServer) error
+	}{
+		"marked, not told": {stepCopy, func(l *leftServer) error { return serverstate.MarkConverted(l.data()) }},
+		"a certificate without the encryption key": {stepIdentity, func(l *leftServer) error {
+			return os.Remove(filepath.Join(l.data(), config.EncryptionKeyFile))
+		}},
+		"no recovery keys, but hub.json": {stepIdentity, func(l *leftServer) error {
+			return os.Remove(filepath.Join(l.data(), "recovery-keys.json"))
+		}},
+		"converted, without a copy or the mark": {stepTell, func(l *leftServer) error {
+			return errors.Join(localdb.KeepCopies(l.db(), 0), os.Remove(filepath.Join(l.certs(), serverstate.MarkFile)))
+		}},
+		"a temporary file of the last step": {stepKeys, func(l *leftServer) error {
+			return os.WriteFile(filepath.Join(l.data(), ".disconnected-42.tmp"), []byte(leaverHash()), 0o600)
+		}},
+	} {
+		l := *l
+		l.dir = cuts[in.after].dir
+		l.at(l.powerCut())
+		if err := in.do(&l); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		starts[name] = l.dir
+	}
+	for name, dir := range starts {
+		t.Run(name, func(t *testing.T) {
 			l := *l
 			l.t = t
-			l.at(cuts[step].dir)
+			l.at(dir)
 			stepDone = func(step int) error {
 				if l.listens() {
 					t.Errorf("something listens after step %d", step)
@@ -412,6 +458,39 @@ func TestConversionEveryCrashPoint(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A start without the data disk reads as connected. Its database may be on
+// another one: it is the owner's and stays as it is.
+func TestStandaloneWithoutItsDataKeepsItsDatabase(t *testing.T) {
+	l := newLeftServer(t, map[string]string{"DATABASE_URL": "sqlite://" + t.TempDir() + "/w.sqlite"})
+	l.leave()
+	l.serveUntil(t, Winterflow, []string{"serve"}, l.answers)
+	data := l.data()
+	if err := os.Rename(data, data+".away"); err != nil {
+		t.Fatal(err)
+	}
+	log := captureLog(t)
+	l.serveUntil(t, Winterflow, []string{"serve"}, func() bool {
+		if l.answers() {
+			t.Error("there is a UI")
+			return true
+		}
+		return strings.Contains(log(), "Check that the disk with "+data+" is mounted, then restart Winterflow.")
+	})
+	if err := os.RemoveAll(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(data+".away", data); err != nil {
+		t.Fatal(err)
+	}
+	l.serveUntil(t, Winterflow, []string{"serve"}, func() bool {
+		if !l.answers() {
+			return false
+		}
+		l.isStandalone() // one account, one organization
+		return true
+	})
 }
 
 // What is left of the server while the data disk is missing says that it is
@@ -624,6 +703,273 @@ func TestUnknownDatabaseNeverGoesBack(t *testing.T) {
 	}
 }
 
+// A database on a disk that isn't there is waited for, also when only something
+// else than the file's word says that there was one: with a new one in its place
+// nobody could sign in once the disk is back.
+func TestMissingDatabaseIsWaitedFor(t *testing.T) {
+	for name, before := range map[string]func(l *leftServer){
+		"the disconnect says so": func(l *leftServer) { l.leave() },
+		"the mark says so": func(l *leftServer) {
+			l.leaveWithout()
+			if err := serverstate.WriteMark(l.certs(), serverstate.Mark{ServerID: "srv-1", State: serverstate.Owned}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"it was converted": func(l *leftServer) {
+			l.leaveWithout()
+			if err := serverstate.MarkConverted(l.data()); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			disk := filepath.Join(t.TempDir(), "disk")
+			l := newLeftServer(t, map[string]string{"DATABASE_URL": "sqlite://" + disk + "/w.sqlite"})
+			before(l)
+			away := disk + ".away"
+			if err := os.Rename(disk, away); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(disk, 0o700); err != nil { // where it is mounted
+				t.Fatal(err)
+			}
+			log := captureLog(t)
+			start, back := time.Now(), false
+			if code := l.serveUntil(t, Winterflow, []string{"serve"}, func() bool {
+				if back {
+					return l.answers()
+				}
+				if l.listens() {
+					t.Error("there is a UI")
+				}
+				if !l.reports() || time.Since(start) < 3*time.Second { // more than five tries
+					return false
+				}
+				got := log()
+				for _, want := range []string{"settings problem", "The database " + disk + "/w.sqlite is missing", "mount it", "touch " + disk + "/w.sqlite - and"} {
+					if !strings.Contains(got, want) {
+						t.Errorf("the log lacks %q:\n%s", want, got)
+					}
+				}
+				if d := l.left(); d == nil || d.Finished || l.told.Load() != 0 {
+					t.Errorf("it didn't wait: %+v, told %d", d, l.told.Load())
+				}
+				if made, _ := os.ReadDir(disk); len(made) != 0 {
+					t.Errorf("made in its place: %v", made)
+				}
+				if err := os.Remove(disk); err != nil {
+					t.Error(err)
+				}
+				if err := os.Rename(away, disk); err != nil {
+					t.Error(err)
+				}
+				back = true
+				return false
+			}); code != 0 {
+				t.Errorf("exit code %d", code)
+			}
+			l.serveUntil(t, Winterflow, []string{"serve"}, func() bool {
+				if !l.answers() {
+					return false
+				}
+				l.isStandalone()
+				return true
+			})
+		})
+	}
+}
+
+// Who knows that the disk never comes back can go on without the history, as the
+// message says.
+func TestMissingDatabaseCanBeGivenUp(t *testing.T) {
+	l := newLeftServer(t, map[string]string{"DATABASE_URL": "sqlite://" + t.TempDir() + "/w.sqlite"})
+	l.leave()
+	if err := localdb.Remove(l.db()); err != nil {
+		t.Fatal(err)
+	}
+	log := captureLog(t)
+	made := false
+	l.serveUntil(t, Winterflow, []string{"serve"}, func() bool {
+		if !made && strings.Contains(log(), "is missing") {
+			write(t, l.db(), "")
+			made = true
+		}
+		if !l.answers() {
+			return false
+		}
+		if !made {
+			t.Error("a new database was made by itself")
+		}
+		l.isStandalone()
+		return true
+	})
+}
+
+// A server that never had a database, such as one without the local UI of an
+// older release, gets one.
+func TestServerWithoutADatabaseGetsOne(t *testing.T) {
+	l := newLeftServer(t, nil)
+	if err := localdb.Remove(l.db()); err != nil {
+		t.Fatal(err)
+	}
+	l.leave()
+	l.serveUntil(t, Winterflow, []string{"serve"}, func() bool {
+		if !l.answers() {
+			return false
+		}
+		l.isStandalone()
+		return true
+	})
+}
+
+// A conversion that is committed is never given up, although neither the file nor
+// the mark says so yet: the database alone knows.
+func TestCommittedConversionNeverGoesBack(t *testing.T) {
+	l := newLeftServer(t, nil)
+	l.leave()
+	var tries atomic.Int32
+	afterSteps(t, func(step int) error {
+		if step == stepConvert && tries.Add(1) <= giveUpAfter+2 {
+			return errors.New("the disk is full")
+		}
+		return nil
+	})
+	if code := l.serveUntil(t, Winterflow, []string{"serve"}, func() bool {
+		if !l.answers() {
+			return false
+		}
+		l.isStandalone()
+		return true
+	}); code != 0 {
+		t.Errorf("exit code %d", code)
+	}
+	if tries.Load() <= giveUpAfter+2 {
+		t.Errorf("%d tries", tries.Load())
+	}
+}
+
+// Only a server without a converted database, and without one that is merely
+// away, may be connected again.
+func TestMayGiveUp(t *testing.T) {
+	for name, tt := range map[string]struct {
+		do   func(l *leftServer) error
+		want bool
+	}{
+		"not converted":       {func(l *leftServer) error { l.leave(); return nil }, true},
+		"none was ever there": {func(l *leftServer) error { l.leaveWithout(); return localdb.Remove(l.db()) }, true},
+		"it is away":          {func(l *leftServer) error { l.leave(); return localdb.Remove(l.db()) }, false},
+		"the mark says it has an owner": {func(l *leftServer) error {
+			l.leave()
+			return serverstate.WriteMark(l.certs(), serverstate.Mark{ServerID: "srv-1", State: serverstate.Owned})
+		}, false},
+		"the mark can't be read": {func(l *leftServer) error {
+			l.leave()
+			return os.WriteFile(filepath.Join(l.certs(), serverstate.MarkFile), []byte("{"), 0o600)
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newLeftServer(t, nil)
+			if err := tt.do(l); err != nil {
+				t.Fatal(err)
+			}
+			c := &conversion{cfg: config.NewServerConfig("disconnected"), log: logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error"})}
+			if got := c.mayGiveUp(t.Context()); got != tt.want {
+				t.Errorf("%v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// A panic while it is looked up whether the server may go back doesn't end the
+// agent, and doesn't bring it back.
+func TestPanicWhileGivingUpKeepsTheAgent(t *testing.T) {
+	l := newLeftServer(t, nil)
+	l.leave()
+	old := disconnectID
+	var asked atomic.Int32
+	disconnectID = func(context.Context, string) (string, error) { asked.Add(1); panic("the driver") }
+	t.Cleanup(func() { disconnectID = old })
+	afterSteps(t, func(step int) error {
+		if step == stepOpen && asked.Load() < 2 {
+			return errors.New("the disk is full")
+		}
+		return nil
+	})
+	log := captureLog(t)
+	if code := l.serveUntil(t, Winterflow, []string{"serve"}, l.answers); code != 0 {
+		t.Errorf("exit code %d", code)
+	}
+	if !strings.Contains(log(), "making this server a standalone panicked") || strings.Contains(log(), "the local UI panicked") {
+		t.Errorf("the log:\n%s", log())
+	}
+	l.isDone()
+}
+
+// What comes before the UI may panic too, and is tried again.
+func TestPanicBeforeTheUI(t *testing.T) {
+	l := newLeftServer(t, nil)
+	cfg := config.NewServerConfig("connected")
+	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error"})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, ui := newConnected(ctx, cfg, nil, log)
+	calls := 0
+	ui.before = func(context.Context) bool {
+		if calls++; calls < 3 {
+			panic("a bug")
+		}
+		return false
+	}
+	select {
+	case <-ui.start(ctx):
+	case <-time.After(20 * time.Second):
+		t.Fatal("it did not go on")
+	}
+	if calls != 3 || l.listens() {
+		t.Errorf("%d calls, listens %v", calls, l.listens())
+	}
+	if _, why := ui.database(); why != errConsoleBug.Error() {
+		t.Errorf("the reason is %q", why)
+	}
+}
+
+// What a power cut left of a disconnect has the password's hash, and the server
+// is still connected.
+func TestConnectedStartForgetsACutDisconnect(t *testing.T) {
+	l := newLeftServer(t, nil)
+	temp := filepath.Join(l.data(), ".disconnected-42.tmp")
+	write(t, temp, leaverHash())
+	if code := l.serveUntil(t, Winterflow, []string{"serve"}, l.answers); code != 0 {
+		t.Errorf("exit code %d", code)
+	}
+	l.noHash()
+	if cfg, err := newConfig(Winterflow); err != nil || !cfg.IsConnected() {
+		t.Errorf("it is no longer connected: %v", err)
+	}
+}
+
+// The command that the message names makes a file that the server can use.
+func TestEmptyFileCommand(t *testing.T) {
+	as := "sudo touch "
+	if os.Geteuid() != 0 {
+		u, err := user.Current()
+		if err != nil {
+			t.Fatal(err)
+		}
+		as = "sudo -u " + u.Username + " touch "
+	}
+	dir := t.TempDir() + "/it's here"
+	if got := emptyFileCommand(dir + "/w.sqlite"); !strings.HasSuffix(got, " && "+as+shellWord(dir+"/w.sqlite")) || !strings.Contains(got, shellWord(dir)+" && ") {
+		t.Errorf("without the folder: %s", got)
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := emptyFileCommand(dir + "/w.sqlite"); got != as+shellWord(dir+"/w.sqlite") {
+		t.Errorf("with it: %s", got)
+	}
+}
+
 // Once the cloud was told, no number of failures brings the connection back.
 func TestUnreadableDatabaseNeverGoesBack(t *testing.T) {
 	l := newLeftServer(t, nil)
@@ -643,7 +989,7 @@ func TestUnreadableDatabaseNeverGoesBack(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
-		// It is made anew and can be read, but not converted.
+		// It is waited for.
 		"gone, with all copies": func() { write(t, snapshot, "{") },
 	} {
 		t.Run(name, func(t *testing.T) {

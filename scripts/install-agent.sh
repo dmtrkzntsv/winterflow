@@ -1077,6 +1077,20 @@ folders_of() {
     printf '%s %s' "$(env_path "$1" AGENT_DATA_DIR data)" "$(env_path "$1" HUB_CERT_DIR "${DATA_DIR}/certs")"
 }
 
+standalone_database() {
+    # The full path of the standalone's database, empty when it isn't a file.
+    local v
+    v="$(env_file_value "$(env_of winterflow)" DATABASE_URL)"
+    v="${v#[\"\']}"; v="${v%[\"\']}"
+    case "$v" in
+        '') v=winterflow.sqlite ;;
+        sqlite://?*) v="${v#sqlite://}" ;;
+        *) return 0 ;;
+    esac
+    case "$v" in /*) ;; *) v="${DATA_DIR}/${v}" ;; esac
+    printf '%s' "$v"
+}
+
 refuse_others() {
     # Stops, with nothing changed, where this script would put a second
     # Winterflow on the machine or write over one that is not its own. Sets
@@ -1800,6 +1814,20 @@ undo_move() {
 
 # --- Enrollment ----------------------------------------------------------------
 
+refuse_away() {
+    # Stops for a server that was disconnected from Winterflow cloud when the
+    # disk with its data isn't mounted. Nothing but the mark of its database,
+    # which is beside the certificate, tells it from a connected one then.
+    local n dir mark
+    for n in winterflow winterflow-agent; do
+        [ -f "$(env_of "$n")" ] || continue
+        mark="$(env_path "$(env_of "$n")" HUB_CERT_DIR "${DATA_DIR}/certs")/database.mark"
+        grep -qs '"state":"owned"' "$mark" || continue
+        dir="$(env_path "$(env_of "$n")" AGENT_DATA_DIR data)"
+        die "this server was disconnected from Winterflow cloud and has an owner (${mark}), but ${dir}/disconnected.json is not there. Nothing was changed. Check that the disk with ${dir} is mounted, then rerun. If that disk is gone for good, remove ${mark} and rerun with --reenroll to connect the server again."
+    done
+}
+
 needs_enrollment() {
     ! agent_enrolled || [ "$REENROLL" -eq 1 ]
 }
@@ -1995,7 +2023,7 @@ enroll_old() {
 uninstall() {
     # Removes this script's services under either name. A standalone server on
     # the machine is install.sh's and stays.
-    local n unit ours="" foreign="" beside=0 kept="" purge_uid f bins="" left=0
+    local n unit ours="" foreign="" beside=0 kept="" purge_uid f bins="" left=0 agent_db=""
     KIND_NEW="$(install_kind winterflow)"; KIND_OLD="$(install_kind winterflow-agent)"
     for n in winterflow winterflow-agent; do
         case "$([ "$n" = winterflow ] && echo "$KIND_NEW" || echo "$KIND_OLD")" in
@@ -2011,6 +2039,7 @@ uninstall() {
     fi
     for n in $ours; do
         use_folders "$(env_of "$n")"
+        agent_db="$(agent_database "$(env_of "$n")")" || agent_db=""
         ! env_disconnected "$(env_of "$n")" || left=1
     done
     if [ "$USER_EXPLICIT" -eq 0 ]; then
@@ -2034,8 +2063,9 @@ uninstall() {
             die "refusing to purge without a terminal to confirm on; rerun with --yes to proceed"
         fi
         echo "This will PERMANENTLY delete ${f}, ${AGENT_DIR} (the server's"
-        echo "certificate, deployed app repos, backups state) and the"
+        echo "certificate, history, deployed app repos, backups state) and the"
         echo "'${SERVICE_USER}' user, if it is a dedicated service account."
+        [ "$left" -eq 0 ] || echo "The owner's account, its password and the encryption key go with them."
         echo "Running app containers are NOT stopped; stop them first if needed."
         [ "$left" -eq 1 ] || echo "The server stays listed in the web UI until you remove it there."
         confirm "Purge everything?" || die "aborted"
@@ -2071,15 +2101,21 @@ uninstall() {
         warn "$(env_of winterflow) exists (standalone install): keeping ${DATA_DIR} and the '${SERVICE_USER}' user, removing only ${CERT_DIR} and the agent's recovery keys and web UI database"
         rm -rf "$CERT_DIR"
         if [ "$AGENT_DIR" != "$(env_path "$(env_of winterflow)" AGENT_DATA_DIR data)" ]; then
-            rm -f "${AGENT_DIR}/recovery-keys.json" "${AGENT_DIR}/recovery-keys.lock" "${AGENT_DIR}"/console.sqlite* "${AGENT_DIR}/hub.json" "${AGENT_DIR}"/hub.json.old-*
+            rm -f "${AGENT_DIR}/recovery-keys.json" "${AGENT_DIR}/recovery-keys.lock" "${AGENT_DIR}"/console.sqlite* "${AGENT_DIR}/hub.json" "${AGENT_DIR}"/hub.json.old-* \
+                "${AGENT_DIR}/disconnected.json" "${AGENT_DIR}/disconnected.failed" "${AGENT_DIR}"/.disconnected-*.tmp "${AGENT_DIR}/encryption.key"
+            # Early releases could put both servers' databases in one place.
+            if [ "$agent_db" = "${AGENT_DIR}/${agent_db##*/}" ] && [ "$agent_db" != "$(standalone_database)" ]; then
+                rm -f "$agent_db" "$agent_db"-* "$agent_db".* "${AGENT_DIR}/.${agent_db##*/}"*
+            fi
         fi
+        [ -z "$agent_db" ] || [ ! -f "$agent_db" ] || warn "the database ${agent_db} was kept; remove it by hand if no other server uses it"
         log "Purged the agent's config and certificate."
         exit 0
     fi
     rmdir "$CONFIG_DIR" 2>/dev/null || true
     rm -rf "$DATA_DIR"
-    for f in "$AGENT_DIR" "$CERT_DIR"; do
-        [ ! -d "$f" ] || warn "${f} is outside ${DATA_DIR} and was kept; remove it by hand"
+    for f in "$AGENT_DIR" "$CERT_DIR" ${agent_db:+"$agent_db"}; do
+        [ ! -e "$f" ] || warn "${f} is outside ${DATA_DIR} and was kept; remove it by hand"
     done
     if id "$SERVICE_USER" >/dev/null 2>&1; then
         # Only reap a dedicated service account (see install.sh).
@@ -2295,6 +2331,7 @@ main() {
         [ "$REENROLL" -eq 0 ] || die "Connecting a server that is already in use is not available yet. Nothing was changed."
     else
         refuse_others
+        refuse_away
     fi
 
     # Journald namespaces (LogNamespace=) need systemd >= 245. Older systems fall

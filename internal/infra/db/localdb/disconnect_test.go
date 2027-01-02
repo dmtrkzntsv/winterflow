@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -85,5 +86,30 @@ func TestKeepCopies(t *testing.T) {
 	noFile(t, copyName(path, 1))
 	if NewestCopyOf(ctx, path, "leave-1") || !there(path) {
 		t.Error("a copy is still there, or the database is gone")
+	}
+}
+
+// Only a database nothing is left of is gone: what was cut short leaves it under
+// another name.
+func TestGone(t *testing.T) {
+	for _, name := range []string{"", "w.sqlite", "w.sqlite.copy-1", "w.sqlite.copy-2", "w.sqlite.restore", "w.sqlite.restore-by-hand", "w.sqlite.setting-aside"} {
+		dir := t.TempDir()
+		if name != "" {
+			plant(t, dir, map[string][]byte{name: nil})
+		}
+		if gone, err := Gone(filepath.Join(dir, "w.sqlite")); err != nil || gone != (name == "") {
+			t.Errorf("with %q: %v, %v", name, gone, err)
+		}
+	}
+	dir := t.TempDir()
+	if gone, err := Gone(filepath.Join(dir, "no", "folder", "w.sqlite")); err != nil || !gone {
+		t.Errorf("without its folder: %v, %v", gone, err)
+	}
+	// A link to a disk that isn't there.
+	if err := os.Symlink(filepath.Join(dir, "disk", "w.sqlite"), filepath.Join(dir, "w.sqlite")); err != nil {
+		t.Fatal(err)
+	}
+	if gone, err := Gone(filepath.Join(dir, "w.sqlite")); err != nil || !gone {
+		t.Errorf("a broken link: %v, %v", gone, err)
 	}
 }

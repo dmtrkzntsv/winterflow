@@ -103,14 +103,16 @@ func Commit(dataDir string, d Disconnected, like string) error {
 	if err != nil {
 		return err
 	}
-	// An earlier failure must not read as this one's.
-	if err := os.Remove(filepath.Join(dataDir, GivenUpFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
 	if err := removeDisconnectedTemps(dataDir); err != nil {
 		return err
 	}
-	return fsutil.WriteNew(filepath.Join(dataDir, DisconnectedFile), raw, 0o600, disconnectedTemp, like)
+	if err := fsutil.WriteNew(filepath.Join(dataDir, DisconnectedFile), raw, 0o600, disconnectedTemp, like); err != nil {
+		return err
+	}
+	// Why an earlier one failed is of no use any more. One that stays has that
+	// one's id.
+	_ = os.Remove(filepath.Join(dataDir, GivenUpFile))
+	return nil
 }
 
 // MarkConverted writes down that there is no way back to Winterflow cloud.

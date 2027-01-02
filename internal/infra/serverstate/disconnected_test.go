@@ -124,6 +124,19 @@ func TestGiveUpDisconnected(t *testing.T) {
 		t.Fatalf("given up: %+v, %v", d, err)
 	}
 	noHash(t, dir)
+	// A new try that can't be written down leaves why the last one failed.
+	if err := os.Mkdir(filepath.Join(dir, DisconnectedFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := Commit(dir, testDisconnected(), dir); err == nil {
+		t.Error("a folder is in the file's place, and no error")
+	}
+	if d, err := ReadGivenUp(dir); d == nil || err != nil {
+		t.Errorf("why the last one failed is gone: %+v, %v", d, err)
+	}
+	if err := os.Remove(filepath.Join(dir, DisconnectedFile)); err != nil {
+		t.Fatal(err)
+	}
 	// A new try starts afresh.
 	if err := Commit(dir, testDisconnected(), dir); err != nil {
 		t.Fatal(err)

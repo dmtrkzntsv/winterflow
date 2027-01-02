@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -36,6 +37,13 @@ var (
 // MinPasswordLen is the minimum accepted password length (registration,
 // change-password, admin resets keep their generated 16-char temps).
 const MinPasswordLen = 4
+
+// ValidEmail reports whether an account can have that address, trimmed and in
+// lower case.
+func ValidEmail(email string) bool {
+	at := strings.IndexByte(email, '@')
+	return at > 0 && at < len(email)-1 && len(email) <= 255 && !strings.ContainsAny(email, " \t")
+}
 
 // Credentials is the non-secret slice of a user's local login (the hash
 // never leaves the repository layer).

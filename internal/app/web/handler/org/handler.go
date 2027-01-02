@@ -80,11 +80,6 @@ func (h *Handler) callerOrg(w http.ResponseWriter, r *http.Request) (userID, org
 	return userID, orgID, true
 }
 
-func validEmail(email string) bool {
-	at := strings.IndexByte(email, '@')
-	return at > 0 && at < len(email)-1 && !strings.ContainsAny(email, " \t")
-}
-
 // CreateUserRequest is the body of POST /api/v1/org/create-user.
 type CreateUserRequest struct {
 	Name  string `json:"name"`
@@ -117,7 +112,7 @@ func (h *Handler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		webutil.Error(w, "name is required (max 64 chars)", nil)
 		return
 	}
-	if !validEmail(email) || len(email) > 255 {
+	if !model.ValidEmail(email) {
 		webutil.Error(w, "a valid email is required", nil)
 		return
 	}

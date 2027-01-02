@@ -134,11 +134,6 @@ func (h *Handler) registrationOpen(ctx context.Context) (open, fresh bool, err e
 	return h.cfg.IsRegistrationEnabled(), false, nil
 }
 
-func validEmail(email string) bool {
-	at := strings.IndexByte(email, '@')
-	return at > 0 && at < len(email)-1 && !strings.ContainsAny(email, " \t")
-}
-
 // RegisterRequest is the body of POST /api/v1/auth/register.
 type RegisterRequest struct {
 	Name     string `json:"name"`
@@ -166,7 +161,7 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		webutil.Error(w, "name is required (max 64 chars)", nil)
 		return
 	}
-	if !validEmail(email) || len(email) > 255 {
+	if !model.ValidEmail(email) {
 		webutil.Error(w, "a valid email is required", nil)
 		return
 	}

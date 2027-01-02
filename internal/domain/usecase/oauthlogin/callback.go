@@ -23,6 +23,7 @@ const (
 	ErrCodeProvider              = "provider_error"
 	ErrCodeEmailRequired         = "email_required"
 	ErrCodeEmailUnverified       = "email_unverified"
+	ErrCodeEmailUnusable         = "email_unusable"
 	ErrCodeAccountExists         = "account_exists"
 	ErrCodeRegistrationClosed    = "registration_closed"
 	ErrCodeSessionMismatch       = "session_mismatch"
@@ -251,8 +252,8 @@ func (s *Service) login(ctx context.Context, st model.LoginState, in CallbackInp
 	if !open {
 		return fail(ErrCodeRegistrationClosed)
 	}
-	if !model.ValidEmail(id.Email) {
-		return fail(ErrCodeEmailRequired)
+	if !model.TypableEmail(id.Email) {
+		return fail(ErrCodeEmailUnusable)
 	}
 	u, err := s.users.CreateProviderUser(ctx, deriveName(name, id.Email), id, firstOnly)
 	if errors.Is(err, model.ErrNotBootstrap) {

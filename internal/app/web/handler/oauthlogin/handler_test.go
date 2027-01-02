@@ -340,11 +340,34 @@ func TestProviderLoginEmailNobodyCanType(t *testing.T) {
 	h.passwordUser("someone@example.test")
 	h.open = true
 	h.fake.Email = "sam\x1b[d@example.test"
-	if loc, _ := h.flow(h.client(), nil); loc != "/login?error=email_required" {
+	if loc, _ := h.flow(h.client(), nil); loc != "/login?error=email_unusable" {
 		t.Errorf("redirect = %q", loc)
 	}
 	if n := h.countUsers(); n != 1 {
 		t.Errorf("users = %d, want 1", n)
+	}
+}
+
+// Nobody types a provider's address to sign in, so what it looks like otherwise
+// keeps nobody out.
+func TestProviderLoginOddEmails(t *testing.T) {
+	for given, want := range map[string]string{
+		" Sam@Example.test \n":   "sam@example.test", // "@" and letters, once trimmed
+		"sam":                    "sam",
+		"sam smith@example.test": "sam smith@example.test",
+	} {
+		h := newHarness(t, model.ProviderOIDC)
+		h.passwordUser("someone@example.test")
+		h.open = true
+		h.fake.Email = given
+		loc, resp := h.flow(h.client(), nil)
+		if loc != "/" {
+			t.Errorf("%q: redirect = %q", given, loc)
+			continue
+		}
+		if ids := h.identities(h.sessionUser(resp)); len(ids) != 1 || ids[0].Email != want {
+			t.Errorf("%q: identities = %+v", given, ids)
+		}
 	}
 }
 

@@ -167,7 +167,7 @@ func (h *Handler) SetPassword(w http.ResponseWriter, r *http.Request) {
 		webutil.Error(w, "email is required", nil)
 		return
 	}
-	if !model.ValidEmail(strings.TrimSpace(req.Email)) {
+	if !model.TypableEmail(strings.TrimSpace(req.Email)) {
 		webutil.Error(w, "a valid email is required", nil)
 		return
 	}

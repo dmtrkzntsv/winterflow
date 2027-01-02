@@ -123,11 +123,7 @@ func BootstrapConsole(ctx context.Context, b bus.Bus, in ConsoleInput) (*Deps, e
 		defer guard.Recover(ctx)
 		defer close(closed)
 		cancel()
-		_ = conn.Shutdown()
-		// A query that is under way still has the file.
-		for end := time.Now().Add(consolePrepareTimeout); conn.SQL.Stats().OpenConnections > 0 && time.Now().Before(end); {
-			time.Sleep(10 * time.Millisecond)
-		}
+		shutdown(conn)
 	})
 	sessions := &KeySessions{tokens: deps.Authn, keys: in.Keys, userID: userID, log: in.Log}
 	startHourlyMaintenance(ctx, in.Log, hourlyJob{name: "recovery keys: forget those whose sessions ended", run: sessions.Forget})
@@ -144,6 +140,11 @@ func BootstrapConsole(ctx context.Context, b bus.Bus, in ConsoleInput) (*Deps, e
 // earlier id of this server, which was connected again, moves to the new one.
 func openConsoleDB(ctx context.Context, in ConsoleInput) (_ *Database, userID string, err error) {
 	path := in.Cfg.DatabasePath()
+	if !in.Cfg.DatabaseNamed() {
+		if err := checkOwn(ctx, path); err != nil {
+			return nil, "", err
+		}
+	}
 	conn, err := localdb.Open(ctx, path, localdb.Options{
 		Log: in.Log, AdoptFrom: filepath.Join(in.Cfg.GetAgentDataDir(), ConsoleDBFile), ServerID: in.ServerID, AutoRestore: true,
 	})
@@ -159,6 +160,22 @@ func openConsoleDB(ctx context.Context, in ConsoleInput) (_ *Database, userID st
 		return nil, "", fmt.Errorf("prepare the database: %w", err)
 	}
 	return &Database{Conn: conn, Path: path}, userID, nil
+}
+
+// checkOwn refuses the file with the default name when it is a standalone's:
+// early releases could be installed both on one machine, where the standalone
+// had its database in the agent's data folder.
+func checkOwn(ctx context.Context, path string) error {
+	ctx, cancel := context.WithTimeout(ctx, consolePrepareTimeout)
+	defer cancel()
+	foreign, err := localdb.Foreign(ctx, path)
+	if err != nil {
+		return fmt.Errorf("whose database %s is can't be read: %w", path, err)
+	}
+	if foreign {
+		return fmt.Errorf("%s is the database of another Winterflow on this machine, a standalone with its own accounts, while this one is connected to Winterflow cloud. Nothing in it was changed. Remove one of the two, or give this one a file of its own: add the line DATABASE_URL=sqlite:// with that file's full path to its settings and restart it. If the standalone is gone for good and its history should stay, put this file's path there.", path)
+	}
+	return nil
 }
 
 // prepareConsoleDB adds the account and the server where they are missing, in
@@ -223,7 +240,7 @@ func takeOver(ctx context.Context, conn *db.DB, servers *serverrepo.Repo, in Con
 	if err := ids.RekeyServer(ctx, old, in.ServerID); err != nil {
 		return false, err
 	}
-	in.Log.Info("This server was connected again and has a new id. Its history was kept.", "old_id", old, "server_id", in.ServerID)
+	in.Log.Info("The history in the database was recorded under another server id, and now belongs to this server.", "old_id", old, "server_id", in.ServerID)
 	return true, nil
 }
 

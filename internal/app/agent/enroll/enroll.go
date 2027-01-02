@@ -360,8 +360,29 @@ func checkFolders(o options) error {
 		if err := checkDatabase(o.database); err != nil {
 			return fmt.Errorf("%w. Without the right file, the earlier owner's history can't be removed, so nothing was changed", err)
 		}
+		if err := checkClosed(o); err != nil {
+			return err
+		}
 	}
 	return recoverykeys.New(o.dataDir, recoverykeys.Of("")).CheckClear()
+}
+
+// checkClosed refuses databases that a program has open: one that runs goes on
+// writing to a file that was removed. Releases that take no lock are noticed by
+// nothing else.
+func checkClosed(o options) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	for _, path := range []string{o.database, filepath.Join(o.dataDir, bootstrap.ConsoleDBFile)} {
+		used, err := localdb.InUse(ctx, path)
+		if err != nil {
+			return fmt.Errorf("Whether a program uses the database %s can't be checked, so nothing was changed: %w", path, err)
+		}
+		if used {
+			return fmt.Errorf("Another program has the database %s open, maybe a Winterflow of an older release that is still running. Nothing was changed. Stop it, then run this again.", path)
+		}
+	}
+	return nil
 }
 
 // checkDatabase refuses a path that is not the database's, or whose folder can't

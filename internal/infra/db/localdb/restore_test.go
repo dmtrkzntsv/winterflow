@@ -598,3 +598,28 @@ func TestSetAsideStartsAnewOnceTheDatabaseWasUsed(t *testing.T) {
 	}
 	noFile(t, path+".setting-aside")
 }
+
+func TestSoundCopy(t *testing.T) {
+	path := withCopies(t, t.TempDir())
+	want := func(when string, sound bool) {
+		t.Helper()
+		if got, err := SoundCopy(context.Background(), path); err != nil || got != sound {
+			t.Errorf("%s: %v, %v; want %v", when, got, err, sound)
+		}
+	}
+	want("both", true)
+	truncate(t, path+".copy-1")
+	want("only the older one", true)
+	good, err := os.ReadFile(path + ".copy-2")
+	ok(t, err)
+	truncate(t, path+".copy-2")
+	want("none", false)
+	// The answer is remembered for a file that stays as it is.
+	old := checkCopy
+	defer func() { checkCopy = old }()
+	checkCopy = func(context.Context, *sql.DB) error { t.Error("read again"); return nil }
+	want("none, again", false)
+	checkCopy = old
+	ok(t, os.WriteFile(path+".copy-1", good, 0o600))
+	want("one put back", true)
+}

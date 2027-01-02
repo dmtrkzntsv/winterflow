@@ -168,12 +168,27 @@ func TestVariablesThatCantBeTakenStopTheStart(t *testing.T) {
 	if err := conn.Shutdown(); err != nil {
 		t.Fatal(err)
 	}
-	conn, _, err = openStandaloneDB(t.Context(), dbtest.Log, s.cfg)
-	if err == nil {
-		_ = conn.Shutdown()
-		t.Fatal("it started")
+	agent := StartEmbedded(t.Context(), dbtest.Log, s.cfg)
+	for range 2 {
+		if _, err = BootstrapStandalone(t.Context(), dbtest.Log, s.cfg, agent); err == nil || !strings.Contains(err.Error(), "shared variables") {
+			t.Fatalf("error %v", err)
+		}
 	}
-	if !strings.Contains(err.Error(), "shared variables") {
-		t.Errorf("error %v", err)
+	// The same process goes on once it works: the file was let go each time.
+	if conn, err = db.Open(dbtest.Log, s.cfg.GetDbURL()); err != nil {
+		t.Fatal(err)
+	}
+	dbtest.Exec(t, conn, `DROP TRIGGER no`)
+	if err := conn.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	deps, err := BootstrapStandalone(t.Context(), dbtest.Log, s.cfg, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { shutdown(deps.Database.Conn) })
+	var value string
+	if err := deps.Database.Conn.SQL.QueryRow(`SELECT value FROM shared_variables WHERE name = 'HOST'`).Scan(&value); err != nil || value != "new" {
+		t.Errorf("value %q, %v", value, err)
 	}
 }

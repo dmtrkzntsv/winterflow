@@ -132,3 +132,67 @@ func TestCopyEveryCrashPoint(t *testing.T) {
 		}
 	}
 }
+
+// twoSound fails when the two copies are not both there, sound and different.
+func twoSound(t *testing.T, path, when string) {
+	t.Helper()
+	marks := map[string]bool{}
+	for n := 1; n <= 2; n++ {
+		name := copyName(path, n)
+		if !there(name) {
+			t.Errorf("%s: there is no %s", when, filepath.Base(name))
+			continue
+		}
+		for _, mark := range []string{"now", "new", "old"} {
+			if reads(t, name, mark) == dataRows {
+				marks[mark] = true
+			}
+		}
+	}
+	if len(marks) != 2 {
+		t.Errorf("%s: the copies hold %v, want two different ones", when, marks)
+	}
+}
+
+// Whichever step fails, or is the last one of a process, both copies stay.
+func TestCopyNeverCostsACopy(t *testing.T) {
+	for name, can := range map[string]bool{"links": true, "no links": false} {
+		t.Run(name, func(t *testing.T) {
+			if !can {
+				link = func(string, string) error { return errors.ErrUnsupported }
+				defer func() { link = os.Link }()
+			}
+			dir := t.TempDir()
+			path := withCopies(t, dir)
+			conn := mustOpen(t, path, connected(""))
+			names, states := crashPoints(t, dir, func() { ok(t, Copy(context.Background(), conn, path)) })
+			for i, files := range states {
+				dir := t.TempDir()
+				plant(t, dir, files)
+				twoSound(t, filepath.Join(dir, "winterflow.sqlite"), "ended after "+names[i])
+			}
+			if os.Geteuid() == 0 {
+				t.Skip("root may write to every folder")
+			}
+			for i := range names {
+				dir := t.TempDir()
+				path := withCopies(t, dir)
+				conn := mustOpen(t, path, connected(""))
+				n := 0
+				step = func(string) {
+					if n == i { // from here on nothing can be renamed or removed
+						ok(t, os.Chmod(dir, 0o500))
+					}
+					n++
+				}
+				err := Copy(context.Background(), conn, path)
+				step = nil
+				ok(t, os.Chmod(dir, 0o700))
+				if err == nil && i < len(names)-1 {
+					t.Errorf("no error after %s", names[i])
+				}
+				twoSound(t, path, "failed after "+names[i])
+			}
+		})
+	}
+}

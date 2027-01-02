@@ -888,6 +888,14 @@ STUB
     moved "relative folders: moved"
     assert_contains "relative folders: full path, data" "$(cat "$etc/winterflow.env")" "AGENT_DATA_DIR=$lib/."
     assert_contains "relative folders: full path, certificate" "$(cat "$etc/winterflow.env")" "HUB_CERT_DIR=$lib/certs"
+    # The database is where the agent has it: in its data folder, wherever that is.
+    for d in "$R/mnt/ssd/agent" "$R/mnt/my disk/agent"; do
+        seed; mkdir -p "$d/apps-data"; sed -i "s|^AGENT_DATA_DIR=.*|AGENT_DATA_DIR=\"$d\"|" "$etc/agent.env"; DATA="$(data_sum)"; move; moved "data folder $(basename "$(dirname "$d")"): moved"
+        check "data folder $(basename "$(dirname "$d")"): the database is in it" "$(sed -n 's/^DATABASE_URL=//p' "$etc/winterflow.env" | tr -d '"')" "sqlite://$d/winterflow.sqlite"
+        case "$d" in *" "*) assert_contains "data folder with a blank: quoted" "$(cat "$etc/winterflow.env")" "DATABASE_URL=\"sqlite://$d/winterflow.sqlite\"" ;; esac
+        sed -i '/^DATABASE_URL=/d' "$etc/winterflow.env"; move --reenroll --url https://api.example.com
+        check "data folder $(basename "$(dirname "$d")"), reenroll: the database is in it" "$(sed -n 's/^DATABASE_URL=//p' "$etc/winterflow.env" | tr -d '"')" "sqlite://$d/winterflow.sqlite"
+    done
     seed; mv "$etc/agent.env" "$R/mine.env"; ln -s "$R/mine.env" "$etc/agent.env"; was="$(cat "$R/mine.env")"; move; moved "settings file is a link: moved"
     [ -f "$etc/winterflow.env" ] && [ ! -L "$etc/winterflow.env" ] && [ "$(cat "$R/mine.env")" = "$was" ] && pass "settings file is a link: its content is copied, the file stays" || fail "settings file is a link: its content is copied, the file stays" "$(ls -l "$etc")"
     assert_contains "settings file is a link: says so" "$M_OUT" "is a link"

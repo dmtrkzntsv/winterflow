@@ -15,6 +15,14 @@ file is damaged or deleted, not when the disk breaks: keep a backup of your own
 elsewhere for that. With Postgres there are no copies, and nothing on this page
 applies.
 
+## When the database can't be used
+
+On a server that isn't connected to Winterflow cloud, the apps, their ingress,
+backups and source updates go on without it. The web UI stays off, the log says
+why, and Winterflow tries again by itself. If the file is damaged and there is no
+good copy, Winterflow goes on with it as long as its accounts can be read, shows
+that as a problem, and makes no more copies.
+
 ## Restoring a copy
 
 A server that isn't connected to Winterflow cloud never restores a copy by
@@ -28,8 +36,8 @@ sudo systemctl start winterflow
 ```
 
 With ship, the service has the name you installed, and the program is
-`/opt/<service>/winterflow`. Winterflow's own message has the whole command for
-your server. If the settings are in another file, add `--env-file <file>`.
+`/opt/<service>/winterflow`. When there is a good copy, Winterflow's own message
+in the log has the whole command for your server. If the settings are in another file, add `--env-file <file>`.
 
 The command shows when the copy was made and who has an account in it, and asks.
 `--yes` answers for you. Then:

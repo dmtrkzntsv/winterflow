@@ -63,6 +63,10 @@ type Option int
 // some day. The one connection has the database for itself until it is closed.
 const Hardy Option = 1
 
+// Unchecked, with Hardy, leaves the check out: for a file that is known to be
+// damaged and is used all the same.
+const Unchecked Option = 2
+
 // dsn builds the modernc.org/sqlite connection string for a (cleaned)
 // database file path: a file: URI (the path's '%', and defensively '?' and
 // '#', escaped, so none of them is taken for an escape, the query or a
@@ -115,7 +119,7 @@ func Open(ctx context.Context, url string, opts ...Option) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("failed to open SQLite database: %w", err)
 	}
-	if hardy {
+	if hardy && !slices.Contains(opts, Unchecked) {
 		if err := Check(ctx, db); err != nil {
 			_ = db.Close()
 			return nil, fmt.Errorf("failed to check the SQLite database: %w", err)
@@ -306,6 +310,16 @@ func Corrupt(err error) bool {
 	}
 	code := e.Code() & 0xff // the rest only says more about it
 	return code == sqlite3.SQLITE_CORRUPT || code == sqlite3.SQLITE_NOTADB
+}
+
+// Locked reports whether err says that somebody else has the database open.
+func Locked(err error) bool {
+	var e *sqlite.Error
+	if !errors.As(err, &e) {
+		return false
+	}
+	code := e.Code() & 0xff
+	return code == sqlite3.SQLITE_BUSY || code == sqlite3.SQLITE_LOCKED
 }
 
 // Unreadable reports whether err says that the disk failed to read or write.

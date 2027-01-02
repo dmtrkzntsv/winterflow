@@ -68,6 +68,7 @@ func TestConnected(t *testing.T) {
 			t.Errorf("%q: %v", url, err)
 		}
 	}
+	t.Setenv("DATABASE_URL", "postgres://u:p@h/db")
 	if got := NewServerConfig("standalone").DatabasePath(); got != "" {
 		t.Errorf("a standalone on Postgres: DatabasePath() = %q", got)
 	}

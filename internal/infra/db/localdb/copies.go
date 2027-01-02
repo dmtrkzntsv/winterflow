@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/backend"
+	"winterflow/pkg/fsutil"
 )
 
 // ErrNoRoom: a copy was left out because the disk is too full for it.
@@ -73,6 +75,20 @@ func copies(path string) (out []CopyInfo, err error) {
 	return out, err
 }
 
+// Room is ErrNoRoom when the disk has too little free space for another copy of
+// the database at path.
+func Room(path string) error {
+	path, err := resolve(path)
+	if err != nil {
+		return err
+	}
+	size, err := sizeOf(path)
+	if err != nil {
+		return err
+	}
+	return room(filepath.Dir(path), path, 2*size)
+}
+
 // CopyTo writes a copy of the open database to dst, whole and checked or not at
 // all. The database can't be used meanwhile.
 func CopyTo(ctx context.Context, conn *db.DB, dst string) error {
@@ -104,44 +120,90 @@ func Copy(ctx context.Context, conn *db.DB, path string) error {
 	return rotate(ctx, conn.SQL, path)
 }
 
+// rotate never leaves fewer sound copies than there were, whichever step is the
+// last: .copy-1 is replaced in one step, and the one before it has a second
+// name by then.
 func rotate(ctx context.Context, src *sql.DB, path string) error {
-	size, err := sizeOf(path)
-	if err != nil {
-		return err
-	}
-	if err := room(filepath.Dir(path), path, 2*size); err != nil {
+	if err := Room(path); err != nil {
 		return err
 	}
 	file, err := write(ctx, src, path, nil)
 	if err != nil {
 		return err
 	}
-	if err = makeSecond(path); err == nil {
-		err = place(file, copyName(path, 1))
-	}
+	defer func() { _ = remove(file) }() // gone once it has its name
+	first, second := copyName(path, 1), copyName(path, 2)
+	has, err := exists(first)
 	if err != nil {
-		_ = remove(file)
+		return err
 	}
-	return err
+	if !has {
+		return place(file, first)
+	}
+	before, err := twin(first, path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = remove(before) }()
+	did("kept")
+	if err := place(file, first); err != nil {
+		return err
+	}
+	return place(before, second)
 }
 
-// makeSecond renames the newest copy to the second one's name, if there is one.
-func makeSecond(path string) error {
-	first, second := copyName(path, 1), copyName(path, 2)
-	if has, err := exists(first); err != nil || !has {
+// twin gives the file another, temporary name beside path: a link, or a synced
+// copy where the filesystem has no links.
+func twin(file, path string) (string, error) {
+	f, err := os.CreateTemp(filepath.Dir(path), tempPrefix(path)+"-*.tmp") // 0600
+	if err != nil {
+		return "", err
+	}
+	name := f.Name()
+	defer f.Close()
+	// Only the name is wanted. One is removed just for a moment, so nothing
+	// else takes it.
+	if err := os.Remove(name); err != nil {
+		return "", err
+	}
+	if err := link(file, name); err == nil {
+		return name, nil
+	}
+	if err := duplicate(file, name); err != nil {
+		_ = remove(name)
+		return "", err
+	}
+	return name, nil
+}
+
+// duplicate copies a file that nobody writes to, with its time, which says when
+// the copy of the database was made.
+func duplicate(from, to string) error {
+	src, err := os.Open(from)
+	if err != nil {
 		return err
 	}
-	// Whoever opened the second one may have left a -wal, which would join the
-	// file that takes the name.
-	if err := removeSides(second); err != nil {
+	defer src.Close()
+	fi, err := src.Stat()
+	if err != nil {
 		return err
 	}
-	if err := syncDir(filepath.Dir(path)); err != nil {
+	dst, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(first, second); err != nil {
+	err = fsutil.MatchOwner(dst)
+	if err == nil {
+		_, err = io.Copy(dst, src)
+	}
+	if err == nil {
+		err = dst.Sync()
+	}
+	if cerr := dst.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
 		return err
 	}
-	did("rotated")
-	return nil
+	return os.Chtimes(to, fi.ModTime(), fi.ModTime())
 }

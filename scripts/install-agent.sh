@@ -1217,7 +1217,7 @@ render_database_line() {
     # winterflow connect asks which server a settings file is about, and this
     # is one of the three lines that say it.
     echo "# This server's database, with its history."
-    echo "DATABASE_URL=sqlite://${DATA_DIR}/winterflow.sqlite"
+    env_folder_line DATABASE_URL "sqlite://${AGENT_DIR}/winterflow.sqlite"
 }
 
 render_env_file() {

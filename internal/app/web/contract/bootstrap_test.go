@@ -81,7 +81,13 @@ func bootPublishes(t *testing.T, topology string, boot bootFunc) {
 
 // Not parallel, like the one below: both change the environment.
 func TestBootstrapStandaloneStartsCloudflare(t *testing.T) {
-	bootPublishes(t, "standalone", bootstrap.BootstrapStandalone)
+	bootPublishes(t, "standalone", func(ctx context.Context, log *logger.Logger, cfg *config.ServerConfig) *bootstrap.Deps {
+		deps, err := bootstrap.BootstrapStandalone(ctx, log, cfg, bootstrap.StartEmbedded(ctx, log, cfg))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return deps
+	})
 }
 
 func TestBootstrapAPIStartsCloudflare(t *testing.T) {

@@ -78,7 +78,7 @@ func NewMonitor(dataDir string, status *StatusSnapshot, scanner DiskScanner, sin
 		newCollectors: func() (HostCollector, ContainerCollector) {
 			return sysmetrics.NewHost("/", "/", dataDir), sysmetrics.NewContainers("/", runtime.NumCPU())
 		},
-		interval:    MetricsInterval,
+		interval:    SampleEvery,
 		diskUnit:    time.Minute,
 		reporter:    NewMetricsReporter(nil, nil, status),
 		wakeMetrics: make(chan struct{}, 1),

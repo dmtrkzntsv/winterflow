@@ -35,7 +35,7 @@ jobs:
       contents: write
       actions: write # dispatch edge.yml
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # All history and tags: needed to count today's builds and for the
           # changelog between releases.
@@ -61,17 +61,17 @@ jobs:
           fi
 
       # The pnpm version comes from "packageManager" in web/package.json.
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: web/package.json
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
@@ -89,7 +89,7 @@ jobs:
           git push origin "$tag"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
 
-      - uses: goreleaser/goreleaser-action@v6
+      - uses: goreleaser/goreleaser-action@v7
         if: steps.released.outputs.skip != 'true'
         with:
           version: "~> v2"

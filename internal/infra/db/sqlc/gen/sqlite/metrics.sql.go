@@ -211,3 +211,116 @@ func (q *Queries) ListServerAppMetricSamples(ctx context.Context, arg ListServer
 	}
 	return items, nil
 }
+
+const listServerMetricSamplesInRange = `-- name: ListServerMetricSamplesInRange :many
+SELECT server_id, app_id, tier, bucket_start, samples, data FROM metric_samples
+WHERE server_id = ?1 AND tier = ?2
+  AND bucket_start >= ?3 AND bucket_start < ?4
+ORDER BY app_id ASC, bucket_start ASC
+`
+
+type ListServerMetricSamplesInRangeParams struct {
+	ServerID string
+	Tier     int64
+	FromTime types.DateTime
+	ToTime   types.DateTime
+}
+
+func (q *Queries) ListServerMetricSamplesInRange(ctx context.Context, arg ListServerMetricSamplesInRangeParams) ([]MetricSample, error) {
+	rows, err := q.db.QueryContext(ctx, listServerMetricSamplesInRange,
+		arg.ServerID,
+		arg.Tier,
+		arg.FromTime,
+		arg.ToTime,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MetricSample{}
+	for rows.Next() {
+		var i MetricSample
+		if err := rows.Scan(
+			&i.ServerID,
+			&i.AppID,
+			&i.Tier,
+			&i.BucketStart,
+			&i.Samples,
+			&i.Data,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockAppsForSamples = `-- name: LockAppsForSamples :many
+SELECT app_id FROM apps WHERE server_id = ?
+ORDER BY app_id ASC
+`
+
+// LockAppsForSamples is the apps, the missing ones too, whose samples can be
+// stored. SQLite has no row locks.
+func (q *Queries) LockAppsForSamples(ctx context.Context, serverID string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, lockAppsForSamples, serverID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var app_id string
+		if err := rows.Scan(&app_id); err != nil {
+			return nil, err
+		}
+		items = append(items, app_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const putFullerMetricSample = `-- name: PutFullerMetricSample :execrows
+INSERT INTO metric_samples (server_id, app_id, tier, bucket_start, samples, data)
+VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT (server_id, app_id, tier, bucket_start) DO UPDATE
+SET samples = excluded.samples,
+    data = excluded.data
+WHERE excluded.samples > metric_samples.samples
+`
+
+type PutFullerMetricSampleParams struct {
+	ServerID    string
+	AppID       string
+	Tier        int64
+	BucketStart types.DateTime
+	Samples     int64
+	Data        string
+}
+
+// A row that stands for more samples than the stored one replaces it.
+func (q *Queries) PutFullerMetricSample(ctx context.Context, arg PutFullerMetricSampleParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, putFullerMetricSample,
+		arg.ServerID,
+		arg.AppID,
+		arg.Tier,
+		arg.BucketStart,
+		arg.Samples,
+		arg.Data,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}

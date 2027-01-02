@@ -87,10 +87,10 @@ func New(tx *backend.TxManager, driver string, log *logger.Logger) (*Repo, error
 
 // UpsertRuns stores the records in one transaction: a record of an app the
 // server does not have is dropped (unknownApp). A later start replaces a
-// row, an ended record overwrites the same start, a live one only a live
-// row. The apps with an ended record are pruned to the newest keepEnded
-// ended runs. A record with a run id or status no agent makes is dropped
-// and logged (not an unknown app); text is stored as upsertFor cleans it.
+// row, an ended record overwrites the same start (but lost, which is only
+// concluded, never an end that was seen), a live one only a live row.
+// The apps with an ended record are pruned to the newest keepEnded ended
+// runs. A record with a run id or status no agent makes is dropped and logged (not an unknown app); text is stored as upsertFor cleans it.
 func (r *Repo) UpsertRuns(ctx context.Context, serverID string, runs []command.Run) (unknownApp bool, err error) {
 	runs = r.droppingInvalid(serverID, runs)
 	if len(runs) == 0 {

@@ -35,6 +35,22 @@ func (pgsqlQuerier) ListAppIDsByServer(ctx context.Context, db backend.DBTX, ser
 	return pgsqlgen.New(db).ListAppIDsByServer(ctx, serverID)
 }
 
+func (pgsqlQuerier) PutFullerMetricSample(ctx context.Context, db backend.DBTX, p fullerParams) (int64, error) {
+	return pgsqlgen.New(db).PutFullerMetricSample(ctx, pgsqlgen.PutFullerMetricSampleParams(p))
+}
+
+func (pgsqlQuerier) ListServerMetricSamplesInRange(ctx context.Context, db backend.DBTX, p serverRangeParams) ([]sampleRow, error) {
+	return convert(pgsqlgen.New(db).ListServerMetricSamplesInRange(ctx, pgsqlgen.ListServerMetricSamplesInRangeParams(p)))
+}
+
+func (pgsqlQuerier) LockServerForRuns(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
+	return pgsqlgen.New(db).LockServerForRuns(ctx, serverID)
+}
+
+func (pgsqlQuerier) LockAppsForSamples(ctx context.Context, db backend.DBTX, serverID string) ([]string, error) {
+	return pgsqlgen.New(db).LockAppsForSamples(ctx, serverID)
+}
+
 func convert(rows []pgsqlgen.MetricSample, err error) ([]sampleRow, error) {
 	if err != nil {
 		return nil, err

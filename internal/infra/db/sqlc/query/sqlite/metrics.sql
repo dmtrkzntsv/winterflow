@@ -5,6 +5,21 @@ INSERT INTO metric_samples (server_id, app_id, tier, bucket_start, samples, data
 VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT (server_id, app_id, tier, bucket_start) DO NOTHING;
 
+-- name: PutFullerMetricSample :execrows
+-- A row that stands for more samples than the stored one replaces it.
+INSERT INTO metric_samples (server_id, app_id, tier, bucket_start, samples, data)
+VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT (server_id, app_id, tier, bucket_start) DO UPDATE
+SET samples = excluded.samples,
+    data = excluded.data
+WHERE excluded.samples > metric_samples.samples;
+
+-- LockAppsForSamples is the apps, the missing ones too, whose samples can be
+-- stored. SQLite has no row locks.
+-- name: LockAppsForSamples :many
+SELECT app_id FROM apps WHERE server_id = ?
+ORDER BY app_id ASC;
+
 -- The two series leave out an app its agent no longer reports
 -- (apps.missing_since); its samples are kept.
 
@@ -28,6 +43,12 @@ ORDER BY metric_samples.app_id ASC, bucket_start ASC;
 SELECT * FROM metric_samples
 WHERE tier = sqlc.arg(tier) AND bucket_start >= sqlc.arg(from_time) AND bucket_start < sqlc.arg(to_time)
 ORDER BY server_id ASC, app_id ASC, bucket_start ASC;
+
+-- name: ListServerMetricSamplesInRange :many
+SELECT * FROM metric_samples
+WHERE server_id = sqlc.arg(server_id) AND tier = sqlc.arg(tier)
+  AND bucket_start >= sqlc.arg(from_time) AND bucket_start < sqlc.arg(to_time)
+ORDER BY app_id ASC, bucket_start ASC;
 
 -- name: DeleteMetricSamplesBefore :execrows
 DELETE FROM metric_samples WHERE tier = ? AND bucket_start < ?;

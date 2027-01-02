@@ -9,8 +9,9 @@ import (
 
 // MetricRepository stores monitoring samples (metric_samples): tier-1 rows
 // written once a minute per server and app, rolled up into coarser tiers and
-// pruned per tier. Every write is insert-or-ignore on (server, app, tier,
-// bucket), so replays and several API replicas are harmless.
+// pruned per tier. A write never changes a stored (server, app, tier, bucket),
+// but for ImportSamples and Rebuild, which replace a coarser row by one of
+// more samples: replays and several API replicas are harmless.
 type MetricRepository interface {
 	// InsertSample writes one tier-1 row for the server (app "") and one per
 	// app in apps, in one transaction, at at truncated to the minute. Apps
@@ -24,6 +25,16 @@ type MetricRepository interface {
 	// Rollup builds every closed, missing bucket of each coarser tier from
 	// the tier below and reports how many rows it wrote.
 	Rollup(ctx context.Context, now time.Time) (int, error)
+	// ImportSamples stores rows a server kept while they did not arrive: a
+	// minute that is missing, a coarser row that is missing or has fewer
+	// samples. Rows that can't be right (metrics.ImportRow.Check) are left
+	// out and logged. It answers the apps the server does not have here,
+	// whose rows are not stored.
+	ImportSamples(ctx context.Context, serverID string, rows []metrics.ImportRow) (unknownApps []string, err error)
+	// Rebuild builds one server's closed coarser buckets since since (the one
+	// it is in included) from the finer rows again, replaces those with fewer
+	// samples, and reports how many rows it wrote.
+	Rebuild(ctx context.Context, serverID string, since, now time.Time) (int, error)
 	// Prune deletes rows past their tier's retention and reports how many.
 	Prune(ctx context.Context, now time.Time) (int64, error)
 	// Tier1Range returns every target's tier-1 rows in [from, to), ordered

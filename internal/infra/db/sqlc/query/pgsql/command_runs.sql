@@ -15,9 +15,10 @@ SELECT app_id FROM apps WHERE app_id = $1 AND server_id = $2
 FOR UPDATE;
 
 -- name: UpsertCommandRun :exec
--- A later start replaces the row; the same start is overwritten by an
--- ended record, and by a live one only while the row is live; an earlier
--- start changes nothing.
+-- A later start replaces the row; an earlier one changes nothing. At the same
+-- start a live row takes any record and an ended one only an ended record;
+-- of two ends, one that was seen is never replaced by lost, which is only
+-- concluded.
 INSERT INTO command_runs (
     server_id, app_id, run_id, command, service, argv, argv_truncated, run_user, workdir, variables,
     status, exit_code, started_at, ended_at, timeout_seconds, output_bytes, truncated, output_lost,
@@ -44,7 +45,9 @@ SET command = EXCLUDED.command,
     started_by_user = EXCLUDED.started_by_user
 WHERE EXCLUDED.started_at > command_runs.started_at
    OR (EXCLUDED.started_at = command_runs.started_at
-       AND (EXCLUDED.ended_at IS NOT NULL OR command_runs.ended_at IS NULL));
+       AND (command_runs.ended_at IS NULL
+            OR (EXCLUDED.ended_at IS NOT NULL
+                AND (EXCLUDED.status <> 'lost' OR command_runs.status = 'lost'))));
 
 -- name: ListLiveCommandRunKeys :many
 SELECT app_id, run_id, started_at FROM command_runs

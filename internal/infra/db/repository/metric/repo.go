@@ -27,6 +27,9 @@ type (
 	appsParams   = sqlitegen.ListServerAppMetricSamplesParams
 	pruneParams  = sqlitegen.DeleteMetricSamplesBeforeParams
 	rangeParams  = sqlitegen.ListMetricSamplesInRangeParams
+	fullerParams = sqlitegen.PutFullerMetricSampleParams
+
+	serverRangeParams = sqlitegen.ListServerMetricSamplesInRangeParams
 )
 
 type querier interface {
@@ -36,6 +39,10 @@ type querier interface {
 	DeleteMetricSamplesBefore(ctx context.Context, db backend.DBTX, p pruneParams) (int64, error)
 	ListMetricSamplesInRange(ctx context.Context, db backend.DBTX, p rangeParams) ([]sampleRow, error)
 	ListAppIDsByServer(ctx context.Context, db backend.DBTX, serverID string) ([]string, error)
+	PutFullerMetricSample(ctx context.Context, db backend.DBTX, p fullerParams) (int64, error)
+	ListServerMetricSamplesInRange(ctx context.Context, db backend.DBTX, p serverRangeParams) ([]sampleRow, error)
+	LockServerForRuns(ctx context.Context, db backend.DBTX, serverID string) (string, error)
+	LockAppsForSamples(ctx context.Context, db backend.DBTX, serverID string) ([]string, error)
 }
 
 // Repo is the metric_samples repository.
@@ -43,6 +50,8 @@ type Repo struct {
 	tx  *backend.TxManager
 	q   querier
 	log *logger.Logger
+	// now is what imported rows are checked against.
+	now func() time.Time
 }
 
 var _ port.MetricRepository = (*Repo)(nil)
@@ -51,9 +60,9 @@ var _ port.MetricRepository = (*Repo)(nil)
 func New(tx *backend.TxManager, driver string, log *logger.Logger) (*Repo, error) {
 	switch driver {
 	case backend.SQLite:
-		return &Repo{tx: tx, q: sqliteQuerier{}, log: log}, nil
+		return &Repo{tx: tx, q: sqliteQuerier{}, log: log, now: time.Now}, nil
 	case backend.Postgres:
-		return &Repo{tx: tx, q: pgsqlQuerier{}, log: log}, nil
+		return &Repo{tx: tx, q: pgsqlQuerier{}, log: log, now: time.Now}, nil
 	}
 	return nil, fmt.Errorf("metric repository: unknown database driver %q", driver)
 }

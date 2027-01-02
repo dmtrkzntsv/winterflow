@@ -14,6 +14,10 @@ type Querier interface {
 	// AcquireCloudflareLease sets next_at too: a bump during the pass sets it
 	// back to NULL, which is how the pass's end sees it.
 	AcquireCloudflareLease(ctx context.Context, arg AcquireCloudflareLeaseParams) error
+	// The times never go back, whichever process writes last. Nothing is stored
+	// for a server that is gone.
+	AdvanceMetricsSync(ctx context.Context, arg AdvanceMetricsSyncParams) error
+	AdvanceRunsSync(ctx context.Context, arg AdvanceRunsSyncParams) error
 	// ArchiveAlertEvents archives an org's active events up to (up_to,
 	// up_to_id) in the history's order, of one server when server_id is set and
 	// of one kind when kind is; like the history, it leaves out the events of an
@@ -233,6 +237,8 @@ type Querier interface {
 	GetSecretRequest(ctx context.Context, arg GetSecretRequestParams) (SecretRequest, error)
 	GetSecretRequestByTokenHash(ctx context.Context, tokenHash string) (SecretRequest, error)
 	GetServerFeature(ctx context.Context, arg GetServerFeatureParams) (bool, error)
+	// server_history_sync: how far each server's history is complete here.
+	GetServerHistorySync(ctx context.Context, serverID string) (GetServerHistorySyncRow, error)
 	// The hub the server was assigned to (NULL: none; no row: no server).
 	GetServerHub(ctx context.Context, serverID string) (*string, error)
 	GetServerIndexRev(ctx context.Context, serverID string) (ServerIndexRev, error)
@@ -401,6 +407,7 @@ type Querier interface {
 	ListServerCloudflareHostnames(ctx context.Context, serverID string) ([]CloudflareHostname, error)
 	// The server_domains index (mirrors each agent's domain registrations).
 	ListServerDomains(ctx context.Context, serverID string) ([]ServerDomain, error)
+	ListServerMetricSamplesInRange(ctx context.Context, arg ListServerMetricSamplesInRangeParams) ([]MetricSample, error)
 	ListServerProblems(ctx context.Context, serverID string) ([]ServerProblem, error)
 	// The stored settings of the servers of the user's organizations.
 	ListServerSettingsByUser(ctx context.Context, userID string) ([]ListServerSettingsByUserRow, error)
@@ -433,6 +440,9 @@ type Querier interface {
 	// the pruning) of one app. SQLite has no row locks (its writers are
 	// serialized), so this is a plain SELECT; Postgres adds FOR UPDATE.
 	LockAppOnServer(ctx context.Context, arg LockAppOnServerParams) (string, error)
+	// LockAppsForSamples is the apps, the missing ones too, whose samples can be
+	// stored. SQLite has no row locks.
+	LockAppsForSamples(ctx context.Context, serverID string) ([]string, error)
 	// LockCloudflareConnection keeps the connection from changing until the end
 	// of the transaction.
 	LockCloudflareConnection(ctx context.Context, orgID string) (CloudflareConnection, error)
@@ -520,6 +530,8 @@ type Querier interface {
 	PruneSecretRequests(ctx context.Context, endedAt *types.DateTime) (int64, error)
 	PurgeExpiredOAuthCodes(ctx context.Context, expiresAt types.DateTime) error
 	PurgeUnusedOAuthClients(ctx context.Context, createdAt types.DateTime) (int64, error)
+	// A row that stands for more samples than the stored one replaces it.
+	PutFullerMetricSample(ctx context.Context, arg PutFullerMetricSampleParams) (int64, error)
 	// Lifts vars_revision past an agent-reported revision the API never issued
 	// (the API database was restored); never lowers it.
 	RaiseServerVarsRevision(ctx context.Context, arg RaiseServerVarsRevisionParams) error
@@ -566,6 +578,7 @@ type Querier interface {
 	RekeyServerCapabilitiesServer(ctx context.Context, arg RekeyServerCapabilitiesServerParams) error
 	RekeyServerDomainsServer(ctx context.Context, arg RekeyServerDomainsServerParams) error
 	RekeyServerFeaturesServer(ctx context.Context, arg RekeyServerFeaturesServerParams) error
+	RekeyServerHistorySyncServer(ctx context.Context, arg RekeyServerHistorySyncServerParams) error
 	RekeyServerIndexRevsServer(ctx context.Context, arg RekeyServerIndexRevsServerParams) error
 	RekeyServerProblemsServer(ctx context.Context, arg RekeyServerProblemsServerParams) error
 	RekeyServerSettingsServer(ctx context.Context, arg RekeyServerSettingsServerParams) error
@@ -679,9 +692,10 @@ type Querier interface {
 	UpsertApp(ctx context.Context, arg UpsertAppParams) (int64, error)
 	UpsertCapability(ctx context.Context, arg UpsertCapabilityParams) error
 	UpsertCloudflareConnection(ctx context.Context, arg UpsertCloudflareConnectionParams) error
-	// A later start replaces the row; the same start is overwritten by an
-	// ended record, and by a live one only while the row is live; an earlier
-	// start changes nothing.
+	// A later start replaces the row; an earlier one changes nothing. At the same
+	// start a live row takes any record and an ended one only an ended record;
+	// of two ends, one that was seen is never replaced by lost, which is only
+	// concluded.
 	UpsertCommandRun(ctx context.Context, arg UpsertCommandRunParams) error
 	UpsertFeature(ctx context.Context, arg UpsertFeatureParams) error
 	UpsertServerDomain(ctx context.Context, arg UpsertServerDomainParams) error

@@ -184,6 +184,58 @@ func TestUpsertRuns(t *testing.T) {
 	}
 }
 
+// Lost is only concluded: an end that was seen stays, whichever record comes
+// first and whether the run was known live before.
+func TestLostNeverReplacesASeenEnd(t *testing.T) {
+	const id = "run-r001"
+	lost := ended(appA, id, t0, command.RunLost)
+	lost.ExitCode = nil
+	// What was stored before the two ends: nothing (a run of the history), or
+	// the run while it was live.
+	for name, before := range map[string][]command.Run{"historical": nil, "live": {live(appA, id, t0)}} {
+		for _, seen := range []command.RunStatus{command.RunExited, command.RunStopped, command.RunTimedOut} {
+			for order, records := range map[string][]command.Run{
+				"lost last":  {ended(appA, id, t0, seen), lost},
+				"lost first": {lost, ended(appA, id, t0, seen)},
+			} {
+				t.Run(name+" "+string(seen)+" "+order, func(t *testing.T) {
+					r, _ := open(t)
+					for _, run := range append(append([]command.Run{}, before...), records...) {
+						upsert(t, r, srv1, run)
+					}
+					if got, ok := one(t, r, appA, id); !ok || got.Status != seen || got.ExitCode == nil {
+						t.Fatalf("stored %+v, want %s", got.Run, seen)
+					}
+				})
+			}
+		}
+	}
+	t.Run("lost by the API's own conclusion", func(t *testing.T) {
+		r, _ := open(t)
+		upsert(t, r, srv1, live(appA, id, t0))
+		key := []command.RunKey{{AppID: appA, RunID: id, StartedAt: t0}}
+		for _, want := range []command.RunStatus{command.RunLost, command.RunExited, command.RunExited} {
+			if want == command.RunExited {
+				upsert(t, r, srv1, ended(appA, id, t0, want))
+			}
+			if err := r.MarkLost(dbtest.Ctx(t), srv1, key, t0.Add(time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := one(t, r, appA, id); got.Status != want || (want == command.RunExited && got.Error != "") {
+				t.Fatalf("stored %+v, want %s", got.Run, want)
+			}
+		}
+	})
+	t.Run("a later start is another run", func(t *testing.T) {
+		r, _ := open(t)
+		upsert(t, r, srv1, ended(appA, id, t0, command.RunExited))
+		upsert(t, r, srv1, ended(appA, id, t0.Add(time.Minute), command.RunLost))
+		if got, _ := one(t, r, appA, id); got.Status != command.RunLost {
+			t.Fatalf("stored %+v, want the later run", got.Run)
+		}
+	})
+}
+
 // A record an agent already holds with a NUL byte is stored cleaned (Postgres
 // refuses the byte, which would fail the whole page), its long user and
 // workdir cut; one with a run id or status no agent makes is dropped. Neither

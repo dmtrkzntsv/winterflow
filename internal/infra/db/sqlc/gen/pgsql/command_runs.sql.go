@@ -422,7 +422,9 @@ SET command = EXCLUDED.command,
     started_by_user = EXCLUDED.started_by_user
 WHERE EXCLUDED.started_at > command_runs.started_at
    OR (EXCLUDED.started_at = command_runs.started_at
-       AND (EXCLUDED.ended_at IS NOT NULL OR command_runs.ended_at IS NULL))
+       AND (command_runs.ended_at IS NULL
+            OR (EXCLUDED.ended_at IS NOT NULL
+                AND (EXCLUDED.status <> 'lost' OR command_runs.status = 'lost'))))
 `
 
 type UpsertCommandRunParams struct {
@@ -449,9 +451,10 @@ type UpsertCommandRunParams struct {
 	StartedByUser  string
 }
 
-// A later start replaces the row; the same start is overwritten by an
-// ended record, and by a live one only while the row is live; an earlier
-// start changes nothing.
+// A later start replaces the row; an earlier one changes nothing. At the same
+// start a live row takes any record and an ended one only an ended record;
+// of two ends, one that was seen is never replaced by lost, which is only
+// concluded.
 func (q *Queries) UpsertCommandRun(ctx context.Context, arg UpsertCommandRunParams) error {
 	_, err := q.db.ExecContext(ctx, upsertCommandRun,
 		arg.ServerID,

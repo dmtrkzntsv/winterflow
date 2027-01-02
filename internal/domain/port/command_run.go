@@ -32,7 +32,8 @@ type CommandRunFilter struct {
 // app id, the run id and the start time, compared in Unix milliseconds.
 type CommandRunRepository interface {
 	// UpsertRuns applies agent records of one server; unknownApp reports
-	// that a record was dropped because the server has no such app.
+	// that a record was dropped because the server has no such app. An end
+	// that was seen is never replaced by lost; the reverse replaces.
 	UpsertRuns(ctx context.Context, serverID string, runs []command.Run) (unknownApp bool, err error)
 	// LiveRuns lists the server's runs stored as live.
 	LiveRuns(ctx context.Context, serverID string) ([]command.RunKey, error)

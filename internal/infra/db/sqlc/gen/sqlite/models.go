@@ -424,6 +424,12 @@ type ServerFeature struct {
 	IsEnabled bool
 }
 
+type ServerHistorySync struct {
+	ServerID        string
+	MetricsSyncedAt *int64
+	RunsSyncedAt    *int64
+}
+
 type ServerIndexRev struct {
 	ServerID string
 	Epoch    int64

@@ -80,6 +80,23 @@ type SharedVariableSave struct {
 	Bump               []string
 }
 
+// SharedVariableImport makes a server's variables, those of its org and its
+// own, what its agent has: one atomic write.
+type SharedVariableImport struct {
+	ServerID string
+	Delete   []string // ids; they go first, so that one of Save may take the name
+	Save     []SharedVariableImported
+	Revision int64 // vars_revision is at least this afterwards
+}
+
+// SharedVariableImported is one variable and this server's ciphertext of it, ""
+// for none. The copies of other servers stay.
+type SharedVariableImported struct {
+	Variable   SharedVariable
+	Create     bool
+	Ciphertext string
+}
+
 // ServerKey is one org server's ECIES public key; PublicKey is "" for a
 // server that has never reported one (pending).
 type ServerKey struct {

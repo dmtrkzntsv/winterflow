@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"winterflow/internal/domain/dto"
 	"winterflow/internal/domain/model"
@@ -64,6 +65,7 @@ type querier interface {
 	GetOrganization(ctx context.Context, db backend.DBTX, organizationID string) (organizationRow, error)
 	UpdateOrganization(ctx context.Context, db backend.DBTX, p updateOrgParams) (int64, error)
 	InsertOrganizationUser(ctx context.Context, db backend.DBTX, p membershipParams) error
+	GetServerOrganizationID(ctx context.Context, db backend.DBTX, serverID string) (string, error)
 	GetPrimaryOrganizationID(ctx context.Context, db backend.DBTX, userID string) (string, error)
 	LockOrganizationMember(ctx context.Context, db backend.DBTX, p memberKeyParams) (string, error)
 	IsOrganizationMember(ctx context.Context, db backend.DBTX, p isMemberParams) (bool, error)
@@ -75,6 +77,23 @@ type Repo struct {
 	tx  *backend.TxManager
 	q   querier
 	log *logger.Logger
+	// making wraps the transactions that can make an instance's first account;
+	// nil for none.
+	making func(ctx context.Context, create func() error) error
+}
+
+// OnNewAccount has f run every transaction that can make the instance's first
+// account: a registration with a password or with a sign-in provider. f
+// answers create's error, or its own without calling it. Call it before the
+// repository is used.
+func (r *Repo) OnNewAccount(f func(ctx context.Context, create func() error) error) { r.making = f }
+
+func (r *Repo) createAccount(ctx context.Context, fn func(ctx context.Context) error) error {
+	create := func() error { return r.tx.WithTx(ctx, fn) }
+	if r.making == nil {
+		return create()
+	}
+	return r.making(ctx, create)
 }
 
 var _ port.UserRepository = (*Repo)(nil)
@@ -198,6 +217,19 @@ func (r *Repo) PrimaryOrganizationID(ctx context.Context, userID string) (string
 	return id, nil
 }
 
+// JoinOrganizationOf makes the organization that has the server the one that
+// counts as the user's.
+func (r *Repo) JoinOrganizationOf(ctx context.Context, userID, serverID string) error {
+	db := r.tx.Querier(ctx)
+	orgID, err := r.q.GetServerOrganizationID(ctx, db, serverID)
+	if err != nil {
+		return err
+	}
+	// The oldest membership is the one that counts.
+	return r.q.InsertOrganizationUser(ctx, db, membershipParams{
+		OrganizationID: orgID, UserID: userID, Role: model.RoleOwner.Value(), CreatedAt: types.DateTime(time.Unix(0, 0).UTC())})
+}
+
 // --- local credentials & org membership -------------------------------------
 
 // localProvider is the connected-account provider of email+password accounts.
@@ -288,7 +320,7 @@ func (r *Repo) BootstrapLocalAdmin(ctx context.Context, name, email, pw string) 
 	}
 	orgID := util.GenerateID()
 	user := newUser(name)
-	err = r.tx.WithTx(ctx, func(ctx context.Context) error {
+	err = r.createAccount(ctx, func(ctx context.Context) error {
 		if err := r.beginCreate(ctx, ""); err != nil {
 			return err
 		}
@@ -524,7 +556,7 @@ func (r *Repo) RegisterLocalUser(ctx context.Context, name, email, pw string) (m
 	}
 	orgID := util.GenerateID()
 	user := newUser(name)
-	err = r.tx.WithTx(ctx, func(ctx context.Context) error {
+	err = r.createAccount(ctx, func(ctx context.Context) error {
 		if err := r.beginCreate(ctx, email); err != nil {
 			return err
 		}
@@ -549,7 +581,7 @@ func (r *Repo) RegisterLocalUser(ctx context.Context, name, email, pw string) (m
 func (r *Repo) CreateProviderUser(ctx context.Context, name string, id model.Identity, firstOnly bool) (model.User, error) {
 	orgID := util.GenerateID()
 	user := newUser(name)
-	err := r.tx.WithTx(ctx, func(ctx context.Context) error {
+	err := r.createAccount(ctx, func(ctx context.Context) error {
 		if err := r.beginCreate(ctx, id.Email); err != nil {
 			return err
 		}

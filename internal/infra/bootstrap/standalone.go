@@ -7,7 +7,6 @@ import (
 	appagent "winterflow/internal/app/agent"
 	agentruntime "winterflow/internal/app/agent/runtime"
 	agentsrv "winterflow/internal/infra/agent/service"
-	"winterflow/internal/infra/db"
 	serverrepo "winterflow/internal/infra/db/repository/server"
 	"winterflow/internal/infra/transport/bus"
 	membus "winterflow/internal/infra/transport/mem/bus"
@@ -29,16 +28,20 @@ func BootstrapStandalone(ctx context.Context, log *logger.Logger, cfg *config.Se
 	if err := cfg.ValidateDatabaseURL(); err != nil {
 		log.Fatalf("invalid configuration: %v", err)
 	}
-	dbconn, err := db.Open(log, cfg.GetDbURL())
+	dbconn, owner, err := openStandaloneDB(ctx, log, cfg)
 	if err != nil {
-		log.Fatalf("failed to open database: %v", err)
+		log.Fatalf("The database can't be used, so Winterflow doesn't start: %v", err)
 	}
 
 	// Identical core wiring to the distributed API; Redis is replaced by an
 	// in-memory bus. No hub registry: every command goes to the plain request
 	// queue the in-process bridge drains (hubs.SingleQueue).
 	b := membus.NewBus(log)
-	deps, serverRepo := WireCore(ctx, b, dbconn, cfg, log)
+	deps, serverRepo := WireCore(ctx, b, dbconn, cfg, log, func(o *coreOptions) { o.onNewAccount = owner.making })
+	if path := cfg.DatabasePath(); path != "" {
+		deps.Database = &Database{Conn: dbconn, Path: path}
+		startDailyCopy(ctx, cfg, deps.Database, log)
+	}
 
 	// One sink for every embedded-agent event (status, reload outcomes,
 	// command runs):

@@ -7,11 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"winterflow/internal/domain/dto"
@@ -19,10 +17,10 @@ import (
 	"winterflow/internal/domain/port"
 	"winterflow/internal/domain/usecase/sharedvars"
 	"winterflow/internal/infra/db"
+	"winterflow/internal/infra/db/localdb"
 	"winterflow/internal/infra/db/repository/identity"
 	serverrepo "winterflow/internal/infra/db/repository/server"
 	userrepo "winterflow/internal/infra/db/repository/user"
-	"winterflow/internal/infra/db/sqlite"
 	"winterflow/internal/infra/recoverykeys"
 	"winterflow/internal/infra/transport/bus"
 	"winterflow/pkg/cert"
@@ -34,12 +32,9 @@ import (
 )
 
 const (
-	// ConsoleDBFile is the local UI's database in the agent's data folder: an
-	// index of the agent's files, sessions and metric samples. Without it
-	// nothing but those is lost.
+	// ConsoleDBFile, in the agent's data folder, was the local UI's own database
+	// in older releases. It is adopted once as the server's.
 	ConsoleDBFile = "console.sqlite"
-	// brokenDBFile is what a corrupt one is renamed to.
-	brokenDBFile = ConsoleDBFile + ".broken"
 
 	// consoleUserName is the one account of a connected server's local UI:
 	// whoever signs in with a recovery key.
@@ -111,10 +106,11 @@ func BootstrapConsole(ctx context.Context, b bus.Bus, in ConsoleInput) (*Deps, e
 	if in.ServerID == "" {
 		return nil, errors.New("the server's id is not known")
 	}
-	conn, userID, err := openConsoleDB(ctx, in)
+	database, userID, err := openConsoleDB(ctx, in)
 	if err != nil {
 		return nil, err
 	}
+	conn := database.Conn
 	ctx, cancel := context.WithCancel(ctx)
 	deps, _, err := wireCore(ctx, b, conn, in.Cfg, in.Log, WithoutCloudOwned())
 	if err != nil {
@@ -128,102 +124,29 @@ func BootstrapConsole(ctx context.Context, b bus.Bus, in ConsoleInput) (*Deps, e
 		defer close(closed)
 		cancel()
 		_ = conn.Shutdown()
+		// A query that is under way still has the file.
+		for end := time.Now().Add(consolePrepareTimeout); conn.SQL.Stats().OpenConnections > 0 && time.Now().Before(end); {
+			time.Sleep(10 * time.Millisecond)
+		}
 	})
 	sessions := &KeySessions{tokens: deps.Authn, keys: in.Keys, userID: userID, log: in.Log}
 	startHourlyMaintenance(ctx, in.Log, hourlyJob{name: "recovery keys: forget those whose sessions ended", run: sessions.Forget})
+	startDailyCopy(ctx, in.Cfg, database, in.Log)
+	deps.Database = database
 	hostname, _ := os.Hostname()
 	deps.Console = &Console{ServerID: in.ServerID, UserID: userID, Name: firstLabel(hostname), Keys: in.Keys, Command: in.Command, Sessions: sessions, Vars: in.Vars, CloudState: in.CloudState, Closed: closed,
 		Reconnected: func() bool { return in.SameConnection != nil && !in.SameConnection() }}
 	return deps, nil
 }
 
-// setAside are the databases renamed since the process started. Each is at
-// most once, so a disk that spoils every file does not end in a loop.
-var setAside sync.Map
-
-// openConsoleDB opens the local UI's database, with its account and this
-// server in it, and makes it where it is missing. One of another server id is
-// removed first: the server was enrolled again, maybe by somebody else, and
-// neither its sessions nor its history are theirs.
-func openConsoleDB(ctx context.Context, in ConsoleInput) (*db.DB, string, error) {
-	path := filepath.Join(in.Cfg.GetAgentDataDir(), ConsoleDBFile)
-	conn, userID, err := prepareConsoleDB(ctx, path, in)
-	if errors.Is(err, errOtherServer) {
-		in.Log.Info("The local UI's database is another server id's, so a new one is made.", "file", path)
-		if err := moveDB(path, ""); err != nil {
-			return nil, "", err
-		}
-		conn, userID, err = prepareConsoleDB(ctx, path, in)
-	}
-	if !sqlite.Corrupt(err) {
-		return conn, userID, err
-	}
-	if _, again := setAside.LoadOrStore(path, true); again {
-		return nil, "", err
-	}
-	broken := filepath.Join(filepath.Dir(path), brokenDBFile)
-	in.Log.Warn("The local UI's database is damaged. It is set aside and a new one is made, so everybody has to sign in again.", "set_aside_as", broken, "error", err)
-	if err := moveDB(path, broken); err != nil {
-		return nil, "", err
-	}
-	return prepareConsoleDB(ctx, path, in)
-}
-
-// moveDB renames the database at path, with the files SQLite keeps beside it,
-// to another name, or removes it when that is "". The database itself goes
-// last, so that a crash in between leaves something to do this with again.
-func moveDB(path, to string) error {
-	for _, suffix := range []string{"-shm", "-wal", ""} {
-		var err error
-		if to == "" {
-			err = os.Remove(path + suffix)
-		} else if err = os.Rename(path+suffix, to+suffix); errors.Is(err, fs.ErrNotExist) {
-			err = os.Remove(to + suffix) // an earlier one's does not belong to this
-		}
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-	}
-	return nil
-}
-
-// RemoveConsoleDB removes the local UI's database, and one that was set aside,
-// from the agent's data folder: what it knows of is the earlier owner's. A
-// process that still has it open goes on with a file that has no name any more.
-func RemoveConsoleDB(dataDir string) error {
-	for _, name := range []string{ConsoleDBFile, brokenDBFile} {
-		if err := moveDB(filepath.Join(dataDir, name), ""); err != nil {
-			return err
-		}
-	}
-	fsutil.SyncDir(dataDir)
-	return nil
-}
-
-// errOtherServer: the database belongs to another server id.
-var errOtherServer = errors.New("the database belongs to another server")
-
-// prepareConsoleDB opens the database at path and adds the account and the
-// server where they are missing, in one transaction. So nothing that could be
-// claimed is ever in it, whenever the process ends.
-func prepareConsoleDB(ctx context.Context, path string, in ConsoleInput) (_ *db.DB, userID string, err error) {
-	// Made here first, for its mode: it holds sessions and plain values, and
-	// SQLite gives the files beside it the same one. One that is there may be
-	// SQLite's own, readable for all: a process whose database was removed
-	// makes it again with its next connection.
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, "", err
-	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, "", err
-	}
-	err = f.Chmod(0o600)
-	_ = f.Close()
-	if err != nil {
-		return nil, "", err
-	}
-	conn, err := db.Open(in.Log, sqlite.Scheme+path, sqlite.Hardy)
+// openConsoleDB opens the server's database, with the local UI's account and
+// this server in it, and makes it where it is missing. What it holds of an
+// earlier id of this server, which was connected again, moves to the new one.
+func openConsoleDB(ctx context.Context, in ConsoleInput) (_ *Database, userID string, err error) {
+	path := in.Cfg.DatabasePath()
+	conn, err := localdb.Open(ctx, path, localdb.Options{
+		Log: in.Log, AdoptFrom: filepath.Join(in.Cfg.GetAgentDataDir(), ConsoleDBFile), ServerID: in.ServerID, AutoRestore: true,
+	})
 	if err != nil {
 		return nil, "", err
 	}
@@ -232,23 +155,35 @@ func prepareConsoleDB(ctx context.Context, path string, in ConsoleInput) (_ *db.
 			_ = conn.Shutdown()
 		}
 	}()
-	ctx, cancel := context.WithTimeout(ctx, consolePrepareTimeout)
-	defer cancel()
+	if userID, err = prepareConsoleDB(ctx, conn, in); err != nil {
+		return nil, "", fmt.Errorf("prepare the database: %w", err)
+	}
+	return &Database{Conn: conn, Path: path}, userID, nil
+}
+
+// prepareConsoleDB adds the account and the server where they are missing, in
+// one transaction. So nothing that could be claimed is ever in it, whenever the
+// process ends. Nothing of the server's traffic may run yet.
+func prepareConsoleDB(ctx context.Context, conn *db.DB, in ConsoleInput) (userID string, err error) {
 	servers, err := serverrepo.New(conn.Tx, conn.Driver, in.Log)
 	if err != nil {
-		return nil, "", err
+		return "", err
 	}
 	users, err := userrepo.New(conn.Tx, conn.Driver, in.Log)
 	if err != nil {
-		return nil, "", err
+		return "", err
 	}
-	id, claimed, err := servers.FirstServerID(ctx)
+	known, err := serverExists(servers)(ctx, in.ServerID)
 	if err != nil {
-		return nil, "", err
+		return "", err
 	}
-	if claimed && id != in.ServerID {
-		return nil, "", errOtherServer
+	if !known {
+		if known, err = takeOver(ctx, conn, servers, in); err != nil {
+			return "", err
+		}
 	}
+	ctx, cancel := context.WithTimeout(ctx, consolePrepareTimeout)
+	defer cancel()
 	err = conn.Tx.WithTx(ctx, func(ctx context.Context) error {
 		if err := servers.ClearPendingRegistrations(ctx); err != nil {
 			return err
@@ -258,8 +193,12 @@ func prepareConsoleDB(ctx context.Context, path string, in ConsoleInput) (_ *db.
 			return err
 		}
 		userID = user.ID
-		if claimed {
-			return nil
+		if known {
+			// The server may be a former owner's of a standalone.
+			if owns, err := servers.UserOwnsServer(ctx, userID, in.ServerID); err != nil || owns {
+				return err
+			}
+			return users.JoinOrganizationOf(ctx, userID, in.ServerID)
 		}
 		orgID, err := users.PrimaryOrganizationID(ctx, userID)
 		if err != nil {
@@ -267,10 +206,25 @@ func prepareConsoleDB(ctx context.Context, path string, in ConsoleInput) (_ *db.
 		}
 		return registerConsoleServer(ctx, servers, orgID, in)
 	})
-	if err != nil {
-		return nil, "", fmt.Errorf("prepare the database: %w", err)
+	return userID, err
+}
+
+// takeOver moves what the database holds of the server's earlier id to its new
+// one, and answers whether there was one. Everybody is signed out.
+func takeOver(ctx context.Context, conn *db.DB, servers *serverrepo.Repo, in ConsoleInput) (bool, error) {
+	old, has, err := servers.FirstServerID(ctx)
+	if err != nil || !has {
+		return false, err
 	}
-	return conn, userID, nil
+	ids, err := identity.New(conn.Tx, conn.Driver)
+	if err != nil {
+		return false, err
+	}
+	if err := ids.RekeyServer(ctx, old, in.ServerID); err != nil {
+		return false, err
+	}
+	in.Log.Info("This server was connected again and has a new id. Its history was kept.", "old_id", old, "server_id", in.ServerID)
+	return true, nil
 }
 
 // registerConsoleServer adds the server to the organization. The code exists

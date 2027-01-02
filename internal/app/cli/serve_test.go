@@ -16,12 +16,17 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"winterflow/internal/infra/db"
+	"winterflow/internal/infra/db/dbtest"
+	userrepo "winterflow/internal/infra/db/repository/user"
 	"winterflow/internal/infra/db/sqlite"
+	"winterflow/internal/infra/serverstate"
 	"winterflow/pkg/config"
 	"winterflow/pkg/logger"
 )
@@ -109,7 +114,9 @@ func newServeEnv(t *testing.T, env map[string]string) serveEnv {
 }
 
 func (e serveEnv) database() string { return filepath.Join(e.dir, "winterflow.sqlite") }
-func (e serveEnv) console() string  { return filepath.Join(e.dir, "data", "console.sqlite") }
+
+// console is the local UI's database of an older release.
+func (e serveEnv) console() string { return filepath.Join(e.dir, "data", "console.sqlite") }
 
 // serveUntil runs the program until up answers true, stops it with SIGTERM as
 // systemd does, and answers its exit code.
@@ -192,9 +199,46 @@ func TestAnnouncesAreSpaced(t *testing.T) {
 	})
 }
 
-// TestPortZeroOpensNothing: with WEB_PORT=0 there is the agent alone, connected
-// or not: no database and no open port.
-func TestPortZeroOpensNothing(t *testing.T) {
+// recorded counts the rows of a table in the database at path, which may be
+// open.
+func recorded(t *testing.T, path, table string) (n int) {
+	t.Helper()
+	conn, done, err := sqlite.OpenReadOnly(context.Background(), sqlite.Scheme+path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0
+	}
+	if err != nil {
+		return 0 // being made
+	}
+	defer done()
+	_ = conn.QueryRow("SELECT count(*) FROM " + table).Scan(&n)
+	return n
+}
+
+// addOwner makes a database as a standalone with an account and a server leaves
+// it.
+func addOwner(t *testing.T, path string) {
+	t.Helper()
+	d, err := db.Open(dbtest.Log, sqlite.Scheme+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbtest.SeedServer(t, d, dbtest.ID(1), dbtest.ID(11))
+	r, err := userrepo.New(d.Tx, d.Driver, dbtest.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.BootstrapLocalAdmin(t.Context(), "Ann", "ann@example.com", "password-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// With WEB_PORT=0 nothing listens, connected or not, and the server's history is
+// recorded all the same: what the agent reports lands in the database.
+func TestPortZeroStillRecords(t *testing.T) {
 	connected := map[string]string{"CLOUD_CONNECTED": "true", "AGENT_ID": "srv-1"}
 	for name, tt := range map[string]struct {
 		program Program
@@ -208,10 +252,12 @@ func TestPortZeroOpensNothing(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newServeEnv(t, tt.env)
-			t.Setenv("WEB_PORT", "0")
+			if tt.env == nil {
+				addOwner(t, e.database())
+			}
 			before := listeners(t)
 			code := e.serveUntil(t, tt.program, tt.args, func() bool {
-				if !e.reports() {
+				if !e.reports() || recorded(t, e.database(), "server_capabilities") == 0 {
 					return false
 				}
 				if got := listeners(t); got != before {
@@ -222,12 +268,102 @@ func TestPortZeroOpensNothing(t *testing.T) {
 			if code != 0 {
 				t.Errorf("exit code %d, want 0", code)
 			}
-			for _, file := range []string{e.database(), e.console(), filepath.Join(e.dir, "certs", "console.key")} {
+			for _, file := range []string{e.console(), filepath.Join(e.dir, "certs", "console.key")} {
 				if _, err := os.Stat(file); !errors.Is(err, fs.ErrNotExist) {
 					t.Errorf("%s was made: %v", file, err)
 				}
 			}
 		})
+	}
+}
+
+// Two of them would write one database.
+func TestServeTwice(t *testing.T) {
+	e := newServeEnv(t, nil)
+	release, err := serverstate.Lock(filepath.Join(e.dir, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	logs := captureLog(t)
+	if code := Main(Winterflow, []string{"serve"}, io.Discard, io.Discard); code != 1 || !strings.Contains(logs(), "another process runs this server") {
+		t.Errorf("exit code %d:\n%s", code, logs())
+	}
+	if _, err := os.Stat(e.database()); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a database was made: %v", err)
+	}
+}
+
+// A start that read the settings just before connect changed them comes up
+// connected, with the standalone's database. Under systemd, which loaded the old
+// settings, it ends and is started again.
+func TestStartThatOverlapsConnect(t *testing.T) {
+	for name, tt := range map[string]struct{ settings, systemd bool }{
+		"the settings and hub.json": {true, false}, "hub.json alone": {false, false}, "systemd loaded the settings": {true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newServeEnv(t, nil)
+			path := filepath.Join(e.dir, "elsewhere.sqlite")
+			addOwner(t, path)
+			os.Unsetenv("DATABASE_URL")
+			content := "DATABASE_URL=sqlite://" + path + "\n"
+			write(t, systemEnvFile, content)
+			if tt.systemd {
+				asSystemdService(t)
+			}
+			beforeLock = func() {
+				if tt.settings {
+					write(t, systemEnvFile, content+"CLOUD_CONNECTED=true\n")
+				}
+				write(t, filepath.Join(e.dir, "data", "hub.json"), `{"host":"127.0.0.1","port":"1","server_id":"srv-1"}`)
+			}
+			t.Cleanup(func() { beforeLock = func() {} })
+			logs := captureLog(t)
+			if tt.systemd {
+				if code := Main(Winterflow, []string{"serve"}, io.Discard, io.Discard); code != 1 || !strings.Contains(logs(), "has to start again with its new settings") {
+					t.Errorf("exit code %d:\n%s", code, logs())
+				}
+				return
+			}
+			if code := e.serveUntil(t, Winterflow, []string{"serve"}, func() bool {
+				return e.reports() && strings.Contains(logs(), "history is still recorded")
+			}); code != 0 {
+				t.Errorf("exit code %d", code)
+			}
+			if recorded(t, path, "servers WHERE server_id = 'srv-1'") != 1 {
+				t.Error("the standalone's server was not taken over")
+			}
+			if second, _ := filepath.Glob(filepath.Join(e.dir, "data", "*.sqlite")); len(second) != 0 {
+				t.Errorf("another database: %v", second)
+			}
+		})
+	}
+}
+
+// A lock that can't be taken keeps the database closed, not the agent.
+func TestConnectedWithoutALock(t *testing.T) {
+	e := newConsoleEnv(t, nil)
+	var ok atomic.Bool
+	released := make(chan struct{})
+	e.ui.lock = func() (func(), error) {
+		if !ok.Load() {
+			return nil, errors.New("no permission")
+		}
+		return func() { close(released) }, nil
+	}
+	ctx, stop := context.WithCancel(e.ctx)
+	e.done = e.ui.start(ctx)
+	e.waitFor("the problem", func() bool { return strings.Contains(e.problem("console.running"), "no permission.") })
+	if _, err := os.Stat(e.database()); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the database was opened: %v", err)
+	}
+	ok.Store(true)
+	e.waitFor("the local UI", func() bool { return e.info().Enabled })
+	stop()
+	select {
+	case <-released:
+	case <-time.After(20 * time.Second):
+		t.Error("the lock was not let go")
 	}
 }
 
@@ -257,7 +393,7 @@ func listeners(t *testing.T) int {
 }
 
 // A connected server answers on its web port, whatever the program is called,
-// and never opens the database of the standalone it may have been.
+// with the database of the standalone it may have been.
 func TestServeConnected(t *testing.T) {
 	for name, tt := range map[string]struct {
 		program Program
@@ -294,11 +430,11 @@ func TestServeConnected(t *testing.T) {
 			if code != 0 {
 				t.Errorf("exit code %d, want 0", code)
 			}
-			if _, err := os.Stat(e.console()); err != nil {
-				t.Errorf("no local database: %v", err)
+			if _, err := os.Stat(e.database()); err != nil {
+				t.Errorf("no database: %v", err)
 			}
-			if _, err := os.Stat(e.database()); !errors.Is(err, fs.ErrNotExist) {
-				t.Errorf("DATABASE_URL was opened: %v", err)
+			if others, _ := filepath.Glob(filepath.Join(e.dir, "data", "*.sqlite")); len(others) != 0 {
+				t.Errorf("another database: %v", others)
 			}
 		})
 	}
@@ -313,7 +449,7 @@ func TestStopDoesNotWaitForTheConsole(t *testing.T) {
 	t.Cleanup(func() { consoleWait = old })
 	logs := captureLog(t)
 	// Held, it is waited for 5 s.
-	held, err := sqlite.Open(context.Background(), sqlite.Scheme+e.console(), sqlite.Hardy)
+	held, err := sqlite.Open(context.Background(), sqlite.Scheme+e.database(), sqlite.Hardy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +463,7 @@ func TestStopDoesNotWaitForTheConsole(t *testing.T) {
 			t.Skip("needs /proc")
 		}
 		for _, fd := range fds {
-			if link, _ := os.Readlink("/proc/self/fd/" + fd.Name()); link == e.console() {
+			if link, _ := os.Readlink("/proc/self/fd/" + fd.Name()); link == e.database() {
 				n++
 			}
 		}
@@ -351,7 +487,7 @@ func TestRunWithoutWebWarns(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runWithoutWeb(ctx, config.NewServerConfig("standalone"), &logger.Logger{Logger: slog.New(slog.NewTextHandler(logs, nil))})
+		runStandalone(ctx, config.NewServerConfig("standalone"), &logger.Logger{Logger: slog.New(slog.NewTextHandler(logs, nil))})
 	}()
 	for deadline := time.Now().Add(20 * time.Second); !e.reports() && time.Now().Before(deadline); {
 		time.Sleep(5 * time.Millisecond)

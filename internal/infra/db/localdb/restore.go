@@ -35,8 +35,9 @@ var errUnfit = errors.New("this copy can't be used")
 // no good; one that the disk can't read may be read another time.
 //
 // Once the prepared file has its name the restore is decided: a crash or an
-// error after that is made up for by the next Open.
-func Restore(ctx context.Context, path string, accept func(*sql.DB) error, clean func(*sql.DB) error) (CopyInfo, error) {
+// error after that is made up for by the next Open. The copy is then answered
+// with the error.
+func Restore(ctx context.Context, path string, accept func(CopyInfo, *sql.DB) error, clean func(*sql.DB) error) (CopyInfo, error) {
 	path, err := resolve(path)
 	if err != nil {
 		return CopyInfo{}, err
@@ -45,7 +46,7 @@ func Restore(ctx context.Context, path string, accept func(*sql.DB) error, clean
 	all, lookErr := copies(path)
 	var why []error
 	for _, c := range all {
-		file, err := prepare(ctx, path, c.Path, accept, clean)
+		file, err := prepare(ctx, path, c, accept, clean)
 		if errors.Is(err, errUnfit) || sqlite.Corrupt(err) {
 			err = fmt.Errorf("%s: %w", c.Path, err)
 			why = append(why, err)
@@ -63,7 +64,7 @@ func Restore(ctx context.Context, path string, accept func(*sql.DB) error, clean
 		}
 		did("prepared")
 		if err := syncDir(filepath.Dir(path)); err != nil {
-			return CopyInfo{}, err
+			return c, err
 		}
 		return c, finish(path)
 	}
@@ -85,7 +86,8 @@ func cantRead(err error) error {
 func prepared(path string) string { return path + ".restore" }
 
 // prepare writes what the copy becomes to a temporary file.
-func prepare(ctx context.Context, path, from string, accept, clean func(*sql.DB) error) (string, error) {
+func prepare(ctx context.Context, path string, c CopyInfo, accept func(CopyInfo, *sql.DB) error, clean func(*sql.DB) error) (string, error) {
+	from := c.Path
 	size, err := sizeOf(from)
 	if err == nil {
 		err = room(filepath.Dir(path), from, size)
@@ -110,7 +112,7 @@ func prepare(ctx context.Context, path, from string, accept, clean func(*sql.DB)
 		return "", fmt.Errorf("%w: it has no tables", errUnfit)
 	}
 	if accept != nil {
-		err := accept(src)
+		err := accept(c, src)
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}

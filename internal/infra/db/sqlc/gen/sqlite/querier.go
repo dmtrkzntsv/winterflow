@@ -247,6 +247,7 @@ type Querier interface {
 	// newest active one or, once the server left the cloud and none is active
 	// any more, its newest (no row: none).
 	GetServerLeaveCertificate(ctx context.Context, serverID string) (string, error)
+	GetServerOrganizationID(ctx context.Context, serverID string) (string, error)
 	GetServerSettings(ctx context.Context, serverID string) (ServerSetting, error)
 	GetServerSharedVariableByName(ctx context.Context, arg GetServerSharedVariableByNameParams) (SharedVariable, error)
 	GetServerVarsInfo(ctx context.Context, serverID string) (GetServerVarsInfoRow, error)

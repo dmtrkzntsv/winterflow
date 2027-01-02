@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"winterflow/internal/infra/appsfolder"
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/sqlite"
+	"winterflow/internal/infra/serverstate"
 	"winterflow/pkg/cert"
 	"winterflow/pkg/config"
 	"winterflow/pkg/fsutil"
@@ -33,6 +35,16 @@ func enrollAgent(args []string, stdout, stderr io.Writer) int {
 		return enroll.ExitError
 	}
 	cmd.Connected = true
+	warn := stderr
+	if cmd.NewOwner { // it must not delete what is in use
+		warn = nil
+	}
+	release, err := lockChange(cmd.DataDir, cmd.NewOwner, "stop it (sudo systemctl stop winterflow-agent, or your service's name)", warn)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return enroll.ExitError
+	}
+	defer release()
 	if own, _ := cert.SelfSigned(filepath.Join(cmd.CertDir, cert.AgentCertFile)); own { // an agent's comes from the control plane
 		fmt.Fprintf(stderr, "%s has the certificate of a standalone Winterflow. Connect that server with: winterflow connect\n", cmd.CertDir)
 		return enroll.ExitError
@@ -58,9 +70,11 @@ func connect(args []string, stdout, stderr io.Writer) int {
 		return enroll.ExitError
 	}
 	s, err := findSettings(cmd.EnvFile)
+	release := func() {}
 	if err == nil {
-		err = s.prepare(&cmd)
+		release, err = s.prepare(&cmd, stderr)
 	}
+	defer func() { release() }() // once the settings are written
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return enroll.ExitError
@@ -100,7 +114,9 @@ const (
 )
 
 // locations are the settings that say which server a settings file is about.
-var locations = []string{"AGENT_DATA_DIR", "HUB_CERT_DIR", "DATABASE_URL"}
+var locations = []string{"AGENT_DATA_DIR", "HUB_CERT_DIR", databaseName}
+
+const databaseName = "DATABASE_URL"
 
 // settings is the settings file of the server to connect.
 type settings struct {
@@ -110,6 +126,8 @@ type settings struct {
 	base string
 	raw  []byte
 	env  map[string]string
+	// database is the line for DATABASE_URL that the file needs, "" for none.
+	database string
 }
 
 // findSettings reads the settings file named, or else the one that is there.
@@ -186,65 +204,241 @@ func (s *settings) restart() string {
 	return "restart Winterflow"
 }
 
-// prepare gives cmd the folders in the settings, and refuses, before anything
-// is changed, a server that is in use, or may be, and settings that can't be
-// changed afterwards.
-func (s *settings) prepare(cmd *enroll.Command) error {
-	values, err := s.locations()
+// service is the name of the systemd service with these settings, "" when it
+// isn't known.
+func (s *settings) service() string {
+	if s.installed {
+		return "winterflow"
+	}
+	if own, _ := shipService(Winterflow); own != "" && samePath(s.path, own) {
+		return shellWord(filepath.Base(filepath.Dir(own)))
+	}
+	return ""
+}
+
+// stop is what ends the service, so that it lets go of its files.
+func (s *settings) stop() string {
+	if name := s.service(); name != "" {
+		return "stop the service (sudo systemctl stop " + name + ")"
+	}
+	return "stop it"
+}
+
+// start is what begins it again.
+func (s *settings) start() string {
+	if name := s.service(); name != "" {
+		return "start the service (sudo systemctl start " + name + ")"
+	}
+	return "start Winterflow"
+}
+
+// lockChange keeps other commands from connecting or disconnecting the server
+// with that data folder, and with alone also keeps it from being started, until
+// release. how says how it is stopped. On a filesystem without locks the second
+// is left to the user, whom warn tells it; nil refuses.
+func lockChange(dataDir string, alone bool, how string, warn io.Writer) (release func(), err error) {
+	change, err := serverstate.ChangeLock(dataDir)
+	if errors.Is(err, errors.ErrUnsupported) && warn != nil {
+		change, err = func() {}, nil
+	}
+	var changing serverstate.ErrChanging
+	if err != nil && !errors.As(err, &changing) {
+		err = fmt.Errorf("Whether this server is being connected or disconnected by another command can't be checked: %w.%s", err, sudoHint(err))
+	}
+	if err != nil || !alone {
+		return change, err
+	}
+	serve, err := serverstate.Lock(dataDir)
+	if errors.Is(err, errors.ErrUnsupported) && warn != nil {
+		fmt.Fprintf(warn, "Whether Winterflow is running can't be checked, since the disk of %s has no locks. If it is, %s now.\n", dataDir, how)
+		return change, nil
+	}
 	if err != nil {
-		return err
+		change()
+		return nil, stillRunning(err, how)
+	}
+	return func() { serve(); change() }, nil
+}
+
+func stillRunning(err error, how string) error {
+	var running serverstate.ErrRunning
+	if !errors.As(err, &running) {
+		return fmt.Errorf("Whether Winterflow is running on this server can't be checked: %w.%s", err, sudoHint(err))
+	}
+	process := ""
+	if running.PID != 0 {
+		process = fmt.Sprintf(" (process %d)", running.PID)
+	}
+	return fmt.Errorf("Winterflow is running on this server%s. First %s, then run this again.", process, how)
+}
+
+// prepare gives cmd the folders in the settings, and refuses, before anything
+// is changed, a server that is in use or running, or may be, and settings that
+// can't be changed afterwards. Until release, nobody else changes this server,
+// and one that was not connected can't be started.
+func (s *settings) prepare(cmd *enroll.Command, stderr io.Writer) (release func(), err error) {
+	release = func() {}
+	here, err := os.Getwd()
+	if err != nil {
+		return release, err
+	}
+	values := map[string]string{}
+	for _, name := range locations[:2] {
+		if s.env[name] == "" {
+			return release, s.unset(name)
+		}
+		if values[name], err = s.location(name, s.env[name], here); err != nil {
+			return release, err
+		}
+	}
+	if s.env[databaseName] != "" {
+		if values[databaseName], err = s.location(databaseName, s.env[databaseName], here); err != nil {
+			return release, err
+		}
 	}
 	if s.env["AGENT_ID"] != "" { // the program believes it before the certificate
-		return fmt.Errorf("AGENT_ID in %s gives this server an id, and connecting gives it a new one. Remove that line and run this again.", s.path)
+		return release, fmt.Errorf("AGENT_ID in %s gives this server an id, and connecting gives it a new one. Remove that line and run this again.", s.path)
 	}
 	for _, folder := range []struct {
 		flag, setting string
 		given         *string
 	}{{"--data-dir", "AGENT_DATA_DIR", &cmd.DataDir}, {"--cert-dir", "HUB_CERT_DIR", &cmd.CertDir}} {
 		if *folder.given != "" && !samePath(*folder.given, values[folder.setting]) {
-			return fmt.Errorf("%s is not the folder that %s names in %s. Leave it out, or name the settings file of the server you mean with --env-file.", folder.flag, folder.setting, s.path)
+			return release, fmt.Errorf("%s is not the folder that %s names in %s. Leave it out, or name the settings file of the server you mean with --env-file.", folder.flag, folder.setting, s.path)
 		}
 		*folder.given = values[folder.setting]
 	}
+	elsewhere := os.Getenv(databaseName)
 	s.apply(values)
-	isConnected, err := connected(Winterflow, config.NewServerConfig("standalone"))
-	used := false
-	if err == nil && !isConnected { // connected already, it may be connected again
-		used, err = inUse()
+	if s.env[databaseName] == "" {
+		_ = os.Unsetenv(databaseName)
 	}
+	unchecked := func(err error) error {
+		return fmt.Errorf("Whether this server is already in use can't be checked: %w.%s", err, sudoHint(err))
+	}
+	cmd.Connected, err = connected(Winterflow, config.NewServerConfig("standalone"))
+	if err != nil {
+		return release, unchecked(err)
+	}
+	if s.env[databaseName] == "" {
+		if err := s.findDatabase(cmd.Connected, here, elsewhere); err != nil {
+			return release, err
+		}
+	}
+	if !cmd.Connected { // connected already, it may be connected again
+		if pid, yes, err := serverstate.Running(cmd.DataDir); yes {
+			return release, stillRunning(serverstate.ErrRunning{PID: pid}, s.stop())
+		} else if err != nil && !errors.Is(err, errors.ErrUnsupported) {
+			return release, unchecked(err)
+		}
+		if err := s.checkUnused(); err != nil {
+			return release, err
+		}
+		// Nothing notices a Winterflow of an older release that runs, and the
+		// code may take minutes: somebody can have registered by then.
+		cmd.Before = func() error {
+			if err := s.checkUnused(); err != nil {
+				return err
+			}
+			if s.database == "" {
+				return nil
+			}
+			if err := fsutil.Rewrite(s.path, withLines([]string{s.database})); err != nil {
+				return fmt.Errorf("%s can't be changed to name this server's database: %w", s.path, err)
+			}
+			return nil
+		}
+	}
+	if cmd.NewOwner {
+		mode := "standalone"
+		if cmd.Connected {
+			mode = "connected"
+		}
+		if cmd.Database = config.NewServerConfig(mode).DatabasePath(); cmd.Database == "" {
+			return release, fmt.Errorf("DATABASE_URL in %s doesn't name a file, so --new-owner can't tell which database to remove.", s.path)
+		}
+	}
+	// A code can be claimed only once, so find out now.
+	lines := s.missing(cmd.URL)
+	if s.database != "" {
+		lines = append(lines, s.database)
+	}
+	if err := fsutil.CheckRewrite(s.path, withLines(lines)); err != nil {
+		return release, fmt.Errorf("%s has to say that this server is connected, but it can't be changed: %w.%s", s.path, err, sudoHint(err))
+	}
+	warn := stderr
+	if cmd.NewOwner {
+		warn = nil
+	}
+	held, err := lockChange(cmd.DataDir, !cmd.Connected || cmd.NewOwner, s.stop(), warn)
+	if err != nil {
+		return release, err
+	}
+	return held, nil
+}
+
+func (s *settings) unset(name string) error {
+	return fmt.Errorf("%s doesn't set %s, so which server it is about can't be told. Add a line %s=... with what the service uses, and run this again.", s.path, name, name)
+}
+
+// checkUnused refuses a server that has an app or an owner.
+func (s *settings) checkUnused() error {
+	used, err := inUse()
 	if err != nil {
 		return fmt.Errorf("Whether this server is already in use can't be checked: %w.%s", err, sudoHint(err))
 	}
 	if used {
 		return errors.New("Connecting a server that is already in use is not available yet.")
 	}
-	cmd.Connected = isConnected
-	// A code can be claimed only once, so find out now.
-	if err := fsutil.CheckRewrite(s.path, withLines(s.missing(cmd.URL))); err != nil {
-		return fmt.Errorf("%s has to say that this server is connected, but it can't be changed: %w.%s", s.path, err, sudoHint(err))
+	return nil
+}
+
+// findDatabase is for settings without DATABASE_URL, which here and elsewhere,
+// what the process has for it, say nothing about. A connected server has its
+// database in the data folder then, another one in the folder the service
+// works in. One that is there gets a line, so that the server goes on with it
+// once it is connected.
+func (s *settings) findDatabase(isConnected bool, here, elsewhere string) error {
+	url := config.NewServerConfig("connected").GetDbURL()
+	if !isConnected {
+		var ok bool
+		if url, ok = fullPath(sqlite.Scheme+config.DatabaseFile, s.base); !ok {
+			return s.unset(databaseName)
+		}
+	}
+	if !readAlike(s.raw, databaseName) && len(settingLines(s.raw, databaseName)) > 0 {
+		return s.unset(databaseName) // the service may read a value there
+	}
+	if elsewhere != "" {
+		if set, ok := fullPath(elsewhere, here); !ok || !samePath(set, url) {
+			return s.setApart(databaseName)
+		}
+	}
+	_ = os.Setenv(databaseName, url)
+	path := strings.TrimPrefix(url, sqlite.Scheme)
+	if isConnected {
+		return nil
+	}
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		if err := fsutil.Absent(path); err != nil {
+			return fmt.Errorf("This server's database can't be looked for: %w.%s", err, sudoHint(err))
+		}
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("This server's database can't be looked for: %w.%s", err, sudoHint(err))
+	}
+	s.database = databaseName + "=" + url
+	if !plainPath.MatchString(path) {
+		s.database = databaseName + "='" + url + "'"
+	}
+	if !readAlike([]byte(s.database), databaseName) || strings.ContainsAny(path, "\r\n") {
+		return fmt.Errorf("The path of this server's database, %q, can't be written into %s. Move this server's folder to a path of letters, digits and dashes.", path, s.path)
 	}
 	return nil
 }
 
-// locations are the values of the locations in the file, with full paths.
-// What the process itself has set must be the same: it may mean another server.
-func (s *settings) locations() (map[string]string, error) {
-	here, err := os.Getwd()
-	if err != nil {
-		return nil, err
-	}
-	values := map[string]string{}
-	for _, name := range locations {
-		value := s.env[name]
-		if value == "" {
-			return nil, fmt.Errorf("%s doesn't set %s, so which server it is about can't be told. Add a line %s=... with what the service uses, and run this again.", s.path, name, name)
-		}
-		if values[name], err = s.location(name, value, here); err != nil {
-			return nil, err
-		}
-	}
-	return values, nil
-}
+// plainPath is one that needs no quotes in an env file.
+var plainPath = regexp.MustCompile(`^[A-Za-z0-9/._+@-]+$`)
 
 // location is the full path of one location, which the service has as value,
 // from the file or as its default. here is the folder this runs in.
@@ -259,10 +453,14 @@ func (s *settings) location(name, value, here string) (string, error) {
 	}
 	if set := os.Getenv(name); set != "" {
 		if set, ok := fullPath(set, here); !ok || !samePath(set, full) {
-			return "", fmt.Errorf("%s is set to something else here than in %s. Unset it, or name the settings file of the server you mean with --env-file.", name, s.path)
+			return "", s.setApart(name)
 		}
 	}
 	return full, nil
+}
+
+func (s *settings) setApart(name string) error {
+	return fmt.Errorf("%s is set to something else here than in %s. Unset it, or name the settings file of the server you mean with --env-file.", name, s.path)
 }
 
 // readAlike reports whether the lines for name in an env file mean the same to
@@ -339,9 +537,19 @@ func samePath(a, b string) bool {
 }
 
 // inUse reports whether the server the process's environment describes has an
-// app or a user, which connecting would leave behind.
+// app or a user, which connecting would leave behind, or had one: then its
+// database is missing.
 func inUse() (bool, error) {
 	cfg := config.NewServerConfig("standalone")
+	mark, err := serverstate.ReadMark(cmp.Or(cfg.GetHubCertDir(), "."))
+	if err != nil || mark != nil && mark.State == serverstate.Owned {
+		return true, err
+	}
+	if path := cfg.DatabasePath(); mark != nil && path != "" {
+		if _, err := os.Stat(path); err != nil {
+			return true, fmt.Errorf("its database, which may have an account, can't be read: %w", err)
+		}
+	}
 	apps, err := appsfolder.Read(cfg)
 	if errors.Is(err, fs.ErrNotExist) {
 		err = fsutil.Absent(cfg.GetAppsDataDir())
@@ -386,8 +594,12 @@ func withLines(lines []string) func([]byte) ([]byte, error) {
 		}
 		var names []string
 		for _, line := range lines {
-			name, value, _ := strings.Cut(line, "=")
-			names, want[name] = append(names, name), value
+			name, _, _ := strings.Cut(line, "=")
+			one, err := godotenv.Unmarshal(line)
+			if err != nil {
+				return nil, errors.New("a line it needs can't be written")
+			}
+			names, want[name] = append(names, name), one[name]
 		}
 		old := regexp.MustCompile(`^\s*(export\s+)?(` + strings.Join(names, "|") + `)\s*[=:]`)
 		var out []byte

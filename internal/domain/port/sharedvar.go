@@ -24,6 +24,8 @@ type SharedVariableRepository interface {
 	// Delete removes a variable (its ciphertexts cascade) and bumps the
 	// given servers' revisions, in one transaction.
 	Delete(ctx context.Context, id string, bump []string) error
+	// Import replaces what one server has, in one transaction.
+	Import(ctx context.Context, in model.SharedVariableImport) error
 	// CiphertextsForServer maps variable id -> ciphertext for serverID.
 	CiphertextsForServer(ctx context.Context, serverID string) (map[string]string, error)
 	// DropCiphertexts deletes serverID's copies of the given variables.

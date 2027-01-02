@@ -77,12 +77,17 @@
 #                    user (winterflow) and URL unless --user/--url say otherwise.
 #   --reenroll       Connect an already connected machine again, after the
 #                    server was removed in Winterflow: stops the service,
-#                    deletes its recovery keys and its own web UI's database
-#                    (sign-ins and charts), even when no code is entered
-#                    afterwards, and enrolls again with the same key, so the
-#                    secrets stored on this machine still open. The old server
-#                    is never reactivated. Its Cloudflare Tunnel connector
-#                    container and token are removed.
+#                    deletes its recovery keys, and with them every sign-in to
+#                    its own web UI, even when no code is entered afterwards,
+#                    and enrolls again with the same key, so the secrets stored
+#                    on this machine still open. Its history stays. The old
+#                    server is never reactivated. Its Cloudflare Tunnel
+#                    connector container and token are removed.
+#   --new-owner      With --reenroll, for a machine that somebody else takes
+#                    over: once the code is entered, also delete the server's
+#                    history: its database with every copy, and the output of
+#                    the commands run in its apps. The apps, their files and
+#                    their secrets stay.
 #   --new-key        With --reenroll: make a new key. The secrets stored on
 #                    this machine can't be read any more and have to be
 #                    entered again. The old key is kept as
@@ -164,6 +169,9 @@ UNINSTALL=0
 PURGE=0
 REENROLL=0
 NEW_KEY=0
+NEW_OWNER=0
+# The database --new-owner has enroll delete; connect finds it by itself.
+OWNER_DB=""
 
 HAS_LOG_NAMESPACE=0
 sysd_ver=""
@@ -933,6 +941,29 @@ release_keeps_key() {
     case "$help" in *-new-key*) ;; *) return 1 ;; esac
 }
 
+release_forgets_owner() {
+    # Whether the program to install has --new-owner.
+    local help cmd=connect
+    [ "$LAYOUT" = new ] || cmd=enroll
+    help="$(timeout -k 5 20 "$BINARY_SRC" "$cmd" --help </dev/null 2>&1)" || true
+    case "$help" in *-new-owner*) ;; *) return 1 ;; esac
+}
+
+agent_database() {
+    # agent_database ENV_FILE -> the full path of a connected server's database,
+    # as the service finds it. Fails where that can't be told.
+    local v
+    v="$(env_file_value "$1" DATABASE_URL)"
+    v="${v#[\"\']}"; v="${v%[\"\']}"
+    case "$v" in
+        sqlite://?*) v="${v#sqlite://}"; case "$v" in /*) ;; *) v="${DATA_DIR}/${v}" ;; esac ;;
+        *) v="${AGENT_DIR}/winterflow.sqlite" ;;
+    esac
+    case "$v" in *[\"\'\\\$\#]*) return 1 ;; esac
+    [ ! -d "$v" ] || return 1
+    printf '%s' "$v"
+}
+
 # --- What is installed -------------------------------------------------------
 
 install_kind() {
@@ -1185,7 +1216,7 @@ set_web_options() {
 render_database_line() {
     # winterflow connect asks which server a settings file is about, and this
     # is one of the three lines that say it.
-    echo "# Not used while the server is connected. 'winterflow connect' needs the line."
+    echo "# This server's database, with its history."
     echo "DATABASE_URL=sqlite://${DATA_DIR}/winterflow.sqlite"
 }
 
@@ -1664,7 +1695,8 @@ connect_server() {
     # the settings file. Its output (the code and instructions) goes straight
     # to the terminal: not captured, so it shows live, piped or not.
     local status=0 args=()
-    ! agent_enrolled || args+=(--reenroll)
+    if agent_enrolled || [ "$NEW_OWNER" -eq 1 ]; then args+=(--reenroll); fi
+    [ "$NEW_OWNER" -eq 0 ] || args+=(--new-owner)
     [ "$NEW_KEY" -eq 0 ] || args+=(--new-key --yes)
     echo
     log "Connecting this machine with ${API_URL}"
@@ -1700,10 +1732,10 @@ connect_new() {
     [ -n "$MOVE" ] || stop_unit
     if [ "$again" -eq 1 ]; then
         log "Connecting again: ${SERVICE_NAME} is stopped; agent.key stays, and the certificate until there is a new one"
-        log "The server's recovery keys and its own web UI's database are deleted"
+        log "The server's recovery keys are deleted, so nobody is signed in to its own web UI any more"
     fi
     if [ "$again" -eq 1 ] || [ -z "$MOVE" ]; then
-        forget_local_ui || die "could not remove the recovery keys and the web UI's database of the earlier connection from ${AGENT_DIR}; ${SERVICE_NAME} is installed but disabled and stopped"
+        forget_keys || die "could not remove the recovery keys of the earlier connection from ${AGENT_DIR}; ${SERVICE_NAME} is installed but disabled and stopped"
     fi
     # What an earlier enrollment left would stand against the new one.
     if grep -qE '^[[:space:]]*(HUB_HOST|HUB_PORT|AGENT_ID|WINTERFLOW_API_URL)[[:space:]]*=' "$ENV_FILE"; then
@@ -1742,15 +1774,16 @@ enroll_agent() {
     # it into agent.env is a separate step (write_env_file). It also writes
     # ${AGENT_DIR}/hub.json (the hub and the hub certificates the API trusts).
     # The key that is there stays, unless --new-key (the installer has asked).
-    local status=0 new_key=()
-    [ "$NEW_KEY" -eq 0 ] || new_key=(--new-key --yes)
+    local status=0 more=()
+    [ "$NEW_KEY" -eq 0 ] || more=(--new-key --yes)
+    [ "$NEW_OWNER" -eq 0 ] || more+=(--reenroll --new-owner --database "$OWNER_DB")
     ENROLL_ENV="${CERT_DIR}/enroll.env"
     rm -f "$ENROLL_ENV"
     echo
     log "Enrolling this machine with ${API_URL}"
     run_as_service_user "$BINARY_DEST" enroll \
         --url "$API_URL" --cert-dir "$CERT_DIR" --env-out "$ENROLL_ENV" \
-        --data-dir "$AGENT_DIR" ${new_key[@]+"${new_key[@]}"} \
+        --data-dir "$AGENT_DIR" ${more[@]+"${more[@]}"} \
         --hostname "$(hostname 2>/dev/null || echo winterflow-agent)" </dev/null || status=$?
     return "$status"
 }
@@ -1759,10 +1792,10 @@ stop_unit() {
     systemctl disable --now "$SERVICE_NAME" 2>/dev/null || true
 }
 
-forget_local_ui() {
-    # The recovery keys and the local UI's index are the old connection's.
-    # Enrolling removes them too, but not in earlier releases (--version).
-    rm -f "${AGENT_DIR}/recovery-keys.json" "${AGENT_DIR}"/console.sqlite*
+forget_keys() {
+    # The recovery keys are the old connection's, and without one no sign-in
+    # works. Enrolling removes them too, but not in earlier releases (--version).
+    rm -f "${AGENT_DIR}/recovery-keys.json"
 }
 
 set_aside_enrollment() {
@@ -1777,10 +1810,10 @@ set_aside_enrollment() {
     local ts f
     ts="$(date -u +%Y%m%dT%H%M%SZ)" || return 1
     log "Re-enrolling: stopping ${SERVICE_NAME}; the old enrollment is kept as *.old-${ts}, agent.key stays"
-    log "The server's recovery keys and its local UI's database are deleted"
+    log "The server's recovery keys are deleted, so nobody is signed in to its local UI any more"
     stop_unit
     forget_tunnel
-    forget_local_ui || return 1
+    forget_keys || return 1
     for f in agent.crt ca.crt; do
         if [ -e "${CERT_DIR}/${f}" ]; then
             mv -f "${CERT_DIR}/${f}" "${CERT_DIR}/${f}.old-${ts}" || return 1
@@ -1807,7 +1840,7 @@ enroll_old() {
     elif ! agent_enrolled; then
         # Without its certificate an agent may still run, and have keys.
         stop_unit
-        forget_local_ui || die "could not remove the recovery keys and the local UI's database of the earlier connection from ${AGENT_DIR}; ${SERVICE_NAME} is installed but disabled and stopped"
+        forget_keys || die "could not remove the recovery keys of the earlier connection from ${AGENT_DIR}; ${SERVICE_NAME} is installed but disabled and stopped"
     fi
     if ! have_privdrop; then
         stop_unit
@@ -1961,7 +1994,7 @@ keep_user() {
 
 print_plan() {
     # The --dry-run output: what a run with these options would write and do.
-    local new_key="" plan_env="$ENV_FILE" cmd
+    local new_key="" new_owner="" plan_env="$ENV_FILE" cmd
     log "Dry run: printing generated files, changing nothing."
     echo
     echo "### ${ENV_FILE}"
@@ -2007,12 +2040,14 @@ print_plan() {
     echo
     echo "### enrollment"
     [ "$NEW_KEY" -eq 0 ] || new_key=" --new-key --yes"
+    [ "$NEW_OWNER" -eq 0 ] || new_owner=" --new-owner"
     if [ "$LAYOUT" = new ]; then
         cmd="winterflow connect --env-file ${ENV_FILE} --url ${API_URL}"
         if agent_enrolled && [ "$REENROLL" -eq 1 ]; then
-            echo "re-enroll: ${SERVICE_NAME} is stopped; agent.key stays; the recovery keys (recovery-keys.json) and"
-            echo "the web UI's database (console.sqlite) in ${AGENT_DIR} are deleted, then:"
-            echo "${cmd} --reenroll${new_key}"
+            echo "re-enroll: ${SERVICE_NAME} is stopped; agent.key stays, and the history; the recovery keys"
+            echo "(${AGENT_DIR}/recovery-keys.json) are deleted, then:"
+            echo "${cmd} --reenroll${new_owner}${new_key}"
+            [ -z "$new_owner" ] || echo "once the code is entered, the history of the earlier owner (the database and its copies) is deleted"
             echo "the certificate is replaced once the code is entered; until then the earlier one stays, and"
             echo "${SERVICE_NAME} is started with it again when no code is entered"
             if remove_connector; then
@@ -2024,10 +2059,10 @@ print_plan() {
             echo "to enroll again (after removing the server in Winterflow), rerun with --reenroll"
         else
             if [ -e "${AGENT_DIR}/recovery-keys.json" ]; then
-                echo "${SERVICE_NAME} is stopped; the recovery keys (recovery-keys.json) and the web UI's"
-                echo "database (console.sqlite) in ${AGENT_DIR} are deleted, then:"
+                echo "${SERVICE_NAME} is stopped; the recovery keys (${AGENT_DIR}/recovery-keys.json) are deleted, then:"
             fi
-            echo "${cmd}"
+            [ -z "$new_owner" ] || new_owner=" --reenroll${new_owner}"
+            echo "${cmd}${new_owner}"
             echo "on success ${SERVICE_NAME} is enabled and started as '${SERVICE_USER}'"
         fi
         echo
@@ -2040,11 +2075,11 @@ print_plan() {
         return 0
     fi
     cmd="winterflow-agent enroll --url ${API_URL} --cert-dir ${CERT_DIR} --env-out <temp file> --data-dir ${AGENT_DIR}${new_key}"
+    [ -z "$new_owner" ] || cmd="${cmd} --reenroll --new-owner --database $(agent_database "$plan_env" || echo "<not known>")"
     if agent_enrolled && [ "$REENROLL" -eq 1 ]; then
         echo "re-enroll: ${SERVICE_NAME} is stopped; agent.key stays; agent.crt, ca.crt, hub.json and the"
         echo "HUB_HOST/HUB_PORT/AGENT_ID/WINTERFLOW_API_URL lines of ${ENV_FILE} are"
-        echo "set aside as *.old-<timestamp>; the recovery keys (recovery-keys.json) and the local UI's"
-        echo "database (console.sqlite) in ${AGENT_DIR} are deleted, then:"
+        echo "set aside as *.old-<timestamp>; the recovery keys (${AGENT_DIR}/recovery-keys.json) are deleted, then:"
         if remove_connector; then
             echo "delete the old tunnel token (${AGENT_DIR}/tunnel/token), then:"
         fi
@@ -2056,8 +2091,7 @@ print_plan() {
         echo "to enroll again (after removing the server in Winterflow), rerun with --reenroll"
     else
         if [ -e "${AGENT_DIR}/recovery-keys.json" ]; then
-            echo "${SERVICE_NAME} is stopped; the recovery keys (recovery-keys.json) and the local UI's"
-            echo "database (console.sqlite) in ${AGENT_DIR} are deleted, then:"
+            echo "${SERVICE_NAME} is stopped; the recovery keys (${AGENT_DIR}/recovery-keys.json) are deleted, then:"
         fi
         echo "$cmd"
         echo "run as '${SERVICE_USER}'; on success ${SERVICE_NAME} is enabled and started"
@@ -2105,12 +2139,14 @@ main() {
             --purge)      UNINSTALL=1; PURGE=1; shift ;;
             --reenroll)   REENROLL=1; shift ;;
             --new-key)    NEW_KEY=1; shift ;;
+            --new-owner)  NEW_OWNER=1; shift ;;
             -h|--help)    usage; exit 0 ;;
             *) die "unknown option: $1 (see --help)" ;;
         esac
     done
 
     [ "$NEW_KEY" -eq 0 ] || [ "$REENROLL" -eq 1 ] || die "--new-key goes with --reenroll"
+    [ "$NEW_OWNER" -eq 0 ] || [ "$REENROLL" -eq 1 ] || die "--new-owner goes with --reenroll"
     validate_user_name "$SERVICE_USER"
     resolve_group
     is_valid_api_url "$API_URL" || die "--url must be an https:// URL (http:// only for localhost), got: ${API_URL}"
@@ -2190,6 +2226,11 @@ main() {
         if [ -n "$RELEASE_VERSION" ]; then this="$RELEASE_VERSION"; fi
         if [ -z "$WORK_DIR" ]; then this="this binary, ${BINARY_SRC}"; fi
         die "this release of the agent replaces the key in ${CERT_DIR} when it enrolls, and the secrets stored on this machine could not be read any more. Nothing was changed. Enrolling this machine needs a newer release than ${this}"
+    fi
+    if [ "$NEW_OWNER" -eq 1 ]; then
+        release_forgets_owner || die "this release can't delete the history of a server's earlier owner. Nothing was changed. --new-owner needs a newer release"
+        [ "$LAYOUT" = new ] || OWNER_DB="$(agent_database "$(env_of "${FROM:-$SERVICE_NAME}")")" \
+            || die "$(env_of "${FROM:-$SERVICE_NAME}") (DATABASE_URL) doesn't say which file the server's database is, so --new-owner can't delete it. Nothing was changed. Correct that line, then rerun"
     fi
     if [ "$LAYOUT" = new ] && ! needs_enrollment && ! knows_hub "$(env_of "${FROM:-$SERVICE_NAME}")"; then
         die "this server has a certificate, but neither $(env_of "${FROM:-$SERVICE_NAME}") (HUB_HOST) nor ${AGENT_DIR}/hub.json says where its hub is. Nothing was changed. To connect it again, rerun this installer with --reenroll"

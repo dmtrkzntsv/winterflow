@@ -205,6 +205,32 @@ func (r *Repo) Delete(ctx context.Context, id string, bump []string) error {
 	})
 }
 
+func (r *Repo) Import(ctx context.Context, in model.SharedVariableImport) error {
+	return r.tx.WithTx(ctx, func(ctx context.Context) error {
+		db := r.tx.Querier(ctx)
+		for _, id := range in.Delete {
+			if err := r.q.DeleteSharedVariable(ctx, db, id); err != nil {
+				return err
+			}
+		}
+		for _, v := range in.Save {
+			if err := r.Save(ctx, model.SharedVariableSave{Variable: v.Variable, Create: v.Create}); err != nil {
+				return err
+			}
+			var err error
+			if v.Ciphertext == "" {
+				err = r.q.DeleteSharedCiphertext(ctx, db, deleteCtParams{VariableID: v.Variable.ID, ServerID: in.ServerID})
+			} else {
+				err = r.q.UpsertSharedCiphertext(ctx, db, upsertCtParams{VariableID: v.Variable.ID, ServerID: in.ServerID, Ciphertext: v.Ciphertext})
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return r.RaiseVarsRevision(ctx, in.ServerID, in.Revision)
+	})
+}
+
 func (r *Repo) CiphertextsForServer(ctx context.Context, serverID string) (map[string]string, error) {
 	rows, err := r.q.ListSharedCiphertextsForServer(ctx, r.tx.Querier(ctx), serverID)
 	if err != nil {

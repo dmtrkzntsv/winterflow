@@ -170,22 +170,24 @@ func TestRestoreAsksAboutEachCopy(t *testing.T) {
 	path := withCopies(t, t.TempDir())
 	before := tree(t, filepath.Dir(path))
 	no := errors.New("this copy has no account")
-	if _, err := Restore(context.Background(), path, func(*sql.DB) error { return no }, nil); !errors.Is(err, ErrNoCopy) || !errors.Is(err, no) {
+	if _, err := Restore(context.Background(), path, func(CopyInfo, *sql.DB) error { return no }, nil); !errors.Is(err, ErrNoCopy) || !errors.Is(err, no) {
 		t.Fatalf("error %v", err)
 	}
 	if _, err := Restore(context.Background(), path, nil, func(*sql.DB) error { return no }); !errors.Is(err, no) {
 		t.Fatalf("error %v", err)
 	}
 	sameTree(t, before, tree(t, filepath.Dir(path)))
-	info, err := Restore(context.Background(), path, func(c *sql.DB) error {
+	var asked []string
+	info, err := Restore(context.Background(), path, func(i CopyInfo, c *sql.DB) error {
+		asked = append(asked, i.Path)
 		if samples(t, c, "old") == 0 {
 			return no
 		}
 		return nil
 	}, nil)
 	ok(t, err)
-	if info.Path != path+".copy-2" {
-		t.Errorf("took %s", info.Path)
+	if info.Path != path+".copy-2" || !slices.Equal(asked, []string{path + ".copy-1", path + ".copy-2"}) {
+		t.Errorf("asked about %v, took %s", asked, info.Path)
 	}
 }
 

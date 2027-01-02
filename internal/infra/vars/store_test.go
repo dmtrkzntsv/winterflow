@@ -61,6 +61,28 @@ func TestStoreIgnoresOlderRevision(t *testing.T) {
 	}
 }
 
+// A server that is connected again has another id, and its variables' revisions
+// start over.
+func TestNewServersFirstSnapshotReplacesTheOld(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := NewStore(dir).Apply(command.SyncVarsRequest{Revision: 50, ServerID: "srv-1", Org: []command.SharedVar{{Name: "A", Value: "old"}}}); err != nil {
+		t.Fatal(err)
+	}
+	s := NewStore(dir)
+	if ok, err := s.Apply(command.SyncVarsRequest{Revision: 1, ServerID: "srv-2", Org: []command.SharedVar{{Name: "A", Value: "new"}}}); err != nil || !ok {
+		t.Fatalf("the new server's first snapshot: %v, %v", ok, err)
+	}
+	if got := NewStore(dir).Current(); got.Revision != 1 || got.ServerID != "srv-2" || got.Org[0].Value != "new" {
+		t.Errorf("stored %+v", got)
+	}
+	// Within one id an older one is still refused, as from a release that sent none.
+	for _, id := range []string{"srv-2", ""} {
+		if ok, err := s.Apply(command.SyncVarsRequest{Revision: 0, ServerID: id}); err != nil || ok {
+			t.Errorf("an older one of %q: %v, %v", id, ok, err)
+		}
+	}
+}
+
 func TestStoreTreatsCorruptFileAsEmpty(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "snapshot.json"), []byte("{not json"), 0o600); err != nil {
@@ -139,5 +161,39 @@ func TestStoreReadReportsAFailure(t *testing.T) {
 	}
 	if got, err := s.Read(); err != nil || got.Revision != 3 {
 		t.Errorf("put right: %+v, %v", got, err)
+	}
+}
+
+// ReadFile is for who must tell no snapshot from one that can't be read, and
+// reads what is there now, not what the store remembers.
+func TestReadFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "snapshot.json")
+	s := NewStore(dir)
+	if _, present, err := s.ReadFile(); present || err != nil {
+		t.Fatalf("without a file: %v, %v", present, err)
+	}
+	want := command.SyncVarsRequest{Revision: 3, ServerID: "srv-1", Org: []command.SharedVar{{Name: "A", Value: "x"}}}
+	if _, err := s.Apply(want); err != nil {
+		t.Fatal(err)
+	}
+	if got, present, err := s.ReadFile(); !present || err != nil || got.Revision != 3 || got.ServerID != "srv-1" || len(got.Org) != 1 {
+		t.Errorf("got %+v, %v, %v", got, present, err)
+	}
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, present, err := s.ReadFile(); !present || err == nil {
+		t.Errorf("an empty file: %v, %v", present, err)
+	}
+	// Its disk may not be mounted.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "away", "snapshot.json"), path); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.ReadFile(); err == nil {
+		t.Error("a link that leads nowhere reads as no snapshot")
 	}
 }

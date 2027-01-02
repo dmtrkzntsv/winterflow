@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"winterflow/internal/infra/db/sqlite"
+	"winterflow/internal/infra/serverstate"
 )
 
 // content is what the files in dir hold.
@@ -127,6 +128,39 @@ func TestRoomFor(t *testing.T) {
 		if err := RoomFor(3, a, b, filepath.Join(dir, "none")); (err == nil) != want || err != nil && !errors.Is(err, ErrNoRoom) {
 			t.Errorf("%d bytes free: %v", free, err)
 		}
+	}
+}
+
+// A server that was killed while it copied its database on request leaves that
+// copy, which has every secret in it.
+func TestStartRemovesACopyOnRequest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "winterflow.sqlite")
+	copied := path + serverstate.RehearsalSuffix
+	for _, file := range []string{copied, copied + "-wal"} {
+		ok(t, os.WriteFile(file, nil, 0o600))
+	}
+	removeTemps(path)
+	for _, file := range []string{copied, copied + "-wal"} {
+		if _, err := os.Lstat(file); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s is there: %v", file, err)
+		}
+	}
+}
+
+// Whoever owns the folder can put links there: nothing is written through one.
+func TestCopyStoppedFollowsNoLink(t *testing.T) {
+	path, dir := filepath.Join(t.TempDir(), "w.sqlite"), t.TempDir()
+	other := filepath.Join(t.TempDir(), "other")
+	ok(t, os.WriteFile(path, []byte("x"), 0o600))
+	ok(t, os.WriteFile(path+"-wal", []byte("y"), 0o600))
+	ok(t, os.WriteFile(other, []byte("theirs"), 0o600))
+	ok(t, os.Symlink(other, filepath.Join(dir, "w.sqlite-wal")))
+	ok(t, sqlite.CopyFiles(t.Context(), path, filepath.Join(dir, "w.sqlite")))
+	if raw, err := os.ReadFile(other); err != nil || string(raw) != "theirs" {
+		t.Errorf("%q, %v", raw, err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "w.sqlite-wal")); err != nil || string(raw) != "y" {
+		t.Errorf("the copy: %q, %v", raw, err)
 	}
 }
 

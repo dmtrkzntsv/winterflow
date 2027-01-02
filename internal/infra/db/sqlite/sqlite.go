@@ -295,9 +295,13 @@ func state(path string) (string, error) {
 	return s.String(), nil
 }
 
-// copyFile copies from to to, which is empty after when there is no from.
+// copyFile copies from to to, which is empty after when there is no from. What is
+// there is replaced: a link in somebody else's folder is never written through.
 func copyFile(ctx context.Context, from, to string) error {
-	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err := os.Remove(to); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}

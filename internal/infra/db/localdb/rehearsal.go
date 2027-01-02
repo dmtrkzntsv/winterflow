@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"winterflow/internal/infra/db/sqlite"
 	"winterflow/pkg/fsutil"
@@ -34,7 +35,8 @@ func PrivateFolder(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	f, err := os.Open(dir)
+	// Who owns the folder it is in could put a link there.
+	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY, 0)
 	if err == nil {
 		err = fsutil.MatchOwner(f) // made by root, the service has to remove it
 		_ = f.Close()

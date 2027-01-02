@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"winterflow/internal/infra/db/sqlite"
+	"winterflow/internal/infra/serverstate"
 	"winterflow/pkg/fsutil"
 )
 
@@ -400,6 +401,9 @@ func seal(ctx context.Context, file string) error {
 // removeTemps removes what an ended process left. Best effort: it is only in
 // the way of the disk's space.
 func removeTemps(path string) {
+	// A copy on request has every secret in it.
+	_ = remove(path + serverstate.RehearsalSuffix)
+	_ = removeSides(path + serverstate.RehearsalSuffix)
 	entries, _ := os.ReadDir(filepath.Dir(path))
 	for _, e := range entries {
 		// The temporary files of a copy have the copy's name in theirs.

@@ -45,6 +45,7 @@
 #                    repo build.
 #   --user NAME      Run the service as NAME instead of asking. Created as a
 #                    system user if it does not exist. Must not be root.
+#                    A rerun keeps the user the service has.
 #   --port PORT      Web UI port (default: 8080).
 #   --listen ADDR    Address the web UI listens on, an IPv4 or IPv6 address
 #                    such as 127.0.0.1 for a proxy on this machine (default:
@@ -85,6 +86,10 @@ CONFIG_DIR="${INSTALL_ROOT}/etc/winterflow"
 ENV_FILE="${CONFIG_DIR}/winterflow.env"
 DATA_DIR="${INSTALL_ROOT}/var/lib/winterflow"
 UNIT_FILE="${INSTALL_ROOT}/etc/systemd/system/${SERVICE_NAME}.service"
+# What install-agent.sh of earlier releases installed, on servers it has not
+# moved to the name winterflow yet.
+AGENT_UNIT="${INSTALL_ROOT}/etc/systemd/system/winterflow-agent.service"
+AGENT_BINARY="${INSTALL_ROOT}/usr/local/bin/winterflow-agent"
 JOURNAL_NAMESPACE="winterflow"
 JOURNAL_CONF="${INSTALL_ROOT}/etc/systemd/journald@${JOURNAL_NAMESPACE}.conf"
 DOCKER_INSTALL_URL="https://get.docker.com"
@@ -460,6 +465,7 @@ default_memory_max() {
 }
 # --- end shared ---
 
+# --- shared: ip ---
 is_ipv4() {
     # Four decimal octets, without leading zeros (Go refuses those).
     local octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
@@ -489,6 +495,7 @@ is_ip() {
     done
     if [[ "$a" == *::* ]]; then [ "$n" -le 7 ]; else [ "$n" -eq 8 ]; fi
 }
+# --- end shared ---
 
 release_asset_name() {
     # winterflow-{os}-{arch}: the standalone GitHub release asset.
@@ -720,6 +727,85 @@ check_web_dropins() {
 }
 # --- end shared ---
 
+# --- shared: server ---
+env_path() {
+    # env_path FILE KEY DEFAULT -> the folder KEY names in FILE, else DEFAULT,
+    # as a full path: the units run in DATA_DIR.
+    local v
+    v="$(env_file_value "$1" "$2")"
+    v="${v#[\"\']}"; v="${v%[\"\']}"
+    [ -n "$v" ] || v="$3"
+    case "$v" in /*) ;; *) v="${DATA_DIR}/${v}" ;; esac
+    printf '%s' "$v"
+}
+
+env_connected() {
+    # env_connected FILE: whether the server with that env file is connected to
+    # Winterflow cloud, as the service decides it.
+    local v data
+    [ -f "$1" ] || return 1
+    v="$(web_env_bare "$(env_file_value "$1" CLOUD_CONNECTED)")"
+    [ "$v" != 1 ] && [ "${v,,}" != true ] || return 0
+    data="$(env_path "$1" AGENT_DATA_DIR data)"
+    [ -e "${data}/hub.json" ] || [ -L "${data}/hub.json" ]
+}
+
+unit_program() {
+    # unit_program UNIT_FILE -> the program the unit starts.
+    sed -n 's/^[[:space:]]*ExecStart[[:space:]]*=[[:space:]]*[-@:+!]*\([^[:space:]]*\).*/\1/p' "$1" 2>/dev/null | tail -n 1
+}
+
+installed_user() {
+    # installed_user SERVICE UNIT_FILE -> the user an installed service runs
+    # as, drop-ins included. Its files belong to that user.
+    local u
+    [ -f "$2" ] || return 0
+    u="$(systemctl show -p User --value "$1" 2>/dev/null)" || u=""
+    [ -n "$u" ] || u="$(sed -n 's/^[[:space:]]*User[[:space:]]*=[[:space:]]*//p' "$2" | tail -n 1)"
+    printf '%s' "$u"
+}
+
+put_program() {
+    # put_program SRC DEST: in one step, so a full disk or a cut leaves the
+    # program that was there.
+    local tmp
+    tmp="$(mktemp "${2%/*}/.winterflow.XXXXXX")" || return 1
+    if install -m 755 -o root -g root "$1" "$tmp" && mv -fT "$tmp" "$2"; then return 0; fi
+    rm -f "$tmp"
+    return 1
+}
+# --- end shared ---
+
+# --- shared: repo-program ---
+repo_program() {
+    # Run from a repo checkout: points BINARY_SRC at its bin/standalone, the
+    # program winterflow, and builds it when it is not there.
+    local repo_root
+    [ -z "$BINARY_SRC" ] && [ -f "$0" ] || return 0
+    repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+    if [ -x "${repo_root}/bin/standalone" ]; then
+        BINARY_SRC="${repo_root}/bin/standalone"
+        log "Using prebuilt binary ${BINARY_SRC}"
+    elif [ -f "${repo_root}/go.mod" ] && command -v go >/dev/null 2>&1; then
+        # Bundle the web UI first so go:embed ships it inside the binary.
+        # Without a bundle the binary still works, but serves the API only.
+        if command -v pnpm >/dev/null 2>&1; then
+            log "Building web UI bundle (embedded into the binary)"
+            (cd "$repo_root" && pnpm --dir web install --frozen-lockfile && pnpm --dir web run build)
+        elif [ -f "${repo_root}/web/dist/index.html" ]; then
+            log "pnpm not found; embedding the existing web/dist bundle"
+        else
+            warn "pnpm not found and web/dist has no build: the binary will serve the API only."
+            warn "install node+pnpm and rerun, or copy a built web/dist here first"
+        fi
+        log "Building standalone binary from ${repo_root}"
+        # CGO off: the backup helper runs this binary inside alpine (no glibc).
+        (cd "$repo_root" && CGO_ENABLED=0 go build -o bin/standalone ./cmd/standalone)
+        BINARY_SRC="${repo_root}/bin/standalone"
+    fi
+}
+# --- end shared ---
+
 refuse_web_off() {
     # refuse_web_off FILE: WEB_PORT=0 switches the web UI off. An older
     # program takes 0 as any free port, on every interface, so it would
@@ -930,6 +1016,21 @@ WantedBy=multi-user.target
 EOF
 }
 
+agent_installed() {
+    [ -e "$AGENT_UNIT" ] || { [ -e "$AGENT_BINARY" ] && [ ! -L "$AGENT_BINARY" ]; }
+}
+
+refuse_agent() {
+    # A server that belongs to Winterflow cloud is install-agent.sh's: this
+    # script would put a second Winterflow beside it, or its own unit over it.
+    if agent_installed; then
+        die "winterflow-agent is installed on this machine (${AGENT_UNIT}), which connects it to Winterflow cloud. A standalone winterflow beside it is not supported. Nothing was changed. Update the agent with install-agent.sh, or remove it first with: install-agent.sh --uninstall"
+    fi
+    if env_connected "$ENV_FILE"; then
+        die "winterflow on this machine is connected to Winterflow cloud (${ENV_FILE}), so install-agent.sh updates it, as it does winterflow-agent, and not install.sh. Nothing was changed. Run: curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPO}/main/scripts/install-agent.sh | sudo bash"
+    fi
+}
+
 on_host() {
     # on_host COMMAND...: a removal outside INSTALL_ROOT, so not done with one.
     [ -n "$INSTALL_ROOT" ] || "$@"
@@ -940,13 +1041,8 @@ render_first_run() {
     # from the env file: a kept one may have another port than this run's
     # options. DECIDING names the drop-ins' files that set the port or address
     # (or could not be read): then no address is claimed.
-    local port addr host data
-    # As the service decides it: a connected server has no UI to register in.
-    data="$(env_file_value "$1" AGENT_DATA_DIR)"
-    data="${data#[\"\']}"; data="${data%[\"\']}"
-    case "$data" in /*) ;; *) data="${DATA_DIR}/${data:-data}" ;; esac
-    addr="$(web_env_bare "$(env_file_value "$1" CLOUD_CONNECTED)")"
-    if [ "$addr" = 1 ] || [ "${addr,,}" = true ] || [ -e "${data}/hub.json" ] || [ -L "${data}/hub.json" ]; then
+    local port addr host
+    if env_connected "$1"; then
         echo "This server is managed in Winterflow cloud."
         return 0
     fi
@@ -1001,6 +1097,10 @@ main() {
         esac
     done
 
+    if [ "$USER_EXPLICIT" -eq 0 ] && [ "$UNINSTALL" -eq 0 ]; then
+        kept_user="$(installed_user "$SERVICE_NAME" "$UNIT_FILE")"
+        if [ -n "$kept_user" ]; then SERVICE_USER="$kept_user"; USER_EXPLICIT=1; fi
+    fi
     validate_user_name "$SERVICE_USER"
     resolve_group
 
@@ -1037,6 +1137,7 @@ main() {
             exit 0
         fi
         if [ "$PURGE" -eq 1 ]; then
+            ! agent_installed || die "winterflow-agent is installed on this machine too, and --purge would delete its apps and certificate in ${DATA_DIR} with the rest. Nothing was changed. Remove it first with: install-agent.sh --uninstall"
             # Piped stdin means the confirm below cannot actually ask anyone —
             # never let an irreversible purge default to yes.
             if [ "$ASSUME_YES" -eq 0 ] && [ ! -t 0 ]; then
@@ -1052,7 +1153,9 @@ main() {
         on_host systemctl disable --now "$SERVICE_NAME" 2>/dev/null || true
         on_host remove_connector || true # it has said why
         rm -f "$UNIT_FILE" "$BINARY_DEST"
-        systemctl daemon-reload
+        # install-agent.sh leaves the agent's old name as a link to this program.
+        [ ! -L "$AGENT_BINARY" ] || [ "$(readlink "$AGENT_BINARY")" != winterflow ] || rm -f "$AGENT_BINARY"
+        on_host systemctl daemon-reload
         log "Removed service and binary."
         if [ "$PURGE" -eq 1 ]; then
             # Drop the dedicated journal namespace: config, its journald instance,
@@ -1079,6 +1182,8 @@ main() {
         fi
         exit 0
     fi
+
+    refuse_agent
 
     # Journald namespaces (LogNamespace=) need systemd >= 245. Older systems fall
     # back to the shared system journal (still rotated by global journald policy).
@@ -1131,29 +1236,7 @@ main() {
     # Locate the binary: --binary PATH, a repo checkout around this script
     # (prebuilt bin/standalone, or build it), or — the curl | bash path —
     # download a prebuilt release from GitHub.
-    if [ -z "$BINARY_SRC" ] && [ -f "$0" ]; then
-        repo_root="$(cd "$(dirname "$0")/.." && pwd)"
-        if [ -x "${repo_root}/bin/standalone" ]; then
-            BINARY_SRC="${repo_root}/bin/standalone"
-            log "Using prebuilt binary ${BINARY_SRC}"
-        elif [ -f "${repo_root}/go.mod" ] && command -v go >/dev/null 2>&1; then
-            # Bundle the web UI first so go:embed ships it inside the binary.
-            # Without a bundle the binary still works, but serves the API only.
-            if command -v pnpm >/dev/null 2>&1; then
-                log "Building web UI bundle (embedded into the binary)"
-                (cd "$repo_root" && pnpm --dir web install --frozen-lockfile && pnpm --dir web run build)
-            elif [ -f "${repo_root}/web/dist/index.html" ]; then
-                log "pnpm not found; embedding the existing web/dist bundle"
-            else
-                warn "pnpm not found and web/dist has no build: the binary will serve the API only."
-                warn "install node+pnpm and rerun, or copy a built web/dist here first"
-            fi
-            log "Building standalone binary from ${repo_root}"
-            # CGO off: the backup helper runs this binary inside alpine (no glibc).
-            (cd "$repo_root" && CGO_ENABLED=0 go build -o bin/standalone ./cmd/standalone)
-            BINARY_SRC="${repo_root}/bin/standalone"
-        fi
-    fi
+    repo_program
     if [ -z "$BINARY_SRC" ]; then
         download_release
     fi
@@ -1249,7 +1332,7 @@ main() {
     if [ "$WEB_OLD_NAMES" -eq 1 ] && [ -f "$ENV_FILE" ]; then reconcile_web_names "$ENV_FILE"; fi
 
     log "Installing binary to ${BINARY_DEST}"
-    install -m 755 -o root -g root "$BINARY_SRC" "$BINARY_DEST"
+    put_program "$BINARY_SRC" "$BINARY_DEST" || die "could not write ${BINARY_DEST}; the service still runs the program that was there"
 
     # --- Config ---------------------------------------------------------------
 

@@ -64,7 +64,7 @@ func (r *Repo) Get(ctx context.Context, serverID string) (port.HistorySync, erro
 		}
 		return time.UnixMilli(*ms).UTC()
 	}
-	return port.HistorySync{Metrics: since(row.MetricsSyncedAt), Runs: since(row.RunsSyncedAt)}, nil
+	return port.HistorySync{Metrics: since(row.MetricsSyncedAt), Runs: since(row.RunsSyncedAt), Enrolled: enrolled}, nil
 }
 
 // Advance moves one kind's time forward, in one statement.

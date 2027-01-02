@@ -36,7 +36,7 @@ func check(t *testing.T, r *Repo, serverID string, metrics, runs time.Time) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (port.HistorySync{Metrics: metrics, Runs: runs}); got != want {
+	if want := (port.HistorySync{Metrics: metrics, Runs: runs, Enrolled: enrolled}); got != want {
 		t.Errorf("times = %v, want %v", got, want)
 	}
 }

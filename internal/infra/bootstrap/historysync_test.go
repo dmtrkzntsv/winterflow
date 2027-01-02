@@ -1,0 +1,1594 @@
+package bootstrap
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"log/slog"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	appagent "winterflow/internal/app/agent"
+	"winterflow/internal/domain/command"
+	"winterflow/internal/domain/metrics"
+	"winterflow/internal/domain/model"
+	"winterflow/internal/domain/port"
+	"winterflow/internal/domain/service/status"
+	"winterflow/internal/domain/usecase/enrollment"
+	"winterflow/internal/domain/usecase/hubs"
+	infracert "winterflow/internal/infra/cert"
+	"winterflow/internal/infra/db"
+	"winterflow/internal/infra/db/dbtest"
+	commandrunrepo "winterflow/internal/infra/db/repository/commandrun"
+	enrollmentrepo "winterflow/internal/infra/db/repository/enrollment"
+	historysyncrepo "winterflow/internal/infra/db/repository/historysync"
+	metricrepo "winterflow/internal/infra/db/repository/metric"
+	dockercompose "winterflow/internal/infra/orchestrator/docker_compose"
+	"winterflow/internal/infra/transport/bus"
+	"winterflow/internal/infra/transport/dispatch"
+	"winterflow/internal/infra/transport/grpc/proto"
+	membus "winterflow/internal/infra/transport/mem/bus"
+	"winterflow/pkg/cert"
+	"winterflow/pkg/config"
+	"winterflow/pkg/logger"
+)
+
+var (
+	hsOrg  = dbtest.ID(1)
+	hsSrv  = dbtest.ID(11)
+	hsApp  = dbtest.ID(21)
+	hsNew  = dbtest.ID(22) // an app the cloud doesn't know at first
+	hsT0   = time.Date(2027, 1, 1, 0, 3, 20, 0, time.UTC)
+	hsFrom = time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC) // the enrollment
+)
+
+// historyDB is a database with the server, its app and the repositories.
+type historyDB struct {
+	*db.DB
+	metrics *metricrepo.Repo
+	runs    *commandrunrepo.Repo
+	sync    *historysyncrepo.Repo
+}
+
+func newHistoryDB(t *testing.T, log *logger.Logger, now func() time.Time) *historyDB {
+	t.Helper()
+	d := &historyDB{DB: dbtest.Open(t)}
+	dbtest.SeedServer(t, d.DB, hsOrg, hsSrv)
+	dbtest.Exec(t, d.DB, `UPDATE servers SET created_at = ? WHERE server_id = ?`, hsFrom.Format(time.DateTime), hsSrv)
+	dbtest.SeedApp(t, d.DB, hsApp, hsSrv, "a")
+	var err error
+	if d.metrics, err = metricrepo.New(d.Tx, d.Driver, log); err != nil {
+		t.Fatal(err)
+	}
+	d.metrics.SetClock(now)
+	if d.runs, err = commandrunrepo.New(d.Tx, d.Driver, log); err != nil {
+		t.Fatal(err)
+	}
+	if d.sync, err = historysyncrepo.New(d.Tx, d.Driver); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// historyWorld is a server with its own database, the cloud it is connected to
+// over a real bus and, for comparison, the database of a cloud that never lost
+// the connection. Time is the test's.
+type historyWorld struct {
+	t    *testing.T
+	ctx  context.Context
+	log  *logger.Logger
+	logs *historyLog
+	clk  *runsClock
+	cfg  *config.ServerConfig
+	b    *membus.Bus
+
+	cloud, local, twin *historyDB
+	apis               []*historyAPI
+
+	mu       sync.Mutex
+	online   bool
+	features map[string]bool
+	skew     time.Duration // how far the server's clock is ahead
+	asked    []command.HistoryRequest
+	types    []string
+	answers  map[string]func(req *proto.RequestEnvelope) any // instead of the agent's
+	during   func()                                          // runs once, while an answer is on its way
+	agent    *appagent.Dispatcher
+	minutes  int
+	dropped  bool // the live samples get lost, the heartbeats don't
+	values   func(i int) float64
+}
+
+type historyLog struct {
+	mu sync.Mutex
+	bytes.Buffer
+}
+
+func (b *historyLog) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.Buffer.Write(p)
+}
+
+func (b *historyLog) lines(part string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return strings.Count(b.Buffer.String(), part)
+}
+
+// historyAPI is one process of the cloud's API.
+type historyAPI struct {
+	w       *historyWorld
+	sink    *eventSink
+	h       *historySync
+	alerts  *countingAlerts
+	store   *countingStore
+	handled chan struct{}
+	stop    func()
+}
+
+func (w *historyWorld) now() time.Time { return w.clk.now() }
+
+func newHistoryWorld(t *testing.T) *historyWorld {
+	t.Helper()
+	w := &historyWorld{t: t, ctx: dbtest.Ctx(t), clk: &runsClock{t: hsT0}, logs: &historyLog{}, online: true,
+		features: map[string]bool{command.FeatureHistory: true}, answers: map[string]func(*proto.RequestEnvelope) any{}}
+	w.values = func(i int) float64 { return 0.1 + float64(i%7)/3 }
+	w.log = &logger.Logger{Logger: slog.New(slog.NewTextHandler(w.logs, &slog.HandlerOptions{Level: slog.LevelInfo}))}
+	w.cloud, w.local, w.twin = newHistoryDB(t, w.log, w.now), newHistoryDB(t, w.log, w.now), newHistoryDB(t, w.log, w.now)
+	t.Setenv("AGENT_DATA_DIR", t.TempDir())
+	w.cfg = config.NewServerConfig("standalone") // for its one request queue
+	w.b = membus.NewBus(w.log)
+	w.agent = appagent.NewDispatcher(dockercompose.NewRepository(w.cfg, w.log), nil, w.log)
+	w.agent.SetHistoryClock(func() time.Time { return w.now().Add(w.ahead()) })
+	w.agent.SetHistory(appagent.NewHistorySource(hsSrv, w.local.metrics, w.local.runs))
+	if err := appagent.NewInProcessBridge(w.b, w.cfg, w, w.log).Start(w.ctx); err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+func (w *historyWorld) ahead() time.Duration {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.skew
+}
+
+func (w *historyWorld) set(f func()) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	f()
+}
+
+// Dispatch is the hub and the agent behind it.
+func (w *historyWorld) Dispatch(ctx context.Context, req *proto.RequestEnvelope) *proto.ResponseEnvelope {
+	w.mu.Lock()
+	online, answer := w.online, w.answers[req.Type]
+	w.types = append(w.types, req.Type)
+	if req.Type == string(command.TypeHistoryList) {
+		var in command.HistoryRequest
+		_ = json.Unmarshal(req.Payload, &in)
+		w.asked = append(w.asked, in)
+	}
+	w.mu.Unlock()
+	if !online {
+		return &proto.ResponseEnvelope{Base: &proto.BaseResponse{MessageId: req.Base.MessageId,
+			ResponseCode: proto.ResponseCode_RESPONSE_CODE_SERVER_ERROR, Detail: bus.ErrAgentNotConnected}}
+	}
+	var resp *proto.ResponseEnvelope
+	if answer == nil {
+		resp = w.agent.Dispatch(ctx, req)
+	} else {
+		raw, _ := json.Marshal(answer(req))
+		resp = &proto.ResponseEnvelope{Base: &proto.BaseResponse{MessageId: req.Base.MessageId,
+			ResponseCode: proto.ResponseCode_RESPONSE_CODE_SUCCESS}, Payload: raw}
+	}
+	w.mu.Lock()
+	during := w.during
+	w.during = nil
+	w.mu.Unlock()
+	if during != nil {
+		during()
+	}
+	return resp
+}
+
+// process starts an API process on the cloud's database.
+func (w *historyWorld) process() *historyAPI {
+	w.t.Helper()
+	ctx, cancel := context.WithCancel(w.ctx)
+	d := dispatch.NewManager(w.b, hubs.SingleQueue(w.cfg), discardNotifications{}, w.log)
+	if err := startResponseSubscriber(ctx, w.b, d, w.cfg, w.log); err != nil {
+		w.t.Fatal(err)
+	}
+	fan := &statusFanout{userIDs: func(context.Context, string) ([]string, error) { return []string{"u1"}, nil }, publish: func(string, model.Notification) {}, log: w.log}
+	a := &historyAPI{w: w, alerts: &countingAlerts{}, store: &countingStore{}, handled: make(chan struct{}, 64)}
+	a.h = newHistorySync(ctx, historyDeps{
+		times: w.cloud.sync, metrics: w.cloud.metrics, runs: w.cloud.runs, dispatch: d, fan: fan, log: w.log,
+		has: func(_ context.Context, _, feature string) (bool, error) {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			return w.features[feature], nil
+		},
+	})
+	a.h.now, a.h.delay = w.now, func() time.Duration { return 0 }
+	a.sink = &eventSink{cache: status.NewCache(statusTTL), store: a.store, fan: fan, log: w.log, metrics: w.cloud.metrics,
+		latest: metrics.NewLatestStore(), alerts: a.alerts, sync: a.h, history: a.h, now: w.now}
+	if err := bus.SubscribeJSON(ctx, w.b, w.cfg.GetBusEventsQueue(), w.log, func(ev bus.EventMessage) {
+		a.sink.handle(ctx, ev)
+		a.handled <- struct{}{}
+	}); err != nil {
+		w.t.Fatal(err)
+	}
+	a.stop = func() {
+		cancel()
+		a.h.wg.Wait()
+		w.apis = remove(w.apis, a)
+	}
+	w.t.Cleanup(func() { cancel(); a.h.wg.Wait() })
+	w.apis = append(w.apis, a)
+	return a
+}
+
+func remove(all []*historyAPI, a *historyAPI) (out []*historyAPI) {
+	for _, x := range all {
+		if x != a {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// send publishes an event and waits until every process has handled it.
+func (w *historyWorld) send(kind bus.EventKind, payload any) {
+	w.t.Helper()
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if err := w.b.Publish(w.ctx, w.cfg.GetBusEventsQueue(), bus.EventMessage{ServerID: hsSrv, Kind: kind, Payload: raw}); err != nil {
+		w.t.Fatal(err)
+	}
+	for _, a := range w.apis {
+		select {
+		case <-a.handled:
+		case <-time.After(20 * time.Second):
+			w.t.Fatal("an event was not handled")
+		}
+	}
+}
+
+// settle waits for the questions under way.
+func (w *historyWorld) settle() {
+	for _, a := range w.apis {
+		a.h.wg.Wait()
+	}
+}
+
+func (w *historyWorld) sample() metrics.Sample {
+	i := w.minutes
+	cpu, app := w.values(i), float64(i%5)/9
+	s := metrics.Sample{TS: w.now().Add(w.ahead()).Unix(), Server: metrics.ServerSample{CPU: &cpu, MemUsed: float64(i) * 1.1},
+		Apps: []metrics.AppSample{{AppID: hsApp, CPU: &app, ContainersUnavailable: i%3 == 0}}}
+	if i%4 == 0 {
+		temp := 40 + float64(i)/7
+		s.Server.Temp = &temp
+	}
+	return s
+}
+
+// live is a minute of the server: its own database and the twin get the sample,
+// the cloud too when it is connected.
+func (w *historyWorld) live() {
+	w.t.Helper()
+	w.clk.add(time.Minute)
+	w.minutes++
+	s := w.sample()
+	apps := map[string]metrics.Values{}
+	for _, a := range s.Apps {
+		apps[a.AppID] = a.Values()
+	}
+	for _, d := range []*historyDB{w.local, w.twin} {
+		if err := d.metrics.InsertSample(w.ctx, hsSrv, time.Unix(s.TS, 0), s.Server.Values(), apps); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+	for _, a := range w.apis {
+		a.sink.sweep(w.ctx, a.sink.cache, w.now())
+	}
+	w.mu.Lock()
+	online := w.online
+	w.mu.Unlock()
+	if online {
+		if !w.dropped {
+			w.send(bus.EventServerMetrics, s)
+		}
+		w.send(bus.EventServerOnline, nil)
+	}
+	// The maintenance of the three runs at its own times.
+	w.maintain(w.cloud, 10, 4)
+	w.maintain(w.twin, 10, 4)
+	w.maintain(w.local, 10, 7)
+}
+
+func (w *historyWorld) maintain(d *historyDB, every, at int) {
+	w.t.Helper()
+	if w.minutes%every != at {
+		return
+	}
+	if _, err := d.metrics.Rollup(w.ctx, w.now()); err != nil {
+		w.t.Fatal(err)
+	}
+	if _, err := d.metrics.Prune(w.ctx, w.now()); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *historyWorld) run(minutes int) {
+	w.t.Helper()
+	for range minutes {
+		w.live()
+		w.settle()
+	}
+}
+
+func (w *historyWorld) disconnect() { w.set(func() { w.online = false }) }
+
+// connect is a hub's: the capabilities event comes once the stream is there.
+func (w *historyWorld) connect() {
+	w.t.Helper()
+	w.set(func() { w.online = true })
+	w.send(bus.EventCapabilities, capabilitiesEvent{Features: w.features})
+	w.settle()
+}
+
+// questions are the first pages of metrics that were asked for since the last
+// call.
+func (w *historyWorld) questions() []command.HistoryRequest {
+	return w.firstPages(command.HistoryMetrics)
+}
+
+func (w *historyWorld) firstPages(kind string) (out []command.HistoryRequest) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, in := range w.asked {
+		if in.Kind == kind && in.Cursor == "" {
+			out = append(out, in)
+		}
+	}
+	w.asked = nil
+	return out
+}
+
+func (w *historyWorld) times() port.HistorySync {
+	w.t.Helper()
+	got, err := w.cloud.sync.Get(w.ctx, hsSrv)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return got
+}
+
+// rows are a database's samples of a tier, and how many.
+func (d *historyDB) rows(t *testing.T, tier metrics.Tier) map[string][]metrics.Bucket {
+	t.Helper()
+	out := map[string][]metrics.Bucket{}
+	for _, app := range []string{"", hsApp, hsNew} {
+		rows, err := d.metrics.Series(dbtest.Ctx(t), hsSrv, app, tier, time.Time{}.AddDate(2000, 0, 0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) > 0 {
+			out[app] = rows
+		}
+	}
+	return out
+}
+
+// compare fails for a tier that is not the twin's.
+func (w *historyWorld) compare() {
+	w.t.Helper()
+	for _, d := range []*historyDB{w.cloud, w.twin} {
+		if _, err := d.metrics.Rollup(w.ctx, w.now()); err != nil {
+			w.t.Fatal(err)
+		}
+		if _, err := d.metrics.Prune(w.ctx, w.now()); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+	for _, tier := range metrics.Tiers {
+		got, want := w.cloud.rows(w.t, tier), w.twin.rows(w.t, tier)
+		if reflect.DeepEqual(got, want) {
+			continue
+		}
+		var diff []string
+		for app, rows := range want {
+			have := map[time.Time]metrics.Bucket{}
+			for _, r := range got[app] {
+				have[r.Start] = r
+			}
+			for _, r := range rows {
+				if !reflect.DeepEqual(have[r.Start], r) && len(diff) < 4 {
+					diff = append(diff, fmt.Sprintf("%q %s: %d samples, want %d", app, r.Start.Format(time.DateTime), have[r.Start].Samples, r.Samples))
+				}
+			}
+		}
+		w.t.Errorf("tier %d is not the twin's (%d and %d rows of the server): %s", tier, len(got[""]), len(want[""]), strings.Join(diff, "; "))
+	}
+}
+
+// countingAlerts counts what the alert rules see.
+type countingAlerts struct {
+	mu                sync.Mutex
+	beats, samples    int
+	lastAt            time.Time
+	other             int
+	appStatus, sweeps int
+}
+
+func (c *countingAlerts) add(f func()) { c.mu.Lock(); defer c.mu.Unlock(); f() }
+func (c *countingAlerts) ObserveHeartbeat(context.Context, string) {
+	c.add(func() { c.beats++ })
+}
+func (c *countingAlerts) ObserveMetrics(_ context.Context, _ string, at time.Time, _ metrics.Values, _ map[string]metrics.Values) {
+	c.add(func() { c.samples++; c.lastAt = at })
+}
+func (c *countingAlerts) ObserveAppStatus(context.Context, string, map[string]bool) {
+	c.add(func() { c.appStatus++ })
+}
+func (c *countingAlerts) ObserveMonitoring(context.Context, string, bool, bool) {}
+func (c *countingAlerts) Sweep(context.Context)                                 { c.add(func() { c.sweeps++ }) }
+
+type countingStore struct {
+	fakeStore
+	mu   sync.Mutex
+	seen int
+}
+
+func (s *countingStore) TouchLastSeen(context.Context, string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.seen++
+	return nil
+}
+
+func TestOutagesMatchTwin(t *testing.T) {
+	for _, c := range []struct {
+		name                  string
+		before, outage, after int
+		// midway lives this many minutes, some buckets' ends among them, while
+		// the first answer is on its way.
+		midway int
+	}{
+		{"1 minute", 37, 1, 45, 0},
+		{"30 minutes", 95, 30, 50, 0},
+		{"30 minutes, the answer comes after the buckets' end", 107, 30, 560, 4},
+		{"5 hours", 128, 300, 45, 0},
+		{"5 hours, the answer comes after the buckets' end", 177, 300, 30, 4},
+		{"3 days", 205, 3 * 24 * 60, 50, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newHistoryWorld(t)
+			w.process()
+			w.run(c.before)
+			w.disconnect()
+			w.run(c.outage)
+			// The question is asked before the next sample.
+			if c.midway > 0 {
+				w.set(func() {
+					w.during = func() {
+						for range c.midway {
+							w.live()
+						}
+						// One that closed meanwhile is built from what is there.
+						if _, err := w.cloud.metrics.Rollup(w.ctx, w.now()); err != nil {
+							t.Error(err)
+						}
+					}
+				})
+			}
+			w.connect()
+			w.run(c.after)
+			w.compare()
+			if got := w.times().Metrics; got.Before(w.now().Add(-30 * time.Minute)) {
+				t.Errorf("the metrics time is %v, %v ago", got, w.now().Sub(got))
+			}
+			if n := w.logs.lines("level=WARN"); n != 0 {
+				t.Errorf("%d warnings:\n%s", n, w.logs.String())
+			}
+		})
+	}
+}
+
+// quiet has the world's server asked twice after its start, so that nothing is
+// left to ask.
+func (w *historyWorld) quiet() {
+	w.t.Helper()
+	w.run(30)
+	if len(w.questions()) == 0 {
+		w.t.Fatal("nothing was asked at the start")
+	}
+}
+
+func TestOneHoleTriggers(t *testing.T) {
+	failing := func(w *historyWorld, a *historyAPI) {
+		a.sink.metrics = failingMetrics{}
+		w.live()
+		a.sink.metrics = w.cloud.metrics
+		w.settle()
+	}
+	for _, c := range []struct {
+		name string
+		do   func(w *historyWorld, a *historyAPI)
+		want int
+	}{
+		{"nothing missed", func(w *historyWorld, _ *historyAPI) { w.run(8) }, 0},
+		{"a sample that is 30 s late", func(w *historyWorld, _ *historyAPI) {
+			w.clk.add(30 * time.Second)
+			w.run(1)
+		}, 0},
+		{"a minute is missing", func(w *historyWorld, _ *historyAPI) {
+			w.disconnect()
+			w.run(1)
+			w.set(func() { w.online = true })
+			w.run(1)
+		}, 1},
+		{"a sample is missing among heartbeats", func(w *historyWorld, _ *historyAPI) {
+			w.dropped = true
+			w.run(1)
+			w.dropped = false
+			w.run(1)
+		}, 1},
+		{"a sample can't be stored", failing, 1},
+		{"the agent comes online", func(w *historyWorld, _ *historyAPI) { w.connect() }, 1},
+		{"a process starts", func(w *historyWorld, a *historyAPI) {
+			a.stop()
+			w.process()
+			w.run(1)
+		}, 1},
+		{"several at once", func(w *historyWorld, a *historyAPI) {
+			w.disconnect()
+			w.run(3)
+			w.connect()
+			w.run(1)
+		}, 1},
+		// A server that flaps is asked once in historyPause at most.
+		{"again and again", func(w *historyWorld, _ *historyAPI) {
+			for range 20 {
+				w.connect()
+			}
+		}, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newHistoryWorld(t)
+			a := w.process()
+			w.quiet()
+			c.do(w, a)
+			if got := w.questions(); len(got) != c.want {
+				t.Errorf("%d questions, want %d: %+v", len(got), c.want, got)
+			}
+			w.run(40)
+			w.compare()
+		})
+	}
+
+	t.Run("once a day for the last day", func(t *testing.T) {
+		w := newHistoryWorld(t)
+		w.process()
+		w.quiet()
+		w.run(23 * 60)
+		if got := w.questions(); len(got) != 0 {
+			t.Fatalf("asked %d times in the first 23 hours", len(got))
+		}
+		w.run(60)
+		got := w.questions()
+		if len(got) != 2 || got[0].Since != got[1].Since {
+			t.Fatalf("questions after a day = %+v, want the two of one", got)
+		}
+		if ago := w.now().Sub(time.UnixMilli(got[0].Since)); ago < 24*time.Hour || ago > 25*time.Hour {
+			t.Errorf("asked for the last %v, want a day", ago)
+		}
+	})
+}
+
+type failingMetrics struct{}
+
+func (failingMetrics) InsertSample(context.Context, string, time.Time, metrics.Values, map[string]metrics.Values) error {
+	return errDB
+}
+
+// The metrics time moves along with the live samples once the cloud has
+// everything, every ten minutes at most, and not beyond a hole.
+func TestTimeMovesAlong(t *testing.T) {
+	w := newHistoryWorld(t)
+	a := w.process()
+	w.quiet()
+	start := w.times().Metrics
+	moves, last := 0, start
+	for range 60 {
+		w.run(1)
+		if got := w.times().Metrics; got.After(last) {
+			moves, last = moves+1, got
+		}
+	}
+	if moves < 5 || moves > 6 || w.now().Sub(last) > 11*time.Minute {
+		t.Errorf("moved %d times in an hour, to %v ago", moves, w.now().Sub(last))
+	}
+	// A hole that can't be filled yet.
+	w.questions()
+	w.set(func() { w.features = nil })
+	a.sink.metrics = failingMetrics{}
+	w.run(1)
+	a.sink.metrics = w.cloud.metrics
+	w.set(func() {
+		w.answers[string(command.TypeHistoryList)] = func(*proto.RequestEnvelope) any { return map[string]any{} }
+		w.features = map[string]bool{command.FeatureHistory: true}
+	})
+	w.connect()
+	held := w.times().Metrics
+	w.run(45)
+	if got := w.times().Metrics; !got.Equal(held) {
+		t.Errorf("the time moved from %v to %v over a hole", held, got)
+	}
+}
+
+func TestSecondQuestionAfter15Minutes(t *testing.T) {
+	w := newHistoryWorld(t)
+	a := w.process()
+	w.run(40)
+	old := w.times().Metrics
+	w.disconnect()
+	w.run(33)
+	w.questions()
+	w.connect()
+	connected := w.now()
+	first := w.questions()
+	if len(first) != 1 {
+		t.Fatalf("%d questions at once", len(first))
+	}
+	if want := old.Add(-10 * time.Minute).UnixMilli(); first[0].Since != want || first[0].Through != 0 {
+		t.Errorf("asked %+v, want since %d", first[0], want)
+	}
+	w.run(14)
+	if got := w.questions(); len(got) != 0 {
+		t.Fatalf("asked again after %v: %+v", w.now().Sub(connected), got)
+	}
+	if got := w.times().Metrics; !got.Equal(old) {
+		t.Errorf("the time moved before the second question, from %v to %v", old, got)
+	}
+
+	// A process that ends now leaves the old time to the next one.
+	a.stop()
+	w.process()
+	w.run(1)
+	if got := w.questions(); len(got) != 1 || got[0].Since != first[0].Since {
+		t.Fatalf("the next process asks %+v, want since %d", got, first[0].Since)
+	}
+	stored := w.now()
+	w.run(14)
+	if got := w.times().Metrics; !got.Equal(old) {
+		t.Errorf("the time moved before the second question, from %v to %v", old, got)
+	}
+	w.run(2)
+	second := w.questions()
+	if len(second) != 1 || second[0].Since != first[0].Since || second[0].Through != 0 || second[0].Cursor != "" {
+		t.Fatalf("second question = %+v, want since %d", second, first[0].Since)
+	}
+	if want := stored.Add(-2 * time.Minute); !w.times().Metrics.Equal(want) {
+		t.Errorf("the time = %v, want the first question's end %v", w.times().Metrics, want)
+	}
+	w.run(20)
+	if got := w.questions(); len(got) != 0 {
+		t.Errorf("a third question: %+v", got)
+	}
+	w.compare()
+}
+
+// A hole after the first question is asked for at once, and again 15 minutes
+// after that, whatever the first one's second question did meanwhile.
+func TestHoleBetweenTheTwoQuestions(t *testing.T) {
+	w := newHistoryWorld(t)
+	w.process()
+	w.quiet()
+	w.connect()
+	first := w.now()
+	w.run(7)
+	w.disconnect()
+	w.run(2)
+	w.connect()
+	hole := w.now()
+	if got := w.questions(); len(got) != 2 || got[0].Since != got[1].Since {
+		t.Fatalf("questions = %+v, want two from the same time", got)
+	}
+	w.run(7)
+	if got, want := w.times().Metrics, first.Add(-2*time.Minute); !got.Equal(want) {
+		t.Errorf("the time = %v, want the first question's end %v", got, want)
+	}
+	if got := w.questions(); len(got) != 1 {
+		t.Errorf("%d questions when the second one was due", len(got))
+	}
+	w.run(7)
+	if got := w.questions(); len(got) != 0 {
+		t.Errorf("asked %d times too early", len(got))
+	}
+	w.run(2)
+	if got := w.questions(); len(got) != 1 || got[0].Since != first.Add(-12*time.Minute).UnixMilli() {
+		t.Errorf("the hole's second question = %+v", got)
+	}
+	if got, want := w.times().Metrics, hole.Add(-2*time.Minute); !got.Equal(want) {
+		t.Errorf("the time = %v, want the end of the hole's question %v", got, want)
+	}
+	w.compare()
+}
+
+// The first sample after an outage often comes while the question is under way.
+// It shows the same outage, which is not asked for once more.
+func TestSampleDuringTheQuestion(t *testing.T) {
+	for _, fails := range []bool{false, true} {
+		w := newHistoryWorld(t)
+		w.process()
+		w.quiet()
+		w.disconnect()
+		w.run(5)
+		w.set(func() { w.during = w.live })
+		if fails {
+			w.set(func() {
+				w.answers[string(command.TypeHistoryList)] = func(*proto.RequestEnvelope) any { return map[string]any{} }
+				w.during = func() { w.live(); w.set(func() { delete(w.answers, string(command.TypeHistoryList)) }) }
+			})
+		}
+		w.connect()
+		w.run(12)
+		want := 1
+		if fails {
+			want = 2 // the retry
+		}
+		if got := w.questions(); len(got) != want {
+			t.Errorf("failed first: %v: %d questions, want %d", fails, len(got), want)
+		}
+		w.run(6)
+		if got := w.questions(); len(got) != 1 {
+			t.Errorf("failed first: %v: %d second questions", fails, len(got))
+		}
+		w.compare()
+	}
+}
+
+// A hole that shows during the second question is in neither answer for sure:
+// it gets two questions of its own.
+func TestHoleDuringTheSecondQuestion(t *testing.T) {
+	w := newHistoryWorld(t)
+	w.process()
+	w.quiet()
+	w.connect()
+	w.run(14)
+	w.questions()
+	w.set(func() {
+		w.during = func() {
+			w.dropped = true
+			w.live()
+			w.dropped = false
+			w.live()
+		}
+	})
+	w.run(4)
+	if got := w.questions(); len(got) != 1 {
+		t.Fatalf("%d questions, want the second one", len(got))
+	}
+	w.run(5)
+	if got := w.questions(); len(got) != 1 {
+		t.Errorf("the hole was asked for %d times, want once", len(got))
+	}
+	w.run(16)
+	if got := w.questions(); len(got) != 1 {
+		t.Errorf("the hole was asked for again %d times, want once", len(got))
+	}
+	w.compare()
+}
+
+// A minute that only the cloud got is missing from the server's own longer
+// buckets too. Once the rest of them arrived, the cloud's are built again.
+func TestRebuildUsesWhatOnlyTheCloudHas(t *testing.T) {
+	w := newHistoryWorld(t)
+	w.process()
+	w.run(45) // until 00:48:20
+	lost := w.now().Add(time.Minute).Truncate(time.Minute)
+	w.run(1)
+	dbtest.Exec(t, w.local.DB, `DELETE FROM metric_samples WHERE tier = 1 AND bucket_start = ?`, lost.Format(time.DateTime))
+	w.disconnect()
+	w.run(25)
+	w.connect()
+	w.run(40)
+	w.compare()
+}
+
+// Another hole while the second question is due gets two questions of its own,
+// and does not put off the first one's.
+func TestFlappingServerMakesProgress(t *testing.T) {
+	w := newHistoryWorld(t)
+	w.process()
+	w.quiet()
+	old := w.times().Metrics
+	for range 12 {
+		w.disconnect()
+		w.run(2)
+		w.connect()
+		w.run(5)
+	}
+	if got := w.times().Metrics; !got.After(old.Add(30 * time.Minute)) {
+		t.Errorf("after 84 minutes the time moved by %v", got.Sub(old))
+	}
+	w.run(40)
+	w.compare()
+	w.questions()
+	w.run(60)
+	if got := w.questions(); len(got) != 0 {
+		t.Errorf("still asked %d times an hour later", len(got))
+	}
+}
+
+func TestTwoProcessesAgree(t *testing.T) {
+	w := newHistoryWorld(t)
+	w.process()
+	w.process()
+	w.run(50)
+	w.disconnect()
+	w.run(200)
+	w.connect()
+	w.run(7)
+	// Another one begins in the middle of it.
+	w.process()
+	w.run(60)
+	w.compare()
+	if got := w.times().Metrics; w.now().Sub(got) > 15*time.Minute {
+		t.Errorf("the metrics time is %v ago", w.now().Sub(got))
+	}
+}
+
+func TestWrongClockImportsNothing(t *testing.T) {
+	for skew, imports := range map[time.Duration]bool{6 * time.Minute: false, -6 * time.Minute: false, 4 * time.Minute: true, -4 * time.Minute: true} {
+		t.Run(skew.String(), func(t *testing.T) {
+			w := newHistoryWorld(t)
+			w.set(func() { w.skew = skew })
+			w.run(45)
+			code := 0
+			end := w.now().Add(skew - 20*time.Minute)
+			if _, err := w.local.runs.UpsertRuns(w.ctx, hsSrv, []command.Run{{RunID: "run-0001", AppID: hsApp, Status: command.RunExited,
+				ExitCode: &code, StartedAt: end.Add(-time.Second), EndedAt: &end}}); err != nil {
+				t.Fatal(err)
+			}
+			w.process()
+			w.connect()
+			stored := len(w.cloud.rows(t, metrics.Tier1)[""])
+			times := w.times()
+			if got := stored > 0; got != imports {
+				t.Fatalf("%d minutes imported", stored)
+			}
+			if got := !times.Runs.Equal(hsFrom); got != imports {
+				t.Errorf("the runs time = %v", times.Runs)
+			}
+			if times.Runs.After(w.now()) {
+				t.Errorf("the runs time is ahead: %v", times.Runs)
+			}
+			if got := w.logs.lines("clock") > 0; got == imports {
+				t.Errorf("logged: %s", w.logs.String())
+			}
+			if imports {
+				return
+			}
+			// Said once, and tried again until the clock is right.
+			w.run(30)
+			if n := w.logs.lines("clock"); n != 1 {
+				t.Errorf("logged %d times", n)
+			}
+			w.set(func() { w.skew = 0 })
+			w.run(12)
+			if got := w.times(); got.Runs.Equal(hsFrom) {
+				t.Errorf("nothing was imported once the clock was right")
+			}
+		})
+	}
+}
+
+func TestUnknownAppIsTriedAgain(t *testing.T) {
+	setup := func(t *testing.T) (*historyWorld, *historyAPI) {
+		w := newHistoryWorld(t)
+		w.run(40)
+		dbtest.SeedApp(t, w.local.DB, hsNew, hsSrv, "n")
+		for i := range 20 {
+			if err := w.local.metrics.InsertSample(w.ctx, hsSrv, w.now().Add(-time.Duration(i+3)*time.Minute), nil, map[string]metrics.Values{hsNew: {"cpu": 1}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a := w.process()
+		w.connect()
+		if got := w.questions(); len(got) != 1 {
+			t.Fatalf("%d questions", len(got))
+		}
+		if got := w.cloud.rows(t, metrics.Tier1); len(got[""]) == 0 || len(got[hsApp]) == 0 || len(got[hsNew]) != 0 {
+			t.Fatalf("stored %d rows of the server, %d and %d of the apps", len(got[""]), len(got[hsApp]), len(got[hsNew]))
+		}
+		w.run(25)
+		if got := w.questions(); len(got) != 0 {
+			t.Fatalf("asked %d times without a new list", len(got))
+		}
+		if got := w.times().Metrics; !got.Equal(hsFrom) {
+			t.Fatalf("the time moved to %v", got)
+		}
+		return w, a
+	}
+	// Each of the two then gets there.
+	done := func(t *testing.T, w *historyWorld) {
+		t.Helper()
+		if got := w.cloud.rows(t, metrics.Tier10)[hsNew]; len(got) == 0 {
+			t.Error("nothing of the new app was stored")
+		}
+		w.run(17)
+		if got := w.times().Metrics; got.Equal(hsFrom) {
+			t.Error("the time has not moved")
+		}
+	}
+	t.Run("with the next list", func(t *testing.T) {
+		w, a := setup(t)
+		dbtest.SeedApp(t, w.cloud.DB, hsNew, hsSrv, "n")
+		a.h.listed(hsSrv)
+		w.settle()
+		if got := w.questions(); len(got) != 1 {
+			t.Fatalf("asked %d times after the list", len(got))
+		}
+		done(t, w)
+		// A list changes nothing when nothing waits for it.
+		w.questions()
+		a.h.listed(hsSrv)
+		w.settle()
+		if got := w.questions(); len(got) != 0 {
+			t.Errorf("asked %d times after another list", len(got))
+		}
+	})
+	t.Run("hourly", func(t *testing.T) {
+		w, _ := setup(t)
+		w.run(30)
+		if got := w.questions(); len(got) != 0 {
+			t.Fatalf("asked %d times within an hour", len(got))
+		}
+		w.run(6)
+		if got := w.questions(); len(got) != 1 {
+			t.Fatalf("asked %d times after an hour", len(got))
+		}
+		if got := w.times().Metrics; !got.Equal(hsFrom) {
+			t.Fatalf("the time moved to %v without the app", got)
+		}
+		dbtest.SeedApp(t, w.cloud.DB, hsNew, hsSrv, "n") // another process stored it
+		w.run(61)
+		done(t, w)
+	})
+	t.Run("a list that came during the question", func(t *testing.T) {
+		w := newHistoryWorld(t)
+		w.run(10)
+		dbtest.SeedApp(t, w.local.DB, hsNew, hsSrv, "n")
+		if err := w.local.metrics.InsertSample(w.ctx, hsSrv, w.now().Add(-5*time.Minute), nil, map[string]metrics.Values{hsNew: {"cpu": 1}}); err != nil {
+			t.Fatal(err)
+		}
+		a := w.process()
+		w.set(func() { w.during = func() { a.h.listed(hsSrv) } })
+		w.connect()
+		dbtest.SeedApp(t, w.cloud.DB, hsNew, hsSrv, "n")
+		w.run(2)
+		if got := w.questions(); len(got) != 2 {
+			t.Errorf("asked %d times, want again within two minutes", len(got))
+		}
+	})
+}
+
+// endedRuns are n runs of a second each, one a minute, oldest first.
+func endedRuns(from time.Time, n int) []command.Run {
+	var out []command.Run
+	for i := range n {
+		start, code := from.Add(time.Duration(i)*time.Minute), i
+		end := start.Add(time.Second)
+		out = append(out, command.Run{RunID: fmt.Sprintf("run-%05d", i), AppID: hsApp, Service: "web", Argv: []string{"true"}, Status: command.RunExited,
+			ExitCode: &code, StartedAt: start, EndedAt: &end, TimeoutSeconds: 300, StartedBy: "ui:recovery key"})
+	}
+	return out
+}
+
+func (d *historyDB) runCount(t *testing.T) string {
+	t.Helper()
+	return dbtest.QueryString(t, d.DB, `SELECT CAST(COUNT(*) AS TEXT) FROM command_runs WHERE ended_at IS NOT NULL AND status = 'exited'`)
+}
+
+// withRunFiles gives every process the older catch-up by revision, over the 20
+// runs the agent keeps in files.
+func (w *historyWorld) withRunFiles(a *historyAPI, runs []command.Run) {
+	w.set(func() {
+		w.answers[string(command.TypeExecHistory)] = func(*proto.RequestEnvelope) any {
+			return command.ExecHistoryResponse{Runs: runs[max(0, len(runs)-20):], Live: []command.RunKey{}, Rev: rev(epochE, int64(len(runs)))}
+		}
+	})
+	rs := newRunsSync(w.ctx, w.cloud.runs, a.h.dispatch, a.sink.fan, nil, w.log)
+	rs.now = w.now
+	a.sink.runs = rs
+	w.t.Cleanup(rs.wg.Wait)
+}
+
+func TestRunsBeyondTwenty(t *testing.T) {
+	w := newHistoryWorld(t)
+	a := w.process()
+	w.quiet()
+	w.disconnect()
+	runs := endedRuns(w.now().Add(time.Minute), 100)
+	w.run(110)
+	if _, err := w.local.runs.UpsertRuns(w.ctx, hsSrv, runs); err != nil {
+		t.Fatal(err)
+	}
+	w.withRunFiles(a, runs)
+	// The cloud saw this one start, and takes its end.
+	started := runs[50]
+	started.Status, started.EndedAt, started.ExitCode = command.RunRunning, nil, nil
+	if _, err := w.cloud.runs.UpsertRuns(w.ctx, hsSrv, []command.Run{started}); err != nil {
+		t.Fatal(err)
+	}
+	before := w.times().Runs
+	w.connect()
+	at := rev(epochE, 100)
+	w.send(bus.EventAppsStatus, command.GetAppsStatusResponse{RunsRev: &at})
+	w.settle()
+	a.sink.runs.(*runsSync).wg.Wait()
+	if got := w.cloud.runCount(t); got != "100" {
+		t.Errorf("%s runs in the cloud, want 100", got)
+	}
+	if got := w.times().Runs; !got.After(before) {
+		t.Errorf("the runs time stayed at %v", got)
+	}
+	if got := w.firstPages(command.HistoryRuns); len(got) != 1 || got[0].Since != before.Add(-10*time.Minute).UnixMilli() {
+		t.Errorf("asked for runs: %+v, want once since %v", got, before)
+	}
+}
+
+// The catch-up by revision is usually the faster one: it reads only 20 runs, and
+// concludes that the one the cloud saw start is lost. Its true end then
+// replaces that.
+func TestHistoryReplacesLost(t *testing.T) {
+	w := newHistoryWorld(t)
+	a := w.process()
+	w.quiet()
+	w.disconnect()
+	runs := endedRuns(w.now().Add(time.Minute), 100)
+	w.run(110)
+	if _, err := w.local.runs.UpsertRuns(w.ctx, hsSrv, runs); err != nil {
+		t.Fatal(err)
+	}
+	w.withRunFiles(a, runs)
+	started := runs[50]
+	started.Status, started.EndedAt, started.ExitCode = command.RunRunning, nil, nil
+	if _, err := w.cloud.runs.UpsertRuns(w.ctx, hsSrv, []command.Run{started}); err != nil {
+		t.Fatal(err)
+	}
+	status := func() string {
+		return dbtest.QueryString(t, w.cloud.DB, `SELECT status FROM command_runs WHERE run_id = ?`, started.RunID)
+	}
+	release := make(chan struct{})
+	a.h.delay = func() time.Duration { <-release; return 0 }
+	w.set(func() { w.online = true })
+	w.send(bus.EventCapabilities, capabilitiesEvent{Features: w.features})
+	at := rev(epochE, 100)
+	w.send(bus.EventAppsStatus, command.GetAppsStatusResponse{RunsRev: &at})
+	a.sink.runs.(*runsSync).wg.Wait()
+	if got := status(); got != string(command.RunLost) {
+		t.Errorf("the run reads %s before the history came, want lost", got)
+	}
+	close(release)
+	w.settle()
+	if got := w.cloud.runCount(t); got != "100" {
+		t.Errorf("%s ended runs in the cloud, want 100", got)
+	}
+	if got := status(); got != string(command.RunExited) {
+		t.Errorf("the run reads %s, want its end", got)
+	}
+}
+
+// The server itself concluded that a run was lost whose end the cloud saw.
+func TestHistoryLostKeepsASeenEnd(t *testing.T) {
+	w := newHistoryWorld(t)
+	w.process()
+	runs := endedRuns(w.now().Add(-time.Hour), 1)
+	if _, err := w.cloud.runs.UpsertRuns(w.ctx, hsSrv, runs); err != nil {
+		t.Fatal(err)
+	}
+	lost, other := runs[0], endedRuns(w.now().Add(-time.Hour), 2)[1]
+	end := lost.EndedAt.Add(time.Minute)
+	lost.Status, lost.ExitCode, lost.EndedAt = command.RunLost, nil, &end
+	w.scripted(func(in command.HistoryRequest) command.HistoryResponse {
+		if in.Kind != command.HistoryRuns {
+			return command.HistoryResponse{}
+		}
+		return command.HistoryResponse{Runs: []command.Run{lost, other}}
+	})
+	w.connect()
+	if got := w.cloud.runCount(t); got != "2" { // with the other one, so the answer was stored
+		t.Errorf("%s runs with a seen end, want 2", got)
+	}
+}
+
+func TestOldAgentIsNotAsked(t *testing.T) {
+	w := newHistoryWorld(t)
+	w.set(func() { w.features = map[string]bool{command.FeatureExec: true} })
+	w.process()
+	w.run(20)
+	w.disconnect()
+	w.run(10)
+	w.connect()
+	w.run(200)
+	if len(w.types) != 0 {
+		t.Fatalf("an older agent got %v", w.types)
+	}
+	if got := w.times(); !got.Metrics.Equal(hsFrom) || !got.Runs.Equal(hsFrom) {
+		t.Errorf("times = %+v", got)
+	}
+	// Once it was updated, it is.
+	w.set(func() { w.features = map[string]bool{command.FeatureHistory: true} })
+	w.connect()
+	if got := w.questions(); len(got) != 1 {
+		t.Errorf("an updated agent was asked %d times", len(got))
+	}
+}
+
+// An API from before this asks a new agent for its runs as it always did.
+func TestOldAPIStillGetsRuns(t *testing.T) {
+	w := newHistoryWorld(t)
+	a := w.process()
+	a.sink.sync, a.sink.history = nil, nil
+	runs := endedRuns(w.now().Add(-time.Hour), 15)
+	w.withRunFiles(a, runs)
+	w.connect()
+	at := rev(epochE, 15)
+	w.send(bus.EventAppsStatus, command.GetAppsStatusResponse{RunsRev: &at})
+	a.sink.runs.(*runsSync).wg.Wait()
+	if got := w.cloud.runCount(t); got != "15" {
+		t.Errorf("%s runs in the cloud, want 15", got)
+	}
+	if !reflect.DeepEqual(w.types, []string{string(command.TypeExecHistory)}) {
+		t.Errorf("the agent was asked %v", w.types)
+	}
+}
+
+// An API that stores no metrics asks for the runs alone.
+func TestNoMetricsNoQuestion(t *testing.T) {
+	w := newHistoryWorld(t)
+	a := w.process()
+	a.h.metrics, a.sink.metrics = nil, nil
+	if _, err := w.local.runs.UpsertRuns(w.ctx, hsSrv, endedRuns(w.now().Add(-time.Hour), 3)); err != nil {
+		t.Fatal(err)
+	}
+	w.run(60)
+	if got := w.questions(); len(got) != 0 {
+		t.Errorf("asked for metrics: %+v", got)
+	}
+	if got := w.cloud.runCount(t); got != "3" {
+		t.Errorf("%s runs, want 3", got)
+	}
+}
+
+type onlyHub struct{}
+
+func (onlyHub) Pick(context.Context) (model.Hub, error) {
+	return model.Hub{ID: "hub-01.example.com", PublicAddr: "hub-01.example.com:443"}, nil
+}
+
+type noPins struct{}
+
+func (noPins) Active(context.Context) ([]string, error) { return nil, nil }
+
+// enroll gives the cloud the server through a real enrollment at at, and
+// answers its id.
+func enroll(t *testing.T, d *db.DB, at time.Time) string {
+	t.Helper()
+	ctx := dbtest.Ctx(t)
+	dir := t.TempDir()
+	if _, err := cert.EnsureHubPKI(dir, []string{"localhost"}); err != nil {
+		t.Fatal(err)
+	}
+	signer, err := infracert.NewCASigner(filepath.Join(dir, "ca.crt"), filepath.Join(dir, "ca.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, err := enrollmentrepo.New(d.Tx, d.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uc := enrollment.New(repo, signer, onlyHub{}, noPins{}, func() time.Time { return at })
+	started, err := uc.Start(ctx, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})), "box", "203.0.113.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := uc.Claim(ctx, started.Code, hsOrg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srv.ID
+}
+
+func TestNothingOlderThanTheEnrollment(t *testing.T) {
+	w := newHistoryWorld(t)
+	w.run(47)
+	// The server was somebody else's until now, in the middle of a second.
+	w.clk.add(400 * time.Millisecond)
+	enrolled := w.now()
+	bound := enrolled.Truncate(time.Second).Add(time.Second)
+	id := enroll(t, w.cloud.DB, enrolled)
+	dbtest.Exec(t, w.cloud.DB, `UPDATE apps SET server_id = ? WHERE app_id = ?`, id, hsApp)
+	// Its own database followed the new id; here a second name does.
+	w.agent.SetHistory(appagent.NewHistorySource(hsSrv, w.local.metrics, w.local.runs))
+
+	run := func(id string, start, end time.Time) command.Run {
+		r := endedRuns(start, 1)[0]
+		r.RunID, r.EndedAt = id, &end
+		return r
+	}
+	soon := enrolled.Add(5 * time.Minute)
+	if _, err := w.local.runs.UpsertRuns(w.ctx, hsSrv, []command.Run{
+		run("run-before", enrolled.Add(-time.Minute), enrolled.Add(-time.Second)),
+		run("run-across", bound.Add(-time.Millisecond), soon),
+		run("run-after1", bound, soon),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w.run(40)
+	a := w.process()
+	first := bound.Truncate(time.Minute).Add(time.Minute)
+	bucket := metrics.Tier10.BucketStart(first)
+	samples := int(bucket.Add(10*time.Minute).Sub(first) / time.Minute)
+	ask := func(strict bool) {
+		t.Helper()
+		if !strict { // a broken agent sends what it was not asked for
+			w.set(func() {
+				w.answers[string(command.TypeHistoryList)] = func(req *proto.RequestEnvelope) any {
+					var in command.HistoryRequest
+					_ = json.Unmarshal(req.Payload, &in)
+					in.NotBefore, in.Since = 0, 0
+					raw, _ := json.Marshal(in)
+					resp := w.agent.Dispatch(w.ctx, &proto.RequestEnvelope{Base: req.Base, Type: req.Type, Payload: raw})
+					return json.RawMessage(resp.Payload)
+				}
+			})
+		}
+		a.h.online(id)
+		w.settle()
+		minutes, err := w.cloud.metrics.Series(w.ctx, id, "", metrics.Tier1, hsFrom)
+		if err != nil || len(minutes) == 0 || !minutes[0].Start.Equal(first) {
+			t.Errorf("the first minute is not %v (%d of them, %v)", first, len(minutes), err)
+		}
+		// The bucket of the enrollment is built from its minutes since then.
+		rows, err := w.cloud.metrics.Series(w.ctx, id, "", metrics.Tier10, hsFrom)
+		if err != nil || len(rows) == 0 {
+			t.Fatalf("no bucket of ten minutes: %v", err)
+		}
+		if !rows[0].Start.Equal(bucket) || rows[0].Samples != samples {
+			t.Errorf("the first bucket = %v with %d samples, want %v with %d", rows[0].Start, rows[0].Samples, bucket, samples)
+		}
+		if got := dbtest.QueryString(t, w.cloud.DB, `SELECT CAST(MIN(run_id) AS TEXT) || ' ' || CAST(COUNT(*) AS TEXT) FROM command_runs`); got != "run-after1 1" {
+			t.Errorf("runs = %s, want the one that started after the enrollment", got)
+		}
+	}
+	ask(true)
+	for _, in := range w.asked {
+		if in.NotBefore != bound.UnixMilli() || in.Since != enrolled.Truncate(time.Second).UnixMilli() {
+			t.Errorf("asked %+v, want nothing before %d", in, bound.UnixMilli())
+		}
+	}
+	if len(w.asked) != 2 {
+		t.Errorf("%d questions, want both kinds", len(w.asked))
+	}
+	w.clk.add(historyPause)
+	ask(false)
+}
+
+func TestNoAlertAndNoHeartbeatFromHistory(t *testing.T) {
+	w := newHistoryWorld(t)
+	w.values = func(i int) float64 {
+		if i > 30 && i <= 90 {
+			return 99 // only while the cloud was not there
+		}
+		return 5
+	}
+	a := w.process()
+	w.run(30)
+	w.disconnect()
+	w.run(60)
+	beats, samples, seen := a.alerts.beats, a.alerts.samples, a.store.seen
+	latest, _ := a.sink.latest.Get(hsSrv)
+	if got := a.sink.cache.ServerLiveness(hsSrv, w.now()); got != status.LivenessUnknown {
+		t.Fatalf("liveness = %v", got)
+	}
+
+	// The answers of a server that is silent otherwise.
+	w.set(func() { w.online = true })
+	a.h.online(hsSrv)
+	w.settle()
+	if got := len(w.cloud.rows(t, metrics.Tier1)[""]); got < 50 {
+		t.Fatalf("only %d minutes were imported", got)
+	}
+	if a.alerts.beats != beats || a.alerts.samples != samples || a.alerts.appStatus != 0 {
+		t.Errorf("the alert rules saw %d heartbeats, %d samples and %d app reports of the history", a.alerts.beats-beats, a.alerts.samples-samples, a.alerts.appStatus)
+	}
+	if a.store.seen != seen {
+		t.Error("the history counts as seen")
+	}
+	if got := a.sink.cache.ServerLiveness(hsSrv, w.now()); got != status.LivenessUnknown {
+		t.Errorf("liveness = %v after the history", got)
+	}
+	if got, _ := a.sink.latest.Get(hsSrv); !got.At.Equal(latest.At) {
+		t.Errorf("the live values are of %v, want %v", got.At, latest.At)
+	}
+	// The second question, among live samples.
+	w.run(20)
+	if got := a.alerts.samples - samples; got != 20 {
+		t.Errorf("the alert rules saw %d samples in 20 live minutes", got)
+	}
+	if !a.alerts.lastAt.Equal(w.now().Truncate(time.Second)) {
+		t.Errorf("the last sample seen is of %v", a.alerts.lastAt)
+	}
+}
+
+// scripted answers history.list by itself.
+func (w *historyWorld) scripted(f func(in command.HistoryRequest) command.HistoryResponse) {
+	w.set(func() {
+		w.answers[string(command.TypeHistoryList)] = func(req *proto.RequestEnvelope) any {
+			var in command.HistoryRequest
+			_ = json.Unmarshal(req.Payload, &in)
+			out := f(in)
+			if out.Now == 0 {
+				out.Now = w.now().UnixMilli()
+			}
+			if out.Through == 0 {
+				out.Through = w.now().Add(-2 * time.Minute).UnixMilli()
+			}
+			return out
+		}
+	})
+}
+
+// What an agent answers can't keep the API busy or move its times wrongly.
+func TestBrokenAnswers(t *testing.T) {
+	row := func(w *historyWorld, n int) command.HistoryRow {
+		return command.HistoryRow{Tier: 1, Start: w.now().Truncate(time.Minute).Add(-time.Duration(n+3) * time.Minute).UnixMilli(), Samples: 1, Data: json.RawMessage(`{"cpu":1}`)}
+	}
+	for _, c := range []struct {
+		name   string
+		answer func(w *historyWorld, page int, in command.HistoryRequest) command.HistoryResponse
+		pages  int // asked for at most
+		// how long until it is asked again
+		pause time.Duration
+	}{
+		{"a cursor that stays", func(w *historyWorld, _ int, _ command.HistoryRequest) command.HistoryResponse {
+			return command.HistoryResponse{Rows: []command.HistoryRow{row(w, 0)}, NextCursor: "same"}
+		}, 2, historyRetryFirst},
+		{"no end", func(w *historyWorld, page int, _ command.HistoryRequest) command.HistoryResponse {
+			return command.HistoryResponse{NextCursor: fmt.Sprint("p", page)}
+		}, historyMaxPages, historyDay},
+		{"too many rows", func(w *historyWorld, page int, _ command.HistoryRequest) command.HistoryResponse {
+			rows := make([]command.HistoryRow, 30000)
+			return command.HistoryResponse{Rows: rows, NextCursor: fmt.Sprint("p", page)}
+		}, historyMaxRows/30000 + 1, historyDay},
+		{"an end in the future", func(w *historyWorld, _ int, _ command.HistoryRequest) command.HistoryResponse {
+			return command.HistoryResponse{Through: w.now().Add(time.Hour).UnixMilli()}
+		}, 1, historyRetryFirst},
+		{"an end that moves", func(w *historyWorld, page int, _ command.HistoryRequest) command.HistoryResponse {
+			return command.HistoryResponse{Through: w.now().Add(time.Duration(page-10) * time.Minute).UnixMilli(), NextCursor: fmt.Sprint("p", page)}
+		}, 2, historyRetryFirst},
+		{"no clock", func(w *historyWorld, _ int, _ command.HistoryRequest) command.HistoryResponse {
+			return command.HistoryResponse{Now: 1}
+		}, 1, historyRetryFirst},
+		{"a page that is too large", func(w *historyWorld, _ int, _ command.HistoryRequest) command.HistoryResponse {
+			return command.HistoryResponse{NextCursor: strings.Repeat("x", historyMaxPage)}
+		}, 1, historyRetryFirst},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newHistoryWorld(t)
+			pages := map[string]int{}
+			w.scripted(func(in command.HistoryRequest) command.HistoryResponse {
+				pages[in.Kind]++
+				return c.answer(w, pages[in.Kind], in)
+			})
+			a := w.process()
+			w.connect()
+			if pages[command.HistoryMetrics] != c.pages {
+				t.Errorf("%d pages of metrics asked for, want %d", pages[command.HistoryMetrics], c.pages)
+			}
+			if got := w.times(); !got.Metrics.Equal(hsFrom) || !got.Runs.Equal(hsFrom) {
+				t.Errorf("times = %+v", got)
+			}
+			if n := w.logs.lines("level=WARN"); n != 1 {
+				t.Errorf("%d warnings:\n%s", n, w.logs.String())
+			}
+			w.questions()
+			for _, step := range []struct {
+				add  time.Duration
+				want int
+			}{{c.pause - time.Second, 0}, {time.Second, 1}} {
+				w.clk.add(step.add)
+				a.h.online(hsSrv)
+				a.h.heartbeat(hsSrv)
+				w.settle()
+				if got := w.questions(); len(got) != step.want {
+					t.Errorf("asked %d times after another %v, want %d", len(got), step.add, step.want)
+				}
+			}
+		})
+	}
+}
+
+// A failure is tried again after 30 s, then less and less often, and is a
+// warning only when it is a new one.
+func TestHistoryBackoff(t *testing.T) {
+	w := newHistoryWorld(t)
+	a := w.process()
+	w.disconnect()
+	a.h.online(hsSrv)
+	w.settle()
+	w.questions()
+	var gaps []time.Duration
+	last := w.now()
+	for range 8 * 60 {
+		w.clk.add(5 * time.Second)
+		a.h.heartbeat(hsSrv)
+		w.settle()
+		if len(w.questions()) > 0 {
+			gaps, last = append(gaps, w.now().Sub(last)), w.now()
+		}
+	}
+	want := []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 10 * time.Minute, 10 * time.Minute}
+	if len(gaps) < 6 || !reflect.DeepEqual(gaps, want[:len(gaps)]) {
+		t.Errorf("pauses = %v, want %v", gaps, want)
+	}
+	if n := w.logs.lines("level=WARN"); n > 1 {
+		t.Errorf("%d warnings", n)
+	}
+	w.set(func() { w.online = true })
+	w.run(12)
+	if got := w.times().Runs; got.Equal(hsFrom) {
+		t.Error("not asked again once it answers")
+	}
+}
+
+// Live records are the older catch-up's: nothing here could end them.
+func TestHistoryStoresNoLiveRun(t *testing.T) {
+	w := newHistoryWorld(t)
+	w.scripted(func(in command.HistoryRequest) command.HistoryResponse {
+		if in.Kind != command.HistoryRuns {
+			return command.HistoryResponse{}
+		}
+		runs := endedRuns(w.now().Add(-time.Hour), 2)
+		runs[1].Status, runs[1].EndedAt, runs[1].ExitCode = command.RunRunning, nil, nil
+		return command.HistoryResponse{Runs: runs}
+	})
+	w.process()
+	w.connect()
+	if got := dbtest.QueryString(t, w.cloud.DB, `SELECT CAST(COUNT(*) AS TEXT) FROM command_runs`); got != "1" {
+		t.Errorf("%s runs stored, want the ended one", got)
+	}
+}
+
+func TestHistorySyncForgetsIdleServers(t *testing.T) {
+	w := newHistoryWorld(t)
+	a := w.process()
+	w.run(1)
+	gone := dbtest.ID(77)
+	a.h.exists = func(_ context.Context, id string) (bool, error) { return id != gone, nil }
+	a.h.online(gone)
+	w.settle()
+	tracked := func() int {
+		a.h.mu.Lock()
+		defer a.h.mu.Unlock()
+		return len(a.h.servers)
+	}
+	if got := tracked(); got != 2 {
+		t.Fatalf("%d servers", got)
+	}
+	if err := a.h.prune(w.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := tracked(); got != 1 {
+		t.Errorf("%d servers after the deleted one, want 1", got)
+	}
+	w.clk.add(25 * time.Hour)
+	if err := a.h.prune(w.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := tracked(); got != 0 {
+		t.Errorf("%d servers after a day, want none", got)
+	}
+}
+
+// The questions of a process that ends don't outlive it.
+func TestHistorySyncStopsWithItsContext(t *testing.T) {
+	w := newHistoryWorld(t)
+	a := w.process()
+	a.h.delay = func() time.Duration { return time.Hour }
+	a.h.online(hsSrv)
+	done := make(chan struct{})
+	go func() { a.stop(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a question goes on")
+	}
+	a.h.online(hsSrv)
+	if got := w.questions(); len(got) != 0 {
+		t.Errorf("asked %d times", len(got))
+	}
+}
+
+// The API asks for what it missed; a server's own process, which is the one
+// that answers, does not.
+func TestOnlyTheCloudAsksForHistory(t *testing.T) {
+	was := historyDelayMax
+	historyDelayMax = 1
+	defer func() { historyDelayMax = was }()
+	t.Setenv("METRICS_ENABLED", "true")
+	t.Setenv("HUB_CERT_DIR", t.TempDir())
+	for topology, want := range map[string]bool{"distributed": true, "standalone": false} {
+		t.Run(topology, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			d := dbtest.Open(t)
+			dbtest.SeedServer(t, d, hsOrg, hsSrv)
+			dbtest.Exec(t, d, `UPDATE servers SET hub_id = 'hub-01.example.com' WHERE server_id = ?`, hsSrv)
+			cfg := config.NewServerConfig(topology)
+			b := membus.NewBus(dbtest.Log)
+			msgs, stop, err := b.Subscribe(ctx, cfg.HubRequestQueue("hub-01.example.com"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = stop() }()
+			WireCore(ctx, b, d, cfg, dbtest.Log, WithHubRegistry(staticHubs{}))
+			raw, _ := json.Marshal(capabilitiesEvent{Features: map[string]bool{command.FeatureHistory: true}})
+			if err := b.Publish(ctx, cfg.GetBusEventsQueue(), bus.EventMessage{ServerID: hsSrv, Kind: bus.EventCapabilities, Payload: raw}); err != nil {
+				t.Fatal(err)
+			}
+			// The other syncs of the connection are asked in both.
+			others, asked := false, false
+			for end := time.After(5 * time.Second); !others || asked != want; {
+				select {
+				case m := <-msgs:
+					if strings.Contains(m.Payload, string(command.TypeHistoryList)) {
+						asked = true
+					} else {
+						others = true
+					}
+				case <-end:
+					t.Fatalf("history asked for: %v, want %v (other commands: %v)", asked, want, others)
+				}
+			}
+			for end := time.After(300 * time.Millisecond); !want; {
+				select {
+				case m := <-msgs:
+					if strings.Contains(m.Payload, string(command.TypeHistoryList)) {
+						t.Fatal("a server's own process asks for history")
+					}
+					continue
+				case <-end:
+				}
+				break
+			}
+		})
+	}
+}

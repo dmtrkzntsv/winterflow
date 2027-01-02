@@ -28,6 +28,9 @@ type HistoryKey struct {
 type HistorySync struct {
 	Metrics time.Time
 	Runs    time.Time
+	// Enrolled is when the server was claimed, to a whole second: what is
+	// older is not this organization's.
+	Enrolled time.Time
 }
 
 // HistorySyncRepository keeps those times (server_history_sync), to the

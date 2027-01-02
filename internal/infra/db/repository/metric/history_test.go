@@ -415,6 +415,48 @@ func TestRebuildWritesOnlyWhatChanged(t *testing.T) {
 	}
 }
 
+// reads is the most rows one read of a rebuild had.
+type reads struct {
+	querier
+	most int
+}
+
+func (r *reads) ListTargetMetricSamplesInRange(ctx context.Context, db backend.DBTX, p targetRangeParams) ([]sampleRow, error) {
+	rows, err := r.querier.ListTargetMetricSamplesInRange(ctx, db, p)
+	r.most = max(r.most, len(rows))
+	return rows, err
+}
+
+// A server's rows can be too many to be read at once, so the apps are read one
+// by one; what they come to is still written together.
+func TestRebuildReadsAnAppAtATime(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	now := t0.Add(45 * time.Minute)
+	apps := map[string]metrics.Values{}
+	for i := 0; i < 20; i++ {
+		id := dbtest.ID(100 + i)
+		dbtest.SeedApp(t, d, id, srv1, fmt.Sprint("x", i))
+		apps[id] = metrics.Values{"cpu": float64(i)}
+	}
+	for i := 0; i < 40; i++ {
+		mustInsert(t, ctx, repo, srv1, t0.Add(time.Duration(i)*time.Minute), metrics.Values{"cpu": 1}, apps)
+	}
+	read, wrote := &reads{querier: repo.q}, &statements{}
+	wrote.querier = read
+	repo.q = wrote
+	// Four buckets of 10 minutes and two of 20 for the server and each app.
+	if n, err := repo.Rebuild(ctx, srv1, t0, now); err != nil || n != 21*6 {
+		t.Fatalf("Rebuild = %d, %v; want %d", n, err, 21*6)
+	}
+	if read.most != 40 {
+		t.Errorf("a read had %d rows, want the 40 minutes of one app", read.most)
+	}
+	if len(wrote.puts) != 2 {
+		t.Errorf("rows per transaction = %v, want one transaction a step", wrote.puts)
+	}
+}
+
 func TestImportRefusesNonsense(t *testing.T) {
 	repo, d := newRepo(t)
 	ctx := dbtest.Ctx(t)

@@ -46,11 +46,12 @@ SELECT * FROM metric_samples
 WHERE tier = sqlc.arg(tier) AND bucket_start >= sqlc.arg(from_time) AND bucket_start < sqlc.arg(to_time)
 ORDER BY server_id ASC, app_id ASC, bucket_start ASC;
 
--- name: ListServerMetricSamplesInRange :many
+-- name: ListTargetMetricSamplesInRange :many
+-- The rows of a server ('') or of one of its apps, also of a missing one.
 SELECT * FROM metric_samples
-WHERE server_id = sqlc.arg(server_id) AND tier = sqlc.arg(tier)
+WHERE server_id = sqlc.arg(server_id) AND app_id = sqlc.arg(app_id) AND tier = sqlc.arg(tier)
   AND bucket_start >= sqlc.arg(from_time) AND bucket_start < sqlc.arg(to_time)
-ORDER BY app_id ASC, bucket_start ASC;
+ORDER BY bucket_start ASC;
 
 -- name: ListServerMetricHistory :many
 -- One server's rows of a tier by time and app, after (after_time, after_app).

@@ -170,12 +170,6 @@ func (r *Repo) rebuildPair(ctx context.Context, serverID string, p metrics.Rollu
 	// the buckets again afterwards.
 	q := r.tx.Querier(ctx)
 	from, to := types.DateTime(lower), types.DateTime(upper)
-	src, err := r.q.ListServerMetricSamplesInRange(ctx, q, serverRangeParams{
-		ServerID: serverID, Tier: int64(p.From), FromTime: from, ToTime: to,
-	})
-	if err != nil {
-		return 0, err
-	}
 	stored, err := r.q.ListServerMetricSampleCounts(ctx, q, countParams{
 		ServerID: serverID, Tier: int64(p.To), FromTime: from, ToTime: to,
 	})
@@ -186,24 +180,50 @@ func (r *Repo) rebuildPair(ctx context.Context, serverID string, p metrics.Rollu
 	for _, row := range stored {
 		have[target{serverID, row.AppID, row.BucketStart.Time().UTC()}] = int(row.Samples)
 	}
-
-	var rows []fullerParams
-	keys, groups := r.group(src, p.To, nil)
-	for _, k := range keys {
-		b := metrics.Rollup(k.start, groups[k])
-		if b.Samples <= have[target{serverID, k.appID, k.start}] {
-			continue
-		}
-		data, err := json.Marshal(b.Data)
-		if err != nil {
-			return 0, err
-		}
-		rows = append(rows, fullerParams{
-			ServerID: serverID, AppID: k.appID, Tier: int64(p.To), BucketStart: types.DateTime(b.Start),
-			Samples: int64(b.Samples), Data: string(data),
-		})
+	apps, err := r.q.ListAppIDsByServer(ctx, q, serverID)
+	if err != nil {
+		return 0, err
 	}
-	// Rows of apps that were deleted meanwhile are not written.
-	written, _, err := r.put(ctx, serverID, rows)
-	return written, err
+	slices.Sort(apps)
+
+	// One target at a time, since all rows of a server with many apps can take
+	// hundreds of megabytes.
+	written := 0
+	var rows []fullerParams
+	flush := func() error {
+		// Rows of apps that were deleted meanwhile are not written.
+		n, _, err := r.put(ctx, serverID, rows)
+		written += n
+		rows = rows[:0]
+		return err
+	}
+	for _, appID := range append([]string{""}, apps...) {
+		src, err := r.q.ListTargetMetricSamplesInRange(ctx, q, targetRangeParams{
+			ServerID: serverID, AppID: appID, Tier: int64(p.From), FromTime: from, ToTime: to,
+		})
+		if err != nil {
+			return written, err
+		}
+		keys, groups := r.group(src, p.To, nil)
+		for _, k := range keys {
+			b := metrics.Rollup(k.start, groups[k])
+			if b.Samples <= have[target{serverID, appID, k.start}] {
+				continue
+			}
+			data, err := json.Marshal(b.Data)
+			if err != nil {
+				return written, err
+			}
+			rows = append(rows, fullerParams{
+				ServerID: serverID, AppID: appID, Tier: int64(p.To), BucketStart: types.DateTime(b.Start),
+				Samples: int64(b.Samples), Data: string(data),
+			})
+		}
+		if len(rows) >= chunkRows {
+			if err := flush(); err != nil {
+				return written, err
+			}
+		}
+	}
+	return written, flush()
 }

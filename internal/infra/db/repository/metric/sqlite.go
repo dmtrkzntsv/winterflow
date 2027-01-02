@@ -39,8 +39,8 @@ func (sqliteQuerier) PutFullerMetricSample(ctx context.Context, db backend.DBTX,
 	return sqlitegen.New(db).PutFullerMetricSample(ctx, p)
 }
 
-func (sqliteQuerier) ListServerMetricSamplesInRange(ctx context.Context, db backend.DBTX, p serverRangeParams) ([]sampleRow, error) {
-	return sqlitegen.New(db).ListServerMetricSamplesInRange(ctx, p)
+func (sqliteQuerier) ListTargetMetricSamplesInRange(ctx context.Context, db backend.DBTX, p targetRangeParams) ([]sampleRow, error) {
+	return sqlitegen.New(db).ListTargetMetricSamplesInRange(ctx, p)
 }
 
 func (sqliteQuerier) ListServerMetricHistory(ctx context.Context, db backend.DBTX, p historyParams) ([]sampleRow, error) {

@@ -415,7 +415,6 @@ type Querier interface {
 	// for ever. One its agent no longer reports (apps.missing_since) is none.
 	ListServerMetricHistory(ctx context.Context, arg ListServerMetricHistoryParams) ([]MetricSample, error)
 	ListServerMetricSampleCounts(ctx context.Context, arg ListServerMetricSampleCountsParams) ([]ListServerMetricSampleCountsRow, error)
-	ListServerMetricSamplesInRange(ctx context.Context, arg ListServerMetricSamplesInRangeParams) ([]MetricSample, error)
 	ListServerProblems(ctx context.Context, serverID string) ([]ServerProblem, error)
 	// The stored settings of the servers of the user's organizations.
 	ListServerSettingsByUser(ctx context.Context, userID string) ([]ListServerSettingsByUserRow, error)
@@ -427,6 +426,8 @@ type Querier interface {
 	ListServersByUser(ctx context.Context, userID string) ([]Server, error)
 	ListSharedCiphertextsForServer(ctx context.Context, serverID string) ([]ListSharedCiphertextsForServerRow, error)
 	ListTargetAlertOverrides(ctx context.Context, arg ListTargetAlertOverridesParams) ([]AlertOverride, error)
+	// The rows of a server ('') or of one of its apps, also of a missing one.
+	ListTargetMetricSamplesInRange(ctx context.Context, arg ListTargetMetricSamplesInRangeParams) ([]MetricSample, error)
 	// The names of the templates the org may read (the instance list shows
 	// them).
 	ListTemplateNames(ctx context.Context, orgID *string) ([]ListTemplateNamesRow, error)

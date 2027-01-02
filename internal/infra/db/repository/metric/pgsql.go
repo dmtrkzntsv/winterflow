@@ -39,8 +39,8 @@ func (pgsqlQuerier) PutFullerMetricSample(ctx context.Context, db backend.DBTX, 
 	return pgsqlgen.New(db).PutFullerMetricSample(ctx, pgsqlgen.PutFullerMetricSampleParams(p))
 }
 
-func (pgsqlQuerier) ListServerMetricSamplesInRange(ctx context.Context, db backend.DBTX, p serverRangeParams) ([]sampleRow, error) {
-	return convert(pgsqlgen.New(db).ListServerMetricSamplesInRange(ctx, pgsqlgen.ListServerMetricSamplesInRangeParams(p)))
+func (pgsqlQuerier) ListTargetMetricSamplesInRange(ctx context.Context, db backend.DBTX, p targetRangeParams) ([]sampleRow, error) {
+	return convert(pgsqlgen.New(db).ListTargetMetricSamplesInRange(ctx, pgsqlgen.ListTargetMetricSamplesInRangeParams(p)))
 }
 
 func (pgsqlQuerier) ListServerMetricHistory(ctx context.Context, db backend.DBTX, p historyParams) ([]sampleRow, error) {

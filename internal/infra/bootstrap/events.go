@@ -158,6 +158,9 @@ type eventSink struct {
 	// lists, when set, reads an agent's lists again when a report says they
 	// changed.
 	lists listEvents
+	// history, when set, hears of every live sample, and asks the server for
+	// what it missed.
+	history historyEvents
 	// settings, when set, keeps the API's copy of each agent's settings
 	// current from the agent.settings events and the registrations.
 	settings settingsEvents
@@ -166,6 +169,8 @@ type eventSink struct {
 	tunnels tunnelEvents
 	// monitor is what each agent last said of its monitoring.
 	monitor monitorFlags
+	// now is the clock (nil: time.Now), for tests.
+	now func() time.Time
 }
 
 // monitorIdle is how long a server's monitoring flags are kept without an
@@ -248,6 +253,12 @@ type listEvents interface {
 	report(serverID string, rev *command.IndexRev)
 }
 
+// historyEvents is the history hook of the event sink (historySync): a live
+// sample of at was stored, or could not be. It must not wait for an agent.
+type historyEvents interface {
+	sample(ctx context.Context, serverID string, at time.Time, stored bool)
+}
+
 // alertObserver is the alert evaluator as the event sink drives it
 // (alerting.Evaluator).
 type alertObserver interface {
@@ -301,6 +312,9 @@ func (s *eventSink) handle(ctx context.Context, ev bus.EventMessage) {
 	}
 	var transition bool
 	now := time.Now()
+	if s.now != nil {
+		now = s.now()
+	}
 	switch ev.Kind {
 	case bus.EventServerOnline:
 		transition = s.cache.MarkOnline(ev.ServerID, now)
@@ -500,6 +514,9 @@ func (s *eventSink) storeMetrics(ctx context.Context, ev bus.EventMessage, now t
 		if err != nil {
 			s.log.Warn("store metrics failed", "server_id", ev.ServerID, "error", err)
 		}
+		if s.history != nil {
+			s.history.sample(ctx, ev.ServerID, at, err == nil)
+		}
 	}
 	if s.latest != nil {
 		s.latest.Set(ev.ServerID, metrics.Latest{At: at, Server: sample.Server})
@@ -534,7 +551,7 @@ func (s *eventSink) sweep(ctx context.Context, cache *status.Cache, now time.Tim
 // liveness, capabilities, status), updating the in-memory status cache and the
 // DB, and pushing transitions over SSE. It also runs the expiry sweeper. It is
 // the API's consumer of events:<region>.
-func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, serverRepo port.ServerRepository, nm port.NotificationManager, cfg *config.ServerConfig, log *logger.Logger, indexSync serverSync, vars varsDriver, ms metricsStore, latest *metrics.LatestStore, alerts alertObserver, runs runsEvents, lists listEvents, settings settingsEvents, tunnels tunnelEvents) error {
+func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, serverRepo port.ServerRepository, nm port.NotificationManager, cfg *config.ServerConfig, log *logger.Logger, indexSync serverSync, vars varsDriver, ms metricsStore, latest *metrics.LatestStore, alerts alertObserver, runs runsEvents, lists listEvents, history historyEvents, settings settingsEvents, tunnels tunnelEvents) error {
 	sink := &eventSink{
 		cache:    cache,
 		store:    serverRepo,
@@ -546,6 +563,7 @@ func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, 
 		alerts:   alerts,
 		runs:     runs,
 		lists:    lists,
+		history:  history,
 		settings: settings,
 		tunnels:  tunnels,
 	}

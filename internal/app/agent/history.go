@@ -102,6 +102,10 @@ func (d *Dispatcher) SetHistory(s HistorySource) (unset func()) {
 	}
 }
 
+// SetHistoryClock replaces the clock of history.list, for the tests of other
+// packages. It must be called before the dispatcher is used.
+func (d *Dispatcher) SetHistoryClock(now func() time.Time) { d.history.now = now }
+
 func (h *history) list(ctx context.Context, in command.HistoryRequest) (command.HistoryResponse, error) {
 	open := h.source.Load()
 	if open == nil {

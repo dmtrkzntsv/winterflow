@@ -323,23 +323,26 @@ func (q *Queries) ListServerMetricSampleCounts(ctx context.Context, arg ListServ
 	return items, nil
 }
 
-const listServerMetricSamplesInRange = `-- name: ListServerMetricSamplesInRange :many
+const listTargetMetricSamplesInRange = `-- name: ListTargetMetricSamplesInRange :many
 SELECT server_id, app_id, tier, bucket_start, samples, data FROM metric_samples
-WHERE server_id = ?1 AND tier = ?2
-  AND bucket_start >= ?3 AND bucket_start < ?4
-ORDER BY app_id ASC, bucket_start ASC
+WHERE server_id = ?1 AND app_id = ?2 AND tier = ?3
+  AND bucket_start >= ?4 AND bucket_start < ?5
+ORDER BY bucket_start ASC
 `
 
-type ListServerMetricSamplesInRangeParams struct {
+type ListTargetMetricSamplesInRangeParams struct {
 	ServerID string
+	AppID    string
 	Tier     int64
 	FromTime types.DateTime
 	ToTime   types.DateTime
 }
 
-func (q *Queries) ListServerMetricSamplesInRange(ctx context.Context, arg ListServerMetricSamplesInRangeParams) ([]MetricSample, error) {
-	rows, err := q.db.QueryContext(ctx, listServerMetricSamplesInRange,
+// The rows of a server (”) or of one of its apps, also of a missing one.
+func (q *Queries) ListTargetMetricSamplesInRange(ctx context.Context, arg ListTargetMetricSamplesInRangeParams) ([]MetricSample, error) {
+	rows, err := q.db.QueryContext(ctx, listTargetMetricSamplesInRange,
 		arg.ServerID,
+		arg.AppID,
 		arg.Tier,
 		arg.FromTime,
 		arg.ToTime,

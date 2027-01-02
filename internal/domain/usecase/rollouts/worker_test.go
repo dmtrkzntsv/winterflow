@@ -525,3 +525,29 @@ func (l leaves) Dispatch(ctx context.Context, in port.DispatchInput) (string, er
 	l.leave()
 	return l.fakeAgent.Dispatch(ctx, in)
 }
+
+// gone is an agent whose server leaves the cloud with a command it never
+// answers.
+type gone struct{ leave func() }
+
+func (g gone) Dispatch(context.Context, port.DispatchInput) (string, error) {
+	g.leave()
+	return "r1", nil
+}
+
+// The step does not wait out its command (10.5 minutes) for a server that
+// left the cloud: it ends and the app is passed over.
+func TestStepEndsWhenItsServerLeaves(t *testing.T) {
+	e, _ := reloadEnv(t, stale("a1", "SMTP_PASS"))
+	e.deps.Dispatcher = gone{func() { e.disconnect(t) }}
+	e.uc = e.newUseCase()
+	if err := e.uc.QueueReload(dbtest.Ctx(t), "u1", org1, smtpOnSrv1()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(dbtest.Ctx(t), 10*time.Second)
+	defer cancel()
+	e.uc.pass(ctx)
+	if r := e.activeOrLast(t, org1); ctx.Err() != nil || r.State != model.RolloutDone || r.Skipped != 1 || r.Error != "" {
+		t.Fatalf("rollout = %+v, %v", r, ctx.Err())
+	}
+}

@@ -1,15 +1,27 @@
 package bootstrap
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	agentruntime "winterflow/internal/app/agent/runtime"
+	"winterflow/internal/domain/alert"
+	"winterflow/internal/domain/command"
+	"winterflow/internal/domain/service/alerting"
+	"winterflow/internal/infra/agentsettings"
 	"winterflow/internal/infra/db/dbtest"
 	"winterflow/internal/infra/db/localdb"
 	"winterflow/internal/infra/serverstate"
+	"winterflow/internal/infra/transport/bus"
+	membus "winterflow/internal/infra/transport/mem/bus"
 	"winterflow/pkg/config"
+	"winterflow/pkg/logger"
 )
 
 // testLeft is a server whose disconnect "leave-1" is finished, with the database
@@ -85,4 +97,144 @@ func TestDisconnectedOpensOnlyItsDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused("with an earlier disconnect's", "is not the one this server got")
+}
+
+// sentTitles is a sender that only notes what it would send, and to where.
+type sentTitles chan string
+
+func (s sentTitles) Send(_ context.Context, url, title, _ string) error {
+	s <- url + " " + title
+	return nil
+}
+
+// The alerts of a server that left the cloud are a standalone's: the cloud's
+// rules go on with what fires, they notify once there is a channel, "server
+// down" is raised, no default rules join them, and nobody is sent the rules.
+func TestDisconnectedServerRunsItsAlerts(t *testing.T) {
+	in, path := alertInput(t, dbtest.ID(1))
+	sendRules(t, in, 1, ruleCopy(51, alert.TargetServer, alert.MetricCPU, 90), ruleCopy(52, alert.TargetServer, alert.MetricDown, 0))
+	c := startAlertConsole(t, in)
+	c.event(t, bus.EventCapabilities, capabilitiesEvent{Features: map[string]bool{command.FeatureAlertsSync: true, command.FeatureHistory: true}})
+	c.cpu(t, 1, 97)
+	before := c.active(t)
+	if len(before) != 1 {
+		t.Fatalf("active %+v, want one", before)
+	}
+	c.stop()
+
+	conn, err := localdb.Open(t.Context(), path, localdb.Options{Log: dbtest.Log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, _, err := in.AlertRules.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leave := conversion(in.ServerID, nil)
+	leave.AlertRules = &rules
+	convert(t, conn, leave)
+	if err := conn.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	dir := in.Cfg.GetAgentDataDir()
+	if err := serverstate.Commit(dir, serverstate.Disconnected{ID: leave.ID, ServerID: in.ServerID, Email: leaverMail, PasswordHash: leaverHash()}, dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := serverstate.Finish(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("ENCRYPTION_KEY", "a-key")
+	sent := make(sentTitles, 8)
+	build, load, clock := newAlertNotifier, loadEvaluator, alertNow
+	t.Cleanup(func() { newAlertNotifier, loadEvaluator, alertNow = build, load, clock })
+	newAlertNotifier = func(store alerting.ChannelStore, _ alerting.Sender, box alerting.Opener, log *logger.Logger) *alerting.Notifier {
+		return build(store, sent, box, log)
+	}
+	left := &alertConsole{in: in, bus: membus.NewBus(dbtest.Log)}
+	loadEvaluator = func(e *alerting.Evaluator, ctx context.Context) error {
+		left.evaluator = e
+		return load(e, ctx)
+	}
+	var ahead atomic.Int64
+	alertNow = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
+	ctx, cancel := context.WithCancel(context.Background())
+	cfg := config.NewServerConfig("disconnected")
+	commands, _, err := left.bus.Subscribe(ctx, cfg.GetBusRequestQueue())
+	if err != nil {
+		t.Fatal(err)
+	}
+	left.Deps, err = BootstrapLocal(ctx, &agentruntime.Runtime{Board: agentsettings.NewBoard(dbtest.Log)}, left.bus, cfg, dbtest.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		_ = left.Database.Conn.Shutdown()
+	})
+
+	alertMaintenanceTick(ctx, left.AlertRepository.(syncedAlerts).AlertRepository.(alertMaintainer), time.Now(), dbtest.Log)
+	if got := left.ruleIDs(t); !slices.Equal(got, []string{dbtest.ID(51), dbtest.ID(52)}) {
+		t.Errorf("rules %v, want the cloud's two", got)
+	}
+	left.cpu(t, 2, 97)
+	if after := left.active(t); len(after) != 1 || !after[0].Since.Equal(before[0].Since) || len(left.events(t)) != 1 {
+		t.Errorf("active %+v, was %+v, %d entries", after, before, len(left.events(t)))
+	}
+
+	sealed, err := left.ChannelBox.Seal("generic://pager")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := left.AlertRepository.CreateChannel(ctx, alert.Channel{OrgID: left.org(t), Name: "Pager", Service: "generic",
+		URLEncrypted: sealed, IsDefault: true, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	notified := func(what string) {
+		t.Helper()
+		select {
+		case got := <-sent:
+			if !strings.HasPrefix(got, "generic://pager ") {
+				t.Errorf("%s went to %q", what, got)
+			}
+		case <-time.After(10 * time.Second):
+			t.Errorf("%s: nothing was sent", what)
+		}
+	}
+	for n := 3; n < 9; n++ {
+		left.cpu(t, n, 5)
+	}
+	if got := left.active(t); len(got) != 0 {
+		t.Errorf("active %+v after the load went", got)
+	}
+	notified("the end of the alert")
+
+	left.evaluate(t).ObserveHeartbeat(ctx, in.ServerID)
+	ahead.Store(int64(time.Hour))
+	left.evaluate(t).Sweep(ctx)
+	if got := left.active(t); len(got) != 1 || got[0].RuleID != dbtest.ID(52) {
+		t.Errorf("active %+v after an hour of silence, want the server", got)
+	}
+	notified("the server being down")
+
+	// The agent it is now doesn't know the command.
+	left.event(t, bus.EventCapabilities, capabilitiesEvent{Features: map[string]bool{command.FeatureExec: true}})
+	waitUntil(t, "the features", func() bool {
+		ok, _ := left.ServerRepository.ServerHasFeature(ctx, in.ServerID, command.FeatureAlertsSync)
+		return !ok
+	})
+	if err := left.AlertRepository.DeleteRule(ctx, left.org(t), dbtest.ID(51)); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		select {
+		case m := <-commands:
+			if strings.Contains(m.Payload, string(command.TypeAlertsSync)) || strings.Contains(m.Payload, string(command.TypeHistoryList)) {
+				t.Errorf("sent to itself: %s", m.Payload)
+			}
+			continue
+		case <-time.After(200 * time.Millisecond):
+		}
+		break
+	}
 }

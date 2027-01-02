@@ -21,11 +21,13 @@ import (
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/dbtest"
 	"winterflow/internal/infra/db/localdb"
+	alertrepo "winterflow/internal/infra/db/repository/alert"
 	serverrepo "winterflow/internal/infra/db/repository/server"
 	"winterflow/internal/infra/db/repository/sharedvar"
 	userrepo "winterflow/internal/infra/db/repository/user"
 	"winterflow/internal/infra/db/sqlite"
 	"winterflow/internal/infra/vars"
+	"winterflow/pkg/util"
 )
 
 const (
@@ -376,6 +378,95 @@ func seedEverybodysHistory(t *testing.T, conn *db.DB, server, app, org, user str
 	dbtest.Exec(t, conn, `INSERT INTO shared_variables (id, org_id, name, value, is_secret, updated_at, updated_by) VALUES ('var-1', ?, 'HOST', 'a', FALSE, `+at+`, ?)`, org, user)
 }
 
+// cloudAlertRules are two rules and an override, as the cloud sends them.
+func cloudAlertRules(server string) *command.AlertsSyncRequest {
+	threshold := 70.0
+	return &command.AlertsSyncRequest{Revision: 4, ServerID: server, Rules: []command.AlertRuleCopy{
+		{ID: "cloud-cpu", TargetKind: "server", Metric: "cpu", Threshold: 90, DurationMinutes: 5, Enabled: true},
+		{ID: "cloud-down", TargetKind: "server", Metric: "down", DurationMinutes: 5, Enabled: true},
+	}, Overrides: []command.AlertOverrideCopy{{RuleID: "cloud-cpu", Threshold: &threshold}}}
+}
+
+func alertsOf(t *testing.T, conn *db.DB) *alertrepo.Repo {
+	t.Helper()
+	r, err := alertrepo.New(conn.Tx, conn.Driver, dbtest.Log, util.GenerateID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func rulesOf(t *testing.T, conn *db.DB, org string) (ids []string) {
+	t.Helper()
+	rules, err := alertsOf(t, conn).ListRules(t.Context(), org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rules {
+		ids = append(ids, r.ID)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// The cloud's alert rules go on under the owner: a firing alert stays the same
+// one, a local UI that never ran had taken none, and no default ones are added.
+func TestConversionKeepsAlertRules(t *testing.T) {
+	for name, taken := range map[string]bool{"taken by the local UI": true, "never taken": false} {
+		conn, _, _ := openConnected(t, "srv-1")
+		if taken {
+			r := cloudAlertRules("srv-1")
+			if err := alertsOf(t, conn).ReplaceRules(t.Context(), "srv-1", r.Rules, r.Overrides); err != nil {
+				t.Fatal(err)
+			}
+			dbtest.Exec(t, conn, `INSERT INTO alert_states (rule_id, server_id, state, since) VALUES ('cloud-cpu', 'srv-1', 'firing', '2026-01-01 00:00:00')`)
+		}
+		in := conversion("srv-1", &command.SyncVarsRequest{Revision: 1, ServerID: "srv-1", OrgID: "org-cloud"})
+		in.AlertRules = cloudAlertRules("srv-1")
+		convert(t, conn, in)
+		if n, err := alertsOf(t, conn).SeedDefaults(t.Context()); err != nil || n != 0 {
+			t.Errorf("%s: default rules for %d organizations, %v", name, n, err)
+		}
+		if got := rulesOf(t, conn, "org-cloud"); !slices.Equal(got, []string{"cloud-cpu", "cloud-down"}) {
+			t.Errorf("%s: rules are %v", name, got)
+		}
+		if n := countOf(t, conn, "alert_overrides WHERE threshold = 70"); n != 1 {
+			t.Errorf("%s: %d overrides", name, n)
+		}
+		if n := countOf(t, conn, "alert_states WHERE state = 'firing'"); (n == 1) != taken {
+			t.Errorf("%s: %d firing alerts", name, n)
+		}
+		// The owner's from here on: the same disconnect doesn't bring them back.
+		if err := alertsOf(t, conn).DeleteRule(t.Context(), "org-cloud", "cloud-down"); err != nil {
+			t.Fatal(err)
+		}
+		convert(t, conn, in)
+		if got := rulesOf(t, conn, "org-cloud"); !slices.Equal(got, []string{"cloud-cpu"}) {
+			t.Errorf("%s: after a repeat: %v", name, got)
+		}
+	}
+
+	// A file that can't be read keeps what was taken, one of an earlier
+	// connection counts as none, and neither brings default rules.
+	for name, tt := range map[string]struct {
+		rules *command.AlertsSyncRequest
+		want  int
+	}{"unreadable": {nil, 2}, "another server's": {cloudAlertRules("srv-0"), 0}, "never sent": {&command.AlertsSyncRequest{}, 0}} {
+		conn, _, _ := openConnected(t, "srv-1")
+		r := cloudAlertRules("srv-1")
+		if err := alertsOf(t, conn).ReplaceRules(t.Context(), "srv-1", r.Rules, r.Overrides); err != nil {
+			t.Fatal(err)
+		}
+		dbtest.Exec(t, conn, `UPDATE organizations SET alert_defaults_seeded = FALSE`)
+		in := conversion("srv-1", nil)
+		in.AlertRules = tt.rules
+		convert(t, conn, in)
+		if n, err := alertsOf(t, conn).SeedDefaults(t.Context()); err != nil || n != 0 || countOf(t, conn, "alert_rules") != tt.want {
+			t.Errorf("%s: %d rules, seeded %d, %v", name, countOf(t, conn, "alert_rules"), n, err)
+		}
+	}
+}
+
 // The database of a server that was a standalone with an owner and a team, then
 // connected, and now leaves without ever having opened its local UI since.
 func TestConversionKeepsHistory(t *testing.T) {
@@ -387,14 +478,20 @@ func TestConversionKeepsHistory(t *testing.T) {
 	dbtest.Exec(t, conn, `INSERT INTO servers (server_id, organization_id, name, created_at) VALUES (?, ?, 'box', '2026-01-01 00:00:00')`, old, org)
 	ann := dbtest.QueryString(t, conn, `SELECT user_id FROM users`)
 	seedEverybodysHistory(t, conn, old, app, org, ann)
-	tables := []string{"apps", "command_runs", "metric_samples", "alert_rules", "alert_overrides", "alert_states", "alert_events", "server_problems",
+	tables := []string{"apps", "command_runs", "metric_samples", "alert_events", "server_problems",
 		"server_settings", "notification_channels", "templates", "template_revisions", "template_instances", "shared_variables"}
 	want := dump(t, conn)
 
-	convert(t, conn, conversion(server, &command.SyncVarsRequest{ServerID: server, Revision: 1, ServerName: "box", OrgID: "org-cloud",
-		Org: []command.SharedVar{{Name: "HOST", Value: "a"}}}))
+	in := conversion(server, &command.SyncVarsRequest{ServerID: server, Revision: 1, ServerName: "box", OrgID: "org-cloud",
+		Org: []command.SharedVar{{Name: "HOST", Value: "a"}}})
+	in.AlertRules = cloudAlertRules(server)
+	convert(t, conn, in)
 	owned(t, conn, server)
 	got := dump(t, conn)
+	// The standalone's rules went when it was connected, and the cloud's go on.
+	if rules := rulesOf(t, conn, "org-cloud"); !slices.Equal(rules, []string{"cloud-cpu", "cloud-down"}) {
+		t.Errorf("rules are %v", rules)
+	}
 	for _, table := range tables {
 		var moved []string
 		for _, row := range want[table] {

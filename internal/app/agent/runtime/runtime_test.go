@@ -218,14 +218,52 @@ func TestFeatures(t *testing.T) {
 	}
 }
 
-// Recovery keys are a connected server's alone.
-func TestRecoveryKeys(t *testing.T) {
-	for mode, connected := range map[string]bool{"standalone": false, "connected": true} {
+// The organization's alert rules are kept by a connected server alone, and what
+// it reports of them names their revision.
+func TestAlertRules(t *testing.T) {
+	for mode, connected := range map[string]bool{"standalone": false, "connected": true, "disconnected": false} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("AGENT_ID", "srv-1")
 			rt, cfg, _, ctx := newTestRuntimeIn(t, mode)
-			if got := rt.Features()[command.FeatureRecoveryKeys]; got != connected {
+			if got := rt.Features()[command.FeatureAlertsSync]; got != connected {
 				t.Errorf("feature = %v", got)
+			}
+			if got := rt.AlertRules != nil; got != connected {
+				t.Errorf("store = %v", got)
+			}
+			resp := dispatch(ctx, rt, command.TypeAlertsSync, `{"revision":4,"server_id":"srv-1","rules":[],"overrides":[]}`)
+			if ok := resp.Base.ResponseCode == proto.ResponseCode_RESPONSE_CODE_SUCCESS; ok != connected {
+				t.Fatalf("alerts.sync: %+v", resp.Base)
+			}
+			_, err := os.Stat(filepath.Join(cfg.GetAgentDataDir(), "alerts", "snapshot.json"))
+			if (err == nil) != connected {
+				t.Errorf("snapshot file: %v", err)
+			}
+			docker := "#!/bin/sh\nexit 0\n"
+			if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), "docker"), []byte(docker), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			report, err := rt.status.StatusReport(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rev := report.AlertsRevision; (rev != nil) != connected || connected && *rev != 4 {
+				t.Errorf("alerts_revision = %v", rev)
+			}
+		})
+	}
+}
+
+// Recovery keys are a connected server's alone.
+func TestRecoveryKeys(t *testing.T) {
+	for mode, connected := range map[string]bool{"standalone": false, "connected": true, "disconnected": false} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("AGENT_ID", "srv-1")
+			rt, cfg, _, ctx := newTestRuntimeIn(t, mode)
+			for _, name := range []string{command.FeatureRecoveryKeys, command.FeatureHistory} {
+				if got := rt.Features()[name]; got != connected {
+					t.Errorf("feature %s = %v", name, got)
+				}
 			}
 			rt.SetConsole(func() command.ConsoleInfo { return command.ConsoleInfo{Enabled: true} })
 			resp := dispatch(ctx, rt, command.TypeRecoveryCreate,

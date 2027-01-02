@@ -417,7 +417,7 @@ func TestDisconnectRehearsalFailureChangesNothing(t *testing.T) {
 			typing(t, func() (string, error) { t.Error("it asks"); return "", io.EOF })
 			code, stdout, stderr := disconnecting(Winterflow)
 			l.unchanged(before, code, stdout, stderr, tt.want)
-			if strings.Contains(stderr, "-rehearsal-") {
+			if strings.Contains(stderr, ".rehearsal-") {
 				t.Errorf("it names its own files: %s", stderr)
 			}
 		})
@@ -592,15 +592,15 @@ func TestDisconnectWithoutACopy(t *testing.T) {
 	l.unchanged(before, code, stdout, stderr, "ended")
 }
 
-// Without a UI the service opens its database only to record, and there is no page
-// to wait for.
+// Without a UI the service still has the database open, and there is no page to
+// wait for.
 func TestDisconnectWithoutAUI(t *testing.T) {
 	l := connectedWith(t, map[string]string{"WEB_PORT": "0"})
 	write(t, systemEnvFile, strings.Replace(l.read(systemEnvFile), "WEB_PORT="+l.port, "WEB_PORT=0", 1))
 	log := captureLog(t)
 	l.runs(Winterflow)
-	// It opens the database a moment after the agent starts.
-	l.until("the database", func() bool { return l.reports() && strings.Contains(log(), "Database connection established") })
+	l.until("the agent", l.reports)
+	l.until("the database", func() bool { return strings.Contains(log(), "history is still recorded") })
 	answering(t, theAccount, false)
 	code, stdout, stderr := disconnecting(Winterflow, "--yes")
 	if code != 0 || !strings.Contains(stdout, "This server is a standalone now.") || !strings.Contains(stdout, "set a port in "+systemEnvFile) || !l.finished() {

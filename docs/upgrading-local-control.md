@@ -93,11 +93,30 @@ It changes nothing in these cases, and the message says what to do:
 - **The machine has a standalone Winterflow.** `install-agent.sh` doesn't
   replace it, and `install.sh` doesn't replace a connected server.
 - **A backup is being restored.** Run the installer again when that is done.
+- **The settings file of a connected server is missing, empty or cut** and it
+  isn't certain where its files are. Put the file back.
+- **The settings file ends within its `DATABASE_URL` line** and it isn't certain
+  which file the server's database is. Complete the line.
 - **A drop-in names the old program or settings file**, or comes from somewhere
   other than `/etc/systemd/system`. Change or remove it.
 - **A folder from the settings isn't there**, for example because its disk is
   not mounted.
 - **The service was not written by this installer**, for example with ship.
+- **`--binary` names a standalone from an earlier release**, which can't run a
+  connected server. Build it again.
+
+Removing is as careful. `install.sh --uninstall` and `--purge` refuse a
+connected server, since its service is called `winterflow` too: remove it with
+`install-agent.sh --uninstall`. `--purge` of either script deletes nothing when
+the settings file is missing or empty, or when the files don't agree on whether
+the server is connected. It says what it found and which folders you can delete
+by hand. `install-agent.sh --purge` deletes the server's database and its copies
+when the settings name that file (`DATABASE_URL`, a line the installer writes);
+any other `winterflow.sqlite` may be a standalone's, so it stops. A
+`winterflow-agent` that updated itself doesn't have the line: run the installer
+once, then purge. It also stops when
+another service on the machine uses the same folders or user, because it would
+delete what is that one's; `--uninstall` keeps all files.
 
 ## What changes on a standalone
 

@@ -1,6 +1,7 @@
 package contract_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"sort"
@@ -389,6 +390,10 @@ func defaultScript(typ command.Type) script {
 		}
 	case command.TypeVarsReload:
 		return func(json.RawMessage) reply { return reply{Payload: command.ReloadVarsResponse{Queued: true}} }
+	case command.TypeAlertsSync:
+		return func(raw json.RawMessage) reply {
+			return reply{Payload: command.AlertsSyncResponse{Revision: decode[command.AlertsSyncRequest](raw).Revision}}
+		}
 	case command.TypeAppExec:
 		return func(raw json.RawMessage) reply {
 			in := decode[command.ExecRequest](raw)
@@ -415,6 +420,12 @@ func defaultScript(typ command.Type) script {
 	case command.TypeExecHistory:
 		return func(json.RawMessage) reply {
 			return reply{Payload: command.ExecHistoryResponse{Runs: []command.Run{}, Live: []command.RunKey{}, Rev: command.RunsRev{Epoch: "fake-agent"}}}
+		}
+	case command.TypeHistoryList:
+		return func(raw json.RawMessage) reply {
+			now := time.Now().UnixMilli()
+			in := decode[command.HistoryRequest](raw)
+			return reply{Payload: command.HistoryResponse{Through: cmp.Or(in.Through, now-2*time.Minute.Milliseconds()), Now: now}}
 		}
 	case command.TypeTunnelSet:
 		return func(json.RawMessage) reply { return reply{Payload: command.TunnelSetResponse{}} }
@@ -503,11 +514,11 @@ func TestFakeAgentAnswersEveryCommandType(t *testing.T) {
 		command.TypeNetworkCreate, command.TypeNetworkDelete, command.TypeVolumeList,
 		command.TypeProcessList, command.TypeVolumeCreate, command.TypeVolumeDelete, command.TypeImageTags, command.TypeAgentUpdate,
 		command.TypeDomainList, command.TypeDomainCreate, command.TypeDomainDelete,
-		command.TypeVarsSync, command.TypeVarsReload,
+		command.TypeVarsSync, command.TypeVarsReload, command.TypeAlertsSync,
 		command.TypeStorageList, command.TypeStorageTest, command.TypeStorageSave, command.TypeStorageDelete,
 		command.TypeBackupUpdate, command.TypeBackupPoints, command.TypeBackupRun, command.TypeBackupDeletePoint,
 		command.TypeBackupRestore, command.TypeStorageOrphans, command.TypeStorageDeleteOrphan,
-		command.TypeAppExec, command.TypeExecGet, command.TypeExecStop, command.TypeExecList, command.TypeExecHistory,
+		command.TypeAppExec, command.TypeExecGet, command.TypeExecStop, command.TypeExecList, command.TypeExecHistory, command.TypeHistoryList,
 		command.TypeSettingsGet, command.TypeSettingsSave, command.TypeTunnelSet,
 		command.TypeRecoveryList, command.TypeRecoveryCreate, command.TypeRecoveryDelete,
 	} {

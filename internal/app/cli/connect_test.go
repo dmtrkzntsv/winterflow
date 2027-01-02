@@ -690,6 +690,19 @@ func TestConnectSaysToRestart(t *testing.T) {
 	}
 }
 
+// An installer starts the service itself, so there is nothing to do and nobody
+// to warn.
+func TestConnectForAnInstaller(t *testing.T) {
+	cleanEnv(t)
+	t.Chdir(t.TempDir())
+	url, dir := claimedAPI(t), t.TempDir()
+	write(t, systemEnvFile, serverSettings(dir))
+	code, stdout, stderr := connectAt(url, "--no-restart-hint")
+	if code != 0 || strings.Contains(stdout, "restart") || strings.Contains(stdout, "register") || !strings.Contains(stdout, "says that this server is connected") {
+		t.Errorf("exit code %d: %s%s", code, stdout, stderr)
+	}
+}
+
 // The code is claimed, so the server is connected whatever happens to the
 // settings then.
 func TestConnectSettingsThatCantBeChangedAnyMore(t *testing.T) {
@@ -1035,6 +1048,42 @@ func TestNewOwnerLeavesAStandalonesDatabase(t *testing.T) {
 	}
 	if _, err := os.Stat(path); err == nil {
 		t.Error("named: the database is still there")
+	}
+}
+
+// Settings that name a file that isn't there, as after their line was cut, don't
+// say that the one that is there is somebody else's.
+func TestNewOwnerWithAnotherDatabase(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/data/winterflow.sqlite"
+	if err := os.MkdirAll(dir+"/data", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	serverWithHistory(t, dir, path)
+	folders := fmt.Sprintf("AGENT_DATA_DIR=%[1]s/data\nHUB_CERT_DIR=%[1]s/certs\nCLOUD_CONNECTED=true\n", dir)
+	write(t, systemEnvFile, folders+"DATABASE_URL=sqlite://"+dir+"/data/winterfl\n")
+	asked := false
+	url := whenAsked(t, claimedAPI(t), func() { asked = true })
+	before := files(t, dir)
+	code, _, stderr := connectAt(url, "--reenroll", "--new-owner")
+	if code != 1 || asked || !strings.Contains(stderr, path) || !strings.Contains(stderr, "can't tell which history") {
+		t.Errorf("exit code %d, asked for a code: %v: %s", code, asked, stderr)
+	}
+	if !maps.Equal(before, files(t, dir)) {
+		t.Error("something was changed")
+	}
+	// The service went on with that name: both are there.
+	history, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir+"/data/winterfl", string(history))
+	code, _, stderr = connectAt(url, "--reenroll", "--new-owner")
+	if code != 0 || !strings.Contains(stderr, path+" stays") {
+		t.Errorf("both there: exit code %d: %s", code, stderr)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Error(err)
 	}
 }
 

@@ -170,6 +170,8 @@ func TestPrivateFolder(t *testing.T) {
 	path := filepath.Join(dir, "winterflow.sqlite")
 	own := filepath.Join(dir, ".winterflow.sqlite-123.tmp") // the running server's
 	ok(t, os.WriteFile(own, nil, 0o600))
+	copying := filepath.Join(dir, ".winterflow.sqlite.rehearsal-123.tmp") // its copy for the command
+	ok(t, os.WriteFile(copying, nil, 0o600))
 	for name, remove := range map[string]func(){
 		"the next command": func() { ok(t, RemovePrivateFolders(path)) },
 		"the next start":   func() { removeTemps(path) },
@@ -187,9 +189,11 @@ func TestPrivateFolder(t *testing.T) {
 		if _, err := os.Stat(private); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("%s: it is there: %v", name, err)
 		}
-		if _, err := os.Stat(own); err != nil && name == "the next command" {
-			t.Errorf("the server's own file: %v", err)
+		for _, file := range []string{own, copying} {
+			if _, err := os.Stat(file); err != nil && name == "the next command" {
+				t.Errorf("the server's own file: %v", err)
+			}
+			ok(t, os.WriteFile(file, nil, 0o600))
 		}
-		ok(t, os.WriteFile(own, nil, 0o600))
 	}
 }

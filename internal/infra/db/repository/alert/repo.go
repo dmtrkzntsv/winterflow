@@ -47,6 +47,9 @@ type (
 	targetOvrParams  = sqlitegen.ListTargetAlertOverridesParams
 	upsertOvrParams  = sqlitegen.UpsertAlertOverrideParams
 	deleteOvrParams  = sqlitegen.DeleteAlertOverrideParams
+	alertsRevRow     = sqlitegen.GetServerAlertsRevisionRow
+	raiseRevParams   = sqlitegen.RaiseAlertsRevisionParams
+	featureParams    = sqlitegen.ListOrgServersWithFeatureParams
 	fireParams       = sqlitegen.FireAlertStateParams
 	resolveParams    = sqlitegen.ResolveAlertStateParams
 	deleteStateParam = sqlitegen.DeleteAlertStateParams
@@ -73,6 +76,12 @@ type querier interface {
 	MarkAlertDefaultsSeeded(ctx context.Context, db backend.DBTX, orgID string) (int64, error)
 	GetAlertServerOrganizationID(ctx context.Context, db backend.DBTX, serverID string) (string, error)
 
+	BumpAlertsRevision(ctx context.Context, db backend.DBTX, orgID string) error
+	BumpServerAlertsRevision(ctx context.Context, db backend.DBTX, serverID string) error
+	RaiseAlertsRevision(ctx context.Context, db backend.DBTX, p raiseRevParams) error
+	GetServerAlertsRevision(ctx context.Context, db backend.DBTX, serverID string) (alertsRevRow, error)
+	ListOrgServersWithFeature(ctx context.Context, db backend.DBTX, p featureParams) ([]string, error)
+
 	ListNotificationChannels(ctx context.Context, db backend.DBTX, orgID string) ([]channelRow, error)
 	GetNotificationChannel(ctx context.Context, db backend.DBTX, p getChannelParams) (channelRow, error)
 	InsertNotificationChannel(ctx context.Context, db backend.DBTX, p insertChanParams) error
@@ -88,6 +97,7 @@ type querier interface {
 	DeleteAlertRule(ctx context.Context, db backend.DBTX, p deleteRuleParams) (int64, error)
 
 	ListAlertOverrides(ctx context.Context, db backend.DBTX, orgID string) ([]overrideRow, error)
+	ListServerAlertOverrides(ctx context.Context, db backend.DBTX, serverID string) ([]overrideRow, error)
 	ListTargetAlertOverrides(ctx context.Context, db backend.DBTX, p targetOvrParams) ([]overrideRow, error)
 	UpsertAlertOverride(ctx context.Context, db backend.DBTX, p upsertOvrParams) error
 	DeleteAlertOverride(ctx context.Context, db backend.DBTX, p deleteOvrParams) (int64, error)

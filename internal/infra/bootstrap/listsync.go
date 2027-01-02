@@ -62,6 +62,9 @@ type listSync struct {
 	// exists tells whether a server is still known (nil: always).
 	exists func(ctx context.Context, serverID string) (bool, error)
 	log    *logger.Logger
+	// stored, when set, hears that a server's lists were stored, by this
+	// process or another one. It must not wait.
+	stored func(serverID string)
 	now    func() time.Time
 	wait   time.Duration
 	gap    time.Duration
@@ -240,6 +243,7 @@ func (s *listSync) behind(serverID string, st *listServer, latest command.IndexR
 	s.mu.Unlock()
 	if news {
 		s.notify(serverID)
+		s.announce(serverID)
 	}
 	return stored.Before(latest), nil
 }
@@ -302,6 +306,9 @@ func (s *listSync) read(serverID string, st *listServer) (err error) {
 	}
 	st.failures, st.lastError, st.retryAt = 0, "", time.Time{}
 	s.mu.Unlock()
+	if out.Stored {
+		s.announce(serverID)
+	}
 	if news {
 		s.notify(serverID)
 	}
@@ -458,6 +465,12 @@ func (s *listSync) failed(serverID string, st *listServer, err error) {
 		write = s.log.Debug
 	}
 	write("server lists: read failed, trying again later", "server_id", serverID, "error", err, "pause", pause.String())
+}
+
+func (s *listSync) announce(serverID string) {
+	if s.stored != nil {
+		s.stored(serverID)
+	}
 }
 
 // notify tells the server's organization to read the app list again.

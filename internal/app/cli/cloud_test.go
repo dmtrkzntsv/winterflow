@@ -80,11 +80,13 @@ func (e serveEnv) cloudState(t *testing.T, port string) func() map[string]string
 		}
 		defer resp.Body.Close()
 		raw, _ := io.ReadAll(resp.Body)
-		var out struct{ Data map[string]string }
+		var out struct {
+			Data struct{ State, Since, Reason string }
+		}
 		if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &out) != nil {
 			t.Fatalf("get-cloud-state = %d %s", resp.StatusCode, raw)
 		}
-		return out.Data
+		return map[string]string{"state": out.Data.State, "since": out.Data.Since, "reason": out.Data.Reason}
 	}
 }
 

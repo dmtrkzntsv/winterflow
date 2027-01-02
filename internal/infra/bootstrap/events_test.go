@@ -515,8 +515,8 @@ func TestEventInFlightAtTheDisconnect(t *testing.T) {
 // refusingMetrics is the store once the server left.
 type refusingMetrics struct{}
 
-func (refusingMetrics) InsertSample(context.Context, string, time.Time, metrics.Values, map[string]metrics.Values) error {
-	return model.ErrNotFound
+func (refusingMetrics) InsertSample(context.Context, string, time.Time, metrics.Values, map[string]metrics.Values) ([]string, error) {
+	return nil, model.ErrNotFound
 }
 
 // A sample the store refuses because its server left is neither the newest

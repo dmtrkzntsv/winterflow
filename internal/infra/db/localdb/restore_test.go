@@ -402,6 +402,15 @@ func TestRemoveLeavesNothing(t *testing.T) {
 	ok(t, Remove(filepath.Join(dir, "gone", "x.sqlite")))
 }
 
+// A name that is the beginning of another database's takes none of its files.
+func TestRemoveWithTheBeginningOfAName(t *testing.T) {
+	dir := t.TempDir()
+	others := map[string][]byte{"winterflow.sqlite": nil, "winterflow.sqlite-wal": nil, "winterflow.sqlite.copy-1": nil, ".winterflow.sqlite-1.tmp": nil, ".winterflow.sqlite.copy-1-2.tmp": nil, "winterflow.conf": nil}
+	plant(t, dir, others)
+	ok(t, Remove(filepath.Join(dir, "winterflow")))
+	sameTree(t, others, tree(t, dir))
+}
+
 // Restore by command, over a database whose rows are only in its -wal: what is
 // set aside keeps them wherever the process ended, and the next start of a
 // standalone finishes what was decided.

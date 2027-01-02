@@ -97,7 +97,8 @@ const HOST_CHARTS = ["CPU", "Memory", "Network", "Disk I/O"];
 
 // DockerDisk is the hourly Docker disk scan: one proportion bar of images,
 // volumes and build cache, then the figures; what can be reclaimed sits beside the total.
-function DockerDisk({ df }: { df: DockerDF | undefined }) {
+// off: the agent says that the scan doesn't run.
+function DockerDisk({ df, off }: { df: DockerDF | undefined; off: boolean }) {
   const parts = df
     ? [
         { label: "Images", value: df.images, color: chartColor(0) },
@@ -140,7 +141,7 @@ function DockerDisk({ df }: { df: DockerDF | undefined }) {
           </dl>
         </>
       ) : (
-        <ChartEmpty icon={HardDrive} className="py-6" message="No disk scan yet. It runs once an hour." />
+        <ChartEmpty icon={HardDrive} className="py-6" message={off ? "The disk scan is off." : "No disk scan yet. It runs once an hour."} />
       )}
     </Card>
   );
@@ -335,7 +336,7 @@ export default function MonitoringPage() {
               <Section title="Storage">
                 <div className="grid gap-3 md:grid-cols-2" data-testid="storage">
                   <DisksCard disks={latest?.disks} />
-                  <DockerDisk df={df} />
+                  <DockerDisk df={df} off={settings.answer?.monitoring?.disk_scan === false} />
                 </div>
               </Section>
 

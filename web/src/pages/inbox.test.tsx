@@ -7,6 +7,7 @@ import { dayLabel } from "@/lib/alert-text";
 import type { ActiveAlert, AlertEvent } from "@/lib/alerts";
 import InboxPage from "@/pages/inbox";
 import { fakeAPI } from "@/test/fake-api";
+import { connectInstance } from "@/test/instance";
 
 const toastError = vi.fn();
 vi.mock("sonner", () => ({ toast: { error: (...args: unknown[]) => toastError(...args), success: vi.fn() } }));
@@ -383,5 +384,30 @@ describe("InboxPage", () => {
     // The start of a warning: its own amber mark.
     expect(within(started).getByRole("link", { name: ingressDown.title })).toBeInTheDocument();
     expect(within(started).getByRole("img", { name: "Warning" })).toHaveClass("text-status-warn");
+  });
+
+  it("on a connected server archives here, and says who sends the notifications", async () => {
+    connectInstance();
+    servers = [{ id: "s1", name: "homelab" }];
+    const user = userEvent.setup({ delay: null });
+    const { api } = renderPage({ events: [history[1]], channels: [] });
+    expect(
+      screen.getByText("Winterflow cloud sends the notifications. While it can't be reached, alerts only show here."),
+    ).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Firing now" })).toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "Archive" }));
+    expect(api.posted("/api/v1/alerts/archive-events")).toEqual([{ ids: ["e2"] }]);
+    expect(screen.queryByText(/every server|notification channel|Notification settings/)).not.toBeInTheDocument();
+    expect(api.calls.map((c) => c.path)).not.toContain("/api/v1/alerts/get-channels");
+  });
+
+  it("on a connected server says that the cloud's Inbox is another one", async () => {
+    connectInstance();
+    const user = userEvent.setup({ delay: null });
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "Archive all" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("The Inbox in Winterflow cloud stays as it is.");
+    expect(dialog).not.toHaveTextContent("organization");
   });
 });

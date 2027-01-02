@@ -120,7 +120,7 @@ describe("recent items", () => {
     expect(shown.map((e) => e.label)).toEqual(["Shop v2", "Inbox"]);
   });
 
-  it("leaves out Inbox, Templates and the other servers on a connected server", () => {
+  it("leaves out Templates and the other servers on a connected server", () => {
     const entries = paletteNavEntries({
       serverId: "s1",
       apps: [],
@@ -132,6 +132,7 @@ describe("recent items", () => {
     expect(entries.map((e) => e.label)).toEqual([
       "Apps",
       "Monitoring",
+      "Inbox",
       "Overview",
       "Agent",
       "Domains",

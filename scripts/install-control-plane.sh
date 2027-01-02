@@ -405,6 +405,42 @@ env_file_value() {
 }
 # --- end shared ---
 
+# --- shared: connected ---
+env_path() {
+    # env_path FILE KEY DEFAULT -> the folder KEY names in FILE, else DEFAULT,
+    # as a full path: the server's unit runs in its data folder.
+    local v
+    v="$(env_file_value "$1" "$2")"
+    v="${v#[\"\']}"; v="${v%[\"\']}"
+    [ -n "$v" ] || v="$3"
+    case "$v" in /*) ;; *) v="${INSTALL_ROOT}/var/lib/winterflow/${v}" ;; esac
+    printf '%s' "$v"
+}
+
+env_connected() {
+    # env_connected FILE: whether the server with that env file is connected to
+    # Winterflow cloud, as the service decides it. The file's name doesn't say:
+    # a standalone's and a connected server's are both winterflow.env.
+    local v data
+    [ -f "$1" ] || return 1
+    v="$(env_file_value "$1" CLOUD_CONNECTED | tr -d "\"'[:space:]")"
+    [ "$v" != 1 ] && [ "${v,,}" != true ] || return 0
+    data="$(env_path "$1" AGENT_DATA_DIR data)"
+    [ -e "${data}/hub.json" ] || [ -L "${data}/hub.json" ]
+}
+# --- end shared ---
+
+# --- shared: no-standalone ---
+refuse_standalone() {
+    # refuse_standalone WHY: a standalone server stays alone on its machine. One
+    # that is connected to Winterflow cloud is an agent, which may be here.
+    local env="${CONFIG_DIR}/winterflow.env"
+    [ -e "$env" ] || return 0
+    [ -r "$env" ] || die "cannot read ${env}, so whether the server on this host is a standalone one can't be told; run this as root (sudo)"
+    env_connected "$env" || die "a standalone WinterFlow install exists on this host (${env}); $1"
+}
+# --- end shared ---
+
 state_value() {
     # state_value KEY -> the kept value (last one wins), empty when absent.
     # The file is parsed, never sourced: each value is validated by its user.
@@ -1460,8 +1496,7 @@ main() {
         [ "$(id -u)" -eq 0 ] || die "must run as root (try: sudo -E $0)"
         command -v systemctl >/dev/null 2>&1 || die "systemd is required (systemctl not found)"
         command -v apt-get >/dev/null 2>&1 || die "apt-get is required"
-        [ ! -f "${CONFIG_DIR}/winterflow.env" ] \
-            || die "a standalone WinterFlow install exists on this host (${CONFIG_DIR}/winterflow.env); use a separate host for the control plane"
+        refuse_standalone "use a separate host for the control plane"
     fi
 
     FQDN="$(hostname -f 2>/dev/null || true)"

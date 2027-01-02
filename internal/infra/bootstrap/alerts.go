@@ -65,27 +65,38 @@ func wireAlerts(ctx context.Context, repo *alertrepo.Repo, history alerting.Hist
 	if box != nil {
 		opener = box
 	}
-	notifier := alerting.NewNotifier(repo, notify.NewShoutrrr(alerting.SendTimeout, cfg.AllowsPrivateAlertTargets()), opener, log)
+	notifier := newAlertNotifier(repo, notify.NewShoutrrr(alerting.SendTimeout, cfg.AllowsPrivateAlertTargets()), opener, log)
 	guard.Go(ctx, func() { notifier.Run(ctx) })
 
-	evaluator := alerting.NewEvaluator(alerting.Config{
-		Store:     repo,
-		History:   history,
-		Queue:     notifier,
-		Publish:   fan.alert,
-		WebURL:    cfg.GetWebURL(),
-		DownGrace: statusTTL,
-		Log:       log,
+	evaluator := newEvaluator(ctx, alerting.Config{
+		Store:   repo,
+		History: history,
+		Queue:   notifier,
+		Publish: fan.alert,
+		WebURL:  cfg.GetWebURL(),
+		Log:     log,
 	})
-	lctx, cancel := context.WithTimeout(ctx, alertLoadTimeout)
-	if err := loadEvaluator(evaluator, lctx); err != nil {
-		log.Warn("alerts: warm start incomplete; stored firing alerts are re-read by the liveness sweep, "+
-			"threshold rules may wait up to their duration for fresh samples", "error", err)
-	}
-	cancel()
-
 	guard.Go(ctx, func() { runAlertMaintenance(ctx, repo, alertMaintenanceInterval, log) })
 	return alerts{evaluator: evaluator, notifier: notifier, box: box}
+}
+
+// newAlertNotifier and alertNow are variables for the tests.
+var (
+	newAlertNotifier = alerting.NewNotifier
+	alertNow         = time.Now
+)
+
+// newEvaluator builds the evaluator and warms it.
+func newEvaluator(ctx context.Context, cfg alerting.Config) *alerting.Evaluator {
+	cfg.DownGrace, cfg.Now = statusTTL, alertNow
+	evaluator := alerting.NewEvaluator(cfg)
+	ctx, cancel := context.WithTimeout(ctx, alertLoadTimeout)
+	defer cancel()
+	if err := loadEvaluator(evaluator, ctx); err != nil {
+		cfg.Log.Warn("alerts: warm start incomplete; stored firing alerts are re-read by the liveness sweep, "+
+			"threshold rules may wait up to their duration for fresh samples", "error", err)
+	}
+	return evaluator
 }
 
 // loadEvaluator warms the evaluator. A variable so tests can observe when

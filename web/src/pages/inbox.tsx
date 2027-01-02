@@ -23,6 +23,7 @@ import { useTabParam } from "@/hooks/use-tab-param";
 import { groupByDay } from "@/lib/alert-text";
 import { activeKey, type AlertEvent } from "@/lib/alerts";
 import { newestOf, upToCutoff } from "@/lib/inbox";
+import { CLOUD_NOTIFIES, useInstance } from "@/lib/instance";
 import { settingsPath } from "@/lib/routes";
 
 const ALL_SERVERS = "all";
@@ -67,9 +68,11 @@ const FILTER_ITEM =
 // Archived items leave the badge's count. The way to the notification
 // settings is one link: in the header once a channel exists; without one, a
 // prompt to add a channel (in the empty state when there is nothing to
-// list, else under the header).
+// list, else under the header). A connected server's Inbox is its own: it has
+// no channels, and a line says who sends the notifications.
 export default function InboxPage() {
   const { servers } = useServers();
+  const { connected } = useInstance();
   const [tab, setTab] = useTabParam<Tab>(TABS, "active", { param: "show" });
   const archived = tab === "archived";
   const [show, setShow] = useState<EventKindFilter>("all");
@@ -101,7 +104,7 @@ export default function InboxPage() {
   }, [reload, refreshCount]);
   const groups = groupByDay(events, now);
   const quiet = !loading && !error && events.length === 0 && firing.length === 0;
-  const channels = useAlertChannels();
+  const channels = useAlertChannels(!connected);
   const noChannels = !channels.loading && !channels.error && channels.channels.length === 0;
   // Until the channels are read neither link shows, so one never swaps for the other.
   const settingsLink = !channels.loading && !noChannels;
@@ -162,7 +165,7 @@ export default function InboxPage() {
     <div className="space-y-6">
       <PageHeader
         title="Inbox"
-        subtitle="Alerts and settings problems from every server. Archive an item once it is handled."
+        subtitle={`Alerts and settings problems ${connected ? "of this server" : "from every server"}. Archive an item once it is handled.`}
         actions={
           <>
             {settingsLink ? (
@@ -177,6 +180,7 @@ export default function InboxPage() {
         }
       />
 
+      {connected ? <p className="text-sm text-muted-foreground">{CLOUD_NOTIFIES}</p> : null}
       {noChannels && (error || events.length > 0 || firing.length > 0) ? channelPrompt : null}
 
       <UnderlineTabs<Tab>
@@ -288,7 +292,7 @@ export default function InboxPage() {
           if (!open) setConfirmAll(null);
         }}
         title="Archive every item?"
-        description={`${ARCHIVE_ALL[show]}${serverId ? " from this server" : ""} moves to Archived, for everyone in your organization. You can restore an item from there; firing alerts keep firing.`}
+        description={`${ARCHIVE_ALL[show]}${serverId ? " from this server" : ""} moves to Archived${connected ? "" : ", for everyone in your organization"}. You can restore an item from there; firing alerts keep firing.${connected ? " The Inbox in Winterflow cloud stays as it is." : ""}`}
         confirmLabel="Archive all"
         pendingLabel="Archiving…"
         destructive={false}

@@ -557,14 +557,15 @@ func (l *leaving) rehearse(ctx context.Context) (_ *rehearsal, err error) {
 func (r *rehearsal) convert(ctx context.Context, d *serverstate.Disconnected, pw string) error {
 	ctx, cancel := context.WithTimeout(ctx, convertAtMost)
 	defer cancel()
-	in, err := conversionInput(r.l.cfg, d, true)
+	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error"})
+	in, err := conversionInput(r.l.cfg, d, true, log)
 	if err != nil {
 		return err
 	}
 	if err := bootstrap.ConvertDatabase(ctx, r.db.Conn, in); err != nil {
 		return r.explain(fmt.Errorf("the database can't be made a standalone's: %w", err))
 	}
-	users, err := userrepo.New(r.db.Conn.Tx, r.db.Conn.Driver, logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error"}))
+	users, err := userrepo.New(r.db.Conn.Tx, r.db.Conn.Driver, log)
 	if err != nil {
 		return err
 	}

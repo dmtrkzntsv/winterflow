@@ -23,6 +23,7 @@ import (
 	appagent "winterflow/internal/app/agent"
 	agentruntime "winterflow/internal/app/agent/runtime"
 	"winterflow/internal/domain/command"
+	"winterflow/internal/infra/alertrules"
 	"winterflow/internal/infra/auth/password"
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/dbtest"
@@ -1304,5 +1305,91 @@ func TestConnectRefusesDisconnected(t *testing.T) {
 				t.Errorf("recovery-key: exit code %d: %s%s", code, stdout, stderr)
 			}
 		})
+	}
+}
+
+// While the server is connected its local UI only shows the cloud's alert rules;
+// once it left, its owner changes them and makes the channels.
+func TestAlertRulesBelongToWhoeverRunsTheServer(t *testing.T) {
+	l := newLeftServer(t, nil)
+	if _, err := alertrules.New(filepath.Join(l.data(), "alerts")).Apply(command.AlertsSyncRequest{Revision: 1, ServerID: "srv-1",
+		Rules: []command.AlertRuleCopy{{ID: "cloud-cpu", TargetKind: "server", Metric: "cpu", Threshold: 90, DurationMinutes: 5, Enabled: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	writes := map[string]string{
+		"save-rule":      `{"target_kind":"server","metric":"memory","threshold":80,"duration_minutes":5,"channel_ids":null,"enabled":true}`,
+		"save-channel":   `{"name":"Pager","url":"generic://192.0.2.1/hook","fields":{},"is_default":true,"enabled":true}`,
+		"save-override":  `{"rule_id":"cloud-cpu","server_id":"srv-1","disabled":true}`,
+		"delete-channel": `{"id":"nobody"}`,
+		"delete-rule":    `{"id":"cloud-cpu"}`,
+	}
+	rules := func(session string) string {
+		t.Helper()
+		status, body, _ := l.call("GET", "/api/v1/alerts/get-rules", "", session)
+		if status != http.StatusOK {
+			t.Errorf("get-rules: %d %s", status, body)
+		}
+		return body
+	}
+	signIn := func(path, body string) string {
+		t.Helper()
+		status, answer, cookies := l.call("POST", path, body, "")
+		if status != http.StatusOK || len(cookies) == 0 {
+			t.Fatalf("%s: %d %s", path, status, answer)
+		}
+		return cookies[0].Name + "=" + cookies[0].Value
+	}
+	session := ""
+	code := l.serveUntil(t, Winterflow, []string{"serve"}, func() bool {
+		if session == "" {
+			if !l.answers() {
+				return false
+			}
+			session = signIn("/api/v1/auth/recover", `{"key":"`+l.key+`"}`)
+		}
+		if !strings.Contains(rules(session), "cloud-cpu") { // taken beside the start
+			return false
+		}
+		for name, body := range writes {
+			if status, answer, _ := l.call("POST", "/api/v1/alerts/"+name, body, session); status != http.StatusNotFound || !strings.Contains(answer, "Winterflow cloud") {
+				t.Errorf("connected, %s: %d %s", name, status, answer)
+			}
+		}
+		if status, _, _ := l.call("GET", "/api/v1/alerts/get-channels", "", session); status != http.StatusNotFound {
+			t.Errorf("connected, get-channels: %d", status)
+		}
+		return true
+	})
+	if code != 0 {
+		t.Errorf("connected: exit code %d", code)
+	}
+	l.leave()
+	code = l.serveUntil(t, Winterflow, []string{"serve"}, func() bool {
+		if !l.answers() {
+			return false
+		}
+		session := signIn("/api/v1/auth/login", `{"email":"`+leaverMail+`","password":"`+leaverPass+`"}`)
+		if got := rules(session); strings.Count(got, `"metric"`) != 1 || !strings.Contains(got, "cloud-cpu") {
+			t.Errorf("the rules after it left: %s", got)
+		}
+		for _, name := range []string{"save-rule", "save-channel", "save-override", "delete-rule"} {
+			if status, answer, _ := l.call("POST", "/api/v1/alerts/"+name, writes[name], session); status != http.StatusOK {
+				t.Errorf("%s: %d %s", name, status, answer)
+			}
+		}
+		if got := rules(session); strings.Count(got, `"metric"`) != 1 || !strings.Contains(got, `"memory"`) {
+			t.Errorf("the rules after the owner changed them: %s", got)
+		}
+		if status, body, _ := l.call("GET", "/api/v1/alerts/get-channels", "", session); status != http.StatusOK || !strings.Contains(body, "Pager") {
+			t.Errorf("get-channels: %d %s", status, body)
+		}
+		return true
+	})
+	if code != 0 {
+		t.Errorf("disconnected: exit code %d", code)
+	}
+	// Its start took back what its agent doesn't do any more.
+	if n := recorded(t, l.db(), "server_features WHERE is_enabled AND name IN ('alerts_sync', 'history')"); n != 0 {
+		t.Errorf("%d features of a connected server are left", n)
 	}
 }

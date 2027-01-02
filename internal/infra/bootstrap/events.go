@@ -42,7 +42,7 @@ type eventStore interface {
 
 // metricsStore is the slice of the metric repository the event sink needs.
 type metricsStore interface {
-	InsertSample(ctx context.Context, serverID string, at time.Time, server metrics.Values, apps map[string]metrics.Values) error
+	InsertSample(ctx context.Context, serverID string, at time.Time, server metrics.Values, apps map[string]metrics.Values) (unknownApps []string, err error)
 }
 
 // metricsInsertTimeout bounds one sample write.
@@ -153,12 +153,18 @@ type eventSink struct {
 	// vars, when set, receives the shared-variable signals: key changes,
 	// reported snapshot revisions and reload outcomes.
 	vars varsEvents
+	// rules, when set, receives the revision of the alert rules that a
+	// connected server reports.
+	rules alertRuleEvents
 	// runs, when set, stores the command runs agents publish and reads an
 	// agent's history when a report shows one was missed.
 	runs runsEvents
 	// lists, when set, reads an agent's lists again when a report says they
 	// changed.
 	lists listEvents
+	// history, when set, hears of every live sample, and asks the server for
+	// what it missed.
+	history historyEvents
 	// settings, when set, keeps the API's copy of each agent's settings
 	// current from the agent.settings events and the registrations.
 	settings settingsEvents
@@ -167,6 +173,8 @@ type eventSink struct {
 	tunnels tunnelEvents
 	// monitor is what each agent last said of its monitoring.
 	monitor monitorFlags
+	// now is the clock (nil: time.Now), for tests.
+	now func() time.Time
 }
 
 // monitorIdle is how long a server's monitoring flags are kept without an
@@ -249,6 +257,13 @@ type listEvents interface {
 	report(serverID string, rev *command.IndexRev)
 }
 
+// historyEvents is the history hook of the event sink (historySync): a live
+// sample of at was stored, but for the apps the API doesn't have, or it could
+// not be. It must not wait for an agent.
+type historyEvents interface {
+	sample(ctx context.Context, serverID string, at time.Time, unknownApps []string, err error)
+}
+
 // alertObserver is the alert evaluator as the event sink drives it
 // (alerting.Evaluator).
 type alertObserver interface {
@@ -277,6 +292,17 @@ type varsEvents interface {
 type varsDriver interface {
 	serverSync
 	varsEvents
+}
+
+// alertRuleEvents is the alert rule hook of the event sink (alertsSync).
+type alertRuleEvents interface {
+	revision(ctx context.Context, serverID string, held int64)
+}
+
+// alertRulesDriver is alertsSync as the subscriber sees it.
+type alertRulesDriver interface {
+	serverSync
+	alertRuleEvents
 }
 
 // fanSync drives several per-server syncs from the same online/heartbeat
@@ -319,6 +345,9 @@ func (s *eventSink) handle(ctx context.Context, ev bus.EventMessage) {
 func (s *eventSink) take(ctx context.Context, ev bus.EventMessage) {
 	var transition bool
 	now := time.Now()
+	if s.now != nil {
+		now = s.now()
+	}
 	switch ev.Kind {
 	case bus.EventServerOnline:
 		transition = s.cache.MarkOnline(ev.ServerID, now)
@@ -369,6 +398,9 @@ func (s *eventSink) take(ctx context.Context, ev bus.EventMessage) {
 		// drift-push to them.
 		if s.vars != nil && body.VarsRevision != nil {
 			s.vars.revision(ctx, ev.ServerID, *body.VarsRevision)
+		}
+		if s.rules != nil && body.AlertsRevision != nil {
+			s.rules.revision(ctx, ev.ServerID, *body.AlertsRevision)
 		}
 		if s.runs != nil {
 			s.runs.report(ev.ServerID, body.RunsRev)
@@ -513,13 +545,16 @@ func (s *eventSink) storeMetrics(ctx context.Context, ev bus.EventMessage, now t
 	// An empty server map writes no server row (the repository skips it).
 	if server := sample.Server.Values(); len(server) > 0 || len(apps) > 0 {
 		wctx, cancel := context.WithTimeout(ctx, metricsInsertTimeout)
-		err := s.metrics.InsertSample(wctx, ev.ServerID, at, server, apps)
+		unknown, err := s.metrics.InsertSample(wctx, ev.ServerID, at, server, apps)
 		cancel()
 		if errors.Is(err, model.ErrNotFound) {
 			return // the server is gone, or left the cloud, since the event was let in
 		}
 		if err != nil {
 			s.log.Warn("store metrics failed", "server_id", ev.ServerID, "error", err)
+		}
+		if s.history != nil {
+			s.history.sample(ctx, ev.ServerID, at, unknown, err)
 		}
 	}
 	if s.latest != nil {
@@ -555,7 +590,7 @@ func (s *eventSink) sweep(ctx context.Context, cache *status.Cache, now time.Tim
 // liveness, capabilities, status), updating the in-memory status cache and the
 // DB, and pushing transitions over SSE. It also runs the expiry sweeper. It is
 // the API's consumer of events:<region>. known is nil in standalone.
-func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, serverRepo port.ServerRepository, nm port.NotificationManager, known *knownServers, cfg *config.ServerConfig, log *logger.Logger, indexSync serverSync, vars varsDriver, ms metricsStore, latest *metrics.LatestStore, alerts alertObserver, runs runsEvents, lists listEvents, settings settingsEvents, tunnels tunnelEvents) error {
+func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, serverRepo port.ServerRepository, nm port.NotificationManager, known *knownServers, cfg *config.ServerConfig, log *logger.Logger, indexSync serverSync, vars varsDriver, rules alertRulesDriver, ms metricsStore, latest *metrics.LatestStore, alerts alertObserver, runs runsEvents, lists listEvents, history historyEvents, settings settingsEvents, tunnels tunnelEvents) error {
 	sink := &eventSink{
 		known:    known,
 		cache:    cache,
@@ -568,12 +603,17 @@ func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, 
 		alerts:   alerts,
 		runs:     runs,
 		lists:    lists,
+		history:  history,
 		settings: settings,
 		tunnels:  tunnels,
 	}
 	if vars != nil {
 		sink.vars = vars
-		sink.sync = fanSync{indexSync, vars}
+		sink.sync = fanSync{sink.sync, vars}
+	}
+	if rules != nil {
+		sink.rules = rules
+		sink.sync = fanSync{sink.sync, rules}
 	}
 	err := bus.SubscribeJSON(ctx, b, cfg.GetBusEventsQueue(), log, func(ev bus.EventMessage) {
 		sink.handle(ctx, ev)

@@ -102,7 +102,8 @@ func (v Values) putPtr(key string, x *float64) {
 }
 
 // Values flattens the host sample into stored fields. disk_used/disk_total
-// sum the filesystems, disk_pct is the fullest filesystem's percentage.
+// sum the filesystems, disk_pct is the fullest filesystem's percentage. A
+// sensor whose label is too long for a field is left out.
 func (s ServerSample) Values() Values {
 	v := Values{}
 	v.putPtr("cpu", s.CPU)
@@ -133,7 +134,9 @@ func (s ServerSample) Values() Values {
 	v.putPtr("temp", s.Temp)
 	labels := make([]string, 0, len(s.Temps))
 	for l := range s.Temps {
-		labels = append(labels, l)
+		if storable(TempPrefix + l) {
+			labels = append(labels, l)
+		}
 	}
 	sort.Strings(labels)
 	for i, l := range labels {

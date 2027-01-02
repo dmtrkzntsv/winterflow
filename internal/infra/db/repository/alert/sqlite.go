@@ -24,6 +24,30 @@ func (sqliteQuerier) GetAlertServerOrganizationID(ctx context.Context, db backen
 	return sqlitegen.New(db).GetAlertServerOrganizationID(ctx, serverID)
 }
 
+func (sqliteQuerier) BumpAlertsRevision(ctx context.Context, db backend.DBTX, orgID string) error {
+	return sqlitegen.New(db).BumpAlertsRevision(ctx, orgID)
+}
+
+func (sqliteQuerier) BumpServerAlertsRevision(ctx context.Context, db backend.DBTX, serverID string) error {
+	return sqlitegen.New(db).BumpServerAlertsRevision(ctx, serverID)
+}
+
+func (sqliteQuerier) RaiseAlertsRevision(ctx context.Context, db backend.DBTX, p raiseRevParams) error {
+	return sqlitegen.New(db).RaiseAlertsRevision(ctx, p)
+}
+
+func (sqliteQuerier) GetServerAlertsRevision(ctx context.Context, db backend.DBTX, serverID string) (alertsRevRow, error) {
+	return sqlitegen.New(db).GetServerAlertsRevision(ctx, serverID)
+}
+
+func (sqliteQuerier) ListOrgServersWithFeature(ctx context.Context, db backend.DBTX, p featureParams) ([]string, error) {
+	return sqlitegen.New(db).ListOrgServersWithFeature(ctx, p)
+}
+
+func (sqliteQuerier) ListServerAlertOverrides(ctx context.Context, db backend.DBTX, serverID string) ([]overrideRow, error) {
+	return sqlitegen.New(db).ListServerAlertOverrides(ctx, serverID)
+}
+
 func (sqliteQuerier) ListNotificationChannels(ctx context.Context, db backend.DBTX, orgID string) ([]channelRow, error) {
 	return sqlitegen.New(db).ListNotificationChannels(ctx, orgID)
 }

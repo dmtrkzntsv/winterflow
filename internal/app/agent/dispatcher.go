@@ -13,6 +13,7 @@ import (
 
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/port"
+	"winterflow/internal/infra/alertrules"
 	dockercompose "winterflow/internal/infra/orchestrator/docker_compose"
 	"winterflow/internal/infra/transport/codec"
 	"winterflow/internal/infra/transport/grpc/proto"
@@ -31,11 +32,14 @@ type Dispatcher struct {
 	settings  *SettingsService
 	tunnel    *TunnelService   // nil: not on this platform
 	recovery  *RecoveryService // nil: not connected to the cloud
+	history   history          // history.list
 	runWait   time.Duration    // bound of a backup.run / backup.restore
 	// reloadWait bounds a single-app vars.reload.
 	reloadWait time.Duration
 	log        *logger.Logger
 	handlers   map[command.Type]handlerFunc
+
+	alertRules *alertrules.Store // nil: not connected to the cloud
 }
 
 type handlerFunc func(ctx context.Context, agentID string, req *proto.RequestEnvelope) *proto.ResponseEnvelope
@@ -48,6 +52,7 @@ func NewDispatcher(orch *dockercompose.Repository, ingress port.IngressManager, 
 	}
 	d := &Dispatcher{orch: orch, ingress: ingress, backups: noBackups{}, processes: noProcesses{}, runWait: command.BackupRunWait,
 		reloadWait: command.ReloadAppWait, log: log}
+	d.history.now = time.Now
 	d.handlers = d.newHandlers()
 	return d
 }
@@ -342,6 +347,7 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 			return d.orch.SyncVars(ctx, in)
 		}),
 		command.TypeVarsReload: handle(d, d.reloadVars),
+		command.TypeAlertsSync: handle(d, d.syncAlerts),
 		command.TypeStorageList: handle(d, func(ctx context.Context, in command.ListStoragesRequest) (out command.ListStoragesResponse, err error) {
 			rev := d.orch.IndexRev()
 			out.IndexRev = &rev
@@ -403,6 +409,7 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 		command.TypeExecStop:    handle(d, d.orch.ExecStop),
 		command.TypeExecList:    handle(d, d.orch.ExecList),
 		command.TypeExecHistory: handle(d, d.orch.ExecHistory),
+		command.TypeHistoryList: handle(d, d.history.list),
 		command.TypeSettingsGet: handle(d, func(_ context.Context, _ command.SettingsGetRequest) (command.SettingsResponse, error) {
 			if d.settings == nil {
 				return command.SettingsResponse{}, errNoSettings

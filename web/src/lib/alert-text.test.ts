@@ -40,8 +40,8 @@ describe("alertTitle", () => {
     expect(alertTitle("fired", server)).toBe("homelab CPU above 90%");
     expect(alertTitle("resolved", { ...server, value: 41 })).toBe("homelab CPU back to 41%");
     expect(alertTitle("fired", { ...server, metric: "memory" })).toBe("homelab memory above 90%");
-    expect(alertTitle("fired", { ...server, metric: "load1", threshold: 4 })).toBe("homelab load 1m above 4.00");
-    expect(alertTitle("fired", { ...app, metric: "disk", threshold: 50 })).toBe("Website disk above 50.0 GB");
+    expect(alertTitle("fired", { ...server, metric: "load1", threshold: 4 })).toBe("homelab load 1m above 4");
+    expect(alertTitle("fired", { ...app, metric: "disk", threshold: 50 })).toBe("Website disk above 50 GB");
   });
 
   it("says down and back up for availability", () => {

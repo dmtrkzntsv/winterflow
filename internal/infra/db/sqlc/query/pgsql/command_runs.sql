@@ -16,9 +16,10 @@ SELECT app_id FROM apps WHERE app_id = $1 AND server_id = $2
 FOR UPDATE;
 
 -- name: UpsertCommandRun :exec
--- A later start replaces the row; the same start is overwritten by an
--- ended record, and by a live one only while the row is live; an earlier
--- start changes nothing.
+-- A later start replaces the row; an earlier one changes nothing. At the same
+-- start a live row takes any record and an ended one only an ended record;
+-- of two ends, one that was seen is never replaced by lost, which is only
+-- concluded.
 INSERT INTO command_runs (
     server_id, app_id, run_id, command, service, argv, argv_truncated, run_user, workdir, variables,
     status, exit_code, started_at, ended_at, timeout_seconds, output_bytes, truncated, output_lost,
@@ -45,7 +46,9 @@ SET command = EXCLUDED.command,
     started_by_user = EXCLUDED.started_by_user
 WHERE EXCLUDED.started_at > command_runs.started_at
    OR (EXCLUDED.started_at = command_runs.started_at
-       AND (EXCLUDED.ended_at IS NOT NULL OR command_runs.ended_at IS NULL));
+       AND (command_runs.ended_at IS NULL
+            OR (EXCLUDED.ended_at IS NOT NULL
+                AND (EXCLUDED.status <> 'lost' OR command_runs.status = 'lost'))));
 
 -- name: ListLiveCommandRunKeys :many
 SELECT app_id, run_id, started_at FROM command_runs
@@ -140,3 +143,20 @@ LIMIT sqlc.arg(row_limit)::bigint;
 UPDATE command_runs
 SET status = 'lost', ended_at = sqlc.arg(ended_at), error = sqlc.arg(error)
 WHERE server_id = sqlc.arg(server_id) AND ended_at IS NULL;
+
+-- name: ListServerEndedCommandRuns :many
+-- One server's ended runs by their end, app and run id, after the cursor, for
+-- its API. Only of apps the server has, as ListServerMetricHistory.
+SELECT r.server_id, r.app_id, r.run_id, r.command, r.service, r.argv, r.argv_truncated, r.run_user,
+       r.workdir, r.variables, r.status, r.exit_code, r.started_at, r.ended_at, r.timeout_seconds,
+       r.output_bytes, r.truncated, r.output_lost, r.error, r.started_by, r.started_by_user
+FROM command_runs AS r
+WHERE r.server_id = sqlc.arg(server_id) AND r.ended_at IS NOT NULL
+  AND r.ended_at >= sqlc.arg(from_ms)::bigint AND r.ended_at < sqlc.arg(to_ms)::bigint
+  AND r.started_at >= sqlc.arg(not_before)
+  AND (r.ended_at, r.app_id, r.run_id) > (sqlc.arg(c_ended_at)::bigint, sqlc.arg(c_app_id)::uuid, sqlc.arg(c_run_id)::text)
+  AND EXISTS (
+    SELECT 1 FROM apps AS a
+    WHERE a.app_id = r.app_id AND a.server_id = r.server_id AND a.missing_since IS NULL)
+ORDER BY r.ended_at ASC, r.app_id ASC, r.run_id ASC
+LIMIT sqlc.arg(row_limit)::bigint;

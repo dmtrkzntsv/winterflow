@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"winterflow/internal/domain/command"
+	"winterflow/internal/infra/alertrules"
 	"winterflow/internal/infra/bootstrap"
 	"winterflow/internal/infra/db/localdb"
 	"winterflow/internal/infra/hubfile"
@@ -360,24 +361,32 @@ func (c *conversion) convert(ctx context.Context, db *bootstrap.Database, d *ser
 	if err != nil {
 		return err
 	}
-	in, err := conversionInput(c.cfg, d, has != d.ID)
+	in, err := conversionInput(c.cfg, d, has != d.ID, c.log)
 	if err != nil {
 		return err
 	}
 	return bootstrap.ConvertDatabase(ctx, db.Conn, in)
 }
 
-// conversionInput is what a database is converted with. variables: also with
-// those the cloud sent, which one that was converted has already.
-func conversionInput(cfg *config.ServerConfig, d *serverstate.Disconnected, variables bool) (bootstrap.Conversion, error) {
+// conversionInput is what a database is converted with. fromCloud: also with the
+// variables and alert rules the cloud sent, which one that was converted has
+// already. Alert rules that can't be read are no reason to stay.
+func conversionInput(cfg *config.ServerConfig, d *serverstate.Disconnected, fromCloud bool, log *logger.Logger) (bootstrap.Conversion, error) {
 	in := bootstrap.Conversion{ID: d.ID, ServerID: d.ServerID, Email: d.Email, PasswordHash: d.PasswordHash}
 	var err error
 	if in.PublicKey, err = crypto.PublicKeyPointFromKeyPath(cfg.GetAgentKeyPath()); err != nil {
 		return in, fmt.Errorf("the agent's key can't be used: %w", err)
 	}
-	if variables {
-		in.Snapshot, err = cloudVariables(cfg, d.ServerID)
+	if !fromCloud {
+		return in, nil
 	}
+	rules, _, rerr := alertrules.New(filepath.Join(cfg.GetAgentDataDir(), "alerts")).Read()
+	if rerr == nil {
+		in.AlertRules = &rules
+	} else {
+		log.Warn("The alert rules from Winterflow cloud can't be read, so the server goes on with those it took from it before.", "error", rerr)
+	}
+	in.Snapshot, err = cloudVariables(cfg, d.ServerID)
 	return in, err
 }
 

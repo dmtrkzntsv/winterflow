@@ -398,17 +398,23 @@ func seal(ctx context.Context, file string) error {
 	return err
 }
 
+// besideKinds is what the files this package makes beside a database have after
+// its name, in the order they are removed. database_names in
+// scripts/install-agent.sh has the same list, as DB_BESIDE: change both.
+var besideKinds = []string{`\.restore(-by-hand)?`, `\.replaced-[0-9]+`, `\.copy-[0-9]+`, `\.before-connect(-[0-9]+)?`, `\.broken(-[0-9]+)?`, `\.adopted(-[0-9]+)?`, `\.setting-aside`, `\.rehearsal`, `\.copied`}
+
 // removeTemps removes what an ended process left. Best effort: it is only in
 // the way of the disk's space.
 func removeTemps(path string) {
 	// A copy on request has every secret in it.
 	_ = remove(path + serverstate.RehearsalSuffix)
 	_ = removeSides(path + serverstate.RehearsalSuffix)
+	// The temporary files of a copy have the copy's name in theirs. Another
+	// database's name may begin with this one's.
+	made := regexp.MustCompile(`^` + regexp.QuoteMeta(tempPrefix(path)) + `(` + strings.Join(besideKinds, "|") + `)?-[0-9]+\.tmp(-wal|-shm|-journal)?$`)
 	entries, _ := os.ReadDir(filepath.Dir(path))
 	for _, e := range entries {
-		// The temporary files of a copy have the copy's name in theirs.
-		rest, ok := strings.CutPrefix(e.Name(), tempPrefix(path))
-		if ok && (strings.HasPrefix(rest, "-") || strings.HasPrefix(rest, ".")) && strings.Contains(rest, ".tmp") {
+		if made.MatchString(e.Name()) {
 			_ = os.RemoveAll(filepath.Join(filepath.Dir(path), e.Name()))
 		}
 	}
@@ -460,7 +466,7 @@ func Remove(path string) error {
 	}
 	removeTemps(path)
 	// A prepared one first: it is what the next start would take.
-	for _, kind := range []string{`\.restore(-by-hand)?`, `\.replaced-[0-9]+`, `\.copy-[0-9]+`, `\.before-connect(-[0-9]+)?`, `\.broken(-[0-9]+)?`, `\.adopted(-[0-9]+)?`, `\.setting-aside`, `\.rehearsal`, `\.copied`} {
+	for _, kind := range besideKinds {
 		made := regexp.MustCompile(`^` + regexp.QuoteMeta(filepath.Base(path)) + kind + `(-wal|-shm|-journal)?$`)
 		for _, e := range entries {
 			if made.MatchString(e.Name()) {

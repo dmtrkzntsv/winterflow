@@ -97,6 +97,8 @@ type Command struct {
 	// Before is called once the code was entered, before anything of the server
 	// is changed; nil for nothing. Its error leaves the server as it was.
 	Before func() error
+	// NoRestartHint: whoever runs this starts the service itself.
+	NoRestartHint bool
 
 	o options
 }
@@ -122,6 +124,7 @@ func Parse(args []string, fromSettings bool, stderr io.Writer) (Command, error) 
 			c.EnvFile = v
 			return nil
 		})
+		fs.BoolVar(&c.NoRestartHint, "no-restart-hint", false, "don't say that the service has to be restarted (for an installer that does it)")
 	}
 	fs.StringVar(&c.URL, "url", config.DefaultWinterflowAPIURL, "Winterflow API URL")
 	fs.StringVar(&c.CertDir, "cert-dir", "", "directory for agent.key, agent.crt and ca.crt"+folder)

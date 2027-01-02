@@ -148,11 +148,12 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		recoveryState    func() hauth.RecoveryState
 		afterSignOut     func(context.Context)
 		cloudState       func() model.CloudState
+		alertRulesSent   func() bool
 		reconnected      func() bool
 		makeKey          string
 	)
 	if c := d.Console; c != nil {
-		recoverySessions, cloudState, reconnected, makeKey = c.Sessions, c.CloudState, c.Reconnected, c.Command
+		recoverySessions, cloudState, alertRulesSent, reconnected, makeKey = c.Sessions, c.CloudState, c.AlertRulesSent, c.Reconnected, c.Command
 		recoveryState = func() hauth.RecoveryState {
 			// When the keys can't be read, signing in says so. So it does when
 			// the server was connected again: it may have keys that work once
@@ -400,7 +401,7 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		agentLeaveAPI.Routes(g),
 		authAPI.Routes(g),
 		recoveryAPI.Routes(g),
-		cloudstate.NewHandler(cloudState).Routes(g),
+		cloudstate.NewHandler(cloudState, alertRulesSent).Routes(g),
 		oauthLoginAPI.Routes(g),
 		authServerAPI.Routes(g),
 		notificationAPI.Routes(g),

@@ -24,6 +24,39 @@ func (pgsqlQuerier) GetAlertServerOrganizationID(ctx context.Context, db backend
 	return pgsqlgen.New(db).GetAlertServerOrganizationID(ctx, serverID)
 }
 
+func (pgsqlQuerier) BumpAlertsRevision(ctx context.Context, db backend.DBTX, orgID string) error {
+	return pgsqlgen.New(db).BumpAlertsRevision(ctx, orgID)
+}
+
+func (pgsqlQuerier) BumpServerAlertsRevision(ctx context.Context, db backend.DBTX, serverID string) error {
+	return pgsqlgen.New(db).BumpServerAlertsRevision(ctx, serverID)
+}
+
+func (pgsqlQuerier) RaiseAlertsRevision(ctx context.Context, db backend.DBTX, p raiseRevParams) error {
+	return pgsqlgen.New(db).RaiseAlertsRevision(ctx, pgsqlgen.RaiseAlertsRevisionParams(p))
+}
+
+func (pgsqlQuerier) GetServerAlertsRevision(ctx context.Context, db backend.DBTX, serverID string) (alertsRevRow, error) {
+	row, err := pgsqlgen.New(db).GetServerAlertsRevision(ctx, serverID)
+	return alertsRevRow(row), err
+}
+
+func (pgsqlQuerier) ListOrgServersWithFeature(ctx context.Context, db backend.DBTX, p featureParams) ([]string, error) {
+	return pgsqlgen.New(db).ListOrgServersWithFeature(ctx, pgsqlgen.ListOrgServersWithFeatureParams(p))
+}
+
+func (pgsqlQuerier) ListServerAlertOverrides(ctx context.Context, db backend.DBTX, serverID string) ([]overrideRow, error) {
+	rows, err := pgsqlgen.New(db).ListServerAlertOverrides(ctx, serverID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]overrideRow, len(rows))
+	for i, row := range rows {
+		out[i] = overrideRow(row)
+	}
+	return out, nil
+}
+
 func (pgsqlQuerier) ListNotificationChannels(ctx context.Context, db backend.DBTX, orgID string) ([]channelRow, error) {
 	rows, err := pgsqlgen.New(db).ListNotificationChannels(ctx, orgID)
 	if err != nil {

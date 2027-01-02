@@ -10,8 +10,8 @@ import (
 )
 
 const copyOrganizationRow = `-- name: CopyOrganizationRow :exec
-INSERT INTO organizations (organization_id, name, created_at, icon, color, alert_defaults_seeded)
-SELECT CAST(?1 AS TEXT), old.name, old.created_at, old.icon, old.color, old.alert_defaults_seeded
+INSERT INTO organizations (organization_id, name, created_at, icon, color, alert_defaults_seeded, alerts_revision)
+SELECT CAST(?1 AS TEXT), old.name, old.created_at, old.icon, old.color, old.alert_defaults_seeded, old.alerts_revision
 FROM organizations AS old WHERE old.organization_id = ?2
 `
 
@@ -628,6 +628,20 @@ type RekeyServerFeaturesServerParams struct {
 
 func (q *Queries) RekeyServerFeaturesServer(ctx context.Context, arg RekeyServerFeaturesServerParams) error {
 	_, err := q.db.ExecContext(ctx, rekeyServerFeaturesServer, arg.ToID, arg.FromID)
+	return err
+}
+
+const rekeyServerHistorySyncServer = `-- name: RekeyServerHistorySyncServer :exec
+UPDATE server_history_sync SET server_id = ?1 WHERE server_id = ?2
+`
+
+type RekeyServerHistorySyncServerParams struct {
+	ToID   string
+	FromID string
+}
+
+func (q *Queries) RekeyServerHistorySyncServer(ctx context.Context, arg RekeyServerHistorySyncServerParams) error {
+	_, err := q.db.ExecContext(ctx, rekeyServerHistorySyncServer, arg.ToID, arg.FromID)
 	return err
 }
 

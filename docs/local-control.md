@@ -85,9 +85,9 @@ name you installed):
 | `WEB_LISTEN_ADDR=192.0.2.10` | Listen on this address only. Empty: on all. |
 | `WEB_TLS=off` | Plain HTTP, for your own proxy in front (see below). |
 
-With `WEB_PORT=0` nothing listens and no local database is opened. The cloud
-manages the server as before, and the recovery keys are kept for when you turn
-it on again.
+With `WEB_PORT=0` nothing listens. The cloud manages the server as before, the
+server still records its history, and the recovery keys are kept for when you
+turn the local UI on again.
 
 ## What works there
 
@@ -120,6 +120,24 @@ What you change locally appears in the cloud by itself, at once or when the
 server is connected again. If the same app was changed on the other side while
 you were editing, your save is refused with "This app was changed meanwhile.
 Reload and try again." Nothing is overwritten.
+
+## The server's history
+
+Charts, the history of the commands you ran and what the local UI lists are in
+one database file on the server, connected to the cloud or not. A server that
+was a standalone before you connected it goes on with the same file.
+
+It is the file in the `DATABASE_URL` line of the settings file
+(`sqlite://<path>`), or `winterflow.sqlite` in the agent's data folder without
+one. A connected server doesn't use Postgres: with a Postgres address in that
+line it uses the file in the data folder.
+
+Winterflow makes a copy beside it every day and before an update changes the
+database. It keeps the newest two, `.copy-1` and `.copy-2`, and skips a copy
+when the disk has no room for it; the log says so. They protect you from a
+damaged file, not from a broken disk.
+
+The `console.sqlite` of an older release is taken over once.
 
 ## A proxy in front
 
@@ -164,6 +182,33 @@ Then:
   to enter every secret again.
 - All recovery keys and local sign-ins are removed. Make a new key. If you made
   one before restarting the service, the sign-in page asks you to restart it.
+- The server's history stays, under its new id.
+
+### When somebody else takes the server over
+
+Add `--new-owner` to `--reenroll`. Once the code is entered, this also deletes
+the history: the database, every copy of it and the output of the commands that
+were run. **The apps, their files and their stored secrets stay on the server.**
+Delete the apps first if the new owner must not have them.
+
+Winterflow has to be stopped for this. The installer does that by itself:
+
+```sh
+curl -fsSL https://get.winterflow.dev/agent | sudo bash -s -- --reenroll --new-owner
+```
+
+With a command from the table above, stop the service first and start it
+afterwards:
+
+```sh
+sudo systemctl stop winterflow
+sudo winterflow connect --reenroll --new-owner
+sudo systemctl start winterflow
+```
+
+With ship's `winterflow/agent`, also name the database:
+`--database /var/lib/<service>/agent/winterflow.sqlite`, or the file in
+`DATABASE_URL` if `/etc/<service>/agent.env` has that line.
 
 ## When something is wrong
 
@@ -173,11 +218,17 @@ They are listed in Settings → Server → Agent and in the log.
 - **"The local UI isn't running: port ... is already taken"**: free the port or
   set another `WEB_PORT`. Winterflow tries again by itself, at the latest after
   ten minutes.
-- **The local database is damaged**: Winterflow puts it aside as
-  `console.sqlite.broken` and makes a new one. Everybody has to sign in again,
-  and the local charts start over. Nothing else is in it.
-- **Opening `console.sqlite` with another program fails ("database is
-  locked")**: the running UI holds it. Stop the service first.
+- **The server's database is damaged or missing**: Winterflow goes on with the
+  newest copy that is good and keeps the damaged file beside it, with `.broken-`
+  and the time in its name. Everybody has to sign in again, and what was
+  recorded since the copy is missing. Without a good copy the message says which
+  files there are and what to do. The apps and the connection to the cloud go on
+  meanwhile.
+- **Opening the database with another program fails ("database is locked")**:
+  the running service holds it. Stop the service first.
+- **"Winterflow is running on this server"** when you connect a server or use
+  `--new-owner`: stop the service, run the command again, and start the service
+  when it has finished.
 - **"The apps folder is missing; check that its disk is mounted."**: Winterflow
   found no apps where there were some, for example an empty disk or an empty
   folder where the disk should be mounted. It changes nothing and keeps the

@@ -59,7 +59,6 @@ const (
 	// keeps about 380 rows of itself and of each app, in pages of 1 MiB.
 	historyMaxPage  = 2 << 20
 	historyMaxPages = 200
-	historyMaxRows  = 400_000
 	historyMaxWork  = 15 * time.Minute
 	// historyMaxPageRows is how many rows or runs one page may hold, counted
 	// before they are made: an empty one takes 3 bytes there and hundreds in
@@ -85,6 +84,10 @@ const (
 	historyImportTimeout  = 30 * time.Second
 	historyRebuildTimeout = 2 * time.Minute
 )
+
+// historyMaxRows is how many rows one question may bring (a variable so that
+// tests shorten it).
+var historyMaxRows = 400_000
 
 // historyDelayMax spreads the questions of servers that come back together (a
 // variable so that tests shorten it).
@@ -453,7 +456,7 @@ func (s *historySync) ask(serverID string, st *historyServer) {
 		s.mu.Lock()
 		st.dailyAt = times.Day.Add(historyDay)
 		q.daily = !q.began.Before(st.dailyAt)
-		if onlyDaily && !q.daily {
+		if onlyDaily && !q.daily && !q.hole { // a sample may have been dropped since it was due
 			st.running = false
 			s.settleLocked(st)
 			s.mu.Unlock()

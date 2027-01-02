@@ -16,8 +16,9 @@ import (
 type MetricRepository interface {
 	// InsertSample writes one tier-1 row for the server (app "") and one per
 	// app in apps, in one transaction, at at truncated to the minute. Apps
-	// the API does not know on that server are skipped.
-	InsertSample(ctx context.Context, serverID string, at time.Time, server metrics.Values, apps map[string]metrics.Values) error
+	// the API does not know on that server are skipped; those with values are
+	// answered.
+	InsertSample(ctx context.Context, serverID string, at time.Time, server metrics.Values, apps map[string]metrics.Values) (unknownApps []string, err error)
 	// Series returns one target's rows of tier since from, oldest first
 	// (appID "" is the server itself).
 	Series(ctx context.Context, serverID, appID string, tier metrics.Tier, from time.Time) ([]metrics.Bucket, error)
@@ -46,6 +47,7 @@ type MetricRepository interface {
 	// Prune deletes rows past their tier's retention and reports how many.
 	Prune(ctx context.Context, now time.Time) (int64, error)
 	// Tier1Range returns every target's tier-1 rows in [from, to), ordered
-	// by server, app and time: the alert evaluator's warm start.
+	// by server, app and time: the alert evaluator's warm start. Rows that
+	// ImportSamples stored are left out: what is over raises no alert.
 	Tier1Range(ctx context.Context, from, to time.Time) ([]metrics.TargetBucket, error)
 }

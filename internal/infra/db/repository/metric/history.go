@@ -41,7 +41,7 @@ func (r *Repo) ImportSamples(ctx context.Context, serverID string, rows []metric
 	for _, row := range rows {
 		samples = append(samples, fullerParams{
 			ServerID: serverID, AppID: row.AppID, Tier: int64(row.Tier), BucketStart: types.DateTime(row.Start),
-			Samples: int64(row.Samples), Data: string(row.Data),
+			Samples: int64(row.Samples), Data: string(row.Data), Imported: true,
 		})
 	}
 	_, unknown, err := r.put(ctx, serverID, samples)

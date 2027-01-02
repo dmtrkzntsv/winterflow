@@ -77,3 +77,7 @@ func convert(rows []pgsqlgen.MetricSample, err error) ([]sampleRow, error) {
 	}
 	return out, nil
 }
+
+func (pgsqlQuerier) ListLiveMetricSamplesInRange(ctx context.Context, db backend.DBTX, p liveParams) ([]sampleRow, error) {
+	return convert(pgsqlgen.New(db).ListLiveMetricSamplesInRange(ctx, pgsqlgen.ListLiveMetricSamplesInRangeParams(p)))
+}

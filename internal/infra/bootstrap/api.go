@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/usecase/agenthub"
 	"winterflow/internal/domain/usecase/enrollment"
@@ -73,11 +74,22 @@ func BootstrapAPI(ctx context.Context, log *logger.Logger, cfg *config.ServerCon
 // startResponseSubscriber drains the region's response queue and hands each
 // result to the dispatcher, which routes it to the originating user's SSE.
 // Bus-agnostic: both topologies use it (Redis in distributed, mem in
-// standalone).
+// standalone). The payload stays the bytes that came: as Go values an answer of
+// many empty elements would take tens of times its size, before whoever asked
+// can check it.
 func startResponseSubscriber(ctx context.Context, b bus.Bus, dispatcher *dispatch.Manager, cfg *config.ServerConfig, log *logger.Logger) error {
-	return bus.SubscribeJSON(ctx, b, cfg.GetBusResponseQueue(), log, func(ntf model.Notification) {
-		dispatcher.HandleResult(ntf)
+	return bus.SubscribeJSON(ctx, b, cfg.GetBusResponseQueue(), log, func(res commandAnswer) {
+		if p := res.Payload; len(p) > 0 && string(p) != "null" {
+			res.Notification.Payload = p
+		}
+		dispatcher.HandleResult(res.Notification)
 	})
+}
+
+// commandAnswer is a model.Notification whose payload is not decoded.
+type commandAnswer struct {
+	model.Notification
+	Payload json.RawMessage `json:"payload"`
 }
 
 // hubUsersChecker is hubusers.Users' startup check.

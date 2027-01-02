@@ -23,3 +23,7 @@ func (pgsqlQuerier) AdvanceMetricsSync(ctx context.Context, db backend.DBTX, p m
 func (pgsqlQuerier) AdvanceRunsSync(ctx context.Context, db backend.DBTX, p runsParams) error {
 	return pgsqlgen.New(db).AdvanceRunsSync(ctx, pgsqlgen.AdvanceRunsSyncParams(p))
 }
+
+func (pgsqlQuerier) AdvanceDayAsked(ctx context.Context, db backend.DBTX, p dayParams) error {
+	return pgsqlgen.New(db).AdvanceDayAsked(ctx, pgsqlgen.AdvanceDayAskedParams(p))
+}

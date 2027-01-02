@@ -9,10 +9,12 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -106,6 +108,9 @@ type historyWorld struct {
 	agent    *appagent.Dispatcher
 	minutes  int
 	dropped  bool // the live samples get lost, the heartbeats don't
+	newApp   bool // the server has hsNew too
+	silent   int  // how many more commands wait for release
+	release  chan struct{}
 	values   func(i int) float64
 }
 
@@ -180,7 +185,14 @@ func (w *historyWorld) Dispatch(ctx context.Context, req *proto.RequestEnvelope)
 		_ = json.Unmarshal(req.Payload, &in)
 		w.asked = append(w.asked, in)
 	}
+	silent := w.silent > 0
+	if silent {
+		w.silent--
+	}
 	w.mu.Unlock()
+	if silent {
+		<-w.release
+	}
 	if !online {
 		return &proto.ResponseEnvelope{Base: &proto.BaseResponse{MessageId: req.Base.MessageId,
 			ResponseCode: proto.ResponseCode_RESPONSE_CODE_SERVER_ERROR, Detail: bus.ErrAgentNotConnected}}
@@ -280,6 +292,9 @@ func (w *historyWorld) sample() metrics.Sample {
 	cpu, app := w.values(i), float64(i%5)/9
 	s := metrics.Sample{TS: w.now().Add(w.ahead()).Unix(), Server: metrics.ServerSample{CPU: &cpu, MemUsed: float64(i) * 1.1},
 		Apps: []metrics.AppSample{{AppID: hsApp, CPU: &app, ContainersUnavailable: i%3 == 0}}}
+	if w.newApp {
+		s.Apps = append(s.Apps, metrics.AppSample{AppID: hsNew, CPU: &cpu})
+	}
 	if i%4 == 0 {
 		temp := 40 + float64(i)/7
 		s.Server.Temp = &temp
@@ -299,7 +314,7 @@ func (w *historyWorld) live() {
 		apps[a.AppID] = a.Values()
 	}
 	for _, d := range []*historyDB{w.local, w.twin} {
-		if err := d.metrics.InsertSample(w.ctx, hsSrv, time.Unix(s.TS, 0), s.Server.Values(), apps); err != nil {
+		if _, err := d.metrics.InsertSample(w.ctx, hsSrv, time.Unix(s.TS, 0), s.Server.Values(), apps); err != nil {
 			w.t.Fatal(err)
 		}
 	}
@@ -603,8 +618,8 @@ func TestOneHoleTriggers(t *testing.T) {
 
 type failingMetrics struct{}
 
-func (failingMetrics) InsertSample(context.Context, string, time.Time, metrics.Values, map[string]metrics.Values) error {
-	return errDB
+func (failingMetrics) InsertSample(context.Context, string, time.Time, metrics.Values, map[string]metrics.Values) ([]string, error) {
+	return nil, errDB
 }
 
 // The metrics time moves along with the live samples once the cloud has
@@ -906,7 +921,7 @@ func TestUnknownAppIsTriedAgain(t *testing.T) {
 		w.run(40)
 		dbtest.SeedApp(t, w.local.DB, hsNew, hsSrv, "n")
 		for i := range 20 {
-			if err := w.local.metrics.InsertSample(w.ctx, hsSrv, w.now().Add(-time.Duration(i+3)*time.Minute), nil, map[string]metrics.Values{hsNew: {"cpu": 1}}); err != nil {
+			if _, err := w.local.metrics.InsertSample(w.ctx, hsSrv, w.now().Add(-time.Duration(i+3)*time.Minute), nil, map[string]metrics.Values{hsNew: {"cpu": 1}}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -976,7 +991,7 @@ func TestUnknownAppIsTriedAgain(t *testing.T) {
 		w := newHistoryWorld(t)
 		w.run(10)
 		dbtest.SeedApp(t, w.local.DB, hsNew, hsSrv, "n")
-		if err := w.local.metrics.InsertSample(w.ctx, hsSrv, w.now().Add(-5*time.Minute), nil, map[string]metrics.Values{hsNew: {"cpu": 1}}); err != nil {
+		if _, err := w.local.metrics.InsertSample(w.ctx, hsSrv, w.now().Add(-5*time.Minute), nil, map[string]metrics.Values{hsNew: {"cpu": 1}}); err != nil {
 			t.Fatal(err)
 		}
 		a := w.process()
@@ -1338,6 +1353,17 @@ func TestNoAlertAndNoHeartbeatFromHistory(t *testing.T) {
 	if got, _ := a.sink.latest.Get(hsSrv); !got.At.Equal(latest.At) {
 		t.Errorf("the live values are of %v, want %v", got.At, latest.At)
 	}
+	// An API that starts now warms its rules up from what came in live.
+	warm, err := w.cloud.metrics.Tier1Range(w.ctx, w.now().Add(-time.Hour), w.now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range warm {
+		if row.Data["cpu"] == 99 {
+			t.Fatalf("the rules would start with the imported minute %v", row.Start)
+		}
+	}
+
 	// The second question, among live samples.
 	w.run(20)
 	if got := a.alerts.samples - samples; got != 20 {
@@ -1384,10 +1410,19 @@ func TestBrokenAnswers(t *testing.T) {
 		{"no end", func(w *historyWorld, page int, _ command.HistoryRequest) command.HistoryResponse {
 			return command.HistoryResponse{NextCursor: fmt.Sprint("p", page)}
 		}, historyMaxPages, historyDay},
-		{"too many rows", func(w *historyWorld, page int, _ command.HistoryRequest) command.HistoryResponse {
-			rows := make([]command.HistoryRow, 30000)
+		{"too many rows", func(_ *historyWorld, page int, in command.HistoryRequest) command.HistoryResponse {
+			if in.Kind == command.HistoryRuns {
+				return command.HistoryResponse{NextCursor: strings.Repeat("x", historyMaxPage)}
+			}
+			rows := make([]command.HistoryRow, historyMaxPageRows)
 			return command.HistoryResponse{Rows: rows, NextCursor: fmt.Sprint("p", page)}
-		}, historyMaxRows/30000 + 1, historyDay},
+		}, historyMaxRows/historyMaxPageRows + 1, historyDay},
+		{"too many rows in one page", func(_ *historyWorld, _ int, in command.HistoryRequest) command.HistoryResponse {
+			if in.Kind == command.HistoryRuns {
+				return command.HistoryResponse{NextCursor: strings.Repeat("x", historyMaxPage)}
+			}
+			return command.HistoryResponse{Rows: make([]command.HistoryRow, historyMaxPageRows+1)}
+		}, 1, historyDay},
 		{"an end in the future", func(w *historyWorld, _ int, _ command.HistoryRequest) command.HistoryResponse {
 			return command.HistoryResponse{Through: w.now().Add(time.Hour).UnixMilli()}
 		}, 1, historyRetryFirst},
@@ -1419,17 +1454,17 @@ func TestBrokenAnswers(t *testing.T) {
 			if n := w.logs.lines("level=WARN"); n != 1 {
 				t.Errorf("%d warnings:\n%s", n, w.logs.String())
 			}
-			w.questions()
 			for _, step := range []struct {
 				add  time.Duration
-				want int
-			}{{c.pause - time.Second, 0}, {time.Second, 1}} {
+				want bool
+			}{{c.pause - time.Second, false}, {time.Second, true}} {
+				clear(pages)
 				w.clk.add(step.add)
 				a.h.online(hsSrv)
 				a.h.heartbeat(hsSrv)
 				w.settle()
-				if got := w.questions(); len(got) != step.want {
-					t.Errorf("asked %d times after another %v, want %d", len(got), step.add, step.want)
+				if got := len(pages) > 0; got != step.want {
+					t.Errorf("asked after another %v: %v", step.add, got)
 				}
 			}
 		})
@@ -1590,5 +1625,370 @@ func TestOnlyTheCloudAsksForHistory(t *testing.T) {
 				break
 			}
 		})
+	}
+}
+
+// appStarts has the server make an app that the cloud's list doesn't have yet.
+func (w *historyWorld) appStarts() {
+	w.t.Helper()
+	for _, d := range []*historyDB{w.local, w.twin} {
+		dbtest.SeedApp(w.t, d.DB, hsNew, hsSrv, "n")
+	}
+	w.newApp = true
+}
+
+// The metrics time doesn't move over live samples whose app the cloud doesn't
+// have yet: they are asked for once it does, also by another process.
+func TestTimeStaysAtDroppedSamples(t *testing.T) {
+	for _, c := range []struct {
+		name               string
+		minutes            int
+		restart            bool
+		questionsMeanwhile int
+	}{{"usual", 2, false, 0}, {"late", 25, false, 0}, {"late, then a restart", 25, true, 2}, {"hours", 130, false, 2}} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newHistoryWorld(t)
+			a := w.process()
+			w.quiet()
+			w.appStarts()
+			from := w.now()
+			w.run(c.minutes)
+			if c.restart {
+				a.stop()
+				a = w.process()
+				w.run(3)
+			}
+			if got := w.times().Metrics; got.After(from) {
+				t.Fatalf("the time moved to %v, %v after the app's start", got, got.Sub(from))
+			}
+			if got := w.questions(); len(got) > c.questionsMeanwhile {
+				t.Errorf("asked %d times meanwhile", len(got))
+			}
+			dbtest.SeedApp(t, w.cloud.DB, hsNew, hsSrv, "n")
+			a.h.listed(hsSrv)
+			w.run(5)
+			if got := w.questions(); len(got) != 1 {
+				t.Errorf("asked %d times after the list, want once", len(got))
+			}
+			w.run(25)
+			w.compare()
+			if got := w.times().Metrics; w.now().Sub(got) > 15*time.Minute {
+				t.Errorf("the time is still at %v", got)
+			}
+		})
+	}
+}
+
+// The same for a sample that comes while the question is on its way that would
+// let the time follow.
+func TestTimeStaysAtSampleDroppedDuringQuestion(t *testing.T) {
+	w := newHistoryWorld(t)
+	w.run(20)
+	a := w.process()
+	w.connect()
+	var at time.Time
+	w.set(func() {
+		w.during = func() {
+			at = w.now()
+			a.h.sample(w.ctx, hsSrv, at, []string{hsNew}, nil)
+		}
+	})
+	w.run(50)
+	if at.IsZero() {
+		t.Fatal("no second question")
+	}
+	if got := w.times().Metrics; got.After(at) {
+		t.Errorf("the time moved to %v after the sample", got.Sub(at))
+	}
+	w.questions()
+	a.h.listed(hsSrv)
+	w.settle()
+	if got := w.questions(); len(got) != 1 {
+		t.Errorf("asked %d times after the list", len(got))
+	}
+	w.run(30)
+	if got := w.times().Metrics; !got.After(at) {
+		t.Error("the time stays")
+	}
+}
+
+// A second question that meets an unknown app waits like the first.
+func TestSecondQuestionWithUnknownApp(t *testing.T) {
+	w := newHistoryWorld(t)
+	w.run(20)
+	w.process()
+	w.connect()
+	w.appStarts()
+	w.questions()
+	w.run(65)
+	if got := w.questions(); len(got) < 1 || len(got) > 2 {
+		t.Errorf("asked %d times in an hour", len(got))
+	}
+}
+
+// A day another process asked for is not asked for again.
+func TestDailyQuestionOfAnotherProcess(t *testing.T) {
+	w := newHistoryWorld(t)
+	a := w.process()
+	w.quiet()
+	if err := w.cloud.sync.Advance(w.ctx, hsSrv, port.HistoryDay, w.now()); err != nil {
+		t.Fatal(err)
+	}
+	a.h.mu.Lock()
+	a.h.servers[hsSrv].dailyAt = w.now()
+	a.h.mu.Unlock()
+	w.run(30)
+	if got := w.questions(); len(got) != 0 {
+		t.Errorf("asked %d times", len(got))
+	}
+	if got := w.times().Metrics; w.now().Sub(got) > 15*time.Minute {
+		t.Errorf("the time is still at %v", got)
+	}
+}
+
+// The daily question comes once a day also when no process lives that long.
+func TestDailyQuestionSurvivesRestarts(t *testing.T) {
+	w := newHistoryWorld(t)
+	w.process()
+	w.quiet()
+	days, lastDay := 0, time.Time{}
+	for range 30 {
+		w.apis[0].stop()
+		w.process()
+		w.run(60)
+		for _, q := range w.questions() {
+			if since := time.UnixMilli(q.Since); w.now().Sub(since) > 24*time.Hour && !since.Equal(lastDay) {
+				days, lastDay = days+1, since
+			}
+		}
+	}
+	if days != 1 {
+		t.Errorf("asked for the last day %d times in 30 hours, want once", days)
+	}
+}
+
+// A page of small elements doesn't grow into hundreds of megabytes.
+func TestPageOfEmptyElements(t *testing.T) {
+	fill := func(head, element, tail string) json.RawMessage {
+		n := (historyMaxPage - len(head) - len(tail) - 1) / (len(element) + 1)
+		return json.RawMessage(head + strings.Repeat(element+",", n-1) + element + tail)
+	}
+	now := hsT0.UnixMilli()
+	end := fmt.Sprintf(`],"through":%d,"now":%d}`, now-120000, now)
+	for name, page := range map[string]json.RawMessage{
+		"runs":              fill(`{"runs":[`, `{}`, end),
+		"rows":              fill(`{"rows":[`, `{}`, end),
+		"both in one":       fill(`{"rows":[],"runs":[],"rows":[`, `{}`, end),
+		"variables":         fill(`{"runs":[{"variables":[`, `{}`, `]}`+end),
+		"arguments":         fill(`{"runs":[{"argv":[`, `""`, `]}`+end),
+		"a large run":       json.RawMessage(`{"runs":[{"argv":["` + strings.Repeat(`","`, historyMaxRunParts+1) + `"]}` + end),
+		"an unknown member": fill(`{"more":[`, `{}`, end),
+	} {
+		kind := command.HistoryRuns
+		if name == "rows" || name == "both in one" {
+			kind = command.HistoryMetrics
+		}
+		t.Run(name, func(t *testing.T) {
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			_, err := decodeHistory(page, kind)
+			runtime.ReadMemStats(&after)
+			if got := (after.TotalAlloc - before.TotalAlloc) >> 20; got > 40 {
+				t.Errorf("%d MB allocated", got)
+			}
+			if want := name != "an unknown member"; errors.Is(err, errHistoryTooLong) != want {
+				t.Errorf("err = %v", err)
+			}
+		})
+	}
+}
+
+// Nor is such a page made into Go values on its way to whoever asked for it.
+func TestAnswersStayBytes(t *testing.T) {
+	ctx := dbtest.Ctx(t)
+	cfg, b := config.NewServerConfig("standalone"), membus.NewBus(dbtest.Log)
+	msgs, stop, err := b.Subscribe(ctx, cfg.GetBusRequestQueue())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stop() }()
+	d := dispatch.NewManager(b, hubs.SingleQueue(cfg), discardNotifications{}, dbtest.Log)
+	if err := startResponseSubscriber(ctx, b, d, cfg, dbtest.Log); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ payload, want string }{
+		{`{"runs":[` + strings.Repeat(`{},`, historyMaxPage/3) + `{}]}`, ""}, {`null`, "-"}, {`{"b":1,"a":12345678901234567890}`, ""},
+	} {
+		ch, deliver := port.NewResultChan()
+		id, err := d.Dispatch(ctx, port.DispatchInput{AgentID: hsSrv, Type: command.TypeHistoryList, Payload: struct{}{}, OnResult: deliver, Wait: time.Minute})
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-msgs
+		answer := model.Notification{Ref: id, Status: model.NotificationStatusSuccess, Payload: json.RawMessage(c.payload)}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		if err := b.Publish(ctx, cfg.GetBusResponseQueue(), answer); err != nil {
+			t.Fatal(err)
+		}
+		res, ok := port.AwaitResult(ctx, ch, 20*time.Second)
+		runtime.ReadMemStats(&after)
+		want := c.want
+		if want == "" {
+			want = c.payload
+		}
+		if !ok || !res.Success || want != "-" && string(res.Payload) != want || want == "-" && len(res.Payload) > 0 {
+			t.Fatalf("ok %v, success %v, %d bytes, want %d", ok, res.Success, len(res.Payload), len(want))
+		}
+		if got := (after.TotalAlloc - before.TotalAlloc) >> 20; got > 30 {
+			t.Errorf("%d MB allocated", got)
+		}
+	}
+}
+
+// What waits for a slot is bounded too.
+func TestPagesWaitingForASlot(t *testing.T) {
+	w := newHistoryWorld(t)
+	w.run(20)
+	a := w.process()
+	a.h.held.Store(historyMaxHeld - 10)
+	w.connect()
+	if n := len(w.cloud.rows(t, metrics.Tier1)[""]); n != 0 {
+		t.Fatalf("%d minutes stored", n)
+	}
+	if got := a.h.held.Load(); got != historyMaxHeld-10 {
+		t.Fatalf("held = %d", got)
+	}
+	a.h.held.Store(0)
+	w.run(30)
+	w.compare()
+	if got := a.h.held.Load(); got != 0 {
+		t.Errorf("held = %d at the end", got)
+	}
+}
+
+// What an agent sends is read as json.Unmarshal reads it.
+func TestDecodeHistory(t *testing.T) {
+	runs := endedRuns(hsT0, 3)
+	runs[1].Argv = []string{`a "quoted, one\\"`, strings.Repeat(",", 2*historyMaxRunParts)}
+	cpu := json.RawMessage(`{"cpu":1}`)
+	full := command.HistoryResponse{Rows: []command.HistoryRow{{Tier: 1, Start: 5, Samples: 1, Data: cpu}, {AppID: hsApp, Tier: 10, Data: cpu}},
+		Runs: runs, Through: 7, Now: 8, NextCursor: "c"}
+	raw, err := json.Marshal(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{command.HistoryMetrics, command.HistoryRuns} {
+		var want command.HistoryResponse
+		if err := json.Unmarshal(raw, &want); err != nil {
+			t.Fatal(err)
+		}
+		if kind == command.HistoryRuns {
+			want.Rows = nil
+		} else {
+			want.Runs = nil
+		}
+		if got, err := decodeHistory(raw, kind); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %+v, %v, want %+v", kind, got, err, want)
+		}
+	}
+	for _, bad := range []string{``, `null`, `[]`, `{"rows":`, `{"rows":{}}`, `{"rows":[1]}`, `{"rows":[{}`, `{"now":"x"}`, `{"now":1`} {
+		if _, err := decodeHistory([]byte(bad), command.HistoryMetrics); !errors.Is(err, errHistoryUnread) {
+			t.Errorf("%q: %v", bad, err)
+		}
+	}
+	if got, err := decodeHistory([]byte(`{"rows":null,"now":3}`), command.HistoryMetrics); err != nil || got.Now != 3 {
+		t.Errorf("no rows: %+v, %v", got, err)
+	}
+}
+
+// Servers that don't answer keep no other waiting.
+func TestSilentServersHoldNobodyUp(t *testing.T) {
+	w := newHistoryWorld(t)
+	w.run(10)
+	var ids []string
+	w.silent, w.release = 2*historySlots, make(chan struct{})
+	for i := range 2 * historySlots {
+		id := dbtest.ID(50 + i)
+		dbtest.Exec(t, w.cloud.DB, `INSERT INTO servers (server_id, organization_id, name, created_at) VALUES (?, ?, 'silent', '2026-12-20 00:00:00')`, id, hsOrg)
+		ids = append(ids, id)
+	}
+	a := w.process()
+	defer close(w.release)
+	for _, id := range ids {
+		a.h.online(id)
+	}
+	for end := time.Now().Add(10 * time.Second); w.silentAsked() < len(ids) && time.Now().Before(end); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	a.h.online(hsSrv)
+	for end := time.Now().Add(10 * time.Second); w.times().Runs.Equal(hsFrom); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("a server waits for others that don't answer")
+		}
+	}
+}
+
+func (w *historyWorld) silentAsked() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.asked)
+}
+
+// While the server's clock is wrong, only the clock is asked for.
+func TestWrongClockCostsLittle(t *testing.T) {
+	for _, skew := range []time.Duration{time.Hour, -time.Hour} {
+		t.Run(skew.String(), func(t *testing.T) { wrongClockCostsLittle(t, skew) })
+	}
+}
+
+func wrongClockCostsLittle(t *testing.T, skew time.Duration) {
+	w := newHistoryWorld(t)
+	w.run(45)
+	w.process()
+	w.set(func() { w.skew = skew })
+	w.connect()
+	w.questions()
+	w.run(120)
+	w.mu.Lock()
+	asked := w.asked
+	w.asked = nil
+	w.mu.Unlock()
+	if len(asked) < 10 || len(asked) > 20 {
+		t.Errorf("asked %d times in two hours", len(asked))
+	}
+	for _, in := range asked {
+		if in.Kind != command.HistoryRuns || w.now().Sub(time.UnixMilli(in.Since)) > 121*time.Minute || in.Since < hsT0.Add(45*time.Minute).UnixMilli() {
+			t.Fatalf("asked for %+v", in)
+		}
+	}
+	w.set(func() { w.skew = 0 })
+	w.run(11)
+	if got := w.questions(); len(got) != 1 {
+		t.Errorf("asked %d times once the clock was right", len(got))
+	}
+	w.run(20)
+	w.maintain(w.cloud, 1, 0)
+	if got := w.times().Metrics; got.Equal(hsFrom) {
+		t.Error("the time has not moved")
+	}
+}
+
+// What is asked again for the samples of an unknown app is not the runs, which
+// are complete.
+func TestUnknownAppAsksNoRunsAgain(t *testing.T) {
+	w := newHistoryWorld(t)
+	w.appStarts()
+	w.run(20)
+	w.process()
+	w.connect()
+	w.mu.Lock()
+	w.asked = nil
+	w.mu.Unlock()
+	w.run(65)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.asked) != 1 || w.asked[0].Kind != command.HistoryMetrics {
+		t.Errorf("asked %+v, want the metrics once", w.asked)
 	}
 }

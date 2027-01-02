@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -27,6 +28,7 @@ type (
 	appsParams   = sqlitegen.ListServerAppMetricSamplesParams
 	pruneParams  = sqlitegen.DeleteMetricSamplesBeforeParams
 	rangeParams  = sqlitegen.ListMetricSamplesInRangeParams
+	liveParams   = sqlitegen.ListLiveMetricSamplesInRangeParams
 	fullerParams = sqlitegen.PutFullerMetricSampleParams
 
 	historyParams     = sqlitegen.ListServerMetricHistoryParams
@@ -41,6 +43,7 @@ type querier interface {
 	ListServerAppMetricSamples(ctx context.Context, db backend.DBTX, p appsParams) ([]sampleRow, error)
 	DeleteMetricSamplesBefore(ctx context.Context, db backend.DBTX, p pruneParams) (int64, error)
 	ListMetricSamplesInRange(ctx context.Context, db backend.DBTX, p rangeParams) ([]sampleRow, error)
+	ListLiveMetricSamplesInRange(ctx context.Context, db backend.DBTX, p liveParams) ([]sampleRow, error)
 	ListAppIDsByServer(ctx context.Context, db backend.DBTX, serverID string) ([]string, error)
 	PutFullerMetricSample(ctx context.Context, db backend.DBTX, p fullerParams) (int64, error)
 	ListTargetMetricSamplesInRange(ctx context.Context, db backend.DBTX, p targetRangeParams) ([]sampleRow, error)
@@ -73,10 +76,12 @@ func New(tx *backend.TxManager, driver string, log *logger.Logger) (*Repo, error
 }
 
 // InsertSample writes the server row and the known apps' rows at tier 1. An
-// empty server map or an app with no values (a stopped one) gets no row.
-func (r *Repo) InsertSample(ctx context.Context, serverID string, at time.Time, server metrics.Values, apps map[string]metrics.Values) error {
+// empty server map or an app with no values (a stopped one) gets no row. It
+// answers the apps with values that the server does not have here, whose rows
+// are not stored.
+func (r *Repo) InsertSample(ctx context.Context, serverID string, at time.Time, server metrics.Values, apps map[string]metrics.Values) (unknownApps []string, err error) {
 	bucket := types.DateTime(metrics.Tier1.BucketStart(at))
-	return r.tx.WithTx(ctx, func(ctx context.Context) error {
+	err = r.tx.WithTx(ctx, func(ctx context.Context) error {
 		q := r.tx.Querier(ctx)
 		if len(server) > 0 { // never store an empty server row
 			if err := r.insert(ctx, q, serverID, "", metrics.Tier1, bucket, 1, server); err != nil {
@@ -97,6 +102,12 @@ func (r *Repo) InsertSample(ctx context.Context, serverID string, at time.Time, 
 			}
 		}
 		sort.Strings(ids)
+		for id, v := range apps {
+			if len(v) > 0 && !slices.Contains(known, id) {
+				unknownApps = append(unknownApps, id)
+			}
+		}
+		sort.Strings(unknownApps)
 		for _, id := range ids {
 			if err := r.insert(ctx, q, serverID, id, metrics.Tier1, bucket, 1, apps[id]); err != nil {
 				return err
@@ -104,6 +115,10 @@ func (r *Repo) InsertSample(ctx context.Context, serverID string, at time.Time, 
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return unknownApps, nil
 }
 
 func (r *Repo) insert(ctx context.Context, q backend.DBTX, serverID, appID string, tier metrics.Tier, bucket types.DateTime, samples int, v metrics.Values) error {
@@ -167,10 +182,10 @@ func (r *Repo) Prune(ctx context.Context, now time.Time) (int64, error) {
 	return total, nil
 }
 
-// Tier1Range returns every target's tier-1 rows in [from, to), ordered by
-// server, app and bucket.
+// Tier1Range returns every target's tier-1 rows in [from, to) that came in
+// live, ordered by server, app and bucket.
 func (r *Repo) Tier1Range(ctx context.Context, from, to time.Time) ([]metrics.TargetBucket, error) {
-	rows, err := r.q.ListMetricSamplesInRange(ctx, r.tx.Querier(ctx), rangeParams{
+	rows, err := r.q.ListLiveMetricSamplesInRange(ctx, r.tx.Querier(ctx), liveParams{
 		Tier: int64(metrics.Tier1), FromTime: types.DateTime(from.UTC()), ToTime: types.DateTime(to.UTC()),
 	})
 	if err != nil {

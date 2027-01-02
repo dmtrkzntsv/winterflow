@@ -36,7 +36,7 @@ func check(t *testing.T, r *Repo, serverID string, metrics, runs time.Time) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (port.HistorySync{Metrics: metrics, Runs: runs, Enrolled: enrolled}); got != want {
+	if want := (port.HistorySync{Metrics: metrics, Runs: runs, Day: got.Day, Enrolled: enrolled}); got != want {
 		t.Errorf("times = %v, want %v", got, want)
 	}
 }
@@ -80,6 +80,23 @@ func TestAdvanceNeverGoesBack(t *testing.T) {
 	}
 	check(t, r, srv, later, later)
 	advance(t, r, srv, port.HistoryMetrics, later.Add(time.Millisecond))
+	check(t, r, srv, later.Add(time.Millisecond), later)
+
+	day := func() time.Time {
+		got, err := r.Get(dbtest.Ctx(t), srv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Day
+	}
+	if got := day(); !got.Equal(enrolled) {
+		t.Errorf("the last day was asked for at %v, want the enrollment", got)
+	}
+	advance(t, r, srv, port.HistoryDay, later)
+	advance(t, r, srv, port.HistoryDay, enrolled)
+	if got := day(); !got.Equal(later) {
+		t.Errorf("the last day was asked for at %v, want %v", got, later)
+	}
 	check(t, r, srv, later.Add(time.Millisecond), later)
 
 	if err := r.Advance(dbtest.Ctx(t), srv, "alerts", later); err == nil {

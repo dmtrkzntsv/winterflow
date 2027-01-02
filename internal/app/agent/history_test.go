@@ -286,7 +286,7 @@ func TestHistoryRunsRollupFirst(t *testing.T) {
 	pagesOf(t, historyPageRoom+200)
 	e := newHistoryEnv(t, histDay.Add(22*time.Minute))
 	for i := range 22 {
-		if err := e.metrics.InsertSample(dbtest.Ctx(t), histSrv, histDay.Add(time.Duration(i)*time.Minute), metrics.Values{"cpu": float64(i)}, nil); err != nil {
+		if _, err := e.metrics.InsertSample(dbtest.Ctx(t), histSrv, histDay.Add(time.Duration(i)*time.Minute), metrics.Values{"cpu": float64(i)}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -156,7 +156,7 @@ func TestConsoleGivesItsHistory(t *testing.T) {
 	}
 	deps, stop := startConsole(t, in)
 	at := time.Now().Add(-10 * time.Minute)
-	if err := deps.MetricRepository.InsertSample(context.Background(), "srv-1", at, metrics.Values{"cpu": 7}, nil); err != nil {
+	if _, err := deps.MetricRepository.InsertSample(context.Background(), "srv-1", at, metrics.Values{"cpu": 7}, nil); err != nil {
 		t.Fatal(err)
 	}
 	// The start's rollup may have built longer buckets from it already.

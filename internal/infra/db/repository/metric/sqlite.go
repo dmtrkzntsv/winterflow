@@ -58,3 +58,7 @@ func (sqliteQuerier) LockServerForRuns(ctx context.Context, db backend.DBTX, ser
 func (sqliteQuerier) LockAppsForSamples(ctx context.Context, db backend.DBTX, serverID string) ([]string, error) {
 	return sqlitegen.New(db).LockAppsForSamples(ctx, serverID)
 }
+
+func (sqliteQuerier) ListLiveMetricSamplesInRange(ctx context.Context, db backend.DBTX, p liveParams) ([]sampleRow, error) {
+	return sqlitegen.New(db).ListLiveMetricSamplesInRange(ctx, p)
+}

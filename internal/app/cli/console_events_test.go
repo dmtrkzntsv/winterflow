@@ -142,7 +142,7 @@ func TestCloudReadsTheLocalHistory(t *testing.T) {
 	e.start()
 	e.waitFor("the local UI", func() bool { return e.current() != nil })
 	a := e.current()
-	if err := a.deps.MetricRepository.InsertSample(e.ctx, "srv-1", time.Now().Add(-5*time.Minute), metrics.Values{"cpu": 7}, nil); err != nil {
+	if _, err := a.deps.MetricRepository.InsertSample(e.ctx, "srv-1", time.Now().Add(-5*time.Minute), metrics.Values{"cpu": 7}, nil); err != nil {
 		t.Fatal(err)
 	}
 	guard.Go(a.ctx, func() { panic("bug") })

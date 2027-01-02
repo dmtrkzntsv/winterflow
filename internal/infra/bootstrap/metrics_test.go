@@ -33,12 +33,12 @@ type fakeMetricsStore struct {
 	deadline bool
 }
 
-func (f *fakeMetricsStore) InsertSample(ctx context.Context, serverID string, at time.Time, server metrics.Values, apps map[string]metrics.Values) error {
+func (f *fakeMetricsStore) InsertSample(ctx context.Context, serverID string, at time.Time, server metrics.Values, apps map[string]metrics.Values) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	_, f.deadline = ctx.Deadline()
 	f.calls = append(f.calls, insertCall{serverID, at, server, apps})
-	return f.err
+	return nil, f.err
 }
 
 func metricsEvent(t *testing.T, s metrics.Sample) bus.EventMessage {

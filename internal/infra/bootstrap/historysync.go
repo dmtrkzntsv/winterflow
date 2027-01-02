@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"winterflow/internal/domain/command"
@@ -59,9 +61,19 @@ const (
 	historyMaxPages = 200
 	historyMaxRows  = 400_000
 	historyMaxWork  = 15 * time.Minute
-	// historySlots is how many pages the process works on at once, over all
-	// servers: after a restart all of them are asked.
-	historySlots = 8
+	// historyMaxPageRows is how many rows or runs one page may hold, counted
+	// before they are made: an empty one takes 3 bytes there and hundreds in
+	// memory. Real ones have more than 60 bytes, in pages of 1 MiB.
+	historyMaxPageRows = 20_000
+	// historyMaxRunParts is how many values one run may hold, for the same
+	// reason; a real one has at most 256 arguments and 50 variables.
+	historyMaxRunParts = 1000
+	// historySlots is how many pages the process decodes and stores at once,
+	// over all servers: after a restart all of them are asked. Nobody holds a
+	// slot while waiting for an agent. The worst page takes about 45 MB.
+	historySlots = 4
+	// historyMaxHeld bounds the pages that wait for a slot.
+	historyMaxHeld = 64 << 20
 	// historyRunsChunk is how many runs are stored in one transaction.
 	historyRunsChunk = 300
 
@@ -83,6 +95,7 @@ var (
 	errHistoryThrough  = errors.New("the agent's history has no proper end")
 	errHistoryUnread   = errors.New("the agent's history could not be read")
 	errHistoryTooLong  = errors.New("the agent's history is too long")
+	errHistoryBusy     = errors.New("too many servers sent their history at once")
 )
 
 // historyDeps are what historySync works with.
@@ -124,14 +137,16 @@ type historyRuns interface {
 // nothing waits for a server that is offline. Several processes may ask the
 // same server; they store the same rows, and the times only move forward.
 //
-// What is stored here is the past: it is never shown to the alert rules, the
-// status cache or the latest values.
+// What is stored here is the past: it is never shown to the alert rules (an API
+// that starts later leaves it out of their warm start too), the status cache or
+// the latest values.
 type historySync struct {
 	ctx context.Context
 	historyDeps
 	now   func() time.Time
 	delay func() time.Duration
 	slots chan struct{}
+	held  atomic.Int64 // bytes of answers that wait for a slot or have one
 	// wg tracks the working goroutines (tests wait on it).
 	wg sync.WaitGroup
 
@@ -149,19 +164,25 @@ type historyServer struct {
 	missed      bool // a question is wanted as soon as the pause is over
 	// hole: something may be missing that no stored answer covers yet.
 	hole bool
+	// dropped: a live sample since the last question had an app the API does
+	// not have, so hole too.
+	dropped bool
 	// gapFrom and gapTo are the live samples around a hole that showed during
 	// the question; gapTo is zero without one.
 	gapFrom, gapTo time.Time
 	pauseUntil     time.Time // no question before
 	dueAt          time.Time // the next try of one that did not store everything; zero: none
+	secondFrom     time.Time // no second question before, after one that met unknown apps
 	dailyAt        time.Time
 	failures       int // in a row
 	lastError      string
+	clockOff       bool // the last answer's clock was wrong: ask for that alone first
 
 	open *openQuestion // answered once; the second answer is due
-	// waiting: the last answer had apps the API does not have. listed: their
-	// list was stored since the question began.
+	// waiting: the last answer, or a live sample since, had apps the API does
+	// not have. listed: their list was stored since the question began.
 	waiting, listed bool
+	runsDone        bool // the last question stored all runs
 
 	// synced: everything up to sampleAt is stored.
 	synced    bool
@@ -175,6 +196,7 @@ type openQuestion struct {
 	since, through time.Time
 	asked          time.Time
 	due            time.Time     // when to ask for it again
+	daily          bool          // it goes back a whole day
 	next           *openQuestion // one that began meanwhile: its since is this one's end
 }
 
@@ -236,9 +258,12 @@ func (s *historySync) listed(serverID string) {
 }
 
 // sample takes a live sample of at. One that was not stored, or that came too
-// long after the one before, has the server asked. Otherwise the metrics time
-// follows, once in a while, when nothing before the sample is missing.
-func (s *historySync) sample(ctx context.Context, serverID string, at time.Time, stored bool) {
+// long after the one before, has the server asked. One with apps the API does
+// not have has it asked once the list with them is stored, or in an hour.
+// Otherwise the metrics time follows, once in a while, when nothing before the
+// sample is missing. It stays where it is until then, so that a process that
+// starts meanwhile asks for the same.
+func (s *historySync) sample(ctx context.Context, serverID string, at time.Time, unknownApps []string, err error) {
 	now := s.now()
 	s.mu.Lock()
 	st := s.stateLocked(serverID)
@@ -257,7 +282,13 @@ func (s *historySync) sample(ctx context.Context, serverID string, at time.Time,
 	case hole:
 		hole = !st.covers(prev, at)
 	}
-	if !stored || hole {
+	if len(unknownApps) > 0 {
+		st.hole, st.dropped, st.synced = true, true, false
+		if !st.running {
+			st.waitLocked(now)
+		}
+	}
+	if err != nil || hole {
 		s.missLocked(serverID, st)
 		s.mu.Unlock()
 		return
@@ -299,6 +330,18 @@ func (st *historyServer) gapLocked() {
 	st.gapFrom, st.gapTo = time.Time{}, time.Time{}
 }
 
+// waitLocked has the server asked again in an hour, unless that or something
+// sooner is due already; a new list does it at once.
+func (st *historyServer) waitLocked(now time.Time) {
+	st.waiting = true
+	if st.dueAt.IsZero() {
+		st.dueAt = now.Add(historyUnknownRetry)
+	}
+	if st.listed && st.running {
+		st.dueAt = now
+	}
+}
+
 // missLocked notes that something may be missing.
 func (s *historySync) missLocked(serverID string, st *historyServer) {
 	st.missed, st.hole, st.synced = true, true, false
@@ -313,12 +356,17 @@ func (s *historySync) dueLocked(st *historyServer) bool {
 		return false
 	case !st.asked || st.missed:
 		return true
-	case !st.dueAt.IsZero():
-		return !now.Before(st.dueAt)
+	case !st.dueAt.IsZero() && !now.Before(st.dueAt):
+		return true
 	case st.open != nil:
-		return !now.Before(st.open.due)
+		return st.secondDue(now)
 	}
-	return !now.Before(st.dailyAt)
+	return st.dueAt.IsZero() && !now.Before(st.dailyAt)
+}
+
+// secondDue tells whether the open question is to be asked again.
+func (st *historyServer) secondDue(now time.Time) bool {
+	return st.open != nil && !now.Before(st.open.due) && !now.Before(st.secondFrom)
 }
 
 // wakeLocked starts a question on a goroutine of its own when one is due.
@@ -343,40 +391,46 @@ type question struct {
 	began    time.Time
 	hole     bool // it was asked since something may be missing
 	daily    bool
+	// noRuns: only samples of an unknown app are asked for again.
+	noRuns bool
 	// notBefore is the first second that is wholly after the enrollment: what
 	// began before it may be the server's last owner's.
 	notBefore time.Time
 	unknown   bool // an app the API does not have was met
 	pages     int
 	rows      int
-	work      time.Duration // with a slot taken
+	work      time.Duration // without the waiting for a slot
 }
 
 // ask asks the server for both kinds and stores the answers.
 func (s *historySync) ask(serverID string, st *historyServer) {
 	// What is noted from here on is for the next question.
 	s.mu.Lock()
-	q := question{serverID: serverID, began: s.now(), hole: st.hole}
-	q.daily = st.open == nil && !q.began.Before(st.dailyAt)
-	st.asked, st.missed, st.hole, st.listed = true, false, false, false
+	now := s.now()
+	q := question{serverID: serverID, began: now, hole: st.hole}
+	again := st.asked && !st.missed
+	q.noRuns = again && st.waiting && st.runsDone && !st.secondDue(now)
+	onlyDaily := again && st.dueAt.IsZero() && st.open == nil
+	clockOff := st.clockOff
+	st.asked, st.missed, st.hole, st.dropped, st.listed = true, false, false, false, false
 	open := st.open
 	s.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(s.ctx, historyCallTimeout)
-	ok, err := s.has(ctx, serverID, command.FeatureHistory)
+	skip, err := s.skip(serverID)
 	var times port.HistorySync
-	if ok && err == nil {
+	if !skip && err == nil {
+		ctx, cancel := context.WithTimeout(s.ctx, historyCallTimeout)
 		times, err = s.times.Get(ctx, serverID)
-	}
-	cancel()
-	if errors.Is(err, model.ErrNotFound) {
-		ok, err = false, nil // deleted
+		cancel()
+		if errors.Is(err, model.ErrNotFound) {
+			skip, err = true, nil // deleted
+		}
 	}
 	if err != nil {
 		s.failed(serverID, st, q, err)
 		return
 	}
-	if !ok {
+	if skip {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		// One that registered again meanwhile may have been updated.
@@ -384,13 +438,44 @@ func (s *historySync) ask(serverID string, st *historyServer) {
 		*st = historyServer{unsupported: !again, missed: again, hole: again, dailyAt: st.dailyAt, lastEvent: st.lastEvent}
 		return
 	}
+	q.noRuns = q.noRuns && now.Sub(times.Runs) < historyDay
 	q.notBefore = times.Enrolled.Truncate(time.Second).Add(time.Second)
+	if open == nil {
+		// Another process, or one before this, may have asked for the last day.
+		s.mu.Lock()
+		st.dailyAt = times.Day.Add(historyDay)
+		q.daily = !q.began.Before(st.dailyAt)
+		if onlyDaily && !q.daily {
+			st.running = false
+			s.settleLocked(st)
+			s.mu.Unlock()
+			return
+		}
+		s.mu.Unlock()
+	}
+	if clockOff {
+		if err := s.askClock(&q); err != nil {
+			s.failed(serverID, st, q, err)
+			return
+		}
+		s.mu.Lock()
+		st.clockOff = false
+		s.mu.Unlock()
+	}
 
 	metricsDone, err := s.askMetrics(&q, st, times, open)
 	// These would only be the same again.
+	runsDone := false
 	if !errors.Is(err, errHistoryNoAnswer) && !errors.Is(err, errHistoryOffline) && !errors.Is(err, errHistoryClock) {
-		err = errors.Join(err, s.askRuns(&q, times))
+		if runsDone = q.noRuns; !runsDone {
+			var runsErr error
+			runsDone, runsErr = s.askRuns(&q, times)
+			err = errors.Join(err, runsErr)
+		}
 	}
+	s.mu.Lock()
+	st.runsDone = runsDone
+	s.mu.Unlock()
 	if metricsDone {
 		q.hole = false
 	}
@@ -401,19 +486,45 @@ func (s *historySync) ask(serverID string, st *historyServer) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := s.now()
-	st.running, st.failures, st.lastError = false, 0, ""
-	st.waiting, st.dueAt = q.unknown, time.Time{}
+	now = s.now()
+	st.failures, st.lastError = 0, ""
+	st.waiting, st.dueAt, st.secondFrom = false, time.Time{}, time.Time{}
 	st.pauseUntil = now.Add(historyPause)
 	if q.unknown {
 		st.hole = st.hole || q.hole
-		st.pauseUntil, st.dueAt = now.Add(historyUnknownPause), now.Add(historyUnknownRetry)
-		if st.listed {
-			st.dueAt = now
+		st.pauseUntil = now.Add(historyUnknownPause)
+		st.waitLocked(now)
+		if !metricsDone {
+			st.secondFrom = st.dueAt
 		}
 	}
-	st.gapLocked()
+	s.settleLocked(st)
+	st.running = false
 	st.synced = s.metrics != nil && st.open == nil && !st.hole && !q.unknown
+}
+
+// settleLocked takes what the live samples showed during a question.
+func (s *historySync) settleLocked(st *historyServer) {
+	st.gapLocked()
+	if st.dropped {
+		st.waitLocked(s.now())
+	}
+}
+
+// skip tells whether a server is not to be asked at all. This is the one place
+// where that is decided; the server is looked at again when it registers.
+func (s *historySync) skip(serverID string) (bool, error) {
+	ctx, cancel := context.WithTimeout(s.ctx, historyCallTimeout)
+	defer cancel()
+	ok, err := s.has(ctx, serverID, command.FeatureHistory)
+	return !ok, err
+}
+
+// askClock has the server answer next to nothing, for its clock: while that is
+// wrong, whole pages would be sent and thrown away at every try.
+func (s *historySync) askClock(q *question) error {
+	_, err := s.pages(q, command.HistoryRuns, q.began, func(command.HistoryResponse) error { return nil })
+	return err
 }
 
 // askMetrics stores the samples since the time up to which they are complete,
@@ -421,10 +532,16 @@ func (s *historySync) ask(serverID string, st *historyServer) {
 // were left out.
 func (s *historySync) askMetrics(q *question, st *historyServer, times port.HistorySync, open *openQuestion) (done bool, err error) {
 	if s.metrics == nil {
-		s.mu.Lock()
-		if q.daily {
-			st.dailyAt = q.began.Add(historyDay)
+		if !q.daily {
+			return true, nil
 		}
+		ctx, cancel := context.WithTimeout(s.ctx, historyCallTimeout)
+		defer cancel()
+		if err := s.times.Advance(ctx, q.serverID, port.HistoryDay, q.began); err != nil {
+			return false, fmt.Errorf("note the daily question: %w", err)
+		}
+		s.mu.Lock()
+		st.dailyAt = q.began.Add(historyDay)
 		s.mu.Unlock()
 		return true, nil
 	}
@@ -469,8 +586,8 @@ func (s *historySync) askMetrics(q *question, st *historyServer, times port.Hist
 	}
 
 	now := s.now()
-	this := &openQuestion{since: since, through: through, asked: q.began, due: now.Add(historyAgain)}
-	next, moveTo := this, time.Time{}
+	this := &openQuestion{since: since, through: through, asked: q.began, due: now.Add(historyAgain), daily: q.daily}
+	next, moveTo, day := this, time.Time{}, false
 	if open != nil {
 		left := *open
 		next = &left
@@ -478,6 +595,7 @@ func (s *historySync) askMetrics(q *question, st *historyServer, times port.Hist
 			left.next = this
 		}
 		if !q.began.Before(open.due) {
+			day = open.daily
 			moveTo = earlier(open.through, now)
 			if next = left.next; next != nil {
 				rest := *next
@@ -491,6 +609,11 @@ func (s *historySync) askMetrics(q *question, st *historyServer, times port.Hist
 		defer cancel()
 		if err := s.times.Advance(ctx, q.serverID, port.HistoryMetrics, moveTo); err != nil {
 			return false, fmt.Errorf("move the metrics time: %w", err)
+		}
+		if day {
+			if err := s.times.Advance(ctx, q.serverID, port.HistoryDay, open.asked); err != nil {
+				return false, fmt.Errorf("note the daily question: %w", err)
+			}
 		}
 	}
 	s.mu.Lock()
@@ -524,7 +647,7 @@ func (s *historySync) rebuild(q *question, since time.Time) error {
 // askRuns stores the runs that ended since the time up to which they are
 // complete, which moves to the answer's end. Live ones are not stored: only
 // the run registry's own catch-up (runsSync) can tell that one was lost.
-func (s *historySync) askRuns(q *question, times port.HistorySync) error {
+func (s *historySync) askRuns(q *question, times port.HistorySync) (done bool, err error) {
 	since := later(times.Runs.Add(-historyOverlap), times.Enrolled)
 	unknown, stored := false, false
 	through, err := s.pages(q, command.HistoryRuns, since, func(page command.HistoryResponse) error {
@@ -551,22 +674,26 @@ func (s *historySync) askRuns(q *question, times port.HistorySync) error {
 	}
 	q.unknown = q.unknown || unknown
 	if err != nil || unknown {
-		return err
+		return false, err
 	}
 	if err := s.times.Advance(ctx, q.serverID, port.HistoryRuns, earlier(through, s.now())); err != nil {
-		return fmt.Errorf("move the runs time: %w", err)
+		return false, fmt.Errorf("move the runs time: %w", err)
 	}
-	return nil
+	return true, nil
 }
 
 // pages reads one kind page by page, each stored by store before the next is
-// asked for, and answers the history's end. A slot is held for a page at a
-// time, so a server with a long history does not keep the others waiting.
+// asked for, and answers the history's end. A slot is held for one page at a
+// time, and only once it is there, so neither a server with a long history nor
+// one that does not answer keeps the others waiting.
 func (s *historySync) pages(q *question, kind string, since time.Time, store func(command.HistoryResponse) error) (time.Time, error) {
 	in := command.HistoryRequest{Kind: kind, Since: since.UnixMilli(), NotBefore: q.notBefore.UnixMilli()}
 	q.pages, q.rows, q.work = 0, 0, 0
 	for {
 		next, err := s.page(q, in, store)
+		if errors.Is(err, errHistoryClock) {
+			return time.Time{}, err // the same for both kinds
+		}
 		if err != nil {
 			return time.Time{}, fmt.Errorf("%s: %w", kind, err)
 		}
@@ -580,15 +707,26 @@ func (s *historySync) pages(q *question, kind string, since time.Time, store fun
 // page reads and stores one page and answers the request for the next one,
 // without a cursor after the last.
 func (s *historySync) page(q *question, in command.HistoryRequest, store func(command.HistoryResponse) error) (command.HistoryRequest, error) {
+	start := time.Now()
+	raw, err := s.fetch(q.serverID, in)
+	q.work += time.Since(start)
+	if err != nil {
+		return in, err
+	}
+	size := int64(len(raw))
+	defer s.held.Add(-size)
+	if s.held.Add(size) > historyMaxHeld {
+		return in, errHistoryBusy
+	}
 	release, ok := s.slot()
 	if !ok {
 		return in, s.ctx.Err()
 	}
 	defer release()
-	start := time.Now()
+	start = time.Now()
 	defer func() { q.work += time.Since(start) }()
 
-	page, err := s.fetch(q.serverID, in)
+	page, err := decodeHistory(raw, in.Kind)
 	if err != nil {
 		return in, err
 	}
@@ -628,8 +766,7 @@ func (s *historySync) slot() (release func(), ok bool) {
 }
 
 // fetch asks the agent for one page, dispatched for no user.
-func (s *historySync) fetch(serverID string, in command.HistoryRequest) (command.HistoryResponse, error) {
-	var out command.HistoryResponse
+func (s *historySync) fetch(serverID string, in command.HistoryRequest) (json.RawMessage, error) {
 	ch, deliver := port.NewResultChan()
 	ctx, cancel := context.WithTimeout(s.ctx, historyCallTimeout)
 	_, err := s.dispatch.Dispatch(ctx, port.DispatchInput{
@@ -637,25 +774,125 @@ func (s *historySync) fetch(serverID string, in command.HistoryRequest) (command
 	})
 	cancel()
 	if err != nil {
-		return out, err
+		return nil, err
 	}
 	res, ok := port.AwaitResult(s.ctx, ch, historyPageWait)
 	if !ok {
 		if err := s.ctx.Err(); err != nil {
-			return out, err
+			return nil, err
 		}
-		return out, errHistoryNoAnswer
+		return nil, errHistoryNoAnswer
 	}
 	if err := res.Err(); err != nil {
 		if err.Error() == bus.ErrAgentNotConnected {
-			return out, errHistoryOffline
+			return nil, errHistoryOffline
 		}
-		return out, errors.New(command.ExternalText(err.Error()))
+		return nil, errors.New(command.ExternalText(err.Error()))
 	}
-	if len(res.Payload) > historyMaxPage || json.Unmarshal(res.Payload, &out) != nil {
+	if len(res.Payload) > historyMaxPage {
+		return nil, errHistoryUnread
+	}
+	return res.Payload, nil
+}
+
+// decodeHistory reads a page of kind. Only that kind's list is made, one
+// element after the other, and not beyond historyMaxPageRows.
+func decodeHistory(raw []byte, kind string) (out command.HistoryResponse, err error) {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if t, err := d.Token(); err != nil || t != json.Delim('{') {
+		return out, errHistoryUnread
+	}
+	list := "rows"
+	if kind == command.HistoryRuns {
+		list = "runs"
+	}
+	n := 0
+	for d.More() {
+		key, err := d.Token()
+		if err != nil {
+			return out, errHistoryUnread
+		}
+		switch key {
+		case "through":
+			err = d.Decode(&out.Through)
+		case "now":
+			err = d.Decode(&out.Now)
+		case "next_cursor":
+			err = d.Decode(&out.NextCursor)
+		case list:
+			err = eachElement(d, func(raw json.RawMessage) error {
+				if n++; n > historyMaxPageRows {
+					return errHistoryTooLong
+				}
+				if kind == command.HistoryRuns {
+					var r command.Run
+					if values(raw) > historyMaxRunParts {
+						return errHistoryTooLong
+					}
+					err := json.Unmarshal(raw, &r)
+					out.Runs = append(out.Runs, r)
+					return err
+				}
+				var r command.HistoryRow
+				err := json.Unmarshal(raw, &r)
+				out.Rows = append(out.Rows, r)
+				return err
+			})
+		default:
+			var other json.RawMessage
+			err = d.Decode(&other)
+		}
+		if errors.Is(err, errHistoryTooLong) {
+			return command.HistoryResponse{}, err
+		}
+		if err != nil {
+			return command.HistoryResponse{}, errHistoryUnread
+		}
+	}
+	if _, err := d.Token(); err != nil { // the closing brace
 		return command.HistoryResponse{}, errHistoryUnread
 	}
 	return out, nil
+}
+
+// eachElement hands f the elements of the array that d is at, or none of null.
+func eachElement(d *json.Decoder, f func(json.RawMessage) error) error {
+	switch t, err := d.Token(); {
+	case err != nil:
+		return err
+	case t == nil:
+		return nil
+	case t != json.Delim('['):
+		return errHistoryUnread
+	}
+	var raw json.RawMessage
+	for d.More() {
+		if err := d.Decode(&raw); err != nil {
+			return err
+		}
+		if err := f(raw); err != nil {
+			return err
+		}
+	}
+	_, err := d.Token()
+	return err
+}
+
+// values counts the commas outside of the strings of valid JSON, about as many
+// as it has values.
+func values(raw []byte) int {
+	n, in := 0, false
+	for i := 0; i < len(raw); i++ {
+		switch c := raw[i]; {
+		case in && c == '\\':
+			i++
+		case c == '"':
+			in = !in
+		case c == ',' && !in:
+			n++
+		}
+	}
+	return n
 }
 
 // failed ends a question that did not store everything. It is asked again
@@ -676,12 +913,14 @@ func (s *historySync) failed(serverID string, st *historyServer, q question, err
 	if errors.Is(err, errHistoryTooLong) {
 		pause = historyDay
 	}
-	st.running, st.synced = false, false
+	st.synced = false
 	st.hole = st.hole || q.hole
-	st.gapLocked()
 	st.waiting = st.waiting || q.unknown
+	st.clockOff = st.clockOff || errors.Is(err, errHistoryClock)
 	st.pauseUntil = s.now().Add(pause)
 	st.dueAt = st.pauseUntil
+	s.settleLocked(st)
+	st.running = false
 	minor := st.lastError == err.Error()
 	if st.failures == 1 && (errors.Is(err, errHistoryNoAnswer) || errors.Is(err, errHistoryOffline)) {
 		minor = true

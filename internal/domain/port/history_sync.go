@@ -8,9 +8,11 @@ import (
 )
 
 // The kinds of a server's history that are synced, each with its own time.
+// HistoryDay's is when the whole last day was last asked for.
 const (
 	HistoryMetrics = command.HistoryMetrics
 	HistoryRuns    = command.HistoryRuns
+	HistoryDay     = "day"
 )
 
 // HistoryKey is a place in a server's recorded history, the cursor of its
@@ -28,6 +30,9 @@ type HistoryKey struct {
 type HistorySync struct {
 	Metrics time.Time
 	Runs    time.Time
+	// Day is when the samples of the whole last day were last asked for, and
+	// stored completely.
+	Day time.Time
 	// Enrolled is when the server was claimed, to a whole second: what is
 	// older is not this organization's.
 	Enrolled time.Time

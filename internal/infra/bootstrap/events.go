@@ -41,7 +41,7 @@ type eventStore interface {
 
 // metricsStore is the slice of the metric repository the event sink needs.
 type metricsStore interface {
-	InsertSample(ctx context.Context, serverID string, at time.Time, server metrics.Values, apps map[string]metrics.Values) error
+	InsertSample(ctx context.Context, serverID string, at time.Time, server metrics.Values, apps map[string]metrics.Values) (unknownApps []string, err error)
 }
 
 // metricsInsertTimeout bounds one sample write.
@@ -254,9 +254,10 @@ type listEvents interface {
 }
 
 // historyEvents is the history hook of the event sink (historySync): a live
-// sample of at was stored, or could not be. It must not wait for an agent.
+// sample of at was stored, but for the apps the API doesn't have, or it could
+// not be. It must not wait for an agent.
 type historyEvents interface {
-	sample(ctx context.Context, serverID string, at time.Time, stored bool)
+	sample(ctx context.Context, serverID string, at time.Time, unknownApps []string, err error)
 }
 
 // alertObserver is the alert evaluator as the event sink drives it
@@ -509,13 +510,13 @@ func (s *eventSink) storeMetrics(ctx context.Context, ev bus.EventMessage, now t
 	// An empty server map writes no server row (the repository skips it).
 	if server := sample.Server.Values(); len(server) > 0 || len(apps) > 0 {
 		wctx, cancel := context.WithTimeout(ctx, metricsInsertTimeout)
-		err := s.metrics.InsertSample(wctx, ev.ServerID, at, server, apps)
+		unknown, err := s.metrics.InsertSample(wctx, ev.ServerID, at, server, apps)
 		cancel()
 		if err != nil {
 			s.log.Warn("store metrics failed", "server_id", ev.ServerID, "error", err)
 		}
 		if s.history != nil {
-			s.history.sample(ctx, ev.ServerID, at, err == nil)
+			s.history.sample(ctx, ev.ServerID, at, unknown, err)
 		}
 	}
 	if s.latest != nil {

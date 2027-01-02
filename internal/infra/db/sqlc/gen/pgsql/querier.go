@@ -14,6 +14,7 @@ type Querier interface {
 	// AcquireCloudflareLease sets next_at too: a bump during the pass sets it
 	// back to NULL, which is how the pass's end sees it.
 	AcquireCloudflareLease(ctx context.Context, arg AcquireCloudflareLeaseParams) error
+	AdvanceDayAsked(ctx context.Context, arg AdvanceDayAskedParams) error
 	// The times never go back, whichever process writes last. Nothing is stored
 	// for a server that is gone.
 	AdvanceMetricsSync(ctx context.Context, arg AdvanceMetricsSyncParams) error
@@ -373,6 +374,8 @@ type Querier interface {
 	// Live runs, from idx_command_runs_live (few rows, sorted here). An empty
 	// server or app id is no filter.
 	ListLiveCommandRuns(ctx context.Context, arg ListLiveCommandRunsParams) ([]CommandRun, error)
+	// Without what came in later, as a server's history.
+	ListLiveMetricSamplesInRange(ctx context.Context, arg ListLiveMetricSamplesInRangeParams) ([]MetricSample, error)
 	ListLiveTemplateInstances(ctx context.Context, orgID string) ([]TemplateInstance, error)
 	// The two series leave out an app its agent no longer reports
 	// (apps.missing_since); its samples are kept.

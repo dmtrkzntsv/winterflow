@@ -7,11 +7,12 @@ ON CONFLICT (server_id, app_id, tier, bucket_start) DO NOTHING;
 
 -- name: PutFullerMetricSample :execrows
 -- A row that stands for more samples than the stored one replaces it.
-INSERT INTO metric_samples (server_id, app_id, tier, bucket_start, samples, data)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO metric_samples (server_id, app_id, tier, bucket_start, samples, data, imported)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT (server_id, app_id, tier, bucket_start) DO UPDATE
 SET samples = EXCLUDED.samples,
-    data = EXCLUDED.data
+    data = EXCLUDED.data,
+    imported = EXCLUDED.imported
 WHERE EXCLUDED.samples > metric_samples.samples;
 
 -- LockAppsForSamples is the apps, the missing ones too, whose samples can be
@@ -44,6 +45,13 @@ ORDER BY metric_samples.app_id ASC, bucket_start ASC;
 -- name: ListMetricSamplesInRange :many
 SELECT * FROM metric_samples
 WHERE tier = sqlc.arg(tier) AND bucket_start >= sqlc.arg(from_time) AND bucket_start < sqlc.arg(to_time)
+ORDER BY server_id ASC, app_id ASC, bucket_start ASC;
+
+-- name: ListLiveMetricSamplesInRange :many
+-- Without what came in later, as a server's history.
+SELECT * FROM metric_samples
+WHERE tier = sqlc.arg(tier) AND bucket_start >= sqlc.arg(from_time) AND bucket_start < sqlc.arg(to_time)
+  AND NOT imported
 ORDER BY server_id ASC, app_id ASC, bucket_start ASC;
 
 -- name: ListTargetMetricSamplesInRange :many

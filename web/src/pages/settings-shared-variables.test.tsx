@@ -30,6 +30,7 @@ import type { Rollout } from "@/lib/rollouts";
 import type { EncryptionKeys, OrgVariables, ServerVariables, SharedVariablesApi } from "@/lib/shared-variables";
 import SharedVariablesSettingsPage from "@/pages/settings-shared-variables";
 import { rollout } from "@/test/rollouts";
+import { connectInstance } from "@/test/instance";
 
 const T = "2026-10-11T00:00:00Z";
 const ORG: OrgVariables = {
@@ -463,5 +464,24 @@ describe("SharedVariablesSettingsPage", () => {
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     await waitFor(() => expect(add).toHaveFocus());
+  });
+});
+
+describe("SharedVariablesSettingsPage on a connected server", () => {
+  it("lists the variables read-only, secrets by name only", async () => {
+    vi.clearAllMocks();
+    active.server = { id: "srv-a", name: "alpha" };
+    connectInstance();
+    const api = fakeApi();
+    renderPage(api);
+    const rows = await listRows();
+    expect(rows).toHaveLength(3);
+    expect(rows.map((r) => r.textContent).join(" ")).toContain("mail");
+    expect(document.body).not.toHaveTextContent("<encrypted>");
+    expect(screen.getByText("Variables are changed in Winterflow cloud. Apps here use the last values this server received.")).toBeInTheDocument();
+    // Nothing to add, edit, provide, send, reload or delete.
+    expect(screen.queryByRole("button", { name: /Add variable|Actions for|More actions|Provide value|Send|Try again|Reload/ })).not.toBeInTheDocument();
+    // The server has neither the other servers' keys nor the reload queue.
+    expect(api.keys).not.toHaveBeenCalled();
   });
 });

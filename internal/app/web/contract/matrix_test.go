@@ -22,6 +22,9 @@ type probe struct {
 	// TestForeignServer skips its own-server control (later probes need
 	// the server); TestServerRoutes covers the success path.
 	consumesServer bool
+	// console marks a route that only the local UI of a connected server
+	// has; TestConsoleRecover and TestConsoleCloudState cover those.
+	console bool
 }
 
 func sq(id string) url.Values            { return url.Values{"server_id": {id}} }
@@ -47,6 +50,7 @@ func bad(method, path string) call {
 const (
 	anApp = "00000000-0000-0000-0000-000000000001"
 	aRun  = "0d6f3c2e-1b7a-4c8e-9f00-123456789abc"
+	aHash = "5ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7e75ec7"
 )
 
 // execLimits is a valid exec settings section.
@@ -129,6 +133,14 @@ var probes = map[string]probe{
 	"POST /api/v1/server/update-settings": {valid: func(s string) call {
 		return post("/api/v1/server/update-settings", map[string]any{"server_id": s, "exec": execLimits})
 	}, malformed: bad("POST", "/api/v1/server/update-settings")},
+	"GET /api/v1/server/get-recovery-keys": {valid: func(s string) call { return get("/api/v1/server/get-recovery-keys", sq(s)) },
+		malformed: bad("GET", "/api/v1/server/get-recovery-keys")},
+	"POST /api/v1/server/create-recovery-key": {valid: func(s string) call {
+		return post("/api/v1/server/create-recovery-key", map[string]any{"server_id": s, "id": aRun, "label": "laptop", "hash": aHash})
+	}, malformed: bad("POST", "/api/v1/server/create-recovery-key")},
+	"POST /api/v1/server/delete-recovery-key": {valid: func(s string) call {
+		return post("/api/v1/server/delete-recovery-key", map[string]any{"server_id": s, "id": aRun})
+	}, malformed: bad("POST", "/api/v1/server/delete-recovery-key")},
 	"GET /api/v1/domain/get-domains": {valid: func(s string) call { return get("/api/v1/domain/get-domains", sq(s)) }, malformed: bad("GET", "/api/v1/domain/get-domains")},
 	"GET /api/v1/domain/list":        {valid: func(s string) call { return get("/api/v1/domain/list", sq(s)) }, malformed: bad("GET", "/api/v1/domain/list")},
 	"POST /api/v1/domain/create": {valid: func(s string) call {
@@ -191,8 +203,10 @@ var probes = map[string]probe{
 	}, malformed: bad("POST", "/api/v1/server/delete-server"), consumesServer: true},
 	"POST /api/v1/server/register": {malformed: post("/api/v1/server/register", map[string]any{"code": "1"})},
 
-	"POST /api/v1/auth/register": {malformed: bad("POST", "/api/v1/auth/register")},
-	"POST /api/v1/auth/login":    {malformed: bad("POST", "/api/v1/auth/login")},
+	"POST /api/v1/auth/register":          {malformed: bad("POST", "/api/v1/auth/register")},
+	"POST /api/v1/auth/login":             {malformed: bad("POST", "/api/v1/auth/login")},
+	"POST /api/v1/auth/recover":           {malformed: bad("POST", "/api/v1/auth/recover"), console: true},
+	"GET /api/v1/console/get-cloud-state": {console: true},
 	"GET /auth/oauth/{provider}/start": {malformed: call{Method: http.MethodGet, Path: "/auth/oauth/oidc/start",
 		Query: url.Values{"mode": {"bogus"}}, Invalid: true}},
 	"GET /auth/oauth/{provider}/callback":  {malformed: call{Method: http.MethodGet, Path: "/auth/oauth/oidc/callback", Invalid: true}},
@@ -413,7 +427,7 @@ func TestUnauthenticated(t *testing.T) {
 	e := newEnv(t)
 	anon := e.anon()
 	for _, rt := range table {
-		if rt.Auth != api.User {
+		if rt.Auth != api.User || probes[rt.Method+" "+rt.Path].console {
 			continue
 		}
 		t.Run(rt.Method+" "+rt.Path, func(t *testing.T) {
@@ -465,7 +479,7 @@ func TestMalformed(t *testing.T) {
 	e := newEnv(t)
 	owner := e.claim(t)
 	for key, p := range probes {
-		if p.malformed.Path == "" {
+		if p.malformed.Path == "" || p.console {
 			continue
 		}
 		t.Run(key, func(t *testing.T) {

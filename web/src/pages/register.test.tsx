@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@/lib/i18n";
 import RegisterPage from "@/pages/register";
 import { fakeAPI } from "@/test/fake-api";
+import { CONNECTED_STATE } from "@/test/instance";
 
 const auth = vi.hoisted(() => ({
   isAuthenticated: false,
@@ -16,6 +17,13 @@ const auth = vi.hoisted(() => ({
   logoutAll: vi.fn(),
 }));
 vi.mock("@/context/use-auth", () => ({ useAuth: () => auth }));
+const build = vi.hoisted(() => ({ distributed: false }));
+vi.mock("@/config", async (orig) => ({
+  ...(await orig<typeof import("@/config")>()),
+  get isDistributed() {
+    return build.distributed;
+  },
+}));
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
 
@@ -41,6 +49,7 @@ async function fill(user: ReturnType<typeof userEvent.setup>, password = "hunter
 beforeEach(() => {
   auth.login.mockReset();
   auth.signedIn.mockReset();
+  build.distributed = false;
   toast.success.mockReset();
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -81,7 +90,8 @@ describe("RegisterPage", () => {
     expect(screen.getByRole("link", { name: "Back to sign in" })).toHaveAttribute("href", "/login");
   });
 
-  it("offers the form when the state can't be read (the server decides on submit)", async () => {
+  it("the cloud offers the form when the state can't be read (the server decides on submit)", async () => {
+    build.distributed = true;
     fakeAPI({ "/api/v1/auth/state": new Error("down") });
     renderRegister();
     expect(await screen.findByRole("heading", { level: 1, name: "Create an account" })).toBeInTheDocument();
@@ -117,5 +127,37 @@ describe("RegisterPage", () => {
     await user.click(screen.getByRole("button", { name: "Create account" }));
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("email already registered"));
     expect(auth.signedIn).not.toHaveBeenCalled();
+  });
+});
+
+// The same build runs on a connected server, which has no accounts.
+describe("RegisterPage while it isn't known what the server is", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it.each([
+    ["the sign-up form", { bootstrap: false, registration_enabled: true }, "Create an account"],
+    ["the sign-in page on a connected server", CONNECTED_STATE, "login page"],
+  ])("says the server can't be reached, then shows %s", async (_name, later, text) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let state: unknown = new Error("down");
+    fakeAPI({ "/api/v1/auth/state": () => state });
+    renderRegister();
+    expect(await screen.findByText("The server can't be reached. Trying again.")).toBeInTheDocument();
+    await act(() => vi.advanceTimersByTimeAsync(4_000));
+    expect(screen.queryByLabelText("Email")).not.toBeInTheDocument();
+    state = later;
+    await act(() => vi.advanceTimersByTimeAsync(8_000));
+    expect(await screen.findByText(text)).toBeInTheDocument();
+  });
+});
+
+describe("RegisterPage on a server connected to the cloud", () => {
+  // Also when the server calls itself unclaimed: the sign-in page sends a
+  // fresh instance here, so the two would send the visitor back and forth.
+  it.each([false, true])("goes to the sign-in page (bootstrap: %s)", async (bootstrap) => {
+    fakeAPI({ "/api/v1/auth/state": { ...CONNECTED_STATE, bootstrap } });
+    renderRegister();
+    expect(await screen.findByText("login page")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Email")).not.toBeInTheDocument();
   });
 });

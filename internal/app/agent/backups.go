@@ -16,8 +16,9 @@ import (
 type Backups interface {
 	// Reload rereads the backups after a change to an app or a storage.
 	Reload()
-	// Forget drops a deleted app's bookkeeping.
-	Forget(appID string)
+	// Deleting stops an app's runs and starts no other until done is called,
+	// which drops the app's bookkeeping if the app is gone.
+	Deleting(appID string) (done func(gone bool))
 	// RunNow queues a manual run (it fails at once while the same backup is
 	// queued or running); its outcome arrives when the
 	// run ends.
@@ -38,7 +39,7 @@ var errNoBackups = errors.New("backups are not available on this agent")
 type noBackups struct{}
 
 func (noBackups) Reload()                                     {}
-func (noBackups) Forget(string)                               {}
+func (noBackups) Deleting(string) func(bool)                  { return func(bool) {} }
 func (noBackups) RunNow(string, string) <-chan backup.Outcome { return unavailable() }
 func (noBackups) Restore(string, string, string) <-chan backup.Outcome {
 	return unavailable()
@@ -81,8 +82,15 @@ func (d *Dispatcher) runBackup(ctx context.Context, in command.RunBackupRequest)
 }
 
 // restoreBackup waits for a restore request (backup.restore is a detached
-// command), bounded like runBackup.
+// command), bounded like runBackup. The scheduler does not know who asked, so
+// what the local UI may not restore is refused here.
 func (d *Dispatcher) restoreBackup(ctx context.Context, in command.RestoreBackupRequest) (command.RestoreBackupResponse, error) {
+	if command.IsLocalOrigin(ctx) {
+		d.log.Info("app control from the local UI", "app_id", in.AppID, "backup", in.Backup, "point", in.Point, "action", "restore", "origin", "local")
+		if err := d.orch.CheckLocalRestore(ctx, in.AppID, in.Backup); err != nil {
+			return command.RestoreBackupResponse{AppID: in.AppID, Backup: in.Backup}, err
+		}
+	}
 	return awaitOutcome(ctx, d.runWait, d.backups.Restore(in.AppID, in.Backup, in.Point),
 		func(o backup.Outcome) command.RestoreBackupResponse { return o.Restore },
 		command.RestoreBackupResponse{AppID: in.AppID, Backup: in.Backup, RestoredPoint: in.Point})

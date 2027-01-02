@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useTemplatesApi } from "@/hooks/use-templates-api";
+import { useInstance } from "@/lib/instance";
 import type { InstanceView, TemplateView } from "@/lib/templates";
 
 export type AppInstance = {
@@ -22,12 +23,14 @@ type Looked = { key: string; instance: InstanceView | null; current: TemplateVie
 // list's template_id says one does): two reads, only for such an app. The
 // page stays mounted when the user moves from app to app, so a result is
 // kept with the app it was read for, and a read that is no longer current
-// is dropped.
+// is dropped. A connected server's local UI reads nothing: the instance is
+// the cloud's, and the app list's template_id is all there is to know.
 export function useAppInstance(app: { id: string; serverId: string; templateId?: string } | undefined): AppInstance {
   const api = useTemplatesApi();
+  const { connected } = useInstance();
   const id = app?.id;
   const serverId = app?.serverId;
-  const templateId = app?.templateId;
+  const templateId = connected ? undefined : app?.templateId;
   const key = id && serverId && templateId ? `${serverId}/${id}/${templateId}` : "";
   const [looked, setLooked] = useState<Looked | null>(null);
   const [reading, setReading] = useState(false);

@@ -11,6 +11,7 @@ import { SidebarContext, useSidebar, type SidebarContextProps } from "@/componen
 import { CommandPaletteProvider } from "@/context/palette-context";
 import { useCommandPalette } from "@/context/use-palette";
 import { stubViewport } from "@/test/media";
+import { connectInstance } from "@/test/instance";
 
 const ALPHA = { id: "s1", organizationId: "o", name: "Alpha", createdAt: "", lastSeenAt: null, capabilities: {} };
 let activeServerId: string | null = "s1";
@@ -270,5 +271,12 @@ describe("AppSidebar", () => {
     renderAt("/server/s1", true);
     await userEvent.setup().click(screen.getByRole("link", { name: "Templates" }));
     expect(setOpenMobile).toHaveBeenCalledWith(false);
+  });
+
+  it("has no Inbox and no Templates on a connected server", () => {
+    connectInstance();
+    renderAt("/server/s1");
+    expect(screen.getByRole("link", { name: "Runs" })).toBeInTheDocument();
+    for (const name of ["Inbox", "Templates"]) expect(screen.queryByRole("link", { name })).not.toBeInTheDocument();
   });
 });

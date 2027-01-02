@@ -84,6 +84,8 @@ chmod +x "$root/stubs/docker"
 out_reenroll="$(PATH="$root/stubs:$PATH" WF_INSTALL_ROOT="$root" bash "$SCRIPT" --dry-run --reenroll 2>&1)" || fail "--reenroll dry-run exits 0" "exit $?"
 assert_contains "reenroll dry-run: old enrollment set aside" "$out_reenroll" "set aside as *.old-<timestamp>"
 assert_contains "reenroll dry-run: the key stays" "$out_reenroll" "agent.key stays"
+assert_contains "reenroll dry-run: says the recovery keys go" "$out_reenroll" "recovery keys"
+assert_contains "reenroll dry-run: says the local UI's database goes" "$out_reenroll" "console.sqlite"
 assert_not_contains "reenroll dry-run: no new key" "$out_reenroll" "--data-dir ${root}/var/lib/winterflow --new-key"
 out_newkey="$(PATH="$root/stubs:$PATH" WF_INSTALL_ROOT="$root" bash "$SCRIPT" --dry-run --reenroll --new-key 2>&1)" || fail "--reenroll --new-key dry-run exits 0" "exit $?"
 assert_contains "new-key dry-run: passed on" "$out_newkey" "--data-dir ${root}/var/lib/winterflow --new-key --yes"
@@ -273,11 +275,14 @@ STUB
     certs="$r2/var/lib/winterflow/certs"
     echo old-crt > "$certs/agent.crt"; echo old-key > "$certs/agent.key"; echo old-ca > "$certs/ca.crt"
     echo '{"host":"old-hub","port":"443"}' > "$r2/var/lib/winterflow/hub.json"
+    for f in recovery-keys.json console.sqlite console.sqlite-wal winterflow.sqlite; do echo old > "$r2/var/lib/winterflow/$f"; done
     echo 'abc123 {"dev.winterflow.tunnel":"tunnel-1"}' > "$r2/connector"
     assert_not_contains "first install: the connector is left alone" "$(cat "$r2/calls")" "container inspect"
     run_install "$r2" 0 "${good/srv-1/srv-2}" --reenroll
     [ "$RUN_STATUS" -eq 0 ] && pass "reenroll: installer succeeds" || fail "reenroll: installer succeeds" "status $RUN_STATUS: $RUN_OUT"
     assert_contains "reenroll: a new code is shown" "$RUN_OUT" "CODE: ABC123"
+    left="$(cd "$r2/var/lib/winterflow" && ls -d recovery-keys.json console.sqlite* winterflow.sqlite 2>/dev/null)"
+    [ "$left" = winterflow.sqlite ] && pass "reenroll: the old recovery keys and local UI index are gone" || fail "reenroll: the old recovery keys and local UI index are gone" "$left"
     calls2="$(cat "$r2/calls")"
     first="$(grep -m1 -E 'disable --now winterflow|restart winterflow' <<<"$calls2")"
     [ "$first" = "systemctl disable --now winterflow-agent" ] && pass "reenroll: unit stopped before enrolling" || fail "reenroll: unit stopped before enrolling" "$calls2"
@@ -308,6 +313,22 @@ STUB
     set -- "$r2/etc/winterflow/agent.env".old-*
     assert_contains "reenroll: old env lines kept aside" "$(cat "$1" 2>/dev/null)" "AGENT_ID=srv-1"
     [ "$(stat -c %a "$1" 2>/dev/null)" = 600 ] && pass "reenroll: env backup is 0600" || fail "reenroll: env backup is 0600" "$(stat -c %a "$1" 2>/dev/null)"
+
+    assert_contains "reenroll: says the recovery keys go" "$RUN_OUT" "recovery keys"
+
+    # The certificate is gone, so it enrolls without --reenroll. Whatever
+    # release does it, the agent is stopped and the old keys go first.
+    r="$(mktemp -d)"
+    run_install "$r" 0 "$good"
+    d="$r/var/lib/winterflow"
+    rm "$d/certs/agent.crt"
+    for f in recovery-keys.json console.sqlite console.sqlite-wal winterflow.sqlite; do echo old > "$d/$f"; done
+    run_install "$r" 2 "$good"
+    left="$(cd "$d" && ls -d recovery-keys.json console.sqlite* winterflow.sqlite 2>/dev/null)"
+    [ "$left" = winterflow.sqlite ] && pass "no certificate: the old recovery keys and local UI index are gone" || fail "no certificate: the old recovery keys and local UI index are gone" "$left"
+    first="$(grep -m1 -E 'disable --now winterflow|agent enroll --url' "$r/calls")"
+    [ "$first" = "systemctl disable --now winterflow-agent" ] && pass "no certificate: unit stopped before enrolling" || fail "no certificate: unit stopped before enrolling" "$(cat "$r/calls")"
+    rm -rf "$r"
 
     # --reenroll --new-key: enroll makes the new key and keeps the old one.
     # It has no terminal to ask on, so the installer asks, or needs --yes.

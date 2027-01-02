@@ -96,6 +96,11 @@ const (
 	// Run or remove the server's Cloudflare tunnel connector.
 	TypeTunnelSet Type = "tunnel.set"
 
+	// Recovery keys of a server connected to Winterflow cloud.
+	TypeRecoveryList   Type = "recovery.list"
+	TypeRecoveryCreate Type = "recovery.create"
+	TypeRecoveryDelete Type = "recovery.delete"
+
 	// Agent self-management.
 	TypeAgentUpdate Type = "agent.update"
 )
@@ -122,22 +127,29 @@ func (t Type) Detached() bool {
 // reads can block on a hung process, app.exec (resolves the container and
 // starts the process, bounded at 30 s), exec.stop (a helper container),
 // exec.history (reads every app's records), settings.save (applies the
-// settings, which can reload the ingress) and tunnel.set (pulls an image and
-// starts the connector). The gRPC agent runs every request on its own
-// goroutine already.
+// settings, which can reload the ingress), tunnel.set (pulls an image and
+// starts the connector) and the recovery commands (wait up to 5 s for the key
+// file's lock, which the command line takes too). The gRPC agent runs every
+// request on its own goroutine already.
 func (t Type) OffBridge() bool {
 	return t.Detached() || t == TypeProcessList || t == TypeAppExec || t == TypeExecStop || t == TypeExecHistory ||
-		t == TypeSettingsSave || t == TypeTunnelSet
+		t == TypeSettingsSave || t == TypeTunnelSet || t == TypeRecoveryList || t == TypeRecoveryCreate || t == TypeRecoveryDelete
 }
 
 // OutlivesStream reports whether the gRPC agent runs a command on its own
 // lifetime rather than the stream it arrived on, replying on whichever
 // stream is current when it is done: the detached ones, plus app.exec and
 // exec.stop, which the registry bounds itself and which a hub drain or a
-// stream recycle must not cut midway (a stop takes up to minutes), and
-// settings.save and tunnel.set, whose write and apply must not stop halfway.
+// stream recycle must not cut midway (a stop takes up to minutes),
+// settings.save and tunnel.set, whose write and apply must not stop halfway,
+// and app.delete, which would keep an app whose containers, and volumes, may be
+// gone already.
+// recovery.create and recovery.delete can't be cut, but their answer must not
+// be lost: the user has to know whether the key they were shown works, and
+// whether a deleted one is gone.
 func (t Type) OutlivesStream() bool {
-	return t.Detached() || t == TypeAppExec || t == TypeExecStop || t == TypeSettingsSave || t == TypeTunnelSet
+	return t.Detached() || t == TypeAppExec || t == TypeExecStop || t == TypeSettingsSave || t == TypeTunnelSet ||
+		t == TypeAppDelete || t == TypeRecoveryCreate || t == TypeRecoveryDelete
 }
 
 // ContentTypeJSON is the envelope content type used for every command payload.

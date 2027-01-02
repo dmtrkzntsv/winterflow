@@ -13,6 +13,7 @@ import (
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/infra/transport/bus"
+	"winterflow/pkg/guard"
 	"winterflow/pkg/logger"
 )
 
@@ -45,6 +46,7 @@ type UseCase struct {
 	lists port.ServerLists
 	// readRunWait bounds ReadRun's wait for the agent.
 	readRunWait time.Duration
+	background  context.Context
 	log         *logger.Logger
 }
 
@@ -85,7 +87,10 @@ type Deps struct {
 	Lists port.ServerLists
 	// ReadRunWait bounds ReadRun's wait for exec.get's answer (0: 15 s).
 	ReadRunWait time.Duration
-	Log         *logger.Logger
+	// Background is what the usecase's own goroutines are guarded under
+	// (pkg/guard; nil: nothing). Its end does not stop them.
+	Background context.Context
+	Log        *logger.Logger
 }
 
 func NewUseCase(d *Deps) *UseCase {
@@ -103,6 +108,7 @@ func NewUseCase(d *Deps) *UseCase {
 		tunnels:        d.Tunnels,
 		lists:          d.Lists,
 		readRunWait:    cmp.Or(d.ReadRunWait, readRunWait),
+		background:     cmp.Or(d.Background, context.Background()),
 		log:            d.Log,
 	}
 }
@@ -227,7 +233,7 @@ func (uc *UseCase) DeleteAppObserved(ctx context.Context, userID, serverID, appI
 			}
 			if err := uc.deleteRows(serverID, appID); err != nil {
 				uc.log.Warn("DeleteApp: remove rows; trying again", "error", err, "app_id", appID)
-				go uc.retryDelete(serverID, appID)
+				guard.Go(uc.background, func() { uc.retryDelete(serverID, appID) })
 			}
 			if uc.instances != nil {
 				if err := uc.instances.RetireForApp(context.Background(), serverID, appID); err != nil {

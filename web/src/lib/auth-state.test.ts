@@ -34,6 +34,7 @@ describe("fetchAuthState", () => {
       },
     });
     expect(await fetchAuthState()).toEqual({
+      recovery: null,
       bootstrap: true,
       registrationEnabled: true,
       oauthServer: true,
@@ -47,6 +48,7 @@ describe("fetchAuthState", () => {
   it("reads a missing field as false or empty", async () => {
     fakeAPI({ "/api/v1/auth/state": {} });
     expect(await fetchAuthState()).toEqual({
+      recovery: null,
       bootstrap: false,
       registrationEnabled: false,
       oauthServer: false,

@@ -15,6 +15,7 @@ import { useApps } from "@/context/use-apps";
 import { useTemplatesApi } from "@/hooks/use-templates-api";
 import { changedDetails, detailsOf, saveAppDetails, type AppDetailsInput } from "@/lib/app-details-save";
 import { DEFAULT_APP_COLOR, suggestAppLook } from "@/lib/app-look";
+import { APP_LIMITS, useInstance } from "@/lib/instance";
 import { isStaleApp } from "@/lib/app-saves";
 import { isManagedByTemplate } from "@/lib/templates";
 import { cn } from "@/lib/utils";
@@ -300,7 +301,8 @@ function TemplateSection({
 
 // AppSettingsTab is the app page's Settings tab: General (name, icon,
 // colour, description), Template (Save as / Detach) and the Danger zone
-// (Delete, through the page's one Delete dialog).
+// (Delete, through the page's one Delete dialog). On a connected server a
+// sentence stands for what only the cloud changes.
 export function AppSettingsTab({
   app,
   ownership,
@@ -318,28 +320,37 @@ export function AppSettingsTab({
   savingTemplate: boolean;
   onDelete: () => void;
 }) {
+  const { connected, appLimit } = useInstance();
+  const limit = appLimit(app);
+  if (limit === "template") return <p className="text-sm text-muted-foreground">{APP_LIMITS.template}</p>;
   return (
     <div className="max-w-3xl space-y-10">
       <GeneralSection app={app} ownership={ownership} running={running} />
-      <TemplateSection
-        ownership={ownership}
-        onDetached={onDetached}
-        onSaveAsTemplate={onSaveAsTemplate}
-        savingTemplate={savingTemplate}
-      />
+      {connected ? null : (
+        <TemplateSection
+          ownership={ownership}
+          onDetached={onDetached}
+          onSaveAsTemplate={onSaveAsTemplate}
+          savingTemplate={savingTemplate}
+        />
+      )}
       <Section title="Danger zone">
-        <ActionCard
-          className="border-destructive/30"
-          text="Stops the containers and removes the deployment and its history. Volumes and backups are kept unless you choose otherwise."
-        >
-          <Button
-            variant="outline"
-            className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive max-sm:h-10"
-            onClick={onDelete}
+        {limit ? (
+          <p className={cn(CARD, "text-sm text-muted-foreground")}>{APP_LIMITS[limit]}</p>
+        ) : (
+          <ActionCard
+            className="border-destructive/30"
+            text="Stops the containers and removes the deployment and its history. Volumes and backups are kept unless you choose otherwise."
           >
-            <Trash2 className="size-4" aria-hidden /> Delete app…
-          </Button>
-        </ActionCard>
+            <Button
+              variant="outline"
+              className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive max-sm:h-10"
+              onClick={onDelete}
+            >
+              <Trash2 className="size-4" aria-hidden /> Delete app…
+            </Button>
+          </ActionCard>
+        )}
       </Section>
     </div>
   );

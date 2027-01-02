@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"winterflow/internal/app/web/spa"
+	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
 	appuc "winterflow/internal/domain/usecase/app"
 	webdist "winterflow/web"
@@ -16,6 +17,7 @@ import (
 	hauth "winterflow/internal/app/web/handler/auth"
 	hauthserver "winterflow/internal/app/web/handler/authserver"
 	hcloudflare "winterflow/internal/app/web/handler/cloudflare"
+	"winterflow/internal/app/web/handler/cloudstate"
 	hdocker "winterflow/internal/app/web/handler/docker"
 	henroll "winterflow/internal/app/web/handler/enroll"
 	hhubjoin "winterflow/internal/app/web/handler/hubjoin"
@@ -23,6 +25,7 @@ import (
 	"winterflow/internal/app/web/handler/notification"
 	hoauthlogin "winterflow/internal/app/web/handler/oauthlogin"
 	horg "winterflow/internal/app/web/handler/org"
+	hrecovery "winterflow/internal/app/web/handler/recovery"
 	hrollouts "winterflow/internal/app/web/handler/rollouts"
 	hsecretreq "winterflow/internal/app/web/handler/secretreq"
 	"winterflow/internal/app/web/handler/server"
@@ -39,17 +42,13 @@ import (
 	"winterflow/internal/infra/bootstrap"
 )
 
-func (s *Server) registerRoutes() {
+// newGuards builds the rate limiters, one set per server.
+func newGuards() api.Guards {
 	// Login and register are the API's only password-priced requests —
 	// throttle them per client IP so credential floods answer 429 instead of
 	// burning CPU. One limiter is shared by both.
 	authLimiter := ratelimit.New(5, 10)
 
-	// authMW resolves Bearer, Basic (token as password) or the session
-	// cookie; OAuth tokens are refused here (they are for /mcp only).
-	authMW := authn.Middleware(s.Deps.Authn, authn.Options{})
-	// No role guard: every org member may do everything; server-addressed
-	// handlers still check the caller's org owns the server.
 	enrollLimiter := ratelimit.New(5, 30)
 	// Starting an enrollment stores a row: about 3 a minute per IP, burst 5.
 	enrollStartLimiter := ratelimit.New(0.05, 5)
@@ -60,7 +59,7 @@ func (s *Server) registerRoutes() {
 	// provider share its egress IPs. 10 calls a second, burst 30. The
 	// secret link page's routes share it (per user, too).
 	mcpUserLimiter := userlimit.New(10, 30)
-	guards := api.Guards{AuthLimit: authLimiter.Middleware, EnrollLimit: enrollLimiter.Middleware,
+	return api.Guards{AuthLimit: authLimiter.Middleware, EnrollLimit: enrollLimiter.Middleware,
 		EnrollStartLimit: enrollStartLimiter.Middleware,
 		// The OAuth endpoints' clients read JSON errors cross-origin, so
 		// their limiters answer in that format (the token endpoint shares
@@ -68,7 +67,15 @@ func (s *Server) registerRoutes() {
 		OAuthRegisterLimit: oauthRegisterLimiter.MiddlewareWith(hauthserver.TooManyRegistrations),
 		OAuthTokenLimit:    authLimiter.MiddlewareWith(hauthserver.TooManyTokenRequests),
 		UserLimit:          mcpUserLimiter.Middleware}
-	routes := routeTable(s.Deps, guards)
+}
+
+func (s *Server) registerRoutes() {
+	// authMW resolves Bearer, Basic (token as password) or the session
+	// cookie; OAuth tokens are refused here (they are for /mcp only).
+	authMW := authn.Middleware(s.Deps.Authn, authn.Options{})
+	// No role guard: every org member may do everything; server-addressed
+	// handlers still check the caller's org owns the server.
+	routes := routeTable(s.Deps, newGuards())
 	if s.Deps.Enrollment == nil {
 		// Standalone: agents do not enroll by code and there are no hubs to
 		// join or move between; the routes answer 404.
@@ -82,8 +89,15 @@ func (s *Server) registerRoutes() {
 	if s.Deps.AgentHub == nil {
 		routes = slices.DeleteFunc(routes, func(rt api.Route) bool { return rt.Path == hagenthub.HubPath })
 	}
+	// Only a connected server's local UI is signed in to with a recovery key,
+	// and only there is a connection to tell of.
+	routes = slices.DeleteFunc(routes, func(rt api.Route) bool { return rt.Path == hrecovery.Path || rt.Path == cloudstate.Path })
 	api.Register(s.Router, routes, authMW)
+	s.serveUI()
+}
 
+// serveUI answers what is no API route.
+func (s *Server) serveUI() {
 	// Serve the embedded SPA for everything the API doesn't claim (history-mode
 	// fallback). A source build without `make web-build` embeds only the
 	// committed placeholder; the server then stays API-only.
@@ -124,13 +138,44 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 	if d.SignIns != nil {
 		signIns, providers = d.SignIns, d.SignIns
 	}
+	// Whoever signs in at a connected server's local UI does it with a key.
+	var (
+		recoverySessions hrecovery.Sessions
+		recoveryState    func() hauth.RecoveryState
+		afterSignOut     func(context.Context)
+		cloudState       func() model.CloudState
+		reconnected      func() bool
+		makeKey          string
+	)
+	if c := d.Console; c != nil {
+		recoverySessions, cloudState, reconnected, makeKey = c.Sessions, c.CloudState, c.Reconnected, c.Command
+		recoveryState = func() hauth.RecoveryState {
+			// When the keys can't be read, signing in says so. So it does when
+			// the server was connected again: it may have keys that work once
+			// it is restarted.
+			usable, err := c.Keys.Usable()
+			return hauth.RecoveryState{UsableKeys: usable || err != nil || c.Reconnected(), ServerName: c.Name, Command: c.Command}
+		}
+		// A used key stays listed until its sessions have ended. This only
+		// saves the wait for the hourly job.
+		afterSignOut = func(ctx context.Context) {
+			if err := c.Sessions.Forget(ctx); err != nil {
+				d.Log.Warn("the recovery keys could not be cleaned up after a sign-out", "error", err)
+			}
+		}
+	}
+	recoveryAPI := hrecovery.NewHandler(&hrecovery.Deps{Logger: d.Log, Cfg: d.Cfg, Sessions: recoverySessions, Reconnected: reconnected, Command: makeKey})
 	authAPI := hauth.NewHandler(&hauth.Deps{
 		Logger: d.Log, Cfg: d.Cfg, Users: d.UserService, Sessions: d.Authn, AfterSignIn: afterSignIn,
+		AfterSignOut: afterSignOut, Recovery: recoveryState,
 		Providers: providers, OAuthServer: d.AuthServer.Enabled(),
 	})
 	authServerAPI := hauthserver.NewHandler(&hauthserver.Deps{Logger: d.Log, Server: d.AuthServer})
 	var sessionAuth authn.Authenticator
-	if d.Authn != nil {
+	switch {
+	case d.Console != nil:
+		sessionAuth = d.Console.Sessions
+	case d.Authn != nil:
 		sessionAuth = d.Authn
 	}
 	oauthLoginAPI := hoauthlogin.NewHandler(&hoauthlogin.Deps{
@@ -171,9 +216,11 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		Instances:               d.TemplateRepository,
 		Features:                features,
 		Users:                   credentials,
+		LocalUI:                 d.Console != nil,
 		CommandRuns:             history,
 		Lists:                   d.ServerLists,
 		Tunnels:                 d.TunnelClaims(),
+		Background:              d.Background,
 	})
 	dockerAPI := hdocker.NewHandler(&hdocker.Deps{
 		Logger:            d.Log,
@@ -204,6 +251,14 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		locator = d.AgentHub
 	}
 	agentHubAPI := hagenthub.NewHandler(&hagenthub.Deps{Logger: d.Log, Locator: locator})
+	agentUC := appuc.NewUseCase(&appuc.Deps{
+		CommandDispatcher: d.CommandDispatcher, ServerSettings: d.ServerSettingsRepository,
+		Features: features, Log: d.Log,
+	})
+	var identities server.Identities
+	if d.SignIns != nil {
+		identities = d.SignIns
+	}
 	serversAPI := server.NewHandler(&server.Deps{
 		Logger:           d.Log,
 		ServerRepository: d.ServerRepository,
@@ -213,10 +268,9 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		Revoker:          revoker,
 		Cfg:              d.Cfg,
 		Enrollment:       claimer,
-		Settings: appuc.NewUseCase(&appuc.Deps{
-			CommandDispatcher: d.CommandDispatcher, ServerSettings: d.ServerSettingsRepository,
-			Features: features, Log: d.Log,
-		}),
+		Settings:         agentUC,
+		RecoveryKeys:     agentUC,
+		Identities:       identities,
 	})
 	monitoringAPI := monitoring.NewHandler(&monitoring.Deps{
 		Logger:      d.Log,
@@ -263,6 +317,10 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 	if d.Rollouts != nil {
 		reloads, upgrades, rollouts = d.Rollouts, d.Rollouts, d.Rollouts
 	}
+	var snapshot func() (svuc.Snapshot, error)
+	if d.Console != nil {
+		snapshot = d.Console.Vars
+	}
 	sharedVarsAPI := hsharedvars.NewHandler(&hsharedvars.Deps{
 		Logger:              d.Log,
 		Repo:                d.SharedVariableRepository,
@@ -272,6 +330,7 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		NotificationManager: d.NotificationManager,
 		StatusCache:         d.StatusCache,
 		Reloads:             reloads,
+		Snapshot:            snapshot,
 	})
 
 	templatesAPI := htemplates.NewHandler(&htemplates.Deps{
@@ -328,6 +387,8 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		hubJoinAPI.Routes(g),
 		agentHubAPI.Routes(g),
 		authAPI.Routes(g),
+		recoveryAPI.Routes(g),
+		cloudstate.NewHandler(cloudState).Routes(g),
 		oauthLoginAPI.Routes(g),
 		authServerAPI.Routes(g),
 		notificationAPI.Routes(g),

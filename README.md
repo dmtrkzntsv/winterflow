@@ -98,6 +98,8 @@ Upgrading from a release that used JWT sign-in? See [docs/upgrading-auth.md](doc
 Upgrading from a release that read backup, monitoring, app port or ingress
 options from the env file? See [docs/upgrading-settings.md](docs/upgrading-settings.md).
 To connect Claude or Codex over MCP, see [docs/mcp-setup.md](docs/mcp-setup.md).
+To manage a server connected to Winterflow cloud when the cloud can't be
+reached, see [docs/local-control.md](docs/local-control.md).
 
 ## Uninstall
 

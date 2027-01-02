@@ -238,17 +238,17 @@ func TestSourceFollowsAChangedAddress(t *testing.T) {
 	at("changed address", second, "two\n")
 	third := commitTwo("marker.txt", "three\n")
 	commitOne("marker.txt", "one again\n")
-	if changed, _, err := r.refreshSourceWithoutDeploy("git-app"); err != nil || !changed {
+	if changed, _, err := r.refreshSourceWithoutDeploy("git-app", false); err != nil || !changed {
 		t.Fatalf("poll: %v, %v", changed, err)
 	}
 	at("poll", third, "three\n")
 
 	// Back to the earlier repository, and forward again.
-	if _, err := r.rollbackWithoutDeploy("git-app", h1); err != nil {
+	if _, err := r.rollbackWithoutDeploy("git-app", h1, false); err != nil {
 		t.Fatal(err)
 	}
 	at("rollback", first, "one\n")
-	if _, err := r.rollbackWithoutDeploy("git-app", h2); err != nil {
+	if _, err := r.rollbackWithoutDeploy("git-app", h2, false); err != nil {
 		t.Fatal(err)
 	}
 	at("rollback to the second", second, "two\n")
@@ -258,7 +258,7 @@ func TestSourceFollowsAChangedAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = os.Rename(one+"-away", one) }()
-	if _, err := r.rollbackWithoutDeploy("git-app", h1); err != nil {
+	if _, err := r.rollbackWithoutDeploy("git-app", h1, false); err != nil {
 		t.Fatal(err)
 	}
 	at("rollback without the earlier repository", first, "one\n")

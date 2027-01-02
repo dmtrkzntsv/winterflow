@@ -19,6 +19,7 @@ import {
   type Rule,
   type TargetKind,
 } from "@/lib/alerts";
+import { useInstance } from "@/lib/instance";
 import { settingsPath } from "@/lib/routes";
 import type { StatusInfo } from "@/lib/status";
 import { cn } from "@/lib/utils";
@@ -47,9 +48,12 @@ function ruleName(r: Rule): string {
 // server's Monitoring charts and an app's Metrics tab (spec §5). Opened, it
 // lists every org rule of the target's kind with its effective setting here,
 // adjustable per target (overrides). The rules are read only once it is
-// opened: a collapsed section costs nothing.
+// opened: a collapsed section costs nothing. A connected server has no rules:
+// they are the cloud's.
 export function TargetAlertsCard({ serverId, appId = "", targetLabel, defaultOpen = false }: Props) {
+  const { connected } = useInstance();
   const kind: TargetKind = appId ? "app" : "server";
+  if (connected) return null;
   return (
     <section aria-label="Alert rules" className="relative">
       <Link

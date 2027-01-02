@@ -45,6 +45,17 @@ func PeerIsLoopback(r *http.Request) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// ForwardedHTTPS reports whether the local proxy says that the client reached it
+// over https. The last X-Forwarded-Proto entry is the one it wrote.
+func ForwardedHTTPS(r *http.Request) bool {
+	vals := r.Header.Values("X-Forwarded-Proto")
+	if len(vals) == 0 || !PeerIsLoopback(r) {
+		return false
+	}
+	last := vals[len(vals)-1]
+	return strings.EqualFold(strings.TrimSpace(last[strings.LastIndex(last, ",")+1:]), "https")
+}
+
 // forwarded returns the last X-Forwarded-For entry (the one the local proxy
 // wrote) when it is a valid IP address.
 func forwarded(r *http.Request) string {

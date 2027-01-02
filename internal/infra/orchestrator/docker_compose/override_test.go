@@ -289,7 +289,7 @@ func TestOverrideFileFollowsEveryCommit(t *testing.T) {
 		t.Fatalf("draft override:\n%s", got)
 	}
 
-	if _, err := r.rollbackWithoutDeploy("app-1", v1); err != nil {
+	if _, err := r.rollbackWithoutDeploy("app-1", v1, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := overrideOf(t, r, "app-1"); !strings.Contains(got, "  app:\n") || strings.Contains(got, "  web:\n") {
@@ -345,7 +345,7 @@ func TestSourceUpdateRefreshesTheOverrideFile(t *testing.T) {
 		t.Fatalf("override:\n%s", got)
 	}
 	commit("compose.yml", "services:\n  web: { image: nginx }\nx-winterflow:\n  expose: [{ container: web, port: 80 }]\n")
-	if changed, _, err := r.refreshSourceWithoutDeploy("git-app"); err != nil || !changed {
+	if changed, _, err := r.refreshSourceWithoutDeploy("git-app", false); err != nil || !changed {
 		t.Fatalf("refresh = %v %v", changed, err)
 	}
 	if got := overrideOf(t, r, "git-app"); strings.Contains(got, "  app:\n") || !strings.Contains(got, "  web:\n") {

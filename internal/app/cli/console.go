@@ -1,0 +1,415 @@
+package cli
+
+import (
+	"cmp"
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/http"
+	"runtime/debug"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	appagent "winterflow/internal/app/agent"
+	agentruntime "winterflow/internal/app/agent/runtime"
+	"winterflow/internal/app/web"
+	"winterflow/internal/domain/command"
+	"winterflow/internal/domain/model"
+	"winterflow/internal/domain/usecase/sharedvars"
+	"winterflow/internal/infra/bootstrap"
+	"winterflow/internal/infra/transport/bus"
+	"winterflow/internal/infra/transport/grpc/proto"
+	membus "winterflow/internal/infra/transport/mem/bus"
+	"winterflow/pkg/cert"
+	"winterflow/pkg/config"
+	"winterflow/pkg/guard"
+	"winterflow/pkg/logger"
+)
+
+const (
+	// consoleSource owns the local UI's problems on the agent's board.
+	consoleSource      = "console"
+	problemConsole     = "console.running"
+	problemConsoleCert = "console.certificate"
+	problemConsolePort = "console.port"
+	// fileSection is where the settings pages show what the environment does.
+	fileSection = "file"
+
+	consoleRetry    = 5 * time.Second
+	consoleRetryMax = 10 * time.Minute
+	// consoleSteady is how long the UI has to run before a failure is tried
+	// again quickly, and consoleBugSteady the same for a panic: longer than
+	// most of the core's own timers, so that a bug in one of them does not end
+	// the UI every few minutes for good.
+	consoleSteady    = time.Minute
+	consoleBugSteady = 2 * time.Hour
+	// consoleStop bounds the requests' end, consoleClose the database's.
+	consoleStop  = 10 * time.Second
+	consoleClose = 3 * time.Second
+)
+
+// console is the local UI of a server connected to Winterflow cloud, beside its
+// agent. Nothing that goes wrong with it ends the agent: it is a problem on the
+// board and is tried again. The API stays when only its listener broke. After a
+// panic it goes as a whole, since what was half done stays so, and the next
+// attempt makes a new one. The commands it sent to the agent go on.
+type console struct {
+	cfg *config.ServerConfig
+	rt  *agentruntime.Runtime
+	log *logger.Logger
+
+	retry, retryMax time.Duration
+	listen          func(network, address string) (net.Listener, error)
+	agent           appagent.CommandRunner // takes the commands
+	cloud           func() model.CloudState
+	command         string // makes a recovery key on this server
+
+	mu     sync.Mutex
+	api    *consoleAPI   // nil until it is wired; only run's goroutine sets it
+	on     bool          // it is listening
+	holder *cert.Console // nil without TLS, or before there is a certificate
+}
+
+// consoleAPI is the wired API. Everything of it runs under ctx, which ends with
+// errConsoleBug as its cause when a part of it panics.
+type consoleAPI struct {
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+	deps   *bootstrap.Deps
+	srv    *http.Server
+	bus    bus.Bus // its own: the next API gets a new one
+	// serverID is this server's id in the API's database.
+	serverID string
+}
+
+func newConsole(cfg *config.ServerConfig, rt *agentruntime.Runtime, log *logger.Logger) *console {
+	return &console{cfg: cfg, rt: rt, log: log, retry: consoleRetry, retryMax: consoleRetryMax, listen: net.Listen, agent: rt.Dispatcher}
+}
+
+// event is the agent's EventSink for the local UI. While there is none the event
+// is dropped: a new one is told the state when it is wired.
+func (c *console) event(kind bus.EventKind, payload []byte) error {
+	c.mu.Lock()
+	if c.api == nil || c.api.ctx.Err() != nil {
+		c.mu.Unlock()
+		return nil
+	}
+	ctx, b, serverID := c.api.ctx, c.api.bus, c.api.serverID
+	c.mu.Unlock()
+	defer guard.Recover(ctx)
+	return b.Publish(ctx, c.cfg.GetBusEventsQueue(), bus.EventMessage{ServerID: serverID, Kind: kind, Payload: payload})
+}
+
+// start runs the local UI until ctx is done, unless WEB_PORT=0 switches it off,
+// and closes the channel it answers once it has ended.
+func (c *console) start(ctx context.Context) <-chan struct{} {
+	c.reportEnv()
+	c.rt.SetConsole(c.info)
+	done := make(chan struct{})
+	if c.cfg.GetWebPort().Port == 0 {
+		c.log.Info("WEB_PORT=0 switches the local UI off.")
+		close(done)
+		return done
+	}
+	go func() {
+		defer close(done)
+		c.run(ctx)
+	}()
+	return done
+}
+
+// reportEnv puts what is wrong with the web variables on the board, which logs
+// it too.
+func (c *console) reportEnv() {
+	warn := func(id, msg string) {
+		c.rt.Board.Set(consoleSource, command.Problem{ID: id, Section: fileSection, Severity: command.SeverityWarning, Message: msg})
+	}
+	for _, msg := range c.cfg.WebEnvWarnings() {
+		name, _, _ := strings.Cut(msg, " ") // each starts with its variable
+		warn("env."+name, msg)
+	}
+	if msg := c.cfg.GetWebPort().Problem; msg != "" {
+		warn(problemConsolePort, msg)
+	}
+}
+
+// info is what recovery.list says of the local UI.
+func (c *console) info() command.ConsoleInfo {
+	c.mu.Lock()
+	on, holder := c.on, c.holder
+	c.mu.Unlock()
+	if !on {
+		return command.ConsoleInfo{URLs: []string{}, Command: c.command}
+	}
+	out := command.ConsoleInfo{Enabled: true, URLs: consoleURLs(c.cfg), Command: c.command}
+	if holder != nil {
+		out.Fingerprint = holder.Fingerprint()
+	}
+	return out
+}
+
+func (c *console) setOn(on bool) {
+	c.mu.Lock()
+	c.on = on
+	c.mu.Unlock()
+}
+
+// errConsoleBug: a part of it panicked.
+var errConsoleBug = errors.New("The local UI isn't running because of an error in Winterflow. It is started again by itself. The log has the details.")
+
+// steady says whether an attempt that ended with err ran long enough to begin
+// again with the shortest wait.
+func steady(ran time.Duration, err error) bool {
+	if errors.Is(err, errConsoleBug) {
+		return ran >= consoleBugSteady
+	}
+	return ran >= consoleSteady
+}
+
+// onAgent runs the local UI's commands for as long as the agent runs, whatever
+// becomes of the UI meanwhile: one that is cut can leave an app half stopped. A
+// command that did not begin before the UI ended doesn't any more.
+type onAgent struct {
+	ctx   context.Context // the agent's
+	agent appagent.CommandRunner
+}
+
+func (o onAgent) Dispatch(ctx context.Context, req *proto.RequestEnvelope) *proto.ResponseEnvelope {
+	if ctx.Err() != nil {
+		return &proto.ResponseEnvelope{RequestId: req.GetRequestId(), Type: req.GetType(), Base: &proto.BaseResponse{
+			ResponseCode: proto.ResponseCode_RESPONSE_CODE_SERVER_ERROR, Detail: "The local UI ended before this command started."}}
+	}
+	return o.agent.Dispatch(o.ctx, req)
+}
+
+// bug logs a panic.
+func (c *console) bug(p any, stack []byte) {
+	c.log.Error("the local UI panicked", "panic", p, "stack", string(stack))
+}
+
+func (c *console) run(ctx context.Context) {
+	defer c.drop(nil)
+	wait := c.retry
+	for {
+		started := time.Now()
+		err := c.attempt(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		// The text stays the same between attempts, so it is logged once.
+		c.rt.Board.Set(consoleSource, command.Problem{
+			ID: problemConsole, Section: fileSection, Severity: command.SeverityError, Message: err.Error(),
+		})
+		if errors.Is(err, errConsoleBug) {
+			c.drop(err)
+		}
+		if steady(time.Since(started), err) {
+			wait = c.retry
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait = min(wait*2, c.retryMax)
+	}
+}
+
+// drop ends the API with every connection to it, and waits for its database to
+// be closed, for a while: the next one opens the same file.
+func (c *console) drop(cause error) {
+	if c.api == nil {
+		return
+	}
+	c.api.cancel(cause)
+	_ = c.api.srv.Close()
+	select {
+	case <-c.api.deps.Console.Closed:
+	case <-time.After(consoleClose):
+	}
+	c.mu.Lock()
+	c.api = nil
+	c.mu.Unlock()
+}
+
+// attempt gets the local UI running and answers once ctx is done or it can't
+// go on, with a text for people.
+func (c *console) attempt(ctx context.Context) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			c.bug(p, debug.Stack())
+			err = errConsoleBug
+		}
+	}()
+	serverID := appagent.ConnectedServerID(c.cfg)
+	if serverID == "" {
+		return errors.New("The local UI isn't running: this server's id is missing from its settings, from its certificate and from hub.json in the agent's data folder. Connect the server to Winterflow cloud again.")
+	}
+	if c.cfg.WebTLS() && c.holder == nil {
+		if err := c.loadCert(); err != nil {
+			return fmt.Errorf("The local UI isn't running: its certificate can't be used: %s", certText(err))
+		}
+	}
+	ln, err := c.listen("tcp", c.cfg.GetWebListenAddr())
+	if err != nil {
+		return errors.New(c.listenFailure(err))
+	}
+	defer ln.Close()
+	if c.api == nil {
+		if err := c.wire(ctx, serverID); errors.Is(err, errConsoleBug) {
+			return err
+		} else if err != nil {
+			return fmt.Errorf("The local UI isn't running: its database can't be used: %s If this stays, remove %s from the agent's data folder. Only local sign-ins and charts are lost.",
+				sentence(command.ExternalText(err.Error())), bootstrap.ConsoleDBFile)
+		}
+	}
+	return c.serve(ctx, ln)
+}
+
+// loadCert gets the certificate. Trouble with one that can still be served is
+// only a warning, now and later.
+func (c *console) loadCert() error {
+	var first error
+	loading := true
+	// Without a folder in the settings it is the one this runs in, as for the
+	// agent's certificate.
+	holder, err := cert.NewConsole(cmp.Or(c.cfg.GetHubCertDir(), "."), func(err error) {
+		if loading {
+			first = err
+			return
+		}
+		c.reportCert(err)
+	})
+	loading = false
+	if err != nil {
+		return err
+	}
+	c.reportCert(first)
+	c.mu.Lock()
+	c.holder = holder
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *console) reportCert(err error) {
+	if err == nil {
+		c.rt.Board.Clear(consoleSource, problemConsoleCert)
+		return
+	}
+	c.rt.Board.Set(consoleSource, command.Problem{ID: problemConsoleCert, Section: fileSection, Severity: command.SeverityWarning,
+		Message: "There is a problem with the local UI's certificate: " + certText(err)})
+}
+
+func certText(err error) string {
+	return sentence(command.ExternalText(strings.TrimPrefix(err.Error(), "local UI certificate: ")))
+}
+
+func sentence(s string) string { return strings.TrimSuffix(s, ".") + "." }
+
+// listenFailure does not quote the address: a misplaced line could put a
+// secret there.
+func (c *console) listenFailure(err error) string {
+	port := c.cfg.GetWebPort().Port
+	switch {
+	case errors.Is(err, syscall.EADDRINUSE):
+		return fmt.Sprintf("The local UI isn't running: port %d is already taken by another program. Free it, or set WEB_PORT to another one.", port)
+	case errors.Is(err, fs.ErrPermission):
+		return fmt.Sprintf("The local UI isn't running: it has no permission to use port %d. Set WEB_PORT to one above 1023.", port)
+	}
+	return "The local UI isn't running: it can't listen on the address in WEB_LISTEN_ADDR."
+}
+
+// wire builds the API, with a bridge that hands its commands to the agent. What
+// a failed or panicked attempt started ends with it, but for the commands that
+// the agent runs already. Their answers go to the old bus, where nobody listens.
+//
+// Whatever became of an API before it, the new one is told at once what the
+// agent can do and how everything is. Its subscriptions are there by then, and
+// the features come first: without them it would take the agent for an old one.
+func (c *console) wire(ctx context.Context, serverID string) (err error) {
+	agent := onAgent{ctx: ctx, agent: appagent.NewLocalRunner(c.agent)}
+	ctx, cancel := context.WithCancelCause(ctx)
+	ctx = guard.With(ctx, func(p any, stack []byte) {
+		c.bug(p, stack)
+		cancel(errConsoleBug)
+	})
+	done := false
+	defer func() {
+		if context.Cause(ctx) == errConsoleBug {
+			err = errConsoleBug
+		}
+		if !done {
+			cancel(nil)
+		}
+	}()
+	b := membus.NewBus(c.log)
+	if err := appagent.NewInProcessBridge(b, c.cfg, agent, c.log).Start(ctx); err != nil {
+		return err
+	}
+	deps, err := bootstrap.BootstrapConsole(ctx, bus.Bus(b), bootstrap.ConsoleInput{
+		Cfg: c.cfg, ServerID: serverID, Keys: c.rt.RecoveryKeys, CloudState: c.cloud, SameConnection: c.rt.SameConnection, Log: c.log, Command: c.command,
+		Vars: func() (sharedvars.Snapshot, error) {
+			in, err := c.rt.Orchestrator.SharedSnapshot()
+			return sharedvars.SnapshotOf(serverID, in), err
+		},
+	})
+	if err != nil {
+		return err
+	}
+	srv := web.NewConsoleServer(ctx, deps)
+	if c.holder != nil {
+		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: c.holder.GetCertificate}
+	}
+	if err := bootstrap.PublishCapabilities(ctx, b, c.cfg, serverID, c.rt); err != nil {
+		return err
+	}
+	done = true
+	c.mu.Lock()
+	c.api = &consoleAPI{ctx: ctx, cancel: cancel, deps: deps, srv: srv, bus: b, serverID: serverID}
+	c.mu.Unlock()
+	c.rt.Announce()
+	return nil
+}
+
+// serve answers on ln until ctx is done, then ends what is open.
+func (c *console) serve(ctx context.Context, ln net.Listener) error {
+	api := c.api
+	ln = web.LimitConsole(ln)
+	ended := make(chan error, 1)
+	var look <-chan time.Time
+	if c.holder != nil {
+		ticker := time.NewTicker(cert.ConsoleLook)
+		defer ticker.Stop()
+		look = ticker.C
+		guard.Go(api.ctx, func() { ended <- api.srv.ServeTLS(ln, "", "") })
+	} else {
+		guard.Go(api.ctx, func() { ended <- api.srv.Serve(ln) })
+	}
+	c.setOn(true)
+	defer c.setOn(false)
+	c.rt.Board.Clear(consoleSource, problemConsole)
+	c.log.Info("The local UI is running.", "addresses", consoleURLs(c.cfg))
+	for {
+		select {
+		case <-api.ctx.Done():
+			if ctx.Err() == nil { // a panic: run drops it
+				return context.Cause(api.ctx)
+			}
+			stop, cancel := context.WithTimeout(context.Background(), consoleStop)
+			defer cancel()
+			if api.srv.Shutdown(stop) != nil {
+				_ = api.srv.Close()
+			}
+			return ctx.Err()
+		case err := <-ended:
+			return fmt.Errorf("The local UI isn't running: it stopped answering: %s", sentence(command.ExternalText(err.Error())))
+		case <-look:
+			c.holder.Look()
+		}
+	}
+}

@@ -305,7 +305,16 @@ A stored report updates the claims of that server, in one transaction:
   of the app's claims it leaves out, but not of one made since it was sent (a
   later save's), and a rollback that of all of them, before the command is
   sent (`EndGrace`), so an unpublish needs only the first report without the
-  name;
+  name. A create that its agent refused, or that could not be sent, ends the
+  grace of its claims only when the API chose the app's id, since the next try
+  may then be another app, which the claims would keep off its own address. A
+  form chooses the id itself and sends the same one again, so its claims keep
+  their grace: an earlier try whose answer was lost may still need them. That
+  costs at most the 15 minutes during which another app can't take the name.
+  Known limits: when a create under an id the API chose fails late (a git
+  source), it can end the grace of a second save of that app, whose address
+  then needs **Publish**; a claim made in the same second as the save that
+  leaves it out keeps its grace;
 - an app that is not in the report: nothing changes, however long it lasts.
   Deleting the app through Winterflow marks its claims `removing` in the
   transaction that deletes its row; an app dropped after being missing for 30

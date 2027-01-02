@@ -8,6 +8,7 @@ import (
 	"winterflow/internal/infra/transport/codec"
 	"winterflow/internal/infra/transport/grpc/proto"
 	"winterflow/pkg/config"
+	"winterflow/pkg/guard"
 	"winterflow/pkg/logger"
 )
 
@@ -41,16 +42,19 @@ func NewInProcessBridge(b bus.Bus, cfg *config.ServerConfig, d CommandRunner, lo
 // Start subscribes to the request queue and processes commands until ctx is
 // done.
 func (br *InProcessBridge) Start(ctx context.Context) error {
-	bus.SubscribeJSON(ctx, br.bus, br.cfg.GetBusRequestQueue(), br.log, func(cmd bus.CommandMessage) {
+	err := bus.SubscribeJSON(ctx, br.bus, br.cfg.GetBusRequestQueue(), br.log, func(cmd bus.CommandMessage) {
 		// A detached command (backup.run) waits for work done elsewhere, and
 		// a process.list can wait on a hung /proc read: each gets its own
 		// goroutine so the pipeline keeps draining.
 		if command.Type(cmd.Type).OffBridge() {
-			go br.handle(ctx, cmd)
+			guard.Go(ctx, func() { br.handle(ctx, cmd) })
 			return
 		}
 		br.handle(ctx, cmd)
 	})
+	if err != nil {
+		return err
+	}
 	br.log.Info("in-process bridge started", "request_queue", br.cfg.GetBusRequestQueue())
 	return nil
 }

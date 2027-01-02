@@ -37,7 +37,17 @@ func enrollAgent(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%s has the certificate of a standalone Winterflow. Connect that server with: winterflow connect\n", cmd.CertDir)
 		return enroll.ExitError
 	}
-	return cmd.Run(stdout, stderr)
+	// What can't be read is no reason to keep quiet.
+	_, err = os.Lstat(filepath.Join(cmd.CertDir, cert.AgentCertFile))
+	before := !errors.Is(err, fs.ErrNotExist)
+	if hub, err := hasHubFile(cmd.DataDir); hub || err != nil {
+		before = true
+	}
+	code := cmd.Run(stdout, stderr)
+	if code == enroll.ExitOK && before {
+		fmt.Fprintln(stdout, "A Winterflow that is running keeps its earlier connection until you restart it.")
+	}
+	return code
 }
 
 // connect connects the server that one settings file describes: which server
@@ -69,6 +79,9 @@ func connect(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "%s in %s was left as it is. If this server was connected to %s, it has to say so.\n", apiURLName, s.path, cmd.URL)
 			lines = lines[:n-1]
 		}
+		if len(lines) == 0 { // nothing was left to do
+			return code
+		}
 	default:
 		return code
 	}
@@ -77,7 +90,7 @@ func connect(args []string, stdout, stderr io.Writer) int {
 			s.path, err, s.restart(), strings.Join(lines, "\n    "))
 		return enroll.ExitError
 	}
-	fmt.Fprintf(stdout, "%s says that this server is connected.\nNow %s. Until then, a Winterflow that was running before still serves its old web UI, where anybody who can reach it can register.\n", s.path, s.restart())
+	fmt.Fprintf(stdout, "%s says that this server is connected.\nNow %s. Until then, a Winterflow that was running before keeps its earlier connection, or else its old web UI, where anybody who can reach it can register.\n", s.path, s.restart())
 	return code
 }
 
@@ -222,21 +235,30 @@ func (s *settings) locations() (map[string]string, error) {
 		if value == "" {
 			return nil, fmt.Errorf("%s doesn't set %s, so which server it is about can't be told. Add a line %s=... with what the service uses, and run this again.", s.path, name, name)
 		}
-		if !readAlike(s.raw, name) {
-			return nil, fmt.Errorf("The service may read the line for %s in %s differently than this command (because of a $, \\, #, quote, colon or \"export\"). Write the line as %s='...', with the value in single quotes and nothing else, and run this again.", name, s.path, name)
+		if values[name], err = s.location(name, value, here); err != nil {
+			return nil, err
 		}
-		full, ok := fullPath(value, s.base)
-		if !ok {
-			return nil, fmt.Errorf("%s has a relative path for %s, and the folder it counts from isn't known or isn't there. Write the full path into the file and run this again.", s.path, name)
-		}
-		if set := os.Getenv(name); set != "" {
-			if set, ok := fullPath(set, here); !ok || !samePath(set, full) {
-				return nil, fmt.Errorf("%s is set to something else here than in %s. Unset it, or name the settings file of the server you mean with --env-file.", name, s.path)
-			}
-		}
-		values[name] = full
 	}
 	return values, nil
+}
+
+// location is the full path of one location, which the service has as value,
+// from the file or as its default. here is the folder this runs in.
+func (s *settings) location(name, value, here string) (string, error) {
+	// A line that only one of the two reads is as bad as one they read apart.
+	if !readAlike(s.raw, name) && (s.env[name] != "" || len(settingLines(s.raw, name)) > 0) {
+		return "", fmt.Errorf("The service may read the line for %s in %s differently than this command (because of a $, \\, #, quote, colon or \"export\"). Write the line as %s='...', with the value in single quotes and nothing else, and run this again.", name, s.path, name)
+	}
+	full, ok := fullPath(value, s.base)
+	if !ok && value != "" {
+		return "", fmt.Errorf("%s has a relative path for %s, and the folder it counts from isn't known or isn't there. Write the full path into the file and run this again.", s.path, name)
+	}
+	if set := os.Getenv(name); set != "" {
+		if set, ok := fullPath(set, here); !ok || !samePath(set, full) {
+			return "", fmt.Errorf("%s is set to something else here than in %s. Unset it, or name the settings file of the server you mean with --env-file.", name, s.path)
+		}
+	}
+	return full, nil
 }
 
 // readAlike reports whether the lines for name in an env file mean the same to
@@ -245,11 +267,16 @@ func (s *settings) locations() (map[string]string, error) {
 // neither. It also skips a line with "export" or a colon, and joins one to the
 // line before that ends in a backslash.
 func readAlike(raw []byte, name string) bool {
-	line := regexp.MustCompile(`(?m)(\\\r?\n)?^[ \t]*(export[ \t]+)?` + name + `[ \t]*([=:])(.*)$`)
-	found := line.FindAllSubmatch(raw, -1)
+	found := settingLines(raw, name)
 	return len(found) > 0 && !slices.ContainsFunc(found, func(m [][]byte) bool {
 		return len(m[1]) > 0 || len(m[2]) > 0 || string(m[3]) != "=" || !plainValue.Match(m[4])
 	})
+}
+
+// settingLines finds the lines of an env file that may set name.
+func settingLines(raw []byte, name string) [][][]byte {
+	line := regexp.MustCompile(`(?m)(\\\r?\n)?^[ \t]*(export[ \t]+)?` + name + `[ \t]*([=:])(.*)$`)
+	return line.FindAllSubmatch(raw, -1)
 }
 
 var plainValue = regexp.MustCompile(`^\s*(?:[^$\\#'"]*|"[^$\\"]*"|'[^\\']*')\s*$`)

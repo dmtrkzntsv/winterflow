@@ -128,6 +128,15 @@ func (r *Repository) gitCommitAll(dir, subject string) (string, error) {
 	return hash.String(), nil
 }
 
+// commitSubject is the subject of a commit: one asked for in the local UI of a
+// server connected to the cloud says so in the app's history.
+func commitSubject(subject string, local bool) string {
+	if local {
+		subject += " (local UI)"
+	}
+	return subject
+}
+
 // gitHead returns the hash HEAD points at.
 func gitHead(dir string) (string, error) {
 	repo, err := git.PlainOpen(dir)
@@ -196,6 +205,31 @@ func gitCount(dir string) (int, error) {
 		return nil
 	})
 	return count, err
+}
+
+// gitHeadReads is nil when the repository has every file of its last commit.
+func gitHeadReads(dir string) error {
+	repo, err := git.PlainOpen(dir)
+	if err != nil {
+		return err
+	}
+	head, err := repo.Head()
+	if err != nil {
+		return err
+	}
+	files, err := commitTree(repo, head.Hash().String())
+	if err != nil {
+		return err
+	}
+	for name, entry := range files {
+		if entry.Mode == filemode.Submodule {
+			continue // never in this repository
+		}
+		if err := repo.Storer.HasEncodedObject(entry.Hash); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	return nil
 }
 
 // commitCount is gitCount behind the per-app HEAD-keyed cache.

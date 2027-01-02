@@ -1516,6 +1516,13 @@ func TestTunnelRun(t *testing.T) {
 	if st := next(); len(st.Apps) != 1 {
 		t.Fatalf("state = %+v", st)
 	}
+	// Announced, the same state is sent again, without waiting for the minute.
+	for range 2 {
+		f.svc.Announce()
+		if st := next(); len(st.Apps) != 1 {
+			t.Fatalf("announced state = %+v", st)
+		}
+	}
 	cancel()
 	select {
 	case <-ended:

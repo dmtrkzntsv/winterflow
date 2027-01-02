@@ -13,9 +13,11 @@ import (
 
 	appagent "winterflow/internal/app/agent"
 	"winterflow/internal/app/agent/backup"
+	"winterflow/internal/domain/command"
 	"winterflow/internal/infra/agentsettings"
 	ingresscaddy "winterflow/internal/infra/ingress/caddy"
 	dockercompose "winterflow/internal/infra/orchestrator/docker_compose"
+	"winterflow/internal/infra/recoverykeys"
 	"winterflow/internal/infra/sysmetrics"
 	"winterflow/pkg/config"
 	"winterflow/pkg/crypto"
@@ -33,6 +35,13 @@ type Runtime struct {
 	// Board holds the agent's settings problems; everything that reports
 	// one gets this board.
 	Board *agentsettings.Board
+	// RecoveryKeys are this server's, nil when it isn't connected to the
+	// cloud. Whoever reads or writes them in this process uses this store: it
+	// stays with the server id of the process's start.
+	RecoveryKeys *recoverykeys.Store
+	// SameConnection reports whether the server still has the connection to the
+	// cloud that the process started with, nil when it isn't connected.
+	SameConnection func() bool
 
 	cfg      *config.ServerConfig
 	log      *logger.Logger
@@ -41,7 +50,9 @@ type Runtime struct {
 	backups  *backup.Scheduler
 	status   *appagent.StatusSnapshot
 	settings *appagent.SettingsService
-	tunnel   *appagent.TunnelService // nil: not on this platform
+	tunnel   *appagent.TunnelService   // nil: not on this platform
+	recovery *appagent.RecoveryService // nil: not connected to the cloud
+	announce chan struct{}             // asks for a status report
 	// ingressAtStart is the ingress feature: whether the proxy ran once New
 	// was done. Later switches reach the API through the settings.
 	ingressAtStart bool
@@ -51,7 +62,8 @@ type Runtime struct {
 // sweep is done, at most a minute). Goroutines that only queue or wait may
 // already run, as may backups and monitoring, which sends its samples to
 // sink. sink takes every event the agent sends by itself (status, reload
-// outcomes, command runs); an error means the event was not delivered.
+// outcomes, command runs); an error means the event was not delivered, nil only
+// that sink took it (see appagent.EventSink).
 func New(ctx context.Context, cfg *config.ServerConfig, sink appagent.EventSink, log *logger.Logger) *Runtime {
 	orchestrator := dockercompose.NewRepository(cfg, log)
 	// Settings first: a first start copies the old env options into
@@ -111,6 +123,24 @@ func New(ctx context.Context, cfg *config.ServerConfig, sink appagent.EventSink,
 	// The Cloudflare tunnel: made before any command can give out a port,
 	// since it holds the ones a tunnel hostname may still lead to.
 	tunnel := appagent.WireTunnel(cfg, orchestrator, dispatcher, board, log)
+	// Keys are for the local UI of a connected server; elsewhere people sign in
+	// with an account.
+	var recovery *appagent.RecoveryService
+	var keys *recoverykeys.Store
+	var same func() bool
+	if cfg.IsConnected() {
+		owner := appagent.KeyOwner(cfg)
+		keys = recoverykeys.New(cfg.GetAgentDataDir(), owner)
+		recovery = appagent.NewRecoveryService(keys)
+		same = appagent.SameConnection(cfg, owner)
+		recovery.SetCurrent(same)
+		if appagent.CertifiedOwner(cfg, owner) {
+			if err := keys.DropOthers(); err != nil {
+				log.Warn("the recovery keys of this server's earlier connections could not be removed", "error", err)
+			}
+		}
+		dispatcher.SetRecovery(recovery)
+	}
 	// An apps folder that is back (its disk mounted late) is read again by
 	// whatever read it while it was missing.
 	orchestrator.OnAppsFolderBack(appagent.AfterSourceUpdate(ctx, backups.Reload, ingressManager, tunnel, log))
@@ -121,7 +151,8 @@ func New(ctx context.Context, cfg *config.ServerConfig, sink appagent.EventSink,
 	return &Runtime{
 		Dispatcher: dispatcher, Orchestrator: orchestrator, Board: board,
 		cfg: cfg, log: log, sink: sink,
-		ingress: ingressManager, backups: backups, status: status, settings: settings, tunnel: tunnel,
+		ingress: ingressManager, backups: backups, status: status, settings: settings, tunnel: tunnel, recovery: recovery, RecoveryKeys: keys, SameConnection: same,
+		announce:       make(chan struct{}, 1),
 		ingressAtStart: ingressManager.Status().Running,
 	}
 }
@@ -138,12 +169,27 @@ func (r *Runtime) Run(ctx context.Context) {
 	// Periodic apps-status push: feeds the API's status cache (its liveness
 	// pulse too) and the SSE live-status pipeline. A report the sink does
 	// not take is skipped. A change of a backup or of the lists (the report
-	// carries their revision) sends one at once.
+	// carries their revision) sends one at once, and so does Announce.
 	go appagent.RunStatusReporter(ctx, r.status, r.sink, statusInterval,
-		mergeNudges(ctx, r.backups.Changed(), r.Orchestrator.IndexChanges()), r.log)
+		mergeNudges(ctx, mergeNudges(ctx, r.backups.Changed(), r.Orchestrator.IndexChanges()), r.announce), r.log)
 	// Auto-update for git-sourced apps: polls upstreams on each app's own
 	// interval and redeploys on new commits.
 	go appagent.RunSourcePoller(ctx, r.Orchestrator, appagent.AfterSourceUpdate(ctx, r.backups.Reload, r.ingress, r.tunnel, r.log), r.log)
+}
+
+// Announce sends the whole state again at once: the apps' status, the settings
+// event and the tunnel's state. It is for a receiver that was not there when
+// they were sent, such as a new stream to the cloud. It doesn't wait, and
+// several calls in a row may be one.
+func (r *Runtime) Announce() {
+	select {
+	case r.announce <- struct{}{}:
+	default:
+	}
+	r.settings.Announce()
+	if r.tunnel != nil {
+		r.tunnel.Announce()
+	}
 }
 
 // mergeNudges delivers after either a or b did; nudges not taken yet are one.
@@ -184,5 +230,17 @@ func (r *Runtime) Capabilities() map[string]string {
 
 // Features are the features this agent reports when it registers.
 func (r *Runtime) Features() map[string]bool {
-	return appagent.Features(r.ingressAtStart)
+	features := appagent.Features(r.ingressAtStart)
+	if r.recovery != nil {
+		features[command.FeatureRecoveryKeys] = true
+	}
+	return features
+}
+
+// SetConsole gives what says where the local UI of a connected server is,
+// which recovery.list answers with the keys. Until then it reads as off.
+func (r *Runtime) SetConsole(info func() command.ConsoleInfo) {
+	if r.recovery != nil {
+		r.recovery.SetConsole(info)
+	}
 }

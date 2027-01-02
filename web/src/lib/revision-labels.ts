@@ -4,7 +4,10 @@ import type { AppRevision } from "@/context/apps-context-base";
 // commit subjects ("save Shop", "update backups", "rename to Shop",
 // "rollback to 1a2b3c4d", "update source to 5e6f7a8b"); people read what
 // happened instead. The changed files aren't reported, so a save is just
-// "Saved". A subject the UI doesn't know shows as it is.
+// "Saved". A subject the UI doesn't know shows as it is. A change made in the
+// local UI of a server connected to the cloud ends with " (local UI)", and so
+// does its label.
+const LOCAL = " (local UI)";
 
 // whenLabel writes a version's time for "Rolled back to …".
 export function whenLabel(d: Date): string {
@@ -20,8 +23,14 @@ export function revisionLabel(
 ): string {
   const rev = revisions[index];
   if (!rev) return "";
-  if (index === revisions.length - 1) return "Created";
   const subject = rev.subject.trim();
+  const local = subject.endsWith(LOCAL);
+  const plain = local ? subject.slice(0, -LOCAL.length) : subject;
+  const label = index === revisions.length - 1 ? "Created" : subjectLabel(plain, revisions, formatWhen);
+  return local ? label + LOCAL : label;
+}
+
+function subjectLabel(subject: string, revisions: readonly AppRevision[], formatWhen: (d: Date) => string): string {
   if (/^save\b/.test(subject)) return "Saved";
   if (subject === "update backups") return "Changed backups";
   const renamed = /^rename to (.+)$/.exec(subject);
@@ -33,5 +42,5 @@ export function revisionLabel(
     return to ? `Rolled back to ${formatWhen(new Date(to.timestamp * 1000))}` : "Rolled back";
   }
   if (/^update source to \S+$/.test(subject)) return "Updated from its source";
-  return rev.subject;
+  return subject;
 }

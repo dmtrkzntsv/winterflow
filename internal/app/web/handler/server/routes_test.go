@@ -20,9 +20,18 @@ func TestRoutes(t *testing.T) {
 		"POST /api/v1/server/register":          false,
 		"GET /api/v1/server/get-settings":       true,
 		"POST /api/v1/server/update-settings":   true,
+
+		"GET /api/v1/server/get-recovery-keys":    true,
+		"POST /api/v1/server/create-recovery-key": true,
+		"POST /api/v1/server/delete-recovery-key": true,
 	}
-	// The one route whose answer is the agent's, over SSE.
-	accepted := map[string]bool{"POST /api/v1/server/update-settings": true}
+	// The routes whose answer is the agent's, over SSE.
+	accepted := map[string]bool{
+		"POST /api/v1/server/update-settings":     true,
+		"GET /api/v1/server/get-recovery-keys":    true,
+		"POST /api/v1/server/create-recovery-key": true,
+		"POST /api/v1/server/delete-recovery-key": true,
+	}
 	got := map[string]bool{}
 	for _, rt := range routes {
 		key := rt.Method + " " + rt.Path

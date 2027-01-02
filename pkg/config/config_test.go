@@ -755,11 +755,11 @@ func TestRedisTLSDefaults(t *testing.T) {
 	}
 }
 
-// webEnv sets the four variables of the web port and address; a name that is
+// webEnv sets the variables of the web UI's address and TLS; a name that is
 // left out is unset.
 func webEnv(t *testing.T, env map[string]string) {
 	t.Helper()
-	for _, name := range []string{"WEB_PORT", "API_PORT", "WEB_LISTEN_ADDR", "API_LISTEN_ADDR"} {
+	for _, name := range []string{"WEB_PORT", "API_PORT", "WEB_LISTEN_ADDR", "API_LISTEN_ADDR", "WEB_TLS"} {
 		if v, ok := env[name]; ok {
 			t.Setenv(name, v)
 			continue
@@ -848,6 +848,65 @@ func TestGetWebListenAddr(t *testing.T) {
 				t.Errorf("warnings = %q, want %q", w, want)
 			}
 		})
+	}
+}
+
+// A connected server has a default port of its own; what is set counts alike.
+func TestGetWebPortConnected(t *testing.T) {
+	c := NewServerConfig("connected")
+	for _, tt := range []struct {
+		env     map[string]string
+		want    int
+		problem string
+	}{
+		{want: 7443},
+		{env: map[string]string{"WEB_PORT": "9000"}, want: 9000},
+		{env: map[string]string{"API_PORT": "8080"}, want: 8080},
+		{env: map[string]string{"WEB_PORT": "0"}, want: 0},
+		{env: map[string]string{"WEB_PORT": "abc"}, want: 7443, problem: "WEB_PORT is not a port from 0 to 65535, so 7443 is used."},
+	} {
+		webEnv(t, tt.env)
+		if got := c.GetWebPort(); got.Port != tt.want || got.Problem != tt.problem {
+			t.Errorf("%v: %+v, want %d %q", tt.env, got, tt.want, tt.problem)
+		}
+	}
+	webEnv(t, nil)
+	if got := c.GetWebListenAddr(); got != ":7443" {
+		t.Errorf("address %q", got)
+	}
+	if got := NewServerConfig("distributed").GetWebPort().Port; got != 8080 {
+		t.Errorf("the distributed API's port is %d", got)
+	}
+}
+
+func TestWebTLS(t *testing.T) {
+	const bad = "WEB_TLS is neither on nor off, so on is used."
+	const alone = "WEB_TLS=on counts only on a server connected to Winterflow cloud, so this one serves plain HTTP."
+	for _, tt := range []struct {
+		mode, value string // "" is unset
+		want        bool
+		warning     string
+	}{
+		{"connected", "", true, ""},
+		{"connected", "on", true, ""},
+		{"connected", " OFF ", false, ""},
+		{"connected", "s3cret", true, bad},
+		{"connected", "false", true, bad},
+		{"standalone", "", false, ""},
+		{"standalone", "off", false, ""},
+		{"standalone", "on", false, alone},
+		{"distributed", "", false, ""},
+		{"distributed", "on", false, ""}, // does not read it
+	} {
+		webEnv(t, map[string]string{"WEB_TLS": tt.value})
+		c := NewServerConfig(tt.mode)
+		var want []string
+		if tt.warning != "" {
+			want = []string{tt.warning}
+		}
+		if got, w := c.WebTLS(), c.WebEnvWarnings(); got != tt.want || !slices.Equal(w, want) {
+			t.Errorf("%s, WEB_TLS=%q: %v %q, want %v %q", tt.mode, tt.value, got, w, tt.want, want)
+		}
 	}
 }
 

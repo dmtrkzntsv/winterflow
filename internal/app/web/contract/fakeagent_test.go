@@ -46,6 +46,8 @@ type fakeAgent struct {
 	domains map[string]map[string]command.Domain
 	// storages is each agent's storage registry, the same way for storage.*.
 	storages map[string]map[string]command.StorageInfo
+	// real, when set, runs every command instead.
+	real appagent.CommandRunner
 }
 
 func newFakeAgent() *fakeAgent {
@@ -199,7 +201,7 @@ func (a *fakeAgent) count() int {
 
 // Dispatch implements agent.CommandRunner (and the gRPC transport's
 // Dispatcher): decode nothing itself, answer through the real codec.
-func (a *fakeAgent) Dispatch(_ context.Context, req *proto.RequestEnvelope) *proto.ResponseEnvelope {
+func (a *fakeAgent) Dispatch(ctx context.Context, req *proto.RequestEnvelope) *proto.ResponseEnvelope {
 	typ := command.Type(req.Type)
 	agentID := ""
 	if req.Base != nil {
@@ -209,6 +211,9 @@ func (a *fakeAgent) Dispatch(_ context.Context, req *proto.RequestEnvelope) *pro
 	a.calls = append(a.calls, received{Type: typ, AgentID: agentID, Payload: append(json.RawMessage(nil), req.Payload...)})
 	s, ok := a.overrides[typ]
 	a.mu.Unlock()
+	if a.real != nil {
+		return a.real.Dispatch(ctx, req)
+	}
 	if !ok {
 		if ds, isDomain := a.domainScript(typ, agentID); isDomain {
 			s = ds
@@ -413,6 +418,19 @@ func defaultScript(typ command.Type) script {
 		}
 	case command.TypeTunnelSet:
 		return func(json.RawMessage) reply { return reply{Payload: command.TunnelSetResponse{}} }
+	case command.TypeRecoveryList:
+		return func(json.RawMessage) reply {
+			return reply{Payload: command.RecoveryListResponse{Console: command.ConsoleInfo{URLs: []string{}}, Keys: []command.RecoveryKey{
+				{ID: "0d6f3c2e", Label: "laptop", MadeBy: "owner@example.test", MadeByID: "0d6f3c2e-0000-7000-8000-000000000001", CreatedAt: time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC), StillOpens: true}}}}
+		}
+	case command.TypeRecoveryCreate:
+		return func(raw json.RawMessage) reply {
+			return reply{Payload: command.RecoveryCreateResponse{ID: decode[command.RecoveryCreateRequest](raw).ID}}
+		}
+	case command.TypeRecoveryDelete:
+		return func(raw json.RawMessage) reply {
+			return reply{Payload: command.RecoveryDeleteResponse{ID: decode[command.RecoveryDeleteRequest](raw).ID}}
+		}
 	case command.TypeSettingsGet:
 		return func(json.RawMessage) reply {
 			return reply{Payload: command.SettingsResponse{Settings: command.Settings{Exec: command.DefaultExecSettings()}}}
@@ -491,6 +509,7 @@ func TestFakeAgentAnswersEveryCommandType(t *testing.T) {
 		command.TypeBackupRestore, command.TypeStorageOrphans, command.TypeStorageDeleteOrphan,
 		command.TypeAppExec, command.TypeExecGet, command.TypeExecStop, command.TypeExecList, command.TypeExecHistory,
 		command.TypeSettingsGet, command.TypeSettingsSave, command.TypeTunnelSet,
+		command.TypeRecoveryList, command.TypeRecoveryCreate, command.TypeRecoveryDelete,
 	} {
 		payload := []byte(`{}`)
 		if typ == command.TypeStorageSave {

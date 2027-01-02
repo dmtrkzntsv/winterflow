@@ -23,7 +23,7 @@ func StartRollouts(ctx context.Context, d *Deps) {
 	go d.Rollouts.Run(ctx)
 }
 
-// CoreOption adjusts WireCore (tests).
+// CoreOption adjusts WireCore.
 type CoreOption func(*coreOptions)
 
 type coreOptions struct {
@@ -44,6 +44,17 @@ type coreOptions struct {
 	// (WithAuthServerIssuer).
 	authServerSet    bool
 	authServerIssuer string
+	// withoutCloudOwned is WithoutCloudOwned.
+	withoutCloudOwned bool
+}
+
+// WithoutCloudOwned leaves out what belongs to Winterflow cloud on a server
+// connected to it: accounts and sign-in providers, the OAuth server, alerts
+// and the Inbox, shared-variable sync, rollouts, template instances and
+// Cloudflare. Those Deps are nil, and StartRollouts, StartCatalog and
+// StartCloudflare must not be called with them.
+func WithoutCloudOwned() CoreOption {
+	return func(o *coreOptions) { o.withoutCloudOwned = true }
 }
 
 // WithHubRegistry wires the distributed API's hubs: commands are routed to

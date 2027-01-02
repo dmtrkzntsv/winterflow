@@ -11,11 +11,13 @@ import (
 	goruntime "runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	appagent "winterflow/internal/app/agent"
 	"winterflow/internal/domain/command"
+	"winterflow/internal/infra/recoverykeys"
 	"winterflow/internal/infra/transport/bus"
 	"winterflow/internal/infra/transport/grpc/proto"
 	"winterflow/pkg/cert"
@@ -84,6 +86,11 @@ func removeAtEnd(t *testing.T, dir string) {
 // always fails and a Docker socket that does not exist.
 func newTestRuntime(t *testing.T) (*Runtime, *config.ServerConfig, *sentEvents, context.Context) {
 	t.Helper()
+	return newTestRuntimeIn(t, "standalone")
+}
+
+func newTestRuntimeIn(t *testing.T, mode string) (*Runtime, *config.ServerConfig, *sentEvents, context.Context) {
+	t.Helper()
 	bin, certs := t.TempDir(), t.TempDir()
 	data, err := os.MkdirTemp("", "winterflow-test-")
 	if err != nil {
@@ -103,7 +110,7 @@ func newTestRuntime(t *testing.T) (*Runtime, *config.ServerConfig, *sentEvents, 
 	removeAtEnd(t, data)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	cfg := config.NewServerConfig("standalone")
+	cfg := config.NewServerConfig(mode)
 	sent := &sentEvents{}
 	return New(ctx, cfg, sent.sink, logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error"})), cfg, sent, ctx
 }
@@ -211,6 +218,36 @@ func TestFeatures(t *testing.T) {
 	}
 }
 
+// Recovery keys are a connected server's alone.
+func TestRecoveryKeys(t *testing.T) {
+	for mode, connected := range map[string]bool{"standalone": false, "connected": true} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("AGENT_ID", "srv-1")
+			rt, cfg, _, ctx := newTestRuntimeIn(t, mode)
+			if got := rt.Features()[command.FeatureRecoveryKeys]; got != connected {
+				t.Errorf("feature = %v", got)
+			}
+			rt.SetConsole(func() command.ConsoleInfo { return command.ConsoleInfo{Enabled: true} })
+			resp := dispatch(ctx, rt, command.TypeRecoveryCreate,
+				`{"id":"0d6f3c2e","label":"","hash":"`+strings.Repeat("0a", 32)+`","made_by":"a@example.test"}`)
+			if ok := resp.Base.ResponseCode == proto.ResponseCode_RESPONSE_CODE_SUCCESS; ok != connected {
+				t.Fatalf("recovery.create: %+v", resp.Base)
+			}
+			_, err := os.Stat(filepath.Join(cfg.GetAgentDataDir(), "recovery-keys.json"))
+			if (err == nil) != connected {
+				t.Errorf("key file: %v", err)
+			}
+			if !connected {
+				return
+			}
+			var list command.RecoveryListResponse
+			if err := json.Unmarshal(dispatch(ctx, rt, command.TypeRecoveryList, `{}`).Payload, &list); err != nil || len(list.Keys) != 1 || !list.Console.Enabled {
+				t.Errorf("recovery.list = %+v, %v", list, err)
+			}
+		})
+	}
+}
+
 func TestMergeNudges(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -226,16 +263,27 @@ func TestMergeNudges(t *testing.T) {
 	}
 }
 
-// A change of the lists is reported at once, not with the next interval.
-func TestIndexChangeSendsAStatusReport(t *testing.T) {
-	rt, _, sent, ctx := newTestRuntime(t)
+// dockerSucceeds replaces newTestRuntime's docker by one that succeeds. The
+// runtime may be running it, and a file that is being executed can't be
+// written: the new one is renamed over it.
+func dockerSucceeds(t *testing.T) {
+	t.Helper()
 	docker, err := exec.LookPath("docker")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(docker, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+	if err := os.WriteFile(docker+".new", []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Rename(docker+".new", docker); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A change of the lists is reported at once, not with the next interval.
+func TestIndexChangeSendsAStatusReport(t *testing.T) {
+	rt, _, sent, ctx := newTestRuntime(t)
+	dockerSucceeds(t)
 	rt.Run(ctx)
 	sent.waitFor(t, bus.EventAppsStatus)
 	before := sent.count(bus.EventAppsStatus)
@@ -247,5 +295,85 @@ func TestIndexChangeSendsAStatusReport(t *testing.T) {
 				t.Fatalf("%d reports after %d changes", sent.count(bus.EventAppsStatus)-before, i)
 			}
 		}
+	}
+}
+
+// A receiver that refused the reports, such as a cloud connection without a
+// stream, gets all of them as soon as it is announced, not with the next
+// interval.
+func TestAnnounceSendsTheStateAgain(t *testing.T) {
+	rt, _, _, ctx := newTestRuntime(t)
+	dockerSucceeds(t)
+	kinds := []bus.EventKind{bus.EventAppsStatus, bus.EventAgentSettings}
+	if appagent.TunnelSupported(goruntime.GOARCH) {
+		kinds = append(kinds, bus.EventTunnelState)
+	}
+	var up atomic.Bool
+	refused, cloud, local := &sentEvents{}, &sentEvents{}, &sentEvents{}
+	fan := appagent.NewFanout(rt.log, func(kind bus.EventKind, payload []byte) error {
+		if !up.Load() {
+			_ = refused.sink(kind, payload)
+			return errors.New("no active stream")
+		}
+		return cloud.sink(kind, payload)
+	}, local.sink)
+	go fan.Run(ctx)
+	rt.sink = fan.Send
+	rt.Run(ctx)
+	for _, kind := range kinds {
+		refused.waitFor(t, kind)
+		local.waitFor(t, kind)
+	}
+	time.Sleep(300 * time.Millisecond) // what the start itself changes
+	up.Store(true)
+	rt.Announce()
+	for _, kind := range kinds {
+		cloud.waitFor(t, kind)
+	}
+}
+
+// A start drops the keys of earlier server ids, when the certificate says which
+// one this is now. AGENT_ID alone may be a leftover. Nor does a file that can't
+// be read stop anything.
+func TestStartDropsKeysOfEarlierServerIDs(t *testing.T) {
+	for name, tt := range map[string]struct {
+		withCert, damaged bool
+		left              int
+	}{"certificate": {true, false, 0}, "AGENT_ID alone": {false, false, 1}, "damaged file": {true, true, 0}} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("AGENT_ID", "srv-2")
+			_, cfg, _, ctx := newTestRuntimeIn(t, "connected")
+			dir := cfg.GetAgentDataDir()
+			before, now := recoverykeys.New(dir, recoverykeys.Of("srv-1")), recoverykeys.New(dir, recoverykeys.Of("srv-2"))
+			for i, s := range []*recoverykeys.Store{before, now} {
+				if err := s.Create(recoverykeys.Key{ID: "k", Hash: strings.Repeat(string(rune('a'+i)), 64)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			file := filepath.Join(dir, "recovery-keys.json")
+			if tt.damaged {
+				if err := os.WriteFile(file, []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.withCert {
+				if _, _, err := cert.EnsureAgentIdentity(cfg.GetHubCertDir(), "srv-2"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			New(ctx, cfg, (&sentEvents{}).sink, logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error"}))
+			if tt.damaged {
+				if raw, err := os.ReadFile(file); err != nil || string(raw) != "{" {
+					t.Errorf("the damaged file = %q, %v", raw, err)
+				}
+				return
+			}
+			if keys, err := before.List(); err != nil || len(keys) != tt.left {
+				t.Errorf("%d keys of the earlier id, %v, want %d", len(keys), err, tt.left)
+			}
+			if keys, err := now.List(); err != nil || len(keys) != 1 {
+				t.Errorf("%d keys of this id, %v, want 1", len(keys), err)
+			}
+		})
 	}
 }

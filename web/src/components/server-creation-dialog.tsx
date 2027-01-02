@@ -146,7 +146,10 @@ export function ServerSelectionDialog({ isOpen, onClose, onServerAdded }: Props)
             >
               Back
             </Button>
+            {/* The key gives it an element of its own: the button of step 1
+                would otherwise become this one and submit with its click. */}
             <Button
+              key="add"
               type="submit"
               form="add-server-form"
               className="max-sm:min-h-10"

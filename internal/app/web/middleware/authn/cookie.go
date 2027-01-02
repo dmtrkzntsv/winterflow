@@ -4,8 +4,10 @@ import (
 	"net/http"
 	"time"
 
+	"winterflow/internal/app/web/middleware/realip"
 	"winterflow/internal/domain/model"
 	authnuc "winterflow/internal/domain/usecase/authn"
+	"winterflow/pkg/config"
 )
 
 // cookieMaxAge is how long the browser keeps the session cookie: a
@@ -19,6 +21,17 @@ func SetSessionCookie(w http.ResponseWriter, raw string, secure bool) {
 		Name: CookieName, Value: raw, Path: "/",
 		MaxAge: int(cookieMaxAge / time.Second), HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode,
 	})
+}
+
+// SecureCookies says whether the session cookie r's answer sets or clears is
+// Secure. WEB_URL decides, but on a server connected to Winterflow cloud its
+// local UI's own HTTPS does, or the proxy on this machine in front of it:
+// WEB_URL may still be what it was before, or name nothing.
+func SecureCookies(cfg *config.ServerConfig, r *http.Request) bool {
+	if cfg != nil && cfg.IsConnected() {
+		return cfg.WebTLS() || realip.ForwardedHTTPS(r)
+	}
+	return cfg.GetSecureCookies()
 }
 
 // ClearSessionCookie tells the browser to drop the session cookie.

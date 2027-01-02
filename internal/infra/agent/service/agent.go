@@ -45,7 +45,7 @@ func (as *AgentService) Register(ctx context.Context, code string) (string, erro
 		serverID = util.GenerateID()
 	}
 	// The certificate's CN carries the SERVER id: a provisioned agent derives
-	// its routing identity from its own cert (see appagent.ResolveAgentID).
+	// its routing identity from its own cert (see appagent.ConnectedServerID).
 	certPEM, created, err := cert.EnsureAgentIdentity(as.certDir, serverID)
 	if err != nil {
 		return "", fmt.Errorf("ensure agent identity: %w", err)

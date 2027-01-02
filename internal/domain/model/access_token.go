@@ -10,6 +10,10 @@ import (
 // oracle.
 var ErrUnauthorized = errors.New("unauthorized")
 
+// ErrAuthUnavailable is returned when nobody can tell now whether a credential
+// authenticates. Unlike after ErrUnauthorized, it may be tried again.
+var ErrAuthUnavailable = errors.New("Your sign-in can't be checked at the moment. Try again in a moment.")
+
 // TokenKind is what an access token is for (access_tokens.kind).
 type TokenKind string
 
@@ -32,13 +36,15 @@ const (
 
 // Principal is who an authenticated request acts as, and through which
 // token. GrantID is an OAuth access token's grant (its client names the
-// caller), empty for other kinds.
+// caller), empty for other kinds. Name is the token's: a PAT's, or what a
+// session of a connected server's local UI came from, the recovery key's Gen.
 type Principal struct {
 	UserID  string
 	TokenID string
 	Kind    TokenKind
 	Scope   string
 	GrantID string
+	Name    string
 }
 
 // AccessToken is a stored access token. The raw token is never stored, only

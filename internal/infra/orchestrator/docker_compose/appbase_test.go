@@ -715,6 +715,210 @@ func TestFailedDeleteTakesTheIDOut(t *testing.T) {
 	dirs = nil
 }
 
+// A delete whose context ends while the containers are stopped leaves the app as
+// it is, to be saved or deleted again: they may still run.
+func TestInterruptedDeleteKeepsTheApp(t *testing.T) {
+	r, _ := baseRepo(t)
+	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
+	compose := r.runCompose
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r.runCompose = func(ctx context.Context, dir string, args []string) error {
+		if slices.Contains(args, "down") {
+			cancel()
+			return ctx.Err()
+		}
+		return compose(ctx, dir, args)
+	}
+	res, err := r.DeleteApp(ctx, "app-1", true, true)
+	if !errors.Is(err, context.Canceled) || res.VolumesDeleted || res.BackupsDeleted {
+		t.Errorf("delete = %+v, %v; want it interrupted", res, err)
+	}
+	if !r.appExists("app-1") {
+		t.Fatal("the app is gone")
+	}
+	if links, err := os.ReadDir(r.cfg.GetAppsDir()); err != nil || len(links) != 1 {
+		t.Errorf("its link is gone: %v, %v", links, err)
+	}
+	if ids, err := r.readDeletedApps(); err != nil || len(ids) != 0 {
+		t.Errorf("deleted apps = %v, %v", ids, err)
+	}
+	r.runCompose = compose
+	saveOK(t, r, command.SaveAppRequest{App: filePayload("b")})
+	if _, err := r.DeleteApp(context.Background(), "app-1", false, false); err != nil || r.appExists("app-1") {
+		t.Errorf("deleted again: %v", err)
+	}
+}
+
+// A docker that hangs holds neither the app nor its delete for good, and the
+// delete does not go on without it.
+func TestDeleteGivesUpOnDocker(t *testing.T) {
+	r, _ := baseRepo(t)
+	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
+	compose := r.runCompose
+	r.deleteBound = 50 * time.Millisecond
+	r.runCompose = func(ctx context.Context, _ string, _ []string) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Second):
+			return errors.New("nobody gave up")
+		}
+	}
+	res, err := r.DeleteApp(context.Background(), "app-1", true, true)
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "within 50ms") || res.VolumesDeleted || res.BackupsDeleted {
+		t.Errorf("delete = %+v, %v; want it given up", res, err)
+	}
+	if !r.appExists("app-1") {
+		t.Fatal("the app is gone")
+	}
+	if ids, err := r.readDeletedApps(); err != nil || len(ids) != 0 {
+		t.Errorf("deleted apps = %v, %v", ids, err)
+	}
+	r.runCompose = compose
+	saveOK(t, r, command.SaveAppRequest{App: filePayload("b")})
+}
+
+// The id of an app that an earlier delete left whole, in a crash before anything
+// was removed, goes off the list with the next delete that fails too. That of an
+// app that is gone, or of which a part is, stays.
+func TestInterruptedDeleteAgain(t *testing.T) {
+	listed := func(t *testing.T, r *Repository) []string {
+		t.Helper()
+		ids, err := r.readDeletedApps()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+	crashed := func(t *testing.T) *Repository {
+		t.Helper()
+		r, _ := baseRepo(t)
+		saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
+		saveOK(t, r, command.SaveAppRequest{App: filePayload("b")})
+		if _, err := r.addDeletedApp("app-1"); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	t.Run("whole", func(t *testing.T) {
+		r := crashed(t)
+		interruptDelete(t, r)
+		if ids := listed(t, r); len(ids) != 0 {
+			t.Errorf("deleted apps = %v", ids)
+		}
+		saveOK(t, r, command.SaveAppRequest{App: filePayload("c")})
+	})
+	t.Run("a part gone", func(t *testing.T) {
+		r := crashed(t)
+		if err := os.RemoveAll(filepath.Join(r.appDataDir("app-1"), ".git", "objects")); err != nil {
+			t.Fatal(err)
+		}
+		interruptDelete(t, r)
+		if ids := listed(t, r); !slices.Equal(ids, []string{"app-1"}) {
+			t.Errorf("deleted apps = %v", ids)
+		}
+	})
+	t.Run("gone", func(t *testing.T) {
+		r := crashed(t)
+		if _, err := r.DeleteApp(context.Background(), "app-1", false, false); err != nil {
+			t.Fatal(err)
+		}
+		interruptDelete(t, r)
+		if ids := listed(t, r); !slices.Equal(ids, []string{"app-1"}) {
+			t.Errorf("deleted apps = %v", ids)
+		}
+	})
+}
+
+// interruptDelete has a delete of app-1 end while its containers are stopped.
+func interruptDelete(t *testing.T, r *Repository) {
+	t.Helper()
+	compose := r.runCompose
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r.runCompose = func(ctx context.Context, _ string, _ []string) error { cancel(); return ctx.Err() }
+	defer func() { r.runCompose = compose }()
+	if !r.appExists("app-1") {
+		cancel() // nothing runs compose for it
+	}
+	if _, err := r.DeleteApp(ctx, "app-1", false, false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("delete = %v, want it interrupted", err)
+	}
+}
+
+// A delete on a full disk that is cut short before it removes anything: a whole
+// app stays and can be saved, also by the agent's next start, and one that an
+// earlier delete removed a part of is on the list, as soon as that can be
+// written.
+func TestInterruptedDeleteOnAFullDisk(t *testing.T) {
+	full := syscall.ENOSPC
+	for name, c := range map[string]struct {
+		part   bool
+		errs   []error // of the writes of the list
+		listed []string
+	}{
+		"whole, full":                         {false, []error{full, full}, nil},
+		"whole, room meanwhile":               {false, []error{full}, nil},
+		"a part gone, full":                   {true, []error{full, full}, nil},
+		"a part gone, room meanwhile":         {true, []error{full}, []string{"app-1"}},
+		"a part gone, room before the delete": {true, nil, []string{"app-1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, _ := baseRepo(t)
+			saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
+			if c.part { // what a delete removes first
+				if err := os.RemoveAll(filepath.Join(r.appDataDir("app-1"), ".git")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			failListWrites(t, c.errs...)
+			interruptDelete(t, r)
+			if !r.appExists("app-1") {
+				t.Fatal("the app is gone")
+			}
+			next := newTestRepoIn(t)
+			fakeUp(next)
+			if ids, err := next.readDeletedApps(); err != nil || !slices.Equal(ids, c.listed) {
+				t.Errorf("deleted apps = %v, %v; want %v", ids, err, c.listed)
+			}
+			if c.listed != nil {
+				wantErr(t, "late save", checkedSave(next, command.SaveAppRequest{App: filePayload("b")}), goneText)
+			} else if !c.part {
+				saveOK(t, next, command.SaveAppRequest{App: filePayload("b")})
+			}
+			if _, err := next.DeleteApp(context.Background(), "app-1", false, false); err != nil || next.appExists("app-1") {
+				t.Fatalf("deleted again: %v", err)
+			}
+			wantErr(t, "late save", checkedSave(next, command.SaveAppRequest{App: filePayload("b"), Create: true}), goneText)
+		})
+	}
+}
+
+// The folder of an app of which a part is gone can't be removed either, and its
+// id was not kept then: the next delete that fails keeps it.
+func TestFailedDeleteOfAPartlyDeletedApp(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may remove anything")
+	}
+	r, _ := baseRepo(t)
+	saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
+	stuck := filepath.Join(r.appDataDir("app-1"), "data")
+	writeFileT(t, stuck, "live.db", "live")
+	chmodT(t, stuck, 0o500)
+	failListWrites(t, syscall.ENOSPC, syscall.ENOSPC)
+	if _, err := r.DeleteApp(context.Background(), "app-1", false, false); err == nil {
+		t.Fatal("the delete went through")
+	}
+	if ids, err := r.readDeletedApps(); err != nil || len(ids) != 0 {
+		t.Fatalf("ids = %v, %v", ids, err)
+	}
+	interruptDelete(t, r) // with room again
+	if ids, err := r.readDeletedApps(); err != nil || !slices.Equal(ids, []string{"app-1"}) {
+		t.Errorf("ids = %v, %v", ids, err)
+	}
+}
+
 func TestGetAppReadsOneState(t *testing.T) {
 	r, _ := baseRepo(t)
 	payload := func(v string) command.AppPayload {
@@ -1011,5 +1215,35 @@ func TestUndoBringsBackAFileReplacedByAFolder(t *testing.T) {
 	}
 	if got := textOf(t, r); got != "a" || baseOf(t, r, "app-1") != old {
 		t.Fatalf("text = %q", got)
+	}
+}
+
+// A delete that is cut short keeps the app, but docker may have removed some of
+// its volumes by then. The answer says so, and only when they were to go.
+func TestCutShortDeleteNamesTheVolumes(t *testing.T) {
+	const gone = "Some of its volumes, and the data in them, may already be gone."
+	for name, interrupted := range map[string]bool{"time limit": false, "interrupted": true} {
+		for _, volumes := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, volumes %v", name, volumes), func(t *testing.T) {
+				r, _ := baseRepo(t)
+				saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				if !interrupted {
+					r.deleteBound = 50 * time.Millisecond
+				}
+				r.runCompose = func(ctx context.Context, _ string, _ []string) error {
+					if interrupted {
+						cancel()
+					}
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				_, err := r.DeleteApp(ctx, "app-1", volumes, false)
+				if err == nil || strings.Contains(err.Error(), gone) != volumes {
+					t.Errorf("delete = %v", err)
+				}
+			})
+		}
 	}
 }

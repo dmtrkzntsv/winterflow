@@ -29,8 +29,9 @@ type Dispatcher struct {
 	backups   Backups
 	processes Processes
 	settings  *SettingsService
-	tunnel    *TunnelService // nil: not on this platform
-	runWait   time.Duration  // bound of a backup.run / backup.restore
+	tunnel    *TunnelService   // nil: not on this platform
+	recovery  *RecoveryService // nil: not connected to the cloud
+	runWait   time.Duration    // bound of a backup.run / backup.restore
 	// reloadWait bounds a single-app vars.reload.
 	reloadWait time.Duration
 	log        *logger.Logger
@@ -83,6 +84,10 @@ var errNoTunnel = errors.New("Cloudflare Tunnel is not available on this server"
 // (standalone and agent do where TunnelSupported, before the first command
 // can arrive); without it tunnel.set answers an error.
 func (d *Dispatcher) SetTunnel(s *TunnelService) { d.tunnel = s }
+
+// SetRecovery wires the recovery key commands (on a connected server, before
+// the first command can arrive); without it they answer an error.
+func (d *Dispatcher) SetRecovery(s *RecoveryService) { d.recovery = s }
 
 // reloadIngress rebuilds the proxy config after a mutation, and has the
 // tunnel hostnames reported. Warnings are returned for responses that carry
@@ -213,13 +218,18 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 		}),
 		command.TypeAppDelete: handle(d, func(ctx context.Context, in command.DeleteAppRequest) (command.DeleteAppResponse, error) {
 			defer d.tunnel.Changed()
-			// DeleteApp refuses this too, but only after the Forget.
+			// DeleteApp refuses these two too, but only once the backups stopped.
 			if err := d.orch.CheckAppsFolder(); err != nil {
 				return command.DeleteAppResponse{AppID: in.AppID}, err
 			}
-			d.backups.Forget(in.AppID) // stop a backup of it before its volumes go
+			if err := d.orch.CheckLocalDelete(ctx, in.AppID); err != nil {
+				return command.DeleteAppResponse{AppID: in.AppID}, err
+			}
+			gone := false
+			done := d.backups.Deleting(in.AppID) // stop a backup of it before its volumes go
+			defer func() { done(gone) }()
 			res, err := d.orch.DeleteApp(ctx, in.AppID, in.DeleteVolumes, in.DeleteBackups)
-			d.backups.Forget(in.AppID) // and drop what a reload meanwhile read back
+			gone = err == nil
 			resp := command.DeleteAppResponse{AppID: in.AppID, Warnings: res.Warnings,
 				VolumesDeleted: res.VolumesDeleted, BackupsDeleted: res.BackupsDeleted}
 			if err != nil {
@@ -412,6 +422,16 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 				return command.TunnelSetResponse{}, errNoTunnel
 			}
 			return command.TunnelSetResponse{}, d.tunnel.Set(ctx, in)
+		}),
+
+		command.TypeRecoveryList: handle(d, func(context.Context, command.RecoveryListRequest) (command.RecoveryListResponse, error) {
+			return d.recovery.list()
+		}),
+		command.TypeRecoveryCreate: handle(d, func(ctx context.Context, in command.RecoveryCreateRequest) (command.RecoveryCreateResponse, error) {
+			return d.recovery.create(ctx, in)
+		}),
+		command.TypeRecoveryDelete: handle(d, func(_ context.Context, in command.RecoveryDeleteRequest) (command.RecoveryDeleteResponse, error) {
+			return d.recovery.delete(in)
 		}),
 
 		command.TypeAgentUpdate: handle(d, func(ctx context.Context, in command.UpdateAgentRequest) (command.UpdateAgentResponse, error) {

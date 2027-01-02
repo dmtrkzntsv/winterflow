@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -61,6 +62,9 @@ func serve(p Program, args []string, stderr io.Writer) int {
 		log.Error("The settings file can't be read, so Winterflow doesn't start. Fix it, or name another one with -env-file.", "error", err)
 		return 1
 	}
+	if err != nil {
+		loaded = "" // it was only looked for
+	}
 	log.Info("Service starting", "pid", os.Getpid(), "version", version.GetVersion())
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -73,10 +77,7 @@ func serve(p Program, args []string, stderr io.Writer) int {
 	}
 	switch {
 	case cfg.IsConnected():
-		if !p.Connected {
-			log.Info("This server is connected to Winterflow cloud, so it runs without a local web UI.")
-		}
-		return runConnected(ctx, cfg, log)
+		return runConnected(ctx, cfg, recoveryCommand(p, *envFile, loaded, given), log)
 	case web.ReportWebEnv(cfg, log).Port == 0:
 		runWithoutWeb(ctx, cfg, log)
 	default:
@@ -121,21 +122,22 @@ func runWithoutWeb(ctx context.Context, cfg *config.ServerConfig, log *logger.Lo
 }
 
 // runConnected is the agent of a server connected to Winterflow cloud: the
-// commands come over its stream to a hub, and the events go there. It returns
-// the exit code once ctx is done or the hub refused the server for good.
-func runConnected(ctx context.Context, cfg *config.ServerConfig, log *logger.Logger) int {
-	// Stable identity: AGENT_ID env > agent cert CommonName (the claimed
-	// server id) > an id persisted under the data dir. Never per-run.
-	agentID := appagent.ResolveAgentID(cfg, log)
+// commands come over its stream to a hub, and from the local UI, which runs
+// beside it. Each gets the answers to its own, and both the events. It returns
+// the exit code once ctx is done, and not before: without the cloud, for
+// however long, the apps, the backups and the local UI go on. makeKey is the
+// command that makes a recovery key, which the UI shows.
+func runConnected(ctx context.Context, cfg *config.ServerConfig, makeKey string, log *logger.Logger) int {
+	// Without an id there is no certificate either, and without a certificate
+	// the agent doesn't connect and says why.
+	agentID := appagent.ConnectedServerID(cfg)
 
 	agent := grpcagent.NewAgent(log, cfg, agentID)
 
-	// One sink for every agent-initiated event (status, reload outcomes,
-	// command runs).
-	sink := func(kind bus.EventKind, payload []byte) error {
+	rt, ui := newConnected(ctx, cfg, func(kind bus.EventKind, payload []byte) error {
 		return agent.SendEvent(string(kind), payload)
-	}
-	rt := agentruntime.New(ctx, cfg, sink, log)
+	}, log)
+	ui.cloud, ui.command = agent.CloudState, makeKey
 
 	agent.SetCapabilities(rt.Capabilities())
 	agent.SetFeatures(rt.Features())
@@ -148,6 +150,9 @@ func runConnected(ctx context.Context, cfg *config.ServerConfig, log *logger.Log
 	}})
 	// Incoming hub commands are executed by the runtime's dispatcher.
 	agent.SetDispatcher(rt.Dispatcher)
+	if cfg.GetWebPort().Port != 0 {
+		agent.SetOnStream(spaced(ctx, announceGap, rt.Announce))
+	}
 
 	// Supervise the connection: connect, register, stream, and reconnect with
 	// backoff on failure, until ctx is canceled.
@@ -156,8 +161,16 @@ func runConnected(ctx context.Context, cfg *config.ServerConfig, log *logger.Log
 	go func() { ended <- agent.Run(ctx) }()
 
 	// Settings, tunnel and status events, and the source poller. What they
-	// send while the stream is down is skipped.
+	// send while the stream is down is skipped; with a local UI the state is
+	// sent again once it is back.
 	rt.Run(ctx)
+
+	consoleCtx, stopConsole := context.WithCancel(ctx)
+	consoleEnded := ui.start(consoleCtx)
+	defer func() {
+		stopConsole()
+		waitForConsole(consoleEnded, consoleWait, log)
+	}()
 
 	// Status monitoring routine
 	go func() {
@@ -171,6 +184,7 @@ func runConnected(ctx context.Context, cfg *config.ServerConfig, log *logger.Log
 			case <-ticker.C:
 				log.Info("Agent status",
 					"agent_id", agentID,
+					"cloud", agent.CloudState().State,
 					"connected", agent.IsConnected(),
 					"registered", agent.IsRegistered(),
 					"stream_active", agent.IsStreamActive())
@@ -182,18 +196,98 @@ func runConnected(ctx context.Context, cfg *config.ServerConfig, log *logger.Log
 	return waitForAgent(ctx, ended, agent.Stop, log)
 }
 
-// waitForAgent waits for ctx, then stops the agent, or for the connection to
-// end because the hub refuses this server, and returns the exit code. The
-// units don't restart an agent that exits with ExitRevoked.
+// announceGap is the least time between two announces that new streams cause: a
+// hub that accepts the agent and drops it again would otherwise cost a docker
+// ps and a tunnel pass each second.
+const announceGap = 10 * time.Second
+
+// spaced has f called at most once every gap: a call that comes too early is made
+// up for by one at the end of the gap, so f always runs after the last call.
+// The first is not delayed. Nothing is made up for once ctx is done.
+func spaced(ctx context.Context, gap time.Duration, f func()) func() {
+	var mu sync.Mutex
+	var last time.Time
+	waiting := false
+	return func() {
+		mu.Lock()
+		if waiting {
+			mu.Unlock()
+			return
+		}
+		if early := gap - time.Since(last); !last.IsZero() && early > 0 {
+			waiting = true
+			mu.Unlock()
+			time.AfterFunc(early, func() {
+				mu.Lock()
+				waiting, last = false, time.Now()
+				mu.Unlock()
+				if ctx.Err() == nil {
+					f()
+				}
+			})
+			return
+		}
+		last = time.Now()
+		mu.Unlock()
+		f()
+	}
+}
+
+// newConnected is the agent's runtime and the local UI beside it. The events go
+// to cloud and to the UI, neither of which can hold up the other or the agent.
+// With WEB_PORT=0 they go to cloud alone, straight away.
+func newConnected(ctx context.Context, cfg *config.ServerConfig, cloud appagent.EventSink, log *logger.Logger) (*agentruntime.Runtime, *console) {
+	if cfg.GetWebPort().Port == 0 {
+		rt := agentruntime.New(ctx, cfg, cloud, log)
+		return rt, newConsole(cfg, rt, log)
+	}
+	var ui *console
+	events := appagent.NewFanout(log, cloud, func(kind bus.EventKind, payload []byte) error {
+		return ui.event(kind, payload)
+	})
+	rt := agentruntime.New(ctx, cfg, events.Send, log)
+	ui = newConsole(cfg, rt, log)
+	// Only now, as it uses ui. What was sent before waits in the queues.
+	go events.Run(ctx)
+	return rt, ui
+}
+
+// consoleWait is how long the local UI may take to end. By itself it needs at
+// most consoleStop and consoleClose, but checking a big database, say, can't be
+// interrupted. A variable for the test.
+var consoleWait = 15 * time.Second
+
+// waitForConsole waits for the local UI to end, but not for ever: it must not
+// hold up the agent's own end.
+func waitForConsole(ended <-chan struct{}, atMost time.Duration, log *logger.Logger) {
+	select {
+	case <-ended:
+	case <-time.After(atMost):
+		log.Warn("The local UI did not end in time. The server stops without waiting for it.")
+	}
+}
+
+// refusalEvery is how often the log repeats that the cloud refuses this server.
+const refusalEvery = time.Hour
+
+// waitForAgent waits for ctx, then stops the agent and returns the exit code.
+// The end of the connection, because the cloud does not know this server any
+// more, ends nothing else. It is logged at once and then again and again: with
+// WEB_PORT=0 the log is the only place that says it.
 func waitForAgent(ctx context.Context, ended <-chan error, stop func(context.Context) error, log *logger.Logger) int {
+	var again <-chan time.Time
 	for waiting := true; waiting; {
 		select {
 		case err := <-ended:
-			if errors.Is(err, grpcagent.ErrRevoked) {
-				log.Error("The hub no longer accepts this server; stopping for good. Re-enroll it with a new code.", "error", err)
-				return grpcagent.ExitRevoked
-			}
 			ended = nil
+			if errors.Is(err, grpcagent.ErrRevoked) {
+				log.Error(grpcagent.RefusedReason)
+				ticker := time.NewTicker(refusalEvery)
+				defer ticker.Stop()
+				again = ticker.C
+			}
+		case <-again:
+			log.Error(grpcagent.RefusedReason)
 		case <-ctx.Done():
 			waiting = false
 		}

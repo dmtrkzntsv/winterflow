@@ -191,6 +191,19 @@ describe("server list reads", () => {
     expect(shown("error")).toBe("");
   });
 
+  it("keeps the list it has when reading it again fails", async () => {
+    renderProbe();
+    await waitFor(() => expect(reads).toHaveLength(1));
+    reads[0].answer(["s1"]);
+    await waitFor(() => expect(shown("servers")).toBe("s1"));
+    act(() => screen.getByText("refresh").click());
+    await waitFor(() => expect(reads).toHaveLength(2));
+    reads[1].fail();
+    await waitFor(() => expect(shown("error")).not.toBe(""));
+    expect(shown("servers")).toBe("s1");
+    expect(shown("loading")).toBe("false");
+  });
+
   it("shows the first read's failure until a later quiet read brings the list", async () => {
     renderProbe();
     await waitFor(() => expect(reads).toHaveLength(1));

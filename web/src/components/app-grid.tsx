@@ -19,6 +19,7 @@ import { appWarning, filterApps, FILTER_THRESHOLD, primaryAddress, type AppWarni
 import { usePublications } from "@/lib/cloudflare";
 import type { RegisteredDomain } from "@/lib/domains";
 import { TILE_GRID } from "@/lib/grid";
+import { useInstance } from "@/lib/instance";
 import { appLabel } from "@/lib/kpi";
 import { appSub, newAppSub } from "@/lib/routes";
 import { appStatus } from "@/lib/status";
@@ -40,20 +41,23 @@ function AppTileSkeleton() {
 
 // NoApps is the Apps page of a server without apps: one sentence and the
 // two most common ways to start (both outline: the header's New app is the
-// page's one filled button).
+// page's one filled button). A connected server has no templates.
 function NoApps() {
   const toServer = useServerPath();
+  const { connected } = useInstance();
   return (
     <EmptyState
       icon={Boxes}
       title="Run your first app"
       action={
         <div className="flex flex-wrap justify-center gap-2">
-          <Button asChild variant="outline">
-            <Link to={toServer(newAppSub("template"))}>
-              <LayoutTemplate className="size-4" aria-hidden /> From a template
-            </Link>
-          </Button>
+          {connected ? null : (
+            <Button asChild variant="outline">
+              <Link to={toServer(newAppSub("template"))}>
+                <LayoutTemplate className="size-4" aria-hidden /> From a template
+              </Link>
+            </Button>
+          )}
           <Button asChild variant="outline">
             <Link to={toServer(newAppSub("compose"))}>
               <FileCode2 className="size-4" aria-hidden /> Compose file
@@ -156,15 +160,16 @@ export function AppGrid() {
   const publishes = apps.some((a) => (a.domains ?? []).some((d) => d.via === TUNNEL));
   const publications = usePublications(publishes ? (activeServerId ?? "") : "");
   const templatesApi = useTemplatesApi();
+  const { connected } = useInstance();
   const [catalog, setCatalog] = useState<{ serverId: string | null; templates: TemplateSummary[]; instances: InstanceView[] }>({ serverId: null, templates: [], instances: [] });
   useEffect(() => {
     let current = true;
-    if (!activeServerId) return;
+    if (!activeServerId || connected) return;
     Promise.all([templatesApi.listTemplates(), templatesApi.listInstances({ serverId: activeServerId })]).then(([templates, instances]) => {
       if (current) setCatalog({ serverId: activeServerId, templates, instances });
     }, () => {});
     return () => { current = false; };
-  }, [activeServerId, templatesApi]);
+  }, [activeServerId, templatesApi, connected]);
   const currentCatalog = catalog.serverId === activeServerId ? catalog : { serverId: activeServerId, templates: [], instances: [] };
   const [query, setQuery] = useState("");
   // The page outlives a server switch: a query typed on one server is not

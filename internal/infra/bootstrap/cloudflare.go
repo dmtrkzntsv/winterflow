@@ -103,6 +103,9 @@ func newCloudflare(r repos, conn *db.DB, d port.CommandDispatcher, nm port.Notif
 // a typed nil) without it. Every app usecase that saves apps needs it: one
 // without refuses each hostname published through a tunnel.
 func (d *Deps) TunnelClaims() port.TunnelClaims {
+	if d.Console != nil {
+		return anyTunnel{}
+	}
 	if d.Cloudflare == nil {
 		return nil
 	}

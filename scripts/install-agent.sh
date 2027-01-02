@@ -65,7 +65,9 @@
 #                    machine still open. Needed after the server was removed
 #                    in Winterflow; the old server is never reactivated. The
 #                    old server's Cloudflare Tunnel connector container and
-#                    token are removed.
+#                    token are removed, and so are its recovery keys and its
+#                    local UI's database (sign-ins and charts), even when no
+#                    code is entered afterwards.
 #   --new-key        With --reenroll: make a new key. The secrets stored on
 #                    this machine can't be read any more and have to be
 #                    entered again. The old key is kept as
@@ -106,8 +108,8 @@ JOURNAL_CONF="${INSTALL_ROOT}/etc/systemd/journald@${JOURNAL_NAMESPACE}.conf"
 DOCKER_INSTALL_URL="https://get.docker.com"
 GITHUB_REPO="dmtrkzntsv/winterflow"
 DEFAULT_API_URL="https://api.winterflow.dev"
-# Exit status the agent uses when the hub keeps refusing its certificate; the
-# unit must not restart it (RestartPreventExitStatus).
+# Exit status of earlier releases when the hub keeps refusing the certificate;
+# the unit must not restart those (RestartPreventExitStatus).
 AGENT_DENIED_EXIT=78
 
 SERVICE_USER="winterflow"
@@ -604,8 +606,9 @@ WorkingDirectory=${DATA_DIR}
 ExecStart=${BINARY_DEST}
 Restart=on-failure
 RestartSec=5
-# The agent exits ${AGENT_DENIED_EXIT} when the hub keeps refusing its
-# certificate (the server was removed): restarting would only hammer the hub.
+# Earlier releases, which --version can install, exit ${AGENT_DENIED_EXIT} when the
+# hub keeps refusing the certificate (the server was removed): restarting would
+# only hammer the hub. Since then the agent goes on without the cloud.
 RestartPreventExitStatus=${AGENT_DENIED_EXIT}
 
 # Logging: dedicated journald namespace with size/age caps (rotation policy
@@ -760,6 +763,12 @@ stop_unit() {
     systemctl disable --now "$SERVICE_NAME" 2>/dev/null || true
 }
 
+forget_local_ui() {
+    # The recovery keys and the local UI's index are the old connection's.
+    # Enrolling removes them too, but not in earlier releases (--version).
+    rm -f "${DATA_DIR}/recovery-keys.json" "${DATA_DIR}"/console.sqlite*
+}
+
 set_aside_enrollment() {
     # --reenroll: stop the agent, move its certificate and CA aside (never the
     # key: it opens the secrets stored here, and enroll uses it again), move
@@ -772,6 +781,7 @@ set_aside_enrollment() {
     local ts f
     ts="$(date -u +%Y%m%dT%H%M%SZ)" || return 1
     log "Re-enrolling: stopping ${SERVICE_NAME}; the old enrollment is kept as *.old-${ts}, agent.key stays"
+    log "The server's recovery keys and its local UI's database are deleted"
     stop_unit
     # The new enrollment is another server: the old one's connector goes, and
     # then the plain tunnel token it reads. tunnel.json stays (held ports).
@@ -784,6 +794,7 @@ set_aside_enrollment() {
                 || warn "could not remove ${f}, a leftover of the old tunnel; remove it by hand"
         done
     fi
+    forget_local_ui || return 1
     for f in agent.crt ca.crt; do
         if [ -e "${CERT_DIR}/${f}" ]; then
             mv -f "${CERT_DIR}/${f}" "${CERT_DIR}/${f}.old-${ts}" || return 1
@@ -936,7 +947,8 @@ main() {
         if agent_enrolled && [ "$REENROLL" -eq 1 ]; then
             echo "re-enroll: ${SERVICE_NAME} is stopped; agent.key stays; agent.crt, ca.crt, hub.json and the"
             echo "HUB_HOST/HUB_PORT/AGENT_ID/WINTERFLOW_API_URL lines of ${ENV_FILE} are"
-            echo "set aside as *.old-<timestamp>, then:"
+            echo "set aside as *.old-<timestamp>; the recovery keys (recovery-keys.json) and the local UI's"
+            echo "database (console.sqlite) in ${DATA_DIR} are deleted, then:"
             if remove_connector; then
                 echo "delete the old tunnel token (${DATA_DIR}/tunnel/token), then:"
             fi
@@ -947,6 +959,10 @@ main() {
             echo "the binary and unit are refreshed and ${SERVICE_NAME} is restarted"
             echo "to enroll again (after removing the server in Winterflow), rerun with --reenroll"
         else
+            if [ -e "${DATA_DIR}/recovery-keys.json" ]; then
+                echo "${SERVICE_NAME} is stopped; the recovery keys (recovery-keys.json) and the local UI's"
+                echo "database (console.sqlite) in ${DATA_DIR} are deleted, then:"
+            fi
             echo "winterflow-agent enroll --url ${API_URL} --cert-dir ${CERT_DIR} --env-out <temp file> --data-dir ${DATA_DIR}${new_key}"
             echo "run as '${SERVICE_USER}'; on success ${SERVICE_NAME} is enabled and started"
         fi
@@ -1136,6 +1152,10 @@ main() {
             stop_unit
             die "could not set the old enrollment aside in ${CERT_DIR} / ${ENV_FILE}; ${SERVICE_NAME} is disabled and stopped"
         fi
+    elif ! agent_enrolled; then
+        # Without its certificate an agent may still run, and have keys.
+        stop_unit
+        forget_local_ui || die "could not remove the recovery keys and the local UI's database of the earlier connection from ${DATA_DIR}; ${SERVICE_NAME} is installed but disabled and stopped"
     fi
     enroll_status=0
     if agent_enrolled; then

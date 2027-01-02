@@ -143,7 +143,7 @@ func TestSavesAfterSourceWasInTheHistory(t *testing.T) {
 				}
 				save(sourcePayload(up, ""))
 				if name != "own source folder" {
-					if _, err := r.rollbackWithoutDeploy("git-app", first); err != nil {
+					if _, err := r.rollbackWithoutDeploy("git-app", first, false); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -182,7 +182,7 @@ func TestRollbackToTheEditorAndOnKeepsLiveData(t *testing.T) {
 	}
 	for _, hash := range []string{first, second, first} {
 		writeFileT(t, dir, "source/data/live", "live "+hash)
-		if _, err := r.rollbackWithoutDeploy("git-app", hash); err != nil {
+		if _, err := r.rollbackWithoutDeploy("git-app", hash, false); err != nil {
 			t.Fatal(err)
 		}
 		wantIn(t, dir, map[string]string{"source/data/live": "live " + hash})
@@ -270,7 +270,7 @@ func TestRollbacksBetweenSourceAndEditor(t *testing.T) {
 					live["source/own.txt"] = ""
 				}
 				what := fmt.Sprintf("%s -> %s", kinds[a].name, kinds[b].name)
-				if _, err := r.rollbackWithoutDeploy("git-app", kinds[to].hash); err != nil {
+				if _, err := r.rollbackWithoutDeploy("git-app", kinds[to].hash, false); err != nil {
 					t.Fatalf("%s: %v", what, err)
 				}
 				check("rollback "+what, to)
@@ -310,7 +310,7 @@ func TestOwnSourceFolderIsRestored(t *testing.T) {
 	files["source/main.py"], files["source/new.py"] = "two", "two"
 	writeFileT(t, dir, "source/made", "two")
 	save()
-	if _, err := r.rollbackWithoutDeploy("git-app", first); err != nil {
+	if _, err := r.rollbackWithoutDeploy("git-app", first, false); err != nil {
 		t.Fatal(err)
 	}
 	wantIn(t, dir, map[string]string{"source/main.py": "one", "source/made": "one", "source/new.py": ""})
@@ -334,7 +334,7 @@ func TestRollbackToOwnSourceRefusedByLiveData(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFileT(t, dir, "source/seed", "live")
-	_, err = r.rollbackWithoutDeploy("git-app", first)
+	_, err = r.rollbackWithoutDeploy("git-app", first, false)
 	if want := `The revision has a file where the app keeps its own "seed", so nothing was changed. Move or rename that file in the app's source folder and try again.`; err == nil || err.Error() != want {
 		t.Errorf("err = %v", err)
 	}
@@ -367,7 +367,7 @@ func TestRollbackWithoutAHead(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = os.Remove(filepath.Join(dir, "compose.yml"))
-	if _, err := r.rollbackWithoutDeploy("git-app", first); err != nil {
+	if _, err := r.rollbackWithoutDeploy("git-app", first, false); err != nil {
 		t.Fatal(err)
 	}
 	wantIn(t, dir, map[string]string{"compose.yml": plainCompose})
@@ -468,7 +468,7 @@ func TestRefusedChangesPutSourceFilesBack(t *testing.T) {
 	wantIn(t, dir, map[string]string{"source/a.py": "upstream", "source/z/file": "upstream"})
 
 	noCommits(t, dir)
-	if _, err := r.rollbackWithoutDeploy("git-app", first); err == nil {
+	if _, err := r.rollbackWithoutDeploy("git-app", first, false); err == nil {
 		t.Fatal("rolled back")
 	}
 	wantIn(t, dir, map[string]string{"source/a.py": "upstream", "compose.yml": ""})
@@ -897,7 +897,7 @@ func TestRefusedRollbackTakesItsCheckoutBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	noCommits(t, dir)
-	if _, err := r.rollbackWithoutDeploy("git-app", first); err == nil {
+	if _, err := r.rollbackWithoutDeploy("git-app", first, false); err == nil {
 		t.Fatal("rolled back")
 	}
 	wantIn(t, dir, files)

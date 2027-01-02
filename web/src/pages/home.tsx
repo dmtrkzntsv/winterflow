@@ -7,11 +7,11 @@ import { EmptyState } from "@/components/empty-state";
 import { NewAppButton } from "@/components/new-app/new-app-button";
 import { PageHeader } from "@/components/page-header";
 import { ServerHealthStrip } from "@/components/server-health-strip";
-import { isStandalone } from "@/config";
 import { useApps } from "@/context/use-apps";
 import { useServers } from "@/context/use-servers";
 import { useShellAddServer } from "@/layouts/shell-outlet";
 import { appsSubtitle, countApps } from "@/lib/app-summary";
+import { useInstance } from "@/lib/instance";
 
 // HomePage is the Apps page (/server/:id): this server's apps, how many
 // run, its health in one line, firing alerts in one line, and New app (a
@@ -22,6 +22,7 @@ export default function HomePage() {
   const { apps, statusByApp, deployFailures, loading: appsLoading } = useApps();
   // The shell's one Add server dialog (none on a standalone install).
   const addServer = useShellAddServer();
+  const { oneServer } = useInstance();
 
   if (!activeServer) {
     return (
@@ -30,7 +31,7 @@ export default function HomePage() {
         {loading ? null : (
           <EmptyState
             icon={Server}
-            title={isStandalone ? "This server isn't ready yet." : "Add a server to run your apps on."}
+            title={oneServer ? "This server isn't ready yet." : "Add a server to run your apps on."}
             action={
               addServer ? (
                 <Button onClick={addServer}>

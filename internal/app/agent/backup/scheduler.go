@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -77,9 +78,8 @@ const (
 	abandonAfter = time.Minute
 	// idleWait is the timer when nothing is scheduled.
 	idleWait = 24 * time.Hour
-	// tombstoneTTL is how long a Forget keeps its app blocked if no plan
-	// read has dropped the app by then (a delete that failed and left the
-	// app in place).
+	// tombstoneTTL is how long a deleted app stays blocked if no plan read
+	// has dropped it by then.
 	tombstoneTTL = 10 * time.Minute
 )
 
@@ -105,15 +105,19 @@ type key struct{ app, name string }
 
 func (k key) String() string { return k.app + "/" + k.name }
 
-// tomb marks an app being deleted: the Forget it came from, and when it lapses.
+// tomb blocks an app being deleted, or just deleted: how many deletes of it go
+// on, and, once one went through, its gen and when the block lapses.
 type tomb struct {
+	held  int
 	gen   uint64
 	until time.Time
 }
 
+func (t tomb) blocks(now time.Time) bool { return t.held > 0 || t.until.After(now) }
+
 // job is one run, waited for by the request that queued it. Once it is the
 // running job its context is bound to run's deadline, and cancel and exited
-// are set, all under the scheduler's lock: a Forget either sees the job as
+// are set, all under the scheduler's lock: a delete either sees the job as
 // running (and can stop and await it) or the job has not started.
 type job struct {
 	key     key
@@ -128,7 +132,7 @@ type job struct {
 	// cause is then dockercompose.ErrAppDeleted (a restore cut short leaves
 	// such an app alone instead of starting it).
 	forget  func()
-	awaited bool // a Forget already waited out its grace on this job
+	awaited bool // a delete already waited out its grace on this job
 	// abandoned is set (under the lock) when execute gave up on the job at
 	// its grace: its waiters got a time-limit failure, and the engine's real
 	// outcome, when it comes, is logged and recorded instead.
@@ -171,12 +175,14 @@ type Scheduler struct {
 	// global one-run-at-a-time slot is released on abandon, so one dead
 	// storage cannot wedge every other app's backups.
 	stuck map[string]*job
-	// gen counts Forgets; forgotten maps an app to the gen of its last one,
-	// so a plan read that began before it cannot bring the app back.
+	// gen counts the deletes that went through; forgotten maps an app to the
+	// gen of its last one, so a plan read that began before it cannot bring
+	// the app back.
 	gen       uint64
 	forgotten map[string]uint64
-	// deleting blocks a Forgotten app (no run, scheduled or requested) from
-	// the first Forget until a plan read no longer lists it, or the TTL.
+	// deleting blocks an app (no run, scheduled or requested) while it is
+	// being deleted, and once it is gone until a plan read no longer lists
+	// it, or the TTL.
 	deleting map[string]tomb
 	stopped  bool // Run has returned: nothing answers a queued request any more
 }
@@ -288,77 +294,82 @@ func (s *Scheduler) Reload() {
 	s.signal()
 }
 
-// Forget drops a deleted app: its queued requests fail, a run in progress is
-// stopped, and its state is pruned. It returns once the stopped run (or one
-// abandoned earlier) has really returned, so the caller can remove the app's
-// volumes without racing the backup helper; the wait is bounded by the
+// Deleting is called before an app is deleted: its queued requests fail, a run
+// in progress is stopped, and no other starts. It returns once the stopped run
+// (or one abandoned earlier) has really returned, so the caller can remove the
+// app's volumes without racing the backup helper; the wait is bounded by the
 // abandon grace, as the caller is the single command goroutine.
-func (s *Scheduler) Forget(appID string) {
+//
+// The caller then calls done, once, with whether the app is gone. Gone, its
+// state is pruned. Kept, by a delete that failed, its backups go on as before.
+func (s *Scheduler) Deleting(appID string) (done func(gone bool)) {
 	s.mu.Lock()
-	kept := s.queue[:0]
-	for _, j := range s.queue {
-		if j.key.app == appID {
-			finish(j, Outcome{Err: errors.New("the app was deleted")})
-			continue
+	s.queue = slices.DeleteFunc(s.queue, func(j *job) bool {
+		if j.key.app != appID {
+			return false
 		}
-		kept = append(kept, j)
-	}
-	s.queue = kept
-	var wait []*job
-	if r := s.running; r != nil && r.key.app == appID {
-		r.forget()
-		wait = append(wait, r)
-	}
-	// A job already stuck (or waited out by an earlier Forget) has had its
+		finish(j, Outcome{Err: errDeleting})
+		return true
+	})
+	t := s.deleting[appID]
+	t.held++
+	s.deleting[appID] = t
+	// A job already stuck (or waited out by an earlier delete) has had its
 	// grace: waiting again would only stall the caller.
-	wait = slices.DeleteFunc(wait, func(j *job) bool { return j.awaited })
-	plan := s.plan[:0]
-	for _, p := range s.plan {
-		if p.AppID != appID {
-			plan = append(plan, p)
-		}
+	r := s.running
+	if r != nil && r.key.app == appID {
+		r.forget()
 	}
-	s.plan = plan
-	s.gen++
-	s.forgotten[appID] = s.gen
-	s.deleting[appID] = tomb{gen: s.gen, until: s.clock.Now().Add(tombstoneTTL)}
-	changed := false
-	for k := range s.state {
-		if app, _, _ := strings.Cut(k, "/"); app == appID {
-			delete(s.state, k)
-			changed = true
-		}
-	}
-	if changed {
-		s.saveLocked()
-	}
-	s.dirty = true
+	wait := r != nil && r.key.app == appID && !r.awaited
 	s.mu.Unlock()
-	s.signal()
 
-	if len(wait) == 0 {
-		return
-	}
-	timer := time.NewTimer(s.grace)
-	defer timer.Stop()
-	for _, j := range wait {
+	if wait {
+		timer := time.NewTimer(s.grace)
+		defer timer.Stop()
 		select {
-		case <-j.exited:
+		case <-r.exited:
 		case <-timer.C:
 			s.mu.Lock()
-			for _, w := range wait {
-				w.awaited = true
-			}
+			r.awaited = true
 			s.mu.Unlock()
-			return
 		}
 	}
+	return func(gone bool) { s.deleted(appID, gone) }
+}
+
+// deleted ends a delete of the app.
+func (s *Scheduler) deleted(appID string, gone bool) {
+	s.mu.Lock()
+	defer s.signal()
+	defer s.mu.Unlock()
+	s.dirty = true
+	t := s.deleting[appID]
+	t.held--
+	if gone {
+		s.gen++
+		s.forgotten[appID] = s.gen
+		t.gen, t.until = s.gen, s.clock.Now().Add(tombstoneTTL)
+		s.plan = slices.DeleteFunc(s.plan, func(p dockercompose.PlannedBackup) bool { return p.AppID == appID })
+		before := len(s.state)
+		maps.DeleteFunc(s.state, func(k string, _ *State) bool {
+			app, _, _ := strings.Cut(k, "/")
+			return app == appID
+		})
+		if len(s.state) != before {
+			s.saveLocked()
+		}
+	}
+	if t.held == 0 && t.until.IsZero() {
+		delete(s.deleting, appID)
+		return
+	}
+	s.deleting[appID] = t
 }
 
 // blockedLocked is why an app can start no run now: it is being deleted, or
 // an earlier run of it has not stopped. nil when it can.
 func (s *Scheduler) blockedLocked(appID string, now time.Time) error {
-	if t, ok := s.deleting[appID]; ok && t.until.After(now) {
+	if s.deleting[appID].blocks(now) {
 		return errDeleting
 	}
 	if s.stuck[appID] != nil {
@@ -495,14 +506,15 @@ func (s *Scheduler) refresh() {
 		s.nudge()
 		return
 	}
-	// A Forget's block ends once a read begun after it no longer lists the
-	// app (or at its TTL); a read begun before it proves nothing.
+	// A deleted app's block ends once a read begun after the delete no longer
+	// lists the app (or at its TTL); a read begun before it proves nothing,
+	// nor does one while it is being deleted.
 	listed := make(map[string]bool, len(plan))
 	for _, p := range plan {
 		listed[p.AppID] = true
 	}
 	for app, t := range s.deleting {
-		if t.gen <= readGen && !listed[app] || !t.until.After(now) {
+		if t.held == 0 && (t.gen <= readGen && !listed[app] || !t.until.After(now)) {
 			delete(s.deleting, app)
 		}
 	}
@@ -579,7 +591,7 @@ func (s *Scheduler) next(parent context.Context, now time.Time) *job {
 }
 
 // startLocked makes j the running job: its context and cancel exist from
-// this moment, under the same lock Forget takes.
+// this moment, under the same lock Deleting takes.
 func (s *Scheduler) startLocked(parent context.Context, j *job) *job {
 	limit := s.runTimeout
 	if j.point != "" {
@@ -652,9 +664,11 @@ func (s *Scheduler) untilDue(now time.Time) time.Duration {
 	defer s.mu.Unlock()
 	wait := min(idleWait, max(s.nextSweep.Sub(now), 0))
 	for app, t := range s.deleting {
-		if t.until.After(now) {
+		switch {
+		case t.held > 0: // its end wakes Run
+		case t.until.After(now):
 			wait = min(wait, t.until.Sub(now))
-		} else {
+		default:
 			delete(s.deleting, app)
 		}
 	}
@@ -851,7 +865,8 @@ func (j *job) noun() string {
 // an attempt, so it isn't picked again at once. A run that failed because
 // the agent is stopping (an update restarts it, say) leaves the state
 // alone, so the backup isn't marked failing or held off until its next
-// interval: it runs again on start. Its waiters get errStopped.
+// interval: it runs again on start. Its waiters get errStopped. One stopped
+// by a delete of its app leaves it alone too.
 func (s *Scheduler) record(j *job, start time.Time, res dockercompose.BackupResult, err error, stopping bool) {
 	resp := command.RunBackupResponse{AppID: j.key.app, Backup: j.key.name, Unchanged: res.Unchanged, Point: res.Point, Warnings: res.Warnings}
 	s.mu.Lock()
@@ -860,6 +875,11 @@ func (s *Scheduler) record(j *job, start time.Time, res dockercompose.BackupResu
 	s.nudge() // the health changed with it (under the lock Health takes)
 	if stopping {
 		finish(j, Outcome{Result: resp, Err: errStopped})
+		return
+	}
+	// One that a delete stopped says nothing of the backup, if the app stays.
+	if err != nil && errors.Is(context.Cause(j.ctx), dockercompose.ErrAppDeleted) {
+		finish(j, Outcome{Result: resp, Err: err})
 		return
 	}
 	if errors.Is(err, dockercompose.ErrNotRunnable) {

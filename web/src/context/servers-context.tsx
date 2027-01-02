@@ -105,8 +105,8 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // fetchServers reads the servers. A quiet read (news about one of them)
-  // shows no loading state and keeps the list it has when it fails, so an
-  // open page is never emptied by a background read. Only a read newer than
+  // shows no loading state and no failure. A read that fails keeps the list
+  // there is, so it never empties an open page. Only a read newer than
   // the one on screen is applied.
   const fetchServers = useCallback(async (opts: { quiet?: boolean } = {}) => {
     const quiet = opts.quiet ?? false;
@@ -155,7 +155,8 @@ export function ServersProvider({ children }: { children: ReactNode }) {
         return;
       }
       applied.current = seq;
-      setServers([]);
+      // The list it has stays: a page that shows a key only once is lost
+      // when its server leaves the list.
       setError(
         fetchError instanceof Error
           ? fetchError.message

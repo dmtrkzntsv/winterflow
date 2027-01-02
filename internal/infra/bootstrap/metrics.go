@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"winterflow/internal/domain/metrics"
+	"winterflow/pkg/guard"
 	"winterflow/pkg/logger"
 )
 
@@ -59,7 +60,7 @@ func (m *metricsMaintenance) tick(ctx context.Context, now time.Time) {
 // startMetricsMaintenance runs the maintenance loop on its own goroutine.
 // A variable so tests can observe when WireCore starts it.
 var startMetricsMaintenance = func(ctx context.Context, repo metricsMaintainer, latest *metrics.LatestStore, log *logger.Logger) {
-	go runMetricsMaintenance(ctx, repo, latest, metricsMaintenanceInterval, log)
+	guard.Go(ctx, func() { runMetricsMaintenance(ctx, repo, latest, metricsMaintenanceInterval, log) })
 }
 
 // runMetricsMaintenance ticks immediately (catching up after downtime) and

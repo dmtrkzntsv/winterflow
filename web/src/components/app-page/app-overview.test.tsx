@@ -18,6 +18,7 @@ import { connection, dnsRecord, notConnected, publication, publications } from "
 import { fakeAPI } from "@/test/fake-api";
 import { flushPending } from "@/test/flush";
 import { quietNotifications } from "@/test/notifications";
+import { connectInstance } from "@/test/instance";
 
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
@@ -461,5 +462,39 @@ describe("AppOverview through Cloudflare Tunnel", () => {
     await waitFor(() => expect(api.calls).toHaveLength(1));
     await flushPending();
     expect(access().queryByRole("link", { name: "Add address" })).not.toBeInTheDocument();
+  });
+});
+
+describe("AppOverview on a connected server", () => {
+  beforeEach(() => {
+    ingress = true;
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("names a Cloudflare address without a status or a link, and asks nothing", async () => {
+    connectInstance();
+    const api = fakeAPI({});
+    renderOverview({ app: { domains: [{ domain: "blog.example.com", ssl: true, kind: "route", via: "cloudflare" }] } });
+    await flushPending();
+    const access = within(screen.getByRole("region", { name: "Access" }));
+    expect(access.getByText("blog.example.com")).toBeInTheDocument();
+    expect(access.getByText("Cloudflare")).toBeInTheDocument();
+    expect(access.queryByRole("link")).not.toBeInTheDocument();
+    expect(access.queryByRole("alert")).not.toBeInTheDocument();
+    expect(api.calls.filter((c) => c.path.includes("cloudflare"))).toEqual([]);
+  });
+
+  it("offers no address to an app made from a template, whose configuration is the cloud's", async () => {
+    connectInstance();
+    fakeAPI({});
+    const own = renderOverview({ app: { domains: [] } });
+    await flushPending();
+    expect(screen.getByRole("link", { name: "Add address" })).toBeInTheDocument();
+    own.unmount();
+    renderOverview({ app: { domains: [], templateId: "t1" } });
+    await flushPending();
+    const access = within(screen.getByRole("region", { name: "Access" }));
+    expect(access.getByText("No public address.")).toBeInTheDocument();
+    expect(access.queryByRole("link", { name: "Add address" })).not.toBeInTheDocument();
   });
 });

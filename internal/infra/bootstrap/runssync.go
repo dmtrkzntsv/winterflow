@@ -10,6 +10,7 @@ import (
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
+	"winterflow/pkg/guard"
 	"winterflow/pkg/logger"
 )
 
@@ -190,10 +191,10 @@ func (s *runsSync) claimLocked(st *runsServer) bool {
 // start runs a claimed catch-up on its own goroutine, ended by s.ctx.
 func (s *runsSync) start(serverID string, st *runsServer) {
 	s.wg.Add(1)
-	go func() {
+	guard.Go(s.ctx, func() {
 		defer s.wg.Done()
 		s.catchUp(serverID, st)
-	}()
+	})
 }
 
 // catchUp reads the agent's whole history into command_runs. The rows

@@ -14,6 +14,7 @@ import (
 	"winterflow/internal/domain/service/status"
 	"winterflow/internal/infra/transport/bus"
 	"winterflow/pkg/config"
+	"winterflow/pkg/guard"
 	"winterflow/pkg/logger"
 )
 
@@ -533,7 +534,7 @@ func (s *eventSink) sweep(ctx context.Context, cache *status.Cache, now time.Tim
 // liveness, capabilities, status), updating the in-memory status cache and the
 // DB, and pushing transitions over SSE. It also runs the expiry sweeper. It is
 // the API's consumer of events:<region>.
-func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, serverRepo port.ServerRepository, nm port.NotificationManager, cfg *config.ServerConfig, log *logger.Logger, indexSync serverSync, vars varsDriver, ms metricsStore, latest *metrics.LatestStore, alerts alertObserver, runs runsEvents, lists listEvents, settings settingsEvents, tunnels tunnelEvents) {
+func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, serverRepo port.ServerRepository, nm port.NotificationManager, cfg *config.ServerConfig, log *logger.Logger, indexSync serverSync, vars varsDriver, ms metricsStore, latest *metrics.LatestStore, alerts alertObserver, runs runsEvents, lists listEvents, settings settingsEvents, tunnels tunnelEvents) error {
 	sink := &eventSink{
 		cache:    cache,
 		store:    serverRepo,
@@ -555,10 +556,13 @@ func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, 
 		sink.vars = vars
 		sink.sync = fanSync{indexSync, vars}
 	}
-	bus.SubscribeJSON(ctx, b, cfg.GetBusEventsQueue(), log, func(ev bus.EventMessage) {
+	err := bus.SubscribeJSON(ctx, b, cfg.GetBusEventsQueue(), log, func(ev bus.EventMessage) {
 		sink.handle(ctx, ev)
 	})
-	go func() {
+	if err != nil {
+		return err
+	}
+	guard.Go(ctx, func() {
 		ticker := time.NewTicker(sweepInterval)
 		defer ticker.Stop()
 		for {
@@ -569,6 +573,7 @@ func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, 
 				sink.sweep(ctx, cache, now)
 			}
 		}
-	}()
+	})
 	log.Debug("events subscriber started", "events_queue", cfg.GetBusEventsQueue())
+	return nil
 }

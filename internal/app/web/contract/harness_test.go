@@ -53,6 +53,12 @@ var testLog = logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Ser
 // adjust WireCore (a fake sign-in provider, say).
 func newEnv(t *testing.T, opts ...bootstrap.CoreOption) *env {
 	t.Helper()
+	return newEnvLogging(t, testLog, opts...)
+}
+
+// newEnvLogging is newEnv with a log of its own.
+func newEnvLogging(t *testing.T, testLog *logger.Logger, opts ...bootstrap.CoreOption) *env {
+	t.Helper()
 	cfg := config.NewServerConfig("standalone")
 	conn, err := db.Open(testLog, dbtest.URL(t))
 	if err != nil {

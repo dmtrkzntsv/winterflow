@@ -26,6 +26,7 @@ import { appAddresses, containerHint, containersSummary, opensApp, serviceLabels
 import { backupRowState, restoringBackup, shownHealth, useActivity, useOverlays } from "@/lib/backup-activity";
 import type { EffectiveBackup } from "@/lib/backups";
 import { copyText } from "@/lib/clipboard";
+import { useInstance } from "@/lib/instance";
 import type { PublicationsRead } from "@/lib/cloudflare";
 import type { RegisteredDomain } from "@/lib/domains";
 import { revisionLabel } from "@/lib/revision-labels";
@@ -117,6 +118,7 @@ function AccessWidget({
   const { activeServer } = useServers();
   const toServer = useServerPath();
   const addresses = appAddresses(app, registrations, ports);
+  const { appLimit } = useInstance();
   const copy = async (url: string) => {
     try {
       await copyText(url);
@@ -175,7 +177,7 @@ function AccessWidget({
       ))}
     </ul>
   );
-  const addAddress = (
+  const addAddress = appLimit(app) === "template" ? null : (
     <Button asChild size="sm" variant="outline">
       <Link to={toServer(appSub(app.id, "configuration"))}>Add address</Link>
     </Button>

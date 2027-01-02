@@ -928,7 +928,7 @@ func TestSaveKnowsTheAgentsOwnClone(t *testing.T) {
 		{"a clone made before the mark", func() { _ = os.Remove(mark) }},
 	} {
 		saveOK(t, r, command.SaveAppRequest{App: p})
-		if _, err := r.rollbackWithoutDeploy("app-1", plain); err != nil {
+		if _, err := r.rollbackWithoutDeploy("app-1", plain, false); err != nil {
 			t.Fatal(err)
 		}
 		if _, ok := readSourceLock(dir); ok {
@@ -941,7 +941,7 @@ func TestSaveKnowsTheAgentsOwnClone(t *testing.T) {
 	}
 
 	// A clone of the user's in its place is not the agent's.
-	if _, err := r.rollbackWithoutDeploy("app-1", plain); err != nil {
+	if _, err := r.rollbackWithoutDeploy("app-1", plain, false); err != nil {
 		t.Fatal(err)
 	}
 	src := filepath.Join(dir, sourceDirRel)

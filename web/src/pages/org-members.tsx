@@ -7,6 +7,7 @@ import { CopyField } from "@/components/copy-field";
 import { IconPicker } from "@/components/icon-picker";
 import { ListPlaceholder } from "@/components/list-placeholder";
 import { PageHeader } from "@/components/page-header";
+import { RemoveMemberDialog } from "@/components/remove-member-dialog";
 import { ResponsiveDialog } from "@/components/responsive-dialog";
 import { RowMenu } from "@/components/row-menu";
 import { Row, RowList } from "@/components/section";
@@ -314,7 +315,7 @@ function MembersSettings() {
     }
   };
 
-  const remove = async (m: Member) => {
+  const remove = async (m: { id: string; name: string }) => {
     try {
       await postJSON("/api/v1/org/remove-member", { user_id: m.id });
       toast.success(`${m.name} removed`);
@@ -405,15 +406,12 @@ function MembersSettings() {
         onCloseAutoFocus={returnFocusTo(opener, addButton)}
         onConfirm={() => (resetConfirm.target ? resetPassword(resetConfirm.target) : undefined)}
       />
-      <ConfirmDialog
+      <RemoveMemberDialog
         open={removeConfirm.open}
         onOpenChange={removeConfirm.onOpenChange}
-        title={`Remove ${removeConfirm.target?.name ?? "this member"}?`}
-        description="Their account, API tokens and access are deleted for good."
-        confirmLabel="Remove member"
-        pendingLabel="Removing…"
+        member={removeConfirm.target}
+        onRemove={remove}
         onCloseAutoFocus={returnFocusTo(opener, addButton)}
-        onConfirm={() => (removeConfirm.target ? remove(removeConfirm.target) : undefined)}
       />
       <ResponsiveDialog
         open={reset !== null}

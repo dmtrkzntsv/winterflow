@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"winterflow/internal/infra/hubfile"
 	"winterflow/pkg/fsutil"
 )
 
@@ -21,7 +22,9 @@ import (
 // none or the file predates them), whether a non-empty set was ever stored
 // (pinned: sticky, so an empty set read later means "trust no hub", not
 // "check the CA only") and when the API last answered (refreshed_at, so a
-// restart does not reset the refresh clock).
+// restart does not reset the refresh clock). Enrolling also writes the server's
+// id there (server_id), which is the agent's own only record of it once the
+// certificate is lost; files from before that have none.
 type HubStore struct {
 	path string
 
@@ -33,19 +36,12 @@ type HubStore struct {
 	fps         []string
 	pinned      bool
 	refreshedAt time.Time
-}
-
-type hubFile struct {
-	Host         string    `json:"host"`
-	Port         string    `json:"port"`
-	Fingerprints []string  `json:"fingerprints"`
-	Pinned       bool      `json:"pinned,omitempty"`
-	RefreshedAt  time.Time `json:"refreshed_at,omitzero"`
+	serverID    string
 }
 
 // HubFilePath is hub.json in the agent's data folder. Its presence also says
 // that the server is connected to Winterflow cloud.
-func HubFilePath(dataDir string) string { return filepath.Join(dataDir, "hub.json") }
+func HubFilePath(dataDir string) string { return hubfile.Path(dataDir) }
 
 func NewHubStore(dataDir string) *HubStore {
 	return &HubStore{path: HubFilePath(dataDir)}
@@ -71,12 +67,8 @@ func (s *HubStore) loadLocked() {
 	if s.loaded {
 		return
 	}
-	raw, err := os.ReadFile(s.path)
-	if err != nil {
-		return
-	}
-	var f hubFile
-	if json.Unmarshal(raw, &f) != nil || f.Host == "" || f.Port == "" {
+	f, err := hubfile.Read(s.path)
+	if err != nil || f.Host == "" || f.Port == "" {
 		return
 	}
 	s.loaded = true
@@ -85,6 +77,17 @@ func (s *HubStore) loadLocked() {
 	// A file written before the flag existed is pinned when it holds a set.
 	s.pinned = f.Pinned || len(s.fps) > 0
 	s.refreshedAt = f.RefreshedAt
+	s.serverID = string(f.ServerID)
+}
+
+// keptIDLocked is the server id for a save that isn't enrolling's: the file's,
+// since the server may have been connected again while this agent ran, and only
+// without a file to read the one in memory.
+func (s *HubStore) keptIDLocked() string {
+	if f, err := hubfile.Read(s.path); err == nil {
+		return string(f.ServerID)
+	}
+	return s.serverID
 }
 
 // Load returns the stored hub and its pin set (lower-case hex, possibly
@@ -124,7 +127,7 @@ func (s *HubStore) Save(host, port string, fps []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.loadLocked()
-	return s.saveLocked(host, port, fps, s.pinned, s.refreshedAt)
+	return s.saveLocked(host, port, s.keptIDLocked(), fps, s.pinned, s.refreshedAt)
 }
 
 // SaveAnswer is Save for an answer the API gave at at: it also records the
@@ -133,16 +136,16 @@ func (s *HubStore) SaveAnswer(host, port string, fps []string, at time.Time) err
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.loadLocked()
-	return s.saveLocked(host, port, fps, s.pinned, at)
+	return s.saveLocked(host, port, s.keptIDLocked(), fps, s.pinned, at)
 }
 
 // Reset replaces the whole state (enrollment: a new identity, possibly
 // under another control plane): the agent is pinned only when fps is not
 // empty, and has never refreshed.
-func (s *HubStore) Reset(host, port string, fps []string) error {
+func (s *HubStore) Reset(host, port, serverID string, fps []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.saveLocked(host, port, fps, false, time.Time{})
+	return s.saveLocked(host, port, serverID, fps, false, time.Time{})
 }
 
 // matchOwner is a variable for the tests, which don't run as root.
@@ -152,12 +155,12 @@ var matchOwner = fsutil.MatchOwner
 // a temp file beside it (0600) renamed over the old one, so a reader never
 // sees a half-written file. Written by root (enrolling by hand), it gets the
 // folder's owner: without reading it the service does not start. The caller holds mu.
-func (s *HubStore) saveLocked(host, port string, fps []string, pinned bool, at time.Time) error {
+func (s *HubStore) saveLocked(host, port, id string, fps []string, pinned bool, at time.Time) error {
 	fps = normalizeFingerprints(fps)
 	pinned = pinned || len(fps) > 0
 	s.loaded = true
-	s.host, s.port, s.fps, s.pinned, s.refreshedAt = host, port, fps, pinned, at
-	raw, err := json.Marshal(hubFile{Host: host, Port: port, Fingerprints: fps, Pinned: pinned, RefreshedAt: at.UTC()})
+	s.host, s.port, s.fps, s.pinned, s.refreshedAt, s.serverID = host, port, fps, pinned, at, id
+	raw, err := json.Marshal(hubfile.File{Host: host, Port: port, Fingerprints: fps, Pinned: pinned, RefreshedAt: at.UTC(), ServerID: hubfile.ServerID(id)})
 	if err != nil {
 		return err
 	}

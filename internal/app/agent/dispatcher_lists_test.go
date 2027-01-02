@@ -134,23 +134,33 @@ func TestDomainChangesMoveTheRevision(t *testing.T) {
 	}
 }
 
-// forgetCounter counts Forget, which drops an app's backup state.
-type forgetCounter struct {
-	noBackups
-	n int
+// A delete that fails keeps the app, and with it what is known of its backups.
+func TestFailedDeleteKeepsTheBackups(t *testing.T) {
+	d := newTestDispatcher(t)
+	b := &fakeBackups{}
+	d.SetBackups(b)
+	t.Setenv("PATH", t.TempDir()) // no docker
+	if err := os.MkdirAll(filepath.Join(os.Getenv("AGENT_DATA_DIR"), "apps-data", "app-1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	payload, _ := json.Marshal(command.DeleteAppRequest{AppID: "app-1"})
+	resp := d.Dispatch(ctx, envelope(string(command.TypeAppDelete), payload))
+	if resp.Base.ResponseCode == proto.ResponseCode_RESPONSE_CODE_SUCCESS || !slices.Equal(b.deletes, []string{"app-1", "gone: false"}) {
+		t.Fatalf("delete = %+v, %v", resp.Base, b.deletes)
+	}
 }
 
-func (f *forgetCounter) Forget(string) { f.n++ }
-
-func TestDeleteForgetsNothingWithoutTheAppsFolder(t *testing.T) {
+func TestDeleteStopsNoBackupWithoutTheAppsFolder(t *testing.T) {
 	d := newTestDispatcher(t)
-	b := &forgetCounter{}
+	b := &fakeBackups{}
 	d.SetBackups(b)
 	if err := os.RemoveAll(filepath.Join(os.Getenv("AGENT_DATA_DIR"), "apps-data")); err != nil {
 		t.Fatal(err)
 	}
 	resp := dispatchJSON(t, d, command.TypeAppDelete, command.DeleteAppRequest{AppID: "app-1"})
-	if resp.Base.Detail != dockercompose.ErrAppsFolderMissing.Error() || b.n != 0 {
-		t.Fatalf("delete = %+v, forgotten %d times", resp.Base, b.n)
+	if resp.Base.Detail != dockercompose.ErrAppsFolderMissing.Error() || len(b.deletes) != 0 {
+		t.Fatalf("delete = %+v, %v", resp.Base, b.deletes)
 	}
 }

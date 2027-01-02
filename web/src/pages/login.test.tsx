@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,17 +6,27 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@/lib/i18n";
 import { LoginError } from "@/context/auth-context-base";
 import LoginPage from "@/pages/login";
+import { ApiError } from "@/lib/api";
 import { fakeAPI } from "@/test/fake-api";
+import { CONNECTED_STATE } from "@/test/instance";
 
 const auth = vi.hoisted(() => ({
   isAuthenticated: false,
   checked: true,
   login: vi.fn(),
+  recover: vi.fn(),
   signedIn: vi.fn(),
   logout: vi.fn(),
   logoutAll: vi.fn(),
 }));
 vi.mock("@/context/use-auth", () => ({ useAuth: () => auth }));
+const build = vi.hoisted(() => ({ distributed: false }));
+vi.mock("@/config", async (orig) => ({
+  ...(await orig<typeof import("@/config")>()),
+  get isDistributed() {
+    return build.distributed;
+  },
+}));
 
 function Where() {
   const { pathname, search, hash } = useLocation();
@@ -45,6 +55,8 @@ async function signIn(user: ReturnType<typeof userEvent.setup>) {
 
 beforeEach(() => {
   auth.login.mockReset();
+  auth.recover.mockReset();
+  build.distributed = false;
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 afterEach(() => {
@@ -67,7 +79,8 @@ describe("LoginPage", () => {
     expect(screen.queryByText("setup screen")).not.toBeInTheDocument();
   });
 
-  it("still lets people log in when the instance's state can't be read", async () => {
+  it("the cloud still lets people log in when its state can't be read", async () => {
+    build.distributed = true;
     const api = fakeAPI({ "/api/v1/auth/state": new Error("down") });
     renderLogin();
     await waitFor(() => expect(api.calls.some((c) => c.path === "/api/v1/auth/state")).toBe(true));
@@ -259,5 +272,94 @@ describe("LoginPage", () => {
     fakeAPI({ "/api/v1/auth/state": { bootstrap: false, registration_enabled: false } });
     renderLogin(undefined, "?error=weird");
     expect(await screen.findByText("The sign-in didn't work. Try again.")).toBeInTheDocument();
+  });
+});
+
+// The same build runs on a connected server, which has no passwords.
+describe("LoginPage while it isn't known what the server is", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it.each([
+    ["the password form", { bootstrap: false, registration_enabled: false }, "Password"],
+    ["the recovery key field on a connected server", CONNECTED_STATE, "Recovery key"],
+  ])("says the server can't be reached, then shows %s", async (_name, later, label) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let state: unknown = new Error("down");
+    fakeAPI({ "/api/v1/auth/state": () => state });
+    renderLogin();
+    expect(await screen.findByText("The server can't be reached. Trying again.")).toBeInTheDocument();
+    await act(() => vi.advanceTimersByTimeAsync(4_000));
+    expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+    state = later;
+    await act(() => vi.advanceTimersByTimeAsync(8_000));
+    expect(await screen.findByLabelText(label)).toBeInTheDocument();
+  });
+});
+
+describe("LoginPage on a server connected to the cloud", () => {
+  const connected = (usable: boolean) => ({
+    "/api/v1/auth/state": { ...CONNECTED_STATE, recovery: { ...CONNECTED_STATE.recovery, usable_keys: usable } },
+  });
+
+  it("asks for a recovery key and nothing else", async () => {
+    fakeAPI(connected(true));
+    renderLogin();
+    expect(await screen.findByLabelText("Recovery key")).toBeInTheDocument();
+    expect(screen.getByText(/homelab/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Email")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("textbox")).toHaveLength(1);
+    expect(screen.queryByText(/recovery-key/)).not.toBeInTheDocument();
+  });
+
+  it("says where a key comes from when none can be used", async () => {
+    fakeAPI(connected(false));
+    renderLogin();
+    await screen.findByLabelText("Recovery key");
+    const hint = screen.getByTestId("no-keys");
+    expect(hint).toHaveTextContent("Make one in Winterflow cloud, or run sudo /opt/wf/winterflow-agent recovery-key on the server.");
+    expect(hint.querySelector("code")).toHaveTextContent(/^sudo \/opt\/wf\/winterflow-agent recovery-key$/);
+  });
+
+  it("names both programs when the server doesn't say which command it is", async () => {
+    fakeAPI({ "/api/v1/auth/state": { ...CONNECTED_STATE, recovery: { usable_keys: false, server_name: "homelab" } } });
+    renderLogin();
+    expect(await screen.findByTestId("no-keys")).toHaveTextContent(
+      "or run sudo winterflow recovery-key or sudo winterflow-agent recovery-key on the server.",
+    );
+  });
+
+  it("never goes to the setup screen, even when the server calls itself unclaimed", async () => {
+    fakeAPI({ "/api/v1/auth/state": { ...CONNECTED_STATE, bootstrap: true } });
+    renderLogin();
+    expect(await screen.findByLabelText("Recovery key")).toBeInTheDocument();
+  });
+
+  it("sends the key as it was typed and goes on to where the user was headed", async () => {
+    fakeAPI(connected(true));
+    auth.recover.mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    renderLogin(undefined, "?next=%2Fserver%2Fs1%2Fapp%2Fa1");
+    await user.type(await screen.findByLabelText("Recovery key"), "wfr-0011 abcd");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(auth.recover).toHaveBeenCalledWith("wfr-0011 abcd");
+    expect(await screen.findByTestId("where")).toHaveTextContent("/server/s1/app/a1");
+  });
+
+  it.each([
+    ["the server's words on a refusal", new ApiError("This recovery key does not work.", 401), "This recovery key does not work."],
+    ["the server's words when it is busy", new ApiError("You can't be signed in at the moment.", 503), "You can't be signed in at the moment."],
+    ["a sentence when it can't be reached", new TypeError("Failed to fetch"), "The server can't be reached. Try again in a moment."],
+  ])("shows %s and keeps the key in the field", async (_name, err, text) => {
+    fakeAPI(connected(true));
+    auth.recover.mockRejectedValue(err);
+    const user = userEvent.setup();
+    renderLogin();
+    await user.type(await screen.findByLabelText("Recovery key"), "WFR-1");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(screen.getByLabelText("Recovery key")).toHaveValue("WFR-1");
+    // The key must not reach the browser's console either.
+    expect(vi.mocked(console.error)).not.toHaveBeenCalled();
   });
 });

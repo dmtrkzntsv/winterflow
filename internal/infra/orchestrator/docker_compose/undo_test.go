@@ -153,7 +153,7 @@ func TestFailedRollbackLeavesTheAppAsItWas(t *testing.T) {
 				writeFileT(t, dir, "turned/own", "own")
 			}
 			unchangedBy(t, dir, func() {
-				if _, err := r.rollbackWithoutDeploy("git-app", first); err == nil {
+				if _, err := r.rollbackWithoutDeploy("git-app", first, false); err == nil {
 					t.Fatal("rolled back")
 				}
 			})
@@ -182,7 +182,7 @@ func TestRollbackKeepsTheExecutableBit(t *testing.T) {
 	}
 	_ = os.Chmod(filepath.Join(dir, "a.sh"), 0o755)
 	_ = os.Chmod(filepath.Join(dir, "b.sh"), 0o644)
-	if _, err := r.rollbackWithoutDeploy("git-app", first); err != nil {
+	if _, err := r.rollbackWithoutDeploy("git-app", first, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"a.sh", "b.sh"} {
@@ -217,14 +217,14 @@ func TestRollbackKeepsLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	allow := noCommits(t, dir)
-	if _, err := r.rollbackWithoutDeploy("git-app", first); err == nil {
+	if _, err := r.rollbackWithoutDeploy("git-app", first, false); err == nil {
 		t.Fatal("rolled back")
 	}
 	allow()
 	if to, err := os.Readlink(link); err != nil || to != "other" {
 		t.Errorf("after the refused one: %q, %v", to, err)
 	}
-	if _, err := r.rollbackWithoutDeploy("git-app", first); err != nil {
+	if _, err := r.rollbackWithoutDeploy("git-app", first, false); err != nil {
 		t.Fatal(err)
 	}
 	if to, err := os.Readlink(link); err != nil || to != "real" {
@@ -288,7 +288,7 @@ func TestRollbackWithABrokenClone(t *testing.T) {
 		if refused {
 			noCommits(t, dir)
 		}
-		_, err := r.rollbackWithoutDeploy("git-app", first)
+		_, err := r.rollbackWithoutDeploy("git-app", first, false)
 		if (err != nil) != refused {
 			t.Fatal(err)
 		}
@@ -660,7 +660,7 @@ func TestFailedChangesAtRandom(t *testing.T) {
 			var hash string
 			var err error
 			if back != "" {
-				hash, err = r.rollbackWithoutDeploy("git-app", back)
+				hash, err = r.rollbackWithoutDeploy("git-app", back, false)
 			} else {
 				hash, err = r.saveWithoutDeploy(p)
 			}

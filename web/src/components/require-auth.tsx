@@ -1,6 +1,7 @@
 import type { ReactNode } from "react"
 import { Navigate, useLocation } from "react-router-dom"
 
+import { ServerUnreachable } from "@/components/server-unreachable"
 import { useAuth } from "@/context/use-auth"
 import { loginPath } from "@/lib/return-path"
 
@@ -13,14 +14,14 @@ type RequireAuthProps = {
 // destination also survives a provider sign-in's round trip (an MCP
 // client's /oauth/authorize?… consent link, an app deep link).
 export function RequireAuth({ children }: RequireAuthProps) {
-  const { isAuthenticated, checked } = useAuth()
+  const { isAuthenticated, checked, retrying } = useAuth()
   const location = useLocation()
 
   // Until the auth probe resolves the state is unknown — redirecting now
   // would bounce deep links (e.g. a reload on /app/:id) through /login and
   // lose the destination.
   if (!checked) {
-    return null
+    return retrying ? <ServerUnreachable className="min-h-svh" /> : null
   }
 
   if (!isAuthenticated) {

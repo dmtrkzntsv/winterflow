@@ -97,13 +97,13 @@ func TestReplacedCloneIsTakenBack(t *testing.T) {
 					run := func() error {
 						switch change {
 						case "rollback":
-							_, err := r.rollbackWithoutDeploy("git-app", first)
+							_, err := r.rollbackWithoutDeploy("git-app", first, false)
 							return err
 						case "poll":
-							_, _, err := r.refreshSourceWithoutDeploy("git-app")
+							_, _, err := r.refreshSourceWithoutDeploy("git-app", false)
 							return err
 						}
-						_, _, err := r.save(command.SaveAppRequest{App: to, Draft: change == "draft"})
+						_, _, err := r.save(command.SaveAppRequest{App: to, Draft: change == "draft"}, false)
 						return err
 					}
 					before := appState(t, dir)
@@ -220,7 +220,7 @@ func TestOfflineSaveFinishesACutOffUpdate(t *testing.T) {
 	writeFileT(t, src, "data/live.db", "live")
 	commit(map[string]string{"a.py": "two", "b.py": "two", "z/file": "two", "z/new": "two"})
 	chmodT(t, filepath.Join(src, "z"), 0o500)
-	if _, _, err := r.refreshSourceWithoutDeploy("git-app"); err == nil {
+	if _, _, err := r.refreshSourceWithoutDeploy("git-app", false); err == nil {
 		t.Fatal("updated")
 	}
 	if raw, _ := os.ReadFile(filepath.Join(src, "a.py")); string(raw) != "two" {
@@ -232,12 +232,12 @@ func TestOfflineSaveFinishesACutOffUpdate(t *testing.T) {
 	lock, _ := readSourceLock(filepath.Dir(src))
 	_ = os.Chmod(filepath.Join(src, "z"), 0o755)
 	chmodT(t, src, 0o500) // a.py can't go back
-	if _, _, err := r.save(command.SaveAppRequest{App: sourcePayload(up, "")}); err == nil {
+	if _, _, err := r.save(command.SaveAppRequest{App: sourcePayload(up, "")}, false); err == nil {
 		t.Error("saved with half an update")
 	}
 	wantIn(t, src, map[string]string{"a.py": "two", "data/live.db": "live"})
 	_ = os.Chmod(src, 0o755)
-	_, warnings, err := r.save(command.SaveAppRequest{App: sourcePayload(up, "")})
+	_, warnings, err := r.save(command.SaveAppRequest{App: sourcePayload(up, "")}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

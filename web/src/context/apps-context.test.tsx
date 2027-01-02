@@ -550,6 +550,9 @@ describe("AppsProvider failed deploys", () => {
     // Storage keeps the time only, never the error text.
     expect(JSON.stringify({ ...localStorage })).not.toContain("boom");
     // The next report is the same as the last one: it still counts.
+    // One of the same millisecond would not: it may be older than the failure.
+    const noted = Date.now();
+    await waitUntil(() => expect(Date.now()).toBeGreaterThan(noted));
     act(() => {
       for (const h of handlers)
         h({

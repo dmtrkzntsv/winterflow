@@ -47,7 +47,9 @@ const withSince = (prev: SyncInfo, states: Record<string, SyncState>, now: numbe
 // the add/edit/provide dialog and delete state, and the actions. Each
 // action calls the route the separate org and server pages called before
 // they merged (see the plan's route mapping).
-export function useSharedVariablesSettings(api: SharedVariablesApi, serverId: string | null) {
+// readOnly is a connected server's local UI, which changes none of them: it
+// has no other server's keys to ask for.
+export function useSharedVariablesSettings(api: SharedVariablesApi, serverId: string | null, readOnly = false) {
   const { subscribe } = useNotifications();
   // Everything scope-bound is stored with the server it belongs to and only
   // exposed while that is still the active one, so switching servers never
@@ -85,10 +87,10 @@ export function useSharedVariablesSettings(api: SharedVariablesApi, serverId: st
     const [org, server, keys] = await Promise.all([
       api.listOrg(),
       serverId ? api.listServer(serverId) : Promise.resolve(null),
-      api.keys(),
+      readOnly ? NO_KEYS : api.keys(),
     ]);
     return { org, server, keys };
-  }, [api, serverId]);
+  }, [api, serverId, readOnly]);
 
   const apply = useCallback(
     (page: Page) => {

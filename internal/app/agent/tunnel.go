@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"winterflow/internal/domain/command"
@@ -157,6 +158,8 @@ type TunnelService struct {
 	ops chan struct{}
 	// wakeup makes Run report again.
 	wakeup chan struct{}
+	// announced: that report is sent even when nothing changed.
+	announced atomic.Bool
 
 	// Replaced in tests.
 	freePort  func() (int, error)
@@ -918,9 +921,15 @@ func freeLoopbackPort() (int, error) {
 
 // --- the report loop ------------------------------------------------------------------
 
-// Run sends tunnel.state at start, every minute and on every change until
-// ctx is done, and keeps the stored tunnel's connector running. A send that
-// fails is made up for by the minute's report.
+// Announce has Run send tunnel.state at once, changed or not. It doesn't wait.
+func (s *TunnelService) Announce() {
+	s.announced.Store(true)
+	wake(s.wakeup)
+}
+
+// Run sends tunnel.state at start, every minute, on every change and when
+// Announce asks for it until ctx is done, and keeps the stored tunnel's
+// connector running. A send that fails is made up for by the minute's report.
 func (s *TunnelService) Run(ctx context.Context, sink EventSink) {
 	var lastFull time.Time
 	timer := time.NewTimer(0)
@@ -932,7 +941,7 @@ func (s *TunnelService) Run(ctx context.Context, sink EventSink) {
 		case <-timer.C:
 		case <-s.wakeup:
 		}
-		full := lastFull.IsZero() || time.Since(lastFull) >= tunnelEventInterval
+		full := s.announced.Swap(false) || lastFull.IsZero() || time.Since(lastFull) >= tunnelEventInterval
 		if full {
 			lastFull = time.Now()
 		}

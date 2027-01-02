@@ -132,7 +132,7 @@ func TestChangesRefuseALinkOutOfTheFolder(t *testing.T) {
 				}
 			})
 			if name == "file" { // a rollback puts the file in the place of the link
-				if _, err := r.rollbackWithoutDeploy("git-app", first); err != nil {
+				if _, err := r.rollbackWithoutDeploy("git-app", first, false); err != nil {
 					t.Errorf("rollback: %v", err)
 				}
 				wantIn(t, dir, map[string]string{"run.sh": "one"})
@@ -402,7 +402,7 @@ func rollbackKeepsAbsoluteLinks(t *testing.T, r *Repository) {
 	}
 	before, _ := os.Lstat(filepath.Join(dir, "same-in"))
 	for i, want := range []map[string]string{was, now} {
-		if _, err := r.rollbackWithoutDeploy("git-app", heads[i]); err != nil {
+		if _, err := r.rollbackWithoutDeploy("git-app", heads[i], false); err != nil {
 			t.Fatal(err)
 		}
 		for name, to := range want {
@@ -434,12 +434,12 @@ func TestRollbackReplacesALinkByTheFile(t *testing.T) {
 	}
 	allow := noCommits(t, dir)
 	unchangedBy(t, dir, func() {
-		if _, err := r.rollbackWithoutDeploy("git-app", first); err == nil || strings.Contains(err.Error(), "Not everything") {
+		if _, err := r.rollbackWithoutDeploy("git-app", first, false); err == nil || strings.Contains(err.Error(), "Not everything") {
 			t.Errorf("err = %v", err)
 		}
 	})
 	allow()
-	if _, err := r.rollbackWithoutDeploy("git-app", first); err != nil {
+	if _, err := r.rollbackWithoutDeploy("git-app", first, false); err != nil {
 		t.Fatal(err)
 	}
 	wantIn(t, dir, map[string]string{"shared.conf": "shared", "app.conf": "app's", "same.conf": "shared"})

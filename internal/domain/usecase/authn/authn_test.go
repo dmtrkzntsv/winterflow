@@ -3,6 +3,8 @@ package authn_test
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -410,4 +412,46 @@ func TestPrune(t *testing.T) {
 	}
 	f.mustAuth(t, live)
 	f.mustNotAuth(t, expiring, "pruned PAT")
+}
+
+// A session answers what it was opened with, and counts as live until it ends.
+func TestNamedSessions(t *testing.T) {
+	f := newFixture(t)
+	u, other := f.user(t, "a@example.test"), f.user(t, "b@example.test")
+	named := func(userID, name string) string {
+		t.Helper()
+		raw, err := f.uc.IssueNamedSession(f.ctx, userID, name, "Firefox")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	live := func(want ...string) {
+		t.Helper()
+		got, err := f.uc.LiveSessionNames(f.ctx, u.ID)
+		if err != nil || !slices.Equal(slices.Sorted(maps.Keys(got)), want) {
+			t.Errorf("live = %v, %v; want %v", got, err, want)
+		}
+	}
+	a := named(u.ID, "a")
+	named(other.ID, "x")
+	f.session(t, u.ID)
+	f.pat(t, u.ID, nil)
+	if got := f.mustAuth(t, a).Name; got != "a" {
+		t.Errorf("name = %q", got)
+	}
+	live("a")
+	f.clock.Advance(20 * 24 * time.Hour)
+	b, again := named(u.ID, "b"), named(u.ID, "b")
+	live("a", "b")
+	if err := f.uc.RevokeToken(f.ctx, f.mustAuth(t, b).TokenID); err != nil {
+		t.Fatal(err)
+	}
+	live("a", "b")
+	if err := f.uc.RevokeToken(f.ctx, f.mustAuth(t, again).TokenID); err != nil {
+		t.Fatal(err)
+	}
+	live("a")
+	f.clock.Advance(authn.SessionTTL)
+	live()
 }

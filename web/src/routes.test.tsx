@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppLayout } from "@/layouts/app-layout";
 import { problemPath } from "@/lib/server-settings";
 import { appRoutes } from "@/routes";
+import { connectInstance } from "@/test/instance";
 
 type FakeServer = { id: string; name: string; features?: Record<string, boolean> };
 const ALPHA: FakeServer = { id: "s1", name: "Alpha", features: { ingress: true } };
@@ -64,6 +65,7 @@ vi.mock("@/pages/server-settings", () => ({
   ServerDomainsPage: () => <p>server domains</p>,
   ServerStoragesPage: () => <p>server storages</p>,
   ServerDockerPage: () => <p>server docker</p>,
+  ServerRecoveryKeysPage: () => <p>recovery keys page</p>,
 }));
 vi.mock("@/pages/settings-notifications", () => ({ default: () => <p>notifications page</p> }));
 vi.mock("@/pages/settings-shared-variables", () => ({ default: () => <p>shared variables page</p> }));
@@ -261,6 +263,52 @@ describe("route table", () => {
       renderAt("/server/s1", { shell: true });
       expect(await screen.findByText("password page")).toBeInTheDocument();
       expect(visited).toEqual(["/server/s1", "/settings/password"]);
+    });
+  });
+
+  describe("on a server connected to the cloud", () => {
+    it.each([
+      "/inbox",
+      "/templates",
+      "/templates/new",
+      "/templates/t1",
+      "/server/s1/new?from=template",
+      "/settings/organization",
+      "/settings/members",
+      "/settings/cloudflare",
+      "/settings/notifications",
+      "/settings/password",
+      "/settings/tokens",
+      "/settings/identities",
+      "/settings/connected-apps",
+      "/org/members",
+      "/user/tokens",
+    ])("says at %s that this is managed in the cloud", async (url) => {
+      connectInstance();
+      renderAt(url);
+      expect(await screen.findByText("This is managed in Winterflow cloud.")).toBeInTheDocument();
+    });
+
+    it.each([
+      ["/server/s1", "apps page"],
+      ["/server/s1/new?from=compose", "new app page compose"],
+      ["/server/s1/app/a1", "app page"],
+      ["/server/s1/monitoring", "monitoring page"],
+      ["/runs", "runs page"],
+      ["/server/s1/settings/general", "server general"],
+      ["/server/s1/settings/recovery-keys", "recovery keys page"],
+      ["/settings/variables", "shared variables page"],
+    ])("opens %s", async (url, page) => {
+      connectInstance();
+      renderAt(url);
+      expect(await screen.findByText(page)).toBeInTheDocument();
+    });
+
+    it("opens the shared variables at /settings while the server isn't known", async () => {
+      connectInstance();
+      servers = [];
+      renderAt("/settings");
+      expect(await screen.findByText("shared variables page")).toBeInTheDocument();
     });
   });
 });

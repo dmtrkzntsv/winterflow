@@ -16,9 +16,9 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { useSidebar } from "@/components/ui/use-sidebar";
-import { isStandalone } from "@/config";
 import type { Server } from "@/context/servers-context-base";
 import { useServers } from "@/context/use-servers";
+import { useInstance } from "@/lib/instance";
 import { shortcutLabel } from "@/lib/keyboard";
 import { serverStatus } from "@/lib/status";
 
@@ -42,20 +42,28 @@ function useLogoSpin() {
 }
 
 // placeholderRow keeps the header stable (icon + two lines) while servers
-// load or before the first one exists.
-function placeholderRow(title: string, subtitle: string) {
+// load or before the first one exists. On a connected server it is the
+// whole header (fixed): nothing to press.
+function placeholderRow(title: string, subtitle: string, fixed = false) {
+  const row = (
+    <>
+      <Logo />
+      <div className="grid flex-1 text-left text-sm leading-tight">
+        <span className="truncate font-medium">{title}</span>
+        <span className="truncate text-xs text-muted-foreground">{subtitle}</span>
+      </div>
+    </>
+  );
   return (
     <SidebarMenu>
       <SidebarMenuItem>
-        <SidebarMenuButton size="lg">
-          <Logo />
-          <div className="grid flex-1 text-left text-sm leading-tight">
-            <span className="truncate font-medium">{title}</span>
-            <span className="truncate text-xs text-muted-foreground">
-              {subtitle}
-            </span>
-          </div>
-        </SidebarMenuButton>
+        {fixed ? (
+          <SidebarMenuButton size="lg" asChild className="hover:bg-transparent active:bg-transparent">
+            <div>{row}</div>
+          </SidebarMenuButton>
+        ) : (
+          <SidebarMenuButton size="lg">{row}</SidebarMenuButton>
+        )}
       </SidebarMenuItem>
     </SidebarMenu>
   );
@@ -64,16 +72,18 @@ function placeholderRow(title: string, subtitle: string) {
 // ServerSwitcher heads the sidebar (spec §2). Distributed: the active
 // server with its status, a menu of every server (status dot, ⌘1…⌘9) and
 // Add server. Standalone: the one embedded server, in a menu that offers
-// Winterflow Cloud for running several servers from one place.
+// Winterflow Cloud for running several servers from one place. A server
+// already connected to it is only named.
 export function ServerSwitcher({ onAddServer }: { onAddServer?: () => void }) {
   const { isMobile, setOpenMobile } = useSidebar();
   const { servers, activeServer, selectServer, statusByServer, loading } = useServers();
   const logoSpin = useLogoSpin();
+  const { connected, oneServer } = useInstance();
 
   if (!activeServer) {
     // Never collapse to nothing while loading or before the first server.
     if (loading) return placeholderRow("Winterflow", "Loading…");
-    if (isStandalone) return placeholderRow("Winterflow", "This server");
+    if (oneServer) return placeholderRow("Winterflow", "This server");
     return (
       <SidebarMenu>
         <SidebarMenuItem>
@@ -91,9 +101,11 @@ export function ServerSwitcher({ onAddServer }: { onAddServer?: () => void }) {
     );
   }
 
+  if (connected) return placeholderRow(activeServer.name, "This server", true);
+
   // Standalone: one embedded server, nothing to switch to here; the menu
   // names it and points at Winterflow Cloud.
-  if (isStandalone) {
+  if (oneServer) {
     return (
       <SidebarMenu>
         <SidebarMenuItem>

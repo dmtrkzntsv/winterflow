@@ -5,6 +5,7 @@ import { NotificationsContext } from "@/context/notifications-context-base";
 import { METRICS_FETCH_TIMEOUT_MS, METRICS_REFRESH_MS } from "@/hooks/use-metrics";
 import { apiFetch, readApiError } from "@/lib/api";
 import { ALERT_NOTIFICATION, SETTINGS_NOTIFICATION, type ActiveAlert } from "@/lib/alerts";
+import { useInstance } from "@/lib/instance";
 import { oneAtATime } from "@/lib/one-at-a-time";
 
 const base = apiBaseUrl.endsWith("/") ? apiBaseUrl.slice(0, -1) : apiBaseUrl;
@@ -38,6 +39,14 @@ type ActiveSnapshot = {
 };
 
 const EMPTY: ActiveSnapshot = { data: null, loading: true, error: null, updatedAt: null };
+
+// NO_ALERTS is a connected server's local UI, which has no alerts to ask
+// for: the cloud keeps the rules and their state.
+const NO_ALERTS: ActiveStore = {
+  snapshot: { ...EMPTY, loading: false },
+  subscribe: () => () => {},
+  refresh: () => Promise.resolve(),
+};
 
 type ActiveStore = {
   snapshot: ActiveSnapshot;
@@ -156,7 +165,8 @@ export function useActiveAlerts(serverId?: string | null, appId?: string | null)
   if (serverId) params.server_id = serverId;
   if (serverId && appId) params.app_id = appId;
   const qs = new URLSearchParams(params).toString();
-  const store = storeFor(qs, params);
+  const { connected } = useInstance();
+  const store = connected ? NO_ALERTS : storeFor(qs, params);
   const state = useSyncExternalStore(store.subscribe, () => store.snapshot);
   const subscribe = useContext(NotificationsContext)?.subscribe;
   const { refresh } = store;

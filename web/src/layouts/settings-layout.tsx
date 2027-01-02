@@ -6,6 +6,7 @@ import { useProfile } from "@/context/use-profile";
 import { useServers } from "@/context/use-servers";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useSettingsSections } from "@/hooks/use-settings-sections";
+import { useInstance } from "@/lib/instance";
 import { SETTINGS_PATH, serverSettingsPath, settingsPath } from "@/lib/routes";
 import type { SettingsSection } from "@/lib/settings-nav";
 import { cn } from "@/lib/utils";
@@ -93,13 +94,15 @@ export function SettingsLayout() {
 }
 
 // SettingsIndex is /settings on a desktop: the active server's General
-// page, or the organization's when there is no server yet.
+// page, or the organization's when there is no server yet (on a connected
+// server the shared variables, which it has of the organization's pages).
 export function SettingsIndex() {
   const { activeServerId, servers, loading, loaded = true } = useServers();
+  const { connected } = useInstance();
   // On a hard load the list isn't read yet (loading reads false while the
   // sign-in is checked): no server yet would be a guess.
   if ((loading || !loaded) && servers.length === 0) return null;
   return (
-    <Navigate replace to={activeServerId ? serverSettingsPath(activeServerId) : settingsPath("organization")} />
+    <Navigate replace to={activeServerId ? serverSettingsPath(activeServerId) : settingsPath(connected ? "variables" : "organization")} />
   );
 }

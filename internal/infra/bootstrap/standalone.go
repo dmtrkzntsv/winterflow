@@ -116,12 +116,7 @@ func publishEmbeddedCapabilities(ctx context.Context, b bus.Bus, serverRepo *ser
 		if err == nil && ok {
 			// Read only now: the key behind public_key is made when the
 			// server registers.
-			body, err := json.Marshal(capabilitiesEvent{Capabilities: rt.Capabilities(), Features: rt.Features()})
-			if err != nil {
-				log.Error("marshal embedded capabilities", err)
-				return
-			}
-			if err := b.Publish(ctx, cfg.GetBusEventsQueue(), bus.EventMessage{ServerID: id, Kind: bus.EventCapabilities, Payload: body}); err != nil {
+			if err := PublishCapabilities(ctx, b, cfg, id, rt); err != nil {
 				log.Error("publish embedded capabilities", err)
 			}
 			return
@@ -132,4 +127,14 @@ func publishEmbeddedCapabilities(ctx context.Context, b bus.Bus, serverRepo *ser
 		case <-ticker.C:
 		}
 	}
+}
+
+// PublishCapabilities tells the API on b what the agent in this process can do,
+// as a hub does when an agent registers.
+func PublishCapabilities(ctx context.Context, b bus.Bus, cfg *config.ServerConfig, serverID string, rt *agentruntime.Runtime) error {
+	body, err := json.Marshal(capabilitiesEvent{Capabilities: rt.Capabilities(), Features: rt.Features()})
+	if err != nil {
+		return err
+	}
+	return b.Publish(ctx, cfg.GetBusEventsQueue(), bus.EventMessage{ServerID: serverID, Kind: bus.EventCapabilities, Payload: body})
 }

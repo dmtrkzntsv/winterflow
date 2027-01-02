@@ -34,6 +34,8 @@ import (
 type Deps struct {
 	Log *logger.Logger
 	Cfg *config.ServerConfig
+	// Background is the context the core runs under (appuc.Deps.Background).
+	Background context.Context
 
 	UserService port.UserService
 	// Authn issues, authenticates and revokes access tokens (sessions,
@@ -130,4 +132,7 @@ type Deps struct {
 	// Revoker tells the hubs to drop a deleted server's agent. Nil until
 	// the bus implementation is wired (distributed) and in standalone.
 	Revoker port.Revoker
+	// Console is set only in the local UI of a connected server
+	// (BootstrapConsole).
+	Console *Console
 }

@@ -73,7 +73,7 @@ func wantIn(t *testing.T, dir string, files map[string]string) {
 
 func updateSource(t *testing.T, r *Repository) {
 	t.Helper()
-	if changed, _, err := r.refreshSourceWithoutDeploy("git-app"); err != nil || !changed {
+	if changed, _, err := r.refreshSourceWithoutDeploy("git-app", false); err != nil || !changed {
 		t.Fatalf("update: changed %v, %v", changed, err)
 	}
 }
@@ -89,7 +89,7 @@ func TestSourceMovesKeepLiveData(t *testing.T) {
 	}
 	for name, move := range map[string]func(t *testing.T, r *Repository, up, first string) error{
 		"poll": func(t *testing.T, r *Repository, _, _ string) error {
-			_, _, err := r.refreshSourceWithoutDeploy("git-app")
+			_, _, err := r.refreshSourceWithoutDeploy("git-app", false)
 			return err
 		},
 		"save": func(t *testing.T, r *Repository, up, _ string) error {
@@ -97,7 +97,7 @@ func TestSourceMovesKeepLiveData(t *testing.T) {
 			return err
 		},
 		"draft": func(t *testing.T, r *Repository, up, _ string) error {
-			_, _, err := r.save(command.SaveAppRequest{App: sourcePayload(up, ""), Draft: true})
+			_, _, err := r.save(command.SaveAppRequest{App: sourcePayload(up, ""), Draft: true}, false)
 			return err
 		},
 		"branch": func(t *testing.T, r *Repository, up, _ string) error {
@@ -105,10 +105,10 @@ func TestSourceMovesKeepLiveData(t *testing.T) {
 			return err
 		},
 		"rollback": func(t *testing.T, r *Repository, _, first string) error {
-			if _, _, err := r.refreshSourceWithoutDeploy("git-app"); err != nil {
+			if _, _, err := r.refreshSourceWithoutDeploy("git-app", false); err != nil {
 				return err
 			}
-			_, err := r.rollbackWithoutDeploy("git-app", first)
+			_, err := r.rollbackWithoutDeploy("git-app", first, false)
 			return err
 		},
 	} {
@@ -180,7 +180,7 @@ func TestSourceUpdateRefusesToOverwriteLiveData(t *testing.T) {
 			commit(map[string]string{"app.conf": "two", c.added: "seed", "gone": ""})
 			text := `The repository's new commit has a file where the app keeps its own "` + c.named + `", so nothing was changed. Move or rename that file in the app's source folder and try again.`
 			for what, move := range map[string]func() error{
-				"poll": func() error { _, _, err := r.refreshSourceWithoutDeploy("git-app"); return err },
+				"poll": func() error { _, _, err := r.refreshSourceWithoutDeploy("git-app", false); return err },
 				"save": func() error { _, err := r.saveWithoutDeploy(sourcePayload(up, "")); return err },
 			} {
 				if err := move(); err == nil || err.Error() != text {
@@ -210,7 +210,7 @@ func TestRollbackRefusedByLiveDataChangesNothing(t *testing.T) {
 	updateSource(t, r)
 	lock, _ := readSourceLock(dir)
 	writeFileT(t, src, "seed", "live")
-	if _, err := r.rollbackWithoutDeploy("git-app", first); err == nil || !strings.Contains(err.Error(), `"seed"`) {
+	if _, err := r.rollbackWithoutDeploy("git-app", first, false); err == nil || !strings.Contains(err.Error(), `"seed"`) {
 		t.Fatalf("err = %v", err)
 	}
 	wantIn(t, src, map[string]string{"app.conf": "two", "seed": "live"})
@@ -266,7 +266,7 @@ func TestSourceUpdateFollowsNoLink(t *testing.T) {
 	updateSource(t, r)
 	wantIn(t, outside, map[string]string{"gone": "x", "kept": "x"})
 	commit(map[string]string{"dir/kept": "two"})
-	if _, _, err := r.refreshSourceWithoutDeploy("git-app"); err == nil || !strings.Contains(err.Error(), `"dir"`) {
+	if _, _, err := r.refreshSourceWithoutDeploy("git-app", false); err == nil || !strings.Contains(err.Error(), `"dir"`) {
 		t.Errorf("err = %v", err)
 	}
 	wantIn(t, outside, map[string]string{"gone": "x", "kept": "x"})
@@ -298,7 +298,7 @@ func TestCloneAroundLiveData(t *testing.T) {
 	if err := os.Rename(up, up+"-away"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := r.refreshSourceWithoutDeploy("git-app"); err == nil {
+	if _, _, err := r.refreshSourceWithoutDeploy("git-app", false); err == nil {
 		t.Fatal("cloned from nowhere")
 	}
 	wantIn(t, src, map[string]string{"app.conf": "one", "data/live.db": "live"})
@@ -415,7 +415,7 @@ func TestSourceUpdateModesAndSubmodules(t *testing.T) {
 	if err := writeCheckoutMark(rootT(src), checkoutMark{Base: lock.SHA, Tries: []string{lock.SHA}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := r.refreshSourceWithoutDeploy("git-app"); err != nil {
+	if _, _, err := r.refreshSourceWithoutDeploy("git-app", false); err != nil {
 		t.Fatal(err)
 	}
 	if after, _ := os.Lstat(filepath.Join(src, "link")); !os.SameFile(before, after) {
@@ -437,7 +437,7 @@ func TestSourceUpdateModesAndSubmodules(t *testing.T) {
 
 	// Nothing of a commit is written into the clone's own .git.
 	commitEntries(t, up, object.TreeEntry{Name: ".git", Mode: filemode.Regular, Hash: script})
-	if _, _, err := r.refreshSourceWithoutDeploy("git-app"); err == nil {
+	if _, _, err := r.refreshSourceWithoutDeploy("git-app", false); err == nil {
 		t.Error("a file named .git was checked out")
 	}
 }
@@ -477,7 +477,7 @@ func TestCutOffSourceUpdateIsFinished(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer os.Chmod(z, 0o700)
-			if _, _, err := r.refreshSourceWithoutDeploy("git-app"); err == nil {
+			if _, _, err := r.refreshSourceWithoutDeploy("git-app", false); err == nil {
 				t.Fatal("the update went through")
 			}
 			wantIn(t, src, map[string]string{"a": "two", "b": "", "z/file": "one"}) // midway
@@ -535,7 +535,7 @@ func TestIdleSourcePollTouchesNothing(t *testing.T) {
 		return out
 	}
 	before := stat()
-	if changed, _, err := r.refreshSourceWithoutDeploy("git-app"); err != nil || changed {
+	if changed, _, err := r.refreshSourceWithoutDeploy("git-app", false); err != nil || changed {
 		t.Fatalf("changed %v, %v", changed, err)
 	}
 	for i, at := range stat() {
@@ -565,7 +565,7 @@ func TestSourceWithDataTheAgentCannotRead(t *testing.T) {
 	commit(map[string]string{"app.conf": "two"})
 	chmodT(t, filepath.Join(src, "data"), 0)
 	updateSource(t, r)
-	if changed, _, err := r.refreshSourceWithoutDeploy("git-app"); err != nil || changed {
+	if changed, _, err := r.refreshSourceWithoutDeploy("git-app", false); err != nil || changed {
 		t.Fatalf("idle poll: changed %v, %v", changed, err)
 	}
 	commit(map[string]string{"app.conf": "three"})
@@ -584,13 +584,13 @@ func TestSourceUpdateWhoseCommitFailedIsTriedAgain(t *testing.T) {
 	_ = os.MkdirAll(filepath.Join(objects, "pack"), 0o755)
 	chmodT(t, filepath.Join(objects, "pack"), 0o500)
 	chmodT(t, objects, 0o500)
-	if _, _, err := r.refreshSourceWithoutDeploy("git-app"); err == nil {
+	if _, _, err := r.refreshSourceWithoutDeploy("git-app", false); err == nil {
 		t.Fatal("committed")
 	}
 	_ = os.Chmod(objects, 0o700)
 	_ = os.Chmod(filepath.Join(objects, "pack"), 0o700)
 	updateSource(t, r)
-	if changed, _, err := r.refreshSourceWithoutDeploy("git-app"); err != nil || changed {
+	if changed, _, err := r.refreshSourceWithoutDeploy("git-app", false); err != nil || changed {
 		t.Fatalf("idle poll: changed %v, %v", changed, err)
 	}
 }
@@ -619,7 +619,7 @@ func TestMissingSourceFilesComeBack(t *testing.T) {
 	for name, move := range map[string]func(r *Repository, up string, commit func(map[string]string) string) error{
 		"update": func(r *Repository, _ string, commit func(map[string]string) string) error {
 			commit(map[string]string{"new": "two"})
-			_, _, err := r.refreshSourceWithoutDeploy("git-app")
+			_, _, err := r.refreshSourceWithoutDeploy("git-app", false)
 			return err
 		},
 		"save": func(r *Repository, up string, _ func(map[string]string) string) error {
@@ -627,7 +627,7 @@ func TestMissingSourceFilesComeBack(t *testing.T) {
 			return err
 		},
 		"draft": func(r *Repository, up string, _ func(map[string]string) string) error {
-			_, _, err := r.save(command.SaveAppRequest{App: sourcePayload(up, ""), Draft: true})
+			_, _, err := r.save(command.SaveAppRequest{App: sourcePayload(up, ""), Draft: true}, false)
 			return err
 		},
 	} {
@@ -657,7 +657,7 @@ func TestLiveFileAfterACutOffUpdateStays(t *testing.T) {
 			first, _ := readSourceLock(dir)
 			commit(map[string]string{"data/app.db": "", "z/file": "two"})
 			chmodT(t, filepath.Join(src, "z"), 0o500)
-			if _, _, err := r.refreshSourceWithoutDeploy("git-app"); err == nil {
+			if _, _, err := r.refreshSourceWithoutDeploy("git-app", false); err == nil {
 				t.Fatal("the update went through")
 			}
 			_ = os.Chmod(filepath.Join(src, "z"), 0o700)
@@ -690,7 +690,7 @@ func TestSourceUpdateOfFilesItCannotRead(t *testing.T) {
 			r, _, src, commit := sourceApp(t, map[string]string{"app.conf": "one", "data/seed": "one"})
 			commit(map[string]string{"app.conf": "two", c.change: c.to})
 			chmodT(t, filepath.Join(src, c.closed), 0)
-			_, _, err := r.refreshSourceWithoutDeploy("git-app")
+			_, _, err := r.refreshSourceWithoutDeploy("git-app", false)
 			if want := `Winterflow can't read "` + c.change + `" in the app's source folder, so nothing was changed. Check its owner and permissions and try again.`; err == nil || err.Error() != want {
 				t.Errorf("err = %v", err)
 			}
@@ -728,7 +728,7 @@ func TestRefusedRollbackLeavesNoFilesOfItsRevision(t *testing.T) {
 	}
 	writeFileT(t, dir, "user/own.txt", "own")
 	writeFileT(t, src, "seed", "live")
-	if _, err := r.rollbackWithoutDeploy("git-app", first); err == nil {
+	if _, err := r.rollbackWithoutDeploy("git-app", first, false); err == nil {
 		t.Fatal("rolled back")
 	}
 	wantIn(t, dir, map[string]string{"extra.txt": "", "deep": "", "user/extra.txt": "", "user/own.txt": "own", "turned": "a file now"})

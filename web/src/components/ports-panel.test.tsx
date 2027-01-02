@@ -7,6 +7,7 @@ import { PortsPanel } from "@/components/ports-panel";
 import { emptyEditorState } from "@/lib/app-editor-io";
 import type { FieldErrors } from "@/lib/field-errors";
 import type { AppEditorState, ExposedPort } from "@/types/app-config";
+import { connectInstance } from "@/test/instance";
 
 const EXPOSE: ExposedPort[] = [
   { id: "app:8080/http", container: "app", port: 8080, protocol: "http", host_port: 20013, bind: "127.0.0.1", pinned: false },
@@ -65,5 +66,21 @@ describe("PortsPanel", () => {
     render(<Harness />);
     const label = screen.getByRole("switch", { name: "Pin port of app:8080/http" }).closest("label");
     expect(label).toHaveClass("max-sm:min-h-10", "items-center");
+  });
+});
+
+describe("PortsPanel on a connected server", () => {
+  it("keeps the port a Cloudflare address leads to", () => {
+    connectInstance();
+    const config = emptyEditorState().config;
+    const state: AppEditorState = {
+      ...emptyEditorState(),
+      expose: EXPOSE,
+      config: { ...config, ingress: { domains: [{ id: "d1", domain: "blog.example.com", expose: "app:8080", upstream_port: "", ssl: true, via: "cloudflare" }], redirects: [] } },
+    };
+    render(<PortsPanel state={state} onChange={() => {}} />);
+    expect(screen.getByRole("switch", { name: "Pin port of app:8080/http" })).toBeDisabled();
+    expect(screen.getByText("A Cloudflare address leads to this port. Change it in Winterflow cloud.")).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Pin port of dns:53/udp" })).toBeEnabled();
   });
 });

@@ -17,16 +17,26 @@ func cleanEnv(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{
 		"CLOUD_CONNECTED", "AGENT_DATA_DIR", "HUB_CERT_DIR", "DATABASE_URL", "AGENT_ID", "LOG_LEVEL",
-		"WEB_PORT", "API_PORT", "WEB_LISTEN_ADDR", "API_LISTEN_ADDR", "INGRESS_HTTP_PORT", "INGRESS_HTTPS_PORT",
+		"WEB_PORT", "API_PORT", "WEB_LISTEN_ADDR", "API_LISTEN_ADDR", "WEB_TLS", "INGRESS_HTTP_PORT", "INGRESS_HTTPS_PORT",
 		"WINTERFLOW_API_URL", "PGHOST", "WF_TEST_FROM", "INVOCATION_ID", "SYSTEMD_EXEC_PID",
 	} {
 		t.Setenv(name, "") // restores the value after the test
 		os.Unsetenv(name)
 	}
-	oldSystem, oldDir := systemEnvFile, serviceDir
-	t.Cleanup(func() { systemEnvFile, serviceDir = oldSystem, oldDir })
-	systemEnvFile, serviceDir = filepath.Join(t.TempDir(), "winterflow.env"), t.TempDir()
+	oldSystem, oldAgent, oldDir := systemEnvFile, agentEnvFile, serviceDir
+	oldRoot, oldExe := shipRoot, executable
+	t.Cleanup(func() {
+		systemEnvFile, agentEnvFile, serviceDir = oldSystem, oldAgent, oldDir
+		shipRoot, executable = oldRoot, oldExe
+	})
+	shipRoot = t.TempDir()
+	runsAt("/usr/local/bin/winterflow")
+	etc := t.TempDir()
+	systemEnvFile, agentEnvFile, serviceDir = filepath.Join(etc, "winterflow.env"), filepath.Join(etc, "agent.env"), t.TempDir()
 }
+
+// runsAt makes path the program's own.
+func runsAt(path string) { executable = func() (string, error) { return path, nil } }
 
 func write(t *testing.T, path, content string) {
 	t.Helper()

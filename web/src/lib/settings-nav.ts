@@ -8,6 +8,7 @@ import {
   Globe,
   HardDrive,
   KeyRound,
+  LifeBuoy,
   LockKeyhole,
   LogIn,
   Plug,
@@ -27,17 +28,21 @@ export type SettingsSection = { title: string; items: SettingsItem[] };
 // account's (Password, or Set a password for an account made through a
 // sign-in provider, which has none yet; Sign-in methods only when a
 // sign-in provider is configured, Connected apps only when MCP clients can
-// connect). The layout and the ⌘K palette both read it.
+// connect). A server connected to the cloud has Recovery keys; on its own
+// local UI (connected) the rest is the shared variables, as the cloud last
+// sent them. The layout and the ⌘K palette both read it.
 export function settingsSections({
   server,
   hasPassword,
   hasProviders = false,
   oauthServer = false,
+  connected = false,
 }: {
-  server: { id: string; name: string } | null;
+  server: { id: string; name: string; recoveryKeys?: boolean } | null;
   hasPassword: boolean;
   hasProviders?: boolean;
   oauthServer?: boolean;
+  connected?: boolean;
 }): SettingsSection[] {
   const sections: SettingsSection[] = [];
   if (server) {
@@ -53,14 +58,32 @@ export function settingsSections({
       { label: "Storage", to: serverSettingsPath(server.id, "storages"), icon: HardDrive, keywords: ["storages", "s3", "bucket", "backup", "folder"] },
       { label: "Docker", to: serverSettingsPath(server.id, "docker"), icon: Container, keywords: ["volumes", "networks", "registries", "images"] },
     ];
+    if (connected || server.recoveryKeys) {
+      items.push({
+        label: "Recovery keys",
+        to: serverSettingsPath(server.id, "recovery-keys"),
+        icon: LifeBuoy,
+        keywords: ["local", "offline", "sign in", "fingerprint", "certificate"],
+      });
+    }
     sections.push({ title: `Server · ${server.name}`, items });
+  }
+  const variables: SettingsItem = {
+    label: "Shared variables",
+    to: settingsPath("variables"),
+    icon: Braces,
+    keywords: ["env", "environment", "secrets"],
+  };
+  if (connected) {
+    sections.push({ title: "Winterflow cloud", items: [variables] });
+    return sections;
   }
   sections.push({
     title: "Organization",
     items: [
       { label: "Profile", to: settingsPath("organization"), icon: Building2, keywords: ["general", "organization", "name"] },
       { label: "Members", to: settingsPath("members"), icon: Users },
-      { label: "Shared variables", to: settingsPath("variables"), icon: Braces, keywords: ["env", "environment", "secrets"] },
+      variables,
       { label: "Cloudflare", to: settingsPath("cloudflare"), icon: Cloud, keywords: ["tunnel", "dns", "domain", "publish"] },
       { label: "Notifications", to: settingsPath("notifications"), icon: BellRing, keywords: ["alerts", "rules", "channels", "email", "telegram"] },
     ],

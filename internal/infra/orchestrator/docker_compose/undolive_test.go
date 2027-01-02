@@ -171,7 +171,7 @@ func TestRefusedRollbackLeavesTheStateOfTheApp(t *testing.T) {
 		replaceBy(t, dir, "data/state.json", "the app's newest")
 		_ = os.Rename(up, up+"-gone")
 	})
-	_, err = r.rollbackWithoutDeploy("git-app", first)
+	_, err = r.rollbackWithoutDeploy("git-app", first, false)
 	if err == nil || !strings.Contains(err.Error(), "data/state.json") || !strings.Contains(err.Error(), "unsaved-") {
 		t.Errorf("err = %v", err)
 	}
@@ -209,7 +209,7 @@ func TestOlderKeptFilesStay(t *testing.T) {
 			if strings.HasSuffix(what, "save") {
 				_, err = r.saveWithoutDeploy(plain)
 			} else {
-				_, err = r.rollbackWithoutDeploy("git-app", first)
+				_, err = r.rollbackWithoutDeploy("git-app", first, false)
 			}
 			allow()
 			if (err != nil) != refused {

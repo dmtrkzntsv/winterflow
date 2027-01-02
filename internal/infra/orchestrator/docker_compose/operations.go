@@ -54,10 +54,20 @@ func (r *Repository) SaveAppChecked(ctx context.Context, in command.SaveAppReque
 		return "", nil, err
 	}
 	defer end()
+	if command.IsLocalOrigin(ctx) {
+		// Before checkSave, which would call the app changed and ask for a
+		// reload that can't help.
+		if _, _, err := r.storedCloudOwned(app.AppID); err != nil {
+			return "", nil, err
+		}
+	}
 	if err := r.checkSave(in); err != nil {
 		return "", nil, err
 	}
-	hash, warnings, err := r.save(in)
+	if err := r.checkLocal(ctx, app.AppID, localSave, &in.App); err != nil {
+		return "", nil, err
+	}
+	hash, warnings, err := r.save(in, command.IsLocalOrigin(ctx))
 	if err != nil {
 		return hash, warnings, err
 	}
@@ -99,7 +109,7 @@ func (r *Repository) markDeployed(appID, sha string) {
 // commit, materialize secrets and shared variables, and fix the symlink.
 // Split out so the full persistence path is testable without Docker.
 func (r *Repository) saveWithoutDeploy(app command.AppPayload) (string, error) {
-	hash, _, err := r.save(command.SaveAppRequest{App: app})
+	hash, _, err := r.save(command.SaveAppRequest{App: app}, false)
 	return hash, err
 }
 
@@ -108,13 +118,14 @@ func (r *Repository) saveWithoutDeploy(app command.AppPayload) (string, error) {
 // could not be fetched. The save is recorded once it is committed
 // (recordSave), so its editor can correct it when what follows fails. Shared
 // variables are rendered too, but not for a draft: it deploys nothing, so its
-// shared files (and stale flag) stay as deployed.
+// shared files (and stale flag) stay as deployed. local is whether the save is
+// from the local UI of a server connected to the cloud.
 //
 // A git-sourced app's upstream is synced first, before the app's lock is
 // taken (the clone or fetch can take minutes and must not hold up the other
 // writers of the app's files); the files are then written and committed in one
 // step under it.
-func (r *Repository) save(in command.SaveAppRequest) (hash string, warnings []string, err error) {
+func (r *Repository) save(in command.SaveAppRequest, local bool) (hash string, warnings []string, err error) {
 	app := in.App
 	dir := r.appDataDir(app.AppID)
 	defer func() { err = withoutDir(err, dir) }()
@@ -218,7 +229,12 @@ func (r *Repository) save(in command.SaveAppRequest) (hash string, warnings []st
 	warnings = append(warnings, dropped...)
 
 	name := r.appName(dir, app.AppID)
-	hash, err = r.gitCommitAll(dir, "save "+name)
+	if local {
+		if err := r.requireBase(app.AppID); err != nil {
+			return refused(err)
+		}
+	}
+	hash, err = r.gitCommitAll(dir, commitSubject("save "+name, local))
 	if err != nil {
 		return refused(fmt.Errorf("commit: %w", err))
 	}
@@ -405,7 +421,10 @@ func (r *Repository) Rollback(ctx context.Context, appID, hash string) (string, 
 		return "", err
 	}
 	defer end()
-	newHead, err := r.rollbackWithoutDeploy(appID, hash)
+	if err := r.checkLocalRollback(ctx, appID, hash); err != nil {
+		return "", err
+	}
+	newHead, err := r.rollbackWithoutDeploy(appID, hash, command.IsLocalOrigin(ctx))
 	if err != nil {
 		return "", withoutDir(err, r.appDataDir(appID))
 	}
@@ -419,12 +438,17 @@ func (r *Repository) Rollback(ctx context.Context, appID, hash string) (string, 
 
 // rollbackWithoutDeploy restores the commit, commits the restored tree, and
 // re-materializes secrets — everything except bringing containers up.
-func (r *Repository) rollbackWithoutDeploy(appID, hash string) (string, error) {
+func (r *Repository) rollbackWithoutDeploy(appID, hash string, local bool) (string, error) {
 	unlock, _ := r.lockApp(context.Background(), appID)
 	defer unlock()
 	dir := r.appDataDir(appID)
 	if _, err := os.Stat(dir); err != nil {
 		return "", fmt.Errorf("app %s not found", appID)
+	}
+	if local { // before anything is touched
+		if err := r.requireBase(appID); err != nil {
+			return "", err
+		}
 	}
 	r.ensurePortIndex() // before the restored revision's config.json replaces the current
 	source := newSourceUndo(dir)
@@ -465,7 +489,7 @@ func (r *Repository) rollbackWithoutDeploy(appID, hash string) (string, error) {
 	if len(short) > 8 {
 		short = short[:8]
 	}
-	newHead, err := r.gitCommitAll(dir, "rollback to "+short)
+	newHead, err := r.gitCommitAll(dir, commitSubject("rollback to "+short, local))
 	if err != nil {
 		return refused(fmt.Errorf("commit rollback: %w", err))
 	}
@@ -587,7 +611,7 @@ func (r *Repository) appSourceSpec(dir string) *sourceSpec {
 
 // refreshSourceWithoutDeploy fetches the upstream and, when its head moved,
 // re-pins and commits. Returns whether anything changed and the new SHA.
-func (r *Repository) refreshSourceWithoutDeploy(appID string) (bool, string, error) {
+func (r *Repository) refreshSourceWithoutDeploy(appID string, local bool) (bool, string, error) {
 	dir := r.appDataDir(appID)
 	spec := r.appSourceSpec(dir)
 	if spec == nil {
@@ -628,7 +652,13 @@ func (r *Repository) refreshSourceWithoutDeploy(appID string) (bool, string, err
 	} else if err := r.syncPorts(appID, dir, spec.Expose, ports, pinnedOnly(ports)); err != nil {
 		r.log.Warn("source update: allocate ports", "app_id", appID, "error", err)
 	}
-	_, err = r.gitCommitAll(dir, "update source to "+short)
+	if local {
+		if err := r.requireBase(appID); err != nil {
+			r.refreshComposeOverride(appID, dir) // source/ moved already
+			return false, "", err
+		}
+	}
+	_, err = r.gitCommitAll(dir, commitSubject("update source to "+short, local))
 	r.refreshComposeOverride(appID, dir) // source/ moved either way
 	if err != nil {
 		return false, "", fmt.Errorf("commit source update: %w", err)
@@ -685,7 +715,7 @@ func (r *Repository) RefreshDueSources(ctx context.Context) []string {
 				return
 			}
 			defer unlock()
-			changed, sha, err := r.refreshSourceWithoutDeploy(appID)
+			changed, sha, err := r.refreshSourceWithoutDeploy(appID, false)
 			if err != nil {
 				r.log.Warn("source poll failed", "app_id", appID, "error", err)
 				return

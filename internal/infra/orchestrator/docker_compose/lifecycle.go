@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/compose/xwinterflow"
@@ -71,6 +72,7 @@ func (r *Repository) StartApp(ctx context.Context, appID string) error {
 		return err
 	}
 	defer unlock()
+	r.logLocal(ctx, appID, "start")
 	end, err := r.beginOp(appID)
 	if err != nil {
 		return err
@@ -90,6 +92,7 @@ func (r *Repository) StopApp(ctx context.Context, appID string) error {
 		return err
 	}
 	defer unlock()
+	r.logLocal(ctx, appID, "stop")
 	if err := r.refuseDuringRestore(appID); err != nil {
 		return err
 	}
@@ -103,6 +106,7 @@ func (r *Repository) RestartApp(ctx context.Context, appID string) error {
 		return err
 	}
 	defer unlock()
+	r.logLocal(ctx, appID, "restart")
 	end, err := r.beginOp(appID)
 	if err != nil {
 		return err
@@ -122,6 +126,10 @@ func (r *Repository) UpdateApp(ctx context.Context, appID string) error {
 		return err
 	}
 	defer unlock()
+	if err := r.checkLocal(ctx, appID, localUpdate, nil); err != nil {
+		return err
+	}
+	r.logLocal(ctx, appID, "update")
 	end, err := r.beginOp(appID)
 	if err != nil {
 		return err
@@ -131,7 +139,7 @@ func (r *Repository) UpdateApp(ctx context.Context, appID string) error {
 		return fmt.Errorf("app %s not found", appID)
 	}
 	if r.appSourceSpec(r.appDataDir(appID)) != nil {
-		changed, _, err := r.refreshSourceWithoutDeploy(appID)
+		changed, _, err := r.refreshSourceWithoutDeploy(appID, command.IsLocalOrigin(ctx))
 		if err != nil {
 			return fmt.Errorf("refresh source: %w", err)
 		}
@@ -164,6 +172,10 @@ type DeleteResult struct {
 	BackupsDeleted bool
 }
 
+// deleteDockerBound is how long a delete may take to stop the app's commands and
+// to remove its containers and volumes, all together.
+const deleteDockerBound = 10 * time.Minute
+
 // DeleteApp stops the app's containers and removes its folder and symlink.
 // The git history goes with the folder — deletion is final. With
 // deleteVolumes it also removes the app's compose-owned volumes; cleanup
@@ -179,7 +191,8 @@ type DeleteResult struct {
 // see ErrAppDeleted), for at most restoreWaitForDelete and ctx: the delete
 // never runs beside the helper swapping the app's data. If the restore is
 // still running then, the delete fails with ErrRestoring and can be retried.
-// The app's operation lock is taken first (a restore never takes it, so the
+// A delete whose ctx ends before the app's folder is touched fails, and the app
+// stays. The app's operation lock is taken first (a restore never takes it, so the
 // wait below cannot deadlock on it).
 func (r *Repository) DeleteApp(ctx context.Context, appID string, deleteVolumes, deleteBackups bool) (DeleteResult, error) {
 	unlock, err := r.lockForMutation(ctx, appID)
@@ -192,6 +205,10 @@ func (r *Repository) DeleteApp(ctx context.Context, appID string, deleteVolumes,
 	if err := r.CheckAppsFolder(); err != nil {
 		return DeleteResult{}, err
 	}
+	if err := r.checkLocal(ctx, appID, localDelete, nil); err != nil {
+		return DeleteResult{}, err
+	}
+	r.logLocal(ctx, appID, "delete")
 	if err := r.waitForRestore(ctx, appID); err != nil {
 		return DeleteResult{}, err
 	}
@@ -228,24 +245,43 @@ func (r *Repository) DeleteApp(ctx context.Context, appID string, deleteVolumes,
 	// Its commands are stopped before its containers and volumes go; the
 	// registry is closed to it only once the delete went through
 	// (forgetApp).
-	r.stopAppRuns(ctx, appID)
-	downErr := r.composeDown(ctx, appID, deleteVolumes)
-	if downErr != nil {
+	// A docker that hangs must not hold the app for good.
+	bound := cmp.Or(r.deleteBound, deleteDockerBound)
+	dctx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	r.stopAppRuns(dctx, appID)
+	downErr := r.composeDown(dctx, appID, deleteVolumes)
+	// For a delete that is cut short: the app stays, its volumes perhaps not.
+	lost := ""
+	if res.VolumesDeleted {
+		lost = " Some of its volumes, and the data in them, may already be gone."
+	}
+	if downErr != nil && dctx.Err() != nil {
+		r.log.Warn("The delete was cut short while the app's containers were removed."+lost, "app_id", appID, "error", downErr)
+	} else if downErr != nil {
 		// Best-effort stop; continue with removal so a broken deployment can
 		// still be deleted.
 		r.log.Warn("delete: compose down failed, continuing", "app_id", appID, "error", downErr)
 	}
 	if res.VolumesDeleted {
-		res.Warnings = append(res.Warnings, r.sweepAppVolumes(ctx, appID, downErr != nil)...)
+		res.Warnings = append(res.Warnings, r.sweepAppVolumes(dctx, appID, downErr != nil)...)
+	}
+	// Cut short, the steps above may have left containers running, which
+	// nobody would find again without the app.
+	if err := dctx.Err(); err != nil {
+		r.deleteRemovedNothing(id, listed)
+		if ctx.Err() == nil {
+			return DeleteResult{}, fmt.Errorf("Docker did not remove the app's containers and volumes within %s, so the app was kept.%s Delete it again: %w", bound, lost, err)
+		}
+		return DeleteResult{}, fmt.Errorf("The delete was interrupted before the app was removed.%s Delete it again: %w", lost, err)
 	}
 	if err := removeAppSymlink(r.cfg.GetAppsDir(), appID); err != nil {
 		r.log.Warn("delete: symlink removal failed, continuing", "app_id", appID, "error", err)
 	}
 	if untouched, err := r.removeAppDir(appID); err != nil {
-		if untouched && listed {
-			r.dropDeletedApp(id) // the app is whole, and can be saved again
-		}
-		if !untouched && unlisted {
+		if untouched {
+			r.deleteRemovedNothing(id, listed)
+		} else if unlisted {
 			_ = r.addDeletedAppLate(id)
 		}
 		res.BackupsDeleted = false // nothing of the backups was touched
@@ -467,6 +503,9 @@ func (r *Repository) RenameAppChecked(ctx context.Context, appID, newName, base 
 		return "", err
 	}
 	defer unlockOp()
+	if err := r.checkLocal(ctx, appID, localRename, nil); err != nil {
+		return "", err
+	}
 	if err := r.refuseDuringRestore(appID); err != nil {
 		return "", err
 	}
@@ -496,11 +535,17 @@ func (r *Repository) RenameAppChecked(ctx context.Context, appID, newName, base 
 	if err != nil {
 		return "", fmt.Errorf("encode config: %w", err)
 	}
+	local := command.IsLocalOrigin(ctx)
+	if local { // before the name is written: it stays if the commit fails
+		if err := r.requireBase(appID); err != nil {
+			return "", err
+		}
+	}
 	if err := fsutil.WriteFile(filepath.Join(dir, configRel), updated, 0o644); err != nil {
 		return "", fmt.Errorf("write config: %w", err)
 	}
 	defer r.IndexChanged() // the new name stays if the commit fails
-	hash, err := r.gitCommitAll(dir, "rename to "+newName)
+	hash, err := r.gitCommitAll(dir, commitSubject("rename to "+newName, local))
 	if err != nil {
 		return "", fmt.Errorf("commit rename: %w", err)
 	}

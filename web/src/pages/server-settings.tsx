@@ -13,19 +13,21 @@ import { IngressSettingsSection } from "@/components/server-settings/ingress-set
 import { MonitoringSettingsSection } from "@/components/server-settings/monitoring-settings";
 import { PortsSettings } from "@/components/server-settings/ports-settings";
 import { ProblemList } from "@/components/server-settings/problem-list";
+import { RecoveryKeyReminder, RecoveryKeysSettings } from "@/components/server-settings/recovery-keys";
 import type { SectionProps } from "@/components/server-settings/section-state";
 import { Section } from "@/components/section";
 import { StatusPill } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { apiBase, isStandalone } from "@/config";
+import { apiBase } from "@/config";
 import { useDocker, type Docker } from "@/context/use-docker";
 import type { Server } from "@/context/servers-context-base";
 import { useServers } from "@/context/use-servers";
 import { useServerSettings } from "@/hooks/use-server-settings";
 import { createJsonClient, jsonPost } from "@/lib/api";
 import { buildReenrollCommand } from "@/lib/install-command";
+import { useInstance } from "@/lib/instance";
 import { serverFacts, versionLabel } from "@/lib/server-facts";
 import { serverStatus } from "@/lib/status";
 import { DockerSettings } from "@/pages/settings-docker";
@@ -59,8 +61,10 @@ const RELEASES_URL = "https://github.com/dmtrkzntsv/winterflow/releases";
 
 // AgentUpdate shows the agent's running version with the releases, and
 // under Advanced asks the agent to update itself to a typed version (the
-// API has no latest-version lookup yet).
+// API has no latest-version lookup yet). A connected server's agent is
+// updated from the cloud.
 function AgentUpdate({ docker, running }: { docker: Docker; running: string }) {
+  const { connected } = useInstance();
   const [version, setVersion] = useState("");
   const [busy, setBusy] = useState(false);
   const target = version.trim();
@@ -92,34 +96,38 @@ function AgentUpdate({ docker, running }: { docker: Docker; running: string }) {
           <ExternalLink className="size-3.5" aria-hidden />
         </a>
       </p>
-      <Disclosure label="Advanced">
-        <p className="text-sm text-muted-foreground">Installs a specific release from GitHub.</p>
-        <form
-          className="flex flex-col gap-2 sm:flex-row sm:items-end"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (target && !busy) void update();
-          }}
-        >
-          <div className="grid flex-1 gap-1.5 sm:max-w-xs">
-            <Label htmlFor="agent-version">Version</Label>
-            <Input
-              id="agent-version"
-              placeholder="e.g. v0.1.0"
-              autoComplete="off"
-              spellCheck={false}
-              value={version}
-              onChange={(e) => setVersion(e.target.value)}
-            />
-          </div>
-          <Button type="submit" variant="outline" disabled={busy || !target}>
-            {busy ? "Updating…" : "Update"}
-          </Button>
-        </form>
-        <p className="text-xs text-muted-foreground">
-          The agent downloads that release, replaces itself and restarts. Only a newer version is applied.
-        </p>
-      </Disclosure>
+      {connected ? (
+        <p className="text-sm text-muted-foreground">Update the agent in Winterflow cloud.</p>
+      ) : (
+        <Disclosure label="Advanced">
+          <p className="text-sm text-muted-foreground">Installs a specific release from GitHub.</p>
+          <form
+            className="flex flex-col gap-2 sm:flex-row sm:items-end"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (target && !busy) void update();
+            }}
+          >
+            <div className="grid flex-1 gap-1.5 sm:max-w-xs">
+              <Label htmlFor="agent-version">Version</Label>
+              <Input
+                id="agent-version"
+                placeholder="e.g. v0.1.0"
+                autoComplete="off"
+                spellCheck={false}
+                value={version}
+                onChange={(e) => setVersion(e.target.value)}
+              />
+            </div>
+            <Button type="submit" variant="outline" disabled={busy || !target}>
+              {busy ? "Updating…" : "Update"}
+            </Button>
+          </form>
+          <p className="text-xs text-muted-foreground">
+            The agent downloads that release, replaces itself and restarts. Only a newer version is applied.
+          </p>
+        </Disclosure>
+      )}
     </Section>
   );
 }
@@ -180,16 +188,22 @@ function RemoveServer({ id, name }: { id: string; name: string }) {
 export function ServerGeneralPage() {
   const docker = useDocker();
   const { activeServer, statusByServer } = useServers();
+  const { oneServer } = useInstance();
   if (!docker.hasServer || !activeServer) return <NoServer />;
   const caps = activeServer.capabilities ?? {};
   const status = serverStatus({
     liveness: statusByServer[activeServer.id],
     lastSeenAt: activeServer.lastSeenAt,
-    standalone: isStandalone,
+    standalone: oneServer,
   });
   return (
     <div className="space-y-8">
       <PageHeader title="Overview" subtitle="This server and the agent that runs it." />
+      <RecoveryKeyReminder
+        key={`keys-${activeServer.id}`}
+        server={activeServer}
+        online={oneServer || statusByServer[activeServer.id] === "online"}
+      />
       <Section title="Server">
         <dl className="divide-y divide-border/70 rounded-xl border bg-card">
           <Fact label="Name">{activeServer.name}</Fact>
@@ -204,7 +218,7 @@ export function ServerGeneralPage() {
         </dl>
       </Section>
       <AgentUpdate key={activeServer.id} docker={docker} running={caps.version ?? ""} />
-      {isStandalone ? null : <RemoveServer key={`remove-${activeServer.id}`} id={activeServer.id} name={activeServer.name} />}
+      {oneServer ? null : <RemoveServer key={`remove-${activeServer.id}`} id={activeServer.id} name={activeServer.name} />}
     </div>
   );
 }
@@ -253,8 +267,9 @@ function AgentSettings({ server, online }: { server: Server; online: boolean }) 
 export function ServerAgentPage() {
   const docker = useDocker();
   const { activeServer, statusByServer } = useServers();
+  const { oneServer } = useInstance();
   if (!docker.hasServer || !activeServer) return <NoServer />;
-  const online = isStandalone || statusByServer[activeServer.id] === "online";
+  const online = oneServer || statusByServer[activeServer.id] === "online";
   return <AgentSettings key={activeServer.id} server={activeServer} online={online} />;
 }
 
@@ -271,8 +286,9 @@ function DomainsPage({ server, online, docker }: { server: Server; online: boole
 export function ServerDomainsPage() {
   const docker = useDocker();
   const { activeServer, statusByServer } = useServers();
+  const { oneServer } = useInstance();
   if (!docker.hasServer || !activeServer) return <NoServer />;
-  const online = isStandalone || statusByServer[activeServer.id] === "online";
+  const online = oneServer || statusByServer[activeServer.id] === "online";
   return <DomainsPage key={activeServer.id} server={activeServer} online={online} docker={docker} />;
 }
 
@@ -290,4 +306,14 @@ export function ServerDockerPage() {
   const { activeServer } = useServers();
   if (!docker.hasServer || !activeServer) return <NoServer />;
   return <DockerSettings key={activeServer.id} docker={docker} />;
+}
+
+// ServerRecoveryKeysPage is Settings → Server → Recovery keys.
+export function ServerRecoveryKeysPage() {
+  const docker = useDocker();
+  const { activeServer, statusByServer } = useServers();
+  const { oneServer } = useInstance();
+  if (!docker.hasServer || !activeServer) return <NoServer />;
+  const online = oneServer || statusByServer[activeServer.id] === "online";
+  return <RecoveryKeysSettings key={activeServer.id} server={activeServer} online={online} />;
 }

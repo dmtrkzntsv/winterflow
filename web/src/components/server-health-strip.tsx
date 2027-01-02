@@ -4,11 +4,11 @@ import { ChevronRight } from "lucide-react";
 
 import { NowList } from "@/components/now-strip";
 import { StatusDot } from "@/components/status";
-import { isStandalone } from "@/config";
 import type { Server } from "@/context/servers-context-base";
 import { useServers } from "@/context/use-servers";
 import { useMetricsOverview } from "@/hooks/use-metrics";
 import { useNow } from "@/hooks/use-now";
+import { useInstance } from "@/lib/instance";
 import { lastSeenText, liveFigures, nowItems } from "@/lib/kpi";
 import { monitoringPath } from "@/lib/routes";
 import { serverStatus } from "@/lib/status";
@@ -22,13 +22,14 @@ import { serverStatus } from "@/lib/status";
 // it stays one line).
 export function ServerHealthStrip({ server }: { server: Server }) {
   const { statusByServer } = useServers();
+  const { oneServer } = useInstance();
   const { data } = useMetricsOverview();
   const entry = data?.servers?.find((s) => s.server_id === server.id);
   // Liveness is known once the servers context has it (or the overview does,
   // should the context's seed have failed); until then nothing is claimed.
-  const liveness = isStandalone ? "online" : (statusByServer[server.id] ?? entry?.liveness);
+  const liveness = oneServer ? "online" : (statusByServer[server.id] ?? entry?.liveness);
   // The same mapping as the server switcher and Settings → General.
-  const status = serverStatus({ liveness, lastSeenAt: server.lastSeenAt, standalone: isStandalone });
+  const status = serverStatus({ liveness, lastSeenAt: server.lastSeenAt, standalone: oneServer });
   // The clock ticks only while an offline server's age is on screen.
   const now = useNow(60_000, status.tone === "bad");
   const latest = entry?.latest?.server;

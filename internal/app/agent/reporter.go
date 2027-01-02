@@ -24,8 +24,10 @@ type StatusSource interface {
 
 // EventSink delivers one agent-initiated event upstream. The gRPC agent wraps
 // SendEvent (distributed); standalone publishes straight onto the in-process
-// events queue. A returned error means "not delivered this tick" — the
-// reporter logs and retries on the next interval.
+// events queue. An error means that the event was not delivered; the producers
+// only log it, and the next interval sends the state again. nil means no more
+// than that it was taken: behind a Fanout it says nothing about delivery, so
+// nothing may be decided by it.
 type EventSink func(kind bus.EventKind, payload []byte) error
 
 // RunStatusReporter pushes an apps.status event immediately and then on every

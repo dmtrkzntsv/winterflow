@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"winterflow/pkg/guard"
 	"winterflow/pkg/logger"
 )
 
@@ -41,7 +42,7 @@ func hourlyTick(ctx context.Context, jobs []hourlyJob, log *logger.Logger) {
 // startHourlyMaintenance runs jobs a minute after start, then every hour,
 // on one goroutine until ctx is done.
 func startHourlyMaintenance(ctx context.Context, log *logger.Logger, jobs ...hourlyJob) {
-	go runHourlyMaintenance(ctx, jobs, log, hourlyFirst, hourlyInterval)
+	guard.Go(ctx, func() { runHourlyMaintenance(ctx, jobs, log, hourlyFirst, hourlyInterval) })
 }
 
 func runHourlyMaintenance(ctx context.Context, jobs []hourlyJob, log *logger.Logger, first, every time.Duration) {

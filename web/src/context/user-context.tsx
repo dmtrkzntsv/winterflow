@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { apiBase } from "@/config";
 import { useAuth } from "@/context/use-auth";
 import { apiFetch, readApiError } from "@/lib/api";
+import { useInstance } from "@/lib/instance";
 
 import { UserContext } from "./user-context-base";
 import type { UserProfile } from "./user-context-base";
@@ -12,6 +13,9 @@ const userEndpoint = `${apiBase}/api/v1/user/get-profile`;
 // UserProvider is who is signed in, for the account menu.
 export function UserProvider({ children }: { children: ReactNode }) {
   const { isAuthenticated } = useAuth();
+  // A connected server has no accounts to read: a recovery key signs in.
+  const { connected } = useInstance();
+  const hasAccount = isAuthenticated && !connected;
   const [user, setUser] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -25,7 +29,7 @@ export function UserProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const fetchUser = useCallback(async () => {
-    if (!isAuthenticated) {
+    if (!hasAccount) {
       if (isMountedRef.current) {
         setUser(null);
         setLoading(false);
@@ -52,7 +56,7 @@ export function UserProvider({ children }: { children: ReactNode }) {
     } finally {
       if (isMountedRef.current) setLoading(false);
     }
-  }, [isAuthenticated]);
+  }, [hasAccount]);
 
   useEffect(() => {
     void fetchUser();

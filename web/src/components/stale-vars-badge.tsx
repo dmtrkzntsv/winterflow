@@ -8,6 +8,7 @@ import { useApps } from "@/context/use-apps";
 import { useServers } from "@/context/use-servers";
 import { useNotifications } from "@/context/use-notifications";
 import { hasRunningContainers } from "@/lib/app-status";
+import { useInstance } from "@/lib/instance";
 import type { VarsReloaded } from "@/lib/shared-variables";
 
 // The agent reports nothing for an app it skipped (e.g. stopped meanwhile),
@@ -16,11 +17,13 @@ const RELOAD_REPORT_TIMEOUT_MS = 2 * 60 * 1000;
 
 // StaleVarsBadge tells that an app's shared variables changed since it was
 // last rendered and offers the reload that applies them. The button stays
-// busy until the agent reports the outcome (vars.reloaded).
+// busy until the agent reports the outcome (vars.reloaded). A connected
+// server's local UI has no such reload; a restart reads the new values too.
 export function StaleVarsBadge({ appId }: { appId: string }) {
   const { staleVarsByApp, statusByApp, reloadSharedVars } = useApps();
   const { subscribe } = useNotifications();
   const { activeServerId } = useServers();
+  const { connected } = useInstance();
   const [busy, setBusy] = useState(false);
   const names = staleVarsByApp[appId] ?? [];
   const fresh = names.length === 0;
@@ -76,9 +79,15 @@ export function StaleVarsBadge({ appId }: { appId: string }) {
       className="flex flex-wrap items-center gap-2 rounded-xl border border-status-warn/40 bg-status-warn/5 px-4 py-2 text-sm text-foreground"
     >
       <RefreshCcwDot className="size-4 shrink-0 text-status-warn" aria-hidden />
-      <span className="font-medium">{running ? "Shared variables changed — reload to apply" : "Shared variables changed — applies on next start"}</span>
+      <span className="font-medium">
+        {!running
+          ? "Shared variables changed — applies on next start"
+          : connected
+            ? "Shared variables changed — applies on next restart"
+            : "Shared variables changed — reload to apply"}
+      </span>
       <span className="font-mono text-xs text-muted-foreground">{names.join(", ")}</span>
-      {running ? (
+      {running && !connected ? (
         <Button size="sm" variant="outline" className="ml-auto" disabled={busy} onClick={() => void reload()}>
           {busy ? <Spinner className="size-4" /> : <RotateCw className="size-4" />}
           Reload

@@ -239,7 +239,7 @@ func TestRollbackRestoresTreeAsNewCommit(t *testing.T) {
 	h1 := savedApp(t, r, "app-1", "demo", "version-one\n")
 	savedApp(t, r, "app-1", "demo", "version-two\n")
 
-	newHead, err := r.rollbackWithoutDeploy("app-1", h1)
+	newHead, err := r.rollbackWithoutDeploy("app-1", h1, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,11 +261,11 @@ func TestRollbackRestoresTreeAsNewCommit(t *testing.T) {
 
 func TestRollbackUnknownAppOrHash(t *testing.T) {
 	r := newTestRepo(t)
-	if _, err := r.rollbackWithoutDeploy("nope", "abc"); err == nil {
+	if _, err := r.rollbackWithoutDeploy("nope", "abc", false); err == nil {
 		t.Fatal("unknown app must error")
 	}
 	savedApp(t, r, "app-1", "demo", "x\n")
-	if _, err := r.rollbackWithoutDeploy("app-1", "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"); err == nil {
+	if _, err := r.rollbackWithoutDeploy("app-1", "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef", false); err == nil {
 		t.Fatal("unknown hash must error")
 	}
 }

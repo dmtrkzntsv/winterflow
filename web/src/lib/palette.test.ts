@@ -104,4 +104,27 @@ describe("recent items", () => {
     );
     expect(shown.map((e) => e.label)).toEqual(["Shop v2", "Inbox"]);
   });
+
+  it("leaves out Inbox, Templates and the other servers on a connected server", () => {
+    const entries = paletteNavEntries({
+      serverId: "s1",
+      apps: [],
+      servers,
+      settings: settingsSections({ server: { id: "s1", name: "Alpha" }, hasPassword: false, connected: true }),
+      standalone: true,
+      connected: true,
+    });
+    expect(entries.map((e) => e.label)).toEqual([
+      "Apps",
+      "Monitoring",
+      "Overview",
+      "Agent",
+      "Domains",
+      "Storage",
+      "Docker",
+      "Recovery keys",
+      "Shared variables",
+      "New app",
+    ]);
+  });
 });

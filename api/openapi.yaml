@@ -2492,6 +2492,78 @@ paths:
       summary: 'Sign out: revoke the presenting session and clear the cookie'
       tags:
       - auth
+  /api/v1/auth/recover:
+    post:
+      description: 'Only the local UI of a server connected to Winterflow cloud serves
+        this, and there the cookie is the only credential; anywhere else it is a 404.
+        A key works once, but the server''s last one until another exists. One 401
+        answers every key that opens nothing. A 503 says that the keys or the sessions
+        can''t be read or written at the moment. Must send `X-Winterflow-Request:
+        1` (403 without).'
+      operationId: authRecover
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecoverRequest'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    $ref: '#/components/schemas/RecoverResponse'
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Not Found
+        "429":
+          content:
+            text/plain:
+              schema:
+                type: string
+          description: Too Many Requests
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Service Unavailable
+      summary: Sign in to a connected server's local UI with a recovery key; sets
+        the wf_session cookie
+      tags:
+      - auth
   /api/v1/auth/register:
     post:
       description: 'Must send `X-Winterflow-Request: 1` (403 without).'
@@ -3470,6 +3542,48 @@ paths:
       summary: Start connecting a Cloudflare account by allowing access there
       tags:
       - cloudflare
+  /api/v1/console/get-cloud-state:
+    get:
+      description: Only the local UI of a server connected to Winterflow cloud serves
+        this; anywhere else, where there is no such connection, it is a 404. Whatever
+        the state, the apps, the backups and the local UI go on working.
+      operationId: consoleGetCloudState
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    $ref: '#/components/schemas/CloudStateResponse'
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: OK
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Not Found
+      security:
+      - bearer: []
+      - cookie: []
+      summary: How the server's connection to Winterflow cloud is
+      tags:
+      - system
   /api/v1/domain/create:
     post:
       description: In certificate mode `certificate` is the PEM chain and `key` the
@@ -5778,6 +5892,132 @@ paths:
       summary: What a secret link asks for
       tags:
       - secrets
+  /api/v1/server/create-recovery-key:
+    post:
+      description: 'The client makes the key and sends only `hash`, its SHA-256 as
+        64 lower-case hex characters. `id` is the client''s too (8 to 64 letters,
+        digits and dashes): the same id and hash again makes no second key, the same
+        id with another hash is refused. `label` is one line of at most 100 bytes
+        and may be empty. A 400 means nothing was sent; after a 503 it may have been,
+        so send the same request again, but not later than that: once the key was
+        deleted, or used and forgotten, the same request makes it work again.'
+      operationId: serverCreateRecoveryKey
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRecoveryKeyRequest'
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AcceptedData'
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: Accepted
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Service Unavailable
+      security:
+      - bearer: []
+      - cookie: []
+      summary: Add a recovery key to a connected server
+      tags:
+      - server
+      x-operation-result:
+        $ref: '#/components/schemas/RecoveryCreateResponse'
+  /api/v1/server/delete-recovery-key:
+    post:
+      description: Ends the sessions the key opened too. Sent again, the result is
+        a failure saying that there is no such key. A 400 means nothing was sent;
+        after a 503 it may have been.
+      operationId: serverDeleteRecoveryKey
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeleteRecoveryKeyRequest'
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AcceptedData'
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: Accepted
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Service Unavailable
+      security:
+      - bearer: []
+      - cookie: []
+      summary: Delete a connected server's recovery key
+      tags:
+      - server
+      x-operation-result:
+        $ref: '#/components/schemas/RecoveryDeleteResponse'
   /api/v1/server/delete-server:
     post:
       operationId: serverDeleteServer
@@ -5994,6 +6234,71 @@ paths:
       summary: The agent's public key for encrypting secrets
       tags:
       - server
+  /api/v1/server/get-recovery-keys:
+    get:
+      description: The one-time keys that open the server's local UI when the cloud
+        can't be reached, without their hashes, and where that UI is (`console`).
+        A server whose agent does not serve recovery keys is a 400. A 503 means the
+        command may not have been sent.
+      operationId: serverGetRecoveryKeys
+      parameters:
+      - description: Target server id.
+        in: query
+        name: server_id
+        required: true
+        schema:
+          description: Target server id.
+          type: string
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AcceptedData'
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: Accepted
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Forbidden
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Service Unavailable
+      security:
+      - bearer: []
+      - cookie: []
+      summary: List a connected server's recovery keys
+      tags:
+      - server
+      x-operation-result:
+        $ref: '#/components/schemas/RecoveryListResponse'
   /api/v1/server/get-servers:
     get:
       operationId: serverGetServers
@@ -9161,6 +9466,31 @@ components:
       - response_types
       - token_endpoint_auth_method
       type: object
+    CloudStateResponse:
+      properties:
+        reason:
+          description: Why it is refused or off and what to do about it, for people;
+            else empty.
+          type: string
+        since:
+          description: When the state last changed.
+          format: date-time
+          type: string
+        state:
+          description: 'refused: the cloud does not know this server any more, and
+            nothing is tried again until it is connected again and its service restarts.
+            off: what the server identifies itself with can''t be used.'
+          enum:
+          - connected
+          - connecting
+          - refused
+          - "off"
+          type: string
+      required:
+      - state
+      - since
+      - reason
+      type: object
     CloudflarePayload:
       properties:
         server_id:
@@ -9436,6 +9766,27 @@ components:
       - connections
       - error
       type: object
+    ConsoleInfo:
+      properties:
+        command:
+          description: The command that makes a recovery key on the server, as it
+            can be typed there; empty from an agent that does not say.
+          type: string
+        enabled:
+          description: Whether the local UI runs.
+          type: boolean
+        fingerprint:
+          type: string
+        urls:
+          items:
+            type: string
+          type: array
+      required:
+      - enabled
+      - urls
+      - fingerprint
+      - command
+      type: object
     ContainerStatus:
       properties:
         container_id:
@@ -9612,6 +9963,17 @@ components:
           type: string
       required:
       - name
+      type: object
+    CreateRecoveryKeyRequest:
+      properties:
+        hash:
+          type: string
+        id:
+          type: string
+        label:
+          type: string
+        server_id:
+          type: string
       type: object
     CreateRegistryRequest:
       properties:
@@ -9904,6 +10266,13 @@ components:
         app_id:
           type: string
         rule_id:
+          type: string
+        server_id:
+          type: string
+      type: object
+    DeleteRecoveryKeyRequest:
+      properties:
+        id:
           type: string
         server_id:
           type: string
@@ -12124,6 +12493,95 @@ components:
       - app_id
       - hostname
       type: object
+    RecoverRequest:
+      properties:
+        key:
+          type: string
+      type: object
+    RecoverResponse:
+      properties:
+        keys_left:
+          type: integer
+      required:
+      - keys_left
+      type: object
+    RecoveryCreateResponse:
+      properties:
+        id:
+          type: string
+      required:
+      - id
+      type: object
+    RecoveryDeleteResponse:
+      properties:
+        id:
+          type: string
+      required:
+      - id
+      type: object
+    RecoveryKey:
+      properties:
+        created_at:
+          format: date-time
+          type: string
+        id:
+          type: string
+        label:
+          type: string
+        made_by:
+          description: The email of the user who made it (the user id when the account
+            has none), or cli for one made on the server.
+          type: string
+        made_by_id:
+          description: The id of the user who made it; empty for one made on the server.
+            A key made in the local UI has the maker of the key that was signed in
+            with.
+          type: string
+        still_opens:
+          description: Whether it still opens the server. A used key does not, except
+            the server's last one (used_at set and still_opens true), which works
+            until another key is made.
+          type: boolean
+        used_at:
+          description: When somebody last signed in with it; null when nobody did.
+          format: date-time
+          type:
+          - "null"
+          - string
+      required:
+      - id
+      - label
+      - made_by
+      - made_by_id
+      - created_at
+      - used_at
+      - still_opens
+      type: object
+    RecoveryListResponse:
+      properties:
+        console:
+          $ref: '#/components/schemas/ConsoleInfo'
+        keys:
+          items:
+            $ref: '#/components/schemas/RecoveryKey'
+          type: array
+      required:
+      - keys
+      - console
+      type: object
+    RecoveryState:
+      properties:
+        command:
+          type: string
+        server_name:
+          type: string
+        usable_keys:
+          type: boolean
+      required:
+      - usable_keys
+      - server_name
+      - command
+      type: object
     RegisterRequest:
       properties:
         email:
@@ -13371,6 +13829,10 @@ components:
           type:
           - array
           - "null"
+        recovery:
+          anyOf:
+          - type: "null"
+          - $ref: '#/components/schemas/RecoveryState'
         registration_enabled:
           type: boolean
       required:
@@ -13378,6 +13840,7 @@ components:
       - registration_enabled
       - providers
       - oauth_server
+      - recovery
       type: object
     StatusResponse:
       properties:

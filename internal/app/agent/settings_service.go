@@ -71,6 +71,8 @@ type SettingsService struct {
 
 	// saved wakes Run after a save.
 	saved chan struct{}
+	// announce has Run send the event even when nothing changed.
+	announce chan struct{}
 	// newTicker makes Run's minute ticker; tests replace it.
 	newTicker func(time.Duration) (<-chan time.Time, func())
 }
@@ -87,6 +89,7 @@ func NewSettingsService(store *agentsettings.Store, ingress IngressControl, moni
 		log:      log,
 		applying: map[string]bool{},
 		saved:    make(chan struct{}, 1),
+		announce: make(chan struct{}, 1),
 		newTicker: func(d time.Duration) (<-chan time.Time, func()) {
 			t := time.NewTicker(d)
 			return t.C, t.Stop
@@ -192,10 +195,13 @@ func sameIngress(a, b command.IngressSettings) bool {
 		slices.Equal(a.TrustedProxies, b.TrustedProxies)
 }
 
+// Announce has Run send agent.settings at once, changed or not. It doesn't wait.
+func (s *SettingsService) Announce() { wake(s.announce) }
+
 // Run sends agent.settings at start and every minute, and in between when
-// the problems change or a save changed the rev or what monitoring runs,
-// until ctx is done. A send that fails is dropped; the next minute repeats
-// it.
+// the problems change, a save changed the rev or what monitoring runs, or
+// Announce asks for it, until ctx is done. A send that fails is dropped; the
+// next minute repeats it.
 func (s *SettingsService) Run(ctx context.Context, sink EventSink) {
 	ticks, stop := s.newTicker(settingsEventInterval)
 	defer stop()
@@ -224,6 +230,8 @@ func (s *SettingsService) Run(ctx context.Context, sink EventSink) {
 		case <-ctx.Done():
 			return
 		case <-ticks:
+			send(true)
+		case <-s.announce:
 			send(true)
 		case <-s.board.Changed():
 			send(false)

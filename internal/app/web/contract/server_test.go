@@ -1,14 +1,22 @@
 package contract_test
 
 import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"winterflow/internal/app/web/handler/server"
+	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/service/status"
+	appuc "winterflow/internal/domain/usecase/app"
 	"winterflow/internal/infra/transport/bus"
+	"winterflow/pkg/logger"
 )
 
 func TestServerRoutes(t *testing.T) {
@@ -98,4 +106,117 @@ func TestServerRoutes(t *testing.T) {
 		// A second delete finds nothing owned.
 		owner.post(t, "/api/v1/server/delete-server", server.DeleteServerRequest{ServerID: victim}).expect(t, http.StatusForbidden)
 	})
+}
+
+// logBuffer is a log that several goroutines write.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestRecoveryKeyRoutes(t *testing.T) {
+	t.Parallel()
+	var logged logBuffer
+	e := newEnvLogging(t, &logger.Logger{Logger: slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))})
+	owner := e.claim(t)
+	sid := owner.serverID(t)
+	const create, remove = "/api/v1/server/create-recovery-key", "/api/v1/server/delete-recovery-key"
+	body := func(change map[string]any) map[string]any {
+		out := map[string]any{"server_id": sid, "id": aRun, "label": " my laptop ", "hash": aHash, "made_by": "somebody@example.test", "made_by_id": "u-other", "session_key": "x"}
+		for k, v := range change {
+			out[k] = v
+		}
+		return out
+	}
+	reached := func() int {
+		return len(e.agent.seen(command.TypeRecoveryList)) + len(e.agent.seen(command.TypeRecoveryCreate)) + len(e.agent.seen(command.TypeRecoveryDelete))
+	}
+
+	calls := []call{get("/api/v1/server/get-recovery-keys", sq(sid)), post(create, body(nil)), post(remove, map[string]any{"server_id": sid, "id": aRun})}
+	for _, k := range calls {
+		if r := owner.do(t, k).expect(t, http.StatusBadRequest); !strings.Contains(string(r.Body), appuc.ErrAgentTooOld.Error()) {
+			t.Errorf("%s without the feature: %s", k.Path, r.Body)
+		}
+	}
+	if _, err := e.deps.ServerRepository.SaveCapabilities(e.dbCtx(t), sid, nil, map[string]bool{command.FeatureRecoveryKeys: true}); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]map[string]any{
+		"no hash":         {"hash": ""},
+		"upper case hash": {"hash": strings.ToUpper(aHash)},
+		"short hash":      {"hash": aHash[1:]},
+		"long label":      {"label": strings.Repeat("x", 101)},
+		"two lines":       {"label": "a\nb"},
+		"id with a path":  {"id": "../../etc/x"},
+	} {
+		if r := owner.post(t, create, body(change)).expect(t, http.StatusBadRequest); strings.Contains(string(r.Body), "5ec7e7") {
+			t.Errorf("%s: the answer quotes the hash: %s", name, r.Body)
+		}
+	}
+	owner.post(t, remove, map[string]any{"server_id": sid, "id": "x"}).expect(t, http.StatusBadRequest)
+	if n := reached(); n != 0 {
+		t.Fatalf("%d refused commands reached the agent", n)
+	}
+
+	var made command.RecoveryCreateResponse
+	owner.succeed(t, post(create, body(nil)), &made)
+	got := decode[command.RecoveryCreateRequest](e.agent.seen(command.TypeRecoveryCreate)[0].Payload)
+	if want := (command.RecoveryCreateRequest{ID: aRun, Label: "my laptop", Hash: aHash, MadeBy: owner.email, MadeByID: owner.userID}); made.ID != aRun || got != want {
+		t.Errorf("the agent got %+v, want %+v; answer %+v", got, want, made)
+	}
+	member := owner.member(t)
+	member.succeed(t, post(create, body(nil)), nil)
+	if got := decode[command.RecoveryCreateRequest](e.agent.seen(command.TypeRecoveryCreate)[1].Payload); got.MadeBy != member.email || got.MadeByID != member.userID {
+		t.Errorf("made by %q, %q, want the member", got.MadeBy, got.MadeByID)
+	}
+	var list command.RecoveryListResponse
+	owner.succeed(t, get("/api/v1/server/get-recovery-keys", sq(sid)), &list)
+	if len(list.Keys) != 1 || !list.Keys[0].StillOpens {
+		t.Errorf("list = %+v", list)
+	}
+	var gone command.RecoveryDeleteResponse
+	owner.succeed(t, post(remove, map[string]any{"server_id": sid, "id": aRun}), &gone)
+	if gone.ID != aRun {
+		t.Errorf("deleted %+v", gone)
+	}
+	e.agent.fail(command.TypeRecoveryCreate, "This recovery key was already added.")
+	owner.failWith(t, post(create, body(nil)), "This recovery key was already added.")
+
+	// Only the command to the agent carries the hash.
+	for _, c := range []*client{owner, member} {
+		c.stream.mu.Lock()
+		for _, ev := range c.stream.events {
+			if strings.Contains(string(ev.Raw), "5ec7e7") {
+				t.Errorf("an event carries the hash: %s", ev.Raw)
+			}
+		}
+		c.stream.mu.Unlock()
+	}
+	if text := logged.String(); !strings.Contains(text, create) || strings.Contains(strings.ToLower(text), "5ec7e7") {
+		t.Errorf("the log lacks the request or has the hash:\n%s", text)
+	}
+	var n int
+	if err := e.conn.SQL.QueryRowContext(e.dbCtx(t), `SELECT COUNT(*) FROM command_results WHERE kind LIKE 'recovery.%'
+		OR result LIKE '%5ec7e7%' OR error LIKE '%5ec7e7%'`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("%d stored command results (%v)", n, err)
+	}
+	e.agent.mu.Lock()
+	defer e.agent.mu.Unlock()
+	for _, c := range e.agent.calls {
+		if c.Type != command.TypeRecoveryCreate && bytes.Contains(c.Payload, json.RawMessage("5ec7e7")) {
+			t.Errorf("%s carries the hash", c.Type)
+		}
+	}
 }

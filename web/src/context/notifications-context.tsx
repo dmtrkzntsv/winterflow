@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 
 import { useAuth } from "@/context/use-auth";
 import { apiBaseUrl } from "@/config";
+import { backoffMs } from "@/lib/backoff";
+import { useInstance } from "@/lib/instance";
 
 import {
   NotificationsContext,
@@ -23,9 +25,12 @@ const streamUrl = `${base}/api/v1/sse`;
 // this buffer instead of missing an event it wasn't yet subscribed for.
 const REPLAY_TTL_MS = 30000;
 const REPLAY_MAX = 100;
+// STREAM_CLOSED is EventSource.CLOSED: the browser no longer reconnects.
+const STREAM_CLOSED = 2;
 
 export function NotificationsProvider({ children }: { children: ReactNode }) {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, recheck } = useAuth();
+  const { connected: onConnectedServer } = useInstance();
   const [connected, setConnected] = useState(false);
   const handlersRef = useRef<Set<NotificationHandler>>(new Set());
   const replayRef = useRef<{ n: Notification; at: number }[]>([]);
@@ -35,15 +40,31 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
     // via this effect's cleanup, so no synchronous setState is needed here.
     if (!isAuthenticated) return;
 
-    // withCredentials carries the auth cookie on same-origin connections.
-    const es = new EventSource(streamUrl, { withCredentials: true });
-
-    es.onopen = () => setConnected(true);
-    es.onerror = () => {
-      // The browser auto-reconnects EventSource; just reflect the dropped state.
-      setConnected(false);
+    let es: EventSource;
+    let tries = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const open = () => {
+      // withCredentials carries the auth cookie on same-origin connections.
+      es = new EventSource(streamUrl, { withCredentials: true });
+      es.onopen = () => {
+        tries = 0;
+        setConnected(true);
+      };
+      es.onerror = () => {
+        // The browser auto-reconnects EventSource; just reflect the dropped state.
+        setConnected(false);
+        // But for good after an HTTP error, which a connected server answers
+        // while it is busy (503), and when the session is gone (401: recheck
+        // signs out, which ends this).
+        if (!onConnectedServer || es.readyState !== STREAM_CLOSED) return;
+        es.close();
+        void recheck?.();
+        clearTimeout(timer);
+        timer = setTimeout(open, backoffMs(tries++));
+      };
+      es.onmessage = onMessage;
     };
-    es.onmessage = (event) => {
+    const onMessage = (event: MessageEvent<string>) => {
       let parsed: Notification;
       try {
         parsed = JSON.parse(event.data) as Notification;
@@ -67,11 +88,14 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
       });
     };
 
+    open();
+
     return () => {
+      clearTimeout(timer);
       es.close();
       setConnected(false);
     };
-  }, [isAuthenticated]);
+  }, [isAuthenticated, onConnectedServer, recheck]);
 
   // subscribe and waitFor keep their identity for the provider's lifetime
   // (they read the refs, never `connected`): consumers memoize on them, and a

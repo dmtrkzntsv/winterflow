@@ -157,6 +157,9 @@ func (r *Repository) UpdateBackups(ctx context.Context, appID string, overrides 
 		return resp, err
 	}
 	defer unlockOp()
+	if err := r.checkLocal(ctx, appID, localBackups, nil); err != nil {
+		return resp, err
+	}
 	if err := r.refuseDuringRestore(appID); err != nil {
 		return resp, err
 	}
@@ -227,7 +230,9 @@ func (r *Repository) UpdateBackups(ctx context.Context, appID string, overrides 
 	if err := r.writeOverrides(dir, kept); err != nil {
 		return resp, err
 	}
-	hash, err := r.gitCommitAll(dir, "update backups")
+	// No requireBase: an app's base leaves its backups out, and a save keeps
+	// them.
+	hash, err := r.gitCommitAll(dir, commitSubject("update backups", command.IsLocalOrigin(ctx)))
 	if err != nil {
 		// Leave the working tree as it was: compose and the next deploy read
 		// it, and must not apply settings the caller was told failed.

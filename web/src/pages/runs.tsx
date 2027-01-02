@@ -12,12 +12,13 @@ import { RowList, Section } from "@/components/section";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { apiBase, isStandalone } from "@/config";
+import { apiBase } from "@/config";
 import { useNotifications } from "@/context/use-notifications";
 import { useServers } from "@/context/use-servers";
 import { useNow } from "@/hooks/use-now";
 import { createJsonClient } from "@/lib/api";
 import { atLeastAsFar, getRuns, isLive, runTitle, STOP_NO_ANSWER, STOP_UNCONFIRMED, stopRun, stopUnknown, type HistoryRun, type Run } from "@/lib/app-commands";
+import { useInstance } from "@/lib/instance";
 import { appPath } from "@/lib/routes";
 
 const ALL = "all";
@@ -199,7 +200,8 @@ export default function RunsPage() {
     setParams(next, { replace: true });
   };
 
-  const online = (id: string) => isStandalone || statusByServer?.[id] === "online";
+  const { oneServer } = useInstance();
+  const online = (id: string) => oneServer || statusByServer?.[id] === "online";
   const canStop = (id: string) => online(id) && !!servers.find((s) => s.id === id)?.features?.exec;
 
   const stop = async (r: HistoryRun) => {

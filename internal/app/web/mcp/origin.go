@@ -31,7 +31,7 @@ func Origin(ctx context.Context) string {
 // "" when the Host is not a plain host[:port].
 func RequestOrigin(r *http.Request) string {
 	scheme := "http"
-	if r.TLS != nil || (realip.PeerIsLoopback(r) && forwardedProto(r) == "https") {
+	if r.TLS != nil || realip.ForwardedHTTPS(r) {
 		scheme = "https"
 	}
 	host := r.Host
@@ -40,17 +40,6 @@ func RequestOrigin(r *http.Request) string {
 		return ""
 	}
 	return scheme + "://" + host
-}
-
-// forwardedProto is the last X-Forwarded-Proto entry (the one the local
-// proxy wrote), lower-cased.
-func forwardedProto(r *http.Request) string {
-	vals := r.Header.Values("X-Forwarded-Proto")
-	if len(vals) == 0 {
-		return ""
-	}
-	last := vals[len(vals)-1]
-	return strings.ToLower(strings.TrimSpace(last[strings.LastIndex(last, ",")+1:]))
 }
 
 // IsLoopbackOrigin reports whether origin's host is localhost or a

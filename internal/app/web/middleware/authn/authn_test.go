@@ -2,8 +2,10 @@ package authn_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"winterflow/internal/app/web/middleware/authn"
@@ -16,6 +18,9 @@ type fakeAuth map[string]model.Principal
 
 func (f fakeAuth) Authenticate(_ context.Context, raw string) (model.Principal, error) {
 	p, ok := f[raw]
+	if raw == "wfs_unknown" {
+		return model.Principal{}, fmt.Errorf("%w: busy", model.ErrAuthUnavailable)
+	}
 	if !ok {
 		return model.Principal{}, model.ErrUnauthorized
 	}
@@ -220,4 +225,37 @@ func TestRawErrors(t *testing.T) {
 
 	r := withCookie(httptest.NewRequest(http.MethodPost, "/mcp", nil), "wfs_session")
 	expect(t, serve(t, opts, r), http.StatusForbidden, "{\"error\":\"forbidden\"}\n")
+}
+
+func TestSessionsOnly(t *testing.T) {
+	get := func(v string) *http.Request {
+		return withCookie(httptest.NewRequest(http.MethodGet, "/", nil), v)
+	}
+	for _, opts := range []authn.Options{{SessionsOnly: true}, {SessionsOnly: true, AllowOAuth: true}} {
+		expect(t, serve(t, opts, get("wfs_session")), http.StatusOK, "u-session")
+		expect(t, serve(t, opts, get("wfp_pat")), http.StatusUnauthorized, "")
+		expect(t, serve(t, opts, get("wfo_oauth")), http.StatusUnauthorized, "")
+	}
+	expect(t, serve(t, authn.Options{}, get("wfp_pat")), http.StatusOK, "u-pat")
+	// The session itself, but not from the cookie.
+	bearer := httptest.NewRequest(http.MethodGet, "/", nil)
+	bearer.Header.Set("Authorization", "Bearer wfs_session")
+	expect(t, serve(t, authn.Options{SessionsOnly: true}, bearer), http.StatusUnauthorized, "")
+	basic := withCookie(httptest.NewRequest(http.MethodGet, "/", nil), "wfs_session")
+	basic.SetBasicAuth("x", "wfs_session")
+	expect(t, serve(t, authn.Options{SessionsOnly: true}, basic), http.StatusUnauthorized, "")
+}
+
+// What can't be checked is neither refused for good nor let in.
+func TestUnavailableIsA503(t *testing.T) {
+	r := func() *http.Request {
+		return withCookie(httptest.NewRequest(http.MethodGet, "/", nil), "wfs_unknown")
+	}
+	for _, opts := range []authn.Options{{}, {SessionsOnly: true}, {RawErrors: true}} {
+		w := serve(t, opts, r())
+		expect(t, w, http.StatusServiceUnavailable, "")
+		if strings.Contains(w.Body.String(), "busy") {
+			t.Errorf("the cause is told: %s", w.Body)
+		}
+	}
 }

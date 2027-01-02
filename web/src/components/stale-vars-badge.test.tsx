@@ -11,6 +11,7 @@ import {
   type NotificationHandler,
   type NotificationsContextValue,
 } from "@/context/notifications-context-base";
+import { connectInstance } from "@/test/instance";
 
 function renderBadge(
   stale: Record<string, string[]>,
@@ -93,5 +94,14 @@ describe("StaleVarsBadge", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("StaleVarsBadge on a connected server", () => {
+  it("says when the values apply, without a Reload", () => {
+    connectInstance();
+    renderBadge({ a1: ["SMTP_PASS"] });
+    expect(screen.getByText("Shared variables changed — applies on next restart")).toBeInTheDocument();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 });

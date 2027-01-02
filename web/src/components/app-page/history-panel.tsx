@@ -11,6 +11,7 @@ import type { AppRevision } from "@/context/apps-context-base";
 import { useApps } from "@/context/use-apps";
 import { useAppRevisions } from "@/hooks/use-app-revisions";
 import { useConfirmTarget } from "@/hooks/use-confirm-target";
+import { APP_LIMITS, type AppLimit } from "@/lib/instance";
 import { revisionLabel, whenLabel } from "@/lib/revision-labels";
 import { revisionFlags } from "@/lib/revisions";
 import { isManagedByTemplate } from "@/lib/templates";
@@ -22,14 +23,17 @@ import { cn, relativeTime } from "@/lib/utils";
 // template manages: its template owns the files (its name may still be
 // loading). onChanged is called after a roll back went through, so what
 // shows the app's files (the Configuration editor) can read them again; a
-// draft deploy leaves the files as they are, so it doesn't call it.
+// draft deploy leaves the files as they are, so it doesn't call it. limit is
+// why a connected server refuses a roll back of the app.
 export function HistoryPanel({
   appId,
   ownership,
   onChanged,
+  limit = null,
 }: {
   appId: string;
   ownership: Ownership;
+  limit?: AppLimit;
   onChanged?: () => void;
 }) {
   const templated = ownership !== null;
@@ -98,7 +102,9 @@ export function HistoryPanel({
       <div className="flex items-start justify-between gap-3">
         <p className="text-sm text-muted-foreground">
           {data.revisions.length === 1 ? "1 version" : `${data.revisions.length} versions`}.{" "}
-          {templated
+          {limit
+            ? APP_LIMITS[limit]
+            : templated
             ? `Managed by ${managedBy ? `template ${managedBy}` : "a template"}: it changes through its values or an update; detach it to roll back.`
             : "Rolling back adds a new version; nothing is lost."}
         </p>
@@ -138,7 +144,7 @@ export function HistoryPanel({
                   <Button size="sm" onClick={() => void doDeploy()} disabled={busy || loading}>
                     Deploy draft
                   </Button>
-                ) : !isCurrent && !templated ? (
+                ) : !isCurrent && !templated && !limit ? (
                   <Button size="sm" variant="ghost" disabled={busy || loading} onClick={() => confirm.ask(rev)}>
                     <History className="size-4" aria-hidden /> Roll back
                   </Button>

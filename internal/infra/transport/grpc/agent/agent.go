@@ -20,6 +20,7 @@ import (
 	"winterflow/pkg/util"
 
 	"winterflow/internal/domain/command"
+	"winterflow/internal/domain/model"
 	"winterflow/internal/infra/transport/grpc/proto"
 
 	"google.golang.org/grpc"
@@ -50,6 +51,7 @@ type Agent struct {
 	features        map[string]bool
 	apps            []*proto.App
 	dispatcher      Dispatcher
+	onStream        func()
 
 	streamMutex  sync.RWMutex
 	streamActive bool
@@ -104,6 +106,13 @@ type Agent struct {
 	// connected (tests).
 	pinRefresh time.Duration
 
+	// identity says why the server can't identify itself to the cloud, "" when
+	// it can (identityProblem).
+	identity func() string
+	// cloud is what CloudState answers.
+	cloudMu sync.Mutex
+	cloud   model.CloudState
+
 	// Hub certificate pinning (verifyHub): pinErr is the last refusal,
 	// seenFP the fingerprint of the last accepted hub certificate.
 	pinMu        sync.Mutex
@@ -116,16 +125,14 @@ const streamSettle = 2 * time.Minute
 
 // ErrRevoked is returned by Run once the hub has refused this server
 // maxDenials times in a row: the server was removed or its certificate is no
-// longer active, and retrying cannot help.
+// longer active, and retrying cannot help. The agent itself goes on.
 var ErrRevoked = errors.New("server was removed or its certificate is not active")
-
-// ExitRevoked is the process exit status after ErrRevoked; the systemd unit
-// lists it in RestartPreventExitStatus.
-const ExitRevoked = 78
 
 const maxDenials = 5
 
-var defaultDeniedBackoff = []time.Duration{time.Minute, 2 * time.Minute, 3 * time.Minute, 4 * time.Minute}
+// DeniedBackoff are the waits before the hub is tried again after it refused
+// this server. A variable for the tests.
+var DeniedBackoff = []time.Duration{time.Minute, 2 * time.Minute, 3 * time.Minute, 4 * time.Minute}
 
 func NewAgent(log *logger.Logger, cfg *config.ServerConfig, agentID string) *Agent {
 	a := &Agent{
@@ -139,14 +146,17 @@ func NewAgent(log *logger.Logger, cfg *config.ServerConfig, agentID string) *Age
 		streamActive:    false,
 		streamReady:     make(chan struct{}),
 		registered:      false,
-		deniedBackoff:   defaultDeniedBackoff,
+		deniedBackoff:   DeniedBackoff,
 		moveCh:          make(chan struct{}, 1),
+		identity:        func() string { return "" },
+		cloud:           model.CloudState{State: model.CloudConnecting, Since: time.Now()},
 	}
 	if cfg != nil {
 		a.hubStore = NewHubStore(cfg.GetAgentDataDir())
 		a.apiURL = cfg.GetWinterflowAPIURL()
 		keyPath := cfg.GetAgentKeyPath()
 		a.loadKey = func() (*ecdsa.PrivateKey, error) { return agentsig.LoadKey(keyPath) }
+		a.identity = func() string { return identityProblem(cfg, agentID) }
 	}
 	return a
 }
@@ -189,6 +199,12 @@ func (a *Agent) currentStream() (grpc.BidiStreamingClient[proto.AgentMessage, pr
 // RequestEnvelope received from the hub.
 func (a *Agent) SetDispatcher(d Dispatcher) {
 	a.dispatcher = d
+}
+
+// SetOnStream gives what is called with every new stream once it takes events,
+// before Run. What was sent while there was none is lost. It must not wait.
+func (a *Agent) SetOnStream(f func()) {
+	a.onStream = f
 }
 
 func (a *Agent) SetCapabilities(capabilities map[string]string) {
@@ -365,6 +381,9 @@ func (a *Agent) heartbeatRoutine(ctx context.Context, stream grpc.BidiStreamingC
 		a.log.Error("Failed to send initial heartbeat", "error", err, "agent_id", a.agentID)
 		return
 	}
+	if a.onStream != nil {
+		a.onStream()
+	}
 
 	for {
 		select {
@@ -504,9 +523,10 @@ func (a *Agent) handleRequest(ctx context.Context, stream grpc.BidiStreamingClie
 	}
 	// A detached command (backup.run) waits for work that outlives a stream
 	// (the hub recycles every connection about every two hours, a draining
-	// hub ends them), and app.exec, exec.stop and settings.save must not be
-	// cut midway: they run on the agent's lifetime, and the reply goes out
-	// on whichever stream is current when it is ready
+	// hub ends them), and others, such as app.exec, app.delete and
+	// settings.save, must not be cut midway: they run on the agent's
+	// lifetime, and the reply goes out on whichever stream is current when
+	// it is ready
 	// (command.Type.OutlivesStream).
 	outlives := command.Type(req.Type).OutlivesStream()
 	if outlives {
@@ -594,6 +614,9 @@ func (a *Agent) replyWait() time.Duration {
 // counts: Unavailable and every other failure retry forever; a stream that
 // ends for another reason resets the count.
 //
+// While the server can't identify itself (identity) it dials nobody and asks
+// nobody, and looks again every identityLook. CloudState follows all of this.
+//
 // It asks the API which hub to connect to (migrate) when the hub sends
 // hub.move, when the hub answers FailedPrecondition (the server belongs to
 // another hub, or the hub is draining), when the hub's certificate is
@@ -635,6 +658,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		denials++
 		if denials >= maxDenials {
 			a.log.Error("hub refused this server repeatedly, giving up", "error", cause, "denials", denials)
+			a.setCloud(model.CloudRefused, RefusedReason, now())
 			return false, ErrRevoked
 		}
 		wait := a.deniedBackoff[min(denials-1, len(a.deniedBackoff)-1)]
@@ -642,6 +666,10 @@ func (a *Agent) Run(ctx context.Context) error {
 			"error", cause, "denials", denials, "retry_in", wait.String())
 		return sleep(ctx, wait), nil
 	}
+
+	a.cloudMu.Lock()
+	a.cloud = model.CloudState{State: model.CloudConnecting, Since: now()}
+	a.cloudMu.Unlock()
 
 	// downSince is when the agent last had no stream (Run's start, or the
 	// end of the last one); lastAsk when it last asked the API where to go.
@@ -702,13 +730,25 @@ func (a *Agent) Run(ctx context.Context) error {
 	// does not count for askFloor: a hub prompt right after it may ask
 	// again. A failed ask connects with the stored set and retries while
 	// connected.
-	if a.apiURL != "" && (a.hubStore == nil || now().Sub(a.refreshedAt()) >= a.floor()) {
-		_, _ = refreshAs("refreshing the trusted hub certificates at start", false)
-	}
+	askAtStart := a.apiURL != "" && (a.hubStore == nil || now().Sub(a.refreshedAt()) >= a.floor())
 
 	for {
 		if ctx.Err() != nil {
 			return nil
+		}
+		if why := a.identity(); why != "" {
+			if a.setCloud(model.CloudOff, why, now()) {
+				a.log.Error(why)
+			}
+			if !sleep(ctx, identityLook) {
+				return nil
+			}
+			continue
+		}
+		a.setCloud(model.CloudConnecting, "", now())
+		if askAtStart {
+			askAtStart = false
+			_, _ = refreshAs("refreshing the trusted hub certificates at start", false)
 		}
 		a.drainMove()
 
@@ -761,6 +801,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			continue
 		}
 
+		a.setCloud(model.CloudConnected, "", now())
 		upAt := now()
 		// Connected and streaming: wait for the stream to end, for shutdown,
 		// or for the hub to tell this agent to move.
@@ -824,6 +865,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		if refreshTimer != nil {
 			refreshTimer.Stop()
 		}
+		a.setCloud(model.CloudConnecting, "", now())
 		if moving {
 			a.teardownConn()
 			denials = 0

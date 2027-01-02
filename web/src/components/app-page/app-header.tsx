@@ -30,6 +30,7 @@ import { primaryAddress, type AppAddress, type Published } from "@/lib/app-summa
 import type { RegisteredDomain } from "@/lib/domains";
 import { useHeadingInView } from "@/layouts/use-page-title";
 import { appLabel } from "@/lib/kpi";
+import type { AppLimit } from "@/lib/instance";
 import { templatePath } from "@/lib/routes";
 import { appStatus } from "@/lib/status";
 import type { InstanceView, TemplateView } from "@/lib/templates";
@@ -66,6 +67,8 @@ export type AppHeaderProps = {
   savingTemplate: boolean;
   onSaveAsTemplate: () => void;
   onDelete: () => void;
+  // limit: what a connected server refuses isn't offered.
+  limit?: AppLimit;
 };
 
 // AppHeader is the app page's header: who the app is (icon, name, status,
@@ -176,10 +179,12 @@ export function AppHeader(p: AppHeaderProps) {
                 Stop
               </DropdownMenuItem>
             ) : null}
-            <DropdownMenuItem disabled={p.pending !== null} onSelect={() => p.onControl("update")}>
-              <ArrowUpCircle aria-hidden />
-              Pull latest images
-            </DropdownMenuItem>
+            {p.limit === "template" ? null : (
+              <DropdownMenuItem disabled={p.pending !== null} onSelect={() => p.onControl("update")}>
+                <ArrowUpCircle aria-hidden />
+                Pull latest images
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem disabled={p.backUpBusy} onSelect={p.onBackUpNow}>
               <DatabaseBackup aria-hidden />
               Back up now
@@ -190,11 +195,15 @@ export function AppHeader(p: AppHeaderProps) {
                 Save as template
               </DropdownMenuItem>
             ) : null}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={p.onDelete}>
-              <Trash2 aria-hidden />
-              Delete…
-            </DropdownMenuItem>
+            {p.limit ? null : (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={p.onDelete}>
+                  <Trash2 aria-hidden />
+                  Delete…
+                </DropdownMenuItem>
+              </>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       </div>

@@ -44,6 +44,10 @@ type Deps struct {
 	// registration, before the answer (standalone: auto-claim the embedded
 	// server into the user's org).
 	AfterSignIn func(ctx context.Context, userID string)
+	// AfterSignOut, when set, runs after a session was ended.
+	AfterSignOut func(ctx context.Context)
+	// Recovery, when set, is what State says of signing in with a recovery key.
+	Recovery func() RecoveryState
 	// Providers lists the configured sign-in providers; nil means none.
 	Providers ProviderLister
 	// OAuthServer reports whether the OAuth authorization server for MCP
@@ -57,39 +61,44 @@ type ProviderLister interface {
 }
 
 type Handler struct {
-	log         *logger.Logger
-	cfg         *config.ServerConfig
-	users       UserStore
-	sessions    SessionStore
-	afterSignIn func(ctx context.Context, userID string)
-	providers   ProviderLister
-	oauthServer bool
+	log          *logger.Logger
+	cfg          *config.ServerConfig
+	users        UserStore
+	sessions     SessionStore
+	afterSignIn  func(ctx context.Context, userID string)
+	afterSignOut func(ctx context.Context)
+	recovery     func() RecoveryState
+	providers    ProviderLister
+	oauthServer  bool
 }
 
 func NewHandler(d *Deps) *Handler {
 	return &Handler{log: d.Logger, cfg: d.Cfg, users: d.Users, sessions: d.Sessions, afterSignIn: d.AfterSignIn,
+		afterSignOut: d.AfterSignOut, recovery: d.Recovery,
 		providers: d.Providers, oauthServer: d.OAuthServer}
 }
 
 // maxUserAgent bounds the User-Agent stored with a session.
 const maxUserAgent = 256
 
+// UserAgent is r's, as it is stored with a session.
+func UserAgent(r *http.Request) string {
+	ua := r.UserAgent()
+	return ua[:min(len(ua), maxUserAgent)]
+}
+
 // SignIn starts a session for userID and sets its cookie on w, after
 // AfterSignIn (standalone: auto-claim the embedded server). Every sign-in
 // path (password, registration, a provider's callback) goes through it.
 func (h *Handler) SignIn(w http.ResponseWriter, r *http.Request, userID string) error {
-	ua := r.UserAgent()
-	if len(ua) > maxUserAgent {
-		ua = ua[:maxUserAgent]
-	}
-	raw, err := h.sessions.IssueSession(r.Context(), userID, ua)
+	raw, err := h.sessions.IssueSession(r.Context(), userID, UserAgent(r))
 	if err != nil {
 		return err
 	}
 	if h.afterSignIn != nil {
 		h.afterSignIn(r.Context(), userID)
 	}
-	authn.SetSessionCookie(w, raw, h.cfg.GetSecureCookies())
+	authn.SetSessionCookie(w, raw, authn.SecureCookies(h.cfg, r))
 	return nil
 }
 
@@ -285,20 +294,36 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 			webutil.ErrorStatus(w, http.StatusInternalServerError, "failed to sign out")
 			return
 		}
+		if h.afterSignOut != nil {
+			h.afterSignOut(r.Context())
+		}
 	}
-	authn.ClearSessionCookie(w, h.cfg.GetSecureCookies())
+	authn.ClearSessionCookie(w, authn.SecureCookies(h.cfg, r))
 	webutil.Success(w, "signed out", nil)
 }
 
 // StateResponse is the data of GET /api/v1/auth/state: bootstrap is true on
 // a fresh (unclaimed) instance; providers lists the configured sign-in
 // providers (a button each, linking to /auth/oauth/<id>/start);
-// oauth_server reports whether MCP clients can connect by OAuth.
+// oauth_server reports whether MCP clients can connect by OAuth. recovery is
+// null everywhere but on the local UI of a server connected to Winterflow
+// cloud, where a recovery key is the only way to sign in.
 type StateResponse struct {
 	Bootstrap           bool                   `json:"bootstrap"`
 	RegistrationEnabled bool                   `json:"registration_enabled"`
 	Providers           []model.SignInProvider `json:"providers"`
 	OAuthServer         bool                   `json:"oauth_server"`
+	Recovery            *RecoveryState         `json:"recovery"`
+}
+
+// RecoveryState is what the page to sign in with a recovery key shows.
+// usable_keys is false only when the server surely has no key that opens it.
+// command makes one there; its path is the only thing about the installation
+// that somebody who is not signed in sees.
+type RecoveryState struct {
+	UsableKeys bool   `json:"usable_keys"`
+	ServerName string `json:"server_name"`
+	Command    string `json:"command"`
 }
 
 // State reports what the login/register pages need: whether this is a
@@ -314,7 +339,10 @@ func (h *Handler) State(w http.ResponseWriter, r *http.Request) {
 	if h.providers != nil {
 		providers = append(providers, h.providers.Providers()...)
 	}
-	webutil.Success(w, "auth state", StateResponse{
-		Bootstrap: fresh, RegistrationEnabled: open, Providers: providers, OAuthServer: h.oauthServer,
-	})
+	out := StateResponse{Bootstrap: fresh, RegistrationEnabled: open, Providers: providers, OAuthServer: h.oauthServer}
+	if h.recovery != nil {
+		state := h.recovery()
+		out.Recovery = &state
+	}
+	webutil.Success(w, "auth state", out)
 }

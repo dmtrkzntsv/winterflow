@@ -64,3 +64,16 @@ describe("RequireAuth", () => {
     }
   });
 });
+
+describe("RequireAuth while the server can't say who is signed in", () => {
+  it("waits and says so, and never goes to the sign-in page", () => {
+    Object.assign(auth, { checked: false, retrying: true });
+    try {
+      renderAt("/x");
+      expect(screen.getByRole("status")).toHaveTextContent("The server can't be reached. Trying again.");
+      expect(screen.queryByTestId("where")).not.toBeInTheDocument();
+    } finally {
+      Object.assign(auth, { checked: true, retrying: false });
+    }
+  });
+});

@@ -246,8 +246,9 @@ func (r *Repository) requireBase(appID string) error {
 	if _, err := os.Stat(path); err == nil {
 		return nil
 	}
-	if err := writeOwn(r.appDataDir(appID), baseRequiredRel, nil, 0o644); err != nil {
-		return fmt.Errorf("mark the app as changed on the server: %w", err)
+	dir := r.appDataDir(appID)
+	if err := writeOwn(dir, baseRequiredRel, nil, 0o644); err != nil {
+		return withoutDir(fmt.Errorf("mark the app as changed on the server: %w", err), dir)
 	}
 	return nil
 }

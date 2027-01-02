@@ -18,6 +18,7 @@ import { useSidebar } from "@/components/ui/use-sidebar";
 import { useAuth } from "@/context/use-auth";
 import { useUser } from "@/context/use-user";
 import { useThemePreference } from "@/hooks/use-theme";
+import { useInstance } from "@/lib/instance";
 import { initials } from "@/lib/members";
 import { settingsPath } from "@/lib/routes";
 import { THEME_OPTIONS } from "@/lib/theme-options";
@@ -27,13 +28,16 @@ import type { ThemePreference } from "@/lib/theme";
 // settings (the account's pages in Settings: password, sign-in methods, API
 // tokens, connected apps), the theme, Sign out, and Sign out everywhere
 // (every browser's session; API tokens and connected apps keep working).
+// A connected server has no accounts: it says how this browser signed in and
+// keeps the theme and Sign out.
 export function NavUser() {
   const { isMobile } = useSidebar();
   const { logout, logoutAll } = useAuth();
   const { user, loading } = useUser();
   const [theme, setTheme] = useThemePreference();
   const { t } = useTranslation();
-  const displayName = user?.name ?? (loading ? "Loading..." : "Unknown user");
+  const { connected } = useInstance();
+  const displayName = connected ? "Recovery key" : user?.name ?? (loading ? "Loading..." : "Unknown user");
   // The same initials as the member list (one helper for every avatar).
   const avatarFallback = user?.name?.trim() ? initials(user.name, "") : "WF";
 
@@ -72,13 +76,17 @@ export function NavUser() {
               <div className="flex items-center gap-2 px-1 py-1.5 text-left text-sm">{identity}</div>
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
-            <DropdownMenuItem asChild className="min-h-10">
-              <SidebarLink to={settingsPath("password")}>
-                <UserCog />
-                Account settings
-              </SidebarLink>
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
+            {connected ? null : (
+              <>
+                <DropdownMenuItem asChild className="min-h-10">
+                  <SidebarLink to={settingsPath("password")}>
+                    <UserCog />
+                    Account settings
+                  </SidebarLink>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+              </>
+            )}
             <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Theme</DropdownMenuLabel>
             <DropdownMenuRadioGroup value={theme} onValueChange={(v) => setTheme(v as ThemePreference)}>
               {THEME_OPTIONS.map((item) => (
@@ -98,10 +106,12 @@ export function NavUser() {
               <LogOut />
               {t("auth.logout")}
             </DropdownMenuItem>
-            <DropdownMenuItem className="min-h-10" onClick={() => void logoutAll()}>
-              <MonitorX />
-              {t("auth.logoutAll")}
-            </DropdownMenuItem>
+            {connected ? null : (
+              <DropdownMenuItem className="min-h-10" onClick={() => void logoutAll()}>
+                <MonitorX />
+                {t("auth.logoutAll")}
+              </DropdownMenuItem>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       </SidebarMenuItem>

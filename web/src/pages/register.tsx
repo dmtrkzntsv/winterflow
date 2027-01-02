@@ -1,39 +1,35 @@
-import { useEffect, useState, type FormEvent } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useState, type FormEvent } from "react";
+import { Link, Navigate, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 
 import { apiBase } from "@/config";
 import { useAuth } from "@/context/use-auth";
+import { useAuthState } from "@/hooks/use-auth-state";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { PasswordInput } from "@/components/ui/password-input";
 import { Spinner } from "@/components/ui/spinner";
 import { AuthHeading, AuthScreen } from "@/components/auth-screen";
+import { ServerUnreachable } from "@/components/server-unreachable";
 import { apiFetch, jsonPost } from "@/lib/api";
-import { fetchAuthState, type AuthState } from "@/lib/auth-state";
+import { useInstance } from "@/lib/instance";
 
 type Errors = { password?: string; confirm?: string; form?: string };
 
 // RegisterPage is /register: on a fresh instance the setup screen ("Set up
 // Winterflow" — the first account claims the instance and its
 // organization), afterwards the sign-up form when the server's policy
-// (REGISTRATION_ENABLED, the single-org rule) allows one. When the state
-// can't be read the form is offered: the API enforces the policy.
+// (REGISTRATION_ENABLED, the single-org rule) allows one. When the
+// cloud's state can't be read the form is offered (the API enforces the
+// policy); any other server is asked again first (useAuthState).
 export default function RegisterPage() {
   const navigate = useNavigate();
   const { signedIn } = useAuth();
-  const [state, setState] = useState<AuthState | null>(null);
+  const { connected } = useInstance();
+  const { state, failed, unreachable } = useAuthState();
   const [busy, setBusy] = useState(false);
   const [errors, setErrors] = useState<Errors>({});
-
-  useEffect(() => {
-    const ctl = new AbortController();
-    fetchAuthState(ctl.signal).then(setState, () => {
-      if (!ctl.signal.aborted) setState({ bootstrap: false, registrationEnabled: true, providers: [], oauthServer: false });
-    });
-    return () => ctl.abort();
-  }, []);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -65,7 +61,16 @@ export default function RegisterPage() {
     }
   };
 
-  if (state === null) {
+  // A server connected to Winterflow cloud has no accounts.
+  if (connected) return <Navigate to="/login" replace />;
+  if (unreachable) {
+    return (
+      <AuthScreen>
+        <ServerUnreachable className="min-h-64" />
+      </AuthScreen>
+    );
+  }
+  if (state === null && !failed) {
     return (
       <AuthScreen>
         <div className="flex min-h-64 items-center justify-center">
@@ -75,8 +80,8 @@ export default function RegisterPage() {
     );
   }
 
-  const bootstrap = state.bootstrap;
-  if (!bootstrap && !state.registrationEnabled) {
+  const bootstrap = state?.bootstrap ?? false;
+  if (state && !bootstrap && !state.registrationEnabled) {
     return (
       <AuthScreen>
         <div className="flex min-h-64 flex-col items-center justify-center gap-6">

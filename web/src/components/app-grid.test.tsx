@@ -10,6 +10,7 @@ import { dnsRecord, publication, publications } from "@/test/cloudflare";
 import { fakeAPI } from "@/test/fake-api";
 import { quietNotifications } from "@/test/notifications";
 import type { InstanceView, TemplateSummary } from "@/lib/templates";
+import { connectInstance } from "@/test/instance";
 
 let listedTemplates: TemplateSummary[] = [];
 let listedInstances: InstanceView[] = [];
@@ -262,5 +263,26 @@ describe("AppGrid", () => {
     renderGrid({ error: "agent offline" });
     expect(screen.getByText("agent offline")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Shop" })).toBeInTheDocument();
+  });
+});
+
+describe("AppGrid on a connected server", () => {
+  it("reads no templates and nothing from Cloudflare", async () => {
+    connectInstance();
+    const api = fakeAPI({ "/api/v1/domain/get-domains": { domains: [] } });
+    const templates = vi.spyOn(templatesApi, "listTemplates");
+    const instances = vi.spyOn(templatesApi, "listInstances");
+    renderGrid({ apps: [app("a1", "Blog", { domains: [{ domain: "blog.example.com", ssl: true, kind: "route", via: "cloudflare" }] })] });
+    expect(await screen.findByRole("link", { name: "Blog" })).toBeInTheDocument();
+    await waitFor(() => expect(api.calls.map((c) => c.path)).toEqual(["/api/v1/domain/get-domains"]));
+    expect(templates).not.toHaveBeenCalled();
+    expect(instances).not.toHaveBeenCalled();
+  });
+
+  it("doesn't offer a template for the first app", () => {
+    connectInstance();
+    renderGrid({ apps: [] });
+    expect(screen.getByRole("link", { name: "Compose file" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "From a template" })).not.toBeInTheDocument();
   });
 });

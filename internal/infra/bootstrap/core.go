@@ -3,11 +3,13 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 	enrollmentrepo "winterflow/internal/infra/db/repository/enrollment"
 	hubcertrepo "winterflow/internal/infra/db/repository/hubcert"
 	hubtokenrepo "winterflow/internal/infra/db/repository/hubtoken"
 
+	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/metrics"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
@@ -16,10 +18,15 @@ import (
 	"winterflow/internal/domain/service/status"
 	"winterflow/internal/domain/usecase/agentauth"
 	"winterflow/internal/domain/usecase/authn"
+	"winterflow/internal/domain/usecase/authserver"
+	"winterflow/internal/domain/usecase/cloudflare"
 	"winterflow/internal/domain/usecase/cmdresult"
 	"winterflow/internal/domain/usecase/hubs"
+	"winterflow/internal/domain/usecase/oauthlogin"
+	"winterflow/internal/domain/usecase/rollouts"
 	"winterflow/internal/domain/usecase/secretreq"
 	"winterflow/internal/domain/usecase/sharedvars"
+	"winterflow/internal/domain/usecase/templates"
 	"winterflow/internal/infra/db"
 	accesstokenrepo "winterflow/internal/infra/db/repository/accesstoken"
 	alertrepo "winterflow/internal/infra/db/repository/alert"
@@ -55,7 +62,18 @@ import (
 // (standalone: certs, in-process bridge, self-registration; api: nothing).
 // The concrete server repository is returned alongside Deps for standalone's
 // registration flow, which needs methods beyond the port.
+//
+// It ends the process when it can't: without this wiring there is nothing to
+// run. A connected server's local UI uses wireCore, which answers the error.
 func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerConfig, log *logger.Logger, opts ...CoreOption) (*Deps, *serverrepo.Repo) {
+	deps, servers, err := wireCore(ctx, b, conn, cfg, log, opts...)
+	if err != nil {
+		log.Fatalf("wire the core: %v", err)
+	}
+	return deps, servers
+}
+
+func wireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerConfig, log *logger.Logger, opts ...CoreOption) (*Deps, *serverrepo.Repo, error) {
 	var o coreOptions
 	for _, opt := range opts {
 		opt(&o)
@@ -63,7 +81,7 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 	r, err := newRepos(conn, log)
 	if err != nil {
 		// Only an unknown driver name fails, which db.Open never returns.
-		log.Fatalf("wire repositories: %v", err)
+		return nil, nil, fmt.Errorf("wire repositories: %w", err)
 	}
 
 	nm := notificationsvc.NewNotificationManager(log)
@@ -103,9 +121,14 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 	// answer stored.
 	var settingsRepo port.ServerSettingsRepository
 	settingsFan := newStatusFanout(r.server, nm, log)
+	reconcile := newProblemReconcile(ctx, r.alert, settingsFan, time.Now, log)
+	if o.withoutCloudOwned {
+		// The Inbox is the cloud's, and here nothing would prune it.
+		reconcile = func(context.Context, string, command.SettingsResponse) (bool, error) { return true, nil }
+	}
 	settings := newSettingsWatch(ctx, r.serverSettings,
 		newSettingsRead(dispatcher, func() port.ServerSettingsRepository { return settingsRepo }, settingsReadWait, log),
-		newProblemReconcile(ctx, r.alert, settingsFan, time.Now, log), settingsFan.serverSettings, log)
+		reconcile, settingsFan.serverSettings, log)
 	settings.exists = serverExists(r.server)
 	settingsRepo = watchedSettings{ServerSettingsRepository: r.serverSettings, watch: settings}
 	startHourlyMaintenance(ctx, log,
@@ -116,13 +139,30 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 		hourlyJob{name: "server lists: forget idle servers", run: lists.prune},
 		hourlyJob{name: "agent settings: forget idle servers", run: settings.prune},
 	)
-	authServer := newAuthServer(r.authServer, tokens, conn, o, cfg, log)
-	// Removing a user revokes their OAuth grants too.
-	tokens.SetGrantRevoker(authServer)
+	// What only the owner of the accounts, alerts and shared variables runs.
+	// The interfaces stay nil without it, never typed nils.
+	var (
+		authServer *authserver.UseCase
+		signIns    *oauthlogin.Service
+		al         alerts
+		observer   alertObserver
+		vars       varsDriver
+		publishing *cloudflare.UseCase
+		tunnels    tunnelEvents
+		instances  *templates.UseCase
+		queue      *rollouts.UseCase
+	)
+	if !o.withoutCloudOwned {
+		authServer = newAuthServer(r.authServer, tokens, conn, o, cfg, log)
+		// Removing a user revokes their OAuth grants too.
+		tokens.SetGrantRevoker(authServer)
+		signIns = newSignIns(r.signIn, r.user, o, cfg, log)
 
-	// Alerts: the evaluator rides the events sink (samples, statuses,
-	// liveness sweep); the notifier sends through the org's channels.
-	al := wireAlerts(ctx, r.alert, history, newStatusFanout(r.server, nm, log), cfg, log)
+		// Alerts: the evaluator rides the events sink (samples, statuses,
+		// liveness sweep); the notifier sends through the org's channels.
+		al = wireAlerts(ctx, r.alert, history, newStatusFanout(r.server, nm, log), cfg, log)
+		observer = al.evaluator
+	}
 
 	// After the alert warm start: the first rollup tick would otherwise
 	// hold SQLite's single connection while Load reads.
@@ -130,27 +170,36 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 		startMetricsMaintenance(ctx, r.metric, latest, log)
 	}
 
-	startResponseSubscriber(ctx, b, dispatcher, cfg, log)
-	vars := newVarsSync(ctx, dispatcher, sharedvars.Deps{
-		Repo: r.sharedVar, Servers: r.server, Notifications: nm, Revisions: statusCache, Log: log,
-	}, log)
-	// Publishing through Cloudflare: one value for the routes, the app
-	// saves, the agents' reports and the worker, which StartCloudflare
-	// starts once commands can flow.
-	publishing := newCloudflare(r, conn, dispatcher, nm, o, cfg, log)
-	startEventsSubscriber(ctx, b, statusCache, r.server, nm, cfg, log, indexSyncs{
+	if err := startResponseSubscriber(ctx, b, dispatcher, cfg, log); err != nil {
+		return nil, nil, err
+	}
+	if !o.withoutCloudOwned {
+		vars = newVarsSync(ctx, dispatcher, sharedvars.Deps{
+			Repo: r.sharedVar, Servers: r.server, Notifications: nm, Revisions: statusCache, Log: log,
+		}, log)
+		// Publishing through Cloudflare: one value for the routes, the app
+		// saves, the agents' reports and the worker, which StartCloudflare
+		// starts once commands can flow.
+		publishing = newCloudflare(r, conn, dispatcher, nm, o, cfg, log)
+		tunnels = publishing
+	}
+	if err := startEventsSubscriber(ctx, b, statusCache, r.server, nm, cfg, log, indexSyncs{
 		newDomainSync(ctx, dispatcher, r.serverDomain, lists, log),
 		newStorageSync(ctx, dispatcher, r.serverStorage, lists, log),
 		newSettingsSync(ctx, dispatcher, settingsRepo, r.server.ServerHasFeature, log),
-	}, vars, ms, latest, al.evaluator, runs, lists, settings, publishing)
+	}, vars, ms, latest, observer, runs, lists, settings, tunnels); err != nil {
+		return nil, nil, err
+	}
 
 	// The rollout queue is built here (one value for the routes and the
 	// worker) but its worker is NOT started: its first pass may claim a
 	// rollout whose lease expired and dispatch at once, which is lost while
 	// nothing consumes the request queue (standalone: the in-process bridge).
 	// Each topology calls StartRollouts once commands can flow.
-	instances := newInstances(r, dispatcher, lists, publishing, statusCache, log)
-	queue := newRollouts(r, instances, dispatcher, statusCache, nm, o.rolloutTiming, log)
+	if !o.withoutCloudOwned {
+		instances = newInstances(r, dispatcher, lists, publishing, statusCache, log)
+		queue = newRollouts(r, instances, dispatcher, statusCache, nm, o.rolloutTiming, log)
+	}
 
 	// Distributed only: hubs ask the API whether a connecting agent's
 	// certificate is still its server's active one, and a deleted server's
@@ -158,7 +207,7 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 	var revoker port.Revoker
 	if !cfg.IsStandalone() {
 		if err := agentauth.StartResponder(ctx, b, cfg, r.server, log); err != nil {
-			log.Fatalf("failed to subscribe to %s: %v", cfg.GetHubRequestsChannel(), err)
+			return nil, nil, fmt.Errorf("failed to subscribe to %s: %w", cfg.GetHubRequestsChannel(), err)
 		}
 		revoker = agentauth.NewBusRevoker(b, cfg)
 	}
@@ -166,9 +215,10 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 	return &Deps{
 		Log:                      log,
 		Cfg:                      cfg,
+		Background:               ctx,
 		UserService:              r.user,
 		Authn:                    tokens,
-		SignIns:                  newSignIns(r.signIn, r.user, o, cfg, log),
+		SignIns:                  signIns,
 		AuthServer:               authServer,
 		ServerRepository:         r.server,
 		OrgMembers:               r.server,
@@ -201,7 +251,7 @@ func WireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 		HubTokenRepository:       r.hubToken,
 		HubCertRepository:        r.hubCert,
 		Revoker:                  revoker,
-	}, r.server
+	}, r.server, nil
 }
 
 // serverExists answers whether a server is still there (deleted ones are

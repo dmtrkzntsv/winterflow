@@ -457,6 +457,33 @@ func (r *Repository) removeAppDir(appID string) (untouched bool, err error) {
 	return false, os.RemoveAll(dir)
 }
 
+// deleteRemovedNothing settles the list of deleted apps after a delete that
+// failed before it removed anything; listed says that it put the id there. A
+// whole app goes off the list, and can be saved again. One that an earlier
+// delete removed a part of is on it, though that one may not have been able to
+// put it there (a full disk). Of an app that isn't here the list says what it
+// did before.
+func (r *Repository) deleteRemovedNothing(appID string, listed bool) {
+	_, err := os.Lstat(r.appDataDir(appID))
+	switch {
+	case r.appWhole(appID), listed && errors.Is(err, fs.ErrNotExist):
+		r.dropDeletedApp(appID)
+	case !listed && err == nil:
+		_ = r.addDeletedAppLate(appID) // no write when it is there
+	}
+}
+
+// appWhole says whether an app has lost nothing to a delete yet. The history goes
+// first (removeAppDir), so one that reads, with every file of the last commit,
+// is the sign.
+func (r *Repository) appWhole(appID string) bool {
+	dir := r.appDataDir(appID)
+	if _, err := gitCount(dir); err != nil {
+		return false
+	}
+	return gitHeadReads(dir) == nil
+}
+
 // countEntries counts the files and folders in dir, itself included.
 func countEntries(dir string) int {
 	n := 0

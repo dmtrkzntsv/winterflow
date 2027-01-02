@@ -4,9 +4,14 @@ import { useTranslation } from "react-i18next";
 
 import { AuthScreen } from "@/components/auth-screen";
 import { LoginForm } from "@/components/login-form";
+import { RecoverySignIn } from "@/components/recovery-sign-in";
+import { ServerUnreachable } from "@/components/server-unreachable";
+import { Spinner } from "@/components/ui/spinner";
+import { isStandalone } from "@/config";
 import { LoginError } from "@/context/auth-context-base";
 import { useAuth } from "@/context/use-auth";
-import { fetchAuthState, type SignInProvider } from "@/lib/auth-state";
+import { useAuthState } from "@/hooks/use-auth-state";
+import { useInstance } from "@/lib/instance";
 import { returnTarget, type ReturnFrom } from "@/lib/return-path";
 import { signInErrorText } from "@/lib/sign-in";
 
@@ -14,12 +19,15 @@ type LoginState = { from?: ReturnFrom; email?: string } | undefined;
 
 // LoginPage is /login. A fresh (unclaimed) instance has no account to log
 // in to, so it goes to the setup screen (/register) instead; when the
-// instance's state can't be read the form stays (and offers no sign-up and
-// no providers). A sign-in, with the password or a provider, goes on to
-// ?next= (a same-origin path; the guard sets it), else home. A provider
-// sign-in that failed comes back with ?error=<code>.
+// cloud's state can't be read the form stays (and offers no sign-up and no
+// providers), and any other server is asked again first (useAuthState). A
+// sign-in, with the password or a provider, goes on to ?next= (a
+// same-origin path; the guard sets it), else home. A provider sign-in that
+// failed comes back with ?error=<code>. A server connected to Winterflow
+// cloud takes a recovery key and nothing else.
 export default function LoginPage() {
-  const { login, isAuthenticated } = useAuth();
+  const { login, recover, isAuthenticated } = useAuth();
+  const { connected } = useInstance();
   const navigate = useNavigate();
   const location = useLocation();
   const [search] = useSearchParams();
@@ -29,28 +37,18 @@ export default function LoginPage() {
     const code = search.get("error");
     return code ? signInErrorText(code) : null;
   });
-  const [providers, setProviders] = useState<SignInProvider[]>([]);
-  const [registerEnabled, setRegisterEnabled] = useState(false);
+  const { state: server, failed, unreachable } = useAuthState();
+  // The standalone bundle runs on connected servers too: until the server
+  // said which this is, neither form is shown.
+  const asking = isStandalone && server === null && !failed;
   const state = location.state as LoginState;
   const redirectTo = returnTarget(search, state?.from);
 
+  // /register sends a connected server back here.
+  const fresh = server !== null && !server.recovery && server.bootstrap;
   useEffect(() => {
-    const ctl = new AbortController();
-    fetchAuthState(ctl.signal).then(
-      (s) => {
-        if (s.bootstrap) {
-          navigate("/register", { replace: true });
-          return;
-        }
-        setRegisterEnabled(s.registrationEnabled);
-        setProviders(s.providers);
-      },
-      () => {
-        // Unknown state: keep the form, without a sign-up link.
-      },
-    );
-    return () => ctl.abort();
-  }, [navigate]);
+    if (fresh) navigate("/register", { replace: true });
+  }, [fresh, navigate]);
 
   useEffect(() => {
     if (isAuthenticated) navigate(redirectTo, { replace: true });
@@ -71,15 +69,44 @@ export default function LoginPage() {
     }
   };
 
+  if (connected) {
+    return (
+      <AuthScreen>
+        <RecoverySignIn
+          onSubmit={async (key) => {
+            await recover?.(key);
+            navigate(redirectTo, { replace: true });
+          }}
+        />
+      </AuthScreen>
+    );
+  }
+  if (unreachable) {
+    return (
+      <AuthScreen>
+        <ServerUnreachable className="min-h-64" />
+      </AuthScreen>
+    );
+  }
+  if (asking || fresh) {
+    return (
+      <AuthScreen>
+        <div className="flex min-h-64 items-center justify-center">
+          <Spinner />
+        </div>
+      </AuthScreen>
+    );
+  }
+
   return (
     <AuthScreen>
       <LoginForm
         onSubmitCredentials={handleSubmit}
         isSubmitting={isSubmitting}
         error={error}
-        providers={providers}
+        providers={server?.providers ?? []}
         returnTo={redirectTo}
-        registerEnabled={registerEnabled}
+        registerEnabled={server?.registrationEnabled ?? false}
         defaultEmail={state?.email ?? ""}
       />
     </AuthScreen>

@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"io/fs"
@@ -11,14 +12,16 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	grpcagent "winterflow/internal/infra/transport/grpc/agent"
+	"winterflow/internal/infra/db/sqlite"
 	"winterflow/pkg/config"
 	"winterflow/pkg/logger"
 )
@@ -66,8 +69,8 @@ func removeAtEnd(t *testing.T, dir string) {
 }
 
 // serveEnv is a folder and an environment to serve in without the machine's
-// Docker, hub, API or catalog: a docker that only notes its calls, and
-// addresses where nothing listens.
+// Docker, hub, API or catalog: a docker that only notes its calls and fails (or
+// succeeds, once there is a file calls.ok), and addresses where nothing listens.
 type serveEnv struct{ dir, calls string }
 
 func newServeEnv(t *testing.T, env map[string]string) serveEnv {
@@ -80,7 +83,7 @@ func newServeEnv(t *testing.T, env map[string]string) serveEnv {
 		t.Fatal(err)
 	}
 	e := serveEnv{dir: dir, calls: filepath.Join(bin, "calls")}
-	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\necho \"$*\" >>"+e.calls+"\nexit 1\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\necho \"$*\" >>"+e.calls+"\n[ -e "+e.calls+".ok ]\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	for name, value := range map[string]string{
@@ -94,6 +97,7 @@ func newServeEnv(t *testing.T, env map[string]string) serveEnv {
 		"HUB_PORT":           "1",
 		"WINTERFLOW_API_URL": "http://127.0.0.1:1",
 		"CATALOG_URL":        "",
+		"WEB_PORT":           "0", // never the real one
 	} {
 		t.Setenv(name, value)
 	}
@@ -105,14 +109,21 @@ func newServeEnv(t *testing.T, env map[string]string) serveEnv {
 }
 
 func (e serveEnv) database() string { return filepath.Join(e.dir, "winterflow.sqlite") }
+func (e serveEnv) console() string  { return filepath.Join(e.dir, "data", "console.sqlite") }
 
 // serveUntil runs the program until up answers true, stops it with SIGTERM as
 // systemd does, and answers its exit code.
 func (e serveEnv) serveUntil(t *testing.T, p Program, args []string, up func() bool) int {
 	t.Helper()
+	return e.serveWithin(t, 20*time.Second, p, args, up)
+}
+
+// serveWithin is serveUntil for what takes longer.
+func (e serveEnv) serveWithin(t *testing.T, atMost time.Duration, p Program, args []string, up func() bool) int {
+	t.Helper()
 	done := make(chan int, 1)
 	go func() { done <- Main(p, args, io.Discard, io.Discard) }()
-	for deadline := time.Now().Add(20 * time.Second); !up(); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(atMost); !up(); time.Sleep(5 * time.Millisecond) {
 		select {
 		case code := <-done:
 			t.Fatalf("it ended with %d before the stop", code)
@@ -141,38 +152,193 @@ func (e serveEnv) reports() bool {
 	return strings.Contains(string(raw), "ps --all --no-trunc")
 }
 
-// Without a web UI there is the agent alone: no database, no open port.
-func TestServeWithoutWeb(t *testing.T) {
-	port := freePort(t)
+// A hub that takes the agent and drops it again does not have the state sent
+// each time, but the last stream always gets it, and the first at once.
+func TestAnnouncesAreSpaced(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		start := time.Now()
+		var mu sync.Mutex // the calls come from timers
+		var at []time.Duration
+		call := spaced(ctx, 10*time.Second, func() {
+			mu.Lock()
+			defer mu.Unlock()
+			at = append(at, time.Since(start))
+		})
+		called := func() []time.Duration {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.Clone(at)
+		}
+		for range 13 { // at 0 s, 1 s, ... 12 s
+			call()
+			synctest.Wait()
+			time.Sleep(time.Second)
+		}
+		time.Sleep(time.Minute)
+		call() // long after the last one
+		call()
+		time.Sleep(time.Minute)
+		if want := []time.Duration{0, 10 * time.Second, 20 * time.Second, 73 * time.Second, 83 * time.Second}; !slices.Equal(called(), want) {
+			t.Errorf("called at %v, want %v", called(), want)
+		}
+		call()
+		call()
+		cancel()
+		time.Sleep(time.Minute)
+		if n := len(called()); n != 6 {
+			t.Errorf("called %d times, want none after the end", n)
+		}
+	})
+}
+
+// TestPortZeroOpensNothing: with WEB_PORT=0 there is the agent alone, connected
+// or not: no database and no open port.
+func TestPortZeroOpensNothing(t *testing.T) {
+	connected := map[string]string{"CLOUD_CONNECTED": "true", "AGENT_ID": "srv-1"}
 	for name, tt := range map[string]struct {
 		program Program
 		args    []string
 		env     map[string]string
 	}{
-		"web UI off":   {Winterflow, []string{"serve"}, map[string]string{"WEB_PORT": "0"}},
-		"connected":    {Winterflow, []string{"serve"}, map[string]string{"CLOUD_CONNECTED": "true", "WEB_PORT": port}},
-		"agent":        {Agent, nil, map[string]string{"WEB_PORT": port}},
-		"agent, named": {Agent, []string{"serve"}, map[string]string{"WEB_PORT": port}},
+		"standalone":   {Winterflow, []string{"serve"}, nil},
+		"connected":    {Winterflow, []string{"serve"}, connected},
+		"agent":        {Agent, nil, connected},
+		"agent, named": {Agent, []string{"serve"}, connected},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newServeEnv(t, tt.env)
+			t.Setenv("WEB_PORT", "0")
+			before := listeners(t)
 			code := e.serveUntil(t, tt.program, tt.args, func() bool {
 				if !e.reports() {
 					return false
 				}
-				if conn, err := net.Dial("tcp", "127.0.0.1:"+port); err == nil {
-					conn.Close()
-					t.Error("the web port is open")
+				if got := listeners(t); got != before {
+					t.Errorf("%d listening sockets, were %d", got, before)
 				}
 				return true
 			})
 			if code != 0 {
 				t.Errorf("exit code %d, want 0", code)
 			}
-			if _, err := os.Stat(e.database()); !errors.Is(err, fs.ErrNotExist) {
-				t.Errorf("a database was made: %v", err)
+			for _, file := range []string{e.database(), e.console(), filepath.Join(e.dir, "certs", "console.key")} {
+				if _, err := os.Stat(file); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("%s was made: %v", file, err)
+				}
 			}
 		})
+	}
+}
+
+// listeners counts this process's listening TCP sockets.
+func listeners(t *testing.T) int {
+	t.Helper()
+	own := map[string]bool{}
+	fds, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Skip("needs /proc")
+	}
+	for _, fd := range fds {
+		if link, err := os.Readlink("/proc/self/fd/" + fd.Name()); err == nil {
+			own[link] = true
+		}
+	}
+	n := 0
+	for _, table := range []string{"/proc/self/net/tcp", "/proc/self/net/tcp6"} {
+		raw, _ := os.ReadFile(table)
+		for _, line := range strings.Split(string(raw), "\n") {
+			if f := strings.Fields(line); len(f) > 9 && f[3] == "0A" && own["socket:["+f[9]+"]"] {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// A connected server answers on its web port, whatever the program is called,
+// and never opens the database of the standalone it may have been.
+func TestServeConnected(t *testing.T) {
+	for name, tt := range map[string]struct {
+		program Program
+		args    []string
+		tls     string
+	}{
+		"winterflow":                {Winterflow, []string{"serve"}, ""},
+		"agent":                     {Agent, nil, ""},
+		"agent, behind a TLS proxy": {Agent, nil, "off"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			port := freePort(t)
+			e := newServeEnv(t, map[string]string{"CLOUD_CONNECTED": "true", "AGENT_ID": "srv-1", "WEB_PORT": port,
+				"WEB_LISTEN_ADDR": "127.0.0.1", "WEB_TLS": tt.tls})
+			url := "https://127.0.0.1:" + port
+			if tt.tls == "off" {
+				url = "http://127.0.0.1:" + port
+			}
+			client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+			code := e.serveUntil(t, tt.program, tt.args, func() bool {
+				if !e.reports() {
+					return false
+				}
+				resp, err := client.Get(url + "/api/v1/server/get-servers")
+				if err != nil {
+					return false
+				}
+				resp.Body.Close()
+				if resp.StatusCode != http.StatusUnauthorized {
+					t.Errorf("get-servers = %d, want 401", resp.StatusCode)
+				}
+				return true
+			})
+			if code != 0 {
+				t.Errorf("exit code %d, want 0", code)
+			}
+			if _, err := os.Stat(e.console()); err != nil {
+				t.Errorf("no local database: %v", err)
+			}
+			if _, err := os.Stat(e.database()); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("DATABASE_URL was opened: %v", err)
+			}
+		})
+	}
+}
+
+// A local UI that can't end now, here because it waits for its database, does not
+// hold up the agent's end.
+func TestStopDoesNotWaitForTheConsole(t *testing.T) {
+	e := newServeEnv(t, map[string]string{"CLOUD_CONNECTED": "true", "AGENT_ID": "srv-1", "WEB_PORT": freePort(t), "WEB_LISTEN_ADDR": "127.0.0.1", "WEB_TLS": "off"})
+	old := consoleWait
+	consoleWait = 20 * time.Millisecond
+	t.Cleanup(func() { consoleWait = old })
+	logs := captureLog(t)
+	// Held, it is waited for 5 s.
+	held, err := sqlite.Open(context.Background(), sqlite.Scheme+e.console(), sqlite.Hardy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	if _, err := held.Exec("CREATE TABLE x (y)"); err != nil {
+		t.Fatal(err)
+	}
+	opens := func() (n int) {
+		fds, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			t.Skip("needs /proc")
+		}
+		for _, fd := range fds {
+			if link, _ := os.Readlink("/proc/self/fd/" + fd.Name()); link == e.console() {
+				n++
+			}
+		}
+		return n
+	}
+	before := opens()
+	if code := e.serveUntil(t, Winterflow, []string{"serve"}, func() bool { return e.reports() && opens() > before }); code != 0 {
+		t.Errorf("exit code %d, want 0", code)
+	}
+	if !strings.Contains(logs(), "The local UI did not end in time.") {
+		t.Errorf("it waited for the local UI:\n%s", logs())
 	}
 }
 
@@ -242,20 +408,12 @@ func TestServeFlags(t *testing.T) {
 	}
 }
 
-// The unit's RestartPreventExitStatus is the 78 of an agent the hub refused
-// for good. Any other end of the connection is no reason to stop.
+// Whatever ends the connection, only a stop ends the agent.
 func TestWaitForAgent(t *testing.T) {
 	logs := &lockedBuffer{}
 	log := &logger.Logger{Logger: slog.New(slog.NewTextHandler(logs, nil))}
 	stopped, cancel := context.WithCancel(context.Background())
 	cancel()
-	noStop := func(context.Context) error { t.Error("stopped an agent the hub refused"); return nil }
-
-	refused := make(chan error, 1)
-	refused <- grpcagent.ErrRevoked
-	if code := waitForAgent(context.Background(), refused, noStop, log); code != 78 {
-		t.Errorf("refused for good: exit code %d, want 78", code)
-	}
 
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()

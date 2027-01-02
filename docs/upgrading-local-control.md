@@ -93,6 +93,8 @@ It changes nothing in these cases, and the message says what to do:
 - **The machine has a standalone Winterflow.** `install-agent.sh` doesn't
   replace it, and `install.sh` doesn't replace a connected server.
 - **A backup is being restored.** Run the installer again when that is done.
+- **The settings file of a connected server is missing or empty** and it isn't
+  certain where its files are. Put the file back.
 - **A drop-in names the old program or settings file**, or comes from somewhere
   other than `/etc/systemd/system`. Change or remove it.
 - **A folder from the settings isn't there**, for example because its disk is
@@ -103,7 +105,10 @@ It changes nothing in these cases, and the message says what to do:
 
 Removing is as careful. `install.sh --uninstall` and `--purge` refuse a
 connected server, since its service is called `winterflow` too: remove it with
-`install-agent.sh --uninstall`. `--purge` of either script also stops when
+`install-agent.sh --uninstall`. `--purge` of either script deletes nothing when
+the settings file is missing or empty, or when the files don't agree on whether
+the server is connected. It says what it found and which folders you can delete
+by hand. It also stops when
 another service on the machine uses the same folders or user, because it would
 delete what is that one's; `--uninstall` keeps all files.
 

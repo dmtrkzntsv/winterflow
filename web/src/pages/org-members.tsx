@@ -410,7 +410,6 @@ function MembersSettings() {
         open={removeConfirm.open}
         onOpenChange={removeConfirm.onOpenChange}
         member={removeConfirm.target}
-        members={members ?? []}
         onRemove={remove}
         onCloseAutoFocus={returnFocusTo(opener, addButton)}
       />

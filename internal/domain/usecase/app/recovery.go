@@ -16,8 +16,8 @@ func (uc *UseCase) ListRecoveryKeys(ctx context.Context, userID, serverID string
 	return uc.dispatchRecovery(ctx, userID, serverID, command.TypeRecoveryList, command.RecoveryListRequest{})
 }
 
-// CreateRecoveryKey dispatches recovery.create. req.MadeBy is the caller's to
-// set, never the client's.
+// CreateRecoveryKey dispatches recovery.create. The maker and the
+// session's key are the caller's to set, never the client's.
 func (uc *UseCase) CreateRecoveryKey(ctx context.Context, userID, serverID string, req command.RecoveryCreateRequest) (string, error) {
 	req = req.Normalized()
 	if err := req.Validate(); err != nil {

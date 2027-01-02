@@ -19,7 +19,7 @@ const FeatureRecoveryKeys = "recovery_keys"
 const (
 	// MaxRecoveryLabelBytes bounds a key's label.
 	MaxRecoveryLabelBytes = 100
-	// maxMadeByBytes fits the longest email address.
+	// maxMadeByBytes fits the longest email address, and any user id.
 	maxMadeByBytes = 320
 )
 
@@ -30,9 +30,11 @@ var errRecoveryID = errors.New("A recovery key's id must be 8 to 64 letters, dig
 
 // RecoveryKey is one key of a server, without its hash.
 type RecoveryKey struct {
-	ID        string    `json:"id"`
-	Label     string    `json:"label"`
-	MadeBy    string    `json:"made_by" description:"The email of the user who made it (the user id when the account has none), or cli for one made on the server."`
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	MadeBy string `json:"made_by" description:"The email of the user who made it (the user id when the account has none), or cli for one made on the server."`
+	// MadeByID is whose key it is: an email may be shared or never verified.
+	MadeByID  string    `json:"made_by_id" description:"The id of the user who made it; empty for one made on the server. A key made in the local UI has the maker of the key that was signed in with."`
 	CreatedAt time.Time `json:"created_at"`
 	// UsedAt is when the key was last signed in with, nil when never.
 	UsedAt *time.Time `json:"used_at" description:"When somebody last signed in with it; null when nobody did."`
@@ -62,8 +64,15 @@ type RecoveryCreateRequest struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
 	Hash  string `json:"hash"` // never logged, never in an error
-	// MadeBy is set by the API or the command line, never by the client.
-	MadeBy string `json:"made_by"`
+	// MadeBy is what people see of the maker, MadeByID the user's id, "" for a
+	// key made with the command. Both, and SessionKey, are set by the API or
+	// the command line, never by the client.
+	MadeBy   string `json:"made_by"`
+	MadeByID string `json:"made_by_id"`
+	// SessionKey names the recovery key that the local UI's session was opened
+	// with (its Gen). The agent takes the maker from that key, and only for a
+	// command of the local UI.
+	SessionKey string `json:"session_key,omitempty"`
 }
 
 type RecoveryCreateResponse struct {
@@ -98,6 +107,8 @@ func (r RecoveryCreateRequest) Validate() error {
 		return errors.New("The hash must be the SHA-256 of the recovery key, as 64 lower-case hex characters.")
 	case r.MadeBy == "" || len(r.MadeBy) > maxMadeByBytes || !oneLine(r.MadeBy):
 		return errors.New("The name of who makes the recovery key is missing or not valid.")
+	case len(r.MadeByID) > maxMadeByBytes || !oneLine(r.MadeByID):
+		return errors.New("The user id of who makes the recovery key is not valid.")
 	}
 	return nil
 }

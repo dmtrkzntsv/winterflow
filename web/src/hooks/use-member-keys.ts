@@ -1,56 +1,62 @@
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 
 import { NotificationsContext, type NotificationsContextValue } from "@/context/notifications-context-base";
-import { ServersContext, type Server } from "@/context/servers-context-base";
+import { ServersContext, type Server, type ServersContextValue } from "@/context/servers-context-base";
 import { deleteRecoveryKey, FEATURE_RECOVERY_KEYS, keysOfMember, readRecoveryKeys, type RecoveryKey } from "@/lib/recovery-keys";
 
 // The dialog waits for the slowest server, so a silent one is given up on
 // sooner than other commands.
 const READ_MS = 15_000;
 const DELETE_MS = 30_000;
+// Somebody signed in to a server with a key can make another one until that
+// key is deleted, so one look is not enough; more than this is not waited for.
+const ROUNDS = 3;
 
-type Maker = { id: string; email: string };
+type WaitFor = NotificationsContextValue["waitFor"];
 
-// MemberKey is a recovery key on one connected server. sure: the member
-// made it; otherwise it may be theirs (see keysOfMember).
-export type MemberKey = { server: Server; key: RecoveryKey; sure: boolean };
-
+// MemberKey is a member's recovery key on one connected server.
+type MemberKey = { server: Server; key: RecoveryKey };
 type Found = { keys: MemberKey[]; unread: string[] };
 
-const NONE: Found = { keys: [], unread: [] };
+// KeysLeft is what couldn't be asked or deleted: the servers, and why.
+export type KeysLeft = { servers: string[]; reasons: string[] };
 
-// useMemberKeys finds the recovery keys a member about to be removed made
-// on the connected servers, and deletes the chosen ones. It reads once per
-// opening: member is the one asked about, null while nobody is.
-export function useMemberKeys(member: Maker | null, members: Maker[]) {
+// connectedServers are the servers with recovery keys, by whether they can
+// be asked now.
+function connectedServers(servers: ServersContextValue | undefined | null): { online: Server[]; offline: string[] } {
+  const all = (servers?.servers ?? []).filter((s) => s.features?.[FEATURE_RECOVERY_KEYS]);
+  const isOnline = (s: Server) => servers?.statusByServer[s.id] === "online";
+  return { online: all.filter(isOnline), offline: all.filter((s) => !isOnline(s)).map((s) => s.name) };
+}
+
+// useMemberKeys finds the recovery keys a member about to be removed has on
+// the connected servers, and deletes them once the member is gone. It reads
+// once per opening: memberId is the one asked about, null while nobody is.
+export function useMemberKeys(memberId: string | null) {
   const servers = useContext(ServersContext);
   const waitFor = useContext(NotificationsContext)?.waitFor;
   const [found, setFound] = useState<Found | null>(null);
-  // The connected servers and the members as they were when the dialog
-  // opened; kept while it closes, so its text stays until it is gone.
-  const [opening, setOpening] = useState<{ members: Maker[]; online: Server[]; offline: string[] }>({ members: [], online: [], offline: [] });
-  const [asking, setAsking] = useState<Maker | null>(null);
-  const reading = useRef<Promise<Found>>(Promise.resolve(NONE));
-  if (member !== asking) {
-    setAsking(member);
-    if (member) {
-      const connected = (servers?.servers ?? []).filter((s) => s.features?.[FEATURE_RECOVERY_KEYS]);
-      const isOnline = (s: Server) => servers?.statusByServer[s.id] === "online";
+  // The connected servers as they were when the dialog opened; kept while it
+  // closes, so its text stays until it is gone.
+  const [opening, setOpening] = useState<ReturnType<typeof connectedServers>>({ online: [], offline: [] });
+  const [asking, setAsking] = useState<string | null>(null);
+  // The deletion asks the servers that are online by then.
+  const latest = useRef(servers);
+  useEffect(() => {
+    latest.current = servers;
+  }, [servers]);
+  if (memberId !== asking) {
+    setAsking(memberId);
+    if (memberId) {
       setFound(null);
-      setOpening({
-        members,
-        online: connected.filter(isOnline),
-        offline: connected.filter((s) => !isOnline(s)).map((s) => s.name),
-      });
+      setOpening(connectedServers(servers));
     }
   }
 
   useEffect(() => {
     if (!asking || !waitFor) return;
     let current = true;
-    const read = find(opening.online, waitFor, asking, opening.members);
-    reading.current = read;
-    void read.then((f) => {
+    void find(opening.online, waitFor, asking).then((f) => {
       if (current) setFound(f);
     });
     return () => {
@@ -64,43 +70,55 @@ export function useMemberKeys(member: Maker | null, members: Maker[]) {
       found,
       asked: opening.online.length,
       offline: opening.offline,
-      // settled is what the reads found, once they all ended.
-      settled: () => reading.current,
-      // remove deletes keys and returns what went wrong, one text per key.
-      remove: async (keys: MemberKey[]): Promise<string[]> => {
-        if (!waitFor) return [];
-        const bounded: NotificationsContextValue["waitFor"] = (ref) => waitFor(ref, DELETE_MS);
-        const results = await Promise.all(
-          keys.map(({ server, key }) =>
-            deleteRecoveryKey(bounded, server.id, key.id).then(
-              () => null,
-              (e: unknown) => server.name + ": " + (e instanceof Error ? e.message : "The key couldn't be deleted."),
-            ),
-          ),
-        );
-        return [...new Set(results.filter((r) => r !== null))];
+      // removeAll reads the member's keys again and deletes them. Call it
+      // once they can make no more in the cloud.
+      removeAll: async (id: string): Promise<KeysLeft> => {
+        let left: KeysLeft = { servers: [], reasons: [] };
+        if (!waitFor) return left;
+        for (let round = 0; round < ROUNDS; round++) {
+          const { online, offline } = connectedServers(latest.current);
+          const { keys, unread } = await find(online, waitFor, id);
+          const failed = (await Promise.all(keys.map((k) => remove(k, waitFor)))).filter((f) => f !== null);
+          left = {
+            servers: [...new Set([...offline, ...unread, ...failed.map((f) => f.server)])],
+            reasons: [
+              ...offline.map((name) => `${name} is offline.`),
+              ...unread.map((name) => `The recovery keys on ${name} couldn't be read.`),
+              ...new Set(failed.map((f) => `${f.server}: ${f.reason}`)),
+            ],
+          };
+          if (keys.length === failed.length) break; // none was deleted
+        }
+        return left;
       },
     }),
     [found, opening, waitFor],
   );
 }
 
-async function find(servers: Server[], waitFor: NotificationsContextValue["waitFor"], member: Maker, members: Maker[]): Promise<Found> {
+// remove deletes one key; null when it is gone.
+async function remove({ server, key }: MemberKey, waitFor: WaitFor): Promise<{ server: string; reason: string } | null> {
+  try {
+    await deleteRecoveryKey((ref) => waitFor(ref, DELETE_MS), server.id, key.id);
+    return null;
+  } catch (e) {
+    return { server: server.name, reason: e instanceof Error ? e.message : "The key couldn't be deleted." };
+  }
+}
+
+async function find(servers: Server[], waitFor: WaitFor, memberId: string): Promise<Found> {
   const reads = await Promise.all(
     servers.map(async (server) => {
       try {
         const { keys } = await readRecoveryKeys((ref) => waitFor(ref, READ_MS), server.id);
-        return { server, ...keysOfMember(keys, member, members) };
+        return { server, keys: keysOfMember(keys, memberId) };
       } catch {
-        return { server, sure: null, unsure: null };
+        return { server, keys: null };
       }
     }),
   );
   return {
-    keys: reads.flatMap(({ server, sure, unsure }) => [
-      ...(sure ?? []).map((key) => ({ server, key, sure: true })),
-      ...(unsure ?? []).map((key) => ({ server, key, sure: false })),
-    ]),
-    unread: reads.filter((r) => r.sure === null).map((r) => r.server.name),
+    keys: reads.flatMap(({ server, keys }) => (keys ?? []).map((key) => ({ server, key }))),
+    unread: reads.filter((r) => r.keys === null).map((r) => r.server.name),
   };
 }

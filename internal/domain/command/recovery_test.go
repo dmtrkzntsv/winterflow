@@ -7,9 +7,10 @@ import (
 
 func TestRecoveryCreateValidate(t *testing.T) {
 	hash := strings.Repeat("0a", 32)
-	ok := RecoveryCreateRequest{ID: "0d6f3c2e-1b7a", Label: "laptop", Hash: hash, MadeBy: "a@example.test"}
+	ok := RecoveryCreateRequest{ID: "0d6f3c2e-1b7a", Label: "laptop", Hash: hash, MadeBy: "a@example.test", MadeByID: "0d6f3c2e-0000-7000-8000-000000000001"}
 	for name, change := range map[string]func(*RecoveryCreateRequest){
 		"as it is":         func(*RecoveryCreateRequest) {},
+		"no maker id":      func(r *RecoveryCreateRequest) { r.MadeByID = "" },
 		"no label":         func(r *RecoveryCreateRequest) { r.Label = "" },
 		"100 bytes, space": func(r *RecoveryCreateRequest) { r.Label = " " + strings.Repeat("é", 50) + "\n" },
 	} {
@@ -35,6 +36,8 @@ func TestRecoveryCreateValidate(t *testing.T) {
 		"nobody":             func(r *RecoveryCreateRequest) { r.MadeBy = "" },
 		"made by two lines":  func(r *RecoveryCreateRequest) { r.MadeBy = "a\nb" },
 		"made by too long":   func(r *RecoveryCreateRequest) { r.MadeBy = strings.Repeat("a", 321) },
+		"maker id two lines": func(r *RecoveryCreateRequest) { r.MadeByID = "a\nb" },
+		"maker id too long":  func(r *RecoveryCreateRequest) { r.MadeByID = strings.Repeat("a", 321) },
 	} {
 		r := ok
 		change(&r)

@@ -40,13 +40,15 @@ const (
 )
 
 var (
-	ErrNoKey    = errors.New("This recovery key does not exist or was already used.")
-	ErrTooMany  = errors.New("This server already has 20 unused recovery keys. Delete one first.")
-	ErrExists   = errors.New("This recovery key was already added.")
-	ErrIDTaken  = errors.New("This server already has another recovery key with the same id. Make a new one.")
-	ErrNoID     = errors.New("This server has no recovery key with this id.")
-	ErrBusy     = errors.New("The recovery keys are in use. Try again in a moment.")
-	ErrNoServer = errors.New("This server's id is not known, because its certificate is missing or damaged. Without it a recovery key opens nothing.")
+	ErrNoKey   = errors.New("This recovery key does not exist or was already used.")
+	ErrTooMany = errors.New("This server already has 20 unused recovery keys. Delete one first.")
+	ErrExists  = errors.New("This recovery key was already added.")
+	ErrIDTaken = errors.New("This server already has another recovery key with the same id. Make a new one.")
+	ErrNoID    = errors.New("This server has no recovery key with this id.")
+	// ErrSignedOut: a key made now would be nobody's.
+	ErrSignedOut = errors.New("The recovery key you signed in with was deleted. Sign in with another one first.")
+	ErrBusy      = errors.New("The recovery keys are in use. Try again in a moment.")
+	ErrNoServer  = errors.New("This server's id is not known, because its certificate is missing or damaged. Without it a recovery key opens nothing.")
 
 	// errDamaged never says what was read: it could be anything root was led to.
 	errDamaged = errors.New("The recovery key file is damaged.")
@@ -60,6 +62,9 @@ type Key struct {
 	Label  string `json:"label"`
 	Hash   string `json:"hash"`
 	MadeBy string `json:"made_by"`
+	// MadeByID is the id of the cloud's user whose key it is, "" for one made
+	// with the command. MadeBy is only what people see.
+	MadeByID string `json:"made_by_id"`
 	// ServerID is the id the server had when the key was made, set by Create.
 	// Under another one, as after the server was connected again, the key
 	// opens nothing and is not shown.
@@ -152,7 +157,17 @@ func (s *Store) List() ([]Key, error) {
 // Create adds a key from its id, label, hash and maker. Its Gen and ServerID are
 // set here and it is unused, whatever k says. The same id and hash again changes
 // nothing and is no error: the caller did not hear of the first time.
-func (s *Store) Create(k Key) error {
+func (s *Store) Create(k Key) error { return s.create(k, nil) }
+
+// CreateSignedIn is Create for a session in the local UI. Its key, named by Gen,
+// says who makes this one, whatever k says: somebody removed from the
+// organization must not keep a key under another name. ErrSignedOut when the
+// session's key is gone.
+func (s *Store) CreateSignedIn(k Key, sessionGen string) error { return s.create(k, &sessionGen) }
+
+// create takes the maker from the key with the Gen sessionGen, unless that is
+// nil.
+func (s *Store) create(k Key, sessionGen *string) error {
 	if k.ID == "" || !isHash(k.Hash) {
 		return errInvalid
 	}
@@ -179,7 +194,7 @@ func (s *Store) Create(k Key) error {
 	if err != nil {
 		return err
 	}
-	usable := 0
+	usable, hasMaker := 0, sessionGen == nil
 	for i := range keys {
 		old := &keys[i]
 		switch {
@@ -192,6 +207,9 @@ func (s *Store) Create(k Key) error {
 		case old.Hash == k.Hash:
 			return ErrExists
 		}
+		if sessionGen != nil && old.Gen == *sessionGen {
+			k.MadeBy, k.MadeByID, hasMaker = old.MadeBy, old.MadeByID, true
+		}
 		// Another key exists now, so the one held open counts as used.
 		if old.HeldAt != nil && old.UsedAt == nil {
 			old.UsedAt, old.HeldAt = old.HeldAt, nil
@@ -199,6 +217,9 @@ func (s *Store) Create(k Key) error {
 		if old.UsedAt == nil {
 			usable++
 		}
+	}
+	if !hasMaker {
+		return ErrSignedOut
 	}
 	if usable >= MaxUsable {
 		return ErrTooMany

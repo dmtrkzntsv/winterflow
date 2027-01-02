@@ -50,7 +50,7 @@ func TestRecoveryKeyRoutes(t *testing.T) {
 	hash := strings.Repeat("5e", 32)
 	create := func(server string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		body := `{"server_id":"` + server + `","id":"0d6f3c2e","label":"x","hash":"` + hash + `","made_by":"someone@example.test"}`
+		body := `{"server_id":"` + server + `","id":"0d6f3c2e","label":"x","hash":"` + hash + `","made_by":"someone@example.test","made_by_id":"u-other","session_key":"chosen"}`
 		h.CreateRecoveryKey(w, authedAs(t, httptest.NewRequest("POST", "/", strings.NewReader(body)), userID))
 		return w
 	}
@@ -108,8 +108,9 @@ func TestRecoveryKeyRoutes(t *testing.T) {
 		if w := create(serverID); w.Code != http.StatusAccepted {
 			t.Fatalf("create: %d %s", w.Code, w.Body)
 		}
-		if got := d.all[len(d.all)-1].Payload.(command.RecoveryCreateRequest).MadeBy; got != want {
-			t.Errorf("made by %q, want %q", got, want)
+		got := d.all[len(d.all)-1].Payload.(command.RecoveryCreateRequest)
+		if got.MadeBy != want || got.MadeByID != userID || got.SessionKey != "" {
+			t.Errorf("made by %q, %q, session key %q; want %q, %q and none", got.MadeBy, got.MadeByID, got.SessionKey, want, userID)
 		}
 	}
 

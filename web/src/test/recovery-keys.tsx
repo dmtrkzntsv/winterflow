@@ -15,6 +15,7 @@ export const recoveryKey = (over: Partial<RecoveryKey> = {}): RecoveryKey => ({
   id: "k1",
   label: "Safe",
   made_by: "ann@example.test",
+  made_by_id: "u-ann",
   created_at: "2026-12-30T10:00:00Z",
   used_at: null,
   still_opens: true,
@@ -26,8 +27,9 @@ type Body = { server_id: string; id: string; label: string; hash: string };
 
 // fakeAgent answers the recovery key routes as an agent does: 202 with a
 // request id, then the result over the event stream. keys is each server's
-// list; create and remove answer one command (an Error rejects the wait, as
-// a timeout does).
+// list, which a delete that succeeds shortens and a test may change; create
+// and remove answer one command (an Error rejects the wait, as a timeout
+// does).
 export function fakeAgent(
   opts: {
     keys?: Record<string, RecoveryKey[] | Error>;
@@ -37,6 +39,7 @@ export function fakeAgent(
     routes?: Record<string, unknown>;
   } = {},
 ) {
+  const keys = { ...opts.keys };
   const answers = new Map<string, Answer>();
   let n = 0;
   const dispatched = (answer: Answer) => {
@@ -46,11 +49,17 @@ export function fakeAgent(
   };
   const api = fakeAPI({
     "/api/v1/server/get-recovery-keys": (_: unknown, q: URLSearchParams) => {
-      const keys = opts.keys?.[q.get("server_id") ?? ""] ?? [];
-      return dispatched(keys instanceof Error ? keys : { payload: { keys, console: opts.console ?? LOCAL_UI } });
+      const list = keys[q.get("server_id") ?? ""] ?? [];
+      return dispatched(list instanceof Error ? list : { payload: { keys: list, console: opts.console ?? LOCAL_UI } });
     },
     "/api/v1/server/create-recovery-key": (body: unknown) => dispatched(opts.create?.(body as Body) ?? {}),
-    "/api/v1/server/delete-recovery-key": (body: unknown) => dispatched(opts.remove?.(body as Body) ?? {}),
+    "/api/v1/server/delete-recovery-key": (body: unknown) => {
+      const { server_id, id } = body as Body;
+      const answer = opts.remove?.(body as Body) ?? {};
+      const list = keys[server_id];
+      if (Array.isArray(list) && !(answer instanceof Error) && !answer.status) keys[server_id] = list.filter((k) => k.id !== id);
+      return dispatched(answer);
+    },
     ...opts.routes,
   });
   const waitFor = vi.fn(async (ref: string): Promise<Notification> => {
@@ -62,5 +71,5 @@ export function fakeAgent(
   const Provider = ({ children }: { children: ReactNode }) => (
     <NotificationsContext.Provider value={value}>{children}</NotificationsContext.Provider>
   );
-  return { ...api, waitFor, Provider };
+  return { ...api, keys, waitFor, Provider };
 }

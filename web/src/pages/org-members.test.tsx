@@ -9,8 +9,8 @@ import { WaitTimeoutError } from "@/context/notifications-context-base";
 import { ServersContext, type ServersContextValue } from "@/context/servers-context-base";
 import { fakeAgent, recoveryKey } from "@/test/recovery-keys";
 
-const toastError = vi.hoisted(() => vi.fn());
-vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: toastError } }));
+const { toastError, toastWarning } = vi.hoisted(() => ({ toastError: vi.fn(), toastWarning: vi.fn() }));
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: toastError, warning: toastWarning } }));
 
 const ME = {
   id: "u-me",
@@ -156,7 +156,9 @@ describe("OrgMembersPage", () => {
 });
 
 describe("removing a member who made recovery keys", () => {
-  const CARL = { ...ME, id: "u-carl", name: "Carl", email: "", provider: "github" };
+  // Another account with Bob's address, as a provider can bring one.
+  const CARL = { ...BOB, id: "u-carl", name: "Carl", provider: "cloudflare" };
+  const bobs = (id: string) => recoveryKey({ id, made_by: BOB.email, made_by_id: BOB.id });
   const server = (id: string, name: string, features: Record<string, boolean> = { recovery_keys: true }) => ({ id, name, features });
   const SERVERS = [server("s1", "homelab"), server("s2", "attic"), server("s3", "garage"), server("s4", "cloudless", {})];
   const DELETE = "/api/v1/server/delete-recovery-key";
@@ -184,112 +186,133 @@ describe("removing a member who made recovery keys", () => {
     await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
     return screen.findByRole("alertdialog");
   };
-  beforeEach(() => toastError.mockReset());
+  const READ = "/api/v1/server/get-recovery-keys";
+  const reads = (agent: ReturnType<typeof fakeAgent>) => agent.calls.filter((c) => c.path === READ).length;
+  const confirm = async (user: ReturnType<typeof setupUser>, dialog: HTMLElement) => {
+    await user.click(within(dialog).getByRole("button", { name: "Remove member" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+  };
+  // The warning stays until it is closed.
+  const warned = (description: string) =>
+    expect(toastWarning).toHaveBeenCalledWith("Bob may still have recovery keys that sign in", { description, duration: Infinity, closeButton: true });
+  beforeEach(() => {
+    toastError.mockReset();
+    toastWarning.mockReset();
+  });
   afterEach(() => vi.unstubAllGlobals());
 
-  it("offers to delete the member's keys on connected servers, and names the offline ones", async () => {
+  it("offers to delete the member's keys, and not those of somebody with the same address", async () => {
     const user = setupUser();
     const agent = fakeAgent({
       keys: {
-        s1: [recoveryKey({ id: "k1", made_by: "Bob@example.test" }), recoveryKey({ id: "k2", made_by: ME.email })],
-        s2: [recoveryKey({ id: "k3", made_by: "u-bob" })],
+        s1: [bobs("k1"), recoveryKey({ id: "k2", made_by: BOB.email, made_by_id: CARL.id })],
+        s2: [recoveryKey({ id: "k3", made_by: "old@example.test", made_by_id: BOB.id }), recoveryKey({ id: "k4", made_by: BOB.id, made_by_id: "" })],
       },
       routes: routesFor(),
     });
-    renderMembers(agent);
+    renderMembers(agent, ["s1", "s2", "s3"]);
     const dialog = await ask(user, "Bob");
     expect(await within(dialog).findByRole("checkbox", { name: "Also delete the 2 recovery keys they made (on homelab and attic)" })).toBeChecked();
-    expect(dialog).toHaveTextContent("garage is offline, so keys made there can't be deleted now. Delete them on its Recovery keys page once it is back.");
+    expect(within(dialog).getAllByRole("checkbox")).toHaveLength(1);
+    expect(dialog).not.toHaveTextContent("offline");
     expect(dialog).not.toHaveTextContent("cloudless");
-    await user.click(within(dialog).getByRole("button", { name: "Remove member" }));
-    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    await confirm(user, dialog);
     expect(agent.posted(DELETE)).toEqual([{ server_id: "s1", id: "k1" }, { server_id: "s2", id: "k3" }]);
     // The member goes first: a refused removal deletes nothing.
     const paths = agent.calls.map((c) => c.path);
     expect(paths.indexOf("/api/v1/org/remove-member")).toBeLessThan(paths.indexOf(DELETE));
+    expect(toastWarning).not.toHaveBeenCalled();
   });
 
-  it("keeps the keys when asked to, and when the removal is refused", async () => {
-    const user = setupUser();
-    let refuse = true;
-    const agent = fakeAgent({
-      keys: { s1: [recoveryKey({ made_by: BOB.email })] },
-      routes: routesFor({ "/api/v1/org/remove-member": () => (refuse ? new Error("no") : null) }),
-    });
-    renderMembers(agent, ["s1", "s2", "s3"]);
-    const dialog = await ask(user, "Bob");
-    const box = await within(dialog).findByRole("checkbox", { name: "Also delete the recovery key they made (on homelab)" });
-    expect(dialog).not.toHaveTextContent("offline");
-    await user.click(within(dialog).getByRole("button", { name: "Remove member" }));
-    await waitFor(() => expect(toastError).toHaveBeenCalled());
-    expect(agent.posted(DELETE)).toEqual([]);
-    refuse = false;
-    await user.click(box);
-    await user.click(within(dialog).getByRole("button", { name: "Remove member" }));
-    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
-    expect(agent.posted(DELETE)).toEqual([]);
-  });
-
-  it("can't tell the keys of a member without an address here: each is asked about, none is ticked", async () => {
+  it("deletes a key that was made after the dialog opened, and one made while it deletes", async () => {
     const user = setupUser();
     const agent = fakeAgent({
-      keys: { s1: [recoveryKey({ id: "k1", label: "Phone", made_by: "carl@example.test" }), recoveryKey({ id: "k2", made_by: "cli" }), recoveryKey({ id: "k3", made_by: BOB.email })] },
+      keys: { s1: [] },
+      remove: ({ id }) => {
+        if (id === "late") agent.keys.s2 = [bobs("later")];
+        return {};
+      },
       routes: routesFor(),
     });
     renderMembers(agent, ["s1", "s2", "s3"]);
-    const dialog = await ask(user, "Carl");
-    const box = await within(dialog).findByRole("checkbox", { name: "Phone on homelab, made by carl@example.test" });
-    expect(box).not.toBeChecked();
-    expect(dialog).toHaveTextContent("These recovery keys were made by someone who isn't in the member list under that address. Tick the ones Carl made to delete them.");
-    expect(within(dialog).getAllByRole("checkbox")).toHaveLength(1);
-    await user.click(box);
+    const dialog = await ask(user, "Bob");
+    expect(await within(dialog).findByRole("checkbox", { name: "Also delete the recovery keys they made (none found yet)" })).toBeChecked();
+    agent.keys.s1 = [bobs("late")];
+    await confirm(user, dialog);
+    expect(agent.posted(DELETE)).toEqual([{ server_id: "s1", id: "late" }, { server_id: "s2", id: "later" }]);
+    // At the opening, then until a round found nothing.
+    expect(reads(agent)).toBe(3 * 4);
+    expect(toastWarning).not.toHaveBeenCalled();
+  });
+
+  it("looks three times at most", async () => {
+    const user = setupUser();
+    let n = 0;
+    const agent = fakeAgent({
+      keys: { s1: [bobs("k0")] },
+      remove: () => {
+        agent.keys.s2 = [bobs(`k${++n}`)];
+        return {};
+      },
+      routes: routesFor(),
+    });
+    renderMembers(agent, ["s1", "s2", "s3"]);
+    await confirm(user, await ask(user, "Bob"));
+    expect(agent.posted(DELETE)).toHaveLength(3);
+  });
+
+  it("names an offline server before the removal and, until it is closed, after it", async () => {
+    const user = setupUser();
+    const agent = fakeAgent({ keys: { s1: [bobs("k1")], s3: [bobs("k9")] }, routes: routesFor() });
+    renderMembers(agent);
+    const dialog = await ask(user, "Bob");
+    expect(dialog).toHaveTextContent("garage is offline, so keys made there can't be deleted now. Delete them on its Recovery keys page once it is back.");
+    await confirm(user, dialog);
+    expect(agent.posted(DELETE)).toEqual([{ server_id: "s1", id: "k1" }]);
+    warned("garage is offline. Look for their keys on its Recovery keys page.");
+  });
+
+  it("reads and deletes nothing when asked to keep the keys, nor when the removal is refused", async () => {
+    const user = setupUser();
+    let refuse = true;
+    const agent = fakeAgent({
+      keys: { s1: [bobs("k1")] },
+      routes: routesFor({ "/api/v1/org/remove-member": () => (refuse ? new Error("no") : null) }),
+    });
+    renderMembers(agent);
+    const dialog = await ask(user, "Bob");
+    const box = await within(dialog).findByRole("checkbox", { name: "Also delete the recovery key they made (on homelab)" });
+    const before = reads(agent);
     await user.click(within(dialog).getByRole("button", { name: "Remove member" }));
-    await waitFor(() => expect(agent.posted(DELETE)).toEqual([{ server_id: "s1", id: "k1" }]));
+    await waitFor(() => expect(toastError).toHaveBeenCalled());
+    expect(reads(agent)).toBe(before);
+    refuse = false;
+    await user.click(box);
+    await confirm(user, dialog);
+    expect(reads(agent)).toBe(before);
+    expect(agent.posted(DELETE)).toEqual([]);
+    expect(toastWarning).not.toHaveBeenCalled();
   });
 
   it("says which server kept a key", async () => {
     const user = setupUser();
     const agent = fakeAgent({
-      keys: { s1: [recoveryKey({ made_by: BOB.email })] },
+      keys: { s1: [bobs("k1")] },
       remove: () => ({ status: 1, error: "The recovery keys are in use. Try again in a moment." }),
       routes: routesFor(),
     });
     renderMembers(agent, ["s1", "s2", "s3"]);
-    const dialog = await ask(user, "Bob");
-    await within(dialog).findByRole("checkbox");
-    await user.click(within(dialog).getByRole("button", { name: "Remove member" }));
-    await waitFor(() =>
-      expect(toastError).toHaveBeenCalledWith("Some recovery keys still sign in", {
-        description: "homelab: The recovery keys are in use. Try again in a moment. Delete them on the server's Recovery keys page.",
-      }),
-    );
+    await confirm(user, await ask(user, "Bob"));
+    warned("homelab: The recovery keys are in use. Try again in a moment. Look for their keys on its Recovery keys page.");
     expect(screen.queryByText("Bob")).not.toBeInTheDocument();
   });
 
   it("names a server whose keys couldn't be read", async () => {
     const user = setupUser();
-    renderMembers(fakeAgent({ keys: { s1: new WaitTimeoutError() }, routes: routesFor() }), ["s1", "s2", "s3"]);
+    renderMembers(fakeAgent({ keys: { s1: new WaitTimeoutError() }, routes: routesFor() }));
     const dialog = await ask(user, "Bob");
     expect(await within(dialog).findByText("The recovery keys on homelab couldn't be read. Check its Recovery keys page for keys they made.")).toBeInTheDocument();
-  });
-
-  it("removes nobody before keys it found late were asked about", async () => {
-    const user = setupUser();
-    const agent = fakeAgent({ keys: { s1: [recoveryKey({ label: "Phone", made_by: "carl@example.test" })] }, routes: routesFor() });
-    let answer = () => {};
-    const slow = new Promise<void>((done) => (answer = done));
-    const answered = agent.waitFor.getMockImplementation()!;
-    agent.waitFor.mockImplementation(async (ref: string) => {
-      await slow;
-      return answered(ref);
-    });
-    renderMembers(agent, ["s1", "s2", "s3"]);
-    const dialog = await ask(user, "Carl");
-    await user.click(within(dialog).getByRole("button", { name: "Remove member" }));
-    answer();
-    await within(dialog).findByRole("checkbox", { name: "Phone on homelab, made by carl@example.test" });
-    expect(agent.posted("/api/v1/org/remove-member")).toEqual([]);
-    await user.click(await within(dialog).findByRole("button", { name: "Remove member" }));
-    await waitFor(() => expect(agent.posted("/api/v1/org/remove-member")).toEqual([{ user_id: "u-carl" }]));
+    await confirm(user, dialog);
+    warned("garage is offline. The recovery keys on homelab couldn't be read. Look for their keys on the Recovery keys pages of garage and homelab.");
   });
 });

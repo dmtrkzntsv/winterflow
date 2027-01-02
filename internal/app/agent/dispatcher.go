@@ -425,8 +425,8 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 		command.TypeRecoveryList: handle(d, func(context.Context, command.RecoveryListRequest) (command.RecoveryListResponse, error) {
 			return d.recovery.list()
 		}),
-		command.TypeRecoveryCreate: handle(d, func(_ context.Context, in command.RecoveryCreateRequest) (command.RecoveryCreateResponse, error) {
-			return d.recovery.create(in)
+		command.TypeRecoveryCreate: handle(d, func(ctx context.Context, in command.RecoveryCreateRequest) (command.RecoveryCreateResponse, error) {
+			return d.recovery.create(ctx, in)
 		}),
 		command.TypeRecoveryDelete: handle(d, func(_ context.Context, in command.RecoveryDeleteRequest) (command.RecoveryDeleteResponse, error) {
 			return d.recovery.delete(in)

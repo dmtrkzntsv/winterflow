@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"winterflow/internal/app/web/middleware/authn"
+	"winterflow/internal/domain/command"
 	"winterflow/internal/infra/bootstrap"
 	"winterflow/internal/infra/recoverykeys"
 	"winterflow/pkg/config"
@@ -284,6 +285,53 @@ func (s *streamRecorder) sent() int {
 		return 0
 	}
 	return s.rec.Code
+}
+
+// Whoever signs in with a key and makes another one here made both.
+func TestKeyMadeHereIsItsMakers(t *testing.T) {
+	c := newConsole(t, nil)
+	if _, err := c.deps.ServerRepository.SaveCapabilities(context.Background(), consoleServer, nil, map[string]bool{command.FeatureRecoveryKeys: true}); err != nil {
+		t.Fatal(err)
+	}
+	create := func(id string, in http.Header) string {
+		t.Helper()
+		key, err := recoverykeys.Generate()
+		if err != nil {
+			t.Fatal(err)
+		}
+		hash, _ := recoverykeys.Hash(key)
+		body := fmt.Sprintf(`{"server_id":%q,"id":%q,"label":"","hash":%q,"made_by_id":"u-other"}`, consoleServer, id, hash)
+		if rec := c.do("POST", "/api/v1/server/create-recovery-key", body, in); rec.Code != http.StatusAccepted {
+			t.Fatalf("create = %d %s", rec.Code, rec.Body)
+		}
+		for range 500 { // the command runs after the answer
+			if _, there := c.keys(t)[id]; there {
+				return key
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("%s was not made", id)
+		return ""
+	}
+	key, err := recoverykeys.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, _ := recoverykeys.Hash(key)
+	if err := c.deps.Console.Keys.Create(recoverykeys.Key{ID: "key-first", Hash: hash, MadeBy: "a@example.test", MadeByID: "u-a"}); err != nil {
+		t.Fatal(err)
+	}
+	second := create("key-second", session(t, c.recover(key)))
+	create("key-third", session(t, c.recover(second)))
+	list, err := c.deps.Console.Keys.List()
+	if err != nil || len(list) != 3 {
+		t.Fatalf("%d keys, %v", len(list), err)
+	}
+	for _, k := range list {
+		if k.MadeBy != "a@example.test" || k.MadeByID != "u-a" {
+			t.Errorf("%s was made by %q, %q", k.ID, k.MadeBy, k.MadeByID)
+		}
+	}
 }
 
 func TestDeletedKeyEndsTheStream(t *testing.T) {

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"sync/atomic"
 
@@ -60,7 +61,7 @@ func (s *RecoveryService) list() (command.RecoveryListResponse, error) {
 
 // RecoveryKeyInfo is what people may see of a stored key.
 func RecoveryKeyInfo(k recoverykeys.Key) command.RecoveryKey {
-	out := command.RecoveryKey{ID: k.ID, Label: k.Label, MadeBy: k.MadeBy, CreatedAt: k.CreatedAt,
+	out := command.RecoveryKey{ID: k.ID, Label: k.Label, MadeBy: k.MadeBy, MadeByID: k.MadeByID, CreatedAt: k.CreatedAt,
 		UsedAt: k.UsedAt, StillOpens: k.UsedAt == nil}
 	if out.UsedAt == nil {
 		out.UsedAt = k.HeldAt
@@ -68,7 +69,9 @@ func RecoveryKeyInfo(k recoverykeys.Key) command.RecoveryKey {
 	return out
 }
 
-func (s *RecoveryService) create(in command.RecoveryCreateRequest) (command.RecoveryCreateResponse, error) {
+// create adds a key. Whose it is, the cloud says for its own users; for the
+// local UI, which knows none of them, the key its session came from does.
+func (s *RecoveryService) create(ctx context.Context, in command.RecoveryCreateRequest) (command.RecoveryCreateResponse, error) {
 	if s == nil {
 		return command.RecoveryCreateResponse{}, errNoRecovery
 	}
@@ -76,7 +79,13 @@ func (s *RecoveryService) create(in command.RecoveryCreateRequest) (command.Reco
 		return command.RecoveryCreateResponse{}, errConnectedAgain
 	}
 	in = in.Normalized()
-	err := s.keys.Create(recoverykeys.Key{ID: in.ID, Label: in.Label, Hash: in.Hash, MadeBy: in.MadeBy})
+	key := recoverykeys.Key{ID: in.ID, Label: in.Label, Hash: in.Hash, MadeBy: in.MadeBy, MadeByID: in.MadeByID}
+	var err error
+	if command.IsLocalOrigin(ctx) {
+		err = s.keys.CreateSignedIn(key, in.SessionKey)
+	} else {
+		err = s.keys.Create(key)
+	}
 	return command.RecoveryCreateResponse{ID: in.ID}, err
 }
 

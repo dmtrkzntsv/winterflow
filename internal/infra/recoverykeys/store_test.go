@@ -114,6 +114,69 @@ func TestCreate(t *testing.T) {
 	}
 }
 
+// A key made in the local UI is its maker's, who signed in with an earlier one:
+// otherwise it would outlive their account.
+func TestCreateSignedInTakesTheMaker(t *testing.T) {
+	s := New(t.TempDir(), Of("srv-1"))
+	create := func(id string, n int, gen string) error {
+		return s.CreateSignedIn(Key{ID: id, Hash: hashOf(n), MadeBy: "local", MadeByID: "u-local"}, gen)
+	}
+	sign := func(n int) Key {
+		t.Helper()
+		k, _, err := open(s, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	if err := s.Create(Key{ID: "first", Hash: hashOf(0), MadeBy: "a@example.test", MadeByID: "u-a"}); err != nil {
+		t.Fatal(err)
+	}
+	first := sign(0)
+	if err := create("second", 1, first.Gen); err != nil {
+		t.Fatal(err)
+	}
+	second := sign(1)
+	if err := create("third", 2, second.Gen); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range list(t, s) {
+		if k.MadeBy != "a@example.test" || k.MadeByID != "u-a" {
+			t.Errorf("%s was made by %q, %q", k.ID, k.MadeBy, k.MadeByID)
+		}
+	}
+
+	add(t, s, 3)
+	if err := create("from-cli", 4, sign(3).Gen); err != nil {
+		t.Fatal(err)
+	}
+	if keys := list(t, s); keys[len(keys)-1].MadeBy != "cli" || keys[len(keys)-1].MadeByID != "" {
+		t.Errorf("from a key made on the server: %+v", keys[len(keys)-1])
+	}
+
+	// Nobody's: the key was deleted, was never there, or is another server's.
+	if err := s.Delete("second"); err != nil {
+		t.Fatal(err)
+	}
+	n := len(list(t, s))
+	for name, gen := range map[string]string{"deleted": second.Gen, "unknown": "x", "none": ""} {
+		if err := create("late", 5, gen); !errors.Is(err, ErrSignedOut) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	other := New(filepath.Dir(s.path), Of("srv-2"))
+	if err := other.CreateSignedIn(Key{ID: "late", Hash: hashOf(5), MadeBy: "local"}, first.Gen); !errors.Is(err, ErrSignedOut) {
+		t.Errorf("another server's: %v", err)
+	}
+	if got := len(list(t, s)); got != n {
+		t.Errorf("a refused create wrote: %d keys, want %d", got, n)
+	}
+	// Sent again, since its answer was lost: it was made while the key was there.
+	if err := create("third", 2, second.Gen); err != nil {
+		t.Errorf("the same key again: %v", err)
+	}
+}
+
 func TestKeyOpensOnce(t *testing.T) {
 	s := New(t.TempDir(), Of("srv-1"))
 	add(t, s, 0)

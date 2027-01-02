@@ -22,6 +22,7 @@ const key = (over: Partial<RecoveryKey>): RecoveryKey => ({
   id: "key-0000001",
   label: "",
   made_by: "ann@example.test",
+  made_by_id: "u-ann",
   created_at: "2027-01-01T00:00:00Z",
   used_at: null,
   still_opens: true,
@@ -99,23 +100,13 @@ describe("recovery keys", () => {
     expect(labelProblem("ä".repeat(51))).toMatch(/100/);
   });
 
-  it("finds the keys a member made, by email in any case or by id", () => {
+  it("finds a member's keys by user id alone, never by the address", () => {
     const keys = [
-      key({ id: "a", made_by: "Bob@Example.test" }),
-      key({ id: "b", made_by: "u-bob" }),
-      key({ id: "c", made_by: "cli" }),
-      key({ id: "d" }),
+      key({ id: "a", made_by: "shared@example.test", made_by_id: "u-bob" }),
+      key({ id: "b", made_by: "shared@example.test", made_by_id: "u-ann" }),
+      key({ id: "c", made_by: "u-bob", made_by_id: "" }),
+      key({ id: "d", made_by: "old@example.test", made_by_id: "u-bob" }),
     ];
-    const bob = { id: "u-bob", email: "bob@example.test" };
-    const ann = { id: "u-ann", email: "ann@example.test" };
-    expect(keysOfMember(keys, bob, [ann, bob])).toEqual({ sure: [keys[0], keys[1]], unsure: [] });
-  });
-
-  // A member who signs in through a provider has no address in the list.
-  it("names the keys nobody else in the list made when the member's address isn't known", () => {
-    const keys = [key({ id: "a", made_by: "bob@example.test" }), key({ id: "b", made_by: "cli" }), key({ id: "c" })];
-    const bob = { id: "u-bob", email: "" };
-    const ann = { id: "u-ann", email: "ann@example.test" };
-    expect(keysOfMember(keys, bob, [ann, bob])).toEqual({ sure: [], unsure: [keys[0]] });
+    expect(keysOfMember(keys, "u-bob").map((k) => k.id)).toEqual(["a", "d"]);
   });
 });

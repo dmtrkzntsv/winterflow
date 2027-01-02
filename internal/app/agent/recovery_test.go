@@ -44,7 +44,7 @@ func listRecovery(t *testing.T, d *Dispatcher) command.RecoveryListResponse {
 func recoveryHash(n int) string { return fmt.Sprintf("%064x", 0xabc000+n) }
 
 func newKey(n int) command.RecoveryCreateRequest {
-	return command.RecoveryCreateRequest{ID: fmt.Sprintf("key-%05d", n), Label: " laptop ", Hash: recoveryHash(n), MadeBy: "a@example.test"}
+	return command.RecoveryCreateRequest{ID: fmt.Sprintf("key-%05d", n), Label: " laptop ", Hash: recoveryHash(n), MadeBy: "a@example.test", MadeByID: "u-a"}
 }
 
 func TestRecoveryCommands(t *testing.T) {
@@ -82,7 +82,7 @@ func TestRecoveryCommands(t *testing.T) {
 	create(bad, "invalid payload: The hash must be the SHA-256 of the recovery key, as 64 lower-case hex characters.")
 
 	got := listRecovery(t, d).Keys
-	if len(got) != 1 || got[0].ID != "key-00000" || got[0].Label != "laptop" || got[0].MadeBy != "a@example.test" ||
+	if len(got) != 1 || got[0].ID != "key-00000" || got[0].Label != "laptop" || got[0].MadeBy != "a@example.test" || got[0].MadeByID != "u-a" ||
 		got[0].CreatedAt.IsZero() || got[0].UsedAt != nil || !got[0].StillOpens {
 		t.Fatalf("keys = %+v", got)
 	}
@@ -134,6 +134,45 @@ func TestRecoveryCommands(t *testing.T) {
 		if strings.Contains(strings.ToLower(text), "abc00") {
 			t.Errorf("a hash in %s", text)
 		}
+	}
+}
+
+// What the local UI sends says whose session it is, never whose key.
+func TestRecoveryCreateFromTheLocalUI(t *testing.T) {
+	d, _, store, _ := recoveryDispatcher(t)
+	local := func(req command.RecoveryCreateRequest) string {
+		payload, _ := json.Marshal(req)
+		return NewLocalRunner(d).Dispatch(context.Background(), envelope(string(command.TypeRecoveryCreate), payload)).Base.Detail
+	}
+	recovery(d, command.TypeRecoveryCreate, newKey(0))
+	var gen string
+	if _, err := store.Use(context.Background(), recoveryHash(0), func(k recoverykeys.Key) error { gen = k.Gen; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	req := newKey(1)
+	req.MadeBy, req.MadeByID = "b@example.test", "u-b"
+	if got := local(req); got != recoverykeys.ErrSignedOut.Error() {
+		t.Errorf("without a session's key: %q", got)
+	}
+	req.SessionKey = gen
+	if got := local(req); got != "ok" {
+		t.Fatalf("create: %q", got)
+	}
+	if got := listRecovery(t, d).Keys; len(got) != 2 || got[1].MadeBy != "a@example.test" || got[1].MadeByID != "u-a" {
+		t.Errorf("keys = %+v", got)
+	}
+	// The cloud's commands come from no session here.
+	req = newKey(2)
+	req.MadeBy, req.MadeByID, req.SessionKey = "b@example.test", "u-b", gen
+	recovery(d, command.TypeRecoveryCreate, req)
+	if got := listRecovery(t, d).Keys; len(got) != 3 || got[2].MadeByID != "u-b" {
+		t.Errorf("keys = %+v", got)
+	}
+	recovery(d, command.TypeRecoveryDelete, command.RecoveryDeleteRequest{ID: "key-00000"})
+	req = newKey(3)
+	req.SessionKey = gen
+	if got := local(req); got != recoverykeys.ErrSignedOut.Error() {
+		t.Errorf("once the session's key was deleted: %q", got)
 	}
 }
 

@@ -11,8 +11,11 @@ type WaitFor = NotificationsContextValue["waitFor"];
 export type RecoveryKey = {
   id: string;
   label: string;
-  // made_by: an account's email or id, or "cli" (made on the server).
+  // made_by: what to show, an account's email or id, or "cli" (made on
+  // the server).
   made_by: string;
+  // made_by_id: the user whose key it is, "" for one made on the server.
+  made_by_id: string;
   created_at: string;
   used_at: string | null;
   still_opens: boolean;
@@ -135,19 +138,8 @@ export function keyFile(shown: string, serverName: string, console: LocalConsole
   ].join("\n");
 }
 
-type Maker = { id: string; email: string };
-
-// keysOfMember finds the keys a member made on a server. A member who signs
-// in through a provider has no address in the member list, while their keys
-// may carry one: for them unsure holds the keys no listed member made.
-export function keysOfMember(keys: RecoveryKey[], member: Maker, members: Maker[]): { sure: RecoveryKey[]; unsure: RecoveryKey[] } {
-  const madeBy = (key: RecoveryKey, m: Maker) => {
-    const maker = key.made_by.toLowerCase();
-    return maker === m.id.toLowerCase() || (m.email !== "" && maker === m.email.toLowerCase());
-  };
-  const sure = keys.filter((k) => madeBy(k, member));
-  const unsure = member.email
-    ? []
-    : keys.filter((k) => k.made_by !== "cli" && !members.some((m) => madeBy(k, m)) && !sure.includes(k));
-  return { sure, unsure };
+// keysOfMember finds the keys a member made on a server. Only the id says
+// whose a key is: two accounts can have one address, and it can change.
+export function keysOfMember(keys: RecoveryKey[], memberId: string): RecoveryKey[] {
+  return keys.filter((k) => k.made_by_id === memberId);
 }

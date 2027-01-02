@@ -416,7 +416,7 @@ func defaultScript(typ command.Type) script {
 	case command.TypeRecoveryList:
 		return func(json.RawMessage) reply {
 			return reply{Payload: command.RecoveryListResponse{Console: command.ConsoleInfo{URLs: []string{}}, Keys: []command.RecoveryKey{
-				{ID: "0d6f3c2e", Label: "laptop", MadeBy: "cli", CreatedAt: time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC), StillOpens: true}}}}
+				{ID: "0d6f3c2e", Label: "laptop", MadeBy: "owner@example.test", MadeByID: "0d6f3c2e-0000-7000-8000-000000000001", CreatedAt: time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC), StillOpens: true}}}}
 		}
 	case command.TypeRecoveryCreate:
 		return func(raw json.RawMessage) reply {

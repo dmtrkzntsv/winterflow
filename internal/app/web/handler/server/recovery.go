@@ -25,7 +25,7 @@ type Identities interface {
 }
 
 // CreateRecoveryKeyRequest is the body of POST
-// /api/v1/server/create-recovery-key. It has no made_by: the API sets it.
+// /api/v1/server/create-recovery-key. It has no maker: the API sets it.
 type CreateRecoveryKeyRequest struct {
 	ServerID string `json:"server_id"`
 	// ID is the client's, so a request sent again makes no second key.
@@ -61,7 +61,7 @@ func (h *Handler) CreateRecoveryKey(w http.ResponseWriter, r *http.Request) {
 			return "", err
 		}
 		return h.recovery.CreateRecoveryKey(r.Context(), userID, serverID, command.RecoveryCreateRequest{
-			ID: req.ID, Label: req.Label, Hash: req.Hash, MadeBy: madeBy,
+			ID: req.ID, Label: req.Label, Hash: req.Hash, MadeBy: madeBy, MadeByID: userID, SessionKey: sessionKey(r),
 		})
 	})
 }
@@ -104,6 +104,16 @@ func (h *Handler) dispatchRecovery(w http.ResponseWriter, r *http.Request, serve
 		return
 	}
 	util.Accepted(w, what+" dispatched", accepted{RequestID: reqID})
+}
+
+// sessionKey is the recovery key that a session of a connected server's local UI
+// was opened with, as the session names it: "" anywhere else, where a session
+// has no name.
+func sessionKey(r *http.Request) string {
+	if p, ok := util.Principal(r); ok && p.Kind == model.TokenSession {
+		return p.Name
+	}
+	return ""
 }
 
 // keyMaker names the user who makes a key: the account's email; without a

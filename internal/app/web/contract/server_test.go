@@ -134,7 +134,7 @@ func TestRecoveryKeyRoutes(t *testing.T) {
 	sid := owner.serverID(t)
 	const create, remove = "/api/v1/server/create-recovery-key", "/api/v1/server/delete-recovery-key"
 	body := func(change map[string]any) map[string]any {
-		out := map[string]any{"server_id": sid, "id": aRun, "label": " my laptop ", "hash": aHash, "made_by": "somebody@example.test"}
+		out := map[string]any{"server_id": sid, "id": aRun, "label": " my laptop ", "hash": aHash, "made_by": "somebody@example.test", "made_by_id": "u-other", "session_key": "x"}
 		for k, v := range change {
 			out[k] = v
 		}
@@ -173,13 +173,13 @@ func TestRecoveryKeyRoutes(t *testing.T) {
 	var made command.RecoveryCreateResponse
 	owner.succeed(t, post(create, body(nil)), &made)
 	got := decode[command.RecoveryCreateRequest](e.agent.seen(command.TypeRecoveryCreate)[0].Payload)
-	if want := (command.RecoveryCreateRequest{ID: aRun, Label: "my laptop", Hash: aHash, MadeBy: owner.email}); made.ID != aRun || got != want {
+	if want := (command.RecoveryCreateRequest{ID: aRun, Label: "my laptop", Hash: aHash, MadeBy: owner.email, MadeByID: owner.userID}); made.ID != aRun || got != want {
 		t.Errorf("the agent got %+v, want %+v; answer %+v", got, want, made)
 	}
 	member := owner.member(t)
 	member.succeed(t, post(create, body(nil)), nil)
-	if got := decode[command.RecoveryCreateRequest](e.agent.seen(command.TypeRecoveryCreate)[1].Payload); got.MadeBy != member.email {
-		t.Errorf("made by %q, want the member", got.MadeBy)
+	if got := decode[command.RecoveryCreateRequest](e.agent.seen(command.TypeRecoveryCreate)[1].Payload); got.MadeBy != member.email || got.MadeByID != member.userID {
+		t.Errorf("made by %q, %q, want the member", got.MadeBy, got.MadeByID)
 	}
 	var list command.RecoveryListResponse
 	owner.succeed(t, get("/api/v1/server/get-recovery-keys", sq(sid)), &list)

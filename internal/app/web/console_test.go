@@ -67,11 +67,14 @@ func newConsoleLogging(t *testing.T, prepare func(certs string), log *logger.Log
 	}
 	t.Setenv("PATH", bin)
 	orchestrator := dockercompose.NewRepository(cfg, log)
-	if err := appagent.NewInProcessBridge(b, cfg, appagent.NewDispatcher(orchestrator, nil, log), log).Start(ctx); err != nil {
+	keys := recoverykeys.New(data, recoverykeys.Of(consoleServer))
+	agent := appagent.NewDispatcher(orchestrator, nil, log)
+	agent.SetRecovery(appagent.NewRecoveryService(keys))
+	if err := appagent.NewInProcessBridge(b, cfg, appagent.NewLocalRunner(agent), log).Start(ctx); err != nil {
 		t.Fatal(err)
 	}
 	deps, err := bootstrap.BootstrapConsole(ctx, b, bootstrap.ConsoleInput{
-		Cfg: cfg, ServerID: consoleServer, Keys: recoverykeys.New(data, recoverykeys.Of(consoleServer)), Log: log,
+		Cfg: cfg, ServerID: consoleServer, Keys: keys, Log: log,
 		CloudState: func() model.CloudState { return model.CloudState{State: model.CloudConnected} },
 		Vars: func() (sharedvars.Snapshot, error) {
 			in, err := orchestrator.SharedSnapshot()

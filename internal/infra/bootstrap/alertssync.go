@@ -252,7 +252,7 @@ func (s *alertsSync) revision(ctx context.Context, serverID string, held int64) 
 	if p.rev == rev || now.Before(p.retryAt) {
 		s.mu.Unlock()
 		if lost {
-			s.log.Warn("sync alert rules: the server did not answer", "server_id", serverID)
+			s.log.Warn("sync alert rules: the server still has older rules", "server_id", serverID)
 		}
 		return
 	}

@@ -1217,3 +1217,33 @@ func TestUndoBringsBackAFileReplacedByAFolder(t *testing.T) {
 		t.Fatalf("text = %q", got)
 	}
 }
+
+// A delete that is cut short keeps the app, but docker may have removed some of
+// its volumes by then. The answer says so, and only when they were to go.
+func TestCutShortDeleteNamesTheVolumes(t *testing.T) {
+	const gone = "Some of its volumes, and the data in them, may already be gone."
+	for name, interrupted := range map[string]bool{"time limit": false, "interrupted": true} {
+		for _, volumes := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, volumes %v", name, volumes), func(t *testing.T) {
+				r, _ := baseRepo(t)
+				saveOK(t, r, command.SaveAppRequest{App: filePayload("a")})
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				if !interrupted {
+					r.deleteBound = 50 * time.Millisecond
+				}
+				r.runCompose = func(ctx context.Context, _ string, _ []string) error {
+					if interrupted {
+						cancel()
+					}
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				_, err := r.DeleteApp(ctx, "app-1", volumes, false)
+				if err == nil || strings.Contains(err.Error(), gone) != volumes {
+					t.Errorf("delete = %v", err)
+				}
+			})
+		}
+	}
+}

@@ -251,7 +251,14 @@ func (r *Repository) DeleteApp(ctx context.Context, appID string, deleteVolumes,
 	defer cancel()
 	r.stopAppRuns(dctx, appID)
 	downErr := r.composeDown(dctx, appID, deleteVolumes)
-	if downErr != nil {
+	// For a delete that is cut short: the app stays, its volumes perhaps not.
+	lost := ""
+	if res.VolumesDeleted {
+		lost = " Some of its volumes, and the data in them, may already be gone."
+	}
+	if downErr != nil && dctx.Err() != nil {
+		r.log.Warn("The delete was cut short while the app's containers were removed."+lost, "app_id", appID, "error", downErr)
+	} else if downErr != nil {
 		// Best-effort stop; continue with removal so a broken deployment can
 		// still be deleted.
 		r.log.Warn("delete: compose down failed, continuing", "app_id", appID, "error", downErr)
@@ -264,9 +271,9 @@ func (r *Repository) DeleteApp(ctx context.Context, appID string, deleteVolumes,
 	if err := dctx.Err(); err != nil {
 		r.deleteRemovedNothing(id, listed)
 		if ctx.Err() == nil {
-			return DeleteResult{}, fmt.Errorf("Docker did not remove the app's containers and volumes within %s, so the app was kept. Delete it again: %w", bound, err)
+			return DeleteResult{}, fmt.Errorf("Docker did not remove the app's containers and volumes within %s, so the app was kept.%s Delete it again: %w", bound, lost, err)
 		}
-		return DeleteResult{}, fmt.Errorf("The delete was interrupted before the app was removed. Delete it again: %w", err)
+		return DeleteResult{}, fmt.Errorf("The delete was interrupted before the app was removed.%s Delete it again: %w", lost, err)
 	}
 	if err := removeAppSymlink(r.cfg.GetAppsDir(), appID); err != nil {
 		r.log.Warn("delete: symlink removal failed, continuing", "app_id", appID, "error", err)

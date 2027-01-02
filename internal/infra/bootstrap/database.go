@@ -85,7 +85,13 @@ func openStandaloneDB(ctx context.Context, log *logger.Logger, cfg *config.Serve
 	case n > 0 && !owned:
 		o.markOwned()
 	}
-	if err = takeAgentsVariables(ctx, conn, cfg, log); err != nil {
+	err = takeAgentsVariables(ctx, conn, cfg, log)
+	if o.damage != nil && sqlite.Corrupt(err) {
+		// It would fail at each try, and the agent refuses an older revision.
+		log.Error("The database is damaged where the shared variables are, so the agent's can't be compared with them or taken. The apps keep the agent's. Those in the web UI can be missing or older, and changing them there can fail or give the apps the older ones.", "error", err)
+		err = nil
+	}
+	if err != nil {
 		return nil, nil, fmt.Errorf("the agent's newer shared variables can't be taken: %w", err)
 	}
 	return conn, o, nil

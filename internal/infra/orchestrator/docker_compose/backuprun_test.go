@@ -602,13 +602,15 @@ func TestRunBackupCarriesNestedMountsAndReportsSkippedOnes(t *testing.T) {
 }
 
 // blockingStore's uploads read a little and then stall on their context, as a
-// network write to a hung endpoint does.
+// network write to a hung endpoint does. entered is closed once one began.
 type blockingStore struct {
 	store.Store
+	entered   chan struct{}
 	cancelled chan time.Time
 }
 
 func (b blockingStore) Put(ctx context.Context, _ string, r io.Reader) error {
+	close(b.entered)
 	_, _ = io.ReadFull(r, make([]byte, 1024))
 	<-ctx.Done()
 	b.cancelled <- time.Now()
@@ -624,7 +626,7 @@ func TestRunBackupStalledUploadIsBoundedByTheRunDeadline(t *testing.T) {
 	putAbortGrace = 200 * time.Millisecond
 	t.Cleanup(func() { putAbortGrace = old })
 	cancelled := make(chan time.Time, 1)
-	st := blockingStore{cancelled: cancelled}
+	st := blockingStore{entered: make(chan struct{}), cancelled: cancelled}
 	b.runHelper = func(_ context.Context, _ string, _ []string, out io.Writer) (int, []byte, error) {
 		buf := make([]byte, 1<<20)
 		rand.New(rand.NewSource(2)).Read(buf)
@@ -634,29 +636,38 @@ func TestRunBackupStalledUploadIsBoundedByTheRunDeadline(t *testing.T) {
 			}
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	started := time.Now()
 	done := make(chan error, 1)
 	go func() {
 		_, err := b.dumpAndUpload(ctx, st, "app-1/database/x.db.zst", "n", nil)
 		done <- err
 	}()
+	// The time is up only once the upload began: one that didn't is never
+	// started, and on a slow machine that could take longer than any deadline
+	// set here beforehand.
+	select {
+	case <-st.entered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the upload never began")
+	}
+	ended := time.Now()
+	cancel()
 	select {
 	case err := <-done:
 		if err == nil {
 			t.Fatal("a stalled run succeeded")
 		}
-		if d := time.Since(started); d > time.Second {
-			t.Fatalf("returned %s after the start, deadline was 100ms", d)
+		if d := time.Since(ended); d > time.Second {
+			t.Fatalf("returned %s after its time was up", d)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the run is still blocked 5s after its deadline")
 	}
 	select {
 	case at := <-cancelled:
-		if at.Sub(started) < 250*time.Millisecond {
-			t.Fatalf("the upload was cancelled at %s, before the grace", at.Sub(started))
+		if at.Sub(ended) < putAbortGrace*3/4 {
+			t.Fatalf("the upload was cancelled after %s, before the grace", at.Sub(ended))
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("the upload's context was never cancelled")

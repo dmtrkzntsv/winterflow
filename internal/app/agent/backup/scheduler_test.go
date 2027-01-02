@@ -404,7 +404,7 @@ func TestReloadAndForget(t *testing.T) {
 	again := s.RunNow("app-2", "other")
 	e.setPlan(planned("app-1", "db", recipe.TypeSQLite, false, "5m"))
 	s.Forget("app-2")
-	if o := <-again; o.Err == nil || o.Err.Error() != "the app was deleted" {
+	if o := <-again; o.Err == nil || o.Err.Error() != "the app is being deleted" {
 		t.Fatalf("queued = %+v", o)
 	}
 	if o := <-queued; o.Err == nil {
@@ -595,6 +595,9 @@ func startOn(t *testing.T, e Engine, dir string, opts ...func(*Scheduler)) (*Sch
 	t.Cleanup(func() { cancel(); <-done })
 	return s, clock
 }
+
+// Forget is a delete that went through.
+func (s *Scheduler) Forget(appID string) { s.Deleting(appID)(true) }
 
 // Forget returns only once the run it stopped has returned, so the caller
 // can remove the app's volumes; the wait is bounded when the run never does.
@@ -984,7 +987,7 @@ func TestDeletingAppIsBlockedUntilUnlisted(t *testing.T) {
 	}
 }
 
-// A delete that failed leaves the app in place: the block lapses by itself.
+// Plan reads that go on listing a deleted app don't block its id for good.
 func TestDeletingBlockLapses(t *testing.T) {
 	e := newEngine(planned("app-1", "db", recipe.TypeSQLite, true, "5m"))
 	s, clock, _ := start(t, e)

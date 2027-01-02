@@ -16,8 +16,9 @@ import (
 type Backups interface {
 	// Reload rereads the backups after a change to an app or a storage.
 	Reload()
-	// Forget drops a deleted app's bookkeeping.
-	Forget(appID string)
+	// Deleting stops an app's runs and starts no other until done is called,
+	// which drops the app's bookkeeping if the app is gone.
+	Deleting(appID string) (done func(gone bool))
 	// RunNow queues a manual run (it fails at once while the same backup is
 	// queued or running); its outcome arrives when the
 	// run ends.
@@ -38,7 +39,7 @@ var errNoBackups = errors.New("backups are not available on this agent")
 type noBackups struct{}
 
 func (noBackups) Reload()                                     {}
-func (noBackups) Forget(string)                               {}
+func (noBackups) Deleting(string) func(bool)                  { return func(bool) {} }
 func (noBackups) RunNow(string, string) <-chan backup.Outcome { return unavailable() }
 func (noBackups) Restore(string, string, string) <-chan backup.Outcome {
 	return unavailable()

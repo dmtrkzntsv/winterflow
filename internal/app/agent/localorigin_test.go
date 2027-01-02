@@ -38,8 +38,8 @@ func TestRefusedLocalDeleteKeepsTheBackups(t *testing.T) {
 			if resp.Base.ResponseCode == proto.ResponseCode_RESPONSE_CODE_SUCCESS || resp.Base.Detail != c.want {
 				t.Errorf("answer %+v, want %q", resp.Base, c.want)
 			}
-			if len(fb.forgets) != 0 {
-				t.Errorf("the backups of %v were forgotten", fb.forgets)
+			if len(fb.deletes) != 0 {
+				t.Errorf("the backups of %v were forgotten", fb.deletes)
 			}
 			if _, err := os.Stat(path); err != nil {
 				t.Error(err)

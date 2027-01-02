@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -23,7 +25,7 @@ import (
 type fakeBackups struct {
 	mu       sync.Mutex
 	reloads  int
-	forgets  []string
+	deletes  []string // the app, then whether it is gone
 	runs     []string
 	restores []string
 	outcome  backup.Outcome
@@ -32,10 +34,14 @@ type fakeBackups struct {
 }
 
 func (f *fakeBackups) Reload() { f.mu.Lock(); f.reloads++; f.mu.Unlock() }
-func (f *fakeBackups) Forget(appID string) {
-	f.mu.Lock()
-	f.forgets = append(f.forgets, appID)
-	f.mu.Unlock()
+func (f *fakeBackups) Deleting(appID string) func(bool) {
+	note := func(s string) {
+		f.mu.Lock()
+		f.deletes = append(f.deletes, s)
+		f.mu.Unlock()
+	}
+	note(appID)
+	return func(gone bool) { note(fmt.Sprintf("gone: %v", gone)) }
 }
 func (f *fakeBackups) RunNow(appID, name string) <-chan backup.Outcome {
 	f.mu.Lock()
@@ -203,8 +209,8 @@ func TestDispatchBackupCommands(t *testing.T) {
 	}
 	resp = dispatchJSON(t, d, command.TypeAppDelete, command.DeleteAppRequest{AppID: "app-1", DeleteBackups: true})
 	var deletedApp command.DeleteAppResponse
-	if len(fb.forgets) != 2 || fb.forgets[0] != "app-1" || json.Unmarshal(resp.Payload, &deletedApp) != nil || !deletedApp.BackupsDeleted {
-		t.Fatalf("delete: forgets = %v (%+v %s)", fb.forgets, resp.Base, resp.Payload)
+	if !slices.Equal(fb.deletes, []string{"app-1", "gone: true"}) || json.Unmarshal(resp.Payload, &deletedApp) != nil || !deletedApp.BackupsDeleted {
+		t.Fatalf("delete: %v (%+v %s)", fb.deletes, resp.Base, resp.Payload)
 	}
 
 	// Invalid payloads never reach the orchestrator or the scheduler.
@@ -236,7 +242,7 @@ func TestDispatchWithoutBackups(t *testing.T) {
 	}
 	var nb noBackups
 	nb.Reload()
-	nb.Forget("x")
+	nb.Deleting("x")(true)
 	if apps := nb.Decorate([]command.AppStatus{{AppID: "a"}}, time.Now()); apps[0].Backups != nil {
 		t.Fatal("decorated without a scheduler")
 	}

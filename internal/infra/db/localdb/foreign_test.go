@@ -166,3 +166,66 @@ func TestInUse(t *testing.T) {
 	garbage(t, path)
 	is("garbage", false)
 }
+
+// A copy is only made when the file alone doesn't say whose it is. One that
+// fails keeps nobody from a file that is known to be this server's, and never
+// makes a standalone's this server's.
+func TestForeignWhenTheCopyFails(t *testing.T) {
+	// The rows of then are only in the -wal.
+	left := func(t *testing.T, first, then string) string {
+		path := filepath.Join(t.TempDir(), "winterflow.sqlite")
+		makeDB(t, path, false, func(c *sql.DB) {
+			if first != "" {
+				seed(t, c, first, "x")
+			}
+		})
+		alone, err := os.ReadFile(path)
+		ok(t, err)
+		c, err := sqlite.Open(context.Background(), sqlite.Scheme+path)
+		ok(t, err)
+		exec(t, c, `PRAGMA wal_autocheckpoint = 0`)
+		if then != "" {
+			seed(t, c, then, "y")
+		} else {
+			addSample(t, c, dataRows, "y")
+		}
+		wal, err := os.ReadFile(path + "-wal")
+		ok(t, err)
+		ok(t, c.Close()) // which writes it back, so it is undone
+		ok(t, os.WriteFile(path, alone, 0o600))
+		ok(t, os.WriteFile(path+"-wal", wal, 0o600))
+		return path
+	}
+	was := freeBytes
+	defer func() { freeBytes = was }()
+	for fault, fail := range map[string]func(cancel func()) (uint64, error){
+		"full disk": func(func()) (uint64, error) { return 1 << 10, nil },
+		"too slow":  func(cancel func()) (uint64, error) { cancel(); return 1 << 40, nil },
+	} {
+		for name, tt := range map[string]struct {
+			first, then   string
+			foreign, errs bool
+		}{
+			"this server's":                 {recoveryProvider, "", false, false},
+			"somebody's":                    {"local", "", true, false},
+			"somebody's, only in the -wal":  {"", "local", false, true},
+			"this server's, only in it too": {"", recoveryProvider, false, true}, // nothing tells it from the one above
+		} {
+			t.Run(fault+"/"+name, func(t *testing.T) {
+				path := left(t, tt.first, tt.then)
+				before := tree(t, filepath.Dir(path))
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				freeBytes = func(string) (uint64, error) { return fail(cancel) }
+				got, err := Foreign(ctx, path)
+				if got != tt.foreign || (err != nil) != tt.errs {
+					t.Errorf("Foreign = %v, %v; want %v, an error: %v", got, err, tt.foreign, tt.errs)
+				}
+				sameTree(t, before, tree(t, filepath.Dir(path)))
+				if name == "this server's" {
+					ok(t, mustOpen(t, path, connected("")).Shutdown())
+				}
+			})
+		}
+	}
+}

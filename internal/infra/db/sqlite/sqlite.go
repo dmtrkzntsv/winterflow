@@ -197,6 +197,25 @@ func OpenReadOnlyIn(ctx context.Context, rawURL, tmp string) (db *sql.DB, done f
 	return db, func() { _ = db.Close(); remove() }, nil
 }
 
+// OpenAlone opens the file of a database without its -wal, which may hold newer
+// rows, and makes no file anywhere. While somebody writes to the database, what
+// it reads may look damaged.
+func OpenAlone(ctx context.Context, rawURL string) (*sql.DB, error) {
+	path, err := filePath(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", uri(path, url.Values{"mode": {"ro"}, "immutable": {"1"}}))
+	if err != nil {
+		return nil, err
+	}
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("failed to open SQLite database: %w", err)
+	}
+	return db, nil
+}
+
 // Absent is nil when the database a sqlite:// URL names isn't there and nothing
 // says that it should be, as fsutil.Absent.
 func Absent(url string) error {

@@ -32,6 +32,9 @@ var freeBytes = func(dir string) (uint64, error) {
 type CopyInfo struct {
 	Path string
 	At   time.Time
+	// Skipped says, for a copy that is being restored, which newer ones can't be
+	// used and why.
+	Skipped []string
 }
 
 func copyName(path string, n int) string { return fmt.Sprintf("%s.copy-%d", path, n) }

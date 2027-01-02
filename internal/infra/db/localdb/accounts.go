@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+
+	"winterflow/internal/infra/db/types"
 )
 
 // Accounts are the people who can sign in to a standalone with this database,
@@ -32,6 +34,17 @@ func Accounts(ctx context.Context, c *sql.DB) ([]string, error) {
 // ServerIDs are the servers this database is about: a standalone's only itself.
 func ServerIDs(ctx context.Context, c *sql.DB) ([]string, error) {
 	return texts(ctx, c, `SELECT server_id FROM servers ORDER BY 1`)
+}
+
+// StopRollouts ends the jobs over many apps that were queued or under way when
+// the database was copied. They would go on with what was true then.
+func StopRollouts(ctx context.Context, c *sql.DB) error {
+	if has, err := hasTable(ctx, c, "rollouts"); err != nil || !has {
+		return err
+	}
+	_, err := c.ExecContext(ctx, `UPDATE rollouts SET state = 'stopped', stop_requested = TRUE, current_app_id = '', current_server_id = '',
+		lease_owner = '', lease_until = NULL, finished_at = ? WHERE state IN ('queued', 'running')`, types.NewDateTime())
+	return err
 }
 
 func texts(ctx context.Context, c *sql.DB, query string) (out []string, err error) {

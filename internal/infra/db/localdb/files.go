@@ -213,6 +213,15 @@ func badWrite(err error) error {
 	return err
 }
 
+// Size is the size of the database at path with its -wal.
+func Size(path string) (uint64, error) {
+	path, err := resolve(path)
+	if err != nil {
+		return 0, err
+	}
+	return sizeOf(path)
+}
+
 // sizeOf is the size of a database with its -wal.
 func sizeOf(path string) (uint64, error) {
 	var size int64
@@ -328,7 +337,7 @@ func Remove(path string) error {
 	}
 	removeTemps(path)
 	// A prepared one first: it is what the next start would take.
-	for _, kind := range []string{`\.restore`, `\.copy-[0-9]+`, `\.before-connect`, `\.broken(-[0-9]+)?`, `\.adopted`, `\.rehearsal`, `\.copied`} {
+	for _, kind := range []string{`\.restore(-by-hand)?`, `\.replaced-[0-9]+`, `\.copy-[0-9]+`, `\.before-connect`, `\.broken(-[0-9]+)?`, `\.adopted`, `\.rehearsal`, `\.copied`} {
 		made := regexp.MustCompile(`^` + regexp.QuoteMeta(filepath.Base(path)) + kind + `(-wal|-shm|-journal)?$`)
 		for _, e := range entries {
 			if made.MatchString(e.Name()) {

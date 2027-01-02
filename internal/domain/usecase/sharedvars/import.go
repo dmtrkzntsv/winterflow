@@ -65,6 +65,10 @@ func (u *UseCase) Import(ctx context.Context, orgID, serverID string, in command
 	if err != nil {
 		return err
 	}
+	sealed, err := u.d.Repo.CiphertextsForServer(ctx, serverID)
+	if err != nil {
+		return err
+	}
 	out := model.SharedVariableImport{ServerID: serverID, Revision: in.Revision}
 	now := time.Now().UTC().Truncate(time.Second)
 	add := func(scope *string, have []model.SharedVariable, want []command.SharedVar) {
@@ -79,7 +83,7 @@ func (u *UseCase) Import(ctx context.Context, orgID, serverID string, in command
 			} else { // also in place of one of the other kind
 				v = model.SharedVariable{ID: util.GenerateID(), OrgID: orgID, ServerID: scope, Name: w.Name, IsSecret: w.IsSecret}
 			}
-			if !found || v.Value != w.Value {
+			if !found || v.Value != w.Value || sealed[v.ID] != w.Ciphertext {
 				v.UpdatedAt, v.UpdatedBy = now, "" // nobody knows who changed it
 			}
 			s := model.SharedVariableImported{Variable: v, Create: !found}

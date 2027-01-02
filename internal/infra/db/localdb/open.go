@@ -116,7 +116,7 @@ func Open(ctx context.Context, path string, o Options) (*db.DB, error) {
 		return nil, fmt.Errorf("failed to create database directory: %w", err)
 	}
 	removeTemps(path)
-	if err := finish(path); err != nil {
+	if _, err := finish(path); err != nil {
 		return nil, fmt.Errorf("failed to finish restoring the database: %w", err)
 	}
 	all, err := copies(path)
@@ -142,7 +142,7 @@ func Open(ctx context.Context, path string, o Options) (*db.DB, error) {
 			return errors.New("it has no account")
 		}
 	}
-	info, rerr := Restore(ctx, path, accept, nil)
+	info, rerr := restore(ctx, path, automatic, accept, nil)
 	switch {
 	case rerr == nil:
 		restored.Store(path, true)
@@ -156,7 +156,7 @@ func Open(ctx context.Context, path string, o Options) (*db.DB, error) {
 	if has, herr := exists(path); herr != nil {
 		return nil, herr
 	} else if has {
-		to, merr := setAsideBroken(path)
+		to, merr := setAsideAs(path, automatic)
 		if merr != nil {
 			return nil, merr
 		}

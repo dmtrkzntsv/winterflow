@@ -147,7 +147,7 @@ func adopt(ctx context.Context, path string, o Options, copied bool) error {
 		if !o.AutoRestore {
 			return damagedError(from, err)
 		}
-		to, merr := setAsideBroken(from)
+		to, merr := setAsideAs(from, automatic)
 		if merr != nil {
 			return merr
 		}

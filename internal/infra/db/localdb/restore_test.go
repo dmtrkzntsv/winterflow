@@ -320,21 +320,66 @@ func TestRestoreThroughALink(t *testing.T) {
 	noFile(t, filepath.Join(dir, "disk"))
 }
 
+// Of what the server set aside by itself two are kept, and of what somebody
+// replaced by hand all: it may be the only one with what came after the copy.
 func TestOnlyTwoBrokenOnesAreKept(t *testing.T) {
 	path := withCopies(t, t.TempDir())
+	populated(t, path, "original")
 	for range 4 {
 		_, err := Restore(context.Background(), path, nil, nil)
 		ok(t, err)
 	}
+	byHand := matching(t, path+".replaced-*")
+	if len(byHand) != 4 || reads(t, byHand[0], "original") != dataRows {
+		t.Errorf("set aside by hand: %v", byHand)
+	}
+	for range 4 {
+		_, err := restore(context.Background(), path, automatic, nil, nil)
+		ok(t, err)
+	}
 	if m := matching(t, path+".broken-*"); len(m) != 2 {
 		t.Errorf("set aside: %v", m)
+	}
+	if m := matching(t, path+".replaced-*"); len(m) != 4 {
+		t.Errorf("the automatic one left %v of those by hand", m)
+	}
+	files, err := SetAside(path)
+	ok(t, err)
+	if len(files) != 6 || files[0].Size == 0 {
+		t.Errorf("listed: %+v", files)
+	}
+}
+
+// What is wrong with the copies that were passed over is told with the copy.
+func TestRestoreSaysWhyItPassedCopiesOver(t *testing.T) {
+	path := withCopies(t, t.TempDir())
+	truncate(t, path+".copy-1")
+	_, err := Restore(context.Background(), path, func(c CopyInfo, _ *sql.DB) error {
+		if len(c.Skipped) != 1 || !strings.Contains(c.Skipped[0], path+".copy-1: ") {
+			t.Errorf("skipped %q", c.Skipped)
+		}
+		return nil
+	}, nil)
+	ok(t, err)
+}
+
+func TestFinish(t *testing.T) {
+	path := withCopies(t, t.TempDir())
+	if done, err := Finish(path); done || err != nil {
+		t.Errorf("nothing to finish: %v, %v", done, err)
+	}
+	for _, ready := range []string{".restore", ".restore-by-hand"} {
+		populated(t, path+ready, ready)
+		if done, err := Finish(path); !done || err != nil || reads(t, path, ready) != dataRows {
+			t.Errorf("%s: %v, %v", ready, done, err)
+		}
 	}
 }
 
 func TestRemoveLeavesNothing(t *testing.T) {
 	dir := t.TempDir()
 	path := withCopies(t, dir)
-	for _, name := range []string{"", ".copy-1", ".copy-2", ".restore", ".before-connect", ".broken", ".broken-17", ".broken-18", ".adopted", ".rehearsal", ".copied"} {
+	for _, name := range []string{"", ".copy-1", ".copy-2", ".restore", ".restore-by-hand", ".replaced-17", ".before-connect", ".broken", ".broken-17", ".broken-18", ".adopted", ".rehearsal", ".copied"} {
 		for _, side := range []string{"", "-wal", "-shm", "-journal"} {
 			ok(t, os.WriteFile(path+name+side, []byte("x"), 0o600))
 		}
@@ -380,7 +425,7 @@ func TestDecidedRestoreIsFinished(t *testing.T) {
 				return
 			}
 			openedWith(t, path, Options{Log: dbtest.Log}, "new")
-			m := matching(t, path+".broken-*[0-9]")
+			m := matching(t, path+".replaced-*[0-9]")
 			if len(m) != 1 || reads(t, m[0], "now") != dataRows {
 				t.Errorf("set aside: %v, not whole", m)
 			}

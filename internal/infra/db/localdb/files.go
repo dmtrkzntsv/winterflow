@@ -21,6 +21,9 @@ import (
 // another file is renamed to its name.
 var sides = []string{"-wal", "-shm", "-journal"}
 
+// link is a variable for the tests: not every filesystem has links.
+var link = os.Link
+
 // step is called after each file operation, for the tests: nil otherwise.
 var step func(name string)
 
@@ -145,9 +148,10 @@ func setAside(from, to string) error {
 	return syncDir(filepath.Dir(to))
 }
 
-// place renames a complete, synced file to path, where no database is.
+// place renames a complete, synced file to path. What is there is replaced in
+// one step; the files SQLite keeps beside it go first.
 func place(file, path string) error {
-	// Without a database they are nobody's.
+	// They would join the file that takes the name.
 	if err := removeSides(path); err != nil {
 		return err
 	}
@@ -306,6 +310,32 @@ func removeTemps(path string) {
 			_ = os.RemoveAll(filepath.Join(filepath.Dir(path), e.Name()))
 		}
 	}
+}
+
+// InUse reports whether another program has the database at path open. A release
+// that took no lock of its own is noticed only by this. A damaged or missing
+// one is not in use as far as anybody can tell.
+func InUse(ctx context.Context, path string) (bool, error) {
+	path, err := resolve(path)
+	if err != nil {
+		return false, err
+	}
+	if fi, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) || err == nil && fi.Size() == 0 {
+		return false, nil // opening it would make one
+	} else if err != nil {
+		return false, err
+	}
+	conn, err := sqlite.Open(ctx, sqlite.Scheme+path, sqlite.Hardy, sqlite.Unchecked)
+	if err == nil {
+		err = conn.Close()
+	}
+	if sqlite.Corrupt(err) {
+		return false, nil
+	}
+	if sqlite.Locked(err) {
+		return true, nil
+	}
+	return false, err
 }
 
 // Remove removes the database at path and every file this package can make

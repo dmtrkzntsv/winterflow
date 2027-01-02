@@ -44,6 +44,12 @@ type Options struct {
 	// NeedAccount: the database had an account, so one without it, or none at
 	// all, is ErrMissing and never a new one that anybody could claim.
 	NeedAccount bool
+	// Damaged, when set, has a damaged database opened as it is where no sound
+	// copy could take its place and its accounts can be read: releases before the
+	// check went on with such a file for years. It is told once the database is
+	// open. Nothing may make a copy of it, which would push out better ones. It is
+	// not for AutoRestore.
+	Damaged func(error)
 }
 
 // ErrMissing: a database that must be there, or its account, is not.
@@ -193,9 +199,19 @@ func open(ctx context.Context, path string, o Options, copied bool) (_ *db.DB, e
 			o.Log.Warn("Others may be able to read the database: its mode can't be changed.", "file", path, "error", err)
 		}
 	}
+	// Reading a big one from a slow disk takes its time.
+	o.Log.Info("The database is checked.", "file", path, "bytes", bytesOf(path))
 	conn, err := sqlite.Open(ctx, sqlite.Scheme+path, sqlite.Hardy) // also checks it
+	// What people are told, and only what was found.
+	var damage, cause error
 	if sqlite.Corrupt(err) {
-		return nil, damagedError(path, err)
+		damage, cause = damagedError(path, err), err
+		if o.Damaged == nil || o.AutoRestore {
+			return nil, damage
+		}
+		if conn, err = openDamaged(ctx, path); err != nil && ctx.Err() == nil {
+			return nil, damage
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -220,7 +236,7 @@ func open(ctx context.Context, path string, o Options, copied bool) (_ *db.DB, e
 			return nil, &fileError{text: fmt.Sprintf("The database %s has no account, but it had one.%s", path, copiesText(path)), kinds: []error{ErrMissing}}
 		}
 	}
-	if old {
+	if old && damage == nil {
 		if err := copyBeforeMigrating(ctx, conn, path, o.Log); err != nil {
 			return nil, err
 		}
@@ -232,7 +248,88 @@ func open(ctx context.Context, path string, o Options, copied bool) (_ *db.DB, e
 	if err := remove(copiedMark(path)); err != nil {
 		o.Log.Warn("The mark of the copy made before an update can't be removed.", "error", err)
 	}
+	if damage != nil {
+		o.Damaged(cause)
+	}
 	return d, nil
+}
+
+var errSoundCopy = errors.New("there is a sound copy")
+
+// accountTables are what a sign-in reads.
+var accountTables = []string{"users", "user_connected_accounts", "organizations", "organization_users", "servers"}
+
+// openDamaged opens a damaged database whose accounts can be read, unless a
+// copy is sound, or may be.
+func openDamaged(ctx context.Context, path string) (_ *sql.DB, err error) {
+	all, err := copies(path)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range all {
+		if sound, err := isSound(ctx, c.Path, path); err != nil {
+			return nil, err
+		} else if sound {
+			return nil, errSoundCopy
+		}
+	}
+	conn, err := sqlite.Open(ctx, sqlite.Scheme+path, sqlite.Hardy, sqlite.Unchecked)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			_ = conn.Close()
+		}
+	}()
+	// One without an account would let anybody register.
+	if n, err := count(ctx, conn, "users"); err != nil {
+		return nil, err
+	} else if n == 0 {
+		return nil, errors.New("it has no account")
+	}
+	for _, table := range accountTables {
+		if has, err := hasTable(ctx, conn, table); err != nil {
+			return nil, err
+		} else if !has {
+			continue
+		}
+		// Each row, since a count may be read from an index.
+		rows, err := conn.QueryContext(ctx, `SELECT * FROM `+table+` NOT INDEXED`)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return nil, err
+		}
+	}
+	return conn, nil
+}
+
+// isSound reports whether the copy can take the place of the database at path,
+// one that has an account.
+func isSound(ctx context.Context, file, path string) (bool, error) {
+	conn, done, err := openReadOnly(ctx, file, path)
+	if err == nil {
+		defer done()
+		err = checkCopy(ctx, conn)
+	}
+	n := 0
+	if err == nil {
+		n, err = count(ctx, conn, "users")
+	}
+	if sqlite.Corrupt(err) {
+		return false, nil
+	}
+	return n > 0, err
+}
+
+// bytesOf is the size of the database at path for the log, 0 when not known.
+func bytesOf(path string) uint64 {
+	size, _ := sizeOf(path)
+	return size
 }
 
 // create makes an empty file for a new database, for its mode and owner.
@@ -265,6 +362,11 @@ func copiedMark(path string) string { return path + ".copied" }
 // the copy lacks what was written since.
 const copiedFor = 24 * time.Hour
 
+// copyBound is how long an update waits for its copy. It can do without one.
+// Nothing bounds the check before it: one that is cut would leave a big
+// database on a slow disk closed for good. A variable for the tests.
+var copyBound = 10 * time.Minute
+
 // copyBeforeMigrating makes a copy when migrations are pending. Without one they
 // are applied all the same, each in a transaction; only damage stops them.
 func copyBeforeMigrating(ctx context.Context, conn *sql.DB, path string, log *logger.Logger) error {
@@ -274,7 +376,10 @@ func copyBeforeMigrating(ctx context.Context, conn *sql.DB, path string, log *lo
 	if hasCopy(ctx, path) {
 		return nil
 	}
-	err := rotate(ctx, conn, path)
+	log.Info("The database is copied before it is updated.", "file", path, "bytes", bytesOf(path))
+	cctx, cancel := context.WithTimeout(ctx, copyBound)
+	defer cancel()
+	err := rotate(cctx, conn, path)
 	if sqlite.Corrupt(err) {
 		return damagedError(path, err)
 	}

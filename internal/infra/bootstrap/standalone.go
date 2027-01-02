@@ -179,7 +179,7 @@ func BootstrapStandalone(ctx context.Context, log *logger.Logger, cfg *config.Se
 // damagedProblem is shown for as long as Winterflow runs on a damaged database.
 func damagedProblem(path string, damage error) command.Problem {
 	return command.Problem{ID: "database.damaged", Section: "file", Severity: command.SeverityError,
-		Message: fmt.Sprintf("The database %s is damaged, and there is no sound copy of it. Winterflow goes on with it as before, but parts of its data may be missing, and no copies are made of it. Stop Winterflow and put a sound copy of your own in its place, or repair the file with: sqlite3 %s .recover. What was found: %s",
+		Message: fmt.Sprintf("The database %s is damaged, and there is no sound copy of it. Winterflow goes on with it as before, but parts of its data may be missing, and no copies are made of it. Stop Winterflow and put a sound copy of your own in its place, or save what can be read into a new file, and put that there: sqlite3 %s .recover | sqlite3 recovered.sqlite. What was found: %s",
 			path, path, command.ExternalText(damage.Error()))}
 }
 

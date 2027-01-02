@@ -869,3 +869,29 @@ func TestServiceStartsWithoutReadingItsEnvFile(t *testing.T) {
 		})
 	}
 }
+
+// A copy of a damaged database would be one too.
+func TestNoCopyOnRequestOfADamagedDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "winterflow.sqlite")
+	addUser(t, path)
+	conn, err := db.Open(dbtest.Log, "sqlite://"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Shutdown()
+	d := &bootstrap.Database{Conn: conn, Path: path}
+	if err := rehearsalCopy(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
+	made := path + serverstate.RehearsalSuffix
+	if err := os.Remove(made); err != nil {
+		t.Fatal(err)
+	}
+	d.Damaged = true
+	if err := rehearsalCopy(t.Context(), d); err == nil || !strings.Contains(err.Error(), "damaged") {
+		t.Errorf("error %v", err)
+	}
+	if _, err := os.Stat(made); err == nil {
+		t.Error("a copy was made")
+	}
+}

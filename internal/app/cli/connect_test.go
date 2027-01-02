@@ -983,6 +983,37 @@ func TestNewOwnerRemovesADatabaseElsewhere(t *testing.T) {
 	}
 }
 
+// In the data folder of a server that early releases put beside a standalone is
+// the standalone's database, which settings without DATABASE_URL don't name.
+func TestNewOwnerLeavesAStandalonesDatabase(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/data/winterflow.sqlite"
+	if err := os.MkdirAll(dir+"/data", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	serverWithHistory(t, dir, path)
+	folders := fmt.Sprintf("AGENT_DATA_DIR=%[1]s/data\nHUB_CERT_DIR=%[1]s/certs\nCLOUD_CONNECTED=true\n", dir)
+	write(t, systemEnvFile, folders)
+	asked := false
+	url := whenAsked(t, claimedAPI(t), func() { asked = true })
+	before := files(t, dir)
+	code, _, stderr := connectAt(url, "--reenroll", "--new-owner")
+	if code != 1 || asked || !strings.Contains(stderr, path) || !strings.Contains(stderr, "DATABASE_URL=sqlite://") {
+		t.Errorf("exit code %d, asked for a code: %v: %s", code, asked, stderr)
+	}
+	if after := files(t, dir); !maps.Equal(before, after) {
+		t.Error("something was changed")
+	}
+	// Named, it is this server's.
+	write(t, systemEnvFile, folders+"DATABASE_URL=sqlite://"+path+"\n")
+	if code, _, stderr := connectAt(url, "--reenroll", "--new-owner"); code != 0 {
+		t.Errorf("named: exit code %d: %s", code, stderr)
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Error("named: the database is still there")
+	}
+}
+
 func TestNewOwnerWithoutSettingsIsRefused(t *testing.T) {
 	dir := t.TempDir()
 	serverWithHistory(t, dir, dir+"/wf.sqlite")

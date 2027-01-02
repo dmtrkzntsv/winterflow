@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -247,7 +248,7 @@ func (c *console) attempt(ctx context.Context) (err error) {
 	}()
 	serverID := appagent.ConnectedServerID(c.cfg)
 	if serverID == "" {
-		return errors.New("The local UI isn't running: this server's id is missing from its settings and its certificate. Connect the server to Winterflow cloud again.")
+		return errors.New("The local UI isn't running: this server's id is missing from its settings, from its certificate and from hub.json in the agent's data folder. Connect the server to Winterflow cloud again.")
 	}
 	if c.cfg.WebTLS() && c.holder == nil {
 		if err := c.loadCert(); err != nil {
@@ -275,7 +276,9 @@ func (c *console) attempt(ctx context.Context) (err error) {
 func (c *console) loadCert() error {
 	var first error
 	loading := true
-	holder, err := cert.NewConsole(c.cfg.GetHubCertDir(), func(err error) {
+	// Without a folder in the settings it is the one this runs in, as for the
+	// agent's certificate.
+	holder, err := cert.NewConsole(cmp.Or(c.cfg.GetHubCertDir(), "."), func(err error) {
 		if loading {
 			first = err
 			return

@@ -927,6 +927,3 @@ func TestConvertToLocalOwner(t *testing.T) {
 		t.Errorf("role %q", role)
 	}
 }
-
-// An organization with something in it is not deleted: nobody may lose that, or
-// it can't be.

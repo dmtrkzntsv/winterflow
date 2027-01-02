@@ -49,6 +49,7 @@ DELETE FROM organization_users WHERE user_id = $1;
 
 -- name: DeleteEmptyOrganizations :exec
 -- Those that no row but a membership names, and not the given one.
+-- Three of the tables have the id as text.
 DELETE FROM organizations
 WHERE organizations.organization_id <> $1
   AND NOT EXISTS (SELECT 1 FROM servers x WHERE x.organization_id = organizations.organization_id)
@@ -56,11 +57,11 @@ WHERE organizations.organization_id <> $1
   AND NOT EXISTS (SELECT 1 FROM alert_rules x WHERE x.organization_id = organizations.organization_id)
   AND NOT EXISTS (SELECT 1 FROM notification_channels x WHERE x.organization_id = organizations.organization_id)
   AND NOT EXISTS (SELECT 1 FROM cloudflare_connections x WHERE x.org_id = organizations.organization_id)
-  AND NOT EXISTS (SELECT 1 FROM cloudflare_grants x WHERE x.org_id = organizations.organization_id)
+  AND NOT EXISTS (SELECT 1 FROM cloudflare_grants x WHERE x.org_id = organizations.organization_id::text)
   AND NOT EXISTS (SELECT 1 FROM cloudflare_hostnames x WHERE x.org_id = organizations.organization_id)
-  AND NOT EXISTS (SELECT 1 FROM cloudflare_oauth_flows x WHERE x.org_id = organizations.organization_id)
+  AND NOT EXISTS (SELECT 1 FROM cloudflare_oauth_flows x WHERE x.org_id = organizations.organization_id::text)
   AND NOT EXISTS (SELECT 1 FROM cloudflare_tunnels x WHERE x.org_id = organizations.organization_id)
-  AND NOT EXISTS (SELECT 1 FROM command_results x WHERE x.org_id = organizations.organization_id)
+  AND NOT EXISTS (SELECT 1 FROM command_results x WHERE x.org_id = organizations.organization_id::text)
   AND NOT EXISTS (SELECT 1 FROM rollouts x WHERE x.org_id = organizations.organization_id)
   AND NOT EXISTS (SELECT 1 FROM secret_requests x WHERE x.org_id = organizations.organization_id)
   AND NOT EXISTS (SELECT 1 FROM shared_variables x WHERE x.org_id = organizations.organization_id)

@@ -106,6 +106,7 @@ type Querier interface {
 	DeleteDeadAccessTokens(ctx context.Context, arg DeleteDeadAccessTokensParams) (int64, error)
 	DeleteDeadOAuthGrants(ctx context.Context, arg DeleteDeadOAuthGrantsParams) (int64, error)
 	// Those that no row but a membership names, and not the given one.
+	// Three of the tables have the id as text.
 	DeleteEmptyOrganizations(ctx context.Context, organizationID string) error
 	DeleteExpiredCloudflareOAuthFlows(ctx context.Context, now types.DateTime) error
 	DeleteExpiredOAuthLoginStates(ctx context.Context, expiresAt types.DateTime) (int64, error)

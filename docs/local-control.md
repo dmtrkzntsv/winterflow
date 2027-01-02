@@ -11,6 +11,9 @@ and keep it where you can reach it without the cloud.
 A server that is not connected to the cloud is not affected by any of this: it
 keeps its address, its port and its sign-in.
 
+If you don't want the cloud any more, [leave it](#leaving-winterflow-cloud): the
+server then is a standalone with its own account, and its history stays.
+
 ## Recovery keys
 
 In Winterflow cloud: Settings → Server → Recovery keys → **Add key**. The key is
@@ -243,6 +246,122 @@ sudo systemctl start winterflow
 With ship's `winterflow/agent`, also name the database:
 `--database /var/lib/<service>/agent/winterflow.sqlite`, or the file in
 `DATABASE_URL` if `/etc/<service>/agent.env` has that line.
+
+## Leaving Winterflow cloud
+
+`winterflow disconnect` takes the server out of the cloud and makes it a
+standalone: you manage it on its own address, with an email address and a
+password that you choose. It works also when the cloud can't be reached or no
+longer exists.
+
+What stays: your apps, which are not restarted, their files and stored secrets,
+backups, charts, the history of commands and alerts, the alert rules, the shared
+variables, and the address, port and certificate of the local UI.
+
+What ends:
+
+- Managing this server from the cloud, for everybody in your organization. You
+  are the only member on the server; add others there.
+- The recovery keys, and everybody who is signed in with one.
+- Alert notifications, until you add a channel on the server. Channels you made
+  there before you connected it work again.
+- Addresses published through Cloudflare, see [below](#cloudflare-afterwards).
+
+Two things to know before:
+
+- **You can't connect the server to the cloud again while it is in use.** That is
+  not possible yet.
+- **Don't install an older release afterwards.** It doesn't know a disconnected
+  server and runs it as one that lost its connection. Nobody can take the server
+  over that way and nothing is lost, but you can't sign in until the newer
+  release is back. The installers of this release refuse an older one.
+
+### Step by step
+
+1. Update Winterflow first, and let the service run. It doesn't have to, but it
+   checks more when it does.
+2. Run the command for your server:
+
+   | Installed with | Command |
+   |---|---|
+   | `install-agent.sh`, or `install.sh` and then `winterflow connect` | `sudo winterflow disconnect` |
+   | ship, `winterflow/agent` | `sudo /opt/<service>/winterflow-agent disconnect` |
+   | ship, a standalone you connected | `sudo /opt/<service>/winterflow disconnect` |
+
+   If the settings are in another file, add `--env-file <file>`.
+3. It tries everything on a copy of the database, lists what stays and what
+   ends, and asks. Answer `y`.
+4. Choose the email address and the password you sign in with from now on.
+5. Winterflow restarts by itself. The command waits until the server is a
+   standalone, mostly some seconds, and shows the address and the certificate's
+   fingerprint, which is the one from before. Web addresses of your apps are
+   away for some seconds meanwhile.
+6. Sign in there. For alert notifications, add a channel under Settings →
+   Notifications.
+
+The cloud then shows the server as **Disconnected** and keeps its history until
+you remove it. If the cloud couldn't be reached at that moment, it shows the
+server as offline, and isn't told later: remove the server there.
+
+The command can ask you for something first:
+
+- **"... doesn't say that this server is connected to Winterflow cloud"**: add
+  the line `CLOUD_CONNECTED=true` to the settings file it names. Leave the line
+  there afterwards. It makes sure that nobody can register on the server while
+  the disk with its data is away.
+- **"Winterflow cloud has not sent this server's variables yet"**: an app uses
+  shared variables that are not on the server. Connect it once more to the
+  cloud, and try again.
+
+In a script, `--yes` skips the question, and the command reads three lines: the
+email address, and the password twice. Give them from a file that only root can
+read, not on the command line.
+
+### If it is interrupted
+
+Until you typed the password the second time, nothing is changed: after Ctrl-C,
+a lost connection or an error the server is connected as before, and the command
+says "Nothing was changed."
+
+From "This server is disconnected from Winterflow cloud." on, it is decided.
+Winterflow finishes it by itself, also after Ctrl-C, a power cut or a reboot.
+Until then there is no web UI and the apps run on. Run the same command again to
+see how far it is: it changes nothing more, and waits again.
+
+- **"Winterflow isn't running. Now start the service ..."**: do that. The rest
+  happens when it starts.
+- **"... it isn't a standalone yet"**: the command waited two minutes. The log it
+  names says what is missing, for example room on the disk. Free some, and
+  Winterflow goes on by itself, at the latest after ten minutes. If the log says
+  nothing, an older Winterflow may still be running: restart the service.
+- **"The database ... is missing"**: its disk isn't mounted. Mount it and wait;
+  Winterflow goes on by itself. Only if the file is gone for good, run the
+  command from that message. It makes an empty file, and the server starts
+  without its charts and its alert history.
+- **"... so it stays connected to Winterflow cloud, as it was before"**: the
+  database could not be changed, five times in a row. Fix what the message says
+  and run the command again.
+
+### If the data is on a disk of its own
+
+If the service's folder (`/var/lib/winterflow`) is a disk, name it in
+`/etc/fstab`. Winterflow then starts only when it is mounted.
+
+If you mount it by hand and start Winterflow without it, the server doesn't know
+that it was disconnected, and its log asks you to connect it again. **Don't do
+that**: stop the service, mount the disk and start the service. Everything is
+there again. Nobody can register on the server meanwhile.
+
+### Cloudflare afterwards
+
+The command names the addresses that stop working. They stay in the settings of
+your apps, and the server removes its connector, `winterflow-cloudflared`, by
+itself. The cloud removes its tunnel and the DNS records once it knows that the
+server left, or when you remove the server there.
+
+To bring an address back, connect your Cloudflare account on the server (Settings
+→ Organization → Cloudflare) and press **Publish** at the address. If the cloud's
+DNS record is still there, Winterflow asks before it replaces it.
 
 ## When something is wrong
 

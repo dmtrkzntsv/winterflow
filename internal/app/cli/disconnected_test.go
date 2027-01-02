@@ -959,13 +959,13 @@ func TestEmptyFileCommand(t *testing.T) {
 		as = "sudo -u " + u.Username + " touch "
 	}
 	dir := t.TempDir() + "/it's here"
-	if got := emptyFileCommand(dir + "/w.sqlite"); !strings.HasSuffix(got, " && "+as+shellWord(dir+"/w.sqlite")) || !strings.Contains(got, shellWord(dir)+" && ") {
+	if got := emptyFileCommand(dir+"/w.sqlite", os.Geteuid()); !strings.HasSuffix(got, " && "+as+shellWord(dir+"/w.sqlite")) || !strings.Contains(got, shellWord(dir)+" && ") {
 		t.Errorf("without the folder: %s", got)
 	}
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if got := emptyFileCommand(dir + "/w.sqlite"); got != as+shellWord(dir+"/w.sqlite") {
+	if got := emptyFileCommand(dir+"/w.sqlite", os.Geteuid()); got != as+shellWord(dir+"/w.sqlite") {
 		t.Errorf("with it: %s", got)
 	}
 }

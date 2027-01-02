@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,6 +17,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"winterflow/internal/domain/model"
 	"winterflow/internal/infra/auth/password"
@@ -56,9 +59,10 @@ var errNoVariables = errors.New(noVariablesText)
 
 // Variables for the tests.
 var (
-	// interruptible is the context that Ctrl-C and a closed terminal end.
+	// interruptible is the context that Ctrl-C and a closed terminal end, and the
+	// end of a program that reads what this one prints.
 	interruptible = func() (context.Context, context.CancelFunc) {
-		return signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+		return signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGPIPE)
 	}
 	// disconnectPoll is how often the running service's files are looked at.
 	disconnectPoll = 200 * time.Millisecond
@@ -138,6 +142,7 @@ type leaving struct {
 	db             string // the database's file, without links
 	serverID       string
 	hadDatabase    bool // when it was copied
+	tried          bool // by the service itself, what it has to write
 	use            dockercompose.CloudUse
 }
 
@@ -183,7 +188,7 @@ func leaveCloud(ctx context.Context, p Program, files []string, yes bool, stdout
 		return unchanged(ctx, err)
 	}
 	fingerprint := consoleInfo(l.cfg).Fingerprint
-	_, running, lockErr := serverstate.Running(l.dataDir())
+	ran := l.mayRun()
 	beforeCommit()
 	if err := ctx.Err(); err != nil {
 		return errUnchanged
@@ -194,10 +199,12 @@ func leaveCloud(ctx context.Context, p Program, files []string, yes bool, stdout
 			return unchanged(ctx, fmt.Errorf("the disconnect can't be written down: %w", err))
 		}
 	}
+	// Once more: it may have been started since, or may have ended for this.
+	ran = l.mayRun() || ran
 	unlock()
 	fmt.Fprintln(stdout, "\nThis server is disconnected from Winterflow cloud.")
 	committed()
-	if !running && lockErr == nil {
+	if !ran {
 		l.sayStart(d.Email)
 		return nil
 	}
@@ -291,6 +298,12 @@ func (s *settings) useLocalDatabase(here string) error {
 
 func (l *leaving) dataDir() string { return l.cfg.GetAgentDataDir() }
 
+// mayRun is false only when it is certain that the service doesn't.
+func (l *leaving) mayRun() bool {
+	_, yes, err := serverstate.Running(l.dataDir())
+	return yes || err != nil
+}
+
 // unitName is the service with the settings s as its unit file says, "" when
 // that isn't known. winterflow-agent's has its own name, except in one that
 // ship put it into together with others.
@@ -304,9 +317,12 @@ func unitName(p Program, s *settings) string {
 		service := filepath.Base(filepath.Dir(own))
 		names = []string{service + "-agent", service}
 	}
-	for _, name := range names {
-		if _, err := os.Stat(filepath.Join(shipRoot, "etc/systemd/system", name+".service")); err == nil {
-			return shellWord(name)
+	// One that is enabled first: another's file may have stayed behind.
+	for _, folder := range []string{"etc/systemd/system/multi-user.target.wants", "etc/systemd/system"} {
+		for _, name := range names {
+			if _, err := os.Lstat(filepath.Join(shipRoot, folder, name+".service")); err == nil {
+				return shellWord(name)
+			}
 		}
 	}
 	return ""
@@ -334,7 +350,10 @@ func (l *leaving) decide(ctx context.Context, ask *asker, yes bool) (*serverstat
 		return nil, err
 	}
 	defer r.close()
-	if err := l.say(ctx, r.db); err != nil {
+	if yes && r.empty {
+		return nil, fmt.Errorf("There is no database at %s. If this server had one, its disk may not be mounted: mount it. If it never had one, %s, which makes it. Then run this again. Without --yes it asks whether to go on", l.cfg.DatabasePath(), l.s.start())
+	}
+	if err := l.say(ctx, r); err != nil {
 		return nil, err
 	}
 	if !yes {
@@ -351,6 +370,15 @@ func (l *leaving) decide(ctx context.Context, ask *asker, yes bool) (*serverstat
 		return nil, err
 	}
 	d := &serverstate.Disconnected{ID: util.GenerateID(), ServerID: l.serverID, Email: a.email, PasswordHash: hash, At: time.Now()}
+	// What the service will read is what has to be tried.
+	raw, err := json.Marshal(d)
+	if err == nil {
+		d = &serverstate.Disconnected{}
+		err = json.Unmarshal(raw, d)
+	}
+	if err != nil {
+		return nil, err
+	}
 	if err := r.convert(ctx, d, a.password); err != nil {
 		return nil, err
 	}
@@ -365,7 +393,29 @@ func (l *leaving) decide(ctx context.Context, ask *asker, yes bool) (*serverstat
 	if l.hadDatabase && !d.HadDatabase {
 		return nil, fmt.Errorf("The database %s is gone since this was started. Check that its disk is mounted and run this again", l.cfg.DatabasePath())
 	}
-	return d, l.check()
+	if !l.hadDatabase && d.HadDatabase {
+		return nil, fmt.Errorf("The database %s is there now, but was not there when this was tried. Run this again, so that it is tried on that database", l.cfg.DatabasePath())
+	}
+	if err := l.check(); err != nil {
+		return nil, err
+	}
+	return d, l.checkFiles()
+}
+
+// checkFiles looks whether the service can do what comes after the copy. When it
+// didn't try that itself, the owners and modes have to say so.
+func (l *leaving) checkFiles() error {
+	if err := tryFiles(l.dataDir(), l.certDir(), l.serverID); err != nil || l.tried {
+		return err
+	}
+	uid, err := serviceUser(l.dataDir(), l.certDir())
+	if err != nil || uid == os.Geteuid() {
+		return err
+	}
+	if err := checkFilesOf(uid, l.dataDir(), l.certDir(), filepath.Dir(l.db)); err != nil {
+		return fmt.Errorf("%s If that is wrong, %s and run this again: then it tries that itself", sentence(err.Error()), l.s.start())
+	}
+	return nil
 }
 
 func (l *leaving) hasDatabase() (bool, error) {
@@ -445,6 +495,7 @@ type rehearsal struct {
 	db        *bootstrap.Database
 	copied    string // the copy, and
 	adoptFrom string // of the local UI's own database, "" without one
+	empty     bool   // there is neither of the two
 }
 
 // rehearse copies the database and opens the copy as the service will.
@@ -476,9 +527,13 @@ func (l *leaving) rehearse(ctx context.Context) (_ *rehearsal, err error) {
 	if r.copied, err = l.copyTo(ctx, r.dir); err != nil {
 		return nil, err
 	}
+	if err := l.checkFiles(); err != nil {
+		return nil, err
+	}
 	if l.hadDatabase, err = l.hasDatabase(); err != nil {
 		return nil, err
 	}
+	r.empty = !l.hadDatabase
 	if console != "" {
 		adopt := filepath.Join(r.dir, "adopt")
 		if err := fsutil.MkdirAll(adopt, 0o700); err != nil {
@@ -486,6 +541,9 @@ func (l *leaving) rehearse(ctx context.Context) (_ *rehearsal, err error) {
 		}
 		if r.adoptFrom, err = localdb.CopyStopped(ctx, console, adopt); err != nil {
 			return nil, l.copyFailed(console, err)
+		}
+		if _, err := os.Stat(r.adoptFrom); err == nil {
+			r.empty = false
 		}
 	}
 	r.db, err = bootstrap.OpenRehearsal(ctx, l.cfg, r.copied, r.adoptFrom, l.serverID)
@@ -583,6 +641,15 @@ func (l *leaving) copyFailed(path string, err error) error {
 	return fmt.Errorf("the database %s can't be copied: %w", path, err)
 }
 
+// request is what the service is asked with.
+func (l *leaving) request() ([]byte, error) {
+	certDir, err := filepath.Abs(l.certDir())
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(copyRequest{Database: l.db, CertDir: certDir, ServerID: l.serverID})
+}
+
 // copyFromService asks the service for a copy and takes it.
 func (l *leaving) copyFromService(ctx context.Context, dir string) (string, error) {
 	request := filepath.Join(l.dataDir(), serverstate.CopyRequestFile)
@@ -599,12 +666,16 @@ func (l *leaving) copyFromService(ctx context.Context, dir string) (string, erro
 		return errors.Join(errs...)
 	}
 	defer func() { _ = clean() }()
+	ask, err := l.request()
+	if err != nil {
+		return "", err
+	}
 	deadline := time.Now().Add(copyWait)
 	for {
 		if err := clean(); err != nil { // what a killed command left
 			return "", err
 		}
-		if err := fsutil.WriteNew(request, nil, 0o600, "."+serverstate.CopyRequestFile+"-*.tmp", ""); err != nil {
+		if err := fsutil.WriteNew(request, ask, 0o600, "."+serverstate.CopyRequestFile+"-*.tmp", l.cfg.GetAgentKeyPath()); err != nil {
 			return "", err
 		}
 		if err := l.answered(ctx, request, deadline); err != nil {
@@ -615,6 +686,7 @@ func (l *leaving) copyFromService(ctx context.Context, dir string) (string, erro
 		case err == nil && !fi.Mode().IsRegular():
 			return "", fmt.Errorf("%s is not a file", copied)
 		case err == nil:
+			l.tried = true
 			return to, os.Rename(copied, to)
 		case !errors.Is(err, fs.ErrNotExist):
 			return "", err
@@ -638,10 +710,14 @@ func (l *leaving) answered(ctx context.Context, request string, deadline time.Ti
 		} else if err != nil {
 			return err
 		}
-		if _, yes, err := serverstate.Running(l.dataDir()); err == nil && !yes {
+		_, yes, runErr := serverstate.Running(l.dataDir())
+		if runErr == nil && !yes {
 			return errors.New("Winterflow ended while it was asked for a copy of its database. Run this again")
 		}
 		if time.Now().After(deadline) {
+			if runErr != nil {
+				return fmt.Errorf("Winterflow did not copy its database in time, and whether it runs can't be told on this file system. If it doesn't, %s and run this again. If it does, it may be an older release than the one installed: %s", l.s.start(), l.restart())
+			}
 			return fmt.Errorf("Winterflow did not copy its database in time. It may still run an older release than the one installed: %s and run this again", l.restart())
 		}
 		if err := pause(ctx); err != nil {
@@ -670,9 +746,9 @@ func readAnswer(path string) (string, error) {
 }
 
 // say tells what stays and what ends. The copy knows what the cloud doesn't.
-func (l *leaving) say(ctx context.Context, db *bootstrap.Database) error {
+func (l *leaving) say(ctx context.Context, r *rehearsal) error {
 	var channels int
-	if err := db.Conn.SQL.QueryRowContext(ctx, `SELECT count(*) FROM notification_channels`).Scan(&channels); err != nil {
+	if err := r.db.Conn.SQL.QueryRowContext(ctx, `SELECT count(*) FROM notification_channels`).Scan(&channels); err != nil {
 		return err
 	}
 	alerts := "- alert notifications, until you add a channel here"
@@ -696,8 +772,11 @@ These end:
 A server with apps can't be connected to the cloud again yet.
 Don't install an older release afterwards: it doesn't know a disconnected server.
 `)
-	if !l.hadDatabase {
+	if r.empty {
 		fmt.Fprintf(w, "There is no database at %s, so there are no charts and no history to keep. If this server had one, its disk may not be mounted: then don't go on.\n", l.cfg.DatabasePath())
+	}
+	if !l.tried {
+		fmt.Fprintf(w, "Winterflow isn't running, so it could not try itself whether it can write to its folders. If its service was changed by hand, %s first and run this again.\n", l.s.start())
 	}
 	if !consoleInfo(l.cfg).Enabled {
 		fmt.Fprintf(w, "%s To sign in to it afterwards, set a port in %s.\n", uiOff, l.s.path)
@@ -757,6 +836,10 @@ func askAccount(ctx context.Context, ask *asker) (account, error) {
 		if err := refused("The address is not a valid email address."); err != nil {
 			return a, err
 		}
+		if strings.ContainsFunc(line, unicode.IsControl) {
+			// On the screen it may look right.
+			fmt.Fprintln(ask.out, "It has a key in it that isn't a character, such as an arrow.")
+		}
 	}
 	for {
 		first, err := ask.secret(ctx, "Password: ")
@@ -765,6 +848,12 @@ func askAccount(ctx context.Context, ask *asker) (account, error) {
 		}
 		if len(first) < model.MinPasswordLen {
 			if err := refused(fmt.Sprintf("The password needs at least %d characters.", model.MinPasswordLen)); err != nil {
+				return a, err
+			}
+			continue
+		}
+		if !utf8.ValidString(first) || strings.ContainsFunc(first, unicode.IsControl) {
+			if err := refused("The password has something in it that can't be typed into a web page, such as an arrow key."); err != nil {
 				return a, err
 			}
 			continue
@@ -837,6 +926,9 @@ func (l *leaving) wait(ctx context.Context, d *serverstate.Disconnected, fingerp
 		} else if down.IsZero() {
 			down = time.Now()
 		} else if time.Since(down) >= comesBack {
+			if done {
+				return fmt.Errorf("This server is a standalone now, but Winterflow isn't running any more. Now %s. You sign in as %s.", l.s.start(), printable(d.Email))
+			}
 			if !ran {
 				l.sayStart(d.Email)
 				return nil
@@ -850,7 +942,11 @@ func (l *leaving) wait(ctx context.Context, d *serverstate.Disconnected, fingerp
 			if away != "" {
 				return fmt.Errorf("This server is disconnected from Winterflow cloud, but it isn't a standalone yet. %s", away)
 			}
-			return fmt.Errorf("This server is disconnected from Winterflow cloud, but it isn't a standalone yet. Winterflow goes on trying by itself, and its log says what holds it up%s. To wait for it again, run this again.", l.logCommand())
+			back := ""
+			if now != nil && !now.Converted {
+				back = " If its database can't be changed, it gives up and stays connected, as it was before."
+			}
+			return fmt.Errorf("This server is disconnected from Winterflow cloud, but it isn't a standalone yet. Winterflow goes on trying by itself, and its log says what holds it up%s.%s To see how it went, or to wait again, run this again.", l.logCommand(), back)
 		}
 		if pause(ctx) != nil {
 			return errors.New("This server is disconnected all the same: only the waiting was ended. Winterflow goes on making it a standalone. To see how that went, run this again.")
@@ -861,12 +957,16 @@ func (l *leaving) wait(ctx context.Context, d *serverstate.Disconnected, fingerp
 // databaseAway says that the service waits for a database that isn't there, ""
 // when it doesn't.
 func (l *leaving) databaseAway(d *serverstate.Disconnected) string {
-	path := l.cfg.DatabasePath()
-	gone, err := localdb.Gone(path)
+	gone, err := localdb.Gone(l.cfg.DatabasePath())
 	if err != nil || !gone || !(&conversion{cfg: l.cfg}).hadDatabase(d) {
 		return ""
 	}
-	return fmt.Sprintf("The database %s is missing, and nothing is made in its place. If it is on another disk, mount it: a running Winterflow then goes on by itself. If it is gone for good, Winterflow's log names the command to go on without it%s.", path, l.logCommand())
+	uid, err := serviceUser(l.dataDir(), l.certDir())
+	if err != nil {
+		return ""
+	}
+	path := finalPath(l.cfg.DatabasePath())
+	return fmt.Sprintf("The database %s is missing, and nothing is made in its place. If it is on another disk, mount it: a running Winterflow then goes on by itself. If it is gone for good, this makes an empty file in its place: %s - and the server then starts without its history.", path, emptyFileCommand(path, uid))
 }
 
 // logCommand shows the service's log, which the installers put into a

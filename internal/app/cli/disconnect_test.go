@@ -592,12 +592,15 @@ func TestDisconnectWithoutACopy(t *testing.T) {
 	l.unchanged(before, code, stdout, stderr, "ended")
 }
 
-// Without a UI the service opens no database, and there is no page to wait for.
+// Without a UI the service opens its database only to record, and there is no page
+// to wait for.
 func TestDisconnectWithoutAUI(t *testing.T) {
 	l := connectedWith(t, map[string]string{"WEB_PORT": "0"})
 	write(t, systemEnvFile, strings.Replace(l.read(systemEnvFile), "WEB_PORT="+l.port, "WEB_PORT=0", 1))
+	log := captureLog(t)
 	l.runs(Winterflow)
-	l.until("the agent", l.reports)
+	// It opens the database a moment after the agent starts.
+	l.until("the database", func() bool { return l.reports() && strings.Contains(log(), "Database connection established") })
 	answering(t, theAccount, false)
 	code, stdout, stderr := disconnecting(Winterflow, "--yes")
 	if code != 0 || !strings.Contains(stdout, "This server is a standalone now.") || !strings.Contains(stdout, "set a port in "+systemEnvFile) || !l.finished() {
@@ -738,8 +741,8 @@ func TestDisconnectWithoutADatabase(t *testing.T) {
 	if err := os.Remove(l.db()); err != nil {
 		t.Fatal(err)
 	}
-	answering(t, theAccount, false)
-	code, stdout, stderr := disconnecting(Winterflow, "--yes")
+	answering(t, "y\n"+theAccount, true)
+	code, stdout, stderr := disconnecting(Winterflow)
 	if code != 0 || !strings.Contains(stdout, "There is no database at "+l.db()) || l.left() == nil || l.left().HadDatabase {
 		t.Errorf("exit code %d, %+v: %s%s", code, l.left(), stdout, stderr)
 	}

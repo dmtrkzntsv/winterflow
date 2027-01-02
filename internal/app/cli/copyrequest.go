@@ -2,7 +2,10 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -23,6 +26,50 @@ var copyLook = 5 * time.Second
 // copyAtMost bounds the copy: whoever asked waits two minutes for it, from
 // before it was noticed.
 const copyAtMost = 110 * time.Second
+
+// copyRequest is what serverstate.CopyRequestFile holds: the server that is to be
+// disconnected, as its settings file describes it now. Nothing in it asks for
+// the copy alone.
+type copyRequest struct {
+	Database string `json:"database"` // all without links
+	CertDir  string `json:"cert_dir"`
+	ServerID string `json:"server_id"`
+}
+
+// readCopyRequest answers nil for an empty one.
+func readCopyRequest(path string) (*copyRequest, error) {
+	f, err := fsutil.OpenRegular(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 64<<10))
+	if err != nil || len(raw) == 0 {
+		return nil, err
+	}
+	r := &copyRequest{}
+	return r, json.Unmarshal(raw, r)
+}
+
+// checkCopyRequest reports why there is no use in a copy of the database d: what
+// was asked for is another one, or this process couldn't do what follows.
+func checkCopyRequest(request, dataDir string, d *bootstrap.Database) error {
+	r, err := readCopyRequest(request)
+	if errors.Is(err, fs.ErrPermission) {
+		// It has the owner that the file about the disconnect would get.
+		return errors.New("Winterflow can't read files with the owner of the server's key, agent.key. Make the user that Winterflow runs as its owner")
+	}
+	if err != nil {
+		return fmt.Errorf("the request for a copy of the database can't be read: %w", err)
+	}
+	if r == nil {
+		return nil
+	}
+	if !samePath(r.Database, d.Path) {
+		return fmt.Errorf("Winterflow runs with the database %s, but its settings file names %s: the settings were changed since it started. Restart Winterflow, if they are right", finalPath(d.Path), r.Database)
+	}
+	return tryFiles(dataDir, r.CertDir, r.ServerID)
+}
 
 // answerCopyRequests copies the database whenever another program asks for it
 // (serverstate.CopyRequestFile in dataDir), until ctx is done. open answers the
@@ -62,6 +109,8 @@ func answerCopyRequest(ctx context.Context, dataDir string, open func() (*bootst
 	reason, copied := "", ""
 	if d, why := open(); d == nil {
 		reason = why
+	} else if err := checkCopyRequest(request, dataDir, d); err != nil {
+		reason = sentence(err.Error())
 	} else if copied, err = rehearsalCopy(ctx, d); err != nil {
 		reason = "The database can't be copied: " + sentence(err.Error())
 	}

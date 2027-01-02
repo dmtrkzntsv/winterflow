@@ -9,11 +9,8 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/user"
 	"path/filepath"
 	"runtime/debug"
-	"strconv"
-	"syscall"
 	"time"
 
 	"winterflow/internal/domain/command"
@@ -183,6 +180,9 @@ func (c *conversion) run(ctx context.Context, take func() error, failed func(why
 			inRow = 0
 		}
 		reason := sentence(err.Error())
+		if at != nil {
+			reason += c.whatToDo(at.step)
+		}
 		if inRow >= giveUpAfter && c.mayGiveUp(ctx) {
 			gerr := c.giveUp(reason)
 			if gerr == nil {
@@ -272,36 +272,12 @@ func (e databaseGone) Error() string { return string(e) }
 // sign in to the real one any more. An empty file there is the user's word that
 // it is gone.
 func (c *conversion) waitForDatabase(d *serverstate.Disconnected) error {
-	path := c.cfg.DatabasePath()
-	gone, err := localdb.Gone(path)
+	gone, err := localdb.Gone(c.cfg.DatabasePath())
 	if err != nil || !gone || !c.hadDatabase(d) {
 		return err
 	}
-	return databaseGone(fmt.Sprintf("The database %s is missing, and this server had one. If it is on another disk, mount it. If it is gone for good, this makes an empty file in its place: %s - and the server then starts without its history.", path, emptyFileCommand(path)))
-}
-
-// emptyFileCommand makes an empty file at path that the user this runs as can
-// write, in a folder it can write too.
-func emptyFileCommand(path string) string {
-	as, dir := "", filepath.Dir(path)
-	if uid := os.Geteuid(); uid != 0 {
-		name := fmt.Sprintf("#%d", uid)
-		if u, err := user.LookupId(strconv.Itoa(uid)); err == nil {
-			name = u.Username
-		}
-		as = shellWord(name)
-	}
-	command := "sudo touch " + shellWord(path)
-	if as != "" {
-		command = "sudo -u " + as + " touch " + shellWord(path)
-	}
-	if syscall.Access(dir, 2) == nil { // W_OK
-		return command
-	}
-	if as == "" {
-		return "sudo mkdir -p " + shellWord(dir) + " && " + command
-	}
-	return "sudo install -d -o " + as + " " + shellWord(dir) + " && " + command
+	path := finalPath(c.cfg.DatabasePath())
+	return databaseGone(fmt.Sprintf("The database %s is missing, and this server had one. If it is on another disk, mount it. If it is gone for good, this makes an empty file in its place: %s - and the server then starts without its history.", path, emptyFileCommand(path, os.Geteuid())))
 }
 
 // try goes through the steps once.
@@ -494,7 +470,7 @@ func (c *conversion) identity(d *serverstate.Disconnected) error {
 func (c *conversion) forgetCloud(d *serverstate.Disconnected) error {
 	dataDir := c.cfg.GetAgentDataDir()
 	if err := recoverykeys.New(dataDir, recoverykeys.Of(d.ServerID)).Clear(); err != nil {
-		return fmt.Errorf("the recovery keys can't be removed: %w", err)
+		return keysInTheWay(dataDir, err)
 	}
 	if err := os.Remove(hubfile.Path(dataDir)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err

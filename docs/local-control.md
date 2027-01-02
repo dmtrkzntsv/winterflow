@@ -17,22 +17,36 @@ In Winterflow cloud: Settings → Server → Recovery keys → **Add key**. The 
 shown once, with the address to open and the fingerprint of the server's
 certificate. Copy or download it before you close the window.
 
-Or on the server itself, also when the cloud is down:
+Or on the server itself, also when the cloud is down. The sign-in page and the
+Recovery keys page show the command for that server, which depends on how
+Winterflow was installed:
+
+| Installed with | Command |
+|---|---|
+| `install-agent.sh` | `sudo winterflow-agent recovery-key` |
+| `install.sh`, then `winterflow connect` | `sudo winterflow recovery-key` |
+| ship | `sudo /opt/<service>/winterflow-agent recovery-key` |
+
+It makes a key and prints it. With `list` after it, it lists the keys, and with
+`delete <id>` it deletes one:
 
 ```sh
-sudo winterflow recovery-key               # make a key and print it
-sudo winterflow recovery-key list
-sudo winterflow recovery-key delete <id>
+sudo winterflow-agent recovery-key list
+sudo winterflow-agent recovery-key delete <id>
 ```
 
-On a server installed with the agent installer the program is called
-`winterflow-agent`, so the command is `sudo winterflow-agent recovery-key`.
+If you wrote the service yourself and its settings are in another file, name
+that file: `recovery-key --env-file <file>`.
 
 - A key signs in **once**. The exception is the server's last key: it goes on
   working until there is another one, so you can't lock yourself out.
 - After signing in, the page says how many keys are left. Make another before
   you need it. A server can have up to 20 unused keys.
-- Deleting a key signs out every browser that signed in with it.
+- Deleting a key signs out every browser that signed in with it. A page that is
+  still open there can show live updates for up to 60 seconds more.
+- Restoring a backup that covers Winterflow's own files brings back the keys as
+  they were then, deleted ones too. Look at the list afterwards and delete them
+  again.
 - A key opens one server only.
 - When you remove a member from your organization, Winterflow offers to delete
   the keys they made.
@@ -44,16 +58,22 @@ server: `https://<server address>:7443`. Anyone who can reach that port sees
 the sign-in page, and nothing more without a key. On a server with a public
 address, use a firewall or `WEB_LISTEN_ADDR` if you don't want that.
 
+This is also so for a server you connected earlier: updating Winterflow to a
+release with the local UI is enough to open port 7443 on all its addresses. To
+limit it, set `WEB_LISTEN_ADDR` to one address, or `WEB_PORT=0` for no local UI,
+before you update.
+
 Your browser warns about the certificate the first time, since the server made
 it itself. Compare the fingerprint the browser shows with the one on the
 Recovery keys page (or the one `recovery-key` prints), and go on only if they
 are the same. It changes about every two years, when the certificate is
 renewed.
 
-These lines in the server's settings file (`/etc/winterflow/winterflow.env`, or
-`/etc/winterflow/agent.env` for the agent installer) change it. Restart the
-service afterwards (`sudo systemctl restart winterflow`, or
-`winterflow-agent`):
+These lines in the server's settings file change it. The file is
+`/etc/winterflow/winterflow.env`, `/etc/winterflow/agent.env` for the agent
+installer, or `/etc/<service>/agent.env` with ship. Restart the service
+afterwards (`sudo systemctl restart winterflow`, `winterflow-agent`, or the
+name of ship's service):
 
 | Line | What it does |
 |---|---|
@@ -76,14 +96,21 @@ it on again.
 | Server settings, charts, recovery keys | MCP |
 | Shared variables: reading only, secrets by name | Changing shared variables, updating Winterflow |
 
-Three kinds of changes are refused there with "Change this in Winterflow
+Two kinds of changes are refused there with "Change this in Winterflow
 cloud.", because the cloud keeps records that would no longer match:
 
 - Apps made from a template: editing, renaming, rolling back, updating and
   deleting. Start, stop, restart, logs, commands and backups work.
 - Apps with an address published through Cloudflare: changing that address,
-  rolling back and deleting. Everything else about them can be edited.
-- Restoring a backup that covers Winterflow's own files on the server.
+  pinning the port behind it to another one, rolling back and deleting.
+  Everything else about them can be edited.
+
+This stays so after you remove the server in the cloud, until you connect it
+again and save the app there.
+
+Restoring a backup that covers Winterflow's own files is refused with "This
+backup covers Winterflow's own files on the server. Restore it in Winterflow
+cloud.", because it would bring back an old configuration of the apps.
 
 What you change locally appears in the cloud by itself, at once or when the
 server is connected again. If the same app was changed on the other side while
@@ -108,7 +135,8 @@ attempts, and have 24 connections at once between them.
 
 After you remove a server in Winterflow cloud, its apps and its local UI go on.
 Within about ten minutes the server stops trying to connect, and its local UI
-says that it was removed.
+says "Winterflow cloud no longer accepts this server". The server can't tell a
+removal from a mistake, so the message names both and what to do in each case.
 
 To connect it again, run the installer with `--reenroll` (the Remove dialog
 shows the command), or `sudo winterflow connect --reenroll`, and restart the

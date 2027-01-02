@@ -19,6 +19,7 @@ import (
 	"winterflow/internal/infra/serverstate"
 	"winterflow/pkg/cert"
 	"winterflow/pkg/config"
+	"winterflow/pkg/guard"
 	"winterflow/pkg/logger"
 )
 
@@ -30,19 +31,48 @@ type Database struct {
 	Damaged bool
 }
 
+// CloseAfter closes the database once ctx is done. The channel it answers is
+// closed after that: until then the file can't be opened again.
+func (d *Database) CloseAfter(ctx context.Context) <-chan struct{} {
+	closed := make(chan struct{})
+	context.AfterFunc(ctx, func() {
+		defer guard.Recover(ctx)
+		defer close(closed)
+		shutdown(d.Conn)
+	})
+	return closed
+}
+
+// Close closes the database and waits until it lets go of the file.
+func (d *Database) Close() { shutdown(d.Conn) }
+
 // openStandaloneDB opens the database of a server that is not connected to
 // Winterflow cloud. One that had an account and is missing now, or lacks it, is
 // an error and never a new one: whoever came first could claim the server. A
 // damaged one is an error too where a copy could take its place, since an older
 // copy may let somebody in who was removed. Without a sound copy it is used as it
 // is, and owner.damage says what is wrong with it.
+//
+// One that was disconnected from the cloud has an owner whether or not that is
+// marked, and only the database that the disconnect gave one is opened.
 func openStandaloneDB(ctx context.Context, log *logger.Logger, cfg *config.ServerConfig) (_ *db.DB, _ *owner, err error) {
-	o := &owner{dir: cmp.Or(cfg.GetHubCertDir(), "."), log: log}
+	disconnect := ""
+	if cfg.IsDisconnected() {
+		d, err := serverstate.ReadDisconnected(cfg.GetAgentDataDir())
+		if err != nil {
+			return nil, nil, fmt.Errorf("what disconnected this server can't be read: %w", err)
+		}
+		if d == nil || !d.Finished {
+			return nil, nil, errors.New("This server's disconnect from Winterflow cloud is not finished.")
+		}
+		disconnect = d.ID
+	}
+	o := &owner{dir: cmp.Or(cfg.GetHubCertDir(), "."), log: log, left: disconnect != ""}
 	mark, err := serverstate.ReadMark(o.dir)
 	if err != nil {
 		return nil, nil, fmt.Errorf("whether it has an owner can't be read: %w", err)
 	}
-	owned := mark != nil && mark.State == serverstate.Owned
+	owned := o.left || mark != nil && mark.State == serverstate.Owned
 	var conn *db.DB
 	if path := cfg.DatabasePath(); path == "" {
 		conn, err = db.Open(log, cfg.GetDbURL())
@@ -82,8 +112,18 @@ func openStandaloneDB(ctx context.Context, log *logger.Logger, cfg *config.Serve
 		return nil, nil, err
 	case n == 0 && owned:
 		return nil, nil, errors.New("The database in DATABASE_URL has no account, but this server had one. Winterflow doesn't go on with it, since anybody could register. Name the right database in DATABASE_URL." + o.startOver(""))
-	case n > 0 && !owned:
+	case n > 0 && (mark == nil || mark.State != serverstate.Owned):
 		o.markOwned()
+	}
+	if disconnect != "" {
+		has, err := localdb.DisconnectOf(ctx, conn.SQL)
+		if err != nil {
+			return nil, nil, err
+		}
+		if has != disconnect {
+			// A copy from before, or another server's.
+			return nil, nil, fmt.Errorf("The database %s is not the one this server got when it was disconnected from Winterflow cloud. Put that one back.%s", cfg.DatabasePath(), restoreHint(ctx, cfg, cfg.DatabasePath()))
+		}
 	}
 	if err = takeAgentsVariables(ctx, conn, cfg, log); err != nil {
 		return nil, nil, fmt.Errorf("the agent's newer shared variables can't be taken: %w", err)
@@ -135,11 +175,17 @@ type owner struct {
 	mu    sync.Mutex // one first account at a time
 	// damage is what is wrong with a database that is used all the same.
 	damage error
+	// left: the server was disconnected from the cloud. Nobody can register on
+	// it, not even without the mark.
+	left bool
 }
 
 // startOver says how to give up the accounts on purpose, and what has to go
 // besides the mark.
 func (o *owner) startOver(also string) string {
+	if o.left {
+		return ""
+	}
 	return fmt.Sprintf(" To start over without it and its accounts, delete %s%s: then whoever opens Winterflow first can register.", filepath.Join(o.dir, serverstate.MarkFile), also)
 }
 

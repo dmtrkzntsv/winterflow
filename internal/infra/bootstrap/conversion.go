@@ -4,16 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"time"
 
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/usecase/sharedvars"
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/backend"
+	"winterflow/internal/infra/db/localdb"
 	"winterflow/internal/infra/db/repository/identity"
 	serverrepo "winterflow/internal/infra/db/repository/server"
 	sharedvarrepo "winterflow/internal/infra/db/repository/sharedvar"
 	userrepo "winterflow/internal/infra/db/repository/user"
+	"winterflow/pkg/config"
 	"winterflow/pkg/logger"
 )
 
@@ -30,6 +33,31 @@ type Conversion struct {
 	// Snapshot is what the cloud last sent the agent, nil for nothing. Another
 	// server's counts as nothing.
 	Snapshot *command.SyncVarsRequest
+}
+
+// OpenToConvert opens the database of a server whose disconnect id isn't
+// finished, and makes it where there is none. As on a connected server a damaged
+// one is replaced by its newest sound copy by itself: nobody can sign in to it
+// yet whom an older copy could bring back.
+func OpenToConvert(ctx context.Context, cfg *config.ServerConfig, serverID, id string, log *logger.Logger) (*Database, error) {
+	path := cfg.DatabasePath()
+	if !cfg.DatabaseNamed() {
+		// Once converted it looks like the one of another standalone.
+		if ours, err := localdb.Converted(ctx, path, id); err != nil {
+			return nil, err
+		} else if !ours {
+			if err := checkOwn(ctx, path); err != nil {
+				return nil, err
+			}
+		}
+	}
+	conn, err := localdb.Open(ctx, path, localdb.Options{
+		Log: log, AdoptFrom: filepath.Join(cfg.GetAgentDataDir(), ConsoleDBFile), ServerID: serverID, AutoRestore: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &Database{Conn: conn, Path: path}, nil
 }
 
 // ConvertDatabase gives a connected server's database an owner, in one

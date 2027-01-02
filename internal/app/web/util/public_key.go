@@ -13,15 +13,15 @@ type CapabilityReader interface {
 	GetCapability(ctx context.Context, serverID, name string) (value string, ok bool, err error)
 }
 
-// ServerPublicKey is a server's agent EC public key (base64 of the
-// uncompressed P-256 point) the browser ECIES-encrypts secrets to. Source
-// order: the persisted public_key capability (published by the agent, both
-// topologies), then the local agent certificate (standalone, where the API
-// shares disk with the agent). Either source may be nil. The local UI of a
-// connected server reads the agent's key itself: its database may be empty and
-// the certificate gone, and the key is what opens the secrets.
+// ServerPublicKey is a server's agent EC public key (base64 of the uncompressed
+// P-256 point) the browser ECIES-encrypts secrets to. Source order: the
+// persisted public_key capability (published by the agent, both topologies),
+// then the local agent certificate (standalone, where the API shares disk with
+// the agent). Either source may be nil. A server that is or was connected reads
+// the agent's key itself: its database may be empty and the certificate gone,
+// and the key is what opens the secrets.
 func ServerPublicKey(ctx context.Context, caps CapabilityReader, cfg *config.ServerConfig, serverID string) (string, error) {
-	if cfg != nil && cfg.IsConnected() {
+	if cfg != nil && cfg.EverConnected() {
 		return crypto.PublicKeyPointFromKeyPath(cfg.GetAgentKeyPath())
 	}
 	if caps != nil {

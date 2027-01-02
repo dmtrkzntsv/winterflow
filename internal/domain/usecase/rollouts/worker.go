@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"winterflow/internal/domain/model"
+	"winterflow/pkg/guard"
 )
 
 // runner is one kind's step logic.
@@ -140,10 +141,10 @@ func (uc *UseCase) pass(ctx context.Context) (waiting bool) {
 func (uc *UseCase) drive(parent context.Context, id string) (waiting bool) {
 	ctx, cancel := context.WithCancel(parent)
 	renewing := make(chan struct{})
-	go func() {
+	guard.Go(ctx, func() {
 		defer close(renewing)
 		uc.keepLease(ctx, cancel, id)
-	}()
+	})
 	defer func() {
 		cancel()
 		<-renewing
@@ -301,7 +302,7 @@ func (uc *UseCase) runStep(ctx context.Context, k runner, r model.Rollout, p pic
 	}
 	sctx, cancel := context.WithCancel(ctx)
 	watched := make(chan bool, 1)
-	go func() {
+	guard.Go(ctx, func() {
 		t := time.NewTicker(uc.t.Renew)
 		defer t.Stop()
 		for {
@@ -317,7 +318,7 @@ func (uc *UseCase) runStep(ctx context.Context, k runner, r model.Rollout, p pic
 				return
 			}
 		}
-	}()
+	})
 	res := k.run(sctx, r, p)
 	cancel()
 	if left := <-watched; left && res.outcome == stepFailed {

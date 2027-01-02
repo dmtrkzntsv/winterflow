@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -119,7 +120,8 @@ func serve(p Program, args []string, stderr io.Writer) int {
 		log.Warn("The disk of the data folder has no locks, so nothing notices when this server is started twice, or connected while it runs.", "data_dir", dataDir, "error", lockErr)
 		lockErr = nil
 	}
-	if cfg.IsConnected() {
+	if cfg.EverConnected() {
+		// Without the lock only the UI waits, not the agent.
 		var lock func() (func(), error)
 		if lockErr != nil {
 			lock = func() (func(), error) {
@@ -129,6 +131,10 @@ func serve(p Program, args []string, stderr io.Writer) int {
 				}
 				return release, err
 			}
+		}
+		if cfg.IsDisconnected() {
+			cfg.SetRestoreCommand(restoreCommand(p, *envFile, loaded, given))
+			return runDisconnected(ctx, cfg, lock, log)
 		}
 		return runConnected(ctx, cfg, recoveryCommand(p, *envFile, loaded, given), lock, log)
 	}
@@ -291,8 +297,15 @@ func closeDatabase(deps *bootstrap.Deps, log *logger.Logger) {
 // the exit code once ctx is done, and not before: without the cloud, for
 // however long, the apps, the backups and the local UI go on. makeKey is the
 // command that makes a recovery key, which the UI shows, and lock what it has
-// to take before it opens the database, if anything.
+// to take before it opens the database, if anything. Once the server was
+// disconnected it ends with an error code, so that it is started again as what
+// it is now.
 func runConnected(ctx context.Context, cfg *config.ServerConfig, makeKey string, lock func() (func(), error), log *logger.Logger) int {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	var left atomic.Bool
+	go watchDisconnect(ctx, cfg.GetAgentDataDir(), func() { left.Store(true); stop() }, log)
+
 	// Without an id there is no certificate either, and without a certificate
 	// the agent doesn't connect and says why.
 	agentID := appagent.ConnectedServerID(cfg)
@@ -357,7 +370,10 @@ func runConnected(ctx context.Context, cfg *config.ServerConfig, makeKey string,
 	}()
 
 	log.Info("Agent is running", "agent_id", agentID)
-	return waitForAgent(ctx, ended, agent.Stop, log)
+	if code := waitForAgent(ctx, ended, agent.Stop, log); !left.Load() {
+		return code
+	}
+	return 1
 }
 
 // announceGap is the least time between two announces that new streams cause: a
@@ -397,14 +413,20 @@ func spaced(ctx context.Context, gap time.Duration, f func()) func() {
 	}
 }
 
+// newRuntime is a variable for the tests, which count the agents.
+var newRuntime = agentruntime.New
+
 // newConnected is the agent's runtime and the local UI beside it. The events go
-// to cloud and to the UI, neither of which can hold up the other or the agent.
+// to cloud, unless it is nil, and to the UI, neither of which can hold up the
+// other or the agent.
 func newConnected(ctx context.Context, cfg *config.ServerConfig, cloud appagent.EventSink, log *logger.Logger) (*agentruntime.Runtime, *console) {
 	var ui *console
-	events := appagent.NewFanout(log, cloud, func(kind bus.EventKind, payload []byte) error {
-		return ui.event(kind, payload)
-	})
-	rt := agentruntime.New(ctx, cfg, events.Send, log)
+	sinks := []appagent.EventSink{func(kind bus.EventKind, payload []byte) error { return ui.event(kind, payload) }}
+	if cloud != nil {
+		sinks = append([]appagent.EventSink{cloud}, sinks...)
+	}
+	events := appagent.NewFanout(log, sinks...)
+	rt := newRuntime(ctx, cfg, events.Send, log)
 	ui = newConsole(cfg, rt, log)
 	// Only now, as it uses ui. What was sent before waits in the queues.
 	go events.Run(ctx)

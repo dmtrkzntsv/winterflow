@@ -22,6 +22,7 @@ import (
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/usecase/sharedvars"
 	"winterflow/internal/infra/bootstrap"
+	"winterflow/internal/infra/serverstate"
 	"winterflow/internal/infra/transport/bus"
 	"winterflow/internal/infra/transport/grpc/proto"
 	membus "winterflow/internal/infra/transport/mem/bus"
@@ -40,7 +41,6 @@ const (
 	// fileSection is where the settings pages show what the environment does.
 	fileSection = "file"
 
-	consoleRetry    = 5 * time.Second
 	consoleRetryMax = 10 * time.Minute
 	// consoleSteady is how long the UI has to run before a failure is tried
 	// again quickly, and consoleBugSteady the same for a panic: longer than
@@ -53,11 +53,16 @@ const (
 	consoleClose = 3 * time.Second
 )
 
+// consoleRetry is the first pause before a UI that isn't running is tried again.
+// A variable for the tests.
+var consoleRetry = 5 * time.Second
+
 // console is the local UI of a server connected to Winterflow cloud, beside its
-// agent. Nothing that goes wrong with it ends the agent: it is a problem on the
-// board and is tried again. The API stays when only its listener broke. After a
-// panic it goes as a whole, since what was half done stays so, and the next
-// attempt makes a new one. The commands it sent to the agent go on.
+// agent, or the UI of one that left the cloud, which is a standalone's. Nothing
+// that goes wrong with it ends the agent: it is a problem on the board and is
+// tried again. The API stays when only its listener broke. After a panic it
+// goes as a whole, since what was half done stays so, and the next attempt
+// makes a new one. The commands it sent to the agent go on.
 //
 // The API records the server's history, so it runs before there is a
 // certificate or a port, and with WEB_PORT=0, which leaves out only those.
@@ -75,6 +80,8 @@ type console struct {
 	// it answers; nil when that is known. Without it the database stays closed.
 	lock    func() (release func(), err error)
 	release func() // what lock answered, or nil
+	// before runs first, and the UI only when it answers true; nil for nothing.
+	before func(ctx context.Context) bool
 	// closing is closed once the database of an API that was dropped is.
 	closing <-chan struct{}
 
@@ -95,6 +102,8 @@ type consoleAPI struct {
 	bus    bus.Bus // its own: the next API gets a new one
 	// serverID is this server's id in the API's database.
 	serverID string
+	// closed is closed once the database is, after ctx's end.
+	closed <-chan struct{}
 }
 
 func newConsole(cfg *config.ServerConfig, rt *agentruntime.Runtime, log *logger.Logger) *console {
@@ -204,22 +213,31 @@ func (c *console) run(ctx context.Context) {
 			c.release()
 		}
 	}()
+	if c.before != nil && !c.before(ctx) {
+		return
+	}
 	wait := c.retry
+	var logged time.Time
 	for {
 		started := time.Now()
 		err := c.attempt(ctx)
 		if ctx.Err() != nil {
 			return
 		}
-		c.mu.Lock()
-		c.failed = err.Error()
-		c.mu.Unlock()
+		c.fail(err.Error())
 		// The text stays the same between attempts, so it is logged once.
 		c.rt.Board.Set(consoleSource, command.Problem{
 			ID: problemConsole, Section: fileSection, Severity: command.SeverityError, Message: err.Error(),
 		})
 		if errors.Is(err, errConsoleBug) {
 			c.drop(err)
+		}
+		if c.cfg.IsDisconnected() && time.Since(logged) >= refusalEvery {
+			// Without the cloud only the log says it.
+			if !logged.IsZero() {
+				c.log.Error(err.Error())
+			}
+			logged = time.Now()
 		}
 		if steady(time.Since(started), err) {
 			wait = c.retry
@@ -236,6 +254,13 @@ func (c *console) run(ctx context.Context) {
 		}
 		wait = min(wait*2, c.retryMax)
 	}
+}
+
+// fail notes why there is no API.
+func (c *console) fail(why string) {
+	c.mu.Lock()
+	c.failed = why
+	c.mu.Unlock()
 }
 
 // database is the server's database, or why it is not open.
@@ -256,7 +281,7 @@ func (c *console) drop(cause error) {
 	}
 	c.api.cancel(cause)
 	_ = c.api.srv.Close()
-	c.closing = c.api.deps.Console.Closed
+	c.closing = c.api.closed
 	select {
 	case <-c.closing:
 	case <-time.After(consoleClose):
@@ -275,7 +300,10 @@ func (c *console) attempt(ctx context.Context) (err error) {
 			err = errConsoleBug
 		}
 	}()
-	serverID := appagent.ConnectedServerID(c.cfg)
+	serverID, err := c.serverID()
+	if err != nil {
+		return err
+	}
 	if serverID == "" {
 		return errors.New("The local UI isn't running: this server's id is missing from its settings, from its certificate and from hub.json in the agent's data folder. Connect the server to Winterflow cloud again.")
 	}
@@ -303,6 +331,32 @@ func (c *console) attempt(ctx context.Context) (err error) {
 	return c.serve(ctx, ln)
 }
 
+// serverID is this server's id, "" when it isn't known.
+func (c *console) serverID() (string, error) {
+	if !c.cfg.IsDisconnected() {
+		return appagent.ConnectedServerID(c.cfg), nil
+	}
+	// Not AGENT_ID, which may be another one's now.
+	d, err := serverstate.ReadDisconnected(c.cfg.GetAgentDataDir())
+	if err != nil || d == nil {
+		return "", fmt.Errorf("The local UI isn't running: %s can't be read: %v", serverstate.DisconnectedFile, err)
+	}
+	return d.ServerID, nil
+}
+
+// take makes sure that no other process runs this server.
+func (c *console) take() error {
+	if c.lock == nil {
+		return nil
+	}
+	release, err := c.lock()
+	if err != nil {
+		return fmt.Errorf("whether another Winterflow uses its database can't be checked: %w", err)
+	}
+	c.lock, c.release = nil, release
+	return nil
+}
+
 // open wires the API with the server's database, once nobody else has it.
 func (c *console) open(ctx context.Context, serverID string) error {
 	what := "The local UI isn't running"
@@ -317,12 +371,8 @@ func (c *console) open(ctx context.Context, serverID string) error {
 			return fmt.Errorf("%s: its database is still being closed after an error in Winterflow. It is tried again by itself.", what)
 		}
 	}
-	if c.lock != nil {
-		release, err := c.lock()
-		if err != nil {
-			return fmt.Errorf("%s: whether another Winterflow uses its database can't be checked: %s", what, sentence(err.Error()))
-		}
-		c.lock, c.release = nil, release
+	if err := c.take(); err != nil {
+		return fmt.Errorf("%s: %s", what, sentence(err.Error()))
 	}
 	err := c.wire(ctx, serverID)
 	if err != nil && !errors.Is(err, errConsoleBug) {
@@ -404,7 +454,10 @@ func (c *console) listenFailure(err error) string {
 // agent can do and how everything is. Its subscriptions are there by then, and
 // the features come first: without them it would take the agent for an old one.
 func (c *console) wire(ctx context.Context, serverID string) (err error) {
-	agent := onAgent{ctx: ctx, agent: appagent.NewLocalRunner(c.agent)}
+	agent := onAgent{ctx: ctx, agent: c.agent}
+	if !c.cfg.IsDisconnected() {
+		agent.agent = appagent.NewLocalRunner(c.agent)
+	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	ctx = guard.With(ctx, func(p any, stack []byte) {
 		c.bug(p, stack)
@@ -423,25 +476,38 @@ func (c *console) wire(ctx context.Context, serverID string) (err error) {
 	if err := appagent.NewInProcessBridge(b, c.cfg, agent, c.log).Start(ctx); err != nil {
 		return err
 	}
-	deps, err := bootstrap.BootstrapConsole(ctx, bus.Bus(b), bootstrap.ConsoleInput{
-		Cfg: c.cfg, ServerID: serverID, Keys: c.rt.RecoveryKeys, CloudState: c.cloud, SameConnection: c.rt.SameConnection, Log: c.log, Command: c.command,
-		Vars: func() (sharedvars.Snapshot, error) {
-			in, err := c.rt.Orchestrator.SharedSnapshot()
-			return sharedvars.SnapshotOf(serverID, in), err
-		},
-	})
-	if err != nil {
-		return err
+	api := &consoleAPI{ctx: ctx, cancel: cancel, bus: b, serverID: serverID}
+	if c.cfg.IsDisconnected() {
+		if api.deps, err = bootstrap.BootstrapLocal(ctx, c.rt, b, c.cfg, c.log); err != nil {
+			return err
+		}
+		api.closed = api.deps.Database.CloseAfter(ctx)
+		api.srv = web.NewDisconnectedServer(ctx, api.deps)
+	} else {
+		api.deps, err = bootstrap.BootstrapConsole(ctx, bus.Bus(b), bootstrap.ConsoleInput{
+			Cfg: c.cfg, ServerID: serverID, Keys: c.rt.RecoveryKeys, CloudState: c.cloud, SameConnection: c.rt.SameConnection, Log: c.log, Command: c.command,
+			Vars: func() (sharedvars.Snapshot, error) {
+				in, err := c.rt.Orchestrator.SharedSnapshot()
+				return sharedvars.SnapshotOf(serverID, in), err
+			},
+		})
+		if err != nil {
+			return err
+		}
+		api.closed = api.deps.Console.Closed
+		api.srv = web.NewConsoleServer(ctx, api.deps)
 	}
-	srv := web.NewConsoleServer(ctx, deps)
 	if err := bootstrap.PublishCapabilities(ctx, b, c.cfg, serverID, c.rt); err != nil {
 		return err
 	}
 	done = true
 	c.mu.Lock()
-	c.api = &consoleAPI{ctx: ctx, cancel: cancel, deps: deps, srv: srv, bus: b, serverID: serverID}
+	c.api = api
 	c.mu.Unlock()
 	c.rt.Announce()
+	if c.cfg.IsDisconnected() {
+		bootstrap.StartLocal(ctx, api.deps)
+	}
 	return nil
 }
 

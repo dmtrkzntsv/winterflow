@@ -11,6 +11,7 @@ import (
 	"winterflow/internal/domain/usecase/rollouts"
 	"winterflow/internal/domain/usecase/templates"
 	cf "winterflow/internal/infra/cloudflare"
+	"winterflow/pkg/guard"
 	"winterflow/pkg/logger"
 )
 
@@ -20,7 +21,7 @@ import (
 // after the response subscriber WireCore starts), because the first pass may
 // resume an expired-lease rollout and dispatch immediately.
 func StartRollouts(ctx context.Context, d *Deps) {
-	go d.Rollouts.Run(ctx)
+	guard.Go(ctx, func() { d.Rollouts.Run(ctx) })
 }
 
 // CoreOption adjusts WireCore.

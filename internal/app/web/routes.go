@@ -127,7 +127,7 @@ func APIRoutes() []api.Route {
 // to it, so every handler MUST receive the same instance from d.
 func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 	var afterSignIn func(context.Context, string)
-	if d.Cfg != nil && d.Cfg.IsStandalone() && !d.Cfg.IsConnected() {
+	if d.Cfg != nil && d.Cfg.IsStandalone() && !d.Cfg.EverConnected() {
 		// The embedded agent self-registered at boot with a pairing code but
 		// belongs to no org: claim it into the signing-in user's org, so the
 		// server "just appears".

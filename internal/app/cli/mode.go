@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 
+	"winterflow/internal/infra/serverstate"
 	grpcagent "winterflow/internal/infra/transport/grpc/agent"
 	"winterflow/pkg/config"
 	"winterflow/pkg/fsutil"
@@ -122,14 +123,28 @@ func hasHubFile(dataDir string) (bool, error) {
 	return true, f.Close()
 }
 
+// disconnected reports whether this server left Winterflow cloud. It goes before
+// everything that says it is connected, the program included: none of that is
+// changed by a disconnect. So without the file, as when the data disk is missing,
+// the server is the connected one it was, which nobody can claim. An error says
+// that it may be either.
+func disconnected(cfg *config.ServerConfig) (bool, error) {
+	d, err := serverstate.ReadDisconnected(cfg.GetAgentDataDir())
+	return d != nil, err
+}
+
 // newConfig is the configuration to serve with. Call it after loadEnv.
 func newConfig(p Program) (*config.ServerConfig, error) {
 	mode := "standalone"
-	isConnected, err := connected(p, config.NewServerConfig(mode))
+	isDisconnected, err := disconnected(config.NewServerConfig(mode))
 	if err != nil {
 		return nil, err
 	}
-	if isConnected {
+	if isDisconnected {
+		mode = "disconnected"
+	} else if isConnected, err := connected(p, config.NewServerConfig(mode)); err != nil {
+		return nil, err
+	} else if isConnected {
 		mode = "connected"
 	}
 	cfg := config.NewServerConfig(mode)

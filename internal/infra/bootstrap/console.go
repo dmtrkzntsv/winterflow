@@ -26,7 +26,6 @@ import (
 	"winterflow/pkg/cert"
 	"winterflow/pkg/config"
 	"winterflow/pkg/fsutil"
-	"winterflow/pkg/guard"
 	"winterflow/pkg/logger"
 	"winterflow/pkg/util"
 )
@@ -118,13 +117,8 @@ func BootstrapConsole(ctx context.Context, b bus.Bus, in ConsoleInput) (*Deps, e
 		_ = conn.Shutdown()
 		return nil, err
 	}
-	closed := make(chan struct{})
-	context.AfterFunc(ctx, func() {
-		defer guard.Recover(ctx)
-		defer close(closed)
-		cancel()
-		shutdown(conn)
-	})
+	closed := database.CloseAfter(ctx)
+	context.AfterFunc(ctx, cancel)
 	sessions := &KeySessions{tokens: deps.Authn, keys: in.Keys, userID: userID, log: in.Log}
 	startHourlyMaintenance(ctx, in.Log, hourlyJob{name: "recovery keys: forget those whose sessions ended", run: sessions.Forget})
 	startDailyCopy(ctx, in.Cfg, database, in.Log)

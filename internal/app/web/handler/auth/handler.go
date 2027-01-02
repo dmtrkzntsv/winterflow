@@ -1,11 +1,11 @@
 // Package auth serves sign-in and registration: POST login, logout and
-// register, GET state. Registration is the only way accounts self-create;
-// login is verify-only. A login or a registration hands the browser a
-// session cookie (middleware/authn); logout revokes that session. Policy: a fresh instance (zero users) always accepts the
-// first registration (the "claim step" — owner of a new org); afterwards
-// standalone is closed (single-org: admins provision accounts at
-// /org/members) and distributed follows REGISTRATION_ENABLED (own org per
-// registrant).
+// register, GET state. Registration is the only way accounts self-create; login
+// is verify-only. A login or a registration hands the browser a session cookie
+// (middleware/authn); logout revokes that session. Policy: a fresh instance
+// (zero users) always accepts the first registration (the "claim step" — owner
+// of a new org); afterwards standalone is closed (single-org: admins provision
+// accounts at /org/members) and distributed follows REGISTRATION_ENABLED (own
+// org per registrant).
 package auth
 
 import (
@@ -114,10 +114,11 @@ func (h *Handler) signIn(w http.ResponseWriter, r *http.Request, userID string) 
 }
 
 // registrationOpen is the single policy point: claim step always open;
-// otherwise standalone closed, distributed per the toggle. A connected
-// server already has an owner, so it is closed with no users too.
+// otherwise standalone closed, distributed per the toggle. A server that is or
+// was connected to Winterflow cloud already has an owner, so it is closed with
+// no users too.
 func (h *Handler) registrationOpen(ctx context.Context) (open, fresh bool, err error) {
-	if h.cfg.IsConnected() {
+	if h.cfg.EverConnected() {
 		return false, false, nil
 	}
 	n, err := h.users.CountUsers(ctx)

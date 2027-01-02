@@ -46,6 +46,11 @@ func enrollAgent(args []string, stdout, stderr io.Writer) int {
 		return enroll.ExitError
 	}
 	defer release()
+	// Before its certificate is looked at, which is a standalone's.
+	if err := checkNotLeft(cmd.DataDir); err != nil {
+		fmt.Fprintln(stderr, err)
+		return enroll.ExitError
+	}
 	if own, _ := cert.SelfSigned(filepath.Join(cmd.CertDir, cert.AgentCertFile)); own { // an agent's comes from the control plane
 		fmt.Fprintf(stderr, "%s has the certificate of a standalone Winterflow. Connect that server with: winterflow connect\n", cmd.CertDir)
 		return enroll.ExitError
@@ -309,6 +314,9 @@ func (s *settings) prepare(cmd *enroll.Command, stderr io.Writer) (release func(
 		}
 		*folder.given = values[folder.setting]
 	}
+	if err := checkNotLeft(cmd.DataDir); err != nil {
+		return release, err
+	}
 	elsewhere := os.Getenv(databaseName)
 	s.apply(values)
 	if s.env[databaseName] == "" {
@@ -380,6 +388,11 @@ func (s *settings) prepare(cmd *enroll.Command, stderr io.Writer) (release func(
 	if err != nil {
 		return release, err
 	}
+	// It may have been disconnected until now.
+	if err := checkNotLeft(cmd.DataDir); err != nil {
+		held()
+		return release, err
+	}
 	return held, nil
 }
 
@@ -409,7 +422,22 @@ func (s *settings) checkUnused() error {
 		return fmt.Errorf("Whether this server is already in use can't be checked: %w.%s", err, sudoHint(err))
 	}
 	if used {
-		return errors.New("Connecting a server that is already in use is not available yet.")
+		return errInUse
+	}
+	return nil
+}
+
+var errInUse = errors.New("Connecting a server that is already in use is not available yet.")
+
+// checkNotLeft refuses a server that left Winterflow cloud: it is a standalone
+// with an owner, although its settings still say that it is connected.
+func checkNotLeft(dataDir string) error {
+	d, err := serverstate.ReadDisconnected(dataDir)
+	if err != nil {
+		return fmt.Errorf("Whether this server was disconnected from Winterflow cloud can't be checked: %w.%s", err, sudoHint(err))
+	}
+	if d != nil {
+		return errInUse
 	}
 	return nil
 }

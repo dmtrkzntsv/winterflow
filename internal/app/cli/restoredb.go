@@ -88,13 +88,28 @@ func standaloneConfig(p Program, files []string) (*settings, *config.ServerConfi
 		return nil, nil, err
 	}
 	p.Connected = p.Connected || samePath(file, agentEnvFile)
+	mode := "standalone"
+	d, err := serverstate.ReadDisconnected(config.NewServerConfig(mode).GetAgentDataDir())
+	switch {
+	case err != nil:
+		return nil, nil, fmt.Errorf("Whether this server was disconnected from Winterflow cloud can't be checked: %w", err)
+	case d != nil && !d.Finished:
+		return nil, nil, fmt.Errorf("This server was disconnected from Winterflow cloud, and its database isn't a standalone's yet. Nothing was changed: %s, and it restores a damaged database by itself until that is done.", s.start())
+	case d != nil:
+		mode = "disconnected"
+	}
 	switch isConnected, err := connected(p, config.NewServerConfig("standalone")); {
 	case err != nil:
 		return nil, nil, fmt.Errorf("Whether this server is connected to Winterflow cloud can't be checked: %w", err)
-	case isConnected:
+	case isConnected && d == nil:
 		return nil, nil, fmt.Errorf("This server is connected to Winterflow cloud (settings: %s). It restores a damaged database by itself when it starts.", file)
 	}
 	value := s.env[databaseName]
+	if d != nil && !strings.HasPrefix(value, sqlite.Scheme) {
+		// It kept what a connected server has without one.
+		_ = os.Unsetenv(databaseName)
+		value = config.NewServerConfig(mode).GetDbURL()
+	}
 	if strings.Contains(value, "://") && !strings.HasPrefix(value, sqlite.Scheme) {
 		return nil, nil, fmt.Errorf("DATABASE_URL in %s names a Postgres database, which Winterflow makes no copies of. Restore it from a backup of your own.", s.path)
 	}
@@ -108,7 +123,7 @@ func standaloneConfig(p Program, files []string) (*settings, *config.ServerConfi
 		return nil, nil, err
 	}
 	_ = os.Setenv(databaseName, url)
-	cfg := config.NewServerConfig("standalone")
+	cfg := config.NewServerConfig(mode)
 	if cfg.DatabasePath() == "" {
 		return nil, nil, fmt.Errorf("DATABASE_URL in %s names no file.", s.path)
 	}
@@ -138,6 +153,14 @@ func restoreFromCopy(ctx context.Context, s *settings, cfg *config.ServerConfig,
 	if serverID == "" && mark != nil {
 		serverID = mark.ServerID
 	}
+	// The id on a disconnected server comes from its file.
+	left, err := serverstate.ReadDisconnected(cfg.GetAgentDataDir())
+	if err != nil {
+		return err
+	}
+	if left != nil {
+		serverID = left.ServerID
+	}
 	// One that was decided has its answer, also when this run would get another.
 	if done, err := localdb.Finish(path); err != nil {
 		return notFinished(path, err)
@@ -155,6 +178,13 @@ func restoreFromCopy(ctx context.Context, s *settings, cfg *config.ServerConfig,
 	defer cancel()
 	var no error
 	accept := func(c localdb.CopyInfo, conn *sql.DB) error {
+		if left != nil {
+			if id, err := localdb.DisconnectOf(ctx, conn); err != nil {
+				return err
+			} else if id != left.ID {
+				return errors.New("it is from before this server was disconnected from Winterflow cloud, so its owner's password isn't in it")
+			}
+		}
 		accounts, err := localdb.Accounts(ctx, conn)
 		if err != nil {
 			return err

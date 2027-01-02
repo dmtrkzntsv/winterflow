@@ -7,7 +7,9 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
@@ -293,5 +295,86 @@ func TestEnsureAgentIdentityWithAPKCS8Key(t *testing.T) {
 	}
 	if id, ok := AgentIdentityID(dir); !ok || id != "srv-1" {
 		t.Errorf("identity %q, %v", id, ok)
+	}
+}
+
+// signedElsewhere puts a certificate for dir's key there that another one signed,
+// as an enrollment does.
+func signedElsewhere(t *testing.T, dir, serverID string) {
+	t.Helper()
+	key, err := loadECPrivateKey(filepath.Join(dir, AgentKeyFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	now := time.Now()
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: serverID}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour)}
+	issuer := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "Winterflow CA"}, NotBefore: tmpl.NotBefore, NotAfter: tmpl.NotAfter, IsCA: true, BasicConstraintsValid: true}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, issuer, &key.PublicKey, ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, AgentCertFile), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRenewAgentIdentity(t *testing.T) {
+	dir := t.TempDir()
+	if _, _, err := EnsureAgentIdentity(dir, "srv-1"); err != nil {
+		t.Fatal(err)
+	}
+	signedElsewhere(t, dir, "srv-1")
+	keyPath, certPath := filepath.Join(dir, AgentKeyFile), filepath.Join(dir, AgentCertFile)
+	before, _ := os.Stat(keyPath)
+	if self, err := SelfSigned(certPath); self || err != nil {
+		t.Fatalf("self-signed %v, %v", self, err)
+	}
+	if err := RenewAgentIdentity(dir, "srv-1"); err != nil {
+		t.Fatal(err)
+	}
+	if self, err := SelfSigned(certPath); !self || err != nil {
+		t.Errorf("self-signed %v, %v", self, err)
+	}
+	if id, ok := AgentIdentityID(dir); !ok || id != "srv-1" {
+		t.Errorf("identity %q, %v", id, ok)
+	}
+	if after, _ := os.Stat(keyPath); !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
+		t.Error("agent.key was written")
+	}
+	first := readFile(t, certPath)
+	if err := RenewAgentIdentity(dir, "srv-1"); err != nil || !bytes.Equal(first, readFile(t, certPath)) {
+		t.Errorf("repeating it made another one (%v)", err)
+	}
+	// One that is missing or damaged is made.
+	_ = os.Remove(certPath)
+	if err := RenewAgentIdentity(dir, "srv-1"); err != nil {
+		t.Error(err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 2 {
+		t.Errorf("left behind: %v", entries)
+	}
+}
+
+func TestRenewAgentIdentityNeedsTheKey(t *testing.T) {
+	for name, key := range map[string][]byte{"none": nil, "garbage": []byte("junk")} {
+		dir := t.TempDir()
+		if key != nil {
+			if err := os.WriteFile(filepath.Join(dir, AgentKeyFile), key, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := RenewAgentIdentity(dir, "srv-1"); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+		if raw, _ := os.ReadFile(filepath.Join(dir, AgentKeyFile)); !bytes.Equal(raw, key) {
+			t.Errorf("%s: agent.key was written", name)
+		}
+		if _, err := os.Stat(filepath.Join(dir, AgentCertFile)); err == nil {
+			t.Errorf("%s: a certificate was made", name)
+		}
+	}
+	if err := RenewAgentIdentity(t.TempDir(), " "); err == nil {
+		t.Error("no id: no error")
 	}
 }

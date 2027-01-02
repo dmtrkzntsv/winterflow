@@ -9,6 +9,7 @@ import (
 	alertrepo "winterflow/internal/infra/db/repository/alert"
 	"winterflow/internal/infra/notify"
 	"winterflow/pkg/config"
+	"winterflow/pkg/guard"
 	"winterflow/pkg/logger"
 	"winterflow/pkg/secretbox"
 )
@@ -46,6 +47,8 @@ func wireAlerts(ctx context.Context, repo *alertrepo.Repo, history alerting.Hist
 		legacyKeyWarning.Do(func() {
 			log.Warn(config.LegacyEncryptionKeyEnv + " is deprecated; rename it to " + config.EncryptionKeyEnv)
 		})
+	case key.Problem != "":
+		log.Error(key.Problem + " Until then notification channels and Cloudflare don't work.")
 	case key.LegacyIgnored:
 		legacyKeyWarning.Do(func() {
 			log.Warn(config.LegacyEncryptionKeyEnv + " is ignored: " + config.EncryptionKeyEnv +
@@ -63,7 +66,7 @@ func wireAlerts(ctx context.Context, repo *alertrepo.Repo, history alerting.Hist
 		opener = box
 	}
 	notifier := alerting.NewNotifier(repo, notify.NewShoutrrr(alerting.SendTimeout, cfg.AllowsPrivateAlertTargets()), opener, log)
-	go notifier.Run(ctx)
+	guard.Go(ctx, func() { notifier.Run(ctx) })
 
 	evaluator := alerting.NewEvaluator(alerting.Config{
 		Store:     repo,
@@ -81,7 +84,7 @@ func wireAlerts(ctx context.Context, repo *alertrepo.Repo, history alerting.Hist
 	}
 	cancel()
 
-	go runAlertMaintenance(ctx, repo, alertMaintenanceInterval, log)
+	guard.Go(ctx, func() { runAlertMaintenance(ctx, repo, alertMaintenanceInterval, log) })
 	return alerts{evaluator: evaluator, notifier: notifier, box: box}
 }
 

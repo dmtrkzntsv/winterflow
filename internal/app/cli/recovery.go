@@ -165,6 +165,11 @@ func recoveryConfig(p Program, files []string) (*config.ServerConfig, error) {
 	cfg := config.NewServerConfig("connected")
 	// An agent's file is a connected server's, also when this is winterflow.
 	p.Connected = p.Connected || samePath(file, agentEnvFile)
+	if left, err := disconnected(cfg); err != nil {
+		return nil, fmt.Errorf("Whether this server was disconnected from Winterflow cloud can't be checked: %w", err)
+	} else if left {
+		return nil, fmt.Errorf("This server was disconnected from Winterflow cloud (settings: %s), so it has no recovery keys. Sign in to it with your password.", file)
+	}
 	switch isConnected, err := connected(p, cfg); {
 	case err != nil:
 		return nil, fmt.Errorf("Whether this server is connected to Winterflow cloud can't be checked: %w", err)

@@ -6,6 +6,10 @@ set -uo pipefail
 
 INSTALL_SH="$(cd "$(dirname "$0")" && pwd)/install.sh"
 FAILURES=0
+# No test sees or changes the accounts of this machine.
+. "$(dirname "$0")/fake_users.sh"
+# shellcheck source=scripts/fake_certs.sh
+. "$(dirname "$0")/fake_certs.sh"
 
 pass() { printf 'ok   %s\n' "$1"; }
 fail() { printf 'FAIL %s\n     %s\n' "$1" "$2"; FAILURES=$((FAILURES + 1)); }
@@ -18,6 +22,11 @@ assert_contains() {
 assert_not_contains() {
     if grep -qF -- "$3" <<<"$2"; then fail "$1" "unexpected: $3"; else pass "$1"; fi
 }
+
+# A dry run reads the installed server: an empty root, not this machine's.
+empty="$(mktemp -d)"
+trap 'rm -rf "$empty"; fake_users_remove; fake_certs_remove' EXIT
+dry() { WF_INSTALL_ROOT="$empty" bash "$INSTALL_SH" --dry-run "$@"; }
 
 # --- Basics -------------------------------------------------------------------
 
@@ -42,7 +51,7 @@ assert_not_contains "piped runs never read /dev/tty (hangs under sudo use_pty)" 
 assert_contains "piped install announces non-interactive defaults" "$src" "using defaults, no questions"
 assert_contains "piped --purge refuses to default to yes" "$src" "refusing to purge without a terminal to confirm on"
 
-out_pipe="$(cat "$INSTALL_SH" | bash -s -- --dry-run 2>&1)" || fail "piped dry-run exits 0" "exit $?"
+out_pipe="$(cat "$INSTALL_SH" | WF_INSTALL_ROOT="$empty" bash -s -- --dry-run 2>&1)" || fail "piped dry-run exits 0" "exit $?"
 assert_contains "piped: env file rendered" "$out_pipe" "WEB_PORT=8080"
 assert_contains "piped: unit rendered" "$out_pipe" "User=winterflow"
 
@@ -66,9 +75,9 @@ assert_not_contains "no stale CLI claim in the closing message" "$src" "winterfl
 
 # --- Validation ---------------------------------------------------------------
 
-bash "$INSTALL_SH" --dry-run --port abc >/dev/null 2>&1 && fail "non-numeric port rejected" "exit 0" || pass "non-numeric port rejected"
-bash "$INSTALL_SH" --dry-run --port 70000 >/dev/null 2>&1 && fail "out-of-range port rejected" "exit 0" || pass "out-of-range port rejected"
-bash "$INSTALL_SH" --dry-run --cpu-quota abc >/dev/null 2>&1 && fail "non-numeric cpu quota rejected" "exit 0" || pass "non-numeric cpu quota rejected"
+dry --port abc >/dev/null 2>&1 && fail "non-numeric port rejected" "exit 0" || pass "non-numeric port rejected"
+dry --port 70000 >/dev/null 2>&1 && fail "out-of-range port rejected" "exit 0" || pass "out-of-range port rejected"
+dry --cpu-quota abc >/dev/null 2>&1 && fail "non-numeric cpu quota rejected" "exit 0" || pass "non-numeric cpu quota rejected"
 
 # --- Docker prerequisites -----------------------------------------------------
 
@@ -85,14 +94,14 @@ assert_not_contains "docker install script is never piped straight to a shell" "
 
 # --- Service user -------------------------------------------------------------
 
-bash "$INSTALL_SH" --dry-run --user root >/dev/null 2>&1 \
+dry --user root >/dev/null 2>&1 \
     && fail "--user root rejected" "exit 0" || pass "--user root rejected"
-bash "$INSTALL_SH" --dry-run --user 'bad name' >/dev/null 2>&1 \
+dry --user 'bad name' >/dev/null 2>&1 \
     && fail "--user with invalid characters rejected" "exit 0" || pass "--user with invalid characters rejected"
-bash "$INSTALL_SH" --dry-run --user '' >/dev/null 2>&1 \
+dry --user '' >/dev/null 2>&1 \
     && fail "empty --user rejected" "exit 0" || pass "empty --user rejected"
 
-out_user="$(bash "$INSTALL_SH" --dry-run --user winterflow-svc 2>&1)" || fail "--user dry-run exits 0" "exit $?"
+out_user="$(dry --user winterflow-svc 2>&1)" || fail "--user dry-run exits 0" "exit $?"
 assert_contains "unit: --user applied" "$out_user" "User=winterflow-svc"
 assert_contains "unit: group defaults to the user name" "$out_user" "Group=winterflow-svc"
 
@@ -100,7 +109,7 @@ assert_contains "unit: group defaults to the user name" "$out_user" "Group=winte
 # convention, not a rule) so the data dir is chgrp-able.
 me="$(id -un)"
 if [ "$me" != "root" ]; then
-    out_me="$(bash "$INSTALL_SH" --dry-run --user "$me" 2>&1)" || fail "--user <existing> dry-run exits 0" "exit $?"
+    out_me="$(dry --user "$me" 2>&1)" || fail "--user <existing> dry-run exits 0" "exit $?"
     assert_contains "unit: existing user applied" "$out_me" "User=${me}"
     assert_contains "unit: existing user's primary group resolved" "$out_me" "Group=$(id -gn)"
 fi
@@ -109,11 +118,11 @@ assert_contains "--help documents the service user prompt" "$(bash "$INSTALL_SH"
 
 # --- Dry run: generated env file ---------------------------------------------
 
-out="$(bash "$INSTALL_SH" --dry-run --port 9090 --cpu-quota 250 --memory-max 1G 2>&1)" \
+out="$(dry --port 9090 --cpu-quota 250 --memory-max 1G 2>&1)" \
     || fail "dry-run exits 0" "exit $?"
 
 assert_contains "env: web port applied" "$out" "WEB_PORT=9090"
-assert_contains "env: sqlite database" "$out" "DATABASE_URL=sqlite:///var/lib/winterflow/winterflow.sqlite"
+assert_contains "env: sqlite database" "$out" "DATABASE_URL=sqlite://${empty}/var/lib/winterflow/winterflow.sqlite"
 assert_contains "env: encryption key placeholder (not generated in dry-run)" "$out" "ENCRYPTION_KEY=<generated-at-install-time>"
 assert_not_contains "env: no legacy JWT_SECRET" "$out" "JWT_SECRET"
 assert_contains "env: ingress http port documented" "$out" "#INGRESS_HTTP_PORT=80"
@@ -125,7 +134,7 @@ for moved in INGRESS_ENABLED INGRESS_ACME_EMAIL INGRESS_RATE_LIMIT_RPS INGRESS_R
     INGRESS_TRUSTED_PROXIES BACKUP_RETENTION_DAYS EXPOSE_PORT_RANGE METRICS_ENABLED METRICS_DISK_INTERVAL; do
     assert_not_contains "env: moved option $moved not listed" "$out" "$moved"
 done
-assert_contains "env: agent identity directory" "$out" "HUB_CERT_DIR=/var/lib/winterflow/data/hub-certs"
+assert_contains "env: agent identity directory" "$out" "HUB_CERT_DIR=${empty}/var/lib/winterflow/data/hub-certs"
 assert_not_contains "env: no legacy CA subject" "$out" "HUB_CA_SUBJECT"
 assert_not_contains "env: no legacy server subject" "$out" "HUB_SERVER_SUBJECT"
 assert_not_contains "env: no legacy extensions file" "$out" "HUB_CERT_EXT_PATH"
@@ -155,14 +164,14 @@ assert_contains "unit: fd limit" "$out" "LimitNOFILE="
 
 # --- Dry run: unit — hardening survives the rework ----------------------------
 
-assert_contains "unit: starts via the serve subcommand" "$out" "ExecStart=/usr/local/bin/winterflow serve"
+assert_contains "unit: starts via the serve subcommand" "$out" "ExecStart=${empty}/usr/local/bin/winterflow serve"
 assert_contains "unit: runs as service user" "$out" "User=winterflow"
 assert_contains "unit: strict protect system" "$out" "ProtectSystem=strict"
 assert_contains "unit: no new privileges" "$out" "NoNewPrivileges=true"
 assert_contains "unit: bind 80/443 capability" "$out" "AmbientCapabilities=CAP_NET_BIND_SERVICE"
 assert_contains "unit: capability bounding set" "$out" "CapabilityBoundingSet=CAP_NET_BIND_SERVICE"
 assert_not_contains "unit: no CAP_SYS_PTRACE (disk I/O comes from cgroup io.stat)" "$out" "CAP_SYS_PTRACE"
-assert_contains "unit: data dir writable" "$out" "ReadWritePaths=/var/lib/winterflow"
+assert_contains "unit: data dir writable" "$out" "ReadWritePaths=${empty}/var/lib/winterflow"
 assert_contains "unit: docker socket writable" "$out" "ReadWritePaths=-/run/docker.sock"
 assert_contains "unit: /mnt writable for local storages" "$out" "ReadWritePaths=-/mnt"
 assert_contains "unit: /media writable for local storages" "$out" "ReadWritePaths=-/media"
@@ -170,7 +179,7 @@ assert_not_contains "unit: never runs as root" "$out" "User=root"
 
 # --- Dry run defaults ---------------------------------------------------------
 
-out_default="$(bash "$INSTALL_SH" --dry-run 2>&1)" || fail "default dry-run exits 0" "exit $?"
+out_default="$(dry 2>&1)" || fail "default dry-run exits 0" "exit $?"
 assert_contains "default port 8080" "$out_default" "WEB_PORT=8080"
 assert_not_contains "default: no old port name" "$out_default" "API_PORT"
 assert_not_contains "default: every interface, no address line" "$out_default" "LISTEN_ADDR"
@@ -194,7 +203,7 @@ assert_contains "default cpu quota from core count" "$out_default" "CPUQuota=${w
 
 # Releases before the rename sign sessions with JWT_SECRET (an empty one is
 # accepted), so a pinned install writes it too, with the key's value.
-out_pin="$(bash "$INSTALL_SH" --dry-run --version v260823.1 2>&1)" || fail "pinned dry-run exits 0" "exit $?"
+out_pin="$(dry --version v260823.1 2>&1)" || fail "pinned dry-run exits 0" "exit $?"
 assert_contains "pinned: encryption key" "$out_pin" "ENCRYPTION_KEY=<generated-at-install-time>"
 assert_contains "pinned: compat JWT_SECRET with the same value" "$out_pin" "JWT_SECRET=<generated-at-install-time>"
 assert_contains "pinned: compat line explained" "$out_pin" "# read only by releases before the ENCRYPTION_KEY rename; safe to remove after upgrading"
@@ -267,14 +276,14 @@ assert_contains "--help documents --listen" "$help_out" "--listen ADDR"
 assert_contains "--help: --listen defaults to all interfaces" "$help_out" "all interfaces"
 
 for a in 127.0.0.1 0.0.0.0 192.168.1.10 255.255.255.255 :: ::1 fe80::1 2001:DB8::a:1 1:2:3:4:5:6:7:8 1:2:3:4:5:6:7:: ::ffff:10.0.0.1; do
-    o="$(bash "$INSTALL_SH" --dry-run --listen "$a" 2>&1)" || fail "--listen $a accepted" "exit $?: $o"
+    o="$(dry --listen "$a" 2>&1)" || fail "--listen $a accepted" "exit $?: $o"
     [ "$(grep -xF "WEB_LISTEN_ADDR=$a" <<<"$o")" ] && pass "--listen $a written" || fail "--listen $a written" "$(grep LISTEN <<<"$o")"
     assert_not_contains "--listen $a: no old name" "$o" "API_LISTEN_ADDR"
 done
 for a in "" localhost example.com 256.1.1.1 999.9.9.9 1.2.3 1.2.3.4.5 01.2.3.4 1.2.3.4:80 '[::1]' 127.0.0.1/8 ' 127.0.0.1' '127.0.0.1 ' \
     : ::: 1::2::3 :1:2:3:4:5:6:7 1:2:3:4:5:6:7: 1:2:3:4:5:6:7 1:2:3:4:5:6:7:8:9 1:2:3:4:5:6:7::8 12345::1 fe80::1%eth0 ::1.2.3 1.2.3.4::1 \
     ::g $'127.0.0.1\nLD_PRELOAD=/x' $'::1\nLD_PRELOAD=/x' '$(id)' '*'; do
-    o="$(bash "$INSTALL_SH" --dry-run --listen "$a" 2>&1)" && fail "--listen $(printf %q "$a") refused" "exit 0" || pass "--listen $(printf %q "$a") refused"
+    o="$(dry --listen "$a" 2>&1)" && fail "--listen $(printf %q "$a") refused" "exit 0" || pass "--listen $(printf %q "$a") refused"
     assert_contains "--listen $(printf %q "$a"): says why" "$o" "--listen needs"
     assert_not_contains "--listen $(printf %q "$a"): nothing rendered" "$o" "###"
 done
@@ -284,7 +293,7 @@ done
 # gets both. A dry run without a program shows the new ones.
 port_comment="# read only by releases before the WEB_PORT rename; safe to remove after upgrading"
 listen_comment="# read only by releases before the WEB_LISTEN_ADDR rename; safe to remove after upgrading"
-o="$(bash "$INSTALL_SH" --dry-run --version v0.1.0 --listen 127.0.0.1 2>&1)"
+o="$(dry --version v0.1.0 --listen 127.0.0.1 2>&1)"
 assert_not_contains "dry run, pinned: no old port name" "$o" "API_PORT"
 assert_not_contains "dry run, pinned: no old address name" "$o" "API_LISTEN_ADDR"
 
@@ -293,16 +302,18 @@ printf '#!/bin/sh\n# API_PORT API_LISTEN_ADDR\n\0\377\n' > "$web_tmp/old-bin"
 printf '#!/bin/sh\n# API_PORT\n\0\377\n' > "$web_tmp/deaf-bin"
 printf '#!/bin/sh\n\0\377xWEB_PORTx API_PORT WEB_LISTEN_ADDR\n' > "$web_tmp/new-bin"
 chmod +x "$web_tmp"/*-bin
-o="$(bash "$INSTALL_SH" --dry-run --binary "$web_tmp/old-bin" --port 9090 --listen 127.0.0.1 2>&1)"
+o="$(dry --binary "$web_tmp/old-bin" --port 9090 --listen 127.0.0.1 2>&1)"
 [[ "$o" == *$'\nWEB_PORT=9090\n'"$port_comment"$'\nAPI_PORT=9090\nWEB_LISTEN_ADDR=127.0.0.1\n'"$listen_comment"$'\nAPI_LISTEN_ADDR=127.0.0.1\n'* ]] \
     && pass "dry run, old program: both names, same values" || fail "dry run, old program: both names, same values" "$o"
-assert_not_contains "dry run, old program: no address line without --listen" "$(bash "$INSTALL_SH" --dry-run --binary "$web_tmp/old-bin" 2>&1)" "LISTEN_ADDR"
-assert_not_contains "dry run, new program: no old name" "$(bash "$INSTALL_SH" --dry-run --binary "$web_tmp/new-bin" 2>&1)" "API_PORT"
+assert_not_contains "dry run, old program: no address line without --listen" "$(dry --binary "$web_tmp/old-bin" 2>&1)" "LISTEN_ADDR"
+assert_not_contains "dry run, new program: no old name" "$(dry --binary "$web_tmp/new-bin" 2>&1)" "API_PORT"
 
 # A rerun renames the lines of a kept file. On its own, as above; real
 # reruns are further down.
 eval "$(awk '$0 == "# --- shared: web-port-names ---" {on=1} on {print} on && $0 == "# --- end shared ---" {on=0}' "$INSTALL_SH")"
 eval "$(awk '$0 == "# --- shared: env-file ---" {on=1} on {print} on && $0 == "# --- end shared ---" {on=0}' "$INSTALL_SH")"
+eval "$(awk '$0 == "# --- shared: connected ---" {on=1} on {print} on && $0 == "# --- end shared ---" {on=0}' "$INSTALL_SH")"
+eval "$(awk '$0 == "# --- shared: server ---" {on=1} on {print} on && $0 == "# --- end shared ---" {on=0}' "$INSTALL_SH")"
 for fn in plain_number reconcile_encryption_key web_env_bare web_env_port rename_env_line reconcile_web_names render_first_run warn_kept_flags; do
     eval "$(sed -n "/^${fn}() {\$/,/^}\$/p" "$INSTALL_SH")"
 done
@@ -326,6 +337,8 @@ if declare -F web_env_value render_web_env rename_env_line reconcile_web_names r
         /^WEB_LISTEN_ADDR=/ { print l; print "API_LISTEN_ADDR=127.0.0.1" }' <<<"$new")"
     renamed "old names renamed in place, the rest kept" 0 "$old" "$new"
     renamed "a current file is unchanged" 0 "$new" "$new"
+    renamed "blanks before =" 0 $'API_PORT =0\nAPI_LISTEN_ADDR\t= ::1' $'WEB_PORT=0\nWEB_LISTEN_ADDR=::1'
+    renamed "a new name with a blank before =" 0 $'WEB_PORT =0\nAPI_PORT=9000' 'WEB_PORT=0'
     renamed "old program writes both" 1 "$old" "$both"
     renamed "old program over new names only adds the old" 1 "$new" "$both"
     renamed "new program drops the old" 0 "$both" "$new"
@@ -366,7 +379,7 @@ if declare -F web_env_value render_web_env rename_env_line reconcile_web_names r
 
     # The final address is the file's: a kept file ignores --port.
     # first CONTENT [LAN_IP] -> what the installer says last.
-    first() { printf '%s\n' "$1" > "$web_tmp/first.env"; DATA_DIR="${DATA_DIR:-$web_tmp/none}" WEB_PORT=7777 render_first_run "$web_tmp/first.env" "${2-192.168.1.5}"; }
+    first() { printf '%s\n' "$1" > "$web_tmp/first.env"; INSTALL_ROOT="$web_tmp/root" WEB_PORT=7777 render_first_run "$web_tmp/first.env" "${2-192.168.1.5}"; }
     assert_contains "first run: old names only" "$(first API_PORT=9000)" "http://192.168.1.5:9000/register"
     assert_contains "first run: old names only, this machine" "$(first API_PORT=9000)" "http://localhost:9000/register"
     assert_contains "first run: new name wins" "$(first $'WEB_PORT=9001\nAPI_PORT=9000')" "http://192.168.1.5:9001/register"
@@ -399,12 +412,13 @@ if declare -F web_env_value render_web_env rename_env_line reconcile_web_names r
     # A connected server has no page to register on.
     mkdir -p "$web_tmp/conn/data"; echo '{}' > "$web_tmp/conn/data/hub.json"
     for l in CLOUD_CONNECTED=true CLOUD_CONNECTED=1 'CLOUD_CONNECTED="True"' "AGENT_DATA_DIR=$web_tmp/conn/data" "AGENT_DATA_DIR='$web_tmp/conn/data'"; do
-        o="$(DATA_DIR="$web_tmp/none" first "$l")"
+        o="$(first "$l")"
         assert_contains "first run: connected, ${l%%=*}" "$o" "managed in Winterflow cloud"
         assert_not_contains "first run: connected, ${l%%=*}, no address" "$o" "/register"
     done
-    assert_contains "first run: connected, relative data folder" "$(DATA_DIR="$web_tmp/conn" first AGENT_DATA_DIR=data)" "managed in Winterflow cloud"
-    assert_contains "first run: not connected" "$(DATA_DIR="$web_tmp/none" first CLOUD_CONNECTED=false)" "/register"
+    assert_contains "first run: connected, relative data folder" "$(mkdir -p "$web_tmp/root/var/lib"; cp -r "$web_tmp/conn" "$web_tmp/root/var/lib/winterflow"; first AGENT_DATA_DIR=data)" "managed in Winterflow cloud"
+    rm -rf "$web_tmp/root"
+    assert_contains "first run: not connected" "$(first CLOUD_CONNECTED=false)" "/register"
 
     # --port and --listen don't change a kept file; the run says so.
     o="$(WEB_PORT=9090 PORT_EXPLICIT=1 WEB_LISTEN_ADDR=127.0.0.1 warn_kept_flags /etc/x.env 2>&1)"
@@ -552,7 +566,7 @@ STUB
     # A downgrade writes the names both versions read before the binary is
     # replaced: a failed or interrupted run leaves no program without them.
     cp "$bin/install" "$web_tmp/install.stub"
-    sed -i "2i case \"\\\$*\" in */usr/local/bin/winterflow) cp '$envf' '$web_tmp/at-install.env' ;; esac" "$bin/install"
+    sed -i "2i case \"\\\$*\" in */usr/local/bin/.winterflow.*) cp '$envf' '$web_tmp/at-install.env' ;; esac" "$bin/install"
     printf 'WEB_PORT=9000\nWEB_LISTEN_ADDR=127.0.0.1\nENCRYPTION_KEY=abc\n' > "$envf"
     release old; real
     [ "$(grep -cE '^(WEB|API)_(PORT|LISTEN_ADDR)=' "$web_tmp/at-install.env")" = 4 ] \
@@ -561,6 +575,58 @@ STUB
     release new; real
     [ "$(grep -c '^API_PORT=' "$web_tmp/at-install.env")" = 1 ] \
         && pass "real: upgrade keeps the old name until the binary is replaced" || fail "real: upgrade keeps the old name until the binary is replaced" "$(cat "$web_tmp/at-install.env")"
+    cp "$web_tmp/install.stub" "$bin/install"
+
+    # The program is replaced in one step: when the new one can't be written
+    # whole, the old one is still there.
+    printf 'WEB_PORT=9000\nENCRYPTION_KEY=abc\n' > "$envf"
+    echo installed-before > "$root/usr/local/bin/winterflow"
+    sed -i '2i case "$*" in */usr/local/bin/*) f="${@: -1}"; echo half > "$f"; exit 1 ;; esac' "$bin/install"
+    release new; real
+    [ "$R_STATUS" -ne 0 ] && [ "$(ls -A "$root/usr/local/bin")" = winterflow ] && [ "$(cat "$root/usr/local/bin/winterflow")" = installed-before ] \
+        && pass "real: disk full, the program stays whole" || fail "real: disk full, the program stays whole" "status $R_STATUS: $(ls -A "$root/usr/local/bin") $R_OUT"
+    cp "$web_tmp/install.stub" "$bin/install"
+
+    # A rerun runs the service as the user it has.
+    unitf="$root/etc/systemd/system/winterflow.service"
+    me="$("$real_id" -un)"
+    real --user "$me"; real
+    assert_contains "real: a rerun keeps the service user" "$(cat "$unitf")" "User=${me}"
+    rm -f "$unitf"
+
+    # A server connected to Winterflow cloud is install-agent.sh's, under its
+    # old name or the new one. Nothing is written beside or over it.
+    tree() { (cd "$root" && find . -type f -exec sha256sum {} + -o -type l -printf '%p -> %l\n' | sort); }
+    refused_agent() {
+        local before; before="$(tree)"; rm -f "$web_tmp/calls"
+        real
+        [ "$R_STATUS" -eq 1 ] && [ "$(tree)" = "$before" ] && [ ! -e "$web_tmp/at-start.env" ] \
+            && pass "real: $1: refused, nothing changed" || fail "real: $1: refused, nothing changed" "status $R_STATUS: $R_OUT"
+        assert_contains "real: $1: names winterflow" "$R_OUT" "winterflow "
+        assert_contains "real: $1: names winterflow-agent" "$R_OUT" "winterflow-agent"
+        assert_contains "real: $1: names install-agent.sh" "$R_OUT" "install-agent.sh"
+    }
+    agentu="$root/etc/systemd/system/winterflow-agent.service"
+    printf '[Service]\nExecStart=%s/usr/local/bin/winterflow-agent\n' "$root" > "$agentu"
+    refused_agent "beside an agent's service"
+    real --yes --purge
+    [ "$R_STATUS" -eq 1 ] && [ -f "$envf" ] && pass "real: no purge beside an agent" || fail "real: no purge beside an agent" "status $R_STATUS: $R_OUT"
+    rm -f "$agentu"; echo program > "$root/usr/local/bin/winterflow-agent"
+    refused_agent "beside an agent's program"
+    rm -f "$root/usr/local/bin/winterflow-agent"
+    printf 'CLOUD_CONNECTED=true\nENCRYPTION_KEY=abc\n' > "$envf"
+    refused_agent "on a connected server"
+    printf 'ENCRYPTION_KEY=abc\nAGENT_DATA_DIR=%s/var/lib/winterflow/data\n' "$root" > "$envf"
+    mkdir -p "$root/var/lib/winterflow/data"; echo '{}' > "$root/var/lib/winterflow/data/hub.json"
+    refused_agent "on a server with a hub.json"
+    rm -f "$root/var/lib/winterflow/data/hub.json"
+
+    # Removing it with install.sh takes the agent's old name, a link, along,
+    # and with another root nothing is asked of this machine's systemd.
+    ln -sfn winterflow "$root/usr/local/bin/winterflow-agent"
+    : > "$web_tmp/calls"; real --yes --uninstall
+    [ "$R_STATUS" -eq 0 ] && [ -z "$(ls -A "$root/usr/local/bin")" ] && pass "real: --uninstall removes the link too" || fail "real: --uninstall removes the link too" "status $R_STATUS: $(ls -A "$root/usr/local/bin")"
+    assert_not_contains "real: --uninstall in another root leaves systemd alone" "$(cat "$web_tmp/calls")" "systemctl"
     cp "$web_tmp/install.stub" "$bin/install"
 
     # Operators keep their own settings in drop-ins of the unit. Which setting
@@ -671,6 +737,119 @@ STUB
     real --listen 10.0.0.9
     grep -qxF "WEB_URL=https://flow.example.com" "$envf" && pass "kept WEB_URL stays" || fail "kept WEB_URL stays" "$(cat "$envf")"
 
+    # --purge takes the whole settings and data folders, so nobody else may
+    # have anything there; and a service this script didn't write is not its own.
+    kept() {
+        # kept NAME TEXT [args]: refused, nothing changed.
+        local name="$1" text="$2" before; shift 2
+        before="$(tree)"; : > "$web_tmp/calls"; real --yes "$@"
+        [ "$R_STATUS" -eq 1 ] && [ "$(tree)" = "$before" ] && pass "real: $name: refused, nothing changed" || fail "real: $name: refused, nothing changed" "status $R_STATUS: $R_OUT"
+        assert_contains "real: $name: says why" "$R_OUT" "$text"
+    }
+    for f in control-plane.env hub.env agent.env; do
+        echo SECRET=1 > "$root/etc/winterflow/$f"; kept "--purge beside $f" "$f" --purge; rm "$root/etc/winterflow/$f"
+    done
+    for l in "WorkingDirectory=$root/var/lib/winterflow" "EnvironmentFile=$root/etc/winterflow/mine.env" User=winterflow LogNamespace=winterflow; do
+        printf '[Service]\n%s\nExecStart=/opt/x/x\n' "$l" > "$root/etc/systemd/system/apps.service"; kept "--purge beside a service with ${l%%=*}" "apps.service" --purge
+    done
+    rm "$root/etc/systemd/system/apps.service"
+    # A login account is never deleted, so others may run as it too.
+    echo "alice 1000 alice" >> "$FAKE_USERS/db"; printf '[Service]\nUser=alice\nExecStart=/opt/x/x\n' > "$root/etc/systemd/system/apps.service"
+    real --purge --dry-run --user alice
+    [ "$R_STATUS" -eq 0 ] && pass "real: --purge beside a service of the same login user" || fail "real: --purge beside a service of the same login user" "$R_OUT"
+    rm "$root/etc/systemd/system/apps.service"
+    cp "$unitf" "$web_tmp/unit.was"; printf '[Service]\nWorkingDirectory=%s/var/lib/winterflow\nExecStart=/opt/winterflow/winterflow serve\n' "$root" > "$unitf"
+    for a in --purge --uninstall --port=; do [ "$a" != --port= ] || a="--cpu-quota 100"
+        # shellcheck disable=SC2086 # a word list
+        kept "winterflow of another installer, $a" "not written by this installer" $a
+    done
+    cp "$web_tmp/unit.was" "$unitf"
+
+    # A connected server is install-agent.sh's, whatever its unit and settings
+    # file are called: the agent that moved to winterflow.service has only a
+    # link under its old name, and here it may be all that is left of the apps.
+    cp "$envf" "$web_tmp/env.was"; d="$root/var/lib/winterflow"; ln -s winterflow "$root/usr/local/bin/winterflow-agent"
+    mkdir -p "$d/certs" "$d/data/apps-data/app"; echo theirs > "$d/data/apps-data/app/compose.yml"
+    for how in line hub.json env-gone-cert env-gone-hub env-gone-hub-top; do
+        cp "$web_tmp/env.was" "$envf"; rm -f "$d/data/hub.json" "$d/hub.json" "$d/certs/agent.crt"
+        case "$how" in
+            line)             echo CLOUD_CONNECTED=true >> "$envf" ;;
+            hub.json)         echo '{}' > "$d/data/hub.json" ;;
+            env-gone-cert)    rm "$envf"; echo crt > "$d/certs/agent.crt" ;;
+            env-gone-hub)     rm "$envf"; echo '{}' > "$d/data/hub.json" ;;
+            env-gone-hub-top) rm "$envf"; echo '{}' > "$d/hub.json" ;;
+        esac
+        for a in --uninstall --purge "--uninstall --dry-run" "--purge --dry-run"; do
+            # shellcheck disable=SC2086 # a word list
+            kept "$a of a connected server ($how)" "install-agent.sh --uninstall" $a
+        done
+        kept "an update of a connected server ($how)" "install-agent.sh"
+    done
+    # With the agent of an earlier release beside it, the certificate is that one's.
+    rm -f "$envf" "$d/data/hub.json" "$d/hub.json"; echo crt > "$d/certs/agent.crt"; echo HUB_HOST=h > "$root/etc/winterflow/agent.env"
+    real --uninstall --dry-run
+    [ "$R_STATUS" -eq 0 ] && pass "real: --uninstall without settings, the certificate is winterflow-agent's" || fail "real: --uninstall without settings, the certificate is winterflow-agent's" "$R_OUT"
+    rm -rf "$root/etc/winterflow/agent.env" "$d/certs" "$d/data/apps-data/app" "$root/usr/local/bin/winterflow-agent"; cp "$web_tmp/env.was" "$envf"
+
+    # --purge deletes only what reads as a standalone's in everything there is:
+    # every combination of settings, certificate and hub.json, in the folders
+    # of both installers. --uninstall keeps the data, but stops no server with
+    # a trace of a connection.
+    # empty_data: the scratch data folder, and only that, starts over.
+    empty_data() { rm -rf -- "${web_tmp:?}/root/var/lib/winterflow"; }
+    bad=""; n=0
+    for settings in standalone empty missing no-key line api-url; do
+        case "$settings" in
+            standalone) cp "$web_tmp/env.was" "$envf" ;;
+            empty)      : > "$envf" ;;
+            missing)    rm -f "$envf" ;;
+            no-key)     printf 'WEB_PORT=9000\n' > "$envf" ;;
+            line)       { cat "$web_tmp/env.was"; echo CLOUD_CONNECTED=true; } > "$envf" ;;
+            api-url)    { cat "$web_tmp/env.was"; echo WINTERFLOW_API_URL=https://api.example.com; } > "$envf" ;;
+        esac
+        for certs in none self own key-only signed ca-only cloud own-connected; do for folder in data/hub-certs certs; do for hub in "" data/hub.json hub.json; do
+            [ "$certs" != none ] || [ "$folder" = certs ] || continue
+            n=$((n + 1)); empty_data; mkdir -p "$d/data/apps-data/app"; echo theirs > "$d/data/apps-data/app/hub.json"
+            put_certs "$certs" "$d/$folder"; [ -z "$hub" ] || echo '{}' > "$d/$hub"
+            purge=1; uninstall=1
+            case "$settings,$certs,$hub" in
+                line,*|api-url,*|*,key-only,*|*,signed,*|*,ca-only,*|*,cloud,*|*,own-connected,*|*,*hub.json) ;;
+                standalone,*) purge=0; uninstall=0 ;;
+                *) uninstall=0 ;;
+            esac
+            real --purge --dry-run; o="$R_OUT"
+            [ "$R_STATUS" = "$purge" ] || bad="$bad; --purge $settings/$certs/$folder/$hub: $R_STATUS"
+            [ "$purge" = 0 ] || { grep -qF "$root/etc/winterflow" <<<"$o" && grep -qF "$d" <<<"$o" && grep -qF "Nothing was removed" <<<"$o"; } || bad="$bad; --purge $settings/$certs/$folder/$hub: folders not named"
+            real --uninstall --dry-run
+            [ "$R_STATUS" = "$uninstall" ] || bad="$bad; --uninstall $settings/$certs/$folder/$hub: $R_STATUS"
+        done; done; done
+    done
+    [ -z "$bad" ] && pass "real: --purge and --uninstall over $n kinds of server" || fail "real: --purge and --uninstall over $n kinds of server" "$(tr ';' '\n' <<<"$bad" | wc -l) wrong$(cut -c1-1500 <<<"$bad")"
+    # Further traces, each alone beside a whole standalone.
+    for f in etc/winterflow/winterflow.env.old-20270101T000000Z var/lib/winterflow/data/recovery-keys.json var/lib/winterflow/data/console.sqlite var/lib/winterflow/data/hub-certs/enroll.env var/lib/winterflow/data/hub-certs/agent.crt.old-20270101T000000Z etc/systemd/system/winterflow.service.d/x.conf; do
+        empty_data; mkdir -p "$d/data" "$unitf.d"; put_certs self "$d/data/hub-certs"; cp "$web_tmp/env.was" "$envf"
+        printf '[Service]\nEnvironment=CLOUD_CONNECTED=true\n' > "$root/$f"
+        kept "--purge with ${f##*/}" "${f##*/}" --purge; rm -f "${root:?}/${f:?}"; rmdir "$unitf.d"
+    done
+    # A folder that the settings name somewhere else.
+    { cat "$web_tmp/env.was"; echo "AGENT_DATA_DIR=$root/srv"; } > "$envf"; mkdir "$root/srv"; echo '{}' > "$root/srv/hub.json"; kept "--purge with hub.json in another folder" "$root/srv/hub.json" --purge; rm "$root/srv/hub.json"; rmdir "$root/srv"
+    # Somebody who may not read the data is told so, not that it is the cloud's.
+    if [ "$(id -u)" -ne 0 ]; then
+        cp "$web_tmp/env.was" "$envf"; chmod 000 "$d"
+        for args in --dry-run "--uninstall --dry-run"; do
+            # shellcheck disable=SC2086 # two words
+            real $args
+            [ "$R_STATUS" -ne 0 ] && grep -qF "Run this as root" <<<"$R_OUT" && ! grep -qiF "connected to Winterflow cloud" <<<"$R_OUT" \
+                && pass "real: $args without the right to read" || fail "real: $args without the right to read" "status $R_STATUS: $R_OUT"
+        done
+        chmod 755 "$d"
+    fi
+    # Removed first, purged later; and again when nothing is left.
+    cp "$web_tmp/env.was" "$envf"; real --uninstall --yes; real --purge --yes
+    [ "$R_STATUS" -eq 0 ] && [ ! -e "$d" ] && pass "real: --uninstall, then --purge" || fail "real: --uninstall, then --purge" "$R_OUT"
+    real --purge --yes; [ "$R_STATUS" -eq 0 ] && pass "real: --purge with nothing left" || fail "real: --purge with nothing left" "$R_OUT"
+    mkdir -p "$root/etc/winterflow" "$d" "$root/usr/local/bin"; cp "$web_tmp/env.was" "$envf"; cp "$web_tmp/unit.was" "$unitf"; echo x > "$root/usr/local/bin/winterflow"
+
     # A scratch root never costs this machine anything.
     mkdir -p "$root/var/log/journal/m.winterflow" "$root/run/log/journal/m.winterflow"
     : > "$web_tmp/calls"; real --purge --yes
@@ -707,10 +886,11 @@ chmod +x "$ct/bin"/*
 
 # ct_run CONNECTOR SCRIPT [args] -> CT_OUT, CT_CALLS, CT_STATUS
 ct_run() {
+    # CT_ROOT: the machine's files, an empty folder but for what a test puts there.
     local connector="$1"; shift
     : > "$ct/calls"
     CT_STATUS=0
-    CT_OUT="$(PATH="$ct/bin:$PATH" CALLS="$ct/calls" CONNECTOR="$connector" bash "$@" </dev/null 2>&1)" || CT_STATUS=$?
+    CT_OUT="$(PATH="$ct/bin:$PATH" CALLS="$ct/calls" CONNECTOR="$connector" WF_INSTALL_ROOT="${CT_ROOT-$empty}" bash "$@" </dev/null 2>&1)" || CT_STATUS=$?
     CT_CALLS="$(cat "$ct/calls")"
 }
 
@@ -753,14 +933,19 @@ mkdir -p "$ct/empty"
 no_docker="$(PATH="$ct/empty" "$BASH" "$ct/helper.sh" 2>&1)" || fail "no docker: succeeds" "exit $?"
 [ "$no_docker" = "returned gone" ] && pass "no docker: nothing to do" || fail "no docker: nothing to do" "$no_docker"
 
-# --uninstall and --purge, dry: nothing but the question to Docker.
+# --uninstall and --purge, dry: nothing but the question to Docker. With a
+# scratch root the script leaves Docker and systemd alone, so these runs have
+# none; this copy of it has the scratch folder in its paths instead.
+sed -E "s#\\\$\\{INSTALL_ROOT\\}/#$empty/#g" "$INSTALL_SH" > "$ct/install.sh"
+grep -qF "$empty/etc/systemd/system/" "$ct/install.sh" && ! grep -qF '{INSTALL_ROOT}/' "$ct/install.sh" \
+    && pass "connector runs read no file of this machine" || fail "connector runs read no file of this machine" "$(grep -n 'INSTALL_ROOT' "$ct/install.sh")"
 for flag in --uninstall --purge; do
-    ct_run ours "$INSTALL_SH" --dry-run "$flag"
+    CT_ROOT="" ct_run ours "$ct/install.sh" --dry-run "$flag"
     [ "$CT_STATUS" -eq 0 ] && pass "dry $flag exits 0" || fail "dry $flag exits 0" "$CT_STATUS: $CT_OUT"
     assert_contains "dry $flag: connector would be removed" "$CT_OUT" "Would remove the Cloudflare Tunnel connector"
     assert_not_contains "dry $flag: no service touched" "$CT_CALLS" "systemctl"
     assert_not_contains "dry $flag: nothing deleted" "$CT_CALLS" "rm "
-    ct_run foreign "$INSTALL_SH" --dry-run "$flag"
+    CT_ROOT="" ct_run foreign "$ct/install.sh" --dry-run "$flag"
     assert_contains "dry $flag: a foreign container stays" "$CT_OUT" "keeping the container winterflow-cloudflared"
 done
 
@@ -770,12 +955,12 @@ if [ "$(id -u)" -ne 0 ]; then
     real_id="$(command -v id)"
     printf '#!/bin/sh\n[ "$1" = "-u" ] && [ $# -eq 1 ] && { echo 0; exit 0; }\nexec "%s" "$@"\n' "$real_id" > "$ct/bin/id"
     chmod +x "$ct/bin/id"
-    ct_run ours "$INSTALL_SH" --uninstall
+    CT_ROOT="" ct_run ours "$ct/install.sh" --uninstall
     [ "$CT_STATUS" -eq 0 ] && pass "--uninstall exits 0" || fail "--uninstall exits 0" "$CT_STATUS: $CT_OUT"
     order="$(grep -oE '^(systemctl disable|docker rm)' <<<"$CT_CALLS" | tr '\n' ',')"
     [ "$order" = "systemctl disable,docker rm," ] && pass "--uninstall: connector removed after the service stopped" \
         || fail "--uninstall: connector removed after the service stopped" "$CT_CALLS"
-    ct_run down "$INSTALL_SH" --uninstall
+    CT_ROOT="" ct_run down "$ct/install.sh" --uninstall
     [ "$CT_STATUS" -eq 0 ] && pass "--uninstall with Docker down exits 0" || fail "--uninstall with Docker down exits 0" "$CT_STATUS: $CT_OUT"
     command rm -f "$ct/bin/id"
 fi

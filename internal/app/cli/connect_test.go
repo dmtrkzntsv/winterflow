@@ -473,6 +473,24 @@ func TestConnectSettingsReadAlike(t *testing.T) {
 }
 
 // Its apps and users are no reason to refuse a server that is connected.
+// ship gives a service of another name its own folders, and its settings count
+// their paths from the data folder.
+func TestConnectAShipService(t *testing.T) {
+	cleanEnv(t)
+	t.Chdir(t.TempDir())
+	runsAt(filepath.Join(shipRoot, "opt/wf-home/winterflow"))
+	data := filepath.Join(shipRoot, "var/lib/wf-home")
+	if err := os.MkdirAll(data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(shipRoot, "etc/wf-home/winterflow.env")
+	write(t, file, "AGENT_DATA_DIR=data\nHUB_CERT_DIR=data/hub-certs\nDATABASE_URL=sqlite://winterflow.sqlite\nCLOUD_CONNECTED=true\n")
+	code, stderr := connecting(t, Winterflow, "--reenroll", "--env-file", file)
+	if id, _ := cert.AgentIdentityID(filepath.Join(data, "data/hub-certs")); code != 0 || id != "srv-1" {
+		t.Errorf("exit code %d, server %q: %s", code, id, stderr)
+	}
+}
+
 func TestConnectAgain(t *testing.T) {
 	for name, setup := range map[string]func(t *testing.T, dir string){
 		"the settings say so": func(t *testing.T, dir string) {
@@ -619,6 +637,19 @@ func TestConnectSaysToRestart(t *testing.T) {
 	write(t, file, serverSettings(other))
 	if code, stdout, stderr = connectAt(url, "--env-file", file); code != 0 || strings.Contains(stdout, "systemctl") || !strings.Contains(stdout, "restart Winterflow") {
 		t.Errorf("named file: exit code %d: %s%s", code, stdout, stderr)
+	}
+}
+
+// An installer starts the service itself, so there is nothing to do and nobody
+// to warn.
+func TestConnectForAnInstaller(t *testing.T) {
+	cleanEnv(t)
+	t.Chdir(t.TempDir())
+	url, dir := claimedAPI(t), t.TempDir()
+	write(t, systemEnvFile, serverSettings(dir))
+	code, stdout, stderr := connectAt(url, "--no-restart-hint")
+	if code != 0 || strings.Contains(stdout, "restart") || strings.Contains(stdout, "register") || !strings.Contains(stdout, "says that this server is connected") {
+		t.Errorf("exit code %d: %s%s", code, stdout, stderr)
 	}
 }
 

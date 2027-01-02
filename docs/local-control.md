@@ -23,20 +23,22 @@ Winterflow was installed:
 
 | Installed with | Command |
 |---|---|
-| `install-agent.sh` | `sudo winterflow-agent recovery-key` |
-| `install.sh`, then `winterflow connect` | `sudo winterflow recovery-key` |
+| `install-agent.sh`, or `install.sh` and then `winterflow connect` | `sudo winterflow recovery-key` |
 | ship | `sudo /opt/<service>/winterflow-agent recovery-key` (`/opt/<service>/winterflow` if you connected a standalone) |
 
 It makes a key and prints it. With `list` after it, it lists the keys, and with
 `delete <id>` it deletes one:
 
 ```sh
-sudo winterflow-agent recovery-key list
-sudo winterflow-agent recovery-key delete <id>
+sudo winterflow recovery-key list
+sudo winterflow recovery-key delete <id>
 ```
 
 If you wrote the service yourself and its settings are in another file, name
-that file: `recovery-key --env-file <file>`.
+that file: `recovery-key --env-file <file>`. When the page shows
+`--env-file SETTINGS_FILE`, another Winterflow on the machine has its settings in
+`/etc/winterflow`: put this server's file there, or you would make a key for the
+other one.
 
 - A key signs in **once**, the last one too. The browser stays signed in
   afterwards.
@@ -62,7 +64,8 @@ address, use a firewall or `WEB_LISTEN_ADDR` if you don't want that.
 This is also so for a server you connected earlier: updating Winterflow to a
 release with the local UI is enough to open port 7443 on all its addresses. To
 limit it, set `WEB_LISTEN_ADDR` to one address, or `WEB_PORT=0` for no local UI,
-before you update.
+before you update. The installer has `--listen` and `--port` for it, see
+[upgrading-local-control.md](upgrading-local-control.md).
 
 Your browser warns about the certificate the first time, since the server made
 it itself. Compare the fingerprint the browser shows with the one on the
@@ -71,11 +74,10 @@ are the same. It changes about every two years, when the certificate is
 renewed.
 
 These lines in the server's settings file change it. The file is
-`/etc/winterflow/winterflow.env`, `/etc/winterflow/agent.env` for the agent
-installer, or with ship `/etc/<service>/agent.env` (`winterflow.env` for a
-standalone you connected). Restart the service afterwards
-(`sudo systemctl restart winterflow` or `winterflow-agent`, or `sudo ship
-restart` with the name you installed):
+`/etc/winterflow/winterflow.env`, or with ship `/etc/<service>/agent.env`
+(`winterflow.env` for a standalone you connected). Restart the service
+afterwards (`sudo systemctl restart winterflow`, or `sudo ship restart` with the
+name you installed):
 
 | Line | What it does |
 |---|---|
@@ -141,8 +143,25 @@ says "Winterflow cloud no longer accepts this server". The server can't tell a
 removal from a mistake, so the message names both and what to do in each case.
 
 To connect it again, run the installer with `--reenroll` (the Remove dialog
-shows the command), or `sudo winterflow connect --reenroll`, and restart the
-service:
+shows the command), or the command below and then restart the service:
+
+| Installed with | Command |
+|---|---|
+| `install-agent.sh`, or `install.sh` and then `winterflow connect` | `sudo winterflow connect --reenroll` |
+| ship, a standalone you connected | `sudo /opt/<service>/winterflow connect --reenroll --env-file /etc/<service>/winterflow.env` |
+| ship, `winterflow/agent` | `cd /var/lib/<service> && sudo /opt/<service>/winterflow-agent connect --reenroll --cert-dir agent/certs --data-dir agent --env-out agent/enroll.env` |
+
+The first two refuse a settings file with an `AGENT_ID` line, because that is
+the old server: delete the lines `AGENT_ID`, `HUB_HOST` and `HUB_PORT` first. In
+the third, put the lines of `agent/enroll.env` into `/etc/<service>/agent.env`
+afterwards, in place of the old ones. With a control plane of your own, add
+`--url <its address>`.
+
+If the installer is stopped while it waits for the code (Ctrl-C, a lost
+connection) or nobody enters the code, the server goes on with the connection
+it had, but without its recovery keys: make a new one.
+
+Then:
 
 - Your apps, their data and their stored secrets stay. The server keeps its
   key file, `agent.key`. Only `--new-key` makes another one, and then you have

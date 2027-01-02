@@ -90,7 +90,11 @@ func connect(args []string, stdout, stderr io.Writer) int {
 			s.path, err, s.restart(), strings.Join(lines, "\n    "))
 		return enroll.ExitError
 	}
-	fmt.Fprintf(stdout, "%s says that this server is connected.\nNow %s. Until then, a Winterflow that was running before keeps its earlier connection, or else its old web UI, where anybody who can reach it can register.\n", s.path, s.restart())
+	fmt.Fprintf(stdout, "%s says that this server is connected.\n", s.path)
+	if cmd.NoRestartHint {
+		return code
+	}
+	fmt.Fprintf(stdout, "Now %s. Until then, a Winterflow that was running before keeps its earlier connection, or else its old web UI, where anybody who can reach it can register.\n", s.restart())
 	return code
 }
 
@@ -144,6 +148,10 @@ func findSettings(named string) (*settings, error) {
 		s.base = serviceDir
 	case samePath(path, ownEnvFile):
 		s.base = filepath.Dir(path)
+	default:
+		if own, data := shipService(Winterflow); own != "" && samePath(path, own) {
+			s.base = data
+		}
 	}
 	if fi, err := os.Lstat(path); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
 		return nil, fmt.Errorf("%s is a link, which is not followed. Name the file itself with --env-file.", path)

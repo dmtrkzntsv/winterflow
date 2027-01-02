@@ -2,7 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect, useState } from "react";
 import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { RecoveryKeyReminder, RecoveryKeysSettings } from "@/components/server-settings/recovery-keys";
 import { AuthContext, type AuthContextValue } from "@/context/auth-context-base";
@@ -140,6 +140,26 @@ describe("RecoveryKeysSettings", () => {
     expect(document.body).not.toHaveTextContent(key);
     // The list was read again, and the create never resent.
     expect(agent.calls.filter((c) => c.path.endsWith("get-recovery-keys"))).toHaveLength(2);
+    expect(agent.posted(CREATE)).toHaveLength(1);
+  });
+
+  it("doesn't make another key when the dialog closes", async () => {
+    // A closing dialog fades out, so it is still there while React shows the
+    // form again. The button that was clicked must not become the form's
+    // submit button: the browser acts on a click with the type the button has
+    // after the handlers, which would submit the form.
+    const style = document.createElement("style");
+    style.textContent = '[data-state="open"]{animation-name:in} [data-state="closed"]{animation-name:out}';
+    document.head.append(style);
+    onTestFinished(() => style.remove());
+    const user = setupUser();
+    const agent = fakeAgent();
+    show(agent);
+    const dialog = await startKey(user);
+    const saved = await within(dialog).findByRole("button", { name: "I saved it" });
+    await user.click(saved);
+    expect(within(dialog).getByRole("button", { name: "Create key" })).not.toBe(saved);
+    expect(saved).toHaveAttribute("type", "button");
     expect(agent.posted(CREATE)).toHaveLength(1);
   });
 

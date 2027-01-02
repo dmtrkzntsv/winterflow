@@ -400,7 +400,11 @@ function NewKeyDialog({
               <Button type="button" variant="outline" onClick={() => download(made.shown, server.name, console)}>
                 Download
               </Button>
-              <Button type="button" onClick={close}>
+              {/* The key gives the form's submit button an element of its own.
+                  The form is shown again while the dialog fades out, and one
+                  shared button would submit it with this very click: a key
+                  that nobody saw. */}
+              <Button key="saved" type="button" onClick={close}>
                 I saved it
               </Button>
             </>

@@ -163,15 +163,7 @@ func recoveryConfig(p Program, files []string) (*config.ServerConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	shipEnv, shipData := shipService(p)
-	switch dir := filepath.Dir(s.path); {
-	case shipEnv != "" && samePath(dir, filepath.Dir(shipEnv)):
-		s.base = shipData
-	case samePath(dir, filepath.Dir(systemEnvFile)): // an installer's
-		s.base = serviceDir
-	case samePath(dir, here): // as ./.env, for connect
-		s.base = here
-	}
+	s.useServiceFolder(p, here)
 	if err := s.applyForKeys(here); err != nil {
 		return nil, err
 	}
@@ -198,6 +190,20 @@ func recoveryConfig(p Program, files []string) (*config.ServerConfig, error) {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+// useServiceFolder sets the folder that the service counts relative paths from,
+// where that is known. here is the folder this runs in.
+func (s *settings) useServiceFolder(p Program, here string) {
+	shipEnv, shipData := shipService(p)
+	switch dir := filepath.Dir(s.path); {
+	case shipEnv != "" && samePath(dir, filepath.Dir(shipEnv)):
+		s.base = shipData
+	case samePath(dir, filepath.Dir(systemEnvFile)): // an installer's
+		s.base = serviceDir
+	case samePath(dir, here): // as ./.env, for connect
+		s.base = here
+	}
 }
 
 // applyForKeys makes the process see what recovery-key needs of the server as

@@ -151,7 +151,7 @@ hub-trust`). A hub joined before this version has a certificate without the
 URI and no record on the control plane: rerun its `install-hub.sh` with a new
 join token (`--token` or `WINTERFLOW_HUB_TOKEN`, made with `hub-token`
 below); without one the rerun stops and asks for it. An agent's `hub.json`
-overrides later `HUB_HOST` edits in `agent.env`.
+overrides later `HUB_HOST` edits in its settings file.
 
 The Redis certificate no longer lists the host's own name (FQDN). Joined hubs
 that reach Redis by that name need it back: rerun `install-control-plane.sh`
@@ -301,14 +301,22 @@ curl -fsSL https://get.winterflow.dev/agent | sudo bash -s -- --url https://app.
 
 The agent installer prints a 6-character code (valid 10 minutes, refreshed
 automatically, up to 10 codes in total); type it into the UI. The control plane signs the
-agent's certificate, picks a hub for it and the installer starts the service.
+agent's certificate, picks a hub for it and the installer starts the service,
+`winterflow`, with its settings in `/etc/winterflow/winterflow.env`. The server
+also gets a web UI of its own on port 7443, for when the control plane can't be
+reached: see [local-control.md](local-control.md). `--port 0` leaves it off and
+`--listen <address>` limits it.
+
+Rerunning the installer updates the server. One that an earlier release
+installed as `winterflow-agent` becomes `winterflow` by that: see
+[upgrading-local-control.md](upgrading-local-control.md).
 
 Rerunning the installer on an enrolled machine keeps its enrollment. After
 removing a server in the UI, connect the machine again with `--reenroll`
 (the Remove-server dialog shows the command). The machine keeps its key,
 `agent.key`, so the secrets stored on it (of its apps and storages) still work;
-the old certificate and settings are kept beside the new ones as
-`*.old-<timestamp>`:
+the old certificate stays until the new one is there, and the old settings are
+kept beside the new ones as `winterflow.env.old-<timestamp>`:
 
 ```sh
 curl -fsSL https://get.winterflow.dev/agent | sudo bash -s -- --url https://app.example.com --reenroll
@@ -320,9 +328,9 @@ the reason:
 
 - It was refused by mistake, for example because the control plane came back
   from an older backup: restart the service, which tries again.
-- It was removed: connect it again with the installer as above, or, on a server
-  that runs `winterflow` itself, with `winterflow connect --reenroll`, and then
-  restart the service. Until the restart the running service keeps its earlier
+- It was removed: connect it again with the installer as above, or with
+  `winterflow connect --reenroll` ([how](local-control.md#removing-a-server-and-connecting-it-again)),
+  and then restart the service. Until the restart the running service keeps its earlier
   connection. Until the code is entered `winterflow connect` changes nothing,
   while the installer has stopped the service by then.
 

@@ -249,7 +249,8 @@ func (r *Repo) ServerVarsInfo(ctx context.Context, serverID string) (model.Serve
 	if err != nil {
 		return model.ServerVarsInfo{}, err
 	}
-	return model.ServerVarsInfo{ServerID: row.ServerID, OrgID: row.OrganizationID, Name: row.Name, Revision: row.VarsRevision}, nil
+	return model.ServerVarsInfo{ServerID: row.ServerID, OrgID: row.OrganizationID, Name: row.Name, Revision: row.VarsRevision,
+		Disconnected: row.DisconnectedAt != nil}, nil
 }
 
 func (r *Repo) OrgServerKeys(ctx context.Context, orgID string) ([]model.ServerKey, error) {

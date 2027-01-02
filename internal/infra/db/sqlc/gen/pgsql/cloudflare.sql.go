@@ -910,6 +910,7 @@ const lockServerInOrg = `-- name: LockServerInOrg :one
 
 SELECT server_id FROM servers
 WHERE server_id = $1 AND organization_id = $2
+  AND disconnected_at IS NULL
 FOR KEY SHARE
 `
 
@@ -925,7 +926,8 @@ type LockServerInOrgParams struct {
 // a server's claims: each writer below that has no lease condition of its own
 // runs in a transaction that locked it.
 // LockServerInOrg keeps the server from being deleted until the end of the
-// transaction. No row: it is gone, or another organization's.
+// transaction. No row: it is gone, left the cloud, or is another
+// organization's.
 func (q *Queries) LockServerInOrg(ctx context.Context, arg LockServerInOrgParams) (string, error) {
 	row := q.db.QueryRowContext(ctx, lockServerInOrg, arg.ServerID, arg.OrgID)
 	var server_id string

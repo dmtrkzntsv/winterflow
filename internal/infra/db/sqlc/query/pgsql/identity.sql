@@ -16,8 +16,8 @@ FOR UPDATE;
 
 -- name: CopyServerRow :exec
 -- Every column of servers but the id.
-INSERT INTO servers (server_id, organization_id, name, created_at, last_seen, vars_revision, hub_id)
-SELECT sqlc.arg(to_id)::uuid, old.organization_id, old.name, old.created_at, old.last_seen, old.vars_revision, old.hub_id
+INSERT INTO servers (server_id, organization_id, name, created_at, last_seen, vars_revision, hub_id, disconnected_at)
+SELECT sqlc.arg(to_id)::uuid, old.organization_id, old.name, old.created_at, old.last_seen, old.vars_revision, old.hub_id, old.disconnected_at
 FROM servers AS old WHERE old.server_id = sqlc.arg(from_id);
 
 -- name: CopyOrganizationRow :exec

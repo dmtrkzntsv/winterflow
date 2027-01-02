@@ -27,8 +27,8 @@ func (q *Queries) CopyOrganizationRow(ctx context.Context, arg CopyOrganizationR
 }
 
 const copyServerRow = `-- name: CopyServerRow :exec
-INSERT INTO servers (server_id, organization_id, name, created_at, last_seen, vars_revision, hub_id)
-SELECT CAST(?1 AS TEXT), old.organization_id, old.name, old.created_at, old.last_seen, old.vars_revision, old.hub_id
+INSERT INTO servers (server_id, organization_id, name, created_at, last_seen, vars_revision, hub_id, disconnected_at)
+SELECT CAST(?1 AS TEXT), old.organization_id, old.name, old.created_at, old.last_seen, old.vars_revision, old.hub_id, old.disconnected_at
 FROM servers AS old WHERE old.server_id = ?2
 `
 

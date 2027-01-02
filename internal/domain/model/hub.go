@@ -18,3 +18,7 @@ type Hub struct {
 // ErrServerHasNoHub: the server was never assigned a hub, so no command can
 // reach it; its agent has to be reinstalled (409).
 var ErrServerHasNoHub = &classified{"server has no hub; reinstall the agent", ErrConflict}
+
+// ErrServerDisconnected: the server left the cloud, so its agent no longer
+// answers and nothing may be sent to it (409).
+var ErrServerDisconnected = &classified{"this server was disconnected from Winterflow cloud", ErrConflict}

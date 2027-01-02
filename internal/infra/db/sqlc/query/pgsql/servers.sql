@@ -101,19 +101,22 @@ INSERT INTO server_certificates (certificate_id, server_id, certificate, is_acti
 VALUES ($1, $2, $3, $4, $5, $6);
 
 -- name: GetServerHub :one
--- The hub the server was assigned to (NULL: none; no row: no server).
-SELECT hub_id FROM servers WHERE server_id = $1;
+-- The hub the server was assigned to (NULL: none; no row: no server), and
+-- when it left the cloud (NULL: it has not).
+SELECT hub_id, disconnected_at FROM servers WHERE server_id = $1;
 
 -- name: SetServerHub :execrows
 -- Moves a server to another hub only while it is still on from_hub (empty for
--- none): a replica that moved it first wins, the caller reads that hub.
+-- none) and has not left the cloud: a replica that moved it first wins, the
+-- caller reads that hub.
 UPDATE servers SET hub_id = sqlc.arg(to_hub)
-WHERE server_id = sqlc.arg(server_id) AND COALESCE(hub_id, '') = sqlc.arg(from_hub);
+WHERE server_id = sqlc.arg(server_id) AND COALESCE(hub_id, '') = sqlc.arg(from_hub) AND disconnected_at IS NULL;
 
 -- name: CountServersByHub :many
--- How many servers each hub carries (the hub picker's assigned counts).
+-- How many servers each hub carries (the hub picker's assigned counts); one
+-- that left the cloud takes no place.
 SELECT hub_id, count(*) AS servers FROM servers
-WHERE hub_id IS NOT NULL
+WHERE hub_id IS NOT NULL AND disconnected_at IS NULL
 GROUP BY hub_id
 ORDER BY hub_id;
 
@@ -137,3 +140,31 @@ SELECT certificate FROM server_certificates
 WHERE server_id = $1 AND is_active = TRUE
 ORDER BY created_at DESC
 LIMIT 1;
+
+-- name: GetServerLeaveCertificate :one
+-- The certificate a server's disconnect request is checked against: the
+-- newest active one or, once the server left the cloud and none is active
+-- any more, its newest (no row: none).
+SELECT c.certificate FROM server_certificates AS c
+JOIN servers AS s ON s.server_id = c.server_id
+WHERE s.server_id = $1 AND (c.is_active = TRUE OR s.disconnected_at IS NOT NULL)
+ORDER BY c.created_at DESC
+LIMIT 1;
+
+-- name: LockServerForDisconnect :one
+-- Holds the server row until the end of the transaction, against every
+-- writer that holds it too (a claim, a report, a delete). Answers the id as
+-- it is stored.
+SELECT server_id FROM servers WHERE server_id = $1
+FOR UPDATE;
+
+-- name: DisconnectServer :execrows
+-- The first disconnect dates it, a repeated one changes nothing.
+UPDATE servers SET disconnected_at = $1 WHERE server_id = $2 AND disconnected_at IS NULL;
+
+-- name: DeactivateServerCertificates :exec
+UPDATE server_certificates SET is_active = FALSE WHERE server_id = $1;
+
+-- name: DeleteServerAlertStates :exec
+-- Nothing would ever end the alerts of a server that no longer reports.
+DELETE FROM alert_states WHERE server_id = $1;

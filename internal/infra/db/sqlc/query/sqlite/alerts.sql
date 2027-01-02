@@ -136,14 +136,15 @@ FROM alert_states AS s
 JOIN alert_rules AS r ON r.rule_id = s.rule_id
 JOIN servers AS sv ON sv.server_id = s.server_id
 LEFT JOIN apps AS a ON a.app_id = s.app_id
-WHERE r.organization_id = ? AND s.state = 'firing' AND r.enabled
+WHERE r.organization_id = ? AND s.state = 'firing' AND r.enabled AND sv.disconnected_at IS NULL
 ORDER BY s.since DESC, s.rule_id ASC;
 
 -- name: CountFiringAlertsByServer :many
 SELECT s.server_id, COUNT(*) AS firing
 FROM alert_states AS s
 JOIN alert_rules AS r ON r.rule_id = s.rule_id
-WHERE s.state = 'firing' AND r.enabled
+JOIN servers AS sv ON sv.server_id = s.server_id
+WHERE s.state = 'firing' AND r.enabled AND sv.disconnected_at IS NULL
 GROUP BY s.server_id;
 
 -- name: InsertAlertEvent :exec
@@ -233,7 +234,8 @@ WHERE organization_id = sqlc.arg(organization_id)
        OR (created_at = sqlc.arg(cutoff_at) AND event_id <= CAST(sqlc.arg(cutoff_id) AS TEXT)));
 
 -- name: ListAlertDirectoryServers :many
-SELECT server_id, organization_id, name FROM servers ORDER BY server_id ASC;
+-- Without those that left the cloud: their silence is no alert.
+SELECT server_id, organization_id, name FROM servers WHERE disconnected_at IS NULL ORDER BY server_id ASC;
 
 -- name: ListAlertDirectoryApps :many
 SELECT app_id, server_id, name FROM apps WHERE missing_since IS NULL ORDER BY app_id ASC;
@@ -248,10 +250,10 @@ DELETE FROM alert_states WHERE server_id = ? AND app_id = ?;
 DELETE FROM alert_events WHERE server_id = ? AND app_id = ?;
 
 -- LockServerForProblems is the first statement of a reconcile and of a
--- capabilities save: whether the server still exists (Postgres also holds
--- its row). No row: the server is gone.
+-- capabilities save: whether the server still exists and is in the cloud
+-- (Postgres also holds its row). No row: it is gone or left.
 -- name: LockServerForProblems :one
-SELECT server_id FROM servers WHERE server_id = ?;
+SELECT server_id FROM servers WHERE server_id = ? AND disconnected_at IS NULL;
 
 -- LockServerProblems answers what a reconcile of a server's problems
 -- checks: the stored settings, the server's name and organization and

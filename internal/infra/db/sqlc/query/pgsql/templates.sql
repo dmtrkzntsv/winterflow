@@ -130,10 +130,10 @@ ORDER BY created_at ASC, id ASC;
 
 -- name: ListUpgradableInstances :many
 -- The org's created instances of a template below a revision on the org's
--- own servers, oldest first: what a template_upgrade rollout of the org may
+-- own servers that are still in the cloud, oldest first: what a template_upgrade rollout of the org may
 -- still touch.
 SELECT i.* FROM template_instances AS i
-JOIN servers AS s ON s.server_id = i.server_id AND s.organization_id = i.org_id
+JOIN servers AS s ON s.server_id = i.server_id AND s.organization_id = i.org_id AND s.disconnected_at IS NULL
 WHERE i.org_id = $1 AND i.template_id = $2 AND i.state = 'created' AND i.revision < $3
 ORDER BY i.created_at ASC, i.id ASC;
 

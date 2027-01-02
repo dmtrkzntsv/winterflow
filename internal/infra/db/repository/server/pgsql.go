@@ -128,8 +128,9 @@ func (pgsqlQuerier) InsertCertificate(ctx context.Context, db backend.DBTX, p ce
 	return pgsqlgen.New(db).InsertCertificate(ctx, pgsqlgen.InsertCertificateParams(p))
 }
 
-func (pgsqlQuerier) GetServerHub(ctx context.Context, db backend.DBTX, serverID string) (*string, error) {
-	return pgsqlgen.New(db).GetServerHub(ctx, serverID)
+func (pgsqlQuerier) GetServerHub(ctx context.Context, db backend.DBTX, serverID string) (hubRow, error) {
+	row, err := pgsqlgen.New(db).GetServerHub(ctx, serverID)
+	return hubRow(row), err
 }
 
 func (pgsqlQuerier) SetServerHub(ctx context.Context, db backend.DBTX, p setHubParams) (int64, error) {
@@ -178,4 +179,24 @@ func (pgsqlQuerier) DeleteServerProblems(ctx context.Context, db backend.DBTX, s
 
 func (pgsqlQuerier) LockServerForProblems(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
 	return pgsqlgen.New(db).LockServerForProblems(ctx, serverID)
+}
+
+func (pgsqlQuerier) GetServerLeaveCertificate(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
+	return pgsqlgen.New(db).GetServerLeaveCertificate(ctx, serverID)
+}
+
+func (pgsqlQuerier) LockServerForDisconnect(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
+	return pgsqlgen.New(db).LockServerForDisconnect(ctx, serverID)
+}
+
+func (pgsqlQuerier) DisconnectServer(ctx context.Context, db backend.DBTX, p disconnectParams) (int64, error) {
+	return pgsqlgen.New(db).DisconnectServer(ctx, pgsqlgen.DisconnectServerParams(p))
+}
+
+func (pgsqlQuerier) DeactivateServerCertificates(ctx context.Context, db backend.DBTX, serverID string) error {
+	return pgsqlgen.New(db).DeactivateServerCertificates(ctx, serverID)
+}
+
+func (pgsqlQuerier) DeleteServerAlertStates(ctx context.Context, db backend.DBTX, serverID string) error {
+	return pgsqlgen.New(db).DeleteServerAlertStates(ctx, serverID)
 }

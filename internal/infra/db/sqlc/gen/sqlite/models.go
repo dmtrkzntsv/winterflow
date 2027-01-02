@@ -391,6 +391,7 @@ type Server struct {
 	LastSeen       *types.DateTime
 	VarsRevision   int64
 	HubID          *string
+	DisconnectedAt *types.DateTime
 }
 
 type ServerCapability struct {

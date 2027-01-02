@@ -53,20 +53,35 @@ type ServerRepository interface {
 	ServerInOrg(ctx context.Context, serverID, orgID string) (bool, error)
 
 	// ServerHub returns the hub the server is assigned to: "" when it has
-	// none, model.ErrNotFound when there is no such server.
+	// none, model.ErrNotFound when there is no such server and
+	// model.ErrServerDisconnected when it left the cloud.
 	ServerHub(ctx context.Context, serverID string) (string, error)
 
 	// SetServerHub moves the server to toHubID only while it is still on
 	// fromHubID ("" for none); it returns the hub the server is on
 	// afterwards (another replica's choice when that one moved it first).
-	// model.ErrNotFound when there is no such server.
+	// model.ErrNotFound when there is no such server, and
+	// model.ErrServerDisconnected when it left the cloud.
 	SetServerHub(ctx context.Context, serverID, fromHubID, toHubID string) (string, error)
 
 	// ActiveServerCertificate returns the server's newest active certificate
 	// as stored (PEM, or base64 of it); model.ErrNotFound when it has none.
 	ActiveServerCertificate(ctx context.Context, serverID string) (string, error)
 
-	// CountServersByHub returns how many servers each hub carries.
+	// LeaveCertificate returns the certificate that a server's disconnect
+	// request is checked against, as stored: the active one or, once the
+	// server left the cloud, its newest. model.ErrNotFound when there is no
+	// such server, when it has no certificate and for an id no server has.
+	LeaveCertificate(ctx context.Context, serverID string) (string, error)
+
+	// DisconnectServer marks the server as having left the cloud and revokes
+	// its certificates: nothing acts on it any more, while its history stays.
+	// first is false when it had left before. model.ErrNotFound when there is
+	// no such server.
+	DisconnectServer(ctx context.Context, serverID string) (first bool, err error)
+
+	// CountServersByHub returns how many servers each hub carries, without
+	// those that left the cloud.
 	CountServersByHub(ctx context.Context) (map[string]int, error)
 
 	ServerOwnership

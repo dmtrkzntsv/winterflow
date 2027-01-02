@@ -20,6 +20,8 @@ import (
 	sqlitegen "winterflow/internal/infra/db/sqlc/gen/sqlite"
 	"winterflow/internal/infra/db/types"
 	"winterflow/pkg/logger"
+
+	"github.com/google/uuid"
 )
 
 type (
@@ -40,6 +42,8 @@ type (
 	certificateParams  = sqlitegen.InsertCertificateParams
 	hubCountRow        = sqlitegen.CountServersByHubRow
 	setHubParams       = sqlitegen.SetServerHubParams
+	hubRow             = sqlitegen.GetServerHubRow
+	disconnectParams   = sqlitegen.DisconnectServerParams
 )
 
 type querier interface {
@@ -68,9 +72,14 @@ type querier interface {
 	GetRegistrationByCode(ctx context.Context, db backend.DBTX, code string) (registrationRow, error)
 	GetLatestRegistrationCode(ctx context.Context, db backend.DBTX) (string, error)
 	InsertCertificate(ctx context.Context, db backend.DBTX, p certificateParams) error
-	GetServerHub(ctx context.Context, db backend.DBTX, serverID string) (*string, error)
+	GetServerHub(ctx context.Context, db backend.DBTX, serverID string) (hubRow, error)
 	SetServerHub(ctx context.Context, db backend.DBTX, p setHubParams) (int64, error)
 	GetActiveServerCertificate(ctx context.Context, db backend.DBTX, serverID string) (string, error)
+	GetServerLeaveCertificate(ctx context.Context, db backend.DBTX, serverID string) (string, error)
+	LockServerForDisconnect(ctx context.Context, db backend.DBTX, serverID string) (string, error)
+	DisconnectServer(ctx context.Context, db backend.DBTX, p disconnectParams) (int64, error)
+	DeactivateServerCertificates(ctx context.Context, db backend.DBTX, serverID string) error
+	DeleteServerAlertStates(ctx context.Context, db backend.DBTX, serverID string) error
 	CountServersByHub(ctx context.Context, db backend.DBTX) ([]hubCountRow, error)
 	DeleteServerRow(ctx context.Context, db backend.DBTX, serverID string) (string, error)
 	DeleteServerDomainRows(ctx context.Context, db backend.DBTX, serverID string) error
@@ -82,7 +91,9 @@ type Repo struct {
 	tx  *backend.TxManager
 	q   querier
 	log *logger.Logger
-	// claims marks a deleted server's tunnel hostnames.
+	// uuidIDs: server ids are uuid columns (Postgres).
+	uuidIDs bool
+	// claims marks a deleted or disconnected server's tunnel hostnames.
 	claims *cloudflare.Repo
 	// afterDisable, in tests, runs inside SaveCapabilities right after
 	// its features were disabled.
@@ -101,7 +112,7 @@ func New(tx *backend.TxManager, driver string, log *logger.Logger) (*Repo, error
 	case backend.SQLite:
 		return &Repo{tx: tx, q: sqliteQuerier{}, log: log, claims: claims}, nil
 	case backend.Postgres:
-		return &Repo{tx: tx, q: pgsqlQuerier{}, log: log, claims: claims}, nil
+		return &Repo{tx: tx, q: pgsqlQuerier{}, log: log, uuidIDs: true, claims: claims}, nil
 	}
 	return nil, fmt.Errorf("server repository: unknown database driver %q", driver)
 }
@@ -190,6 +201,10 @@ func hydrate(row serverRow) model.Server {
 		t := row.LastSeen.Time()
 		s.LastSeenAt = &t
 	}
+	if row.DisconnectedAt != nil {
+		t := row.DisconnectedAt.Time()
+		s.DisconnectedAt = &t
+	}
 	return s
 }
 
@@ -273,7 +288,8 @@ func (r *Repo) TouchLastSeen(ctx context.Context, serverID string) error {
 // first, so it either ends before and is cleaned up, or sees it off.
 // removedProblems is whether any were removed. The server row is held
 // first, as a server delete takes it first too, so the two never deadlock;
-// a server that is gone is model.ErrNotFound and nothing is written.
+// a server that is gone or left the cloud is model.ErrNotFound and nothing
+// is written.
 func (r *Repo) SaveCapabilities(ctx context.Context, serverID string, capabilities map[string]string, features map[string]bool) (removedProblems bool, err error) {
 	now := types.NewDateTime()
 	err = r.tx.WithTx(ctx, func(ctx context.Context) error {
@@ -406,25 +422,29 @@ func (r *Repo) PendingRegistrationCode(ctx context.Context) (string, bool, error
 }
 
 // ServerHub returns the hub the server is assigned to: "" when it has none,
-// model.ErrNotFound when there is no such server.
+// model.ErrNotFound when there is no such server and
+// model.ErrServerDisconnected when it left the cloud.
 func (r *Repo) ServerHub(ctx context.Context, serverID string) (string, error) {
-	hub, err := r.q.GetServerHub(ctx, r.tx.Querier(ctx), serverID)
+	row, err := r.q.GetServerHub(ctx, r.tx.Querier(ctx), serverID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", model.ErrNotFound
 		}
 		return "", err
 	}
-	if hub == nil {
+	if row.DisconnectedAt != nil {
+		return "", model.ErrServerDisconnected
+	}
+	if row.HubID == nil {
 		return "", nil
 	}
-	return *hub, nil
+	return *row.HubID, nil
 }
 
 // SetServerHub moves the server to toHubID only while it is still on
 // fromHubID ("" for none) and returns the hub it is on afterwards: toHubID,
 // or the hub another mover put it on first. model.ErrNotFound when there is
-// no such server.
+// no such server, model.ErrServerDisconnected when it left the cloud.
 func (r *Repo) SetServerHub(ctx context.Context, serverID, fromHubID, toHubID string) (string, error) {
 	n, err := r.q.SetServerHub(ctx, r.tx.Querier(ctx), setHubParams{ToHub: &toHubID, ServerID: serverID, FromHub: &fromHubID})
 	if err != nil {
@@ -437,7 +457,7 @@ func (r *Repo) SetServerHub(ctx context.Context, serverID, fromHubID, toHubID st
 }
 
 // CountServersByHub returns how many servers each hub carries; servers
-// without a hub are not counted.
+// without a hub, or that left the cloud, are not counted.
 func (r *Repo) CountServersByHub(ctx context.Context) (map[string]int, error) {
 	rows, err := r.q.CountServersByHub(ctx, r.tx.Querier(ctx))
 	if err != nil {
@@ -491,4 +511,66 @@ func (r *Repo) ActiveServerCertificate(ctx context.Context, serverID string) (st
 		return "", err
 	}
 	return c, nil
+}
+
+// LeaveCertificate returns the certificate a disconnect request of the
+// server is checked against, as stored: the newest active one or, once the
+// server left the cloud and none is active any more, its newest. The id
+// comes from a caller nobody knows, so one that Postgres would refuse to
+// compare names no server, like any unknown one: model.ErrNotFound.
+func (r *Repo) LeaveCertificate(ctx context.Context, serverID string) (string, error) {
+	if r.uuidIDs {
+		if u, err := uuid.Parse(serverID); err != nil || u.String() != serverID {
+			return "", model.ErrNotFound
+		}
+	}
+	c, err := r.q.GetServerLeaveCertificate(ctx, r.tx.Querier(ctx), serverID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", model.ErrNotFound
+	}
+	return c, err
+}
+
+// DisconnectServer marks the server as having left the cloud, in one
+// transaction with everything that would go on acting on it: its
+// certificates are revoked, its firing alerts and open problems end without
+// an event (nothing would ever end them) and its Cloudflare tunnel and
+// hostnames are marked for the worker to remove there, as a delete does. The
+// server row is locked first, as by every other writer, and against the key
+// shares a claim and a report take, so neither adds anything afterwards. Its
+// history stays. first is false when the server had left before, whose time
+// is kept.
+func (r *Repo) DisconnectServer(ctx context.Context, serverID string) (first bool, err error) {
+	now := types.NewDateTime()
+	err = r.tx.WithTx(ctx, func(ctx context.Context) error {
+		db := r.tx.Querier(ctx)
+		id, err := r.q.LockServerForDisconnect(ctx, db, serverID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return model.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		n, err := r.q.DisconnectServer(ctx, db, disconnectParams{DisconnectedAt: &now, ServerID: id})
+		if err != nil {
+			return err
+		}
+		if first = n == 1; !first {
+			return nil
+		}
+		if err := r.q.DeactivateServerCertificates(ctx, db, id); err != nil {
+			return err
+		}
+		if err := r.q.DeleteServerAlertStates(ctx, db, id); err != nil {
+			return err
+		}
+		if _, err := r.q.DeleteServerProblems(ctx, db, id); err != nil {
+			return err
+		}
+		return r.claims.RemoveForServer(ctx, id)
+	})
+	if err != nil {
+		return false, err
+	}
+	return first, nil
 }

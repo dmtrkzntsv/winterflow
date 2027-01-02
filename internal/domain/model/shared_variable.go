@@ -94,6 +94,8 @@ type ServerVarsInfo struct {
 	OrgID    string
 	Name     string
 	Revision int64
+	// Disconnected: the server left the cloud, so nothing may reach it.
+	Disconnected bool
 }
 
 var (

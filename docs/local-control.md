@@ -310,8 +310,8 @@ The command can ask you for something first:
   there afterwards. It makes sure that nobody can register on the server while
   the disk with its data is away.
 - **"Winterflow cloud has not sent this server's variables yet"**: an app uses
-  shared variables that are not on the server. Connect it once more to the
-  cloud, and try again.
+  shared variables that are not on the server. Let the server be online in the
+  cloud for a minute, and try again.
 
 In a script, `--yes` skips the question, and the command reads three lines: the
 email address, and the password twice. Give them from a file that only root can

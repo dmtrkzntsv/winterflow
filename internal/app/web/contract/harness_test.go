@@ -41,6 +41,8 @@ type env struct {
 	cfg   *config.ServerConfig
 	conn  *db.DB
 	hubs  *hubList // the live hub list the agent hub route reads
+	// revoked records the servers whose revocation the hubs were told of.
+	revoked *revocations
 
 	mu       sync.Mutex
 	requests map[string]string // request_id -> "METHOD /path" that dispatched it
@@ -87,6 +89,8 @@ func newEnvLogging(t *testing.T, testLog *logger.Logger, opts ...bootstrap.CoreO
 	// The suite has no Redis: hub users are kept in memory.
 	deps.HubJoin = hubjoin.New(deps.HubTokenRepository, deps.HubCertRepository, &enrolltest.RedisUsers{}, enrolltest.Signer(t), live, nil)
 	deps.AgentHub = agenthub.New(deps.ServerRepository, live, hubs.NewPicker(live, deps.ServerRepository, testLog), deps.HubCertRepository, testLog)
+	revoked := &revocations{}
+	deps.AgentLeave = bootstrap.NewAgentLeave(deps, revoked)
 	agent := newFakeAgent()
 	if err := appagent.NewInProcessBridge(b, cfg, agent, testLog).Start(ctx); err != nil {
 		t.Fatal(err)
@@ -104,7 +108,7 @@ func newEnvLogging(t *testing.T, testLog *logger.Logger, opts ...bootstrap.CoreO
 	t.Cleanup(srv.Close)
 	t.Cleanup(cancel) // runs before srv.Close (LIFO)
 
-	e := &env{ctx: ctx, deps: deps, agent: agent, srv: srv, bus: b, cfg: cfg, conn: conn, hubs: live, requests: map[string]string{}}
+	e := &env{ctx: ctx, deps: deps, agent: agent, srv: srv, bus: b, cfg: cfg, conn: conn, hubs: live, revoked: revoked, requests: map[string]string{}}
 	e.seedPendingServer(t)
 	return e
 }
@@ -210,6 +214,25 @@ func (l *hubList) List(context.Context) ([]model.Hub, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return append([]model.Hub(nil), l.hubs...), nil
+}
+
+// revocations stands in for the hubs' broadcast.
+type revocations struct {
+	mu  sync.Mutex
+	ids []string
+}
+
+func (r *revocations) Revoke(_ context.Context, serverID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ids = append(r.ids, serverID)
+	return nil
+}
+
+func (r *revocations) list() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.ids...)
 }
 
 // setDraining marks the listed hub id draining.

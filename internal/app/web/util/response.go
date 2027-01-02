@@ -75,6 +75,17 @@ func Fail(w http.ResponseWriter, log *logger.Logger, area string, err error, wha
 	Error(w, "failed to "+what, nil)
 }
 
+// NotSent answers a command that did not reach its server's agent: with 409
+// and its own text when the server left the cloud (nothing was sent then),
+// else with status and message.
+func NotSent(w http.ResponseWriter, err error, status int, message string) {
+	if errors.Is(err, model.ErrServerDisconnected) {
+		ErrorStatus(w, http.StatusConflict, model.ErrServerDisconnected.Error())
+		return
+	}
+	ErrorStatus(w, status, message)
+}
+
 // RequireUUID answers 400 with msg unless id is a canonical UUID (the ids
 // of templates, rollouts and orgs; on Postgres anything else could not
 // even be looked up).

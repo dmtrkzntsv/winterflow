@@ -3,7 +3,9 @@ package bootstrap
 import (
 	"context"
 	"winterflow/internal/domain/model"
+	"winterflow/internal/domain/port"
 	"winterflow/internal/domain/usecase/agenthub"
+	"winterflow/internal/domain/usecase/agentleave"
 	"winterflow/internal/domain/usecase/enrollment"
 	"winterflow/internal/domain/usecase/hubjoin"
 	"winterflow/internal/infra/cert"
@@ -64,10 +66,20 @@ func BootstrapAPI(ctx context.Context, log *logger.Logger, cfg *config.ServerCon
 	checkHubUsersAdmin(ctx, log, users)
 	deps.HubJoin = hubjoin.New(deps.HubTokenRepository, deps.HubCertRepository, users, signer, registry, nil)
 	deps.AgentHub = agenthub.New(servers, registry, deps.HubPicker, deps.HubCertRepository, log)
+	deps.AgentLeave = NewAgentLeave(deps, deps.Revoker)
 	StartRollouts(ctx, deps)
 	StartCloudflare(ctx, deps)
 	StartCatalog(ctx, deps)
 	return deps
+}
+
+// NewAgentLeave builds the usecase that takes a server out of the cloud, over
+// what WireCore wired; revoker tells the hubs.
+func NewAgentLeave(d *Deps, revoker port.Revoker) *agentleave.UseCase {
+	return agentleave.New(agentleave.Deps{
+		Servers: d.ServerRepository, Revoker: revoker, Caches: []agentleave.Cache{d.StatusCache, d.LatestMetrics},
+		Publishing: d.Cloudflare, Notifications: d.NotificationManager, Log: d.Log,
+	})
 }
 
 // startResponseSubscriber drains the region's response queue and hands each

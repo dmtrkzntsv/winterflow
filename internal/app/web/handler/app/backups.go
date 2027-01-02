@@ -120,7 +120,7 @@ func dispatchServerBodyFailing[T serverBody](h *Handler, w http.ResponseWriter, 
 			webutil.Error(w, err.Error(), nil)
 			return
 		}
-		webutil.ErrorStatus(w, failStatus, "failed to "+what)
+		webutil.NotSent(w, err, failStatus, "failed to "+what)
 		return
 	}
 	accepted(w, what+" dispatched", reqID)
@@ -164,7 +164,7 @@ func (h *Handler) ListRestorePoints(w http.ResponseWriter, r *http.Request) {
 	}
 	reqID, err := h.usecase.ListRestorePoints(r.Context(), userID, serverID, req)
 	if err != nil {
-		webutil.Error(w, "failed to list restore points", nil)
+		webutil.NotSent(w, err, http.StatusBadRequest, "failed to list restore points")
 		return
 	}
 	accepted(w, "list restore points dispatched", reqID)
@@ -192,7 +192,7 @@ func (h *Handler) ListOrphans(w http.ResponseWriter, r *http.Request) {
 	}
 	reqID, err := h.usecase.ListOrphans(r.Context(), userID, serverID, req)
 	if err != nil {
-		webutil.Error(w, "failed to list orphaned backups", nil)
+		webutil.NotSent(w, err, http.StatusBadRequest, "failed to list orphaned backups")
 		return
 	}
 	accepted(w, "list orphaned backups dispatched", reqID)

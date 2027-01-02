@@ -67,7 +67,7 @@ func (h *Handler) ControlApp(w http.ResponseWriter, r *http.Request) {
 
 	requestID, err := h.usecase.ControlApp(r.Context(), userID, req.ServerID, req.AppID, req.Action)
 	if err != nil {
-		webutil.Error(w, "failed to control app", nil)
+		webutil.NotSent(w, err, http.StatusBadRequest, "failed to control app")
 		return
 	}
 	accepted(w, "control action dispatched", requestID)
@@ -104,7 +104,7 @@ func (h *Handler) DeleteApp(w http.ResponseWriter, r *http.Request) {
 
 	requestID, err := h.usecase.DeleteApp(r.Context(), userID, req.ServerID, req.AppID, req.DeleteVolumes, req.DeleteBackups)
 	if err != nil {
-		webutil.Error(w, "failed to delete app", nil)
+		webutil.NotSent(w, err, http.StatusBadRequest, "failed to delete app")
 		return
 	}
 	accepted(w, "delete dispatched", requestID)
@@ -146,7 +146,7 @@ func (h *Handler) RenameApp(w http.ResponseWriter, r *http.Request) {
 			webutil.ErrorStatus(w, webutil.StatusFor(err), err.Error())
 			return
 		}
-		webutil.Error(w, "failed to rename app", nil)
+		webutil.NotSent(w, err, http.StatusBadRequest, "failed to rename app")
 		return
 	}
 	accepted(w, "rename dispatched", requestID)
@@ -175,7 +175,7 @@ func (h *Handler) GetApp(w http.ResponseWriter, r *http.Request) {
 
 	requestID, err := h.usecase.GetApp(r.Context(), userID, serverID, appID)
 	if err != nil {
-		webutil.Error(w, "failed to get app", nil)
+		webutil.NotSent(w, err, http.StatusBadRequest, "failed to get app")
 		return
 	}
 	accepted(w, "app fetch dispatched", requestID)
@@ -203,7 +203,7 @@ func (h *Handler) GetRevisions(w http.ResponseWriter, r *http.Request) {
 
 	requestID, err := h.usecase.GetRevisions(r.Context(), userID, serverID, appID)
 	if err != nil {
-		webutil.Error(w, "failed to get revisions", nil)
+		webutil.NotSent(w, err, http.StatusBadRequest, "failed to get revisions")
 		return
 	}
 	accepted(w, "revisions fetch dispatched", requestID)
@@ -244,7 +244,7 @@ func (h *Handler) RollbackApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		webutil.Error(w, "failed to roll back app", nil)
+		webutil.NotSent(w, err, http.StatusBadRequest, "failed to roll back app")
 		return
 	}
 	accepted(w, "rollback dispatched", requestID)
@@ -270,7 +270,7 @@ func (h *Handler) GetImageTags(w http.ResponseWriter, r *http.Request) {
 
 	requestID, err := h.usecase.GetImageTags(r.Context(), userID, serverID, image)
 	if err != nil {
-		webutil.Error(w, "failed to get image tags", nil)
+		webutil.NotSent(w, err, http.StatusBadRequest, "failed to get image tags")
 		return
 	}
 	accepted(w, "image tags fetch dispatched", requestID)
@@ -310,7 +310,7 @@ func (h *Handler) GetLogs(w http.ResponseWriter, r *http.Request) {
 
 	requestID, err := h.usecase.GetLogs(r.Context(), userID, serverID, appID, since, tail)
 	if err != nil {
-		webutil.Error(w, "failed to get logs", nil)
+		webutil.NotSent(w, err, http.StatusBadRequest, "failed to get logs")
 		return
 	}
 	accepted(w, "logs fetch dispatched", requestID)

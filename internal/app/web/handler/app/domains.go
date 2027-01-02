@@ -42,7 +42,7 @@ func dispatchBody[T interface{ Validate() error }](h *Handler, w http.ResponseWr
 	}
 	reqID, err := dispatch(r.Context(), userID, serverID, req)
 	if err != nil {
-		webutil.Error(w, "failed to "+what, nil)
+		webutil.NotSent(w, err, http.StatusBadRequest, "failed to "+what)
 		return
 	}
 	accepted(w, what+" dispatched", reqID)
@@ -78,7 +78,7 @@ func (h *Handler) ListRegisteredDomains(w http.ResponseWriter, r *http.Request) 
 	}
 	reqID, err := h.usecase.ListServerDomains(r.Context(), userID, serverID)
 	if err != nil {
-		webutil.Error(w, "failed to list domains", nil)
+		webutil.NotSent(w, err, http.StatusBadRequest, "failed to list domains")
 		return
 	}
 	accepted(w, "list domains dispatched", reqID)

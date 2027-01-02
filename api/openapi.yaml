@@ -109,6 +109,55 @@ paths:
       summary: Liveness probe
       tags:
       - system
+  /api/v1/agent/disconnect:
+    post:
+      description: 'Signed by the agent: header `X-Winterflow-Signature` carries base64
+        of the ASN.1 ECDSA signature, by the key of the server''s unexpired certificate,
+        over SHA-256 of `"winterflow-agent-disconnect-v1\n" + server_id + "\n" + timestamp
+        + "\n" + nonce`. The timestamp (Unix seconds) must be within 5 minutes of
+        the API''s clock. The server''s certificate is revoked and the server takes
+        no command any more (409); its history stays until it is removed. What it
+        published through Cloudflare is taken down. A repeat answers 200 too. An unknown
+        server and a wrong signature answer the same 401.'
+      operationId: agentDisconnect
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LeaveRequest'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  data:
+                    type: "null"
+                  message:
+                    type: string
+                  success:
+                    const: true
+                    type: boolean
+                required:
+                - success
+                - data
+                type: object
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+      summary: Take the agent's server out of the cloud
+      tags:
+      - enroll
   /api/v1/agent/enroll:
     post:
       operationId: agentEnroll
@@ -349,6 +398,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -1180,6 +1235,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -1236,6 +1297,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -1288,6 +1355,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -1427,6 +1500,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -1485,6 +1564,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -1546,6 +1631,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
         "503":
           content:
             application/json:
@@ -1605,6 +1696,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -1663,6 +1760,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -1841,6 +1944,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -1899,6 +2008,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -1964,6 +2079,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -2019,6 +2140,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -2139,6 +2266,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -2255,6 +2388,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -2376,6 +2515,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -2926,6 +3071,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -3260,6 +3411,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -3425,6 +3582,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -3481,6 +3644,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -3637,6 +3806,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -3697,6 +3872,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -3805,6 +3986,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -3971,6 +4158,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -4884,6 +5077,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -4944,6 +5143,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -4999,6 +5204,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -5416,6 +5627,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -5524,6 +5741,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -5584,6 +5807,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -5639,6 +5868,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -5942,6 +6177,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
         "503":
           content:
             application/json:
@@ -6003,6 +6244,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
         "503":
           content:
             application/json:
@@ -6172,6 +6419,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -6284,6 +6537,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
         "503":
           content:
             application/json:
@@ -6596,6 +6855,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -6655,6 +6920,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -6667,9 +6938,9 @@ paths:
     post:
       description: 'Queues, or extends, the org''s vars_reload rollout: the stale
         running apps in scope reload one at a time and the first failure stops it;
-        409 while the org''s reload rollout is being stopped. Answers with the servers
-        in scope; progress arrives as rollout events, each app''s outcome as vars.reloaded
-        over SSE.'
+        409 while the org''s reload rollout is being stopped, or when the server was
+        disconnected. Answers with the servers in scope; progress arrives as rollout
+        events, each app''s outcome as vars.reloaded over SSE.'
       operationId: sharedVariablesReload
       requestBody:
         content:
@@ -6770,6 +7041,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -6854,6 +7131,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -6906,6 +7189,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -7014,6 +7303,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -7074,6 +7369,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -7138,6 +7439,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -7203,6 +7510,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -8178,6 +8491,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -8238,6 +8557,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -8293,6 +8618,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Conflict
       security:
       - bearer: []
       - cookie: []
@@ -11631,6 +11962,16 @@ components:
       - at
       - server
       type: object
+    LeaveRequest:
+      properties:
+        nonce:
+          type: string
+        server_id:
+          type: string
+        timestamp:
+          format: int64
+          type: integer
+      type: object
     LibraryError:
       properties:
         error:
@@ -13446,6 +13787,11 @@ components:
         created_at:
           format: date-time
           type: string
+        disconnected_at:
+          format: date-time
+          type:
+          - "null"
+          - string
         features:
           additionalProperties:
             type: boolean
@@ -13467,6 +13813,7 @@ components:
       - name
       - created_at
       - last_seen_at
+      - disconnected_at
       type: object
     ServerOverview:
       properties:

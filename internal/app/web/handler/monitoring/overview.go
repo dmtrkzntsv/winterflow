@@ -78,7 +78,7 @@ func (h *Handler) Overview(w http.ResponseWriter, r *http.Request) {
 	for _, s := range servers {
 		o := ServerOverview{
 			ServerID:     s.ID,
-			Liveness:     h.status.ServerLiveness(s.ID, now),
+			Liveness:     h.status.LivenessOf(s, now),
 			Sparkline:    []metrics.Point{},
 			Apps:         countApps(h.status.AppStatuses(s.ID, now)),
 			AlertsFiring: firing[s.ID],

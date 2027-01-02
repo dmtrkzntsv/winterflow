@@ -130,7 +130,7 @@ func (h *Handler) GetRuns(w http.ResponseWriter, r *http.Request) {
 			webutil.Error(w, err.Error(), nil)
 			return
 		}
-		webutil.Error(w, "failed to list runs", nil)
+		webutil.NotSent(w, err, http.StatusBadRequest, "failed to list runs")
 		return
 	}
 	accepted(w, "list runs dispatched", reqID)

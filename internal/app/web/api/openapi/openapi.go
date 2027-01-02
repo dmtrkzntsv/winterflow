@@ -424,9 +424,13 @@ func (b *builder) addRoute(rt api.Route) error {
 
 // errorCodes is rt.Errors plus 401 on User routes and 403 on User routes
 // that change state (a cookie-authenticated call without the CSRF header),
+// plus 409 on Accepted routes (the server was disconnected from the cloud),
 // sorted and de-duplicated.
 func errorCodes(rt api.Route) []int {
 	codes := append([]int(nil), rt.Errors...)
+	if rt.Accepted {
+		codes = append(codes, http.StatusConflict)
+	}
 	if rt.Auth == api.User {
 		codes = append(codes, http.StatusUnauthorized)
 		if rt.Method != http.MethodGet && rt.Method != http.MethodHead {

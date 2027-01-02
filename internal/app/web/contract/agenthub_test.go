@@ -24,21 +24,7 @@ func TestAgentHubRoute(t *testing.T) {
 	agent := e.anon() // the agent's signature is its only credential
 	owner := e.claim(t)
 
-	// Enroll an agent whose key the test holds.
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: "box"}}, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	csr := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}))
-	var started enroll.CodeResponse
-	agent.post(t, "/api/v1/agent/enroll", enroll.StartRequest{CSR: csr, Hostname: "box"}).expect(t, http.StatusOK).data(t, &started)
-	var reg server.RegisterServerResponse
-	owner.post(t, "/api/v1/server/register", server.RegisterServerRequest{Code: started.Code}).expect(t, http.StatusOK).data(t, &reg)
-	serverID := reg.Server.ID
+	serverID, key := e.enrolled(t, agent, owner)
 
 	ask := func(ts int64, nonce string, signer *ecdsa.PrivateKey) *response {
 		t.Helper()
@@ -83,4 +69,24 @@ func TestAgentHubRoute(t *testing.T) {
 	if out.HubAddr != "hub-02.test:443" || out.Moved {
 		t.Fatalf("after the move: %+v", out)
 	}
+}
+
+// enrolled is a server of owner's organization whose agent's key the test
+// holds.
+func (e *env) enrolled(t *testing.T, agent, owner *client) (string, *ecdsa.PrivateKey) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: "box"}}, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csr := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}))
+	var started enroll.CodeResponse
+	agent.post(t, "/api/v1/agent/enroll", enroll.StartRequest{CSR: csr, Hostname: "box"}).expect(t, http.StatusOK).data(t, &started)
+	var reg server.RegisterServerResponse
+	owner.post(t, "/api/v1/server/register", server.RegisterServerRequest{Code: started.Code}).expect(t, http.StatusOK).data(t, &reg)
+	return reg.Server.ID, key
 }

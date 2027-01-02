@@ -8,6 +8,7 @@ import (
 	"winterflow/internal/domain/service/alerting"
 	"winterflow/internal/domain/service/status"
 	"winterflow/internal/domain/usecase/agenthub"
+	"winterflow/internal/domain/usecase/agentleave"
 	"winterflow/internal/domain/usecase/authn"
 	"winterflow/internal/domain/usecase/authserver"
 	"winterflow/internal/domain/usecase/cloudflare"
@@ -129,6 +130,10 @@ type Deps struct {
 	// AgentHub answers agents asking which hub to connect to; wired by
 	// BootstrapAPI only (nil in standalone, where its route is not mounted).
 	AgentHub *agenthub.UseCase
+	// AgentLeave takes a server out of the cloud when its agent asks for it;
+	// wired by BootstrapAPI only (nil in standalone, where its route is not
+	// mounted).
+	AgentLeave *agentleave.UseCase
 	// Revoker tells the hubs to drop a deleted server's agent. Nil until
 	// the bus implementation is wired (distributed) and in standalone.
 	Revoker port.Revoker

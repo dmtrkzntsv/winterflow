@@ -77,7 +77,7 @@ func (h *Handler) ListRegistries(w http.ResponseWriter, r *http.Request) {
 	}
 	reqID, err := h.dispatch(r.Context(), userID, serverID, command.TypeRegistryList, command.ListRegistriesRequest{})
 	if err != nil {
-		webutil.Error(w, "failed to list registries", nil)
+		webutil.NotSent(w, err, http.StatusBadRequest, "failed to list registries")
 		return
 	}
 	accepted(w, "list registries dispatched", reqID)
@@ -98,7 +98,7 @@ func (h *Handler) CreateRegistry(w http.ResponseWriter, r *http.Request) {
 	}
 	reqID, err := h.dispatch(r.Context(), userID, serverID, command.TypeRegistryCreate, req)
 	if err != nil {
-		webutil.Error(w, "failed to add registry", nil)
+		webutil.NotSent(w, err, http.StatusBadRequest, "failed to add registry")
 		return
 	}
 	accepted(w, "add registry dispatched", reqID)
@@ -119,7 +119,7 @@ func (h *Handler) DeleteRegistry(w http.ResponseWriter, r *http.Request) {
 	}
 	reqID, err := h.dispatch(r.Context(), userID, serverID, command.TypeRegistryDelete, req)
 	if err != nil {
-		webutil.Error(w, "failed to remove registry", nil)
+		webutil.NotSent(w, err, http.StatusBadRequest, "failed to remove registry")
 		return
 	}
 	accepted(w, "remove registry dispatched", reqID)
@@ -134,7 +134,7 @@ func (h *Handler) ListNetworks(w http.ResponseWriter, r *http.Request) {
 	}
 	reqID, err := h.dispatch(r.Context(), userID, serverID, command.TypeNetworkList, command.ListNetworksRequest{})
 	if err != nil {
-		webutil.Error(w, "failed to list networks", nil)
+		webutil.NotSent(w, err, http.StatusBadRequest, "failed to list networks")
 		return
 	}
 	accepted(w, "list networks dispatched", reqID)
@@ -155,7 +155,7 @@ func (h *Handler) CreateNetwork(w http.ResponseWriter, r *http.Request) {
 	}
 	reqID, err := h.dispatch(r.Context(), userID, serverID, command.TypeNetworkCreate, req)
 	if err != nil {
-		webutil.Error(w, "failed to create network", nil)
+		webutil.NotSent(w, err, http.StatusBadRequest, "failed to create network")
 		return
 	}
 	accepted(w, "create network dispatched", reqID)
@@ -178,7 +178,7 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	reqID, err := h.dispatch(r.Context(), userID, serverID, command.TypeAgentUpdate, req)
 	if err != nil {
-		webutil.Error(w, "failed to update agent", nil)
+		webutil.NotSent(w, err, http.StatusBadRequest, "failed to update agent")
 		return
 	}
 	accepted(w, "agent update dispatched", reqID)
@@ -196,7 +196,7 @@ func (h *Handler) GetProcesses(w http.ResponseWriter, r *http.Request) {
 	}
 	reqID, err := h.dispatch(r.Context(), userID, serverID, command.TypeProcessList, command.ProcessListRequest{})
 	if err != nil {
-		webutil.Error(w, "failed to list processes", nil)
+		webutil.NotSent(w, err, http.StatusBadRequest, "failed to list processes")
 		return
 	}
 	accepted(w, "process list dispatched", reqID)
@@ -217,7 +217,7 @@ func (h *Handler) DeleteNetwork(w http.ResponseWriter, r *http.Request) {
 	}
 	reqID, err := h.dispatch(r.Context(), userID, serverID, command.TypeNetworkDelete, req)
 	if err != nil {
-		webutil.Error(w, "failed to remove network", nil)
+		webutil.NotSent(w, err, http.StatusBadRequest, "failed to remove network")
 		return
 	}
 	accepted(w, "remove network dispatched", reqID)
@@ -232,7 +232,7 @@ func (h *Handler) ListVolumes(w http.ResponseWriter, r *http.Request) {
 	}
 	reqID, err := h.dispatch(r.Context(), userID, serverID, command.TypeVolumeList, command.ListVolumesRequest{})
 	if err != nil {
-		webutil.Error(w, "failed to list volumes", nil)
+		webutil.NotSent(w, err, http.StatusBadRequest, "failed to list volumes")
 		return
 	}
 	accepted(w, "list volumes dispatched", reqID)
@@ -253,7 +253,7 @@ func (h *Handler) CreateVolume(w http.ResponseWriter, r *http.Request) {
 	}
 	reqID, err := h.dispatch(r.Context(), userID, serverID, command.TypeVolumeCreate, req)
 	if err != nil {
-		webutil.Error(w, "failed to create volume", nil)
+		webutil.NotSent(w, err, http.StatusBadRequest, "failed to create volume")
 		return
 	}
 	accepted(w, "create volume dispatched", reqID)
@@ -274,7 +274,7 @@ func (h *Handler) DeleteVolume(w http.ResponseWriter, r *http.Request) {
 	}
 	reqID, err := h.dispatch(r.Context(), userID, serverID, command.TypeVolumeDelete, req)
 	if err != nil {
-		webutil.Error(w, "failed to delete volume", nil)
+		webutil.NotSent(w, err, http.StatusBadRequest, "failed to delete volume")
 		return
 	}
 	accepted(w, "delete volume dispatched", reqID)

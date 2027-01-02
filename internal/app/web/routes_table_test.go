@@ -63,7 +63,7 @@ func TestNoCloudStateInStandalone(t *testing.T) {
 // usecase, so the public enroll routes answer 404.
 func TestEnrollRoutesNotMountedWithoutEnrollment(t *testing.T) {
 	h := testServer(t)
-	for _, p := range []string{"/api/v1/agent/enroll", "/api/v1/agent/enroll/refresh", "/api/v1/agent/enroll/status", "/api/v1/hub/enroll", "/api/v1/agent/hub"} {
+	for _, p := range []string{"/api/v1/agent/enroll", "/api/v1/agent/enroll/refresh", "/api/v1/agent/enroll/status", "/api/v1/hub/enroll", "/api/v1/agent/hub", "/api/v1/agent/disconnect"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, p, strings.NewReader("{}")))
 		if rec.Code != http.StatusNotFound {
@@ -81,8 +81,8 @@ func TestHealth(t *testing.T) {
 	}
 }
 
-// TestHubRoutesNeedTheirUsecase: with enrollment wired but no hub join or
-// agent hub usecase, those two routes answer 404 instead of panicking.
+// TestHubRoutesNeedTheirUsecase: with enrollment wired but no hub join,
+// agent hub or agent leave usecase, those routes answer 404 instead of panicking.
 func TestHubRoutesNeedTheirUsecase(t *testing.T) {
 	t.Setenv("ENCRYPTION_KEY", "test-secret")
 	t.Setenv("WEB_URL", "http://localhost")
@@ -93,7 +93,7 @@ func TestHubRoutesNeedTheirUsecase(t *testing.T) {
 		Enrollment: &enrollment.UseCase{},
 	}
 	h := NewServer(context.Background(), deps).Handler
-	for _, p := range []string{"/api/v1/hub/enroll", "/api/v1/agent/hub"} {
+	for _, p := range []string{"/api/v1/hub/enroll", "/api/v1/agent/hub", "/api/v1/agent/disconnect"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, p, strings.NewReader("{}")))
 		if rec.Code != http.StatusNotFound {

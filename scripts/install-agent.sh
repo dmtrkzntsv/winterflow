@@ -1124,7 +1124,8 @@ release_forgets_owner() {
 
 agent_database() {
     # agent_database ENV_FILE -> the full path of a connected server's database,
-    # as the service finds it. Fails where that can't be told.
+    # as the service finds it. Fails where that can't be told, and for a link to
+    # a folder, but with "link" after the file.
     local v
     v="$(env_file_value "$1" DATABASE_URL)"
     v="${v#[\"\']}"; v="${v%[\"\']}"
@@ -1133,36 +1134,78 @@ agent_database() {
         *) v="${AGENT_DIR}/winterflow.sqlite" ;;
     esac
     case "$v" in *[\"\'\\\$\#]*) return 1 ;; esac
-    [ ! -d "$v" ] || return 1
+    [ ! -d "$v" ] || { [ "${2:-}" = link ] && [ -L "$v" ]; } || return 1
     printf '%s' "$v"
 }
 
 named_database() {
     # named_database ENV_FILE -> that path, only when the settings name the file.
     # The default one may be a standalone's that was here before.
-    case "$(env_file_value "$1" DATABASE_URL)" in sqlite://?*|[\"\']sqlite://?*) agent_database "$1" ;; *) return 1 ;; esac
+    case "$(env_file_value "$1" DATABASE_URL)" in sqlite://?*|[\"\']sqlite://?*) agent_database "$@" ;; *) return 1 ;; esac
 }
 
 # What a database's files have after its name. The same list, in the same order,
 # as besideKinds in internal/infra/db/localdb/files.go: change both.
 DB_BESIDE='\.restore(-by-hand)?|\.replaced-[0-9]+|\.copy-[0-9]+|\.before-connect(-[0-9]+)?|\.broken(-[0-9]+)?|\.adopted(-[0-9]+)?|\.setting-aside|\.rehearsal|\.copied'
 
-database_files() {
-    # database_files DB -> the files of that database that are there, and no
-    # other's whose name goes on from its name; what localdb.Remove removes, in
-    # its order: the database last, so that no copy can take its place.
-    local db dir base f rest
-    db="$(realpath -m "$1")"; dir="${db%/*}"; base="${db##*/}"
-    for f in "$dir/.$base"*; do
-        rest="${f#"$dir/.$base"}"
-        [[ ! "$rest" =~ ^($DB_BESIDE)?-[0-9]+\.tmp(-wal|-shm|-journal)?$ ]] || [ ! -e "$f" ] || printf '%s\n' "$f"
+database_names() {
+    # database_names NAME -> the files in the current folder of the database
+    # NAME that are there, each ended by a NUL, and no other's whose name goes on
+    # from its name; what localdb.Remove removes, in its order: the database
+    # last, so that no copy can take its place.
+    local f
+    for f in ".$1"*; do
+        [[ ! "${f#".$1"}" =~ ^($DB_BESIDE)?-[0-9]+\.tmp(-wal|-shm|-journal)?$ ]] || ! there "./$f" || printf '%s\0' "$f"
     done
-    for f in "$dir/$base"*; do
-        rest="${f#"$dir/$base"}"
-        [[ ! "$rest" =~ ^($DB_BESIDE)(-wal|-shm|-journal)?$ ]] || [ ! -e "$f" ] || printf '%s\n' "$f"
+    for f in "$1"*; do
+        [[ ! "${f#"$1"}" =~ ^($DB_BESIDE)(-wal|-shm|-journal)?$ ]] || ! there "./$f" || printf '%s\0' "$f"
     done
-    for f in "$db-wal" "$db-shm" "$db-journal" "$db"; do [ ! -e "$f" ] || printf '%s\n' "$f"; done
+    for f in "$1-wal" "$1-shm" "$1-journal" "$1"; do ! there "./$f" || printf '%s\0' "$f"; done
 }
+
+there() { [ -e "$1" ] || [ -L "$1" ]; }
+
+enter_folder() {
+    # enter_folder FOLDER, in a subshell: goes there, and fails when a folder on
+    # the way, from the data folder on, is a link. The service's user can write
+    # there, and could lead root's rm to any place. Asked of the folder it is in
+    # by then, which no later link can change. rm by name alone follows none.
+    local want data
+    want="$(realpath -ms "$1")"; data="$(realpath -ms "$DATA_DIR")"
+    case "$want/" in "$data/"*) want="$(realpath -m "$data")${want#"$data"}" ;; esac
+    cd -P -- "$1" 2>/dev/null && [ "$(env pwd -P; echo .)" = "$want"$'\n.' ]
+}
+
+purge_database() (
+    # purge_database DB STANDALONE: deletes the agent's database beside a
+    # standalone, whose database STANDALONE is.
+    name="${1##*/}"
+    if ! there "$1"; then
+        warn "${1}, which the agent's settings named as its database, isn't there. If the agent has one, delete it by hand."
+        return 0
+    fi
+    if ! enter_folder "${1%/*}/" || [ -L "./$name" ]; then
+        warn "${1}, which the agent's settings named as its database, is a link or in a folder behind one; nothing of it was deleted. Delete it by hand if it is the agent's."
+        return 0
+    fi
+    # Only when none of its files is the standalone's: a name that was cut or
+    # written by hand may be the beginning of that one's, or a copy of it.
+    for f in "$2" "${DATA_DIR}/winterflow.sqlite"; do
+        f="$(realpath -m "$f")"
+        while IFS= read -r -d '' theirs; do
+            while IFS= read -r -d '' own; do
+                [ ! "./$own" -ef "${f%/*}/$theirs" ] || { database_stays; return 0; }
+            done < <(database_names "$name")
+        done < <(cd -P -- "${f%/*}/" 2>/dev/null && database_names "${f##*/}")
+    done
+    while IFS= read -r -d '' f; do
+        # A temporary one is a folder with a copy in it; all others are files.
+        case "$f" in "$name") r="" ;; ".$name"*.tmp) r=r ;; *) r="" ;; esac
+        rm -f$r -- "$f" || { warn "could not delete ${f} of the agent's database ${1}; delete them by hand"; break; }
+    done < <(database_names "$name")
+)
+
+database_stays() { log "The agent's database, if it has one, stays: it may be the standalone's."; }
 
 # --- What is installed -------------------------------------------------------
 
@@ -2407,7 +2450,7 @@ refuse_unsure_purge() {
 uninstall() {
     # Removes this script's services under either name. A standalone server on
     # the machine is install.sh's and stays.
-    local n unit ours="" foreign="" beside=0 kept="" f="" bins="" connector=0 unsure=0 db="" standalone="" theirs="" user=()
+    local n unit ours="" foreign="" beside=0 kept="" f="" bins="" connector=0 unsure=0 db="" standalone="" user=()
     KIND_NEW="$(install_kind winterflow)"; KIND_OLD="$(install_kind winterflow-agent)"
     for n in winterflow winterflow-agent; do
         case "$([ "$n" = winterflow ] && echo "$KIND_NEW" || echo "$KIND_OLD")" in
@@ -2492,7 +2535,7 @@ uninstall() {
         log "To remove them too, rerun with --purge."
         exit 0
     fi
-    for n in $ours; do db="$(named_database "$(env_of "$n")")" && break || db=""; done
+    for n in $ours; do db="$(named_database "$(env_of "$n")" link)" && break || db=""; done
     for n in ${ours:-winterflow winterflow-agent}; do rm -f "$(env_of "$n")" "$(env_of "$n")".old-*; done
     # A run that was killed leaves the settings it was writing.
     rm -f "$UNCLAIMED_KEY" "$CONFIG_DIR"/.winterflow-settings.[0-9]*.??????
@@ -2506,27 +2549,10 @@ uninstall() {
             rm -rf "$CERT_DIR"
         fi
         if [ "$AGENT_DIR" != "$(env_path "$(env_of winterflow)" AGENT_DATA_DIR data)" ]; then
-            rm -f "${AGENT_DIR}/recovery-keys.json" "${AGENT_DIR}/recovery-keys.lock" "${AGENT_DIR}"/console.sqlite* "${AGENT_DIR}/hub.json" "${AGENT_DIR}"/hub.json.old-* \
-                "${AGENT_DIR}/serve.lock" "${AGENT_DIR}/disconnect.lock"
+            (enter_folder "$AGENT_DIR" && rm -f recovery-keys.json recovery-keys.lock console.sqlite* hub.json hub.json.old-* serve.lock disconnect.lock) \
+                || warn "could not delete the agent's recovery keys, hub.json and locks in ${AGENT_DIR}, or it is a link or in a folder behind one. Delete them by hand if they are the agent's."
         fi
-        # Only when none of its files is the standalone's: a name that was cut
-        # or written by hand may be the beginning of that one's, or a copy of it.
-        if [ -n "$db" ] && standalone="$(agent_database "$(env_of winterflow)")"; then
-            theirs="$(for f in "$standalone" "${DATA_DIR}/winterflow.sqlite"; do realpath -m "$f"; database_files "$f"; done)"
-            f="$(realpath -m "$db"; database_files "$db")"
-            ! grep -qxFf <(printf '%s\n' "$theirs") <<<"$f" || db=""
-        else
-            db=""
-        fi
-        if [ -z "$db" ]; then
-            log "The agent's database, if it has one, stays: it may be the standalone's."
-        elif [ ! -e "$db" ]; then
-            warn "${db}, which the agent's settings named as its database, isn't there. If the agent has one, delete it by hand."
-        else
-            while IFS= read -r f; do
-                rm -rf -- "$f" || { warn "could not delete ${f} of the agent's database ${db}; delete them by hand"; break; }
-            done <<<"$(database_files "$db")"
-        fi
+        if [ -n "$db" ] && standalone="$(agent_database "$(env_of winterflow)")"; then purge_database "$db" "$standalone"; else database_stays; fi
         log "Purged the agent's config and certificate."
         exit 0
     fi

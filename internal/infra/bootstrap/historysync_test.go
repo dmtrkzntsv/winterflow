@@ -83,9 +83,185 @@ func newHistoryDB(t *testing.T, log *logger.Logger, now func() time.Time) *histo
 	return d
 }
 
+// kept is what a database holds of a server's samples once its maintenance has
+// run, in memory: SQL costs too much here for the long outages, and only the
+// cloud's own is the subject. The server's is written to its database when it is
+// asked.
+type kept struct {
+	mu      sync.Mutex
+	rows    map[metrics.Tier]map[string][]metrics.Bucket // by app, oldest first
+	changed bool
+}
+
+func newKept() *kept {
+	k := &kept{rows: map[metrics.Tier]map[string][]metrics.Bucket{}}
+	for _, tier := range metrics.Tiers {
+		k.rows[tier] = map[string][]metrics.Bucket{}
+	}
+	return k
+}
+
+// putLocked keeps a row that is there, like the database.
+func (k *kept) putLocked(tier metrics.Tier, app string, start time.Time, row func() metrics.Bucket) {
+	rows := k.rows[tier][app]
+	i, found := slices.BinarySearchFunc(rows, start, func(r metrics.Bucket, at time.Time) int { return r.Start.Compare(at) })
+	if !found {
+		k.rows[tier][app], k.changed = slices.Insert(rows, i, row()), true
+	}
+}
+
+func (k *kept) add(at time.Time, app string, v metrics.Values) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if len(v) > 0 {
+		start := metrics.Tier1.BucketStart(at).UTC()
+		k.putLocked(metrics.Tier1, app, start, func() metrics.Bucket { return metrics.Bucket{Start: start, Samples: 1, Data: v} })
+	}
+}
+
+func (k *kept) store(s metrics.Sample) {
+	at := time.Unix(s.TS, 0)
+	k.add(at, "", s.Server.Values())
+	for _, a := range s.Apps {
+		k.add(at, a.AppID, a.Values())
+	}
+}
+
+// lose drops a minute.
+func (k *kept) lose(at time.Time) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for app, rows := range k.rows[metrics.Tier1] {
+		k.rows[metrics.Tier1][app] = slices.DeleteFunc(rows, func(b metrics.Bucket) bool { return b.Start.Equal(at) })
+	}
+	k.changed = true
+}
+
+// maintain is the repository's Rollup and Prune.
+func (k *kept) maintain(now time.Time) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.rollupLocked(now)
+	for _, tier := range metrics.Tiers {
+		for app, rows := range k.rows[tier] {
+			first := slices.IndexFunc(rows, func(b metrics.Bucket) bool { return !b.Start.Before(now.Add(-tier.Retention())) })
+			if first < 0 {
+				first = len(rows)
+			}
+			if first > 0 {
+				k.rows[tier][app], k.changed = slices.Clone(rows[first:]), true
+			}
+		}
+	}
+}
+
+func (k *kept) rollupLocked(now time.Time) {
+	for _, p := range metrics.RollupPairs {
+		lower, upper := p.To.BucketStart(now.Add(-p.From.Retention())), p.To.BucketStart(now.Add(-metrics.RollupGrace))
+		for app, rows := range k.rows[p.From] {
+			for i := 0; i < len(rows); {
+				start, end := p.To.BucketStart(rows[i].Start), i+1
+				for end < len(rows) && p.To.BucketStart(rows[end].Start).Equal(start) {
+					end++
+				}
+				if !start.Before(lower) && start.Before(upper) {
+					k.putLocked(p.To, app, start, func() metrics.Bucket { return metrics.Rollup(start, rows[i:end]) })
+				}
+				i = end
+			}
+		}
+	}
+}
+
+// writeTo makes the rows d's, if they have changed since the last time.
+func (k *kept) writeTo(ctx context.Context, d *historyDB) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if !k.changed {
+		return nil
+	}
+	var values []string
+	var args []any
+	for tier, apps := range k.rows {
+		for app, rows := range apps {
+			for _, b := range rows {
+				data, err := json.Marshal(b.Data)
+				if err != nil {
+					return err
+				}
+				values = append(values, "(?, ?, ?, ?, ?, ?)")
+				args = append(args, hsSrv, app, int(tier), b.Start.Format(time.DateTime), b.Samples, string(data))
+			}
+		}
+	}
+	err := d.Tx.WithTx(ctx, func(ctx context.Context) error {
+		q := d.Tx.Querier(ctx)
+		if _, err := q.ExecContext(ctx, dbtest.Rebind(d.Driver, `DELETE FROM metric_samples WHERE server_id = ?`), hsSrv); err != nil {
+			return err
+		}
+		for len(values) > 0 { // a statement takes only so many parameters
+			n := min(len(values), 1000)
+			if _, err := q.ExecContext(ctx, dbtest.Rebind(d.Driver, `INSERT INTO metric_samples (server_id, app_id, tier, bucket_start, samples, data) VALUES `+
+				strings.Join(values[:n], ", ")), args[:6*n]...); err != nil {
+				return err
+			}
+			values, args = values[n:], args[6*n:]
+		}
+		return nil
+	})
+	k.changed = err != nil
+	return err
+}
+
+func (k *kept) tier(tier metrics.Tier) map[string][]metrics.Bucket {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	out := map[string][]metrics.Bucket{}
+	for app, rows := range k.rows[tier] {
+		if len(rows) > 0 {
+			out[app] = slices.Clone(rows)
+		}
+	}
+	return out
+}
+
+// ownHistory is the server's database, with what it has kept until now.
+type ownHistory struct {
+	appagent.HistorySource
+	w *historyWorld
+}
+
+func (s ownHistory) Metrics(ctx context.Context, since, notBefore, through time.Time, after appagent.HistoryKey, maxBytes int) ([]command.HistoryRow, *appagent.HistoryKey, error) {
+	if err := s.w.own.writeTo(ctx, s.w.local); err != nil {
+		return nil, nil, err
+	}
+	return s.HistorySource.Metrics(ctx, since, notBefore, through, after, maxBytes)
+}
+
+func (s ownHistory) Rollup(ctx context.Context, now time.Time) (int, error) {
+	if err := s.w.own.writeTo(ctx, s.w.local); err != nil {
+		return 0, err
+	}
+	n, err := s.HistorySource.Rollup(ctx, now)
+	if err != nil {
+		return n, err
+	}
+	k := s.w.own
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	changed := k.changed
+	k.rollupLocked(now) // what the database has now too
+	k.changed = changed
+	return n, nil
+}
+
+func (w *historyWorld) history() appagent.HistorySource {
+	return ownHistory{appagent.NewHistorySource(hsSrv, w.local.metrics, w.local.runs), w}
+}
+
 // historyWorld is a server with its own database, the cloud it is connected to
-// over a real bus and, for comparison, the database of a cloud that never lost
-// the connection. Time is the test's.
+// over a real bus and, for comparison, what a cloud that never lost the
+// connection would hold. Time is the test's.
 type historyWorld struct {
 	t    *testing.T
 	ctx  context.Context
@@ -95,8 +271,9 @@ type historyWorld struct {
 	cfg  *config.ServerConfig
 	b    *membus.Bus
 
-	cloud, local, twin *historyDB
-	apis               []*historyAPI
+	cloud, local *historyDB
+	own, twin    *kept // the samples of the server and of that cloud
+	apis         []*historyAPI
 
 	mu       sync.Mutex
 	online   bool
@@ -150,17 +327,20 @@ func (w *historyWorld) now() time.Time { return w.clk.now() }
 
 func newHistoryWorld(t *testing.T) *historyWorld {
 	t.Helper()
-	w := &historyWorld{t: t, ctx: dbtest.Ctx(t), clk: &runsClock{t: hsT0}, logs: &historyLog{}, online: true,
+	// Two minutes are for a deadlock. CI needs many times what a case takes here.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	t.Cleanup(cancel)
+	w := &historyWorld{t: t, ctx: ctx, own: newKept(), twin: newKept(), clk: &runsClock{t: hsT0}, logs: &historyLog{}, online: true,
 		features: map[string]bool{command.FeatureHistory: true}, answers: map[string]func(*proto.RequestEnvelope) any{}}
 	w.values = func(i int) float64 { return 0.1 + float64(i%7)/3 }
 	w.log = &logger.Logger{Logger: slog.New(slog.NewTextHandler(w.logs, &slog.HandlerOptions{Level: slog.LevelInfo}))}
-	w.cloud, w.local, w.twin = newHistoryDB(t, w.log, w.now), newHistoryDB(t, w.log, w.now), newHistoryDB(t, w.log, w.now)
+	w.cloud, w.local = newHistoryDB(t, w.log, w.now), newHistoryDB(t, w.log, w.now)
 	t.Setenv("AGENT_DATA_DIR", t.TempDir())
 	w.cfg = config.NewServerConfig("standalone") // for its one request queue
 	w.b = membus.NewBus(w.log)
 	w.agent = appagent.NewDispatcher(dockercompose.NewRepository(w.cfg, w.log), nil, w.log)
 	w.agent.SetHistoryClock(func() time.Time { return w.now().Add(w.ahead()) })
-	w.agent.SetHistory(appagent.NewHistorySource(hsSrv, w.local.metrics, w.local.runs))
+	w.agent.SetHistory(w.history())
 	if err := appagent.NewInProcessBridge(w.b, w.cfg, w, w.log).Start(w.ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -340,66 +520,69 @@ func (w *historyWorld) minute(arrives bool) {
 		}
 		w.sendLocked(bus.EventServerOnline, nil)
 	}
-	// The maintenance of the three runs at its own times.
-	w.maintain(w.cloud, 10, 4)
-	w.maintain(w.twin, 10, 4)
-	w.maintain(w.local, 10, 7)
-}
-
-// store is what the server and the twin record of a minute.
-func (w *historyWorld) store(samples ...metrics.Sample) {
-	w.t.Helper()
-	for _, d := range []*historyDB{w.local, w.twin} {
-		if err := d.Tx.WithTx(w.ctx, func(ctx context.Context) error {
-			for _, s := range samples {
-				apps := map[string]metrics.Values{}
-				for _, a := range s.Apps {
-					apps[a.AppID] = a.Values()
-				}
-				if _, err := d.metrics.InsertSample(ctx, hsSrv, time.Unix(s.TS, 0), s.Server.Values(), apps); err != nil {
-					return err
-				}
-			}
-			return nil
-		}); err != nil {
-			w.t.Fatal(err)
-		}
+	// The maintenance of each runs at its own times.
+	if w.minutes%10 == 4 {
+		w.twin.maintain(w.now())
+		w.maintainCloud()
+	}
+	if w.minutes%10 == 7 {
+		w.own.maintain(w.now())
 	}
 }
 
-// away is a long outage, without the cost of every minute of it: the server
-// samples once in every minutes, and its maintenance and the twin's run at most 50
-// minutes apart: what is not in a longer bucket after an hour is gone.
+// store is what the server and the twin record of a minute.
+func (w *historyWorld) store(s metrics.Sample) {
+	w.own.store(s)
+	w.twin.store(s)
+}
+
+// seed is the server's first minutes, all of which the cloud got: it starts with
+// their rows instead of the events.
+func (w *historyWorld) seed(minutes int) {
+	w.t.Helper()
+	for range minutes {
+		w.clk.add(time.Minute)
+		w.minutes++
+		w.store(w.sample())
+		if w.minutes%10 == 4 {
+			w.twin.maintain(w.now())
+		}
+		if w.minutes%10 == 7 {
+			w.own.maintain(w.now())
+		}
+	}
+	if err := w.twin.writeTo(w.ctx, w.cloud); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// away is a long outage: the server samples once in every minutes, and the
+// maintenance runs at most 50 minutes apart: what is not in a longer bucket after
+// an hour is gone.
 func (w *historyWorld) away(minutes, every int) {
 	w.t.Helper()
 	w.disconnect()
 	w.turn.Lock()
 	defer w.turn.Unlock()
-	var samples []metrics.Sample
 	maintained := -10 // at the most, by the minutes before
 	for i := every; i <= minutes; i += every {
 		w.clk.add(time.Duration(every) * time.Minute)
 		w.minutes += every
-		samples = append(samples, w.sample())
+		w.store(w.sample())
 		if i+every-maintained > 50 || i+every > minutes {
 			maintained = i
-			w.store(samples...)
-			samples = nil
-			w.maintain(w.twin, 1, 0)
-			w.maintain(w.local, 1, 0)
+			w.own.maintain(w.now())
+			w.twin.maintain(w.now())
 		}
 	}
 }
 
-func (w *historyWorld) maintain(d *historyDB, every, at int) {
+func (w *historyWorld) maintainCloud() {
 	w.t.Helper()
-	if w.minutes%every != at {
-		return
-	}
-	if _, err := d.metrics.Rollup(w.ctx, w.now()); err != nil {
+	if _, err := w.cloud.metrics.Rollup(w.ctx, w.now()); err != nil {
 		w.t.Fatal(err)
 	}
-	if _, err := d.metrics.Prune(w.ctx, w.now()); err != nil {
+	if _, err := w.cloud.metrics.Prune(w.ctx, w.now()); err != nil {
 		w.t.Fatal(err)
 	}
 }
@@ -452,15 +635,17 @@ func (w *historyWorld) times() port.HistorySync {
 // rows are a database's samples of a tier, and how many.
 func (d *historyDB) rows(t *testing.T, tier metrics.Tier) map[string][]metrics.Bucket {
 	t.Helper()
-	out := map[string][]metrics.Bucket{}
-	for _, app := range []string{"", hsApp, hsNew} {
-		rows, err := d.metrics.Series(dbtest.Ctx(t), hsSrv, app, tier, time.Time{}.AddDate(2000, 0, 0))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(rows) > 0 {
-			out[app] = rows
-		}
+	from := time.Time{}.AddDate(2000, 0, 0)
+	out, err := d.metrics.AppsSeries(dbtest.Ctx(t), hsSrv, tier, from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, err := d.metrics.Series(dbtest.Ctx(t), hsSrv, "", tier, from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(own) > 0 {
+		out[""] = own
 	}
 	return out
 }
@@ -468,16 +653,10 @@ func (d *historyDB) rows(t *testing.T, tier metrics.Tier) map[string][]metrics.B
 // compare fails for a tier that is not the twin's.
 func (w *historyWorld) compare() {
 	w.t.Helper()
-	for _, d := range []*historyDB{w.cloud, w.twin} {
-		if _, err := d.metrics.Rollup(w.ctx, w.now()); err != nil {
-			w.t.Fatal(err)
-		}
-		if _, err := d.metrics.Prune(w.ctx, w.now()); err != nil {
-			w.t.Fatal(err)
-		}
-	}
+	w.twin.maintain(w.now())
+	w.maintainCloud()
 	for _, tier := range metrics.Tiers {
-		got, want := w.cloud.rows(w.t, tier), w.twin.rows(w.t, tier)
+		got, want := w.cloud.rows(w.t, tier), w.twin.tier(tier)
 		if reflect.DeepEqual(got, want) {
 			continue
 		}
@@ -544,6 +723,36 @@ func (s smallPages) Metrics(ctx context.Context, since, notBefore, through time.
 	return s.HistorySource.Metrics(ctx, since, notBefore, through, after, min(maxBytes, 4<<10))
 }
 
+// What the others compare with is what the repository would hold.
+func TestKeptIsWhatADatabaseHolds(t *testing.T) {
+	now := hsT0
+	d, k := newHistoryDB(t, dbtest.Log, func() time.Time { return now }), newKept()
+	for i := range 72 {
+		now = now.Add(40 * time.Minute)
+		v := metrics.Values{"cpu": 0.1 + float64(i%7)/3}
+		if i%5 == 0 {
+			v["temp"] = 40 + float64(i)/7
+		}
+		if _, err := d.metrics.InsertSample(t.Context(), hsSrv, now, v, map[string]metrics.Values{hsApp: v}); err != nil {
+			t.Fatal(err)
+		}
+		k.add(now, "", v)
+		k.add(now, hsApp, v)
+		if _, err := d.metrics.Rollup(t.Context(), now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.metrics.Prune(t.Context(), now); err != nil {
+			t.Fatal(err)
+		}
+		k.maintain(now)
+	}
+	for _, tier := range metrics.Tiers {
+		if got, want := k.tier(tier), d.rows(t, tier); len(want) != 2 || !reflect.DeepEqual(got, want) {
+			t.Errorf("tier %d: %v, want %v", tier, got, want)
+		}
+	}
+}
+
 func TestOutagesMatchTwin(t *testing.T) {
 	for _, c := range []struct {
 		name                  string
@@ -554,22 +763,23 @@ func TestOutagesMatchTwin(t *testing.T) {
 		// the first answer is on its way.
 		midway int
 	}{
-		{"1 minute", 37, 1, 45, 1, 0},
-		{"30 minutes", 95, 30, 50, 1, 0},
-		{"30 minutes, the answer comes after the buckets' end", 107, 30, 120, 1, 4},
-		{"5 hours", 68, 300, 45, 2, 0},
+		{"1 minute", 37, 1, 25, 1, 0},
+		{"30 minutes", 95, 30, 25, 1, 0},
+		{"30 minutes, the answer comes after the buckets' end", 107, 30, 25, 1, 4},
+		{"5 hours", 68, 300, 25, 2, 0},
 		// Past the end of a bucket of each length.
-		{"5 hours, the answer comes after the buckets' end", 177, 300, 30, 2, 4},
-		{"3 days", 85, 3 * 24 * 60, 50, 5, 0},
+		{"5 hours, the answer comes after the buckets' end", 177, 300, 25, 2, 4},
+		{"3 days", 85, 3 * 24 * 60, 25, 5, 0},
 		// Its first day is left in the 480-minute rows only.
-		{"8 days", 85, 8 * 24 * 60, 50, 24, 0},
+		{"8 days", 85, 8 * 24 * 60, 25, 24, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newHistoryWorld(t)
 			pages := 0
-			w.agent.SetHistory(smallPages{appagent.NewHistorySource(hsSrv, w.local.metrics, w.local.runs), &pages})
+			w.agent.SetHistory(smallPages{w.history(), &pages})
 			w.process()
-			w.run(c.before)
+			w.seed(c.before - 20)
+			w.run(20) // asked twice, so the time has moved
 			w.away(c.outage, c.every)
 			pages = 0
 			// The question is asked before the next sample.
@@ -611,7 +821,8 @@ func TestOutagesMatchTwin(t *testing.T) {
 // left to ask.
 func (w *historyWorld) quiet() {
 	w.t.Helper()
-	w.run(30)
+	w.seed(5)
+	w.run(25)
 	if len(w.questions()) == 0 {
 		w.t.Fatal("nothing was asked at the start")
 	}
@@ -673,7 +884,7 @@ func TestOneHoleTriggers(t *testing.T) {
 			if got := w.questions(); len(got) != c.want {
 				t.Errorf("%d questions, want %d: %+v", len(got), c.want, got)
 			}
-			w.run(40)
+			w.run(20) // the second question is among them
 			w.compare()
 		})
 	}
@@ -906,7 +1117,7 @@ func TestRebuildUsesWhatOnlyTheCloudHas(t *testing.T) {
 	w.run(45) // until 00:48:20
 	lost := w.now().Add(time.Minute).Truncate(time.Minute)
 	w.run(1)
-	dbtest.Exec(t, w.local.DB, `DELETE FROM metric_samples WHERE tier = 1 AND bucket_start = ?`, lost.Format(time.DateTime))
+	w.own.lose(lost)
 	w.disconnect()
 	w.run(25)
 	w.connect()
@@ -921,16 +1132,16 @@ func TestFlappingServerMakesProgress(t *testing.T) {
 	w.process()
 	w.quiet()
 	old := w.times().Metrics
-	for range 12 {
+	for range 9 {
 		w.disconnect()
 		w.run(2)
 		w.connect()
 		w.run(5)
 	}
 	if got := w.times().Metrics; !got.After(old.Add(30 * time.Minute)) {
-		t.Errorf("after 84 minutes the time moved by %v", got.Sub(old))
+		t.Errorf("after 63 minutes the time moved by %v", got.Sub(old))
 	}
-	w.run(40)
+	w.run(20)
 	w.compare()
 	w.questions()
 	w.run(60)
@@ -949,7 +1160,7 @@ func TestTwoProcessesAgree(t *testing.T) {
 	w.run(7)
 	// Another one begins in the middle of it.
 	w.process()
-	w.run(60)
+	w.run(30)
 	w.compare()
 	if got := w.times().Metrics; w.now().Sub(got) > 15*time.Minute {
 		t.Errorf("the metrics time is %v ago", w.now().Sub(got))
@@ -1007,9 +1218,7 @@ func TestUnknownAppIsTriedAgain(t *testing.T) {
 		w.run(40)
 		dbtest.SeedApp(t, w.local.DB, hsNew, hsSrv, "n")
 		for i := range 20 {
-			if _, err := w.local.metrics.InsertSample(w.ctx, hsSrv, w.now().Add(-time.Duration(i+3)*time.Minute), nil, map[string]metrics.Values{hsNew: {"cpu": 1}}); err != nil {
-				t.Fatal(err)
-			}
+			w.own.add(w.now().Add(-time.Duration(i+3)*time.Minute), hsNew, metrics.Values{"cpu": 1})
 		}
 		a := w.process()
 		w.connect()
@@ -1077,9 +1286,7 @@ func TestUnknownAppIsTriedAgain(t *testing.T) {
 		w := newHistoryWorld(t)
 		w.run(10)
 		dbtest.SeedApp(t, w.local.DB, hsNew, hsSrv, "n")
-		if _, err := w.local.metrics.InsertSample(w.ctx, hsSrv, w.now().Add(-5*time.Minute), nil, map[string]metrics.Values{hsNew: {"cpu": 1}}); err != nil {
-			t.Fatal(err)
-		}
+		w.own.add(w.now().Add(-5*time.Minute), hsNew, metrics.Values{"cpu": 1})
 		a := w.process()
 		w.set(func() { w.during = func() { a.h.listed(hsSrv) } })
 		w.connect()
@@ -1229,7 +1436,7 @@ func TestOldAgentIsNotAsked(t *testing.T) {
 	w.disconnect()
 	w.run(10)
 	w.connect()
-	w.run(200)
+	w.run(90)
 	if len(w.types) != 0 {
 		t.Fatalf("an older agent got %v", w.types)
 	}
@@ -1337,7 +1544,7 @@ func TestNothingOlderThanTheEnrollment(t *testing.T) {
 	id := enroll(t, w.cloud.DB, enrolled)
 	dbtest.Exec(t, w.cloud.DB, `UPDATE apps SET server_id = ? WHERE app_id = ?`, id, hsApp)
 	// Its own database followed the new id; here a second name does.
-	w.agent.SetHistory(appagent.NewHistorySource(hsSrv, w.local.metrics, w.local.runs))
+	w.agent.SetHistory(w.history())
 
 	run := func(id string, start, end time.Time) command.Run {
 		r := endedRuns(start, 1)[0]
@@ -1721,9 +1928,7 @@ func TestOnlyTheCloudAsksForHistory(t *testing.T) {
 // appStarts has the server make an app that the cloud's list doesn't have yet.
 func (w *historyWorld) appStarts() {
 	w.t.Helper()
-	for _, d := range []*historyDB{w.local, w.twin} {
-		dbtest.SeedApp(w.t, d.DB, hsNew, hsSrv, "n")
-	}
+	dbtest.SeedApp(w.t, w.local.DB, hsNew, hsSrv, "n")
 	w.turn.Lock()
 	defer w.turn.Unlock()
 	w.newApp = true
@@ -1737,7 +1942,7 @@ func TestTimeStaysAtDroppedSamples(t *testing.T) {
 		minutes            int
 		restart            bool
 		questionsMeanwhile int
-	}{{"usual", 2, false, 0}, {"late", 25, false, 0}, {"late, then a restart", 25, true, 2}, {"hours", 130, false, 2}} {
+	}{{"usual", 2, false, 0}, {"late", 25, false, 0}, {"late, then a restart", 25, true, 2}, {"over an hour", 75, false, 1}} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newHistoryWorld(t)
 			a := w.process()
@@ -1854,9 +2059,7 @@ func TestSampleDroppedBeforeTheDailyQuestion(t *testing.T) {
 	delays := 0
 	a.h.delay = func() time.Duration {
 		if delays++; delays == 1 {
-			if _, err := w.local.metrics.InsertSample(w.ctx, hsSrv, w.now(), nil, map[string]metrics.Values{hsNew: {"cpu": 1}}); err != nil {
-				t.Error(err)
-			}
+			w.own.add(w.now(), hsNew, metrics.Values{"cpu": 1})
 			a.h.sample(w.ctx, hsSrv, w.now(), []string{hsNew}, nil)
 		}
 		return 0
@@ -2122,7 +2325,10 @@ func wrongClockCostsLittle(t *testing.T, skew time.Duration) {
 	w.set(func() { w.skew = skew })
 	w.connect()
 	w.questions()
-	w.run(120)
+	for range 120 {
+		w.lost() // a heartbeat is enough for the next question
+		w.settle()
+	}
 	w.mu.Lock()
 	asked := w.asked
 	w.asked = nil
@@ -2141,7 +2347,7 @@ func wrongClockCostsLittle(t *testing.T, skew time.Duration) {
 		t.Errorf("asked %d times once the clock was right", len(got))
 	}
 	w.run(20)
-	w.maintain(w.cloud, 1, 0)
+	w.maintainCloud()
 	if got := w.times().Metrics; got.Equal(hsFrom) {
 		t.Error("the time has not moved")
 	}

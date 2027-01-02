@@ -332,7 +332,7 @@ func TestOnlyTwoBrokenOnesAreKept(t *testing.T) {
 func TestRemoveLeavesNothing(t *testing.T) {
 	dir := t.TempDir()
 	path := withCopies(t, dir)
-	for _, name := range []string{"", ".copy-1", ".copy-2", ".restore", ".before-connect", ".broken", ".broken-17", ".broken-18", ".adopted", ".rehearsal"} {
+	for _, name := range []string{"", ".copy-1", ".copy-2", ".restore", ".before-connect", ".broken", ".broken-17", ".broken-18", ".adopted", ".rehearsal", ".copied"} {
 		for _, side := range []string{"", "-wal", "-shm", "-journal"} {
 			ok(t, os.WriteFile(path+name+side, []byte("x"), 0o600))
 		}

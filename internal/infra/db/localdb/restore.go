@@ -21,6 +21,9 @@ var ErrNoCopy = errors.New("there is no copy that can be used")
 // keptBroken is how many damaged databases are kept.
 const keptBroken = 2
 
+// checkCopy is a variable for the tests, which have no bad disk.
+var checkCopy = sqlite.Check
+
 // errUnfit: this copy can't be used, an older one may.
 var errUnfit = errors.New("this copy can't be used")
 
@@ -28,7 +31,8 @@ var errUnfit = errors.New("this copy can't be used")
 // which nobody may have open, and sets that one aside. accept may refuse a
 // copy, and the one before it is tried; clean changes what is put in place.
 // Nobody stays signed in: the copy's credentialTables are always emptied. Both
-// may be nil.
+// may be nil. ErrNoCopy means that there is none, or that each was read and is
+// no good; one that the disk can't read may be read another time.
 //
 // Once the prepared file has its name the restore is decided: a crash or an
 // error after that is made up for by the next Open.
@@ -38,11 +42,16 @@ func Restore(ctx context.Context, path string, accept func(*sql.DB) error, clean
 		return CopyInfo{}, err
 	}
 	removeTemps(path)
-	why := []error{}
-	for _, c := range Copies(path) {
+	all, lookErr := copies(path)
+	var why []error
+	for _, c := range all {
 		file, err := prepare(ctx, path, c.Path, accept, clean)
 		if errors.Is(err, errUnfit) || sqlite.Corrupt(err) {
-			why = append(why, fmt.Errorf("%s: %w", c.Path, err))
+			err = fmt.Errorf("%s: %w", c.Path, err)
+			why = append(why, err)
+			if sqlite.Unreadable(err) {
+				lookErr = errors.Join(lookErr, err)
+			}
 			continue
 		}
 		if err != nil {
@@ -58,6 +67,9 @@ func Restore(ctx context.Context, path string, accept func(*sql.DB) error, clean
 		}
 		return c, finish(path)
 	}
+	if lookErr != nil {
+		return CopyInfo{}, fmt.Errorf("the copies can't be read: %w", lookErr)
+	}
 	if len(why) == 0 {
 		return CopyInfo{}, ErrNoCopy
 	}
@@ -68,10 +80,17 @@ func prepared(path string) string { return path + ".restore" }
 
 // prepare writes what the copy becomes to a temporary file.
 func prepare(ctx context.Context, path, from string, accept, clean func(*sql.DB) error) (string, error) {
+	size, err := sizeOf(from)
+	if err == nil {
+		err = room(filepath.Dir(path), from, size)
+	}
+	if err != nil {
+		return "", err
+	}
 	src, done, err := openReadOnly(ctx, from, path)
 	if err == nil {
 		defer done()
-		err = sqlite.Check(ctx, src)
+		err = checkCopy(ctx, src)
 	}
 	if sqlite.Unreadable(err) { // a bad spot on the disk
 		return "", fmt.Errorf("%w: %w", errUnfit, err)
@@ -85,7 +104,11 @@ func prepare(ctx context.Context, path, from string, accept, clean func(*sql.DB)
 		return "", fmt.Errorf("%w: it has no tables", errUnfit)
 	}
 	if accept != nil {
-		if err := accept(src); err != nil {
+		err := accept(src)
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if err != nil {
 			return "", fmt.Errorf("%w: %w", errUnfit, err)
 		}
 	}

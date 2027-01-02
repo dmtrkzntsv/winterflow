@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 
 	"winterflow/internal/infra/db/sqlite"
@@ -124,7 +125,13 @@ func adopt(ctx context.Context, path string, o Options, copied bool) error {
 		return missingError(path, true)
 	}
 
-	leftOver := func() error { return setAside(from, from+".adopted") }
+	// It is in the way of nothing, so the next start may try again.
+	leftOver := func() error {
+		if err := setAside(from, from+".adopted"); err != nil {
+			o.Log.Warn("The local UI's earlier database, which was taken over, can't be renamed.", "file", from, "error", err)
+		}
+		return nil
+	}
 	if slices.Contains(old.servers, o.ServerID) {
 		return leftOver()
 	}
@@ -142,6 +149,7 @@ func adopt(ctx context.Context, path string, o Options, copied bool) error {
 		return nil
 	}
 	found, err := look(ctx, from, path)
+	did("looked at " + filepath.Base(from))
 	switch {
 	case sqlite.Corrupt(err) && old.empty():
 		return unusable(err)
@@ -162,6 +170,9 @@ func adopt(ctx context.Context, path string, o Options, copied bool) error {
 	if has {
 		// Closing it writes its -wal back, so that it is one file.
 		c, err := sqlite.Open(ctx, sqlite.Scheme+path, sqlite.Hardy)
+		if sqlite.Corrupt(err) {
+			return damagedError(path, err)
+		}
 		if err != nil {
 			return err
 		}
@@ -169,9 +180,19 @@ func adopt(ctx context.Context, path string, o Options, copied bool) error {
 			return err
 		}
 	}
+	size, err := sizeOf(from)
+	if err == nil {
+		err = room(filepath.Dir(path), from, size)
+	}
+	if err != nil {
+		return err
+	}
 	// Exclusively: a process of an older release that still has it open would go
 	// on writing to it.
 	src, err := sqlite.Open(ctx, sqlite.Scheme+from, sqlite.Hardy)
+	if sqlite.Corrupt(err) {
+		return unusable(err)
+	}
 	if err != nil {
 		return err
 	}
@@ -188,6 +209,9 @@ func adopt(ctx context.Context, path string, o Options, copied bool) error {
 	}
 	if has {
 		err = setAside(path, path+".before-connect")
+		if err == nil {
+			err = removeEmptyCopies(ctx, path)
+		}
 	}
 	if err == nil {
 		err = place(file, path)
@@ -198,6 +222,33 @@ func adopt(ctx context.Context, path string, o Options, copied bool) error {
 	}
 	o.Log.Info("The local UI's database was taken over.", "from", from, "to", path)
 	return leftOver()
+}
+
+// removeEmptyCopies removes the copies of a database without data, which would be
+// restored in place of the one that is adopted. Before that one has its name:
+// afterwards nobody would know them from its own.
+func removeEmptyCopies(ctx context.Context, path string) error {
+	all, err := copies(path)
+	if err != nil {
+		return err
+	}
+	for _, c := range all {
+		found, err := look(ctx, c.Path, path)
+		if sqlite.Corrupt(err) || sqlite.Unreadable(err) {
+			continue // never restored
+		}
+		if err != nil {
+			return err
+		}
+		if !found.empty() {
+			continue
+		}
+		if err := errors.Join(removeSides(c.Path), remove(c.Path)); err != nil {
+			return err
+		}
+		did("removed " + filepath.Base(c.Path))
+	}
+	return nil
 }
 
 func twoDatabases(path, from string) error {

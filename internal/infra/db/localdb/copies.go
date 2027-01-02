@@ -37,19 +37,37 @@ type CopyInfo struct {
 func copyName(path string, n int) string { return fmt.Sprintf("%s.copy-%d", path, n) }
 
 // Copies lists the copies of the database at path, newest first. Their order is
-// that of their names: a clock may have been wrong.
+// that of their names: a clock may have been wrong. One that can't be looked at
+// is left out.
 func Copies(path string) []CopyInfo {
 	path, err := resolve(path)
 	if err != nil {
 		return nil
 	}
-	var out []CopyInfo
-	for n := 1; n <= 2; n++ {
-		if fi, err := os.Lstat(copyName(path, n)); err == nil && fi.Mode().IsRegular() {
-			out = append(out, CopyInfo{Path: copyName(path, n), At: fi.ModTime()})
-		}
-	}
+	out, _ := copies(path)
 	return out
+}
+
+// copies is Copies of a resolved path, with why one could not be looked at:
+// nobody may take that for a database that has none.
+func copies(path string) (out []CopyInfo, err error) {
+	for n := 1; n <= 2; n++ {
+		name := copyName(path, n)
+		if has, herr := exists(name); herr != nil || !has {
+			err = errors.Join(err, herr)
+			continue
+		}
+		fi, serr := os.Stat(name) // it may be a link that leads nowhere
+		if serr == nil && !fi.Mode().IsRegular() {
+			serr = &fs.PathError{Op: "open", Path: name, Err: errors.New("not a regular file")}
+		}
+		if serr != nil {
+			err = errors.Join(err, serr)
+			continue
+		}
+		out = append(out, CopyInfo{Path: name, At: fi.ModTime()})
+	}
+	return out, err
 }
 
 // CopyTo writes a copy of the open database to dst, whole and checked or not at
@@ -84,35 +102,43 @@ func Copy(ctx context.Context, conn *db.DB, path string) error {
 }
 
 func rotate(ctx context.Context, src *sql.DB, path string) error {
-	var size int64
-	for _, suffix := range []string{"", "-wal"} {
-		fi, err := os.Stat(path + suffix)
-		if errors.Is(err, fs.ErrNotExist) && suffix != "" {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		size += fi.Size()
-	}
-	free, err := freeBytes(filepath.Dir(path))
+	size, err := sizeOf(path)
 	if err != nil {
 		return err
 	}
-	if need := 2 * uint64(size); free < need {
-		return fmt.Errorf("%w for a copy of %s: %d bytes are needed and %d are free", ErrNoRoom, path, need, free)
+	if err := room(filepath.Dir(path), path, 2*size); err != nil {
+		return err
 	}
 	file, err := write(ctx, src, path, nil)
 	if err != nil {
 		return err
 	}
-	err = os.Rename(copyName(path, 1), copyName(path, 2))
-	did("rotated")
-	if err == nil || errors.Is(err, fs.ErrNotExist) {
+	if err = makeSecond(path); err == nil {
 		err = place(file, copyName(path, 1))
 	}
 	if err != nil {
 		_ = remove(file)
 	}
 	return err
+}
+
+// makeSecond renames the newest copy to the second one's name, if there is one.
+func makeSecond(path string) error {
+	first, second := copyName(path, 1), copyName(path, 2)
+	if has, err := exists(first); err != nil || !has {
+		return err
+	}
+	// Whoever opened the second one may have left a -wal, which would join the
+	// file that takes the name.
+	if err := removeSides(second); err != nil {
+		return err
+	}
+	if err := syncDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	if err := os.Rename(first, second); err != nil {
+		return err
+	}
+	did("rotated")
+	return nil
 }

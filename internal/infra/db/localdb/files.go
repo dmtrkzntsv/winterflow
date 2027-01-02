@@ -165,7 +165,8 @@ func tempPrefix(path string) string { return "." + filepath.Base(path) }
 
 // write makes a complete copy of src in a temporary file beside path and
 // answers its name. edit, which may be nil, changes the copy before it is
-// checked and synced.
+// checked and synced. An error is sqlite.Corrupt only when src is damaged: a
+// bad copy is the disk's fault and says nothing about what it was made from.
 func write(ctx context.Context, src *sql.DB, path string, edit func(file string) error) (file string, err error) {
 	f, err := os.CreateTemp(filepath.Dir(path), tempPrefix(path)+"-*.tmp") // 0600
 	if err != nil {
@@ -193,21 +194,67 @@ func write(ctx context.Context, src *sql.DB, path string, edit func(file string)
 	did("written")
 	if edit != nil {
 		if err = edit(file); err != nil {
-			return file, err
+			return file, badWrite(err)
 		}
 		did("edited")
 	}
 	if err = seal(ctx, file); err != nil {
-		return file, err
+		return file, badWrite(err)
 	}
 	did("synced")
 	return file, nil
+}
+
+// badWrite takes the damage out of an error about a file that was just written.
+func badWrite(err error) error {
+	if sqlite.Corrupt(err) {
+		return fmt.Errorf("the copy was not written correctly: %v", err)
+	}
+	return err
+}
+
+// sizeOf is the size of a database with its -wal.
+func sizeOf(path string) (uint64, error) {
+	var size int64
+	for _, suffix := range []string{"", "-wal"} {
+		fi, err := os.Stat(path + suffix)
+		if errors.Is(err, fs.ErrNotExist) && suffix != "" {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		size += fi.Size()
+	}
+	return uint64(size), nil
+}
+
+// room is ErrNoRoom when the disk of dir has less than need bytes free for a
+// copy of file.
+func room(dir, file string, need uint64) error {
+	free, err := freeBytes(dir)
+	if err != nil {
+		return err
+	}
+	if free < need {
+		return fmt.Errorf("%w for a copy of %s: %d bytes are needed and %d are free", ErrNoRoom, file, need, free)
+	}
+	return nil
 }
 
 // openReadOnly opens a database to read it and changes nothing beside it. What
 // its -wal holds is read from a copy, which goes beside path: the system's
 // folder for temporary files may be small.
 func openReadOnly(ctx context.Context, file, path string) (*sql.DB, func(), error) {
+	if fi, err := os.Stat(file + "-wal"); err == nil && fi.Size() > 0 {
+		size, err := sizeOf(file)
+		if err == nil {
+			err = room(filepath.Dir(path), file, size)
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	dir, err := os.MkdirTemp(filepath.Dir(path), tempPrefix(path)+"-*.tmp") // 0700
 	if err != nil {
 		return nil, nil, err
@@ -281,7 +328,7 @@ func Remove(path string) error {
 	}
 	removeTemps(path)
 	// A prepared one first: it is what the next start would take.
-	for _, kind := range []string{`\.restore`, `\.copy-[0-9]+`, `\.before-connect`, `\.broken(-[0-9]+)?`, `\.adopted`, `\.rehearsal`} {
+	for _, kind := range []string{`\.restore`, `\.copy-[0-9]+`, `\.before-connect`, `\.broken(-[0-9]+)?`, `\.adopted`, `\.rehearsal`, `\.copied`} {
 		made := regexp.MustCompile(`^` + regexp.QuoteMeta(filepath.Base(path)) + kind + `(-wal|-shm|-journal)?$`)
 		for _, e := range entries {
 			if made.MatchString(e.Name()) {

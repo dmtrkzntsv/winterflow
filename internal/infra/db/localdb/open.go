@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/backend"
@@ -90,10 +91,12 @@ func copiesText(path string) string {
 // and locks are not that.
 func damaged(err error) bool { return sqlite.Corrupt(err) || errors.Is(err, errLost) }
 
-// What was done since the process started, by path. Each is at most once, so a
-// disk that spoils every file does not end in a loop, and a migration that
-// fails again and again does not push out the copies.
-var restored, copiedBefore sync.Map
+// restored are the databases replaced since the process started, by path. Each
+// is at most once, so a disk that spoils every file does not end in a loop.
+var restored sync.Map
+
+// chmod is a variable for the tests, which own their files.
+var chmod = os.Chmod
 
 // Open opens the database at path, makes it where there is none, and applies
 // pending migrations. Before that it finishes a restore that was decided,
@@ -112,14 +115,30 @@ func Open(ctx context.Context, path string, o Options) (*db.DB, error) {
 	if err := finish(path); err != nil {
 		return nil, fmt.Errorf("failed to finish restoring the database: %w", err)
 	}
-	conn, err := open(ctx, path, o, len(Copies(path)) > 0)
+	all, err := copies(path)
+	if err != nil {
+		// Then only a database that is there is known not to be a new one.
+		if fi, serr := os.Stat(path); serr != nil || fi.Size() == 0 {
+			return nil, errors.Join(fmt.Errorf("the copies of the database %s can't be looked at: %w", path, err), serr)
+		}
+	}
+	conn, err := open(ctx, path, o, err != nil || len(all) > 0)
 	if !o.AutoRestore || !damaged(err) {
 		return conn, err
 	}
 	if _, again := restored.Load(path); again {
 		return nil, err
 	}
-	info, rerr := Restore(ctx, path, nil, nil)
+	var accept func(*sql.DB) error
+	if o.NeedAccount {
+		accept = func(c *sql.DB) error {
+			if n, err := count(ctx, c, "users"); err != nil || n > 0 {
+				return err
+			}
+			return errors.New("it has no account")
+		}
+	}
+	info, rerr := Restore(ctx, path, accept, nil)
 	switch {
 	case rerr == nil:
 		restored.Store(path, true)
@@ -165,8 +184,9 @@ func open(ctx context.Context, path string, o Options, copied bool) (_ *db.DB, e
 	case fi.Mode().Perm() != 0o600:
 		// It holds sessions and plain values, and SQLite gives the files beside it
 		// the same mode.
-		if err := os.Chmod(path, 0o600); err != nil {
-			return nil, err
+		if err := chmod(path, 0o600); err != nil {
+			// A filesystem without modes, or another owner's file.
+			o.Log.Warn("Others may be able to read the database: its mode can't be changed.", "file", path, "error", err)
 		}
 	}
 	conn, err := sqlite.Open(ctx, sqlite.Scheme+path, sqlite.Hardy) // also checks it
@@ -201,7 +221,14 @@ func open(ctx context.Context, path string, o Options, copied bool) (_ *db.DB, e
 			return nil, err
 		}
 	}
-	return db.Migrated(ctx, o.Log, conn, backend.SQLite)
+	d, err := db.Migrated(ctx, o.Log, conn, backend.SQLite)
+	if err != nil {
+		return nil, err
+	}
+	if err := remove(copiedMark(path)); err != nil {
+		o.Log.Warn("The mark of the copy made before an update can't be removed.", "error", err)
+	}
+	return d, nil
 }
 
 // create makes an empty file for a new database, for its mode and owner.
@@ -223,25 +250,55 @@ func create(path string) error {
 	return syncDir(filepath.Dir(path))
 }
 
+// copiedMark is beside a database whose newest copy was made for an update that
+// has not succeeded yet. A service whose update fails is started again and
+// again, and a copy each time would push out those from before.
+func copiedMark(path string) string { return path + ".copied" }
+
+// copiedFor is how long the mark counts: a release that doesn't know it may
+// have run in between.
+const copiedFor = 24 * time.Hour
+
 // copyBeforeMigrating makes a copy when migrations are pending. Without one they
 // are applied all the same, each in a transaction; only damage stops them.
 func copyBeforeMigrating(ctx context.Context, conn *sql.DB, path string, log *logger.Logger) error {
-	if _, done := copiedBefore.Load(path); done {
-		return nil
-	}
 	if yes, err := pending(ctx, conn); err != nil || !yes {
 		return err
 	}
+	if hasCopy(ctx, path) {
+		return nil
+	}
 	err := rotate(ctx, conn, path)
-	if sqlite.Corrupt(err) || ctx.Err() != nil {
-		return err
+	if sqlite.Corrupt(err) {
+		return damagedError(path, err)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	if err != nil {
 		log.Warn("The database is updated without a copy of it.", "file", path, "error", err)
 		return nil
 	}
-	copiedBefore.Store(path, true)
+	if err := fsutil.WriteFileOwned(copiedMark(path), nil, 0o600, tempPrefix(path)+"-*.tmp"); err != nil {
+		log.Warn("The copy made before an update can't be marked, so the next start may make another.", "error", err)
+	}
+	did("marked")
 	return nil
+}
+
+// hasCopy reports whether the newest copy was made for this update and is sound.
+func hasCopy(ctx context.Context, path string) bool {
+	mark, err := os.Lstat(copiedMark(path))
+	if err != nil || time.Since(mark.ModTime()).Abs() > copiedFor {
+		return false
+	}
+	c, done, err := openReadOnly(ctx, copyName(path, 1), path)
+	if err != nil {
+		return false
+	}
+	defer done()
+	ours, err := migrated(ctx, c)
+	return err == nil && ours && sqlite.Check(ctx, c) == nil
 }
 
 // migrated reports whether a release of Winterflow made this database.

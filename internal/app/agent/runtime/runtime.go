@@ -233,6 +233,8 @@ func (r *Runtime) Features() map[string]bool {
 	features := appagent.Features(r.ingressAtStart)
 	if r.recovery != nil {
 		features[command.FeatureRecoveryKeys] = true
+		// Nobody else asks for the history of this server's own database.
+		features[command.FeatureHistory] = true
 	}
 	return features
 }

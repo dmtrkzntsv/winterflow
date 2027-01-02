@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/metrics"
 )
 
@@ -35,6 +36,13 @@ type MetricRepository interface {
 	// it is in included) from the finer rows again, replaces those with fewer
 	// samples, and reports how many rows it wrote.
 	Rebuild(ctx context.Context, serverID string, since, now time.Time) (int, error)
+	// History answers a page of one server's rows of every tier, by tier,
+	// start and app, after after: those whose bucket ends after since and
+	// starts at notBefore or later, before through. Rows of apps the server
+	// doesn't have (any more, or at the moment) are left out. Encoded as
+	// JSON a page's rows are at most maxBytes, but for a single one. next is
+	// where the following page begins, nil at the end.
+	History(ctx context.Context, serverID string, since, notBefore, through time.Time, after HistoryKey, maxBytes int) (rows []command.HistoryRow, next *HistoryKey, err error)
 	// Prune deletes rows past their tier's retention and reports how many.
 	Prune(ctx context.Context, now time.Time) (int64, error)
 	// Tier1Range returns every target's tier-1 rows in [from, to), ordered

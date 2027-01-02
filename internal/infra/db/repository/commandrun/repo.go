@@ -34,6 +34,7 @@ type (
 	appParams    = sqlitegen.ListAppCommandRunsParams
 	endedParams  = sqlitegen.ListEndedCommandRunsParams
 	liveParams   = sqlitegen.ListLiveCommandRunsParams
+	recentParams = sqlitegen.ListServerEndedCommandRunsParams
 	lockParams   = sqlitegen.LockAppOnServerParams
 )
 
@@ -48,6 +49,7 @@ type querier interface {
 	ListAppCommandRuns(ctx context.Context, db backend.DBTX, p appParams) ([]runRow, error)
 	ListEndedCommandRuns(ctx context.Context, db backend.DBTX, p endedParams) ([]runRow, error)
 	ListLiveCommandRuns(ctx context.Context, db backend.DBTX, p liveParams) ([]runRow, error)
+	ListServerEndedCommandRuns(ctx context.Context, db backend.DBTX, p recentParams) ([]runRow, error)
 }
 
 const (

@@ -212,6 +212,70 @@ func (q *Queries) ListServerAppMetricSamples(ctx context.Context, arg ListServer
 	return items, nil
 }
 
+const listServerMetricHistory = `-- name: ListServerMetricHistory :many
+SELECT server_id, app_id, tier, bucket_start, samples, data FROM metric_samples
+WHERE metric_samples.server_id = $1 AND tier = $2
+  AND bucket_start >= $3 AND bucket_start < $4
+  AND (bucket_start > $5
+       OR (bucket_start = $5 AND metric_samples.app_id > $6))
+  AND (metric_samples.app_id = '' OR EXISTS (
+    SELECT 1 FROM apps AS a
+    WHERE a.app_id::text = metric_samples.app_id AND a.server_id = metric_samples.server_id AND a.missing_since IS NULL))
+ORDER BY bucket_start ASC, metric_samples.app_id ASC
+LIMIT $7::bigint
+`
+
+type ListServerMetricHistoryParams struct {
+	ServerID  string
+	Tier      int64
+	FromTime  types.DateTime
+	ToTime    types.DateTime
+	AfterTime types.DateTime
+	AfterApp  string
+	RowLimit  int64
+}
+
+// One server's rows of a tier by time and app, after (after_time, after_app).
+// Only of apps the server has: its API would wait for any other's list entry
+// for ever. One its agent no longer reports (apps.missing_since) is none.
+func (q *Queries) ListServerMetricHistory(ctx context.Context, arg ListServerMetricHistoryParams) ([]MetricSample, error) {
+	rows, err := q.db.QueryContext(ctx, listServerMetricHistory,
+		arg.ServerID,
+		arg.Tier,
+		arg.FromTime,
+		arg.ToTime,
+		arg.AfterTime,
+		arg.AfterApp,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MetricSample{}
+	for rows.Next() {
+		var i MetricSample
+		if err := rows.Scan(
+			&i.ServerID,
+			&i.AppID,
+			&i.Tier,
+			&i.BucketStart,
+			&i.Samples,
+			&i.Data,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listServerMetricSamplesInRange = `-- name: ListServerMetricSamplesInRange :many
 SELECT server_id, app_id, tier, bucket_start, samples, data FROM metric_samples
 WHERE server_id = $1 AND tier = $2

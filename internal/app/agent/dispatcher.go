@@ -31,6 +31,7 @@ type Dispatcher struct {
 	settings  *SettingsService
 	tunnel    *TunnelService   // nil: not on this platform
 	recovery  *RecoveryService // nil: not connected to the cloud
+	history   history          // history.list
 	runWait   time.Duration    // bound of a backup.run / backup.restore
 	// reloadWait bounds a single-app vars.reload.
 	reloadWait time.Duration
@@ -48,6 +49,7 @@ func NewDispatcher(orch *dockercompose.Repository, ingress port.IngressManager, 
 	}
 	d := &Dispatcher{orch: orch, ingress: ingress, backups: noBackups{}, processes: noProcesses{}, runWait: command.BackupRunWait,
 		reloadWait: command.ReloadAppWait, log: log}
+	d.history.now = time.Now
 	d.handlers = d.newHandlers()
 	return d
 }
@@ -403,6 +405,7 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 		command.TypeExecStop:    handle(d, d.orch.ExecStop),
 		command.TypeExecList:    handle(d, d.orch.ExecList),
 		command.TypeExecHistory: handle(d, d.orch.ExecHistory),
+		command.TypeHistoryList: handle(d, d.history.list),
 		command.TypeSettingsGet: handle(d, func(_ context.Context, _ command.SettingsGetRequest) (command.SettingsResponse, error) {
 			if d.settings == nil {
 				return command.SettingsResponse{}, errNoSettings

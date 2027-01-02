@@ -43,6 +43,10 @@ func (pgsqlQuerier) ListServerMetricSamplesInRange(ctx context.Context, db backe
 	return convert(pgsqlgen.New(db).ListServerMetricSamplesInRange(ctx, pgsqlgen.ListServerMetricSamplesInRangeParams(p)))
 }
 
+func (pgsqlQuerier) ListServerMetricHistory(ctx context.Context, db backend.DBTX, p historyParams) ([]sampleRow, error) {
+	return convert(pgsqlgen.New(db).ListServerMetricHistory(ctx, pgsqlgen.ListServerMetricHistoryParams(p)))
+}
+
 func (pgsqlQuerier) LockServerForRuns(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
 	return pgsqlgen.New(db).LockServerForRuns(ctx, serverID)
 }

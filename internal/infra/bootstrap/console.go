@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	appagent "winterflow/internal/app/agent"
 	"winterflow/internal/domain/dto"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
@@ -66,7 +67,10 @@ type ConsoleInput struct {
 	SameConnection func() bool
 	// Command makes a recovery key on this server, as it can be typed there.
 	Command string
-	Log     *logger.Logger
+	// SetHistory gives the agent the database to answer history.list from,
+	// until unset is called; nil means nobody asks.
+	SetHistory func(appagent.HistorySource) (unset func())
+	Log        *logger.Logger
 }
 
 // Console is what the local UI of a connected server has beyond the other
@@ -122,10 +126,15 @@ func BootstrapConsole(ctx context.Context, b bus.Bus, in ConsoleInput) (*Deps, e
 		_ = conn.Shutdown()
 		return nil, err
 	}
+	unset := func() {}
+	if in.SetHistory != nil {
+		unset = in.SetHistory(appagent.NewHistorySource(in.ServerID, deps.MetricRepository, deps.CommandRunRepository))
+	}
 	closed := make(chan struct{})
 	context.AfterFunc(ctx, func() {
 		defer guard.Recover(ctx)
 		defer close(closed)
+		unset()
 		cancel()
 		_ = conn.Shutdown()
 	})

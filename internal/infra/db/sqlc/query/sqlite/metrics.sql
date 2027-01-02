@@ -50,6 +50,21 @@ WHERE server_id = sqlc.arg(server_id) AND tier = sqlc.arg(tier)
   AND bucket_start >= sqlc.arg(from_time) AND bucket_start < sqlc.arg(to_time)
 ORDER BY app_id ASC, bucket_start ASC;
 
+-- name: ListServerMetricHistory :many
+-- One server's rows of a tier by time and app, after (after_time, after_app).
+-- Only of apps the server has: its API would wait for any other's list entry
+-- for ever. One its agent no longer reports (apps.missing_since) is none.
+SELECT * FROM metric_samples
+WHERE metric_samples.server_id = sqlc.arg(server_id) AND tier = sqlc.arg(tier)
+  AND bucket_start >= sqlc.arg(from_time) AND bucket_start < sqlc.arg(to_time)
+  AND (bucket_start > sqlc.arg(after_time)
+       OR (bucket_start = sqlc.arg(after_time) AND metric_samples.app_id > sqlc.arg(after_app)))
+  AND (metric_samples.app_id = '' OR EXISTS (
+    SELECT 1 FROM apps AS a
+    WHERE a.app_id = metric_samples.app_id AND a.server_id = metric_samples.server_id AND a.missing_since IS NULL))
+ORDER BY bucket_start ASC, metric_samples.app_id ASC
+LIMIT sqlc.arg(row_limit);
+
 -- name: DeleteMetricSamplesBefore :execrows
 DELETE FROM metric_samples WHERE tier = ? AND bucket_start < ?;
 

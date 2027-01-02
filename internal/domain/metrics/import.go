@@ -18,9 +18,9 @@ type ImportRow struct {
 	Data    json.RawMessage
 }
 
-// maxImportData bounds one row's data. A row of a server with every sensor
-// has a few kilobytes.
-const maxImportData = 64 << 10
+// MaxImportData bounds one row's data, where it is offered and where it is
+// stored. A row of a server with every sensor has a few kilobytes.
+const MaxImportData = 64 << 10
 
 // Check says why a row can't be stored at now; the errors name no content. An
 // agent's clock may be ahead by what SampleTime allows its live samples.
@@ -37,7 +37,7 @@ func (r ImportRow) Check(now time.Time) error {
 	case r.Samples < 1 || r.Samples > int(r.Tier):
 		// A count too high would win over every true one.
 		return errors.New("impossible number of samples")
-	case len(r.Data) > maxImportData:
+	case len(r.Data) > MaxImportData:
 		return errors.New("too large")
 	}
 	var v Values

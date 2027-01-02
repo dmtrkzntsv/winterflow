@@ -71,6 +71,8 @@ var localCommands = map[command.Type]bool{
 	command.TypeVarsReload:  false,
 	command.TypeTunnelSet:   false,
 	command.TypeAgentUpdate: false,
+	// It is for the cloud's own database: the local UI reads this one.
+	command.TypeHistoryList: false,
 }
 
 // NewLocalRunner gives next the commands of a connected server's local UI, with

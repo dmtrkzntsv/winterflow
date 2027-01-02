@@ -406,6 +406,13 @@ type Querier interface {
 	ListServerCloudflareHostnames(ctx context.Context, serverID string) ([]CloudflareHostname, error)
 	// The server_domains index (mirrors each agent's domain registrations).
 	ListServerDomains(ctx context.Context, serverID string) ([]ServerDomain, error)
+	// One server's ended runs by their end, app and run id, after the cursor, for
+	// its API. Only of apps the server has, as ListServerMetricHistory.
+	ListServerEndedCommandRuns(ctx context.Context, arg ListServerEndedCommandRunsParams) ([]CommandRun, error)
+	// One server's rows of a tier by time and app, after (after_time, after_app).
+	// Only of apps the server has: its API would wait for any other's list entry
+	// for ever. One its agent no longer reports (apps.missing_since) is none.
+	ListServerMetricHistory(ctx context.Context, arg ListServerMetricHistoryParams) ([]MetricSample, error)
 	ListServerMetricSamplesInRange(ctx context.Context, arg ListServerMetricSamplesInRangeParams) ([]MetricSample, error)
 	ListServerProblems(ctx context.Context, serverID string) ([]ServerProblem, error)
 	// The stored settings of the servers of the user's organizations.

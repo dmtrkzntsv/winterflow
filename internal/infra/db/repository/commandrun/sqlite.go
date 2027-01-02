@@ -51,3 +51,7 @@ func (sqliteQuerier) ListEndedCommandRuns(ctx context.Context, db backend.DBTX, 
 func (sqliteQuerier) ListLiveCommandRuns(ctx context.Context, db backend.DBTX, p liveParams) ([]runRow, error) {
 	return sqlitegen.New(db).ListLiveCommandRuns(ctx, p)
 }
+
+func (sqliteQuerier) ListServerEndedCommandRuns(ctx context.Context, db backend.DBTX, p recentParams) ([]runRow, error) {
+	return sqlitegen.New(db).ListServerEndedCommandRuns(ctx, p)
+}

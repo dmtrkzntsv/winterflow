@@ -29,6 +29,7 @@ type (
 	rangeParams  = sqlitegen.ListMetricSamplesInRangeParams
 	fullerParams = sqlitegen.PutFullerMetricSampleParams
 
+	historyParams     = sqlitegen.ListServerMetricHistoryParams
 	serverRangeParams = sqlitegen.ListServerMetricSamplesInRangeParams
 )
 
@@ -41,6 +42,7 @@ type querier interface {
 	ListAppIDsByServer(ctx context.Context, db backend.DBTX, serverID string) ([]string, error)
 	PutFullerMetricSample(ctx context.Context, db backend.DBTX, p fullerParams) (int64, error)
 	ListServerMetricSamplesInRange(ctx context.Context, db backend.DBTX, p serverRangeParams) ([]sampleRow, error)
+	ListServerMetricHistory(ctx context.Context, db backend.DBTX, p historyParams) ([]sampleRow, error)
 	LockServerForRuns(ctx context.Context, db backend.DBTX, serverID string) (string, error)
 	LockAppsForSamples(ctx context.Context, db backend.DBTX, serverID string) ([]string, error)
 }

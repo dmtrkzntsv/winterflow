@@ -224,8 +224,10 @@ func TestRecoveryKeys(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("AGENT_ID", "srv-1")
 			rt, cfg, _, ctx := newTestRuntimeIn(t, mode)
-			if got := rt.Features()[command.FeatureRecoveryKeys]; got != connected {
-				t.Errorf("feature = %v", got)
+			for _, name := range []string{command.FeatureRecoveryKeys, command.FeatureHistory} {
+				if got := rt.Features()[name]; got != connected {
+					t.Errorf("feature %s = %v", name, got)
+				}
 			}
 			rt.SetConsole(func() command.ConsoleInfo { return command.ConsoleInfo{Enabled: true} })
 			resp := dispatch(ctx, rt, command.TypeRecoveryCreate,

@@ -18,6 +18,7 @@ import (
 
 	appagent "winterflow/internal/app/agent"
 	"winterflow/internal/domain/command"
+	"winterflow/internal/domain/metrics"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/usecase/sharedvars"
 	"winterflow/internal/infra/db"
@@ -138,6 +139,35 @@ func TestConsoleOfAnotherServerIsRemade(t *testing.T) {
 	}
 	if _, err := deps.Authn.Authenticate(context.Background(), raw); err == nil {
 		t.Error("a session of the other server still works")
+	}
+}
+
+// The agent has the database to answer from until just before it closes.
+func TestConsoleGivesItsHistory(t *testing.T) {
+	in, _ := testConsole(t, "srv-1")
+	var source appagent.HistorySource
+	var atUnset error
+	in.SetHistory = func(s appagent.HistorySource) func() {
+		source = s
+		return func() {
+			_, _, atUnset = s.Runs(context.Background(), time.UnixMilli(0), time.UnixMilli(0), time.Now(), appagent.HistoryKey{}, 1000)
+			source = nil
+		}
+	}
+	deps, stop := startConsole(t, in)
+	at := time.Now().Add(-10 * time.Minute)
+	if err := deps.MetricRepository.InsertSample(context.Background(), "srv-1", at, metrics.Values{"cpu": 7}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// The start's rollup may have built longer buckets from it already.
+	rows, next, err := source.Metrics(context.Background(), at, time.UnixMilli(0), time.Now(), appagent.HistoryKey{}, 1000)
+	if err != nil || next != nil || len(rows) == 0 || rows[0].Tier != 1 || string(rows[0].Data) != `{"cpu":7}` {
+		t.Errorf("history = %+v, %v, %v", rows, next, err)
+	}
+	stop()
+	<-deps.Console.Closed
+	if source != nil || atUnset != nil {
+		t.Errorf("unset: %v; the database was closed before: %v", source == nil, atUnset)
 	}
 }
 

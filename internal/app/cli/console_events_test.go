@@ -17,6 +17,7 @@ import (
 
 	appagent "winterflow/internal/app/agent"
 	"winterflow/internal/domain/command"
+	"winterflow/internal/domain/metrics"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/infra/transport/bus"
 	grpcagent "winterflow/internal/infra/transport/grpc/agent"
@@ -118,6 +119,37 @@ func TestConsoleGetsTheState(t *testing.T) {
 		_, _, ok, err := a.deps.ServerSettingsRepository.Get(e.ctx, "srv-1")
 		return err == nil && ok
 	})
+}
+
+// The cloud can read the history whenever there is a local UI, a new one too.
+func TestCloudReadsTheLocalHistory(t *testing.T) {
+	e := newConsoleEnv(t, map[string]string{"WEB_TLS": "off"})
+	ask := func() (command.HistoryResponse, string) {
+		resp := e.rt.Dispatcher.Dispatch(e.ctx, &proto.RequestEnvelope{Base: &proto.BaseMessage{AgentId: "srv-1"},
+			Type: string(command.TypeHistoryList), Payload: []byte(`{"kind":"metrics"}`)})
+		var out command.HistoryResponse
+		if resp.Base.ResponseCode != proto.ResponseCode_RESPONSE_CODE_SUCCESS {
+			return out, resp.Base.Detail
+		}
+		if err := json.Unmarshal(resp.Payload, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out, ""
+	}
+	if _, refusal := ask(); refusal != "This server's history can't be read at the moment." {
+		t.Errorf("without a database: %q", refusal)
+	}
+	e.start()
+	e.waitFor("the local UI", func() bool { return e.current() != nil })
+	a := e.current()
+	if err := a.deps.MetricRepository.InsertSample(e.ctx, "srv-1", time.Now().Add(-5*time.Minute), metrics.Values{"cpu": 7}, nil); err != nil {
+		t.Fatal(err)
+	}
+	guard.Go(a.ctx, func() { panic("bug") })
+	e.waitFor("a new local UI", func() bool { b := e.current(); return b != nil && b != a })
+	if out, refusal := ask(); refusal != "" || len(out.Rows) == 0 || string(out.Rows[0].Data) != `{"cpu":7}` {
+		t.Errorf("history = %+v, %q", out, refusal)
+	}
 }
 
 // Each new local API gets the state, whatever events are under way when the one

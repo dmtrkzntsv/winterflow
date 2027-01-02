@@ -43,6 +43,10 @@ func (sqliteQuerier) ListServerMetricSamplesInRange(ctx context.Context, db back
 	return sqlitegen.New(db).ListServerMetricSamplesInRange(ctx, p)
 }
 
+func (sqliteQuerier) ListServerMetricHistory(ctx context.Context, db backend.DBTX, p historyParams) ([]sampleRow, error) {
+	return sqlitegen.New(db).ListServerMetricHistory(ctx, p)
+}
+
 func (sqliteQuerier) LockServerForRuns(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
 	return sqlitegen.New(db).LockServerForRuns(ctx, serverID)
 }

@@ -135,3 +135,20 @@ WHERE r.ended_at IS NULL
          sqlc.arg(c_app_id)::uuid, sqlc.arg(c_run_id)::text)
 ORDER BY r.started_at DESC, r.server_id DESC, r.app_id DESC, r.run_id DESC
 LIMIT sqlc.arg(row_limit)::bigint;
+
+-- name: ListServerEndedCommandRuns :many
+-- One server's ended runs by their end, app and run id, after the cursor, for
+-- its API. Only of apps the server has, as ListServerMetricHistory.
+SELECT r.server_id, r.app_id, r.run_id, r.command, r.service, r.argv, r.argv_truncated, r.run_user,
+       r.workdir, r.variables, r.status, r.exit_code, r.started_at, r.ended_at, r.timeout_seconds,
+       r.output_bytes, r.truncated, r.output_lost, r.error, r.started_by, r.started_by_user
+FROM command_runs AS r
+WHERE r.server_id = sqlc.arg(server_id) AND r.ended_at IS NOT NULL
+  AND r.ended_at >= sqlc.arg(from_ms)::bigint AND r.ended_at < sqlc.arg(to_ms)::bigint
+  AND r.started_at >= sqlc.arg(not_before)
+  AND (r.ended_at, r.app_id, r.run_id) > (sqlc.arg(c_ended_at)::bigint, sqlc.arg(c_app_id)::uuid, sqlc.arg(c_run_id)::text)
+  AND EXISTS (
+    SELECT 1 FROM apps AS a
+    WHERE a.app_id = r.app_id AND a.server_id = r.server_id AND a.missing_since IS NULL)
+ORDER BY r.ended_at ASC, r.app_id ASC, r.run_id ASC
+LIMIT sqlc.arg(row_limit)::bigint;

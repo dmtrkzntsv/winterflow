@@ -3,13 +3,25 @@ package port
 import (
 	"context"
 	"time"
+
+	"winterflow/internal/domain/command"
 )
 
 // The kinds of a server's history that are synced, each with its own time.
 const (
-	HistoryMetrics = "metrics"
-	HistoryRuns    = "runs"
+	HistoryMetrics = command.HistoryMetrics
+	HistoryRuns    = command.HistoryRuns
 )
+
+// HistoryKey is a place in a server's recorded history, the cursor of its
+// pages; the zero one is before everything. Metric buckets are ordered by
+// Tier, At (the start) and AppID, ended runs by At (the end), AppID and RunID.
+type HistoryKey struct {
+	Tier  int
+	At    time.Time
+	AppID string
+	RunID string
+}
 
 // HistorySync is how far a server's history is complete in the database, per
 // kind: what is missing is asked from there on.

@@ -43,4 +43,9 @@ type CommandRunRepository interface {
 	// ListRuns answers a page of the history and the cursor of the next
 	// one ("" at the end). A malformed cursor is model.ErrRejected.
 	ListRuns(ctx context.Context, f CommandRunFilter) (runs []CommandRun, next string, err error)
+	// History answers a page of one server's ended runs, by end, app and
+	// run id, after after: those that ended at since or later, before
+	// through, and started at notBefore or later. Apps, maxBytes and next
+	// are as in MetricRepository.History.
+	History(ctx context.Context, serverID string, since, notBefore, through time.Time, after HistoryKey, maxBytes int) (runs []command.Run, next *HistoryKey, err error)
 }

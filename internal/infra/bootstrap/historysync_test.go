@@ -107,12 +107,15 @@ type historyWorld struct {
 	answers  map[string]func(req *proto.RequestEnvelope) any // instead of the agent's
 	during   func()                                          // runs once, while an answer is on its way
 	agent    *appagent.Dispatcher
-	minutes  int
-	dropped  bool // the live samples get lost, the heartbeats don't
-	newApp   bool // the server has hsNew too
-	silent   int  // how many more commands wait for release
+	silent   int // how many more commands wait for release
 	release  chan struct{}
 	values   func(i int) float64
+
+	// turn is held for a minute of the server or one event: during runs while
+	// the test itself goes on.
+	turn    sync.Mutex
+	minutes int
+	newApp  bool // the server has hsNew too
 }
 
 type historyLog struct {
@@ -265,6 +268,13 @@ func remove(all []*historyAPI, a *historyAPI) (out []*historyAPI) {
 // send publishes an event and waits until every process has handled it.
 func (w *historyWorld) send(kind bus.EventKind, payload any) {
 	w.t.Helper()
+	w.turn.Lock()
+	defer w.turn.Unlock()
+	w.sendLocked(kind, payload)
+}
+
+func (w *historyWorld) sendLocked(kind bus.EventKind, payload any) {
+	w.t.Helper()
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		w.t.Fatal(err)
@@ -305,20 +315,19 @@ func (w *historyWorld) sample() metrics.Sample {
 
 // live is a minute of the server: its own database and the twin get the sample,
 // the cloud too when it is connected.
-func (w *historyWorld) live() {
+func (w *historyWorld) live() { w.minute(true) }
+
+// lost is a minute whose live sample gets lost, but not the heartbeat.
+func (w *historyWorld) lost() { w.minute(false) }
+
+func (w *historyWorld) minute(arrives bool) {
 	w.t.Helper()
+	w.turn.Lock()
+	defer w.turn.Unlock()
 	w.clk.add(time.Minute)
 	w.minutes++
 	s := w.sample()
-	apps := map[string]metrics.Values{}
-	for _, a := range s.Apps {
-		apps[a.AppID] = a.Values()
-	}
-	for _, d := range []*historyDB{w.local, w.twin} {
-		if _, err := d.metrics.InsertSample(w.ctx, hsSrv, time.Unix(s.TS, 0), s.Server.Values(), apps); err != nil {
-			w.t.Fatal(err)
-		}
-	}
+	w.store(s)
 	for _, a := range w.apis {
 		a.sink.sweep(w.ctx, a.sink.cache, w.now())
 	}
@@ -326,15 +335,60 @@ func (w *historyWorld) live() {
 	online := w.online
 	w.mu.Unlock()
 	if online {
-		if !w.dropped {
-			w.send(bus.EventServerMetrics, s)
+		if arrives {
+			w.sendLocked(bus.EventServerMetrics, s)
 		}
-		w.send(bus.EventServerOnline, nil)
+		w.sendLocked(bus.EventServerOnline, nil)
 	}
 	// The maintenance of the three runs at its own times.
 	w.maintain(w.cloud, 10, 4)
 	w.maintain(w.twin, 10, 4)
 	w.maintain(w.local, 10, 7)
+}
+
+// store is what the server and the twin record of a minute.
+func (w *historyWorld) store(samples ...metrics.Sample) {
+	w.t.Helper()
+	for _, d := range []*historyDB{w.local, w.twin} {
+		if err := d.Tx.WithTx(w.ctx, func(ctx context.Context) error {
+			for _, s := range samples {
+				apps := map[string]metrics.Values{}
+				for _, a := range s.Apps {
+					apps[a.AppID] = a.Values()
+				}
+				if _, err := d.metrics.InsertSample(ctx, hsSrv, time.Unix(s.TS, 0), s.Server.Values(), apps); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+}
+
+// away is a long outage, without the cost of every minute of it: the server
+// samples once in every minutes, and its maintenance and the twin's run at most 50
+// minutes apart: what is not in a longer bucket after an hour is gone.
+func (w *historyWorld) away(minutes, every int) {
+	w.t.Helper()
+	w.disconnect()
+	w.turn.Lock()
+	defer w.turn.Unlock()
+	var samples []metrics.Sample
+	maintained := -10 // at the most, by the minutes before
+	for i := every; i <= minutes; i += every {
+		w.clk.add(time.Duration(every) * time.Minute)
+		w.minutes += every
+		samples = append(samples, w.sample())
+		if i+every-maintained > 50 || i+every > minutes {
+			maintained = i
+			w.store(samples...)
+			samples = nil
+			w.maintain(w.twin, 1, 0)
+			w.maintain(w.local, 1, 0)
+		}
+	}
 }
 
 func (w *historyWorld) maintain(d *historyDB, every, at int) {
@@ -478,27 +532,46 @@ func (s *countingStore) TouchLastSeen(context.Context, string) error {
 	return nil
 }
 
+// smallPages answers the metrics in pages of 4 KiB and counts them. The bridge
+// asks for one at a time.
+type smallPages struct {
+	appagent.HistorySource
+	pages *int
+}
+
+func (s smallPages) Metrics(ctx context.Context, since, notBefore, through time.Time, after appagent.HistoryKey, maxBytes int) ([]command.HistoryRow, *appagent.HistoryKey, error) {
+	*s.pages++
+	return s.HistorySource.Metrics(ctx, since, notBefore, through, after, min(maxBytes, 4<<10))
+}
+
 func TestOutagesMatchTwin(t *testing.T) {
 	for _, c := range []struct {
 		name                  string
 		before, outage, after int
+		// every: the server samples once in so many minutes meanwhile.
+		every int
 		// midway lives this many minutes, some buckets' ends among them, while
 		// the first answer is on its way.
 		midway int
 	}{
-		{"1 minute", 37, 1, 45, 0},
-		{"30 minutes", 95, 30, 50, 0},
-		{"30 minutes, the answer comes after the buckets' end", 107, 30, 560, 4},
-		{"5 hours", 128, 300, 45, 0},
-		{"5 hours, the answer comes after the buckets' end", 177, 300, 30, 4},
-		{"3 days", 205, 3 * 24 * 60, 50, 0},
+		{"1 minute", 37, 1, 45, 1, 0},
+		{"30 minutes", 95, 30, 50, 1, 0},
+		{"30 minutes, the answer comes after the buckets' end", 107, 30, 120, 1, 4},
+		{"5 hours", 68, 300, 45, 2, 0},
+		// Past the end of a bucket of each length.
+		{"5 hours, the answer comes after the buckets' end", 177, 300, 30, 2, 4},
+		{"3 days", 85, 3 * 24 * 60, 50, 5, 0},
+		// Its first day is left in the 480-minute rows only.
+		{"8 days", 85, 8 * 24 * 60, 50, 24, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newHistoryWorld(t)
+			pages := 0
+			w.agent.SetHistory(smallPages{appagent.NewHistorySource(hsSrv, w.local.metrics, w.local.runs), &pages})
 			w.process()
 			w.run(c.before)
-			w.disconnect()
-			w.run(c.outage)
+			w.away(c.outage, c.every)
+			pages = 0
 			// The question is asked before the next sample.
 			if c.midway > 0 {
 				w.set(func() {
@@ -514,8 +587,16 @@ func TestOutagesMatchTwin(t *testing.T) {
 				})
 			}
 			w.connect()
+			if c.outage >= 300 && pages < 3 {
+				t.Errorf("the history came in %d pages", pages)
+			}
 			w.run(c.after)
 			w.compare()
+			for _, tier := range metrics.Tiers {
+				if int(tier) < c.outage && len(w.cloud.rows(t, tier)[""]) == 0 {
+					t.Errorf("nothing to compare in tier %d", tier)
+				}
+			}
 			if got := w.times().Metrics; got.Before(w.now().Add(-30 * time.Minute)) {
 				t.Errorf("the metrics time is %v, %v ago", got, w.now().Sub(got))
 			}
@@ -560,9 +641,8 @@ func TestOneHoleTriggers(t *testing.T) {
 			w.run(1)
 		}, 1},
 		{"a sample is missing among heartbeats", func(w *historyWorld, _ *historyAPI) {
-			w.dropped = true
-			w.run(1)
-			w.dropped = false
+			w.lost()
+			w.settle()
 			w.run(1)
 		}, 1},
 		{"a sample can't be stored", failing, 1},
@@ -602,11 +682,19 @@ func TestOneHoleTriggers(t *testing.T) {
 		w := newHistoryWorld(t)
 		w.process()
 		w.quiet()
-		w.run(23 * 60)
+		// Heartbeats alone show no hole, and are all that the daily one needs.
+		beat := func(n int) {
+			for range n {
+				w.clk.add(time.Minute)
+				w.send(bus.EventServerOnline, nil)
+				w.settle()
+			}
+		}
+		beat(23 * 60)
 		if got := w.questions(); len(got) != 0 {
 			t.Fatalf("asked %d times in the first 23 hours", len(got))
 		}
-		w.run(60)
+		beat(60)
 		got := w.questions()
 		if len(got) != 2 || got[0].Since != got[1].Since {
 			t.Fatalf("questions after a day = %+v, want the two of one", got)
@@ -791,9 +879,7 @@ func TestHoleDuringTheSecondQuestion(t *testing.T) {
 	w.questions()
 	w.set(func() {
 		w.during = func() {
-			w.dropped = true
-			w.live()
-			w.dropped = false
+			w.lost()
 			w.live()
 		}
 	})
@@ -858,8 +944,7 @@ func TestTwoProcessesAgree(t *testing.T) {
 	w.process()
 	w.process()
 	w.run(50)
-	w.disconnect()
-	w.run(200)
+	w.away(200, 2)
 	w.connect()
 	w.run(7)
 	// Another one begins in the middle of it.
@@ -1398,6 +1483,10 @@ func TestBrokenAnswers(t *testing.T) {
 	row := func(w *historyWorld, n int) command.HistoryRow {
 		return command.HistoryRow{Tier: 1, Start: w.now().Truncate(time.Minute).Add(-time.Duration(n+3) * time.Minute).UnixMilli(), Samples: 1, Data: json.RawMessage(`{"cpu":1}`)}
 	}
+	was := historyMaxRows
+	historyMaxRows = 3000
+	defer func() { historyMaxRows = was }()
+	const rowsPerPage = 1000
 	for _, c := range []struct {
 		name   string
 		answer func(w *historyWorld, page int, in command.HistoryRequest) command.HistoryResponse
@@ -1415,9 +1504,9 @@ func TestBrokenAnswers(t *testing.T) {
 			if in.Kind == command.HistoryRuns {
 				return command.HistoryResponse{NextCursor: strings.Repeat("x", historyMaxPage)}
 			}
-			rows := make([]command.HistoryRow, historyMaxPageRows)
+			rows := make([]command.HistoryRow, rowsPerPage)
 			return command.HistoryResponse{Rows: rows, NextCursor: fmt.Sprint("p", page)}
-		}, historyMaxRows/historyMaxPageRows + 1, historyDay},
+		}, historyMaxRows/rowsPerPage + 1, historyDay},
 		{"too many rows in one page", func(_ *historyWorld, _ int, in command.HistoryRequest) command.HistoryResponse {
 			if in.Kind == command.HistoryRuns {
 				return command.HistoryResponse{NextCursor: strings.Repeat("x", historyMaxPage)}
@@ -1635,6 +1724,8 @@ func (w *historyWorld) appStarts() {
 	for _, d := range []*historyDB{w.local, w.twin} {
 		dbtest.SeedApp(w.t, d.DB, hsNew, hsSrv, "n")
 	}
+	w.turn.Lock()
+	defer w.turn.Unlock()
 	w.newApp = true
 }
 
@@ -1747,16 +1838,58 @@ func TestDailyQuestionOfAnotherProcess(t *testing.T) {
 	}
 }
 
+// A sample dropped while that is still to be found out is asked for all the
+// same.
+func TestSampleDroppedBeforeTheDailyQuestion(t *testing.T) {
+	w := newHistoryWorld(t)
+	a := w.process()
+	w.quiet()
+	dbtest.SeedApp(t, w.local.DB, hsNew, hsSrv, "n")
+	if err := w.cloud.sync.Advance(w.ctx, hsSrv, port.HistoryDay, w.now()); err != nil {
+		t.Fatal(err)
+	}
+	a.h.mu.Lock()
+	a.h.servers[hsSrv].dailyAt = w.now()
+	a.h.mu.Unlock()
+	delays := 0
+	a.h.delay = func() time.Duration {
+		if delays++; delays == 1 {
+			if _, err := w.local.metrics.InsertSample(w.ctx, hsSrv, w.now(), nil, map[string]metrics.Values{hsNew: {"cpu": 1}}); err != nil {
+				t.Error(err)
+			}
+			a.h.sample(w.ctx, hsSrv, w.now(), []string{hsNew}, nil)
+		}
+		return 0
+	}
+	a.h.heartbeat(hsSrv)
+	w.settle()
+	w.run(20)
+	if delays == 0 {
+		t.Fatal("the daily question did not come up")
+	}
+	dbtest.SeedApp(t, w.cloud.DB, hsNew, hsSrv, "n")
+	a.h.listed(hsSrv)
+	w.settle()
+	if got := w.cloud.rows(t, metrics.Tier1)[hsNew]; len(got) != 1 {
+		t.Errorf("%d minutes of the new app", len(got))
+	}
+	w.run(30)
+	if got := w.times().Metrics; w.now().Sub(got) > 15*time.Minute {
+		t.Errorf("the time is still at %v", got)
+	}
+}
+
 // The daily question comes once a day also when no process lives that long.
 func TestDailyQuestionSurvivesRestarts(t *testing.T) {
 	w := newHistoryWorld(t)
 	w.process()
 	w.quiet()
 	days, lastDay := 0, time.Time{}
-	for range 30 {
+	for range 6 {
 		w.apis[0].stop()
+		w.clk.add(4*time.Hour + 40*time.Minute)
 		w.process()
-		w.run(60)
+		w.run(20) // for both questions
 		for _, q := range w.questions() {
 			if since := time.UnixMilli(q.Since); w.now().Sub(since) > 24*time.Hour && !since.Equal(lastDay) {
 				days, lastDay = days+1, since

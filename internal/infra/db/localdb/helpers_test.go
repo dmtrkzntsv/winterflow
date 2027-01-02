@@ -218,9 +218,15 @@ func oldSchema(t testing.TB, path, mark string) {
 // flipPage spoils a page that quick_check walks over: the root of metric_samples.
 func flipPage(t testing.TB, path string) {
 	t.Helper()
+	flipTable(t, path, "metric_samples")
+}
+
+// flipTable spoils the first page of a table.
+func flipTable(t testing.TB, path, table string) {
+	t.Helper()
 	c, done, err := sqlite.OpenReadOnly(context.Background(), sqlite.Scheme+path)
 	ok(t, err)
-	root := query(t, c, `SELECT rootpage FROM sqlite_master WHERE name = 'metric_samples'`)
+	root := query(t, c, `SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = '`+table+`'`)
 	size := query(t, c, `PRAGMA page_size`)
 	done()
 	f, err := os.OpenFile(path, os.O_RDWR, 0)

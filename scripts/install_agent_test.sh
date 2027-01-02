@@ -353,14 +353,19 @@ STUB
     assert_contains "reenroll --new-owner: passed on, with the database" "$(grep 'agent enroll --url' "$r2/calls")" " --reenroll --new-owner --database $r2/var/lib/winterflow/winterflow.sqlite"
     first="$(grep -m1 -E 'disable --now winterflow|agent enroll --url' "$r2/calls")"
     [ "$first" = "systemctl disable --now winterflow-agent" ] && pass "reenroll --new-owner: unit stopped first" || fail "reenroll --new-owner: unit stopped first" "$(cat "$r2/calls")"
-    for url in "sqlite:///srv/wf.db /srv/wf.db" "\"sqlite://own.db\" $r2/var/lib/winterflow/own.db" "postgres://x/y $r2/var/lib/winterflow/winterflow.sqlite"; do
+    mkdir -p "$r2/srv"; for f in srv/wf.db var/lib/winterflow/own.db var/lib/winterflow/winterflow.sqlite; do echo db > "$r2/$f"; done
+    for url in "sqlite://$r2/srv/wf.db $r2/srv/wf.db" "\"sqlite://own.db\" $r2/var/lib/winterflow/own.db" "postgres://x/y $r2/var/lib/winterflow/winterflow.sqlite"; do
         sed -i '/^DATABASE_URL=/d' "$r2/etc/winterflow/agent.env"; echo "DATABASE_URL=${url% *}" >> "$r2/etc/winterflow/agent.env"
         run_install "$r2" 0 "$good" --reenroll --new-owner
         assert_contains "reenroll --new-owner: DATABASE_URL=${url% *}" "$(grep 'agent enroll --url' "$r2/calls")" " --database ${url##* } "
+        case "$url" in postgres*) ;; *) assert_contains "reenroll --new-owner, two databases: says which stays" "$RUN_OUT" "$r2/var/lib/winterflow/winterflow.sqlite stays" ;; esac
     done
     sed -i '/^DATABASE_URL=/d' "$r2/etc/winterflow/agent.env"
-    for why in no-owner unclear; do
-        if [ "$why" = unclear ]; then echo "DATABASE_URL=sqlite://$r2/var/lib/winterflow" >> "$r2/etc/winterflow/agent.env"; else : > "$r2/no-owner"; fi
+    rm -r "$r2/srv" "$r2/var/lib/winterflow/own.db"
+    for why in no-owner gone unclear; do
+        sed -i '/^DATABASE_URL=/d' "$r2/etc/winterflow/agent.env"
+        if [ "$why" = gone ]; then echo "DATABASE_URL=sqlite://$r2/srv/wf.db" >> "$r2/etc/winterflow/agent.env"
+        elif [ "$why" = unclear ]; then echo "DATABASE_URL=sqlite://$r2/var/lib/winterflow" >> "$r2/etc/winterflow/agent.env"; else : > "$r2/no-owner"; fi
         run_install "$r2" 0 "$good" --reenroll --new-owner
         [ "$RUN_STATUS" -eq 1 ] && ! grep -qE 'disable|enroll --url' "$r2/calls" && grep -q "Nothing was changed" <<<"$RUN_OUT" \
             && pass "reenroll --new-owner, ${why}: refused, nothing changed" || fail "reenroll --new-owner, ${why}: refused, nothing changed" "$RUN_STATUS $RUN_OUT"
@@ -762,6 +767,7 @@ code="$(cat "$T/enroll" 2>/dev/null || echo 0)"
 if [ "$code" = 0 ]; then
     dir="$(sed -n 's/^HUB_CERT_DIR=//p' "$env")"; data="$(sed -n 's/^AGENT_DATA_DIR=//p' "$env")"
     db="$(sed -n 's#^DATABASE_URL=sqlite://##p' "$env")"; [ "$owner" = 0 ] || rm -f "$db" "$db"[-.]*
+    [ ! -f "$T/no-cert" ] || exit 1
     [ -f "$dir/agent.key" ] || echo new-key > "$dir/agent.key"
     echo new-crt > "$dir/agent.crt"; echo '{"host":"new-hub"}' > "$data/hub.json"
 fi
@@ -791,7 +797,7 @@ STUB
     }
     move() { wf --binary "$mv_tmp/new" --port 1 "$@"; }
     clear_root() {
-        zap root sd fail connect.env enroll ui-dead disk-full stop-fails enable-fails connector ips hang
+        zap root sd fail connect.env no-cert enroll ui-dead disk-full stop-fails enable-fails connector ips hang
         fake_users_reset
         mkdir -p "$sd"/{enabled,active,failed} "$mv_tmp/fail" "$units" "$prog" "$etc" "$lib/certs"
         echo '"log-opts"' > "$mv_tmp/daemon.json"
@@ -1210,6 +1216,16 @@ $was"
         [ "$M_STATUS" != 0 ] && [ "$(state)" = "$on_new" ] && [ "$(history_sum)" = "$want" ] && [ "$(grep '^DATABASE_URL=' "$etc/winterflow.env")" = "DATABASE_URL=sqlite://$lib/winterflow.sqlite" ] \
             && pass "$what: the history is as it should be" || fail "$what: the history is as it should be" "$M_STATUS $(state) $(diff <(echo "$want") <(history_sum)) $(tail -n 4 <<<"$M_OUT")"
     done; done
+    # The history is gone and the certificate not there: that is said.
+    for first in reenroll move; do for had in 1 0; do
+        seed; if [ "$first" = move ]; then sed -i '/^HUB_HOST/d' "$etc/agent.env"; else move; fi # no hub known: connected before the old service goes
+        [ "$had" = 0 ] || echo db > "$lib/winterflow.sqlite"
+        echo x > "$mv_tmp/no-cert"; move --reenroll --new-owner
+        on="$on_new"; [ "$first" = reenroll ] || on="$on_old"
+        [ "$M_STATUS" = 1 ] && [ "$(state)" = "$on" ] && [ "$(grep -c "has deleted this server's history already ($lib/winterflow.sqlite" <<<"$M_OUT")" = "$had" ] \
+            && pass "$first --new-owner, no certificate, history $had: says what is gone" || fail "$first --new-owner, no certificate, history $had: says what is gone" "$M_STATUS $(state) $M_OUT"
+    done; done
+    assert_not_contains "reenroll --new-owner, no code: the history is not said to be gone" "$(seed; move; echo db > "$lib/winterflow.sqlite"; echo 2 > "$mv_tmp/enroll"; move --reenroll --new-owner; echo "$M_OUT")" "deleted this server's history already"
     # Between the start of connect and the note of its process id.
     seed; move; sed 's#^    CONNECT_PID=\$!$#    while [ -e "$T/hang" ]; do :; done; kill -TERM $$\n&#' "$SCRIPT" > "$mv_tmp/window.sh"; echo "0 before" > "$mv_tmp/hang"
     was="$SCRIPT"; SCRIPT="$mv_tmp/window.sh"; wf --binary "$mv_tmp/new" --reenroll; SCRIPT="$was"
@@ -1310,11 +1326,21 @@ $was"
     put_certs self "$lib/data/hub-certs"; own_database "$lib"; own_database "$lib/data"; echo '{}' > "$lib/data/hub-certs/database.mark"
     for a in --uninstall --purge; do BEFORE="$(tree)"; wf $a; refused "$a of a standalone with its database and marks" "only a standalone winterflow is installed here"; done
     echo x > "$lib/data/console.sqlite.adopted"; BEFORE="$(tree)"; wf --purge; refused "--purge of a standalone with a console.sqlite" "console.sqlite.adopted"
-    for own in winterflow.sqlite agent.sqlite; do
+    # What an agent's settings name beside a standalone: a cut name, a copy of
+    # the standalone's and a link to it are not the agent's to delete.
+    for own in winterflow.sqlite agent.sqlite winterflow winterflow.sqlite.copy-1 link agent; do
         seed; printf '\nDATABASE_URL=sqlite://%s\n' "$lib/$own" >> "$etc/agent.env"; printf 'ENCRYPTION_KEY=x\nDATABASE_URL=sqlite://%s/winterflow.sqlite\nAGENT_DATA_DIR=%s/data\n' "$lib" "$lib" > "$etc/winterflow.env"; new_unit
-        own_database "$lib"; echo db > "$lib/agent.sqlite"; echo db > "$lib/agent.sqlite.copy-1"; wf --purge
-        check "--purge beside a standalone, the agent's database is $own" "$M_STATUS $(ls "$lib" | grep -c '^winterflow.sqlite') $(ls "$lib" | grep -cE '^agent.sqlite|lock$')" "0 7 $([ "$own" = agent.sqlite ] && echo 0 || echo 2)"
+        own_database "$lib"; echo db > "$lib/.winterflow.sqlite-1.tmp"; for f in "" -wal .copy-1 .copy-2-journal .conf .sqlite.copy-of-mine; do echo db > "$lib/agent.sqlite$f"; done; echo db > "$lib/.agent.sqlite.copy-1-7.tmp"; ln -s winterflow.sqlite "$lib/link"; theirs="$(ls -A "$lib" | grep -E '^\.?winterflow|^link')"
+        [ "$own" != winterflow ] || echo db > "$lib/winterflow"
+        wf --purge; left="$(ls -A "$lib" | grep -E 'agent\.sqlite' | tr '\n' ' ')"; want=".agent.sqlite.copy-1-7.tmp agent.sqlite agent.sqlite-wal agent.sqlite.conf agent.sqlite.copy-1 agent.sqlite.copy-2-journal agent.sqlite.sqlite.copy-of-mine "
+        [ "$own" != agent.sqlite ] || want="agent.sqlite.conf agent.sqlite.sqlite.copy-of-mine "
+        check "--purge beside a standalone, the agent's database is $own: the agent's files" "$M_STATUS $(LC_ALL=C; echo $left | tr ' ' '\n' | sort | tr '\n' ' ')" "0 $(LC_ALL=C; echo $want | tr ' ' '\n' | sort | tr '\n' ' ')"
+        check "--purge beside a standalone, the agent's database is $own: the standalone's files" "$(ls -A "$lib" | grep -E '^\.?winterflow|^link')" "$theirs"
+        check "--purge beside a standalone, the agent's database is $own: its locks" "$(ls "$lib" | grep -c 'lock$')" 0
     done
+    # The list of a database's files is the program's own.
+    gofile="$(dirname "$SCRIPT")/../internal/infra/db/localdb/files.go"
+    check "a database's files: the same list as localdb's" "$(sed -n "s/^DB_BESIDE='\(.*\)'\$/\1/p" "$SCRIPT")" "$(grep '^var besideKinds' "$gofile" | grep -o '`[^`]*`' | tr -d '`' | paste -sd '|')"
 
     # A connected server whose settings file is gone is this script's to remove
     # (install.sh says so), and no standalone.
@@ -1416,6 +1442,38 @@ CASES
         check "settings $how, database in $h of $c: it is found" "$M_STATUS $(realpath -m "$got")" "0 $(realpath -m "$lib/$h/winterflow.sqlite")"
         [ "$how" = gone ] || check "settings cut, database in $h of $c: an update, then a purge" "$(wf --purge --dry-run; echo "$M_STATUS")" 0
     done; done
+    # Cut in that line alone, with both folders named before it: repaired when
+    # it was the installer's line and its file is there, else refused.
+    own_line="DATABASE_URL=sqlite://$lib/winterflow.sqlite"
+    for from in new old; do
+        for piece in D DATABASE_U DATABASE_URL DATABASE_URL= DATABASE_URL=sql "DATABASE_URL=sqlite://$lib/winterfl" "DATABASE_URL=\"sqlite://$lib/winterfl" "DATABASE_URL=\"sqlite://$lib/winterflow.sqlite" "$own_line"; do
+            seed; f="$etc/agent.env"; if [ "$from" = new ]; then move; f="$etc/winterflow.env"; fi
+            own_database "$lib"; was="$(history_sum)"; grep -v -e '^DATABASE_URL' -e "^# This server's database" "$f" > "$mv_tmp/whole.env"; cat "$mv_tmp/whole.env" > "$f"
+            printf "# This server's database, with its history.\n%s" "$piece" >> "$f"
+            wf --binary "$mv_tmp/new"; e="$etc/winterflow.env"
+            [ "$M_STATUS" = 0 ] && [ "$(grep -c "DATABASE_U" "$e")" = 1 ] && grep -qxF "$own_line" "$e" && [ "$(grep -cxF "# This server's database, with its history." "$e")" = 1 ] && ! grep -qx D "$e" && [ "$(history_sum)" = "$was" ] \
+                && pass "$from settings cut at ${piece//"$lib"/LIB}: its database is named again" || fail "$from settings cut at ${piece//"$lib"/LIB}: its database is named again" "$M_STATUS $(cat "$e") $M_OUT"
+        done
+        for piece in "DATABASE_URL=sqlite:///srv/wf" "DATABASE_URL='sqlite:///srv/wf.db" "DATABASE_URL=sqlite://$lib/mine" nothing-there; do
+            seed; f="$etc/agent.env"; if [ "$from" = new ]; then move; f="$etc/winterflow.env"; fi
+            sed -i '/^DATABASE_URL/d' "$f"; own_database "$lib"
+            if [ "$piece" = nothing-there ]; then rm "$lib"/winterflow.sqlite*; piece="DATABASE_URL=sqlite://$lib/winterfl"; fi
+            [ -z "$(tail -c 1 "$f")" ] || echo >> "$f"
+            printf '%s' "$piece" >> "$f"; BEFORE="$(tree)"
+            for a in "" "--reenroll --new-owner" --dry-run; do wf --binary "$mv_tmp/new" $a; refused "$from settings cut at ${piece//"$lib"/LIB}, $a" "DATABASE_URL"; done
+        done
+    done
+    seed; move; sed -i '/^DATABASE_URL/d' "$etc/winterflow.env"; printf 'DATABASE_URL=postgres://x/y' >> "$etc/winterflow.env"; wf --binary "$mv_tmp/new"; check "a last line with another database: as it was" "$M_STATUS $(grep ^DATABASE_URL "$etc/winterflow.env")" "0 DATABASE_URL=postgres://x/y"
+    # --new-owner with a name that is whole, and no file of that name.
+    seed; move; own_database "$lib"; sed -i "s#^DATABASE_URL=.*#DATABASE_URL=sqlite://$lib/winterfl#" "$etc/winterflow.env"; BEFORE="$(tree)"; wf --binary "$mv_tmp/new" --reenroll --new-owner; refused "--new-owner, the named database isn't there" "can't tell which history"
+    # What the installer wrote above the line before is no longer true. What a
+    # person wrote stays.
+    for from in new old; do
+        seed; f="$etc/agent.env"; if [ "$from" = new ]; then move; f="$etc/winterflow.env"; fi
+        sed -i -e '/^DATABASE_URL/d' -e "/^# This server's database/d" "$f"
+        printf "\n# Not used while the server is connected. 'winterflow connect' needs the line.\n%s\n# Not used while the server is connected. Mine.\n" "$own_line" >> "$f"; wf --binary "$mv_tmp/new"; e="$etc/winterflow.env"
+        check "$from settings with the earlier comment: it is right now" "$M_STATUS $(grep -B1 -A1 '^DATABASE_URL' "$e" | tr '\n' '|')" "0 # This server's database, with its history.|$own_line|# Not used while the server is connected. Mine.|"
+    done
     for what in hub-only two-certs elsewhere; do
         clear_root; zap "$rl/certs"; new_unit; mkdir -p "$lib/data"; echo '{}' > "$lib/data/hub.json"
         case "$what" in

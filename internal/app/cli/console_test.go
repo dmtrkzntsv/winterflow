@@ -168,7 +168,7 @@ func TestConsoleFailureKeepsAgent(t *testing.T) {
 			}
 			return func() { _ = localdb.Remove(e.database()) }
 		}, "its database can't be used: "},
-		"no server id":    {map[string]string{"AGENT_ID": ""}, nil, "this server's id is missing"},
+		"no server id":    {map[string]string{"AGENT_ID": ""}, nil, "Check that the disk with its data is mounted. If it is, connect the server to Winterflow cloud again"},
 		"no such address": {map[string]string{"WEB_LISTEN_ADDR": "secret.invalid"}, nil, "the address in WEB_LISTEN_ADDR"},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -945,7 +945,7 @@ func (l *leaving) wait(ctx context.Context, d *serverstate.Disconnected, fingerp
 			}
 			back := ""
 			if now != nil && !now.Converted {
-				back = " If its database can't be changed, it gives up and stays connected, as it was before."
+				back = " If the disk is full, free some room. If its database can't be changed for another reason, it gives up and stays connected, as it was before."
 			}
 			return fmt.Errorf("This server is disconnected from Winterflow cloud, but it isn't a standalone yet. Winterflow goes on trying by itself, and its log says what holds it up%s.%s To see how it went, or to wait again, run this again.", l.logCommand(), back)
 		}

@@ -36,6 +36,10 @@
 #
 #   sudo ./scripts/install.sh [options]     # from a repo checkout
 #
+# On a server that was disconnected from Winterflow cloud a run only replaces
+# the program and restarts the service: its settings stay, so options that
+# change them have no effect.
+#
 # Options:
 #   --binary PATH    Prebuilt standalone binary to install. Default: build
 #                    ./cmd/standalone when run from a repo checkout, otherwise
@@ -776,6 +780,83 @@ put_program() {
 }
 # --- end shared ---
 
+# --- shared: disconnected ---
+# A server that was disconnected from Winterflow cloud is a standalone with an
+# owner, whatever its settings say: they may still have CLOUD_CONNECTED, and its
+# certificate is one it made itself. Installers only update its program.
+env_disconnected() {
+    # env_disconnected FILE: whether the server with that env file is one, as
+    # the service decides it. Also without the file: its data may be there.
+    local f
+    f="$(env_path "$1" AGENT_DATA_DIR data)/disconnected.json"
+    [ -e "$f" ] || [ -L "$f" ]
+}
+
+update_disconnected() {
+    # update_disconnected GET_PROGRAM: replaces the program and restarts the
+    # service. The settings, unit, certificate and key stay. GET_PROGRAM sets
+    # BINARY_SRC. A unit is only written when --uninstall removed it.
+    local data kept owner made=0 tmp
+    data="$(env_path "$ENV_FILE" AGENT_DATA_DIR data)"
+    log "This server was disconnected from Winterflow cloud: only its program is updated"
+    [ -f "$ENV_FILE" ] || die "${ENV_FILE} is missing, and the server in ${data} was disconnected from Winterflow cloud with its settings in that file. Nothing was changed. Put it back and rerun, or move ${data} away to install a new server."
+    if [ -e "$UNIT_FILE" ] || [ -L "$UNIT_FILE" ]; then
+        [ "$(unit_program "$UNIT_FILE")" = "$BINARY_DEST" ] \
+            || die "the service ${SERVICE_NAME} (${UNIT_FILE}) was not written by this installer: it starts $(unit_program "$UNIT_FILE"). Nothing was changed. Update it with what installed it (ship, for one)."
+        kept="$(installed_user "$SERVICE_NAME" "$UNIT_FILE")"
+        if [ "$USER_EXPLICIT" -eq 1 ] && [ -n "$kept" ] && [ "$SERVICE_USER" != "$kept" ]; then
+            warn "--user ${SERVICE_USER} is not applied: the service keeps its user ${kept}"
+        fi
+    else
+        made=1
+        # Its files are the earlier service's user's.
+        owner="$(stat -Lc %U "$(env_path "$ENV_FILE" HUB_CERT_DIR "${DATA_DIR}/certs")/agent.key" 2>/dev/null)" || owner=""
+        case "$owner" in ''|root|UNKNOWN) ;; *) SERVICE_USER="$owner" ;; esac
+        validate_user_name "$SERVICE_USER"
+        resolve_group
+    fi
+    if [ "$DRY_RUN" -eq 1 ]; then
+        log "Dry run: would replace ${BINARY_DEST} and restart ${SERVICE_NAME}, changing nothing now."
+        [ "$made" -eq 0 ] || echo "Would also write ${UNIT_FILE}, which is missing, and enable it."
+        echo "Kept as they are: ${ENV_FILE}, and the certificate, key and data."
+        return 0
+    fi
+    # A restore that is cut short leaves the app stopped.
+    [ ! -e "${data}/backups/restoring.json" ] || ! systemctl is-active --quiet "$SERVICE_NAME" \
+        || die "a backup of one of the apps is being restored, and restarting ${SERVICE_NAME} would stop it midway. Nothing was changed. Rerun when it has finished."
+    "$1"
+    [ -x "$BINARY_SRC" ] || die "binary is not executable: ${BINARY_SRC}"
+    # An older one would take it for a connected server, or for a new one that
+    # anybody can register on.
+    LC_ALL=C grep -aqF disconnected.json "$BINARY_SRC" \
+        || die "this release is older and doesn't know servers that were disconnected from Winterflow cloud. Nothing was changed. Install a newer release."
+    log "Installing ${BINARY_DEST}"
+    put_program "$BINARY_SRC" "$BINARY_DEST" || die "could not write ${BINARY_DEST}; the service still runs the program that was there"
+    if [ "$made" -eq 1 ]; then
+        log "Writing ${UNIT_FILE}"
+        tmp="$(mktemp "${UNIT_FILE%/*}/.winterflow.XXXXXX")" || die "could not write ${UNIT_FILE}"
+        if ! { render_unit > "$tmp" && chmod 644 "$tmp" && mv -fT "$tmp" "$UNIT_FILE"; }; then
+            rm -f "$tmp"
+            die "could not write ${UNIT_FILE}"
+        fi
+        systemctl daemon-reload
+        systemctl enable "$SERVICE_NAME"
+    fi
+    log "Restarting ${SERVICE_NAME}.service"
+    systemctl restart "$SERVICE_NAME" || true
+    sleep 2
+    systemctl is-active --quiet "$SERVICE_NAME" \
+        || die "the service did not come up; see why with: systemctl status ${SERVICE_NAME}"
+    log "Service is running."
+    echo
+    if [ "$(web_env_port "$ENV_FILE")" -eq 0 ]; then
+        echo "The web UI is switched off (WEB_PORT=0 in ${ENV_FILE})."
+    else
+        echo "Open Winterflow at the same address as before and sign in with your email address and password."
+    fi
+}
+# --- end shared ---
+
 # --- shared: repo-program ---
 repo_program() {
     # Run from a repo checkout: points BINARY_SRC at its bin/standalone, the
@@ -1020,13 +1101,21 @@ agent_installed() {
     [ -e "$AGENT_UNIT" ] || { [ -e "$AGENT_BINARY" ] && [ ! -L "$AGENT_BINARY" ]; }
 }
 
+get_standalone() {
+    # --binary PATH, a repo checkout around this script (prebuilt
+    # bin/standalone, or build it), or, the curl | bash path, a prebuilt
+    # release from GitHub.
+    repo_program
+    [ -n "$BINARY_SRC" ] || download_release
+}
+
 refuse_agent() {
     # A server that belongs to Winterflow cloud is install-agent.sh's: this
     # script would put a second Winterflow beside it, or its own unit over it.
     if agent_installed; then
-        die "winterflow-agent is installed on this machine (${AGENT_UNIT}), which connects it to Winterflow cloud. A standalone winterflow beside it is not supported. Nothing was changed. Update the agent with install-agent.sh, or remove it first with: install-agent.sh --uninstall"
+        die "winterflow-agent is installed on this machine (${AGENT_UNIT}), which connects it to Winterflow cloud, or did. A standalone winterflow beside it is not supported. Nothing was changed. Update the agent with install-agent.sh, or remove it first with: install-agent.sh --uninstall"
     fi
-    if env_connected "$ENV_FILE"; then
+    if env_connected "$ENV_FILE" && ! env_disconnected "$ENV_FILE"; then
         die "winterflow on this machine is connected to Winterflow cloud (${ENV_FILE}), so install-agent.sh updates it, as it does winterflow-agent, and not install.sh. Nothing was changed. Run: curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPO}/main/scripts/install-agent.sh | sudo bash"
     fi
 }
@@ -1192,6 +1281,12 @@ main() {
         HAS_LOG_NAMESPACE=1
     fi
 
+    if env_disconnected "$ENV_FILE"; then
+        update_disconnected get_standalone
+        [ "$DRY_RUN" -eq 1 ] || warn_kept_flags "$ENV_FILE"
+        exit 0
+    fi
+
     # --- Dry run --------------------------------------------------------------
 
     if [ "$DRY_RUN" -eq 1 ]; then
@@ -1233,13 +1328,7 @@ main() {
 
     ensure_docker
 
-    # Locate the binary: --binary PATH, a repo checkout around this script
-    # (prebuilt bin/standalone, or build it), or — the curl | bash path —
-    # download a prebuilt release from GitHub.
-    repo_program
-    if [ -z "$BINARY_SRC" ]; then
-        download_release
-    fi
+    get_standalone
     [ -x "$BINARY_SRC" ] || die "binary is not executable: ${BINARY_SRC}"
     check_web_names "$BINARY_SRC"
     refuse_web_off "$ENV_FILE"

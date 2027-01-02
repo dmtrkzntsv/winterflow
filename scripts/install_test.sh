@@ -610,6 +610,45 @@ STUB
     refused_agent "on a server with a hub.json"
     rm -f "$root/var/lib/winterflow/data/hub.json"
 
+    # A server that was disconnected from Winterflow cloud is a standalone: only
+    # its program is updated, and nobody is sent to a registration.
+    sed 's/WEB_PORTx/& disconnected.json/' "$web_tmp/new-bin" > "$web_tmp/left-bin"; chmod +x "$web_tmp/left-bin"
+    ld="$root/var/lib/winterflow"
+    # left_server ENV_LINE...
+    left_server() {
+        printf '%s\n' "AGENT_DATA_DIR=$ld/data" "HUB_CERT_DIR=$ld/certs" API_PORT=9000 JWT_SECRET=abc "$@" > "$envf"
+        printf '[Service]\nUser=%s\nExecStart=%s/usr/local/bin/winterflow serve\n' "$me" "$root" > "$unitf"
+        echo installed-before > "$root/usr/local/bin/winterflow"
+        mkdir -p "$ld/certs" "$ld/data"; echo key > "$ld/certs/agent.key"; echo self-signed > "$ld/certs/agent.crt"
+        echo '{"finished":true}' > "$ld/data/disconnected.json"
+        before="$(tree)"; : > "$web_tmp/calls"
+    }
+    for l in CLOUD_CONNECTED=true LOG_LEVEL=info; do
+        left_server "$l"; real --binary "$web_tmp/left-bin" --port 8081
+        [ "$R_STATUS" -eq 0 ] && cmp -s "$web_tmp/left-bin" "$root/usr/local/bin/winterflow" \
+            && [ "$(tree | grep -v ' \./usr/local/bin/winterflow$')" = "$(grep -v ' \./usr/local/bin/winterflow$' <<<"$before")" ] \
+            && pass "real: disconnected server ($l): only the program changes" || fail "real: disconnected server ($l): only the program changes" "status $R_STATUS: $(diff <(echo "$before") <(tree)) $R_OUT"
+        assert_contains "real: disconnected server ($l): restarted" "$(cat "$web_tmp/calls")" "systemctl restart winterflow"
+        assert_not_contains "real: disconnected server ($l): no registration" "$R_OUT" "/register"
+        assert_contains "real: disconnected server ($l): how to sign in" "$R_OUT" "sign in with your email address and password"
+        assert_contains "real: disconnected server ($l): --port is not applied" "$R_OUT" "--port 8081 is not applied"
+    done
+    left_server CLOUD_CONNECTED=true; real --binary "$web_tmp/new-bin"
+    [ "$R_STATUS" -eq 1 ] && [ "$(tree)" = "$before" ] && ! grep -q "systemctl restart" "$web_tmp/calls" \
+        && pass "real: disconnected server, an older program: refused" || fail "real: disconnected server, an older program: refused" "status $R_STATUS: $R_OUT"
+    assert_contains "real: disconnected server, an older program: says why" "$R_OUT" "doesn't know servers that were disconnected"
+    left_server CLOUD_CONNECTED=true; real --dry-run
+    [ "$R_STATUS" -eq 0 ] && [ "$(tree)" = "$before" ] && pass "real: disconnected server, --dry-run" || fail "real: disconnected server, --dry-run" "status $R_STATUS: $R_OUT"
+    assert_contains "real: disconnected server, --dry-run: the plan" "$R_OUT" "would replace $root/usr/local/bin/winterflow and restart winterflow"
+    left_server CLOUD_CONNECTED=true; mv "$envf" "$web_tmp/away.env"; before="$(tree)"; real --binary "$web_tmp/left-bin"
+    [ "$R_STATUS" -eq 1 ] && [ "$(tree)" = "$before" ] && pass "real: disconnected server without its settings: refused" || fail "real: disconnected server without its settings: refused" "status $R_STATUS: $R_OUT"
+    assert_contains "real: disconnected server without its settings: says why" "$R_OUT" "winterflow.env is missing"
+    printf '[Service]\nExecStart=%s/usr/local/bin/winterflow-agent\n' "$root" > "$agentu"; cp "$web_tmp/away.env" "$root/etc/winterflow/agent.env"; rm -f "$unitf"
+    before="$(tree)"; real --binary "$web_tmp/left-bin"
+    [ "$R_STATUS" -eq 1 ] && [ "$(tree)" = "$before" ] && pass "real: disconnected winterflow-agent: refused" || fail "real: disconnected winterflow-agent: refused" "status $R_STATUS: $R_OUT"
+    assert_contains "real: disconnected winterflow-agent: install-agent.sh updates it" "$R_OUT" "Update the agent with install-agent.sh"
+    rm -f "$agentu" "$root/etc/winterflow/agent.env" "$ld/data/disconnected.json"; mv "$web_tmp/away.env" "$envf"
+
     # Removing it with install.sh takes the agent's old name, a link, along,
     # and with another root nothing is asked of this machine's systemd.
     ln -sfn winterflow "$root/usr/local/bin/winterflow-agent"

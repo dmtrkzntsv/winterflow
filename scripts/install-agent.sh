@@ -48,6 +48,10 @@
 # unless --reenroll is given (after the server was removed in Winterflow):
 #   curl -fsSL https://get.winterflow.dev/agent | sudo bash -s -- --url <url> --reenroll
 #
+# On a server that was disconnected from Winterflow cloud a run only replaces
+# the program and restarts the service: its settings stay, and it can't be
+# connected again yet.
+#
 # Options:
 #   --url URL        Control plane API to enroll with (default:
 #                    https://api.winterflow.dev). Asked interactively with the
@@ -800,6 +804,83 @@ put_program() {
 }
 # --- end shared ---
 
+# --- shared: disconnected ---
+# A server that was disconnected from Winterflow cloud is a standalone with an
+# owner, whatever its settings say: they may still have CLOUD_CONNECTED, and its
+# certificate is one it made itself. Installers only update its program.
+env_disconnected() {
+    # env_disconnected FILE: whether the server with that env file is one, as
+    # the service decides it. Also without the file: its data may be there.
+    local f
+    f="$(env_path "$1" AGENT_DATA_DIR data)/disconnected.json"
+    [ -e "$f" ] || [ -L "$f" ]
+}
+
+update_disconnected() {
+    # update_disconnected GET_PROGRAM: replaces the program and restarts the
+    # service. The settings, unit, certificate and key stay. GET_PROGRAM sets
+    # BINARY_SRC. A unit is only written when --uninstall removed it.
+    local data kept owner made=0 tmp
+    data="$(env_path "$ENV_FILE" AGENT_DATA_DIR data)"
+    log "This server was disconnected from Winterflow cloud: only its program is updated"
+    [ -f "$ENV_FILE" ] || die "${ENV_FILE} is missing, and the server in ${data} was disconnected from Winterflow cloud with its settings in that file. Nothing was changed. Put it back and rerun, or move ${data} away to install a new server."
+    if [ -e "$UNIT_FILE" ] || [ -L "$UNIT_FILE" ]; then
+        [ "$(unit_program "$UNIT_FILE")" = "$BINARY_DEST" ] \
+            || die "the service ${SERVICE_NAME} (${UNIT_FILE}) was not written by this installer: it starts $(unit_program "$UNIT_FILE"). Nothing was changed. Update it with what installed it (ship, for one)."
+        kept="$(installed_user "$SERVICE_NAME" "$UNIT_FILE")"
+        if [ "$USER_EXPLICIT" -eq 1 ] && [ -n "$kept" ] && [ "$SERVICE_USER" != "$kept" ]; then
+            warn "--user ${SERVICE_USER} is not applied: the service keeps its user ${kept}"
+        fi
+    else
+        made=1
+        # Its files are the earlier service's user's.
+        owner="$(stat -Lc %U "$(env_path "$ENV_FILE" HUB_CERT_DIR "${DATA_DIR}/certs")/agent.key" 2>/dev/null)" || owner=""
+        case "$owner" in ''|root|UNKNOWN) ;; *) SERVICE_USER="$owner" ;; esac
+        validate_user_name "$SERVICE_USER"
+        resolve_group
+    fi
+    if [ "$DRY_RUN" -eq 1 ]; then
+        log "Dry run: would replace ${BINARY_DEST} and restart ${SERVICE_NAME}, changing nothing now."
+        [ "$made" -eq 0 ] || echo "Would also write ${UNIT_FILE}, which is missing, and enable it."
+        echo "Kept as they are: ${ENV_FILE}, and the certificate, key and data."
+        return 0
+    fi
+    # A restore that is cut short leaves the app stopped.
+    [ ! -e "${data}/backups/restoring.json" ] || ! systemctl is-active --quiet "$SERVICE_NAME" \
+        || die "a backup of one of the apps is being restored, and restarting ${SERVICE_NAME} would stop it midway. Nothing was changed. Rerun when it has finished."
+    "$1"
+    [ -x "$BINARY_SRC" ] || die "binary is not executable: ${BINARY_SRC}"
+    # An older one would take it for a connected server, or for a new one that
+    # anybody can register on.
+    LC_ALL=C grep -aqF disconnected.json "$BINARY_SRC" \
+        || die "this release is older and doesn't know servers that were disconnected from Winterflow cloud. Nothing was changed. Install a newer release."
+    log "Installing ${BINARY_DEST}"
+    put_program "$BINARY_SRC" "$BINARY_DEST" || die "could not write ${BINARY_DEST}; the service still runs the program that was there"
+    if [ "$made" -eq 1 ]; then
+        log "Writing ${UNIT_FILE}"
+        tmp="$(mktemp "${UNIT_FILE%/*}/.winterflow.XXXXXX")" || die "could not write ${UNIT_FILE}"
+        if ! { render_unit > "$tmp" && chmod 644 "$tmp" && mv -fT "$tmp" "$UNIT_FILE"; }; then
+            rm -f "$tmp"
+            die "could not write ${UNIT_FILE}"
+        fi
+        systemctl daemon-reload
+        systemctl enable "$SERVICE_NAME"
+    fi
+    log "Restarting ${SERVICE_NAME}.service"
+    systemctl restart "$SERVICE_NAME" || true
+    sleep 2
+    systemctl is-active --quiet "$SERVICE_NAME" \
+        || die "the service did not come up; see why with: systemctl status ${SERVICE_NAME}"
+    log "Service is running."
+    echo
+    if [ "$(web_env_port "$ENV_FILE")" -eq 0 ]; then
+        echo "The web UI is switched off (WEB_PORT=0 in ${ENV_FILE})."
+    else
+        echo "Open Winterflow at the same address as before and sign in with your email address and password."
+    fi
+}
+# --- end shared ---
+
 # --- shared: repo-program ---
 repo_program() {
     # Run from a repo checkout: points BINARY_SRC at its bin/standalone, the
@@ -1014,6 +1095,36 @@ refuse_others() {
             [ "$(folders_of "$(env_of winterflow)")" = "$(folders_of "$(env_of winterflow-agent)")" ] \
                 || die "${both} Remove the one you don't need, with its settings file, then rerun." ;;
     esac
+}
+
+find_disconnected() {
+    # Whether the server here was disconnected from Winterflow cloud. Then the
+    # names are those it has. refuse_others has the last word on a machine
+    # with a service that isn't this script's, or with two servers.
+    local n k
+    KIND_NEW="$(install_kind winterflow)"; KIND_OLD="$(install_kind winterflow-agent)"
+    case "${KIND_NEW},${KIND_OLD}" in
+        *foreign*|*unread*) return 1 ;;
+        standalone,agent|agent,agent) [ "$(folders_of "$(env_of winterflow)")" = "$(folders_of "$(env_of winterflow-agent)")" ] || return 1 ;;
+    esac
+    for n in winterflow winterflow-agent; do
+        k="$KIND_NEW"; [ "$n" = winterflow ] || k="$KIND_OLD"
+        [ "$k" != none ] && env_disconnected "$(env_of "$n")" || continue
+        if [ "$n" = winterflow ]; then use_layout new; else use_layout old; fi
+        return 0
+    done
+    # Its data without any settings.
+    [ "${KIND_NEW},${KIND_OLD}" = none,none ] && env_disconnected "$ENV_FILE"
+}
+
+get_same_program() {
+    # Sets BINARY_SRC to a program of the kind the server runs. An agent that
+    # updated itself may have the newest release under its old name.
+    if [ "$LAYOUT" = old ]; then ASSET=agent; else repo_program; fi
+    [ -n "$BINARY_SRC" ] || download_release
+    [ -x "$BINARY_SRC" ] || die "binary is not executable: ${BINARY_SRC}"
+    [ "$LAYOUT" = new ] || [ "$(program_layout "$BINARY_SRC")" = old ] \
+        || die "the service on this machine is winterflow-agent, and ${BINARY_SRC} is not a winterflow-agent. Nothing was changed. Rerun without --binary, or with that program."
 }
 
 find_move() {
@@ -1274,6 +1385,7 @@ render_unit() {
         about="WinterFlow (connected to a control plane)"
         # Two of them on one server's data would fight over its apps. Only
         # while a move is under way are both there.
+        ! env_disconnected "$ENV_FILE" || about="WinterFlow"
         other=$'\n'"Conflicts=winterflow-agent.service"$'\n'"After=winterflow-agent.service"
     fi
     cat <<EOF
@@ -1879,7 +1991,7 @@ enroll_old() {
 uninstall() {
     # Removes this script's services under either name. A standalone server on
     # the machine is install.sh's and stays.
-    local n unit ours="" foreign="" beside=0 kept="" purge_uid f bins=""
+    local n unit ours="" foreign="" beside=0 kept="" purge_uid f bins="" left=0
     KIND_NEW="$(install_kind winterflow)"; KIND_OLD="$(install_kind winterflow-agent)"
     for n in winterflow winterflow-agent; do
         case "$([ "$n" = winterflow ] && echo "$KIND_NEW" || echo "$KIND_OLD")" in
@@ -1893,7 +2005,10 @@ uninstall() {
         [ -z "$foreign" ] || die "the service ${foreign} was not written by this installer. Nothing was changed. Remove it with what installed it (ship, for one)."
         [ "$beside" -eq 0 ] || die "only a standalone winterflow is installed here, no winterflow-agent and no server connected to a control plane. Nothing was changed. Remove the standalone with: install.sh --uninstall"
     fi
-    for n in $ours; do use_folders "$(env_of "$n")"; done
+    for n in $ours; do
+        use_folders "$(env_of "$n")"
+        ! env_disconnected "$(env_of "$n")" || left=1
+    done
     if [ "$USER_EXPLICIT" -eq 0 ]; then
         for n in $ours; do
             kept="$(installed_user "$n" "$(unit_of "$n")")"
@@ -1918,7 +2033,7 @@ uninstall() {
         echo "certificate, deployed app repos, backups state) and the"
         echo "'${SERVICE_USER}' user, if it is a dedicated service account."
         echo "Running app containers are NOT stopped; stop them first if needed."
-        echo "The server stays listed in the web UI until you remove it there."
+        [ "$left" -eq 1 ] || echo "The server stays listed in the web UI until you remove it there."
         confirm "Purge everything?" || die "aborted"
     fi
     for n in $ours; do
@@ -2170,13 +2285,26 @@ main() {
 
     if [ "$UNINSTALL" -eq 1 ]; then uninstall; fi
 
-    refuse_others
+    local disconnected=0
+    if find_disconnected; then
+        disconnected=1
+        [ "$REENROLL" -eq 0 ] || die "Connecting a server that is already in use is not available yet. Nothing was changed."
+    else
+        refuse_others
+    fi
 
     # Journald namespaces (LogNamespace=) need systemd >= 245. Older systems fall
     # back to the shared system journal (still rotated by global journald policy).
     sysd_ver="$(systemctl --version 2>/dev/null | awk 'NR==1{print $2; exit}')"
     if [ -n "${sysd_ver:-}" ] && [ "$sysd_ver" -ge 245 ] 2>/dev/null; then
         HAS_LOG_NAMESPACE=1
+    fi
+
+    if [ "$disconnected" -eq 1 ]; then
+        update_disconnected get_same_program
+        [ -z "$WEB_PORT" ] || warn "--port ${WEB_PORT} is not applied: ${ENV_FILE} is kept; set WEB_PORT there and restart the service"
+        [ -z "$WEB_LISTEN_ADDR" ] || warn "--listen ${WEB_LISTEN_ADDR} is not applied: ${ENV_FILE} is kept; set WEB_LISTEN_ADDR there and restart the service"
+        exit 0
     fi
 
     # --- Dry run --------------------------------------------------------------

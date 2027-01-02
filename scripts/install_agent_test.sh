@@ -832,6 +832,94 @@ STUB
     first="$(grep -m1 -nE 'systemctl (enable|restart|start) winterflow' <<<"$M_CALLS" | cut -d: -f1)"; conn="$(grep -n '^new connect' <<<"$M_CALLS" | cut -d: -f1)"
     [ "${conn:-99}" -lt "${first:-0}" ] && pass "new machine: not started before it is connected" || fail "new machine: not started before it is connected" "$M_CALLS"
 
+    # A server that was disconnected from Winterflow cloud: a standalone, whose
+    # settings still say that it is connected, with a certificate of its own.
+    for p in new new-agent; do sed 's/^# .*CLOUD_CONNECTED/& disconnected.json/' "$mv_tmp/$p" > "$mv_tmp/left-${p#new}"; done
+    chmod +x "$mv_tmp"/left-*
+    # left_server NAME ENV_LINE...: it runs under NAME.
+    left_server() {
+        local n="$1" f="$etc/winterflow.env" serve=" serve"; shift
+        [ "$n" = winterflow ] || { f="$etc/agent.env"; serve=""; }
+        clear_root
+        printf '%s\n' "AGENT_DATA_DIR=$lib" "HUB_CERT_DIR=$lib/certs" "WEB_PORT=7443" "$@" > "$f"
+        printf '[Service]\nUser=%s\nEnvironmentFile=%s\nExecStart=%s%s\n' "$me" "$f" "$prog/$n" "$serve" > "$units/$n.service"
+        echo installed-before > "$prog/$n"
+        echo key > "$lib/certs/agent.key"; echo self-signed > "$lib/certs/agent.crt"
+        echo '{"finished":true}' > "$lib/disconnected.json"
+        mkdir -p "$lib/apps-data/app1"; echo 'services: {}' > "$lib/apps-data/app1/compose.yml"
+        : > "$sd/enabled/$n"; echo 1 > "$sd/active/$n"
+        BEFORE="$(tree)"
+    }
+    but_program() { grep -v " \./usr/local/bin/$1\$"; }
+    # updated TEST NAME PROGRAM: only the program is another one, and it runs.
+    updated() {
+        local only=""
+        only="$(grep -E '^systemctl (stop|start|restart|enable|disable|daemon-reload)' <<<"$M_CALLS")" || true
+        if [ "$M_STATUS" = 0 ] && cmp -s "$3" "$prog/$2" && [ "$(tree | but_program "$2")" = "$(but_program "$2" <<<"$BEFORE")" ] \
+            && [ "$only" = "systemctl restart $2" ] && [ "$(state)" = "enabled: $2 active: $2 " ] && ! grep -qE '^(new connect|docker)' <<<"$M_CALLS"; then pass "$1"
+        else fail "$1" "status $M_STATUS, $(state), $only: $(diff <(echo "$BEFORE") <(tree)) $(tail -n 5 <<<"$M_OUT")"; fi
+        assert_contains "$1: how to sign in" "$M_OUT" "sign in with your email address and password"
+        assert_not_contains "$1: no recovery key" "$M_OUT" "recovery-key"
+        assert_not_contains "$1: no hub" "$M_OUT" "connects to its hub"
+    }
+    left_server winterflow CLOUD_CONNECTED=true; wf --binary "$mv_tmp/left-"
+    updated "disconnected server: only the program is updated" winterflow "$mv_tmp/left-"
+    left_server winterflow; wf --binary "$mv_tmp/left-"
+    updated "disconnected server without CLOUD_CONNECTED" winterflow "$mv_tmp/left-"
+    left_server winterflow CLOUD_CONNECTED=true; zap "$rl/disconnected.json"; ln -s gone "$lib/disconnected.json"; BEFORE="$(tree)"; wf --binary "$mv_tmp/left-"
+    updated "disconnected server, the file is a broken link" winterflow "$mv_tmp/left-"
+    left_server winterflow CLOUD_CONNECTED=true; wf --binary "$mv_tmp/left-" --port 9000 --listen 127.0.0.1 --user nobody
+    updated "disconnected server with options" winterflow "$mv_tmp/left-"
+    for o in "--port 9000" "--listen 127.0.0.1" "--user nobody"; do assert_contains "disconnected server: says $o is not applied" "$M_OUT" "$o is not applied"; done
+    left_server winterflow CLOUD_CONNECTED=true WEB_PORT=0; wf --binary "$mv_tmp/left-"
+    assert_contains "disconnected server without a UI: says so" "$M_OUT" "WEB_PORT=0"
+    # A download, under both names: an agent that updated itself keeps its own.
+    mkdir -p "$mv_tmp/release"; cp "$mv_tmp/left-" "$mv_tmp/release/winterflow-linux-amd64"; cp "$mv_tmp/left--agent" "$mv_tmp/release/agent-linux-amd64"
+    (cd "$mv_tmp/release" && sha256sum winterflow-linux-amd64 agent-linux-amd64 > checksums.txt)
+    mkdir -p "$mv_tmp/alone"; cp "$SCRIPT" "$mv_tmp/alone/"
+    SCRIPT_WAS="$SCRIPT"; SCRIPT="$mv_tmp/alone/${SCRIPT##*/}"
+    left_server winterflow CLOUD_CONNECTED=true; wf; updated "disconnected server, a download" winterflow "$mv_tmp/left-"
+    left_server winterflow-agent; wf; updated "disconnected winterflow-agent, a download" winterflow-agent "$mv_tmp/left--agent"
+    SCRIPT="$SCRIPT_WAS"; zap release alone; mkdir -p "$mv_tmp/release"
+    left_server winterflow-agent; wf --binary "$mv_tmp/left--agent"
+    updated "disconnected winterflow-agent" winterflow-agent "$mv_tmp/left--agent"
+    left_server winterflow-agent; wf --binary "$mv_tmp/left-"
+    refused "disconnected winterflow-agent, the other program" "is not a winterflow-agent"
+
+    for o in --reenroll "--reenroll --new-key" "--reenroll --new-owner"; do
+        left_server winterflow CLOUD_CONNECTED=true
+        # shellcheck disable=SC2086
+        wf --binary "$mv_tmp/left-" $o
+        refused "disconnected server, $o" "Connecting a server that is already in use is not available yet."
+    done
+    left_server winterflow CLOUD_CONNECTED=true; wf --binary "$mv_tmp/new"
+    refused "disconnected server, an older program" "doesn't know servers that were disconnected"
+    left_server winterflow CLOUD_CONNECTED=true; mkdir -p "$lib/backups"; echo '{}' > "$lib/backups/restoring.json"; BEFORE="$(tree)"; wf --binary "$mv_tmp/left-"
+    refused "disconnected server, a restore runs" "is being restored"
+    left_server winterflow CLOUD_CONNECTED=true; zap "$ru/winterflow.service"; printf '[Service]\nExecStart=/opt/winterflow/winterflow serve\n' > "$units/winterflow.service"; BEFORE="$(tree)"; wf --binary "$mv_tmp/left-"
+    refused "disconnected server of another installer" "was not written by this installer"
+    left_server winterflow CLOUD_CONNECTED=true; zap root/etc/winterflow/winterflow.env; mkdir -p "$lib/data"; echo '{}' > "$lib/data/disconnected.json"; BEFORE="$(tree)"; wf --binary "$mv_tmp/left-"
+    refused "disconnected server without its settings" "winterflow.env is missing"
+    left_server winterflow CLOUD_CONNECTED=true; : > "$mv_tmp/disk-full"; wf --binary "$mv_tmp/left-"
+    refused "disconnected server, disk full" "still runs the program that was there"
+    left_server winterflow CLOUD_CONNECTED=true; echo fail > "$mv_tmp/fail/winterflow"; wf --binary "$mv_tmp/left-"
+    [ "$M_STATUS" = 1 ] && pass "disconnected server that doesn't start: fails" || fail "disconnected server that doesn't start: fails" "status $M_STATUS"
+    assert_contains "disconnected server that doesn't start: says so" "$M_OUT" "did not come up"
+    left_server winterflow CLOUD_CONNECTED=true; wf --dry-run --binary "$mv_tmp/left-"
+    check "disconnected server, --dry-run: nothing changed" "$M_STATUS $(tree)" "0 $BEFORE"
+    assert_contains "disconnected server, --dry-run: the plan" "$M_OUT" "would replace $prog/winterflow and restart winterflow"
+    assert_not_contains "disconnected server, --dry-run: no enrollment" "$M_OUT" "enroll"
+
+    # After --uninstall the data is still a disconnected server's.
+    left_server winterflow CLOUD_CONNECTED=true; wf --uninstall; BEFORE="$(tree)"; wf --binary "$mv_tmp/left-"
+    check "disconnected server, uninstalled and installed again" "$M_STATUS $(state)" "0 $on_new"
+    check "disconnected server, installed again: nothing else is new" "$(tree | grep -vE ' \./(usr/local/bin/winterflow|etc/systemd/system/winterflow\.service)$')" "$BEFORE"
+    assert_contains "disconnected server, installed again: runs as the files' owner" "$(cat "$units/winterflow.service")" "User=${me}"
+    assert_contains "disconnected server, installed again: unit runs serve" "$(cat "$units/winterflow.service")" "ExecStart=$prog/winterflow serve"
+    assert_not_contains "disconnected server, installed again: no word of a control plane" "$(cat "$units/winterflow.service")" "connected to a control plane"
+    left_server winterflow CLOUD_CONNECTED=true; wf --purge
+    assert_not_contains "disconnected server, --purge: not in the cloud" "$M_OUT" "stays listed"
+
     for ip in 8.8.4.4 2a01:4f8:1::2; do
         clear_root; echo "10.0.0.5 $ip" > "$mv_tmp/ips"; wf --binary "$mv_tmp/new" --user "$me"
         assert_contains "public address ($ip): says the internet reaches it" "$M_OUT" "This server has a public address ($ip)"

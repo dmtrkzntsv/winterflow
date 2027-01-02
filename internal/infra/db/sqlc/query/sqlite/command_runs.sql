@@ -1,9 +1,9 @@
 -- The history of app command runs (command_runs).
 
 -- LockServerForRuns locks the server's row on Postgres; SQLite has no row
--- locks.
+-- locks. No row: the server is gone or left the cloud.
 -- name: LockServerForRuns :one
-SELECT server_id FROM servers WHERE server_id = ?;
+SELECT server_id FROM servers WHERE server_id = ? AND disconnected_at IS NULL;
 
 -- name: LockAppOnServer :one
 -- LockAppOnServer reads the app's row on the server inside a run write's
@@ -131,3 +131,10 @@ WHERE r.ended_at IS NULL
          CAST(sqlc.arg(c_app_id) AS TEXT), CAST(sqlc.arg(c_run_id) AS TEXT))
 ORDER BY r.started_at DESC, r.server_id DESC, r.app_id DESC, r.run_id DESC
 LIMIT sqlc.arg(row_limit);
+
+-- name: LoseServerCommandRuns :exec
+-- Ends the live runs of a server that leaves the cloud: nothing would ever
+-- tell how they ended.
+UPDATE command_runs
+SET status = 'lost', ended_at = sqlc.arg(ended_at), error = sqlc.arg(error)
+WHERE server_id = sqlc.arg(server_id) AND ended_at IS NULL;

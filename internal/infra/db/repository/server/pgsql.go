@@ -200,3 +200,11 @@ func (pgsqlQuerier) DeactivateServerCertificates(ctx context.Context, db backend
 func (pgsqlQuerier) DeleteServerAlertStates(ctx context.Context, db backend.DBTX, serverID string) error {
 	return pgsqlgen.New(db).DeleteServerAlertStates(ctx, serverID)
 }
+
+func (pgsqlQuerier) LoseServerCommandRuns(ctx context.Context, db backend.DBTX, p loseRunsParams) error {
+	return pgsqlgen.New(db).LoseServerCommandRuns(ctx, pgsqlgen.LoseServerCommandRunsParams(p))
+}
+
+func (pgsqlQuerier) UnlinkServerTemplateInstances(ctx context.Context, db backend.DBTX, p unlinkParams) error {
+	return pgsqlgen.New(db).UnlinkServerTemplateInstances(ctx, pgsqlgen.UnlinkServerTemplateInstancesParams(p))
+}

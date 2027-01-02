@@ -467,6 +467,7 @@ type Querier interface {
 	// lists: it puts them in one order, and keeps the server from being deleted
 	// meanwhile. NO KEY, so that an insert of a row that names the server
 	// (a command run, made while its app is locked) does not wait for it.
+	// No row: the server is gone or left the cloud.
 	LockServerForIndex(ctx context.Context, serverID string) (string, error)
 	// LockServerForProblems is the first statement of a reconcile and of a
 	// capabilities save: it holds the server row as their later writes would
@@ -486,6 +487,7 @@ type Querier interface {
 	// LockServerForRuns comes before the app locks of a run write: the inserts'
 	// foreign keys take this lock anyway, and taken after them it makes a ring
 	// with the server's deletion, which locks the server first and then its apps.
+	// No row: the server is gone or left the cloud.
 	LockServerForRuns(ctx context.Context, serverID string) (string, error)
 	// Cloudflare connections, tunnels and hostname claims.
 	//
@@ -523,6 +525,9 @@ type Querier interface {
 	// otherwise see neither, leaving both live). FOR NO KEY UPDATE leaves
 	// inserts that only reference the user (KEY SHARE) unblocked.
 	LockUserOAuthGrants(ctx context.Context, userID string) (string, error)
+	// Ends the live runs of a server that leaves the cloud: nothing would ever
+	// tell how they ended.
+	LoseServerCommandRuns(ctx context.Context, arg LoseServerCommandRunsParams) error
 	MarkAlertDefaultsSeeded(ctx context.Context, organizationID string) (int64, error)
 	MarkAppMissing(ctx context.Context, arg MarkAppMissingParams) error
 	MarkCloudflareAppRemoving(ctx context.Context, arg MarkCloudflareAppRemovingParams) (int64, error)
@@ -690,8 +695,13 @@ type Querier interface {
 	TouchAccessToken(ctx context.Context, arg TouchAccessTokenParams) (int64, error)
 	// TouchCloudflareReport takes a report that says what the stored one says.
 	TouchCloudflareReport(ctx context.Context, arg TouchCloudflareReportParams) error
+	// Nothing for a server that left the cloud: its last report stays the last.
 	TouchServerLastSeen(ctx context.Context, arg TouchServerLastSeenParams) error
 	UnhideApp(ctx context.Context, arg UnhideAppParams) error
+	// The instances of a server that leaves the cloud are ordinary apps of that
+	// server from then on: they count nowhere, hold no template back and free
+	// their keys. The rows stay until the server is removed.
+	UnlinkServerTemplateInstances(ctx context.Context, arg UnlinkServerTemplateInstancesParams) error
 	UpdateAlertRule(ctx context.Context, arg UpdateAlertRuleParams) (int64, error)
 	// A catalog template's name and metadata in place, withdrawn_at cleared:
 	// 0 rows when a newer feed wrote it.

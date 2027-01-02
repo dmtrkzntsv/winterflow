@@ -805,6 +805,25 @@ func (q *Queries) StampCatalogTemplates(ctx context.Context, feedAt *types.DateT
 	return err
 }
 
+const unlinkServerTemplateInstances = `-- name: UnlinkServerTemplateInstances :exec
+UPDATE template_instances
+SET state = 'unlinked', last_error = '', updated_at = ?1
+WHERE server_id = ?2 AND state IN ('pending', 'created')
+`
+
+type UnlinkServerTemplateInstancesParams struct {
+	UpdatedAt types.DateTime
+	ServerID  string
+}
+
+// The instances of a server that leaves the cloud are ordinary apps of that
+// server from then on: they count nowhere, hold no template back and free
+// their keys. The rows stay until the server is removed.
+func (q *Queries) UnlinkServerTemplateInstances(ctx context.Context, arg UnlinkServerTemplateInstancesParams) error {
+	_, err := q.db.ExecContext(ctx, unlinkServerTemplateInstances, arg.UpdatedAt, arg.ServerID)
+	return err
+}
+
 const updateCatalogTemplate = `-- name: UpdateCatalogTemplate :execrows
 UPDATE templates
 SET name = ?1, catalog = ?2, withdrawn_at = NULL,

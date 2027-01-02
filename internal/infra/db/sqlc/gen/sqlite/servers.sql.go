@@ -595,7 +595,7 @@ func (q *Queries) SetServerHub(ctx context.Context, arg SetServerHubParams) (int
 }
 
 const touchServerLastSeen = `-- name: TouchServerLastSeen :exec
-UPDATE servers SET last_seen = ? WHERE server_id = ?
+UPDATE servers SET last_seen = ? WHERE server_id = ? AND disconnected_at IS NULL
 `
 
 type TouchServerLastSeenParams struct {
@@ -603,6 +603,7 @@ type TouchServerLastSeenParams struct {
 	ServerID string
 }
 
+// Nothing for a server that left the cloud: its last report stays the last.
 func (q *Queries) TouchServerLastSeen(ctx context.Context, arg TouchServerLastSeenParams) error {
 	_, err := q.db.ExecContext(ctx, touchServerLastSeen, arg.LastSeen, arg.ServerID)
 	return err

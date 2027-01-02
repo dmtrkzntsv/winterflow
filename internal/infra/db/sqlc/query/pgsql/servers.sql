@@ -50,7 +50,8 @@ INSERT INTO servers (server_id, organization_id, name, created_at)
 VALUES ($1, $2, $3, $4);
 
 -- name: TouchServerLastSeen :exec
-UPDATE servers SET last_seen = $1 WHERE server_id = $2;
+-- Nothing for a server that left the cloud: its last report stays the last.
+UPDATE servers SET last_seen = $1 WHERE server_id = $2 AND disconnected_at IS NULL;
 
 -- name: UpsertCapability :exec
 INSERT INTO server_capabilities (server_id, name, value, updated_at)

@@ -322,7 +322,7 @@ func (q *Queries) LockAppOnServer(ctx context.Context, arg LockAppOnServerParams
 
 const lockServerForRuns = `-- name: LockServerForRuns :one
 
-SELECT server_id FROM servers WHERE server_id = $1
+SELECT server_id FROM servers WHERE server_id = $1 AND disconnected_at IS NULL
 FOR KEY SHARE
 `
 
@@ -330,11 +330,31 @@ FOR KEY SHARE
 // LockServerForRuns comes before the app locks of a run write: the inserts'
 // foreign keys take this lock anyway, and taken after them it makes a ring
 // with the server's deletion, which locks the server first and then its apps.
+// No row: the server is gone or left the cloud.
 func (q *Queries) LockServerForRuns(ctx context.Context, serverID string) (string, error) {
 	row := q.db.QueryRowContext(ctx, lockServerForRuns, serverID)
 	var server_id string
 	err := row.Scan(&server_id)
 	return server_id, err
+}
+
+const loseServerCommandRuns = `-- name: LoseServerCommandRuns :exec
+UPDATE command_runs
+SET status = 'lost', ended_at = $1, error = $2
+WHERE server_id = $3 AND ended_at IS NULL
+`
+
+type LoseServerCommandRunsParams struct {
+	EndedAt  *int64
+	Error    string
+	ServerID string
+}
+
+// Ends the live runs of a server that leaves the cloud: nothing would ever
+// tell how they ended.
+func (q *Queries) LoseServerCommandRuns(ctx context.Context, arg LoseServerCommandRunsParams) error {
+	_, err := q.db.ExecContext(ctx, loseServerCommandRuns, arg.EndedAt, arg.Error, arg.ServerID)
+	return err
 }
 
 const markCommandRunLost = `-- name: MarkCommandRunLost :execrows

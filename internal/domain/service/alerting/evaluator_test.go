@@ -3,6 +3,7 @@ package alerting
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"winterflow/internal/domain/alert"
 	"winterflow/internal/domain/metrics"
+	"winterflow/internal/domain/model"
 )
 
 func cpuRule(s *fakeStore, threshold float64, minutes int) alert.Rule {
@@ -725,5 +727,32 @@ func TestLoadFiringAfterOffSkipsWhatIsOff(t *testing.T) {
 	want := map[alert.Key]bool{key(cpu, ""): true, key(down, ""): true, {RuleID: down.ID, Target: alert.Target{ServerID: "srv-2"}}: true}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("firing = %v", got)
+	}
+}
+
+// The store refuses a transition of a server that left the cloud or was
+// deleted since the directory was read: nobody is told, and the server is
+// forgotten at once instead of being tried again until the next reload.
+func TestTransitionOfAServerThatLeft(t *testing.T) {
+	for _, resolve := range []bool{false, true} {
+		store := newStore()
+		cpuRule(store, 90, 1)
+		h := newHarness(store)
+		if resolve {
+			h.sample(95, nil)
+		}
+		events, notices, jobs := snapshot(h)
+		store.failTransitions = fmt.Errorf("fire: %w", model.ErrNotFound)
+		if resolve {
+			h.sample(10, nil)
+		} else {
+			h.sample(95, nil)
+		}
+		if _, known := h.ev.dir.Servers[srv]; known || len(h.ev.firing) != 0 {
+			t.Errorf("resolve %v: server known %v, firing %v", resolve, known, h.ev.firing)
+		}
+		if e, n, j := snapshot(h); e != events || n != notices || j != jobs {
+			t.Errorf("resolve %v: told of it: %d events, %d notices, %d jobs", resolve, e, n, j)
+		}
 	}
 }

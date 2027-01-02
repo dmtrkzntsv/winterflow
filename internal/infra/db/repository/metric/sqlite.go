@@ -34,3 +34,7 @@ func (sqliteQuerier) ListMetricSamplesInRange(ctx context.Context, db backend.DB
 func (sqliteQuerier) ListAppIDsByServer(ctx context.Context, db backend.DBTX, serverID string) ([]string, error) {
 	return sqlitegen.New(db).ListAppIDsByServer(ctx, serverID)
 }
+
+func (sqliteQuerier) LockServerForProblems(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
+	return sqlitegen.New(db).LockServerForProblems(ctx, serverID)
+}

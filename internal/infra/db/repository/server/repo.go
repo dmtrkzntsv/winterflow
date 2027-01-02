@@ -44,6 +44,8 @@ type (
 	setHubParams       = sqlitegen.SetServerHubParams
 	hubRow             = sqlitegen.GetServerHubRow
 	disconnectParams   = sqlitegen.DisconnectServerParams
+	loseRunsParams     = sqlitegen.LoseServerCommandRunsParams
+	unlinkParams       = sqlitegen.UnlinkServerTemplateInstancesParams
 )
 
 type querier interface {
@@ -80,6 +82,8 @@ type querier interface {
 	DisconnectServer(ctx context.Context, db backend.DBTX, p disconnectParams) (int64, error)
 	DeactivateServerCertificates(ctx context.Context, db backend.DBTX, serverID string) error
 	DeleteServerAlertStates(ctx context.Context, db backend.DBTX, serverID string) error
+	LoseServerCommandRuns(ctx context.Context, db backend.DBTX, p loseRunsParams) error
+	UnlinkServerTemplateInstances(ctx context.Context, db backend.DBTX, p unlinkParams) error
 	CountServersByHub(ctx context.Context, db backend.DBTX) ([]hubCountRow, error)
 	DeleteServerRow(ctx context.Context, db backend.DBTX, serverID string) (string, error)
 	DeleteServerDomainRows(ctx context.Context, db backend.DBTX, serverID string) error
@@ -531,15 +535,19 @@ func (r *Repo) LeaveCertificate(ctx context.Context, serverID string) (string, e
 	return c, err
 }
 
+// leftRunError is the error of a run whose server left the cloud under it.
+const leftRunError = "the server was disconnected from Winterflow cloud; the end of this run was not seen"
+
 // DisconnectServer marks the server as having left the cloud, in one
 // transaction with everything that would go on acting on it: its
 // certificates are revoked, its firing alerts and open problems end without
-// an event (nothing would ever end them) and its Cloudflare tunnel and
+// an event and its live command runs as lost (nothing would ever end them),
+// its template instances become ordinary apps, and its Cloudflare tunnel and
 // hostnames are marked for the worker to remove there, as a delete does. The
 // server row is locked first, as by every other writer, and against the key
-// shares a claim and a report take, so neither adds anything afterwards. Its
-// history stays. first is false when the server had left before, whose time
-// is kept.
+// shares a claim, a report, a sample, an alert and a run take, so none of them
+// adds anything afterwards. Its history stays. first is false when the server
+// had left before, whose time is kept.
 func (r *Repo) DisconnectServer(ctx context.Context, serverID string) (first bool, err error) {
 	now := types.NewDateTime()
 	err = r.tx.WithTx(ctx, func(ctx context.Context) error {
@@ -565,6 +573,13 @@ func (r *Repo) DisconnectServer(ctx context.Context, serverID string) (first boo
 			return err
 		}
 		if _, err := r.q.DeleteServerProblems(ctx, db, id); err != nil {
+			return err
+		}
+		ended := now.Time().UnixMilli()
+		if err := r.q.LoseServerCommandRuns(ctx, db, loseRunsParams{EndedAt: &ended, Error: leftRunError, ServerID: id}); err != nil {
+			return err
+		}
+		if err := r.q.UnlinkServerTemplateInstances(ctx, db, unlinkParams{UpdatedAt: now, ServerID: id}); err != nil {
 			return err
 		}
 		return r.claims.RemoveForServer(ctx, id)

@@ -1,11 +1,13 @@
 package alert
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 	"time"
 
 	"winterflow/internal/domain/alert"
+	"winterflow/internal/domain/model"
 	"winterflow/internal/infra/db/dbtest"
 	"winterflow/internal/infra/db/types"
 )
@@ -435,5 +437,31 @@ func TestArchiveEvents(t *testing.T) {
 	left, _ := r.ListEvents(ctx, alert.EventQuery{OrgID: org1, Limit: 50})
 	if len(left) != 1 || left[0].ID != second.ID {
 		t.Fatalf("left active = %+v", left)
+	}
+}
+
+// A server that left the cloud, or is gone, fires and resolves nothing: an
+// evaluation that began before it left writes no state and no event.
+func TestTransitionsOfAServerThatLeft(t *testing.T) {
+	r, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	rule := cpuRule(t, r, org1)
+	k := alert.Key{RuleID: rule.ID, Target: alert.Target{ServerID: srv1}}
+	if won, err := r.Fire(ctx, k, 93, 90, event(r, org1, rule.ID, srv1, "", alert.EventFired, t0)); err != nil || !won {
+		t.Fatalf("fire: %v, %v", won, err)
+	}
+	dbtest.Exec(t, d, `UPDATE servers SET disconnected_at = '2027-01-01 00:00:00' WHERE server_id = ?`, srv1)
+	if won, err := r.Resolve(ctx, k, 1, event(r, org1, rule.ID, srv1, "", alert.EventResolved, t0)); won || !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("resolve: %v, %v", won, err)
+	}
+	dbtest.Exec(t, d, `DELETE FROM alert_states`)
+	for _, id := range []string{srv1, dbtest.ID(99)} {
+		k.ServerID = id
+		if won, err := r.Fire(ctx, k, 93, 90, event(r, org1, rule.ID, id, "", alert.EventFired, t0)); won || !errors.Is(err, model.ErrNotFound) {
+			t.Errorf("fire of %s: %v, %v", id, won, err)
+		}
+	}
+	if s, e := count(t, d, "alert_states", "1 = 1"), count(t, d, "alert_events", "1 = 1"); s != "0" || e != "1" {
+		t.Errorf("%s states, %s events", s, e)
 	}
 }

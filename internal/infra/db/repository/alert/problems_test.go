@@ -588,8 +588,8 @@ func TestReconcileAfterServerDelete(t *testing.T) {
 }
 
 // A server that left the cloud is nobody's alert: not in the directory the
-// evaluator judges silence by, its late problems are not stored, and a late
-// firing of another process is not shown.
+// evaluator judges silence by, its late problems are not stored, and a
+// firing state that is there all the same is not shown.
 func TestDisconnectedServerHasNoAlerts(t *testing.T) {
 	r, d := newRepo(t)
 	ctx := dbtest.Ctx(t)
@@ -607,10 +607,7 @@ func TestDisconnectedServerHasNoAlerts(t *testing.T) {
 	if _, applied, err := r.ReconcileProblems(ctx, srv1, "r1", []command.Problem{ingressDown("x.")}, t0); err != nil || applied {
 		t.Errorf("late problems: %v, %v", applied, err)
 	}
-	if _, err := r.Fire(ctx, alert.Key{RuleID: rule.ID, Target: alert.Target{ServerID: srv1}}, 93, 90,
-		event(r, org1, rule.ID, srv1, "", alert.EventFired, t0)); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.Exec(t, d, `INSERT INTO alert_states (rule_id, server_id, state, since) VALUES (?, ?, 'firing', '2027-01-01 00:00:00')`, rule.ID, srv1)
 	if active, err := r.ListActive(ctx, org1); err != nil || len(active) != 0 {
 		t.Errorf("active = %+v, %v", active, err)
 	}

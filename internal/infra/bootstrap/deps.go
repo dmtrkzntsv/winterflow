@@ -103,6 +103,8 @@ type Deps struct {
 	// each server's newest host sample for the dashboard.
 	MetricRepository port.MetricRepository
 	LatestMetrics    *metrics.LatestStore
+	// knownServers is what the events consumer lets in; nil in standalone.
+	knownServers *knownServers
 	// AlertRepository stores channels, rules, overrides, states and
 	// history; AlertNotifier sends (the Test button uses it directly).
 	AlertRepository port.AlertRepository

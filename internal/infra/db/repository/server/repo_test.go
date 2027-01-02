@@ -835,6 +835,21 @@ func TestDisconnectServer(t *testing.T) {
 		dbtest.Exec(t, d, `INSERT INTO cloudflare_hostnames (org_id, hostname, server_id, app_id, claimed_at, updated_at)
 			VALUES (?, 'a.example.com', ?, 'x', '2026-12-23 00:00:00', '2026-12-23 00:00:00')`, s.org, s.srv)
 	}
+	dbtest.Exec(t, d, `INSERT INTO templates (id, source, org_id, name, latest_revision, created_by, created_at, updated_at)
+		VALUES (?, 'org', ?, 'shop', 1, 'u', '2026-01-01 00:00:00', '2026-01-01 00:00:00')`, dbtest.ID(90), org1)
+	dbtest.SeedApp(t, d, dbtest.ID(42), srv2, "two")
+	for i, s := range []struct{ srv, state, app string }{{srv1, "pending", dbtest.ID(41)}, {srv1, "created", dbtest.ID(43)},
+		{srv1, "deleted", dbtest.ID(44)}, {srv2, "created", dbtest.ID(42)}} {
+		dbtest.Exec(t, d, `INSERT INTO template_instances (id, org_id, instance_key, name, app_id, server_id, template_id, revision, params,
+			secret_names, hosts, backups, request_hash, state, last_error, created_at, updated_at)
+			VALUES (?, ?, ?, 'n', ?, ?, ?, 1, '{}', '[]', '[]', '{}', 'h', ?, 'e', '2026-01-01 00:00:00', '2026-01-01 00:00:00')`,
+			dbtest.ID(91+i), org1, s.srv+s.state, s.app, s.srv, dbtest.ID(90), s.state)
+	}
+	for _, s := range []struct{ srv, app string }{{srv1, dbtest.ID(41)}, {srv2, dbtest.ID(42)}} {
+		dbtest.Exec(t, d, `INSERT INTO command_runs (server_id, app_id, run_id, command, service, argv, argv_truncated, run_user, workdir,
+			variables, status, started_at, timeout_seconds, output_bytes, truncated, output_lost, error, started_by, started_by_user)
+			VALUES (?, ?, 'run-0001', '', 'web', '[]', FALSE, '', '', '[]', 'running', 1000, 60, 0, FALSE, FALSE, '', 'ui:x', '')`, s.srv, s.app)
+	}
 	if got, err := repo.LeaveCertificate(ctx, srv1); err != nil || got != "CERT" {
 		t.Fatalf("connected: %q, %v", got, err)
 	}
@@ -850,8 +865,11 @@ func TestDisconnectServer(t *testing.T) {
 	for table, want := range map[string]string{
 		"apps": "1", "alert_events": "1", "server_certificates": "1",
 		"alert_states": "0", "server_problems": "0",
-		"(SELECT * FROM cloudflare_hostnames WHERE removing = TRUE) AS h": "1",
-		"(SELECT * FROM server_certificates WHERE is_active = TRUE) AS c": "0",
+		"(SELECT * FROM cloudflare_hostnames WHERE removing = TRUE) AS h":                                                           "1",
+		"(SELECT * FROM server_certificates WHERE is_active = TRUE) AS c":                                                           "0",
+		"(SELECT * FROM template_instances WHERE state = 'unlinked' AND last_error = '') AS i":                                      "2",
+		"(SELECT * FROM template_instances WHERE state = 'deleted') AS i":                                                           "1",
+		"(SELECT * FROM command_runs WHERE status = 'lost' AND ended_at > 1000 AND error LIKE 'the server was disconnected%') AS r": "1",
 	} {
 		if got := countRows(t, d, table, srv1); got != want {
 			t.Errorf("%s has %s rows, want %s", table, got, want)
@@ -861,6 +879,8 @@ func TestDisconnectServer(t *testing.T) {
 	for _, table := range []string{"alert_states", "server_problems",
 		"(SELECT * FROM cloudflare_hostnames WHERE removing = FALSE) AS h",
 		"(SELECT * FROM server_certificates WHERE is_active = TRUE) AS c",
+		"(SELECT * FROM template_instances WHERE state = 'created') AS i",
+		"(SELECT * FROM command_runs WHERE status = 'running' AND ended_at IS NULL) AS r",
 		"(SELECT * FROM servers WHERE disconnected_at IS NULL) AS s"} {
 		if got := countRows(t, d, table, srv2); got != "1" {
 			t.Errorf("%s of the other server = %s", table, got)
@@ -877,6 +897,13 @@ func TestDisconnectServer(t *testing.T) {
 	}
 	if _, err := repo.SaveCapabilities(ctx, srv1, map[string]string{"k": "late"}, nil); !errors.Is(err, model.ErrNotFound) {
 		t.Errorf("a late report was stored: %v", err)
+	}
+
+	if err := repo.TouchLastSeen(ctx, srv1); err != nil {
+		t.Error(err)
+	}
+	if got := countRows(t, d, "(SELECT * FROM servers WHERE last_seen IS NOT NULL) AS s", srv1); got != "0" {
+		t.Error("a late report changed when the server was last seen")
 	}
 
 	// Again: the certificate still proves who asks, and the time stays.

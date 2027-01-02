@@ -45,3 +45,7 @@ func convert(rows []pgsqlgen.MetricSample, err error) ([]sampleRow, error) {
 	}
 	return out, nil
 }
+
+func (pgsqlQuerier) LockServerForProblems(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
+	return pgsqlgen.New(db).LockServerForProblems(ctx, serverID)
+}

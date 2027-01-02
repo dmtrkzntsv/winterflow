@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"winterflow/internal/domain/command"
+	"winterflow/internal/domain/metrics"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/service/status"
 	"winterflow/internal/infra/transport/bus"
@@ -293,7 +294,7 @@ func TestEventsFromUnknownServerDropped(t *testing.T) {
 	now := time.Now()
 	k := newKnownServers(l)
 	k.now = func() time.Time { return now }
-	sink.known = k.known
+	sink.known = k
 	ctx := context.Background()
 
 	for range 3 {
@@ -306,8 +307,9 @@ func TestEventsFromUnknownServerDropped(t *testing.T) {
 	if rec.count() != 1 {
 		t.Fatalf("want 1 notification (srv-1 only), got %d", rec.count())
 	}
-	if l.calls["ghost"] != 1 || l.calls["srv-1"] != 1 {
-		t.Fatalf("lookups not cached: %v", l.calls)
+	// Only "no" is remembered: a "yes" would outlive a disconnect.
+	if l.calls["ghost"] != 1 || l.calls["srv-1"] != 3 {
+		t.Fatalf("lookups = %v", l.calls)
 	}
 	// After the TTL the lookup runs again (a server created since is seen).
 	l.known["ghost"] = true
@@ -323,8 +325,8 @@ func TestKnownServersCacheBounded(t *testing.T) {
 	for i := range knownServersMax * 2 {
 		k.known(context.Background(), fmt.Sprintf("id-%d", i))
 	}
-	if len(k.entries) > knownServersMax {
-		t.Fatalf("cache grew to %d", len(k.entries))
+	if len(k.absent) > knownServersMax {
+		t.Fatalf("cache grew to %d", len(k.absent))
 	}
 }
 
@@ -453,4 +455,78 @@ type leftLookup struct{}
 
 func (leftLookup) ServerHub(context.Context, string) (string, error) {
 	return "", model.ErrServerDisconnected
+}
+
+// A server that left the cloud through another API process is dropped with
+// its next event, however recently this one asked about it.
+func TestEventsAfterADisconnectElsewhereDropped(t *testing.T) {
+	sink, cache := newTestSink(&recorder{}, nil)
+	l := &idLookup{known: map[string]bool{"srv-1": true}, calls: map[string]int{}}
+	sink.known = newKnownServers(l)
+	ms := &fakeMetricsStore{}
+	sink.metrics, sink.latest = ms, metrics.NewLatestStore()
+	obs := &fakeObserver{}
+	ctx := context.Background()
+	sink.handle(ctx, bus.EventMessage{ServerID: "srv-1", Kind: bus.EventServerOnline})
+	l.known["srv-1"] = false
+	cache.Forget("srv-1")
+	sink.alerts = obs
+	for _, ev := range []bus.EventMessage{
+		{Kind: bus.EventServerOnline}, {Kind: bus.EventAppsStatus, Payload: []byte(`{"apps":[{"app_id":"a"}]}`)},
+		{Kind: bus.EventServerMetrics, Payload: []byte(`{"server":{"cpu":5}}`)},
+	} {
+		ev.ServerID = "srv-1"
+		sink.handle(ctx, ev)
+	}
+	if _, ok := sink.latest.Get("srv-1"); ok || len(obs.calls) != 0 || cache.ServerLiveness("srv-1", time.Now()) == status.LivenessOnline {
+		t.Fatalf("sample kept %v, alerts %v", ok, obs.calls)
+	}
+}
+
+// leavingStore is the store of a server that leaves the cloud while its
+// event is being handled.
+type leavingStore struct {
+	fakeStore
+	leave func()
+}
+
+func (s leavingStore) TouchLastSeen(context.Context, string) error { s.leave(); return nil }
+
+// An event that was being handled when this process took the server out
+// leaves no status behind.
+func TestEventInFlightAtTheDisconnect(t *testing.T) {
+	sink, cache := newTestSink(&recorder{}, nil)
+	k := newKnownServers(&idLookup{known: map[string]bool{"srv-1": true}, calls: map[string]int{}})
+	sink.known = k
+	sink.store = leavingStore{leave: func() {
+		k.Forget("srv-1")
+		cache.Forget("srv-1")
+		cache.MarkOnline("srv-1", time.Now()) // the rest of the event, after the leave
+	}}
+	sink.handle(context.Background(), bus.EventMessage{ServerID: "srv-1", Kind: bus.EventServerOnline})
+	if got := cache.ServerLiveness("srv-1", time.Now()); got == status.LivenessOnline {
+		t.Fatal("the server reads online again")
+	}
+	if k.known(context.Background(), "srv-1") {
+		t.Fatal("its next event is taken")
+	}
+}
+
+// refusingMetrics is the store once the server left.
+type refusingMetrics struct{}
+
+func (refusingMetrics) InsertSample(context.Context, string, time.Time, metrics.Values, map[string]metrics.Values) error {
+	return model.ErrNotFound
+}
+
+// A sample the store refuses because its server left is neither the newest
+// one nor judged.
+func TestSampleOfAServerThatLeft(t *testing.T) {
+	sink, _ := newTestSink(&recorder{}, nil)
+	obs := &fakeObserver{}
+	sink.alerts, sink.metrics, sink.latest = obs, refusingMetrics{}, metrics.NewLatestStore()
+	sink.handle(context.Background(), bus.EventMessage{ServerID: "srv-1", Kind: bus.EventServerMetrics, Payload: []byte(`{"server":{"cpu":5}}`)})
+	if _, ok := sink.latest.Get("srv-1"); ok || len(obs.calls) != 0 {
+		t.Fatalf("kept %v, alerts %v", ok, obs.calls)
+	}
 }

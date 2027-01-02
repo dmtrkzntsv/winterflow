@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"winterflow/internal/domain/alert"
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/metrics"
 	"winterflow/internal/domain/service/alerting"
@@ -360,5 +361,49 @@ func TestDisconnectedServerRaisesNoDownAlert(t *testing.T) {
 		if got := dbtest.QueryString(t, d, `SELECT CAST(count(*) AS TEXT) FROM alert_events WHERE server_id = ?`, server); got != want {
 			t.Errorf("%s has %s alerts, want %s", server, got, want)
 		}
+	}
+}
+
+// A server that leaves the cloud between two sweeps says nothing any more:
+// the evaluator still has it in its directory and counts its silence, and
+// that is no "server is down".
+func TestDisconnectBetweenSweepsIsNotDown(t *testing.T) {
+	d := dbtest.Open(t)
+	ctx := dbtest.Ctx(t)
+	org, srv := dbtest.ID(1), dbtest.ID(11)
+	dbtest.SeedServer(t, d, org, srv)
+	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error", Service: "test"})
+	store, err := alertrepo.New(d.Tx, d.Driver, log, util.GenerateID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateRule(ctx, alert.Rule{OrgID: org, TargetKind: alert.TargetServer, Metric: alert.MetricDown,
+		DurationMinutes: 5, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	servers, err := serverrepo.New(d.Tx, d.Driver, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	now, told := start, 0
+	ev := alerting.NewEvaluator(alerting.Config{Store: store, DownGrace: 90 * time.Second, Log: log,
+		Now: func() time.Time { return now }, Publish: func(context.Context, string, alert.Notice) { told++ }})
+	if err := ev.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ev.ObserveHeartbeat(ctx, srv)
+	now = start.Add(4*time.Minute + 40*time.Second)
+	ev.Sweep(ctx)
+	if _, err := servers.DisconnectServer(ctx, srv); err != nil {
+		t.Fatal(err)
+	}
+	now = start.Add(5*time.Minute + 10*time.Second)
+	ev.Sweep(ctx)
+	rows := func(table string) string {
+		return dbtest.QueryString(t, d, `SELECT CAST(COUNT(*) AS TEXT) FROM `+table)
+	}
+	if e, s := rows("alert_events"), rows("alert_states"); e != "0" || s != "0" || told != 0 {
+		t.Fatalf("%s events, %s states, %d notices", e, s, told)
 	}
 }

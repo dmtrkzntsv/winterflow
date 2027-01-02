@@ -27,7 +27,7 @@ func (q *Queries) GetServerIndexRev(ctx context.Context, serverID string) (Serve
 
 const lockServerForIndex = `-- name: LockServerForIndex :one
 
-SELECT server_id FROM servers WHERE server_id = $1
+SELECT server_id FROM servers WHERE server_id = $1 AND disconnected_at IS NULL
 FOR NO KEY UPDATE
 `
 
@@ -36,6 +36,7 @@ FOR NO KEY UPDATE
 // lists: it puts them in one order, and keeps the server from being deleted
 // meanwhile. NO KEY, so that an insert of a row that names the server
 // (a command run, made while its app is locked) does not wait for it.
+// No row: the server is gone or left the cloud.
 func (q *Queries) LockServerForIndex(ctx context.Context, serverID string) (string, error) {
 	row := q.db.QueryRowContext(ctx, lockServerForIndex, serverID)
 	var server_id string

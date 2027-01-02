@@ -408,3 +408,16 @@ func TestDeleteTemplateDeletesItsRollouts(t *testing.T) {
 		t.Fatalf("rollouts of the deleted template: %s, all: %s", n, count())
 	}
 }
+
+// A server that left the cloud takes no instance: the claim stores nothing.
+func TestClaimInstanceOnAServerThatLeft(t *testing.T) {
+	r, d := newRepo(t)
+	mustCreate(t, r, org1, tpl1, "shop")
+	dbtest.Exec(t, d, `UPDATE servers SET disconnected_at = '2027-01-01 00:00:00' WHERE server_id = ?`, srv1)
+	if _, _, err := r.ClaimInstance(dbtest.Ctx(t), instance(1, "k")); !errors.Is(err, model.ErrServerDisconnected) {
+		t.Fatalf("claim: %v", err)
+	}
+	if got := dbtest.QueryString(t, d, `SELECT CAST(COUNT(*) AS TEXT) FROM template_instances`); got != "0" {
+		t.Fatalf("%s instances", got)
+	}
+}

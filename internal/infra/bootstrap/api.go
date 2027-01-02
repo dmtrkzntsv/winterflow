@@ -76,8 +76,13 @@ func BootstrapAPI(ctx context.Context, log *logger.Logger, cfg *config.ServerCon
 // NewAgentLeave builds the usecase that takes a server out of the cloud, over
 // what WireCore wired; revoker tells the hubs.
 func NewAgentLeave(d *Deps, revoker port.Revoker) *agentleave.UseCase {
+	caches := []agentleave.Cache{d.StatusCache, d.LatestMetrics}
+	if d.knownServers != nil {
+		// First: an event taken from here on can't fill the others again.
+		caches = append([]agentleave.Cache{d.knownServers}, caches...)
+	}
 	return agentleave.New(agentleave.Deps{
-		Servers: d.ServerRepository, Revoker: revoker, Caches: []agentleave.Cache{d.StatusCache, d.LatestMetrics},
+		Servers: d.ServerRepository, Revoker: revoker, Caches: caches,
 		Publishing: d.Cloudflare, Notifications: d.NotificationManager, Log: d.Log,
 	})
 }

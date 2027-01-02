@@ -158,3 +158,11 @@ func (sqliteQuerier) DeactivateServerCertificates(ctx context.Context, db backen
 func (sqliteQuerier) DeleteServerAlertStates(ctx context.Context, db backend.DBTX, serverID string) error {
 	return sqlitegen.New(db).DeleteServerAlertStates(ctx, serverID)
 }
+
+func (sqliteQuerier) LoseServerCommandRuns(ctx context.Context, db backend.DBTX, p loseRunsParams) error {
+	return sqlitegen.New(db).LoseServerCommandRuns(ctx, p)
+}
+
+func (sqliteQuerier) UnlinkServerTemplateInstances(ctx context.Context, db backend.DBTX, p unlinkParams) error {
+	return sqlitegen.New(db).UnlinkServerTemplateInstances(ctx, p)
+}

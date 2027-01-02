@@ -2,10 +2,12 @@ package metric
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"winterflow/internal/domain/metrics"
+	"winterflow/internal/domain/model"
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/dbtest"
 )
@@ -222,5 +224,23 @@ func TestTier1RangeReturnsAllTargets(t *testing.T) {
 		if got[i].ServerID != w.server || got[i].AppID != w.app || got[i].Data["cpu"] != w.cpu {
 			t.Errorf("row %d = %+v, want %+v", i, got[i], w)
 		}
+	}
+}
+
+// A sample that was under way when its server left the cloud is not stored,
+// nor one of a server that is gone.
+func TestInsertSampleOfAServerThatLeft(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	mustInsert(t, ctx, repo, srv1, t0, metrics.Values{"cpu": 1}, nil)
+	dbtest.Exec(t, d, `UPDATE servers SET disconnected_at = '2027-01-01 00:00:00' WHERE server_id = ?`, srv1)
+	for _, id := range []string{srv1, dbtest.ID(99)} {
+		err := repo.InsertSample(ctx, id, t0.Add(time.Minute), metrics.Values{"cpu": 1}, map[string]metrics.Values{appA: {"cpu": 3}})
+		if !errors.Is(err, model.ErrNotFound) {
+			t.Errorf("%s: %v", id, err)
+		}
+	}
+	if got := count(t, d, "1 = 1"); got != "1" {
+		t.Fatalf("%s rows", got)
 	}
 }

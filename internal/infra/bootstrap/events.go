@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 
@@ -130,7 +131,7 @@ type eventSink struct {
 	// known, when set, tells whether serverID is a server of this API; an
 	// event from any other id is dropped (a revoked or deleted agent's
 	// stragglers, a forged id). Nil keeps every event (standalone).
-	known func(ctx context.Context, serverID string) bool
+	known *knownServers
 	cache *status.Cache
 	store eventStore
 	fan   *statusFanout
@@ -295,10 +296,27 @@ func (f fanSync) heartbeat(serverID string) {
 }
 
 func (s *eventSink) handle(ctx context.Context, ev bus.EventMessage) {
-	if s.known != nil && !s.known(ctx, ev.ServerID) {
+	if s.known == nil {
+		s.take(ctx, ev)
+		return
+	}
+	if !s.known.known(ctx, ev.ServerID) {
 		s.log.Debug("dropping event from unknown server", "server_id", ev.ServerID, "kind", ev.Kind)
 		return
 	}
+	s.take(ctx, ev)
+	// The server left the cloud while its event was taken: whatever the event
+	// put back in memory goes again.
+	if s.known.gone(ev.ServerID) {
+		s.cache.Forget(ev.ServerID)
+		if s.latest != nil {
+			s.latest.Forget(ev.ServerID)
+		}
+	}
+}
+
+// take applies one event of a server that is in the cloud.
+func (s *eventSink) take(ctx context.Context, ev bus.EventMessage) {
 	var transition bool
 	now := time.Now()
 	switch ev.Kind {
@@ -497,6 +515,9 @@ func (s *eventSink) storeMetrics(ctx context.Context, ev bus.EventMessage, now t
 		wctx, cancel := context.WithTimeout(ctx, metricsInsertTimeout)
 		err := s.metrics.InsertSample(wctx, ev.ServerID, at, server, apps)
 		cancel()
+		if errors.Is(err, model.ErrNotFound) {
+			return // the server is gone, or left the cloud, since the event was let in
+		}
 		if err != nil {
 			s.log.Warn("store metrics failed", "server_id", ev.ServerID, "error", err)
 		}
@@ -533,9 +554,10 @@ func (s *eventSink) sweep(ctx context.Context, cache *status.Cache, now time.Tim
 // startEventsSubscriber drains the region's events queue (agent-initiated:
 // liveness, capabilities, status), updating the in-memory status cache and the
 // DB, and pushing transitions over SSE. It also runs the expiry sweeper. It is
-// the API's consumer of events:<region>.
-func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, serverRepo port.ServerRepository, nm port.NotificationManager, cfg *config.ServerConfig, log *logger.Logger, indexSync serverSync, vars varsDriver, ms metricsStore, latest *metrics.LatestStore, alerts alertObserver, runs runsEvents, lists listEvents, settings settingsEvents, tunnels tunnelEvents) error {
+// the API's consumer of events:<region>. known is nil in standalone.
+func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, serverRepo port.ServerRepository, nm port.NotificationManager, known *knownServers, cfg *config.ServerConfig, log *logger.Logger, indexSync serverSync, vars varsDriver, ms metricsStore, latest *metrics.LatestStore, alerts alertObserver, runs runsEvents, lists listEvents, settings settingsEvents, tunnels tunnelEvents) error {
 	sink := &eventSink{
+		known:    known,
 		cache:    cache,
 		store:    serverRepo,
 		fan:      newStatusFanout(serverRepo, nm, log),
@@ -548,9 +570,6 @@ func startEventsSubscriber(ctx context.Context, b bus.Bus, cache *status.Cache, 
 		lists:    lists,
 		settings: settings,
 		tunnels:  tunnels,
-	}
-	if !cfg.IsStandalone() {
-		sink.known = newKnownServers(serverRepo).known
 	}
 	if vars != nil {
 		sink.vars = vars

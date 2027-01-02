@@ -174,3 +174,11 @@ LIMIT 1;
 UPDATE template_instances
 SET state = 'deleted', last_error = '', updated_at = ?
 WHERE server_id = ? AND app_id = ? AND state IN ('pending', 'created');
+
+-- name: UnlinkServerTemplateInstances :exec
+-- The instances of a server that leaves the cloud are ordinary apps of that
+-- server from then on: they count nowhere, hold no template back and free
+-- their keys. The rows stay until the server is removed.
+UPDATE template_instances
+SET state = 'unlinked', last_error = '', updated_at = sqlc.arg(updated_at)
+WHERE server_id = sqlc.arg(server_id) AND state IN ('pending', 'created');

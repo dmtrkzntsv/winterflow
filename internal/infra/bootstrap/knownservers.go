@@ -14,31 +14,31 @@ const (
 	// knownServersMax bounds the cache: ids come off the bus, so a flood of
 	// forged ones must not grow it without limit.
 	knownServersMax = 4096
+	// knownServersTimeout bounds one lookup: every event waits for its own.
+	knownServersTimeout = 5 * time.Second
 )
 
 type serverLookup interface {
 	ServerHub(ctx context.Context, serverID string) (string, error)
 }
 
-// knownServers answers "is this a server of ours" for the events consumer,
-// caching positive and negative answers per id for a minute so a metrics tick
-// costs no query.
+// knownServers answers "is this a server of ours" for the events consumer. A
+// "yes" is asked anew for every event, one read by primary key: another API
+// process can take a server out of the cloud at any moment and can't clear a
+// cache here. A "no" is kept for a minute, so the stragglers of a server that
+// is gone and a flood of forged ids cost no query each.
 type knownServers struct {
 	lookup serverLookup
 	ttl    time.Duration
 	now    func() time.Time
 
-	mu      sync.Mutex
-	entries map[string]knownEntry
-}
-
-type knownEntry struct {
-	exists  bool
-	expires time.Time
+	mu sync.Mutex
+	// absent holds until when an id is known not to be there.
+	absent map[string]time.Time
 }
 
 func newKnownServers(l serverLookup) *knownServers {
-	return &knownServers{lookup: l, ttl: knownServersTTL, now: time.Now, entries: map[string]knownEntry{}}
+	return &knownServers{lookup: l, ttl: knownServersTTL, now: time.Now, absent: map[string]time.Time{}}
 }
 
 // inCloud reports whether a lookup found a server: one that is gone, or left
@@ -51,35 +51,48 @@ func inCloud(err error) (bool, error) {
 	return err == nil, err
 }
 
-// known reports whether serverID exists and is in the cloud. A lookup error is
-// not cached and lets the event through (a DB blip must not discard good
-// samples).
+// known reports whether serverID exists and is in the cloud. A lookup error
+// lets the event through (a DB blip must not discard good samples): the writes
+// an event leads to check the server themselves.
 func (k *knownServers) known(ctx context.Context, serverID string) bool {
-	now := k.now()
-	k.mu.Lock()
-	e, ok := k.entries[serverID]
-	k.mu.Unlock()
-	if ok && now.Before(e.expires) {
-		return e.exists
+	if k.gone(serverID) {
+		return false
 	}
-	_, err := k.lookup.ServerHub(ctx, serverID)
+	lctx, cancel := context.WithTimeout(ctx, knownServersTimeout)
+	defer cancel()
+	_, err := k.lookup.ServerHub(lctx, serverID)
 	exists, err := inCloud(err)
-	if err != nil {
+	if err != nil || exists {
 		return true
 	}
+	k.Forget(serverID)
+	return false
+}
 
+// gone reports whether serverID is known not to be there, from memory alone.
+func (k *knownServers) gone(serverID string) bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if len(k.entries) >= knownServersMax {
-		for id, old := range k.entries {
-			if !now.Before(old.expires) {
-				delete(k.entries, id)
+	until, ok := k.absent[serverID]
+	return ok && k.now().Before(until)
+}
+
+// Forget marks serverID as not there. This process also calls it right after
+// it took the server out of the cloud, before the other caches forget it, so an
+// event in flight then cannot fill them again (eventSink.handle).
+func (k *knownServers) Forget(serverID string) {
+	now := k.now()
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if len(k.absent) >= knownServersMax {
+		for id, until := range k.absent {
+			if !now.Before(until) {
+				delete(k.absent, id)
 			}
 		}
-		if len(k.entries) >= knownServersMax {
-			clear(k.entries)
+		if len(k.absent) >= knownServersMax {
+			clear(k.absent)
 		}
 	}
-	k.entries[serverID] = knownEntry{exists: exists, expires: now.Add(k.ttl)}
-	return exists
+	k.absent[serverID] = now.Add(k.ttl)
 }

@@ -582,3 +582,18 @@ func TestListRuns(t *testing.T) {
 		t.Fatal("no user: listed")
 	}
 }
+
+// A server that left the cloud gets no runs any more, and its stored ones
+// stay as they are.
+func TestUpsertRunsOfAServerThatLeft(t *testing.T) {
+	r, d := open(t)
+	upsert(t, r, srv1, live(appA, "run-0001", t0))
+	dbtest.Exec(t, d, `UPDATE servers SET disconnected_at = '2027-01-01 00:00:00' WHERE server_id = ?`, srv1)
+	if _, err := r.UpsertRuns(dbtest.Ctx(t), srv1, []command.Run{
+		ended(appA, "run-0001", t0, command.RunExited), live(appB, "run-0002", t0)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := count(t, d, "ended_at IS NULL"); got != "1" || count(t, d, "1 = 1") != "1" {
+		t.Fatalf("%s live runs of %s", got, count(t, d, "1 = 1"))
+	}
+}

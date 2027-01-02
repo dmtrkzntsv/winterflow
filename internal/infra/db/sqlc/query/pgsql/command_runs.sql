@@ -3,8 +3,9 @@
 -- LockServerForRuns comes before the app locks of a run write: the inserts'
 -- foreign keys take this lock anyway, and taken after them it makes a ring
 -- with the server's deletion, which locks the server first and then its apps.
+-- No row: the server is gone or left the cloud.
 -- name: LockServerForRuns :one
-SELECT server_id FROM servers WHERE server_id = $1
+SELECT server_id FROM servers WHERE server_id = $1 AND disconnected_at IS NULL
 FOR KEY SHARE;
 
 -- name: LockAppOnServer :one
@@ -132,3 +133,10 @@ WHERE r.ended_at IS NULL
          sqlc.arg(c_app_id)::uuid, sqlc.arg(c_run_id)::text)
 ORDER BY r.started_at DESC, r.server_id DESC, r.app_id DESC, r.run_id DESC
 LIMIT sqlc.arg(row_limit)::bigint;
+
+-- name: LoseServerCommandRuns :exec
+-- Ends the live runs of a server that leaves the cloud: nothing would ever
+-- tell how they ended.
+UPDATE command_runs
+SET status = 'lost', ended_at = sqlc.arg(ended_at), error = sqlc.arg(error)
+WHERE server_id = sqlc.arg(server_id) AND ended_at IS NULL;

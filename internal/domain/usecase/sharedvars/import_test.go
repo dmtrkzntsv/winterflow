@@ -149,3 +149,32 @@ func TestNewer(t *testing.T) {
 		t.Errorf("a server that isn't there: %v", err)
 	}
 }
+
+// Of a secret of the organization only this server's ciphertext is taken, and
+// a value that came from elsewhere names nobody who changed it.
+func TestImportOfASharedSecret(t *testing.T) {
+	e := newEnv(t)
+	ctx := dbtest.Ctx(t)
+	save := func(name string) sharedvars.VariableView {
+		v, err := e.uc.SaveOrg(ctx, "u1", org1, sharedvars.SaveInput{Name: name, IsSecret: true, Ciphertexts: map[string]string{srvA: "A-" + name, srvB: "B-" + name}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	same, other := save("SAME"), save("OTHER")
+	if err := e.uc.Import(ctx, org1, srvA, command.SyncVarsRequest{Revision: 9, ServerID: srvA, Org: []command.SharedVar{
+		{Name: "OTHER", IsSecret: true, Ciphertext: "new"}, {Name: "SAME", IsSecret: true, Ciphertext: "A-SAME"}}}); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := e.repo.CiphertextsForServer(ctx, srvA)
+	b, _ := e.repo.CiphertextsForServer(ctx, srvB)
+	if a[same.ID] != "A-SAME" || a[other.ID] != "new" || b[same.ID] != "B-SAME" || b[other.ID] != "B-OTHER" {
+		t.Errorf("this server has %v, the other one %v", a, b)
+	}
+	for id, by := range map[string]string{same.ID: "u1", other.ID: ""} {
+		if v, err := e.repo.Get(ctx, id); err != nil || v.UpdatedBy != by {
+			t.Errorf("%s was changed by %q, %v; want %q", v.Name, v.UpdatedBy, err, by)
+		}
+	}
+}

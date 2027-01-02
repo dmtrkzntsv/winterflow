@@ -129,7 +129,7 @@ func TestRestoreDatabaseAsksAndRestores(t *testing.T) {
 	if code != 0 || stderr != "" {
 		t.Fatalf("exit code %d: %s%s", code, stdout, stderr)
 	}
-	for _, want := range []string{path + ".copy-1", "2026-12-30 03:04", "ann@example.com", "[y/N]", ".broken-", "password", "sudo systemctl start winterflow"} {
+	for _, want := range []string{path + ".copy-1", "2026-12-30 03:04", "ann@example.com", "[y/N]", path + ".replaced-<time>", "password", "sudo systemctl start winterflow"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("the output lacks %q:\n%s", want, stdout)
 		}
@@ -137,7 +137,7 @@ func TestRestoreDatabaseAsksAndRestores(t *testing.T) {
 	if got := isFrom(t, path); got != ".copy-1" {
 		t.Errorf("the database is from %q", got)
 	}
-	aside, _ := filepath.Glob(path + ".broken-*")
+	aside, _ := filepath.Glob(path + ".replaced-*")
 	if len(aside) != 1 {
 		t.Fatalf("set aside: %v", aside)
 	}
@@ -156,7 +156,7 @@ func TestRestoreDatabaseTakesAnOlderCopy(t *testing.T) {
 	write(t, path+".copy-1", "not a database")
 	answering(t, "", false)
 	code, stdout, stderr := restoreDB(Winterflow, "--yes", "--env-file", systemEnvFile)
-	if code != 0 || !strings.Contains(stdout, path+".copy-1 can't be used") || strings.Contains(stdout, "[y/N]") {
+	if code != 0 || !strings.Contains(stdout, path+".copy-1: ") || strings.Contains(stdout, "[y/N]") {
 		t.Errorf("exit code %d: %s%s", code, stdout, stderr)
 	}
 	if got := isFrom(t, path); got != ".copy-2" {
@@ -397,5 +397,130 @@ func TestRestoreDatabaseNeedsRoot(t *testing.T) {
 	code, _, stderr := restoreDB(Winterflow, "--yes")
 	if code != 1 || !strings.Contains(stderr, "sudo /usr/local/bin/winterflow restore-database --yes") {
 		t.Errorf("exit code %d: %s", code, stderr)
+	}
+}
+
+// Who runs it again and again, because something else is wrong, keeps the only
+// file with what came after the copy, and is told what lies there.
+func TestRestoreNeverDeletesWhatWasThere(t *testing.T) {
+	_, path := standaloneWithCopies(t)
+	for i := range 4 {
+		code, stdout, stderr := restoreDB(Winterflow, "--yes")
+		if code != 0 {
+			t.Fatalf("exit code %d: %s%s", code, stdout, stderr)
+		}
+		aside, _ := filepath.Glob(path + ".replaced-*")
+		if len(aside) != i+1 || isFrom(t, aside[0]) != ".sqlite" {
+			t.Fatalf("after %d: %v", i+1, aside)
+		}
+		for _, file := range aside[:i] {
+			if !strings.Contains(stdout, file+" (") {
+				t.Errorf("the output lacks %s:\n%s", file, stdout)
+			}
+		}
+		if !strings.Contains(stdout, " MB") || strings.Contains(stdout, "together") != (i > 0) {
+			t.Errorf("run %d doesn't say how much room they take:\n%s", i+1, stdout)
+		}
+	}
+}
+
+// Once it was decided it can't be taken back: the next run only finishes it.
+func TestRestoreThatWasDecided(t *testing.T) {
+	_, path := standaloneWithCopies(t)
+	write(t, path+"-wal", "x")
+	// Something is in the way of what is renamed first.
+	inTheWay := path + ".setting-aside"
+	write(t, inTheWay+"/x", "x")
+	code, stdout, stderr := restoreDB(Winterflow, "--yes")
+	if code != 1 || !strings.Contains(stderr, "running this again, finishes it") || isFrom(t, path+".restore-by-hand") != ".copy-1" {
+		t.Fatalf("exit code %d: %s%s", code, stdout, stderr)
+	}
+	for _, file := range []string{inTheWay, path + ".copy-1", path + ".copy-2"} {
+		if err := os.RemoveAll(file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	answering(t, "n\n", true)
+	code, stdout, stderr = restoreDB(Winterflow)
+	if code != 0 || strings.Contains(stdout, "[y/N]") || !strings.Contains(stdout, "earlier") || !strings.Contains(stdout, "systemctl start") || isFrom(t, path) != ".copy-1" {
+		t.Errorf("again: exit code %d: %s%s", code, stdout, stderr)
+	}
+}
+
+// Jobs of the day of the copy would change the apps with what was true then.
+func TestRestoreStopsRollouts(t *testing.T) {
+	_, path := standaloneWithCopies(t)
+	var insert []string
+	for _, state := range []string{"queued", "running", "done"} {
+		insert = append(insert, `INSERT INTO rollouts (id, org_id, kind, scope, scope_key, state, current_app_id, lease_owner, lease_until, created_at)
+			SELECT '`+state+`', max(organization_id), 'template_upgrade', '{}', '`+state+`', '`+state+`', 'a', 'w', '2099-01-01 00:00:00', '2026-12-01 00:00:00' FROM organizations`)
+	}
+	execDB(t, path+".copy-1", insert...)
+	code, stdout, stderr := restoreDB(Winterflow, "--yes")
+	if code != 0 || !strings.Contains(stdout, "upgrade") {
+		t.Fatalf("exit code %d: %s%s", code, stdout, stderr)
+	}
+	d, err := db.Open(dbtest.Log, sqlite.Scheme+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Shutdown()
+	if got := dbtest.QueryString(t, d, `SELECT group_concat(id || ' ' || state, ', ') FROM (SELECT * FROM rollouts ORDER BY id)`); got != "done done, queued stopped, running stopped" {
+		t.Errorf("rollouts: %s", got)
+	}
+	if got := dbtest.QueryString(t, d, `SELECT lease_owner || current_app_id || (finished_at IS NULL) FROM rollouts WHERE id = 'running'`); got != "0" {
+		t.Errorf("the stopped one: %s", got)
+	}
+}
+
+// A killed service leaves a -wal. Who deletes only the database that was set
+// aside must not get that -wal into the next one.
+func TestRestoreAfterOnlyTheDatabaseWasDeleted(t *testing.T) {
+	_, path := standaloneWithCopies(t)
+	d, err := db.Open(dbtest.Log, sqlite.Scheme+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbtest.Exec(t, d, `UPDATE organizations SET name = 'killed'`)
+	killed := map[string][]byte{}
+	for _, side := range []string{"", "-wal"} {
+		if killed[side], err = os.ReadFile(path + side); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	for side, raw := range killed {
+		write(t, path+side, string(raw))
+	}
+	restored := func() string {
+		code, stdout, stderr := restoreDB(Winterflow, "--yes")
+		if code != 0 {
+			t.Fatalf("exit code %d: %s%s", code, stdout, stderr)
+		}
+		return stdout
+	}
+	if out := restored(); !strings.Contains(out, path+".replaced-<time>-wal (") {
+		t.Errorf("the -wal is not listed:\n%s", out)
+	}
+	wal, _ := filepath.Glob(path + ".replaced-*-wal")
+	if len(wal) != 1 {
+		t.Fatalf("set aside: %v", wal)
+	}
+	first := strings.TrimSuffix(wal[0], "-wal")
+	if got := isFrom(t, first); got != "killed" {
+		t.Errorf("the first one reads %q", got)
+	}
+	if err := os.Remove(first); err != nil {
+		t.Fatal(err)
+	}
+	execDB(t, path, `UPDATE organizations SET name = 'second'`)
+	if out := restored(); !strings.Contains(out, wal[0]+" (") {
+		t.Errorf("the leftover is not listed:\n%s", out)
+	}
+	all, _ := filepath.Glob(path + ".replaced-*[0-9]")
+	if len(all) != 1 || all[0] == first || isFrom(t, all[0]) != "second" {
+		t.Errorf("set aside: %v", all)
 	}
 }

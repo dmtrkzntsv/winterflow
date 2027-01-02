@@ -19,6 +19,7 @@ import (
 	"winterflow/internal/app/agent/enroll"
 	"winterflow/internal/infra/appsfolder"
 	"winterflow/internal/infra/db"
+	"winterflow/internal/infra/db/localdb"
 	"winterflow/internal/infra/db/sqlite"
 	"winterflow/internal/infra/serverstate"
 	"winterflow/pkg/cert"
@@ -357,6 +358,11 @@ func (s *settings) prepare(cmd *enroll.Command, stderr io.Writer) (release func(
 		if cmd.Database = config.NewServerConfig(mode).DatabasePath(); cmd.Database == "" {
 			return release, fmt.Errorf("DATABASE_URL in %s doesn't name a file, so --new-owner can't tell which database to remove.", s.path)
 		}
+		if cmd.Connected && !strings.HasPrefix(s.env[databaseName], sqlite.Scheme) {
+			if err := s.checkOwnDatabase(cmd.Database); err != nil {
+				return release, err
+			}
+		}
 	}
 	// A code can be claimed only once, so find out now.
 	lines := s.missing(cmd.URL)
@@ -375,6 +381,21 @@ func (s *settings) prepare(cmd *enroll.Command, stderr io.Writer) (release func(
 		return release, err
 	}
 	return held, nil
+}
+
+// checkOwnDatabase refuses to remove the file with the default name when it is a
+// standalone's, which early releases could put beside a connected server.
+func (s *settings) checkOwnDatabase(path string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	foreign, err := localdb.Foreign(ctx, path)
+	if err != nil {
+		return fmt.Errorf("Whose database %s is can't be checked, so nothing was changed: %w.%s", path, err, sudoHint(err))
+	}
+	if foreign {
+		return fmt.Errorf("%s is the database of another Winterflow on this machine, a standalone with its own accounts. Nothing was changed. Name this server's own database in %s with a line DATABASE_URL=sqlite:// and the file's full path, then run this again. If that file is to be removed, name it there.", path, s.path)
+	}
+	return nil
 }
 
 func (s *settings) unset(name string) error {

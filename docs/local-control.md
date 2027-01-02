@@ -228,6 +228,11 @@ They are listed in Settings → Server → Agent and in the log.
   meanwhile.
 - **Opening the database with another program fails ("database is locked")**:
   the running service holds it. Stop the service first.
+- **"... is the database of another Winterflow on this machine"**: early
+  installers could put a standalone beside a connected server, in the same
+  folders. The connected one leaves the standalone's database alone, so it has
+  no local UI. Remove one of the two, or give the connected one a file of its
+  own with a `DATABASE_URL=sqlite://<full path>` line in its settings.
 - **"Winterflow is running on this server"** when you connect a server or use
   `--new-owner`: stop the service, run the command again, and start the service
   when it has finished.

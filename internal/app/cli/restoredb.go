@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -139,7 +138,18 @@ func restoreFromCopy(ctx context.Context, s *settings, cfg *config.ServerConfig,
 	if serverID == "" && mark != nil {
 		serverID = mark.ServerID
 	}
-	newest := localdb.Copies(path)
+	// One that was decided has its answer, also when this run would get another.
+	if done, err := localdb.Finish(path); err != nil {
+		return notFinished(path, err)
+	} else if done {
+		fmt.Fprintf(stdout, "The database is restored: an earlier restore was decided and is finished now.\nNow %s. Everybody has to sign in again.\n", s.start())
+		return nil
+	}
+	copies := localdb.Copies(path)
+	aside, err := localdb.SetAside(path)
+	if err != nil {
+		return fmt.Errorf("What is beside the database %s can't be looked at, so nothing was changed: %w", path, err)
+	}
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -159,10 +169,10 @@ func restoreFromCopy(ctx context.Context, s *settings, cfg *config.ServerConfig,
 		if serverID != "" && len(ids) > 0 && !slices.Contains(ids, serverID) {
 			return errors.New("it is another server's")
 		}
-		if len(newest) > 0 && newest[0].Path != c.Path {
-			fmt.Fprintf(stdout, "The newest copy %s can't be used, so this is about an older one.\n\n", newest[0].Path)
+		if len(c.Skipped) > 0 {
+			fmt.Fprintf(stdout, "This is an older copy, since the newest can't be used:\n%s\n\n", printable(strings.Join(c.Skipped, "; ")))
 		}
-		describeCopy(stdout, path, c, accounts)
+		describeCopy(stdout, path, c, accounts, aside)
 		if serverID == "" && len(ids) > 0 {
 			fmt.Fprintf(stdout, "Whether the copy is this server's can't be checked, since there is no certificate in %s.\n", certDir)
 		}
@@ -174,7 +184,10 @@ func restoreFromCopy(ctx context.Context, s *settings, cfg *config.ServerConfig,
 		}
 		return no
 	}
-	clean := func(*sql.DB) error {
+	clean := func(conn *sql.DB) error {
+		if err := localdb.StopRollouts(ctx, conn); err != nil {
+			return err
+		}
 		if mark != nil && mark.State == serverstate.Owned {
 			return nil
 		}
@@ -189,8 +202,8 @@ func restoreFromCopy(ctx context.Context, s *settings, cfg *config.ServerConfig,
 	case err != nil && ctx.Err() != nil && info.Path == "":
 		return errUnchanged
 	case err != nil && info.Path != "":
-		return fmt.Errorf("The database %s is not in its place yet: %w. The copy is ready. Starting Winterflow, or running this again, goes on with it.", path, err)
-	case errors.Is(err, localdb.ErrNoCopy) && len(newest) == 0:
+		return notFinished(path, err)
+	case errors.Is(err, localdb.ErrNoCopy) && len(copies) == 0:
 		return fmt.Errorf("There is no copy of the database %s, so nothing was changed.", path)
 	case errors.Is(err, localdb.ErrNoCopy):
 		return fmt.Errorf("No copy of the database %s can be used, so nothing was changed:\n%s", path, strings.TrimPrefix(err.Error(), localdb.ErrNoCopy.Error()+": "))
@@ -203,10 +216,15 @@ func restoreFromCopy(ctx context.Context, s *settings, cfg *config.ServerConfig,
 
 var errUnchanged = errors.New("Nothing was changed.")
 
+// notFinished is the error of a restore that was decided.
+func notFinished(path string, err error) error {
+	return fmt.Errorf("The restored database is not in its place %s yet: %w. This can't be taken back any more. Starting Winterflow, or running this again, finishes it.", path, err)
+}
+
 // shownAccounts is how many accounts of a copy are named.
 const shownAccounts = 20
 
-func describeCopy(w io.Writer, path string, c localdb.CopyInfo, accounts []string) {
+func describeCopy(w io.Writer, path string, c localdb.CopyInfo, accounts []string, aside []localdb.File) {
 	more := ""
 	if n := len(accounts) - shownAccounts; n > 0 {
 		accounts, more = accounts[:shownAccounts], fmt.Sprintf(" and %d more", n)
@@ -214,12 +232,31 @@ func describeCopy(w io.Writer, path string, c localdb.CopyInfo, accounts []strin
 	fmt.Fprintf(w, "Database:  %s\nCopy:      %s\nMade:      %s\nAccounts:  %s%s\n\n", path, c.Path, localTime(c.At), printable(strings.Join(accounts, ", ")), more)
 	fmt.Fprint(w, `The copy doesn't have what was changed after it was made. A password that was
 changed since is the old one again, and somebody who was removed since can sign
-in again. API tokens and connected apps are gone.
+in again. API tokens and connected apps are gone. An upgrade of apps or a reload
+of variables that was under way then is stopped.
 `)
-	if _, err := os.Stat(path); err == nil {
-		fmt.Fprintf(w, "The database that is there now is kept as %s.broken-<time>.\n", filepath.Base(path))
+	if now, err := localdb.Files(path); err == nil && len(now) > 0 {
+		aside = slices.Clone(aside)
+		for _, f := range now {
+			aside = append(aside, localdb.File{Path: now[0].Path + ".replaced-<time>" + strings.TrimPrefix(f.Path, now[0].Path), Size: f.Size})
+		}
+		fmt.Fprint(w, "\nThe database that is there now is kept. ")
+	}
+	if len(aside) == 0 {
+		return
+	}
+	var all uint64
+	fmt.Fprint(w, "Set aside beside it, and never deleted by this command:\n")
+	for _, f := range aside {
+		all += f.Size
+		fmt.Fprintf(w, "  %s (%s)\n", f.Path, megabytes(f.Size))
+	}
+	if len(aside) > 1 {
+		fmt.Fprintf(w, "They take %s together. Delete those you don't need,\na database always together with its -wal, -shm and -journal.\n", megabytes(all))
 	}
 }
+
+func megabytes(n uint64) string { return fmt.Sprintf("%.1f MB", float64(n)/1e6) }
 
 // confirm asks a question and answers nil for yes.
 func confirm(ctx context.Context, stdout io.Writer, question string) error {

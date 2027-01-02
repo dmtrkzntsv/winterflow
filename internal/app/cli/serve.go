@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -156,15 +157,40 @@ func restoreEnv(env []string) {
 // runStandalone is the API, the web UI and the agent in one process, until
 // ctx is done. With WEB_PORT=0 nothing listens, and the rest goes on: the apps,
 // and the recording of their history.
+//
+// Without its database there is no API either, so nothing listens that could let
+// somebody register, but the agent runs: the apps' ingress, backups and source
+// updates must not stop because of it.
 func runStandalone(ctx context.Context, cfg *config.ServerConfig, log *logger.Logger) {
 	listens := web.ReportWebEnv(cfg, log).Port != 0
 	if !listens {
 		log.Warn("WEB_PORT=0 switches the web UI off. The apps on this server keep running and its history is recorded, but they cannot be managed.")
 	}
-	deps := bootstrap.BootstrapStandalone(ctx, log, cfg)
-	go answerCopyRequests(ctx, cfg.GetAgentDataDir(), func() (*bootstrap.Database, string) {
-		return deps.Database, "This server's database is not a file of its own, but the one in Postgres that DATABASE_URL names."
-	}, log)
+	agent := bootstrap.StartEmbedded(ctx, log, cfg)
+	s := &standalone{}
+	go answerCopyRequests(ctx, cfg.GetAgentDataDir(), s.database, log)
+	opened := make(chan *bootstrap.Deps, 1)
+	go func() {
+		defer close(opened)
+		if deps := s.open(ctx, func() (*bootstrap.Deps, error) { return bootstrap.BootstrapStandalone(ctx, log, cfg, agent) }, log); deps != nil {
+			opened <- deps
+		}
+	}()
+	var deps *bootstrap.Deps
+	select {
+	case deps = <-opened:
+	case <-ctx.Done():
+		// Checking a big database, say, can't be interrupted.
+		select {
+		case deps = <-opened:
+		case <-time.After(consoleWait):
+			log.Warn("The database was still being opened. The server stops without waiting for it.")
+		}
+	}
+	if deps == nil {
+		log.Info("server gracefully stopped")
+		return
+	}
 	if !listens {
 		log.Info("Winterflow is running without the web UI.")
 		<-ctx.Done()
@@ -190,6 +216,62 @@ func runStandalone(ctx context.Context, cfg *config.ServerConfig, log *logger.Lo
 	}
 	closeDatabase(deps, log)
 	log.Info("server gracefully stopped")
+}
+
+// databaseRetry is the first pause before a standalone's database is tried again.
+// A variable for the tests.
+var databaseRetry = consoleRetry
+
+// standalone is the state of a standalone's database.
+type standalone struct {
+	mu   sync.Mutex
+	deps *bootstrap.Deps // nil until it is open
+	why  string          // it isn't, for people
+}
+
+// database is the server's database, or why there is none.
+func (s *standalone) database() (*bootstrap.Database, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.deps == nil {
+		return nil, cmp.Or(s.why, "Winterflow is still opening this server's database.")
+	}
+	return s.deps.Database, "This server's database is not a file of its own, but the one in Postgres that DATABASE_URL names."
+}
+
+// open tries until the database is open or ctx is done, when it answers nil. The
+// reason is logged at once, when it changes and every hour: nothing else says
+// it, since there is no UI.
+func (s *standalone) open(ctx context.Context, try func() (*bootstrap.Deps, error), log *logger.Logger) *bootstrap.Deps {
+	var logged time.Time
+	for wait := databaseRetry; ; wait = min(wait*2, consoleRetryMax) {
+		deps, err := try()
+		if err == nil {
+			if !logged.IsZero() {
+				log.Info("The database is open now.")
+			}
+			s.mu.Lock()
+			s.deps = deps
+			s.mu.Unlock()
+			return deps
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		why := "The database can't be used, so there is no web UI and no history is recorded: " + sentence(err.Error())
+		if why != s.why || time.Since(logged) >= refusalEvery {
+			log.Error(why + " The apps, their ingress, backups and source updates go on. It is tried again by itself.")
+			logged = time.Now()
+		}
+		s.mu.Lock()
+		s.why = why
+		s.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(wait):
+		}
+	}
 }
 
 // closeDatabase leaves the database as one complete file, for who reads it

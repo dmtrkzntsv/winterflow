@@ -76,8 +76,14 @@ func answerCopyRequest(ctx context.Context, dataDir string, open func() (*bootst
 }
 
 func rehearsalCopy(ctx context.Context, d *bootstrap.Database) error {
+	if d.Damaged {
+		return errors.New("it is damaged, and a copy of it would be too")
+	}
 	path, err := filepath.EvalSymlinks(d.Path)
 	if err != nil {
+		return err
+	}
+	if err := localdb.Room(path); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, copyAtMost)

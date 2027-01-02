@@ -21,6 +21,9 @@ import (
 // another file is renamed to its name.
 var sides = []string{"-wal", "-shm", "-journal"}
 
+// link is a variable for the tests: not every filesystem has links.
+var link = os.Link
+
 // step is called after each file operation, for the tests: nil otherwise.
 var step func(name string)
 
@@ -113,22 +116,84 @@ func syncDir(dir string) error {
 	return nil
 }
 
-// setAside renames the database at from, with the files SQLite keeps beside
-// it, to another name in its folder. The database goes last, so after a crash
-// it is still there to do this with again: what then already is at to without
-// a database belongs to this one. A whole database there is replaced.
-func setAside(from, to string) error {
-	whole, err := exists(to)
-	if err != nil {
-		return err
+// moving is the file that names where the database at path is being set aside
+// to. Without it a -wal that is there already could be this database's, moved
+// before a crash, or what is left of one that somebody deleted.
+func moving(path string) string { return path + ".setting-aside" }
+
+// movedTo is the name in moving, "" when nothing is under way.
+func movedTo(path string) (string, error) {
+	raw, err := os.ReadFile(moving(path))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
 	}
-	if whole {
-		if err := removeSides(to); err != nil {
-			return err
+	if err != nil {
+		return "", err
+	}
+	name := string(raw)
+	if !strings.HasPrefix(name, filepath.Base(path)+".") || name != filepath.Base(name) {
+		return "", nil
+	}
+	return filepath.Join(filepath.Dir(path), name), nil
+}
+
+// free is name, or name-2 and so on when a database has it, or only a file that
+// SQLite keeps beside one: SQLite would take that for the next one's.
+func free(name string) (string, error) {
+	for n, try := 2, name; ; n++ {
+		found, err := files(try)
+		if err != nil || len(found) == 0 {
+			return try, err
 		}
-		if err := remove(to); err != nil {
-			return err
+		try = fmt.Sprintf("%s-%d", name, n)
+	}
+}
+
+// files lists the database at path and what SQLite keeps beside it, as far as
+// they are there.
+func files(path string) (out []File, err error) {
+	for _, suffix := range append([]string{""}, sides...) {
+		fi, err := os.Lstat(path + suffix)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
 		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, File{Path: path + suffix, Size: uint64(fi.Size())})
+	}
+	return out, nil
+}
+
+// setAside renames the database at from, with the files SQLite keeps beside
+// it, to another name in its folder, which it answers: to, or one like it when
+// that is taken. The database goes last, so after a crash it is still there to
+// do this with again, and goes where its other files already are.
+func setAside(from, to string) (string, error) {
+	begun, err := movedTo(from)
+	if err != nil {
+		return "", err
+	}
+	if begun != "" {
+		if whole, err := exists(begun); err != nil {
+			return "", err
+		} else if whole { // that one was finished
+			begun = ""
+		}
+	}
+	if begun != "" {
+		to = begun
+	} else {
+		if to, err = free(to); err != nil {
+			return "", err
+		}
+		if err := fsutil.WriteFileOwned(moving(from), []byte(filepath.Base(to)), 0o600, tempPrefix(from)+"-*.tmp"); err != nil {
+			return "", err
+		}
+		if err := syncDir(filepath.Dir(from)); err != nil {
+			return "", err
+		}
+		did("named " + filepath.Base(to))
 	}
 	for _, suffix := range append(append([]string{}, sides...), "") {
 		err := os.Rename(from+suffix, to+suffix)
@@ -136,18 +201,22 @@ func setAside(from, to string) error {
 			continue
 		}
 		if err != nil {
-			return err
+			return "", err
 		}
 		did("set aside " + filepath.Base(to) + suffix)
 	}
 	// Before anything takes the name: a power cut must not leave the new file
 	// beside the old one's -wal.
-	return syncDir(filepath.Dir(to))
+	if err := syncDir(filepath.Dir(to)); err != nil {
+		return "", err
+	}
+	return to, remove(moving(from))
 }
 
-// place renames a complete, synced file to path, where no database is.
+// place renames a complete, synced file to path. What is there is replaced in
+// one step; the files SQLite keeps beside it go first.
 func place(file, path string) error {
-	// Without a database they are nobody's.
+	// They would join the file that takes the name.
 	if err := removeSides(path); err != nil {
 		return err
 	}
@@ -211,6 +280,39 @@ func badWrite(err error) error {
 		return fmt.Errorf("the copy was not written correctly: %v", err)
 	}
 	return err
+}
+
+// Files lists the files of the database at path: itself and what SQLite keeps
+// beside it, nil without one.
+func Files(path string) ([]File, error) {
+	path, err := resolve(path)
+	if err != nil {
+		return nil, err
+	}
+	if has, err := exists(path); err != nil || !has {
+		return nil, err
+	}
+	return files(path)
+}
+
+// RemoveAdopted removes what the local UI's database of an older release at
+// from was renamed to, once it isn't needed any more.
+func RemoveAdopted(from string) error {
+	entries, err := os.ReadDir(filepath.Dir(from))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	made := regexp.MustCompile(`^` + regexp.QuoteMeta(filepath.Base(from)) + `\.adopted(-[0-9]+)?(-wal|-shm|-journal)?$`)
+	var errs []error
+	for _, e := range entries {
+		if made.MatchString(e.Name()) {
+			errs = append(errs, remove(filepath.Join(filepath.Dir(from), e.Name())))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // sizeOf is the size of a database with its -wal.
@@ -308,6 +410,32 @@ func removeTemps(path string) {
 	}
 }
 
+// InUse reports whether another program has the database at path open. A release
+// that took no lock of its own is noticed only by this. A damaged or missing
+// one is not in use as far as anybody can tell.
+func InUse(ctx context.Context, path string) (bool, error) {
+	path, err := resolve(path)
+	if err != nil {
+		return false, err
+	}
+	if fi, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) || err == nil && fi.Size() == 0 {
+		return false, nil // opening it would make one
+	} else if err != nil {
+		return false, err
+	}
+	conn, err := sqlite.Open(ctx, sqlite.Scheme+path, sqlite.Hardy, sqlite.Unchecked)
+	if err == nil {
+		err = conn.Close()
+	}
+	if sqlite.Corrupt(err) {
+		return false, nil
+	}
+	if sqlite.Locked(err) {
+		return true, nil
+	}
+	return false, err
+}
+
 // Remove removes the database at path and every file this package can make
 // beside it, and no other: copies, a prepared one, those set aside, the adopted
 // one and temporary files. It is for both the database and the one that was
@@ -328,7 +456,7 @@ func Remove(path string) error {
 	}
 	removeTemps(path)
 	// A prepared one first: it is what the next start would take.
-	for _, kind := range []string{`\.restore`, `\.copy-[0-9]+`, `\.before-connect`, `\.broken(-[0-9]+)?`, `\.adopted`, `\.rehearsal`, `\.copied`} {
+	for _, kind := range []string{`\.restore(-by-hand)?`, `\.replaced-[0-9]+`, `\.copy-[0-9]+`, `\.before-connect(-[0-9]+)?`, `\.broken(-[0-9]+)?`, `\.adopted(-[0-9]+)?`, `\.setting-aside`, `\.rehearsal`, `\.copied`} {
 		made := regexp.MustCompile(`^` + regexp.QuoteMeta(filepath.Base(path)) + kind + `(-wal|-shm|-journal)?$`)
 		for _, e := range entries {
 			if made.MatchString(e.Name()) {

@@ -70,11 +70,15 @@ func makeKeyCommand(p Program, envFile string) string {
 // can be typed. named and loaded are the settings file serve was told to take
 // and the one it found; given says that systemd loaded the unit's. Which one
 // that is, the process can't know: recovery-key then has to find it, as it does
-// for the units of the installers and of ship.
+// for the units of the installers and of ship. Where it would find another
+// server's, the command asks for the file.
 func recoveryCommand(p Program, named, loaded string, given bool) string {
 	file := named
 	if file == "" && !given && loaded == ownEnvFile {
 		file = loaded
+	}
+	if file == "" && findsAnotherServer(p) {
+		return makeKeyCommand(p, "SETTINGS_FILE")
 	}
 	if file == "" {
 		return makeKeyCommand(p, "")
@@ -97,4 +101,28 @@ func recoveryCommand(p Program, named, loaded string, given bool) string {
 		return "cd " + shellWord(here) + " && " + makeKeyCommand(p, filepath.Base(full))
 	}
 	return makeKeyCommand(p, full)
+}
+
+// findsAnotherServer reports whether the settings file recovery-key finds is
+// surely another server's: it can be read, and names another data folder than
+// this process has.
+func findsAnotherServer(p Program) bool {
+	here, err := os.Getwd()
+	if err != nil {
+		return false
+	}
+	for _, file := range recoveryEnvFiles(p) {
+		if _, err := os.Lstat(file); err != nil {
+			continue
+		}
+		s, err := findSettings(file)
+		if err != nil {
+			return false
+		}
+		s.useServiceFolder(p, here)
+		theirs, ok := fullPath(s.env["AGENT_DATA_DIR"], s.base)
+		mine, mineOK := fullPath(os.Getenv("AGENT_DATA_DIR"), here)
+		return ok && mineOK && theirs != "" && mine != "" && !samePath(theirs, mine)
+	}
+	return false
 }

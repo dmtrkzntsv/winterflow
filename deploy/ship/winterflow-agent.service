@@ -3,8 +3,8 @@
 # in its placeholders at install time. It works as the only unit of a
 # service or next to the api and hub in one (ship then names it S-agent):
 # its env example keeps its files in their own subdirectory of {{DATA_DIR}}.
-# Same unit as scripts/install-agent.sh writes, minus its per-host CPUQuota=
-# and MemoryMax=.
+# scripts/install-agent.sh writes the same unit under the name winterflow, with
+# per-host CPUQuota= and MemoryMax=.
 [Unit]
 Description=WinterFlow agent (hub client + orchestrator)
 Documentation=https://github.com/dmtrkzntsv/winterflow

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -21,6 +20,7 @@ import (
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/usecase/sharedvars"
 	"winterflow/internal/infra/bootstrap"
+	"winterflow/internal/infra/db/localdb"
 	"winterflow/internal/infra/recoverykeys"
 	"winterflow/internal/infra/transport/bus"
 	membus "winterflow/internal/infra/transport/mem/bus"
@@ -48,6 +48,7 @@ func newConsoleEnv(t *testing.T) *consoleEnv {
 	t.Helper()
 	t.Setenv("AGENT_DATA_DIR", t.TempDir())
 	t.Setenv("HUB_CERT_DIR", t.TempDir())
+	t.Setenv("DATABASE_URL", "")
 	cfg := config.NewServerConfig("connected")
 	if _, _, err := cert.EnsureAgentIdentity(cfg.GetHubCertDir(), ownServer); err != nil {
 		t.Fatal(err)
@@ -333,8 +334,7 @@ func TestConsoleCommandsSucceed(t *testing.T) {
 // somebody else, a server shows its apps under the new id. Nothing that opened
 // it before opens anything, not even in the process that still runs.
 func TestConsoleAfterAnotherEnrollment(t *testing.T) {
-	// The old process may have made the database again before it ended.
-	for name, removed := range map[string]bool{"database removed": true, "database still there": false} {
+	for name, removed := range map[string]bool{"by a new owner, without the database": true, "with its history": false} {
 		t.Run(name, func(t *testing.T) { testAnotherEnrollment(t, removed) })
 	}
 }
@@ -373,11 +373,6 @@ func testAnotherEnrollment(t *testing.T, removed bool) {
 	if err := recoverykeys.New(data, recoverykeys.Of(ownServer)).Clear(); err != nil {
 		t.Fatal(err)
 	}
-	if removed {
-		if err := bootstrap.RemoveConsoleDB(data); err != nil {
-			t.Fatal(err)
-		}
-	}
 	opensNothing := func(h http.Handler, when string) {
 		t.Helper()
 		if code, body := listed(t.Context(), h, e.session, ownServer); code != http.StatusUnauthorized {
@@ -400,8 +395,10 @@ func testAnotherEnrollment(t *testing.T, removed bool) {
 		t.Fatal(err)
 	}
 	e.stop()
-	if entries, err := filepath.Glob(filepath.Join(data, "console.sqlite*")); err != nil || removed == (len(entries) != 0) {
-		t.Errorf("the old process left %v (%v)", entries, err)
+	if removed { // --new-owner does that once the service is stopped
+		if err := localdb.Remove(e.cfg.DatabasePath()); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	next := startConsoleEnv(t, e.cfg, e.agent, otherServer)

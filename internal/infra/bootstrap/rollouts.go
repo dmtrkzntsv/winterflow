@@ -46,6 +46,8 @@ type coreOptions struct {
 	authServerIssuer string
 	// withoutCloudOwned is WithoutCloudOwned.
 	withoutCloudOwned bool
+	// onNewAccount runs every creation of an account (owner.making).
+	onNewAccount func(ctx context.Context, create func() error) error
 }
 
 // WithoutCloudOwned leaves out what belongs to Winterflow cloud on a server

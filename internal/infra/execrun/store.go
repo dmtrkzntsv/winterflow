@@ -14,6 +14,9 @@ import (
 	"winterflow/pkg/fsutil"
 )
 
+// Dir has the runs and their output, in the agent's data folder.
+const Dir = "exec"
+
 // Store keeps run records at {dataDir}/exec/<app-id>/<run-id>.json (0600,
 // replaced by rename), beside each run's output log.
 type Store struct {
@@ -22,7 +25,7 @@ type Store struct {
 
 // NewStore keeps records under dataDir/exec.
 func NewStore(dataDir string) *Store {
-	return &Store{dir: filepath.Join(dataDir, "exec")}
+	return &Store{dir: filepath.Join(dataDir, Dir)}
 }
 
 // Dir is app appID's folder, where its records and logs live. It does not

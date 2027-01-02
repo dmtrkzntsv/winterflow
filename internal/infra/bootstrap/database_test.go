@@ -1,0 +1,408 @@
+package bootstrap
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"winterflow/internal/domain/metrics"
+	"winterflow/internal/infra/db"
+	"winterflow/internal/infra/db/dbtest"
+	"winterflow/internal/infra/db/localdb"
+	metricrepo "winterflow/internal/infra/db/repository/metric"
+	"winterflow/internal/infra/db/sqlite"
+	"winterflow/internal/infra/serverstate"
+	membus "winterflow/internal/infra/transport/mem/bus"
+	"winterflow/pkg/config"
+)
+
+// sampleAt is when addSample's sample was taken.
+var sampleAt = time.Now().UTC().Truncate(time.Minute)
+
+func addSample(t *testing.T, conn *db.DB, serverID string) {
+	t.Helper()
+	r, err := metricrepo.New(conn.Tx, conn.Driver, dbtest.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.InsertSample(t.Context(), serverID, sampleAt, metrics.Values{"cpu": 1}, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func samples(t *testing.T, conn *db.DB, serverID string) (n int) {
+	t.Helper()
+	if err := conn.SQL.QueryRow(`SELECT count(*) FROM metric_samples WHERE server_id = ?`, serverID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// testStandalone has a standalone's settings, whose database is at path.
+func testStandalone(t *testing.T) (cfg *config.ServerConfig, path string) {
+	t.Helper()
+	path = filepath.Join(t.TempDir(), "elsewhere", "winterflow.sqlite")
+	t.Setenv("AGENT_DATA_DIR", t.TempDir())
+	t.Setenv("HUB_CERT_DIR", t.TempDir())
+	t.Setenv("DATABASE_URL", sqlite.Scheme+path)
+	return config.NewServerConfig("standalone"), path
+}
+
+func openStandalone(t *testing.T, cfg *config.ServerConfig) (*db.DB, *owner) {
+	t.Helper()
+	conn, o, err := openStandaloneDB(t.Context(), dbtest.Log, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Shutdown() })
+	return conn, o
+}
+
+func register(t *testing.T, o *owner) {
+	t.Helper()
+	o.users.OnNewAccount(o.making)
+	if _, err := o.users.BootstrapLocalAdmin(t.Context(), "Ann", "ann@example.com", "password-1"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func markOf(t *testing.T, cfg *config.ServerConfig) string {
+	t.Helper()
+	m, err := serverstate.ReadMark(cfg.GetHubCertDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m == nil {
+		return ""
+	}
+	return m.State
+}
+
+// seedHistory gives the only organization a server with an app, a run and a
+// sample.
+func seedHistory(t *testing.T, conn *db.DB, server, app string) {
+	t.Helper()
+	dbtest.Exec(t, conn, `INSERT INTO servers (server_id, organization_id, name, created_at) SELECT ?, organization_id, 'box', '2026-01-01 00:00:00' FROM organizations`, server)
+	dbtest.SeedApp(t, conn, app, server, "Blog")
+	addRun(t, conn, server, app)
+	addSample(t, conn, server)
+}
+
+func addRun(t *testing.T, conn *db.DB, server, app string) {
+	t.Helper()
+	dbtest.Exec(t, conn, `INSERT INTO command_runs VALUES (?, ?, 'run-00001', '', 'web', '["ls"]', 0, '', '', '[]', 'exited', 0, 1, 2, 60, 0, 0, 0, '', '', '')`, server, app)
+}
+
+func runs(t *testing.T, conn *db.DB, server string) (n int) {
+	t.Helper()
+	if err := conn.SQL.QueryRow(`SELECT count(*) FROM command_runs WHERE server_id = ?`, server).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// A server that was a standalone goes on with its database: the history is
+// there under the new id, and nobody of before can sign in.
+func TestConnectedUsesTheStandalonesFile(t *testing.T) {
+	cfg, path := testStandalone(t)
+	conn, o := openStandalone(t, cfg)
+	register(t, o)
+	old, app := dbtest.ID(1), dbtest.ID(21)
+	seedHistory(t, conn, old, app)
+	url := os.Getenv("DATABASE_URL")
+	if err := conn.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+
+	in, own := testConsole(t, dbtest.ID(2))
+	t.Setenv("DATABASE_URL", url)
+	deps, stop := startConsole(t, in)
+	if deps.Database.Path != path {
+		t.Errorf("opened %s, want %s", deps.Database.Path, path)
+	}
+	if _, err := os.Stat(own); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a second database was made: %v", err)
+	}
+	if got := onlyServer(t, deps).ID; got != in.ServerID {
+		t.Errorf("server %q, want %q", got, in.ServerID)
+	}
+	if samples(t, deps.Database.Conn, in.ServerID) != 1 || runs(t, deps.Database.Conn, in.ServerID) != 1 {
+		t.Error("the history is not the new server's")
+	}
+	if apps, err := deps.AppRepository.GetApps(t.Context(), in.ServerID); err != nil || len(apps) != 1 {
+		t.Errorf("apps %+v, %v; want the one", apps, err)
+	}
+	first := deps.Console.UserID
+	stop()
+	deps, _ = startConsole(t, in) // nothing is moved or joined twice
+	if deps.Console.UserID != first || samples(t, deps.Database.Conn, in.ServerID) != 1 {
+		t.Error("a second start changed something")
+	}
+}
+
+// A database in Postgres isn't a server's own: the local one is used.
+func TestConnectedWithPostgresURL(t *testing.T) {
+	in, path := testConsole(t, "srv-1")
+	t.Setenv("DATABASE_URL", "postgres://127.0.0.1:1/none")
+	deps, _ := startConsole(t, in)
+	if deps.Database.Path != path {
+		t.Errorf("opened %s, want %s", deps.Database.Path, path)
+	}
+}
+
+// Connected again, the server has another id and all its history. The sessions
+// of before end: it may be somebody else who connected it.
+func TestReenrollKeepsHistory(t *testing.T) {
+	in, _ := testConsole(t, dbtest.ID(1))
+	deps, stop := startConsole(t, in)
+	raw, err := deps.Authn.IssueSession(t.Context(), deps.Console.UserID, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, app := deps.Database.Conn, dbtest.ID(21)
+	dbtest.SeedApp(t, conn, app, in.ServerID, "Blog")
+	addRun(t, conn, in.ServerID, app)
+	addSample(t, conn, in.ServerID)
+	user := deps.Console.UserID
+	stop()
+
+	in.ServerID = dbtest.ID(2)
+	deps, _ = startConsole(t, in)
+	if got := onlyServer(t, deps).ID; got != in.ServerID {
+		t.Errorf("server %q, want %q", got, in.ServerID)
+	}
+	if samples(t, deps.Database.Conn, in.ServerID) != 1 || runs(t, deps.Database.Conn, in.ServerID) != 1 {
+		t.Error("the history is not the new server's")
+	}
+	if n, err := deps.UserService.CountUsers(t.Context()); n != 1 || err != nil || deps.Console.UserID != user {
+		t.Errorf("%d users, %v, user %s; want the one of before, %s", n, err, deps.Console.UserID, user)
+	}
+	if _, err := deps.Authn.Authenticate(t.Context(), raw); err == nil {
+		t.Error("a session of before still works")
+	}
+}
+
+// What an older release kept for the local UI becomes the server's database.
+func TestConsoleSqliteIsAdopted(t *testing.T) {
+	in, path := testConsole(t, "srv-1")
+	deps, stop := startConsole(t, in)
+	addSample(t, deps.Database.Conn, "srv-1")
+	stop()
+	old := filepath.Join(filepath.Dir(path), ConsoleDBFile)
+	if err := os.Rename(path, old); err != nil {
+		t.Fatal(err)
+	}
+	deps, _ = startConsole(t, in)
+	if deps.Database.Path != path || samples(t, deps.Database.Conn, "srv-1") != 1 {
+		t.Errorf("%s has no history", deps.Database.Path)
+	}
+	if _, err := os.Stat(old); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("%s is still there: %v", old, err)
+	}
+}
+
+func TestMarkedStandaloneWithoutDatabaseIsNotClaimable(t *testing.T) {
+	cfg, path := testStandalone(t)
+	conn, o := openStandalone(t, cfg)
+	if got := markOf(t, cfg); got != "" {
+		t.Errorf("mark %q before there is an account", got)
+	}
+	register(t, o)
+	if got := markOf(t, cfg); got != serverstate.Owned {
+		t.Errorf("mark %q, want owned", got)
+	}
+	if err := conn.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	conn, _ = openStandalone(t, cfg) // as it is, it opens
+	if err := conn.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	refused := func(when, want string) {
+		t.Helper()
+		conn, _, err := openStandaloneDB(t.Context(), dbtest.Log, cfg)
+		if err == nil {
+			_ = conn.Shutdown()
+			t.Errorf("%s: opened", when)
+		} else if !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v\nwant %q in it", when, err, want)
+		}
+	}
+	away := path + ".away"
+	if err := os.Rename(path, away); err != nil {
+		t.Fatal(err)
+	}
+	refused("without the file", path)
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a new database was made: %v", err)
+	}
+	// One that has no account is not it either.
+	empty, err := db.Open(dbtest.Log, sqlite.Scheme+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := empty.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	refused("without an account", path)
+	mark := filepath.Join(cfg.GetHubCertDir(), serverstate.MarkFile)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mark, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refused("with a mark that can't be read", mark)
+}
+
+// A server that had accounts before there was a mark gets one.
+func TestStartWithAccountsMarks(t *testing.T) {
+	cfg, _ := testStandalone(t)
+	conn, o := openStandalone(t, cfg)
+	if _, err := o.users.BootstrapLocalAdmin(t.Context(), "Ann", "ann@example.com", "password-1"); err != nil { // without making
+		t.Fatal(err)
+	}
+	if err := conn.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	openStandalone(t, cfg)
+	if got := markOf(t, cfg); got != serverstate.Owned {
+		t.Errorf("mark %q, want owned", got)
+	}
+}
+
+// Wherever the process ends while the first account is made, the server can be
+// registered on only while there is no account and the database is there.
+func TestDyingWhileClaiming(t *testing.T) {
+	create := func(t *testing.T, o *owner) {
+		if _, err := o.users.BootstrapLocalAdmin(t.Context(), "Ann", "ann@example.com", "password-1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, c := range map[string]struct {
+		die   func(t *testing.T, o *owner)
+		mark  string
+		users int
+	}{
+		"after the mark": {func(t *testing.T, o *owner) {
+			_ = o.making(t.Context(), func() error { panic("dead") })
+		}, serverstate.Claiming, 0},
+		"after the account": {func(t *testing.T, o *owner) {
+			_ = o.making(t.Context(), func() error { create(t, o); panic("dead") })
+		}, serverstate.Claiming, 1},
+		"after the session": {func(t *testing.T, o *owner) {
+			if err := o.making(t.Context(), func() error { create(t, o); return nil }); err != nil {
+				t.Fatal(err)
+			}
+			panic("dead")
+		}, serverstate.Owned, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, path := testStandalone(t)
+			conn, o := openStandalone(t, cfg)
+			func() {
+				defer func() { _ = recover() }()
+				c.die(t, o)
+			}()
+			if err := conn.Shutdown(); err != nil {
+				t.Fatal(err)
+			}
+			if got := markOf(t, cfg); got != c.mark {
+				t.Fatalf("mark %q, want %q", got, c.mark)
+			}
+			conn, o = openStandalone(t, cfg)
+			if n, err := o.users.CountUsers(t.Context()); n != c.users || err != nil {
+				t.Errorf("%d users, %v; want %d", n, err, c.users)
+			}
+			if err := conn.Shutdown(); err != nil {
+				t.Fatal(err)
+			}
+			if err := localdb.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if conn, _, err := openStandaloneDB(t.Context(), dbtest.Log, cfg); err == nil {
+				_ = conn.Shutdown()
+				t.Error("without the database: opened a new one")
+			}
+		})
+	}
+}
+
+// Without the mark there is no account.
+func TestUnwritableMarkRefusesTheRegistration(t *testing.T) {
+	cfg, _ := testStandalone(t)
+	_, o := openStandalone(t, cfg)
+	o.dir = filepath.Join(o.dir, "file")
+	if err := os.WriteFile(o.dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o.users.OnNewAccount(o.making)
+	if _, err := o.users.BootstrapLocalAdmin(t.Context(), "Ann", "ann@example.com", "password-1"); err == nil {
+		t.Error("registered without a mark")
+	}
+	if n, _ := o.users.CountUsers(t.Context()); n != 0 {
+		t.Errorf("%d users, want none", n)
+	}
+}
+
+func TestDailyCopy(t *testing.T) {
+	in, path := testConsole(t, "srv-1")
+	deps, stop := startConsole(t, in)
+	adopted := filepath.Join(filepath.Dir(path), ConsoleDBFile+".adopted")
+	for _, side := range []string{"", "-wal"} {
+		if err := os.WriteFile(adopted+side, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	c := &dailyCopy{db: deps.Database, adopted: adopted, now: func() time.Time { return now }}
+	copies := func(want int) {
+		t.Helper()
+		if got := localdb.Copies(path); len(got) != want {
+			t.Errorf("copies %v, want %d", got, want)
+		}
+	}
+	for range 2 { // the second one is too early
+		if err := c.run(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		copies(1)
+	}
+	if left, _ := filepath.Glob(adopted + "*"); len(left) != 0 {
+		t.Errorf("still there: %v", left)
+	}
+	now = now.Add(24 * time.Hour)
+	if err := c.run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	copies(2)
+	// One that fails is not tried again each hour.
+	now = now.Add(24 * time.Hour)
+	stop()
+	if err := c.run(t.Context()); err == nil {
+		t.Error("copied a closed database")
+	}
+	if err := c.run(t.Context()); err != nil {
+		t.Errorf("an hour later: %v", err)
+	}
+}
+
+// Both modes give the database away once, so that two starts never share it.
+func TestConsoleAfterFailureCanOpenAgain(t *testing.T) {
+	in, path := testConsole(t, "srv-1")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BootstrapConsole(context.Background(), membus.NewBus(in.Log), in); err == nil {
+		t.Fatal("opened a folder")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	startConsole(t, in)
+}

@@ -303,6 +303,7 @@ assert_not_contains "dry run, new program: no old name" "$(bash "$INSTALL_SH" --
 # reruns are further down.
 eval "$(awk '$0 == "# --- shared: web-port-names ---" {on=1} on {print} on && $0 == "# --- end shared ---" {on=0}' "$INSTALL_SH")"
 eval "$(awk '$0 == "# --- shared: env-file ---" {on=1} on {print} on && $0 == "# --- end shared ---" {on=0}' "$INSTALL_SH")"
+eval "$(awk '$0 == "# --- shared: server ---" {on=1} on {print} on && $0 == "# --- end shared ---" {on=0}' "$INSTALL_SH")"
 for fn in plain_number reconcile_encryption_key web_env_bare web_env_port rename_env_line reconcile_web_names render_first_run warn_kept_flags; do
     eval "$(sed -n "/^${fn}() {\$/,/^}\$/p" "$INSTALL_SH")"
 done
@@ -326,6 +327,8 @@ if declare -F web_env_value render_web_env rename_env_line reconcile_web_names r
         /^WEB_LISTEN_ADDR=/ { print l; print "API_LISTEN_ADDR=127.0.0.1" }' <<<"$new")"
     renamed "old names renamed in place, the rest kept" 0 "$old" "$new"
     renamed "a current file is unchanged" 0 "$new" "$new"
+    renamed "blanks before =" 0 $'API_PORT =0\nAPI_LISTEN_ADDR\t= ::1' $'WEB_PORT=0\nWEB_LISTEN_ADDR=::1'
+    renamed "a new name with a blank before =" 0 $'WEB_PORT =0\nAPI_PORT=9000' 'WEB_PORT=0'
     renamed "old program writes both" 1 "$old" "$both"
     renamed "old program over new names only adds the old" 1 "$new" "$both"
     renamed "new program drops the old" 0 "$both" "$new"
@@ -552,7 +555,7 @@ STUB
     # A downgrade writes the names both versions read before the binary is
     # replaced: a failed or interrupted run leaves no program without them.
     cp "$bin/install" "$web_tmp/install.stub"
-    sed -i "2i case \"\\\$*\" in */usr/local/bin/winterflow) cp '$envf' '$web_tmp/at-install.env' ;; esac" "$bin/install"
+    sed -i "2i case \"\\\$*\" in */usr/local/bin/.winterflow.*) cp '$envf' '$web_tmp/at-install.env' ;; esac" "$bin/install"
     printf 'WEB_PORT=9000\nWEB_LISTEN_ADDR=127.0.0.1\nENCRYPTION_KEY=abc\n' > "$envf"
     release old; real
     [ "$(grep -cE '^(WEB|API)_(PORT|LISTEN_ADDR)=' "$web_tmp/at-install.env")" = 4 ] \
@@ -561,6 +564,58 @@ STUB
     release new; real
     [ "$(grep -c '^API_PORT=' "$web_tmp/at-install.env")" = 1 ] \
         && pass "real: upgrade keeps the old name until the binary is replaced" || fail "real: upgrade keeps the old name until the binary is replaced" "$(cat "$web_tmp/at-install.env")"
+    cp "$web_tmp/install.stub" "$bin/install"
+
+    # The program is replaced in one step: when the new one can't be written
+    # whole, the old one is still there.
+    printf 'WEB_PORT=9000\nENCRYPTION_KEY=abc\n' > "$envf"
+    echo installed-before > "$root/usr/local/bin/winterflow"
+    sed -i '2i case "$*" in */usr/local/bin/*) f="${@: -1}"; echo half > "$f"; exit 1 ;; esac' "$bin/install"
+    release new; real
+    [ "$R_STATUS" -ne 0 ] && [ "$(ls -A "$root/usr/local/bin")" = winterflow ] && [ "$(cat "$root/usr/local/bin/winterflow")" = installed-before ] \
+        && pass "real: disk full, the program stays whole" || fail "real: disk full, the program stays whole" "status $R_STATUS: $(ls -A "$root/usr/local/bin") $R_OUT"
+    cp "$web_tmp/install.stub" "$bin/install"
+
+    # A rerun runs the service as the user it has.
+    unitf="$root/etc/systemd/system/winterflow.service"
+    me="$("$real_id" -un)"
+    real --user "$me"; real
+    assert_contains "real: a rerun keeps the service user" "$(cat "$unitf")" "User=${me}"
+    rm -f "$unitf"
+
+    # A server connected to Winterflow cloud is install-agent.sh's, under its
+    # old name or the new one. Nothing is written beside or over it.
+    tree() { (cd "$root" && find . -type f -exec sha256sum {} + -o -type l -printf '%p -> %l\n' | sort); }
+    refused_agent() {
+        local before; before="$(tree)"; rm -f "$web_tmp/calls"
+        real
+        [ "$R_STATUS" -eq 1 ] && [ "$(tree)" = "$before" ] && [ ! -e "$web_tmp/at-start.env" ] \
+            && pass "real: $1: refused, nothing changed" || fail "real: $1: refused, nothing changed" "status $R_STATUS: $R_OUT"
+        assert_contains "real: $1: names winterflow" "$R_OUT" "winterflow "
+        assert_contains "real: $1: names winterflow-agent" "$R_OUT" "winterflow-agent"
+        assert_contains "real: $1: names install-agent.sh" "$R_OUT" "install-agent.sh"
+    }
+    agentu="$root/etc/systemd/system/winterflow-agent.service"
+    printf '[Service]\nExecStart=%s/usr/local/bin/winterflow-agent\n' "$root" > "$agentu"
+    refused_agent "beside an agent's service"
+    real --yes --purge
+    [ "$R_STATUS" -eq 1 ] && [ -f "$envf" ] && pass "real: no purge beside an agent" || fail "real: no purge beside an agent" "status $R_STATUS: $R_OUT"
+    rm -f "$agentu"; echo program > "$root/usr/local/bin/winterflow-agent"
+    refused_agent "beside an agent's program"
+    rm -f "$root/usr/local/bin/winterflow-agent"
+    printf 'CLOUD_CONNECTED=true\nENCRYPTION_KEY=abc\n' > "$envf"
+    refused_agent "on a connected server"
+    printf 'ENCRYPTION_KEY=abc\nAGENT_DATA_DIR=%s/var/lib/winterflow/data\n' "$root" > "$envf"
+    mkdir -p "$root/var/lib/winterflow/data"; echo '{}' > "$root/var/lib/winterflow/data/hub.json"
+    refused_agent "on a server with a hub.json"
+    rm -f "$root/var/lib/winterflow/data/hub.json"
+
+    # Removing it with install.sh takes the agent's old name, a link, along,
+    # and with another root nothing is asked of this machine's systemd.
+    ln -sfn winterflow "$root/usr/local/bin/winterflow-agent"
+    : > "$web_tmp/calls"; real --yes --uninstall
+    [ "$R_STATUS" -eq 0 ] && [ -z "$(ls -A "$root/usr/local/bin")" ] && pass "real: --uninstall removes the link too" || fail "real: --uninstall removes the link too" "status $R_STATUS: $(ls -A "$root/usr/local/bin")"
+    assert_not_contains "real: --uninstall in another root leaves systemd alone" "$(cat "$web_tmp/calls")" "systemctl"
     cp "$web_tmp/install.stub" "$bin/install"
 
     # Operators keep their own settings in drop-ins of the unit. Which setting

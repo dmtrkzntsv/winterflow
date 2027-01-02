@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -24,8 +25,11 @@ import (
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/infra/bootstrap"
+	"winterflow/internal/infra/db/localdb"
 	"winterflow/internal/infra/db/sqlite"
 	"winterflow/internal/infra/recoverykeys"
+	"winterflow/internal/infra/serverstate"
+	"winterflow/internal/infra/transport/bus"
 	"winterflow/internal/infra/transport/grpc/proto"
 	"winterflow/pkg/config"
 	"winterflow/pkg/guard"
@@ -134,11 +138,10 @@ func TestConsoleFailureKeepsAgent(t *testing.T) {
 			if os.Geteuid() == 0 {
 				t.Skip("root writes anywhere")
 			}
-			data := filepath.Join(e.dir, "data")
-			if err := os.Chmod(data, 0o500); err != nil {
+			if err := os.Chmod(e.dir, 0o500); err != nil {
 				t.Fatal(err)
 			}
-			repair := func() { _ = os.Chmod(data, 0o755) }
+			repair := func() { _ = os.Chmod(e.dir, 0o755) }
 			t.Cleanup(repair)
 			return repair
 		}, "its database can't be used: "},
@@ -153,7 +156,7 @@ func TestConsoleFailureKeepsAgent(t *testing.T) {
 			return func() { _ = os.Remove(certs) }
 		}, "its certificate can't be used: "},
 		"failed migration": {nil, func(t *testing.T, e *consoleEnv) func() {
-			conn, err := sqlite.Open(context.Background(), sqlite.Scheme+e.console())
+			conn, err := sqlite.Open(context.Background(), sqlite.Scheme+e.database())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -161,8 +164,8 @@ func TestConsoleFailureKeepsAgent(t *testing.T) {
 			if _, err := conn.Exec(`CREATE TABLE users (x)`); err != nil {
 				t.Fatal(err)
 			}
-			return func() { _ = os.Remove(e.console()) } // as the problem says
-		}, "remove console.sqlite from the agent's data folder"},
+			return func() { _ = localdb.Remove(e.database()) }
+		}, "its database can't be used: "},
 		"no server id":    {map[string]string{"AGENT_ID": ""}, nil, "this server's id is missing"},
 		"no such address": {map[string]string{"WEB_LISTEN_ADDR": "secret.invalid"}, nil, "the address in WEB_LISTEN_ADDR"},
 	} {
@@ -219,7 +222,7 @@ func TestNoServerID(t *testing.T) {
 			if got, err := os.ReadFile(file); string(got) != old || old == "" && !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("agent-id = %q, %v; want %q", got, err, old)
 			}
-			if _, err := os.Stat(e.console()); !errors.Is(err, fs.ErrNotExist) {
+			if _, err := os.Stat(e.database()); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("a database was made: %v", err)
 			}
 		})
@@ -637,5 +640,126 @@ func TestConsoleUnreadableVariables(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode < 400 || resp.StatusCode == http.StatusUnauthorized || !strings.Contains(string(body), "failed to read the shared variables") {
 		t.Errorf("answer = %d %s", resp.StatusCode, body)
+	}
+}
+
+// sample has the agent report one minute, and answers whether the database has
+// one.
+func (e *consoleEnv) sample() bool {
+	e.t.Helper()
+	a := e.current()
+	if a == nil {
+		return false
+	}
+	payload := fmt.Sprintf(`{"ts":%d,"server":{"cpu":1,"mem_used":1,"mem_total":2}}`, time.Now().Unix())
+	if err := e.ui.event(bus.EventServerMetrics, []byte(payload)); err != nil {
+		e.t.Fatal(err)
+	}
+	var n int
+	if err := a.deps.Database.Conn.SQL.QueryRow(`SELECT count(*) FROM metric_samples`).Scan(&n); err != nil {
+		e.t.Fatal(err)
+	}
+	return n > 0
+}
+
+// The history is recorded whatever keeps people from the local UI, and that
+// trouble is tried again without opening the database anew.
+func TestRecordsWithoutTheUI(t *testing.T) {
+	t.Run("TestBusyPortStillRecords", func(t *testing.T) {
+		e := newConsoleEnv(t, map[string]string{"WEB_TLS": "off"})
+		l, err := net.Listen("tcp", "127.0.0.1:"+e.port)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		e.recordsUntil("is already taken", func() { l.Close() })
+	})
+	t.Run("TestBrokenCertificateStillRecords", func(t *testing.T) {
+		e := newConsoleEnv(t, nil)
+		certs := filepath.Join(e.dir, "certs")
+		e.waitFor("a file in place of the folder", func() bool {
+			_ = os.RemoveAll(certs)
+			return os.WriteFile(certs, []byte("a file"), 0o600) == nil
+		})
+		e.recordsUntil("its certificate can't be used", func() { _ = os.Remove(certs) })
+	})
+	t.Run("port 0", func(t *testing.T) {
+		e := newConsoleEnv(t, map[string]string{"WEB_PORT": "0"})
+		before := listeners(t)
+		e.start()
+		e.waitFor("a sample in the database", e.sample)
+		if got := listeners(t); got != before || e.info().Enabled || e.problem("console.running") != "" {
+			t.Errorf("%d listening sockets, were %d; %+v; %q", got, before, e.info(), e.problem("console.running"))
+		}
+	})
+}
+
+func (e *consoleEnv) recordsUntil(problem string, repair func()) {
+	e.t.Helper()
+	e.start()
+	e.waitFor("the problem", func() bool { return strings.Contains(e.problem("console.running"), problem) })
+	e.waitFor("a sample in the database", e.sample)
+	a := e.current()
+	repair()
+	e.waitFor("the local UI", func() bool { return e.info().Enabled })
+	if e.current() != a {
+		e.t.Error("the database was opened again")
+	}
+}
+
+// What breaks while the port is taken is noticed and made anew all the same.
+func TestPanicWithoutTheUI(t *testing.T) {
+	e := newConsoleEnv(t, map[string]string{"WEB_PORT": "0"})
+	e.start()
+	e.waitFor("the database", func() bool { return e.current() != nil })
+	first := e.current()
+	guard.Go(first.ctx, func() { panic("bug") })
+	e.waitFor("a new one", func() bool { a := e.current(); return a != nil && a != first && e.sample() })
+}
+
+// Another program gets a copy of the open database, or why there is none.
+func TestCopyOnRequest(t *testing.T) {
+	old := copyLook
+	copyLook = 5 * time.Millisecond
+	t.Cleanup(func() { copyLook = old })
+	e := newConsoleEnv(t, map[string]string{"WEB_TLS": "off"})
+	// No database can be made while there is a folder in its place.
+	if err := os.Mkdir(e.database(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data := filepath.Join(e.dir, "data")
+	done := make(chan struct{})
+	ctx, stop := context.WithCancel(e.ctx)
+	t.Cleanup(func() { stop(); <-done })
+	go func() {
+		defer close(done)
+		answerCopyRequests(ctx, data, e.ui.database, e.ui.log)
+	}()
+	request, answer, copied := filepath.Join(data, serverstate.CopyRequestFile), filepath.Join(data, serverstate.CopyAnswerFile), e.database()+serverstate.RehearsalSuffix
+	ask := func() {
+		t.Helper()
+		write(t, request, "")
+		e.waitFor("the answer", func() bool { _, err := os.Lstat(request); return errors.Is(err, fs.ErrNotExist) })
+	}
+	e.start()
+	e.waitFor("the problem", func() bool { return e.problem("console.running") != "" })
+	ask()
+	raw, err := os.ReadFile(answer)
+	if err != nil || strings.TrimSpace(string(raw)) != e.problem("console.running") {
+		t.Errorf("answer %q, %v; want the problem", raw, err)
+	}
+	if _, err := os.Lstat(copied); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("there is a copy: %v", err)
+	}
+	if err := os.Remove(e.database()); err != nil {
+		t.Fatal(err)
+	}
+	e.waitFor("the local UI", func() bool { return e.info().Enabled })
+	ask()
+	if _, err := os.Lstat(answer); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the earlier answer is still there: %v", err)
+	}
+	if recorded(t, copied, "servers") != 1 {
+		t.Error("the copy lacks the server")
 	}
 }

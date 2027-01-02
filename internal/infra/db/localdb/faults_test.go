@@ -315,3 +315,48 @@ func TestCancelledWhileAskingAboutACopy(t *testing.T) {
 		t.Errorf("error %v", err)
 	}
 }
+
+// The process ended between the two renames of an adoption, and a copy from
+// before it has data. The history is in the old database, not in that copy.
+func TestInterruptedAdoptionGoesOn(t *testing.T) {
+	dir := t.TempDir()
+	path, from := places(dir)
+	populated(t, from, "x")
+	makeDB(t, path, false, nil)
+	makeDB(t, path+".copy-1", false, func(c *sql.DB) { seed(t, c, "local", "before") })
+	names, states := crashPoints(t, dir, func() { openedWith(t, path, connected(from), "x") })
+	for i, files := range states {
+		dir := t.TempDir()
+		plant(t, dir, files)
+		path, from := places(dir)
+		t.Log(names[i])
+		openedWith(t, path, connected(from), "x")
+		noFile(t, from)
+	}
+}
+
+// Once adopted the copies are its own: a database lost later comes back from
+// them, whatever an older release left since.
+func TestLostAfterAnAdoption(t *testing.T) {
+	path, from := places(t.TempDir())
+	populated(t, path+".copy-1", "x")
+	makeDB(t, path+".before-connect", false, nil)
+	populated(t, from, "y")
+	openedWith(t, path, connected(from), "x")
+}
+
+func TestUnreadableCopiesSayWhatToDo(t *testing.T) {
+	const wayOut = "If this stays, move that copy to another folder and it starts without it."
+	path := filepath.Join(t.TempDir(), "winterflow.sqlite")
+	ok(t, os.Symlink("gone", path+".copy-1"))
+	_, err := Open(context.Background(), path, connected(""))
+	_, rerr := Restore(context.Background(), path, nil, nil)
+	populated(t, path, "x")
+	truncate(t, path)
+	_, derr := Open(context.Background(), path, connected(""))
+	for _, err := range []error{err, rerr, derr} {
+		if err == nil || errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrNoCopy) || !strings.Contains(err.Error(), wayOut) || !strings.Contains(err.Error(), ".copy-1") {
+			t.Errorf("error %v", err)
+		}
+	}
+}

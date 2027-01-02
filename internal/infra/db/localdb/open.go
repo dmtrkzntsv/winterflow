@@ -77,8 +77,12 @@ func missingError(path string, copied bool) error {
 }
 
 func copiesText(path string) string {
+	all, err := copies(path)
+	if err != nil {
+		return " Its copies can't be read."
+	}
 	var names []string
-	for _, c := range Copies(path) {
+	for _, c := range all {
 		names = append(names, c.Path)
 	}
 	if len(names) == 0 {
@@ -119,7 +123,7 @@ func Open(ctx context.Context, path string, o Options) (*db.DB, error) {
 	if err != nil {
 		// Then only a database that is there is known not to be a new one.
 		if fi, serr := os.Stat(path); serr != nil || fi.Size() == 0 {
-			return nil, errors.Join(fmt.Errorf("the copies of the database %s can't be looked at: %w", path, err), serr)
+			return nil, cantRead(err)
 		}
 	}
 	conn, err := open(ctx, path, o, err != nil || len(all) > 0)
@@ -256,7 +260,9 @@ func create(path string) error {
 func copiedMark(path string) string { return path + ".copied" }
 
 // copiedFor is how long the mark counts: a release that doesn't know it may
-// have run in between.
+// have run in between. That is also its limit: when an update failed, an older
+// release then wrote to the database, and the fixed update comes the same day,
+// the copy lacks what was written since.
 const copiedFor = 24 * time.Hour
 
 // copyBeforeMigrating makes a copy when migrations are pending. Without one they

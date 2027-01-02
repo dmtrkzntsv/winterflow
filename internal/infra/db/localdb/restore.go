@@ -68,12 +68,18 @@ func Restore(ctx context.Context, path string, accept func(*sql.DB) error, clean
 		return c, finish(path)
 	}
 	if lookErr != nil {
-		return CopyInfo{}, fmt.Errorf("the copies can't be read: %w", lookErr)
+		return CopyInfo{}, cantRead(lookErr)
 	}
 	if len(why) == 0 {
 		return CopyInfo{}, ErrNoCopy
 	}
 	return CopyInfo{}, fmt.Errorf("%w: %w", ErrNoCopy, errors.Join(why...))
+}
+
+// cantRead is why nothing is decided without a copy. The cause is only text: a
+// link that leads nowhere must not read as a database that isn't there.
+func cantRead(err error) error {
+	return fmt.Errorf("The copies of the database can't be read: %v. If this stays, move that copy to another folder and it starts without it.", err)
 }
 
 func prepared(path string) string { return path + ".restore" }

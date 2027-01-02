@@ -103,6 +103,7 @@ func adopt(ctx context.Context, path string, o Options, copied bool) error {
 		return err
 	}
 	var old contents
+	goingOn := false
 	pathInfo, err := os.Stat(path)
 	has := err == nil
 	switch {
@@ -122,7 +123,12 @@ func adopt(ctx context.Context, path string, o Options, copied bool) error {
 	case !errors.Is(err, os.ErrNotExist):
 		return err
 	case copied:
-		return missingError(path, true)
+		if goingOn, err = interrupted(ctx, path, from, o.ServerID); err != nil {
+			return err
+		}
+		if !goingOn {
+			return missingError(path, true)
+		}
 	}
 
 	// It is in the way of nothing, so the next start may try again.
@@ -209,9 +215,9 @@ func adopt(ctx context.Context, path string, o Options, copied bool) error {
 	}
 	if has {
 		err = setAside(path, path+".before-connect")
-		if err == nil {
-			err = removeEmptyCopies(ctx, path)
-		}
+	}
+	if err == nil && (has || goingOn) {
+		err = removeEmptyCopies(ctx, path)
 	}
 	if err == nil {
 		err = place(file, path)
@@ -222,6 +228,40 @@ func adopt(ctx context.Context, path string, o Options, copied bool) error {
 	}
 	o.Log.Info("The local UI's database was taken over.", "from", from, "to", path)
 	return leftOver()
+}
+
+// interrupted reports whether the database at path, which is missing, was set
+// aside by an adoption that did not get to its end: the history is then in
+// from, whatever the copies hold. One that has this server's account was made
+// after an adoption, so the database was lost later and is to be restored.
+func interrupted(ctx context.Context, path, from, serverID string) (bool, error) {
+	if aside, err := exists(path + ".before-connect"); err != nil || !aside {
+		return false, err
+	}
+	found, err := look(ctx, from, path)
+	if sqlite.Corrupt(err) {
+		return false, nil
+	}
+	if err != nil || found.empty() {
+		return false, err
+	}
+	all, err := copies(path)
+	if err != nil {
+		return false, err
+	}
+	for _, c := range all {
+		has, err := look(ctx, c.Path, path)
+		if sqlite.Corrupt(err) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if slices.ContainsFunc(has.servers, func(id string) bool { return id == serverID || slices.Contains(found.servers, id) }) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // removeEmptyCopies removes the copies of a database without data, which would be

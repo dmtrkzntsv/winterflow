@@ -3,8 +3,10 @@
 -- repository/identity; its tests say which one a new column needs.
 
 -- name: LockServerForRekey :one
--- Nobody can add rows to the server until the transaction ends: they would
--- be deleted with the old row (SQLite has one writer anyway).
+-- Until the transaction ends nobody can add rows that would be deleted with
+-- the old one. It only blocks tables with a foreign key to servers: a row that
+-- is added to another one meanwhile keeps the old id (SQLite has one writer
+-- anyway).
 SELECT server_id FROM servers WHERE server_id = sqlc.arg(server_id)
 FOR UPDATE;
 

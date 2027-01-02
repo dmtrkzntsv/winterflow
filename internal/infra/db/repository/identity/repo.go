@@ -29,6 +29,14 @@ var (
 // step is one statement of a move.
 type step func(ctx context.Context, from, to string) error
 
+// namedStep is a step with what its error says it was doing.
+type namedStep struct {
+	name string
+	do   step
+}
+
+const recoveryAccount = "user_connected_accounts.external_id"
+
 // rekey is one kind of move. The row itself is copied first and deleted last:
 // the foreign keys want the new one before anything names it, and would delete
 // whatever still names the old one.
@@ -39,7 +47,7 @@ type rekey struct {
 	// compares it with the schema.
 	columns map[string]step
 	// rest is for what the names of the columns don't tell.
-	rest    []step
+	rest    []namedStep
 	dropRow step
 }
 
@@ -71,6 +79,10 @@ func New(tx *backend.TxManager, driver string) (*Repo, error) {
 // transaction. Its registrations, enrollments and certificates are the old
 // id's and go, and so does everybody's sign-in: every access token, and the
 // OAuth grants and codes that new ones are made from.
+//
+// It must run before the server's traffic starts: a row that is written under
+// the old id meanwhile, in a table without a foreign key to servers, stays
+// behind.
 //
 // Known limit: template_instances.request_hash was made with the old id and
 // can't be made again, so a create that is sent once more with its key is
@@ -118,8 +130,8 @@ func (r *Repo) move(ctx context.Context, lock func(context.Context, backend.DBTX
 			}
 		}
 		for _, s := range p.rest {
-			if err := s(ctx, from, to); err != nil {
-				return err
+			if err := s.do(ctx, from, to); err != nil {
+				return fmt.Errorf("%s: %w", s.name, err)
 			}
 		}
 		if err := p.dropRow(ctx, from, to); err != nil {

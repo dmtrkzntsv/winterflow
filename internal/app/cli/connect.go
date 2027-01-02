@@ -366,6 +366,11 @@ func (s *settings) prepare(cmd *enroll.Command, stderr io.Writer) (release func(
 			if err := s.checkOwnDatabase(cmd.Database); err != nil {
 				return release, err
 			}
+		} else if other := otherDatabase(cmd.Database, cmd.DataDir, s.base); other != "" {
+			if fi, err := os.Stat(cmd.Database); err != nil || fi.Size() == 0 {
+				return release, fmt.Errorf("DATABASE_URL in %s names %s, which isn't there, but there is %s. So --new-owner can't tell which history is this server's. Nothing was changed. Correct that line, then run this again.", s.path, cmd.Database, other)
+			}
+			fmt.Fprintf(stderr, "--new-owner removes the history in %s, which %s names. %s stays: if that is this server's too, remove it yourself.\n", cmd.Database, s.path, other)
 		}
 	}
 	// A code can be claimed only once, so find out now.
@@ -385,6 +390,20 @@ func (s *settings) prepare(cmd *enroll.Command, stderr io.Writer) (release func(
 		return release, err
 	}
 	return held, nil
+}
+
+// otherDatabase is a database with the default name in one of the folders, when
+// that isn't the file at path; "" for none. It may be what the settings named
+// before somebody changed them or they were cut.
+func otherDatabase(path string, folders ...string) string {
+	named, _ := os.Stat(path)
+	for _, dir := range folders {
+		other := filepath.Join(dir, config.DatabaseFile)
+		if fi, err := os.Stat(other); err == nil && fi.Mode().IsRegular() && fi.Size() > 0 && !samePath(path, other) && !(named != nil && os.SameFile(named, fi)) {
+			return other
+		}
+	}
+	return ""
 }
 
 // checkOwnDatabase refuses to remove the file with the default name when it is a

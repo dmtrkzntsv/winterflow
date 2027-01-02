@@ -127,7 +127,7 @@ func TestConnectedUsesTheStandalonesFile(t *testing.T) {
 
 	in, own := testConsole(t, dbtest.ID(2))
 	t.Setenv("DATABASE_URL", url)
-	var log bytes.Buffer
+	var log syncBuffer // the core's goroutines write to it until they end
 	in.Log = &logger.Logger{Logger: slog.New(slog.NewTextHandler(&log, nil))}
 	deps, stop := startConsole(t, in)
 	if deps.Database.Path != path {

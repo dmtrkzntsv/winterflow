@@ -429,7 +429,7 @@ func TestRestoreThatWasDecided(t *testing.T) {
 	_, path := standaloneWithCopies(t)
 	write(t, path+"-wal", "x")
 	// Something is in the way of what is renamed first.
-	inTheWay := path + ".replaced-9000000000-wal"
+	inTheWay := path + ".setting-aside"
 	write(t, inTheWay+"/x", "x")
 	code, stdout, stderr := restoreDB(Winterflow, "--yes")
 	if code != 1 || !strings.Contains(stderr, "running this again, finishes it") || isFrom(t, path+".restore-by-hand") != ".copy-1" {
@@ -470,5 +470,57 @@ func TestRestoreStopsRollouts(t *testing.T) {
 	}
 	if got := dbtest.QueryString(t, d, `SELECT lease_owner || current_app_id || (finished_at IS NULL) FROM rollouts WHERE id = 'running'`); got != "0" {
 		t.Errorf("the stopped one: %s", got)
+	}
+}
+
+// A killed service leaves a -wal. Who deletes only the database that was set
+// aside must not get that -wal into the next one.
+func TestRestoreAfterOnlyTheDatabaseWasDeleted(t *testing.T) {
+	_, path := standaloneWithCopies(t)
+	d, err := db.Open(dbtest.Log, sqlite.Scheme+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbtest.Exec(t, d, `UPDATE organizations SET name = 'killed'`)
+	killed := map[string][]byte{}
+	for _, side := range []string{"", "-wal"} {
+		if killed[side], err = os.ReadFile(path + side); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	for side, raw := range killed {
+		write(t, path+side, string(raw))
+	}
+	restored := func() string {
+		code, stdout, stderr := restoreDB(Winterflow, "--yes")
+		if code != 0 {
+			t.Fatalf("exit code %d: %s%s", code, stdout, stderr)
+		}
+		return stdout
+	}
+	if out := restored(); !strings.Contains(out, path+".replaced-<time>-wal (") {
+		t.Errorf("the -wal is not listed:\n%s", out)
+	}
+	wal, _ := filepath.Glob(path + ".replaced-*-wal")
+	if len(wal) != 1 {
+		t.Fatalf("set aside: %v", wal)
+	}
+	first := strings.TrimSuffix(wal[0], "-wal")
+	if got := isFrom(t, first); got != "killed" {
+		t.Errorf("the first one reads %q", got)
+	}
+	if err := os.Remove(first); err != nil {
+		t.Fatal(err)
+	}
+	execDB(t, path, `UPDATE organizations SET name = 'second'`)
+	if out := restored(); !strings.Contains(out, wal[0]+" (") {
+		t.Errorf("the leftover is not listed:\n%s", out)
+	}
+	all, _ := filepath.Glob(path + ".replaced-*[0-9]")
+	if len(all) != 1 || all[0] == first || isFrom(t, all[0]) != "second" {
+		t.Errorf("set aside: %v", all)
 	}
 }

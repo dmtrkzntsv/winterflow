@@ -201,6 +201,13 @@ func Finish(path string) (bool, error) {
 // finish is Finish of a resolved path. What is there is damaged, or its owner
 // gave it up, and may already have lost its -wal.
 func finish(path string) (done bool, err error) {
+	if has, err := exists(path); err != nil {
+		return false, err
+	} else if !has { // whatever was set aside is whole
+		if err := remove(moving(path)); err != nil {
+			return false, err
+		}
+	}
 	for _, k := range []kind{automatic, byHand} {
 		if ready, err := exists(path + k.ready); err != nil {
 			return done, err
@@ -222,13 +229,14 @@ func finish(path string) (done bool, err error) {
 	return done, nil
 }
 
-// File is a file with its size, which has what SQLite keeps beside it.
+// File is a file with its size.
 type File struct {
 	Path string
 	Size uint64
 }
 
-// SetAside lists the databases that were set aside from path.
+// SetAside lists the files of the databases that were set aside from path, also
+// those whose database is gone.
 func SetAside(path string) ([]File, error) {
 	path, err := resolve(path)
 	if err != nil {
@@ -244,15 +252,11 @@ func SetAside(path string) ([]File, error) {
 			return nil, err
 		}
 		for _, at := range times {
-			name := asideName(path, k, at)
-			size, err := sizeOf(name)
-			if errors.Is(err, fs.ErrNotExist) {
-				continue // only a part was renamed
-			}
+			found, err := files(asideName(path, k, at))
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, File{Path: name, Size: size})
+			out = append(out, found...)
 		}
 	}
 	return out, nil
@@ -268,17 +272,10 @@ func setAsideAs(path string, k kind) (string, error) {
 	// Never below an earlier one: a clock may have been wrong.
 	at := time.Now().Unix()
 	if len(found) > 0 {
-		newest := found[0]
-		at = max(at, newest+1)
-		// A crash left this one without its database, which is the one at path.
-		if whole, err := exists(asideName(path, k, newest)); err != nil {
-			return "", err
-		} else if !whole {
-			at = newest
-		}
+		at = max(at, found[0]+1)
 	}
-	to := asideName(path, k, at)
-	if err := setAside(path, to); err != nil {
+	to, err := setAside(path, asideName(path, k, at))
+	if err != nil {
 		return "", err
 	}
 	if k.keep == 0 {
@@ -287,8 +284,17 @@ func setAsideAs(path string, k kind) (string, error) {
 	if found, err = asideAt(path, k); err != nil {
 		return "", err
 	}
-	for _, old := range found[min(k.keep, len(found)):] {
+	kept := 0
+	for _, old := range found {
 		name := asideName(path, k, old)
+		if whole, err := exists(name); err != nil {
+			return "", err
+		} else if !whole { // somebody else's leftover
+			continue
+		}
+		if kept++; kept <= k.keep {
+			continue
+		}
 		if err := errors.Join(removeSides(name), remove(name)); err != nil {
 			return "", err
 		}
@@ -301,7 +307,7 @@ func asideName(path string, k kind, at int64) string {
 }
 
 // asideAt lists the times of the databases set aside, newest first, also of one
-// of which only a part was renamed.
+// of which only a -wal is left.
 func asideAt(path string, k kind) ([]int64, error) {
 	entries, err := os.ReadDir(filepath.Dir(path))
 	if err != nil {

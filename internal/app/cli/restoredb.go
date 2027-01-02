@@ -235,8 +235,11 @@ changed since is the old one again, and somebody who was removed since can sign
 in again. API tokens and connected apps are gone. An upgrade of apps or a reload
 of variables that was under way then is stopped.
 `)
-	if size, err := localdb.Size(path); err == nil {
-		aside = append(slices.Clone(aside), localdb.File{Path: path + ".replaced-<time>", Size: size})
+	if now, err := localdb.Files(path); err == nil && len(now) > 0 {
+		aside = slices.Clone(aside)
+		for _, f := range now {
+			aside = append(aside, localdb.File{Path: now[0].Path + ".replaced-<time>" + strings.TrimPrefix(f.Path, now[0].Path), Size: f.Size})
+		}
 		fmt.Fprint(w, "\nThe database that is there now is kept. ")
 	}
 	if len(aside) == 0 {
@@ -249,7 +252,7 @@ of variables that was under way then is stopped.
 		fmt.Fprintf(w, "  %s (%s)\n", f.Path, megabytes(f.Size))
 	}
 	if len(aside) > 1 {
-		fmt.Fprintf(w, "They take %s together. Delete those you don't need.\n", megabytes(all))
+		fmt.Fprintf(w, "They take %s together. Delete those you don't need,\na database always together with its -wal, -shm and -journal.\n", megabytes(all))
 	}
 }
 

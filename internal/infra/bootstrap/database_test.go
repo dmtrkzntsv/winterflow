@@ -353,9 +353,9 @@ func TestUnwritableMarkRefusesTheRegistration(t *testing.T) {
 func TestDailyCopy(t *testing.T) {
 	in, path := testConsole(t, "srv-1")
 	deps, stop := startConsole(t, in)
-	adopted := filepath.Join(filepath.Dir(path), ConsoleDBFile+".adopted")
-	for _, side := range []string{"", "-wal"} {
-		if err := os.WriteFile(adopted+side, nil, 0o600); err != nil {
+	adopted := filepath.Join(filepath.Dir(path), ConsoleDBFile)
+	for _, name := range []string{".adopted", ".adopted-wal", ".adopted-2", ".adopted-2-wal"} {
+		if err := os.WriteFile(adopted+name, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -373,7 +373,7 @@ func TestDailyCopy(t *testing.T) {
 		}
 		copies(1)
 	}
-	if left, _ := filepath.Glob(adopted + "*"); len(left) != 0 {
+	if left, _ := filepath.Glob(adopted + ".adopted*"); len(left) != 0 {
 		t.Errorf("still there: %v", left)
 	}
 	now = now.Add(24 * time.Hour)

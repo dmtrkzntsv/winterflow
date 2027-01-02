@@ -38,7 +38,8 @@ The command shows when the copy was made and who has an account in it, and asks.
   damaged, the command says why and offers the one before.
 - The database that was there is kept beside it, with `.replaced-` and the time
   in its name. Only `--new-owner` deletes these. The command lists them and the
-  room they take, so delete those you don't need.
+  room they take, so delete those you don't need. SQLite may keep a `-wal`, a
+  `-shm` and a `-journal` file beside a database: delete them together with it.
 - What was changed after the copy was made is missing. Check the members, and
   change your password if you changed it since.
 - Everybody has to sign in again. API tokens, connected apps and links for

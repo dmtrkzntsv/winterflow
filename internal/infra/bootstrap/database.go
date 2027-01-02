@@ -170,14 +170,14 @@ const (
 // startDailyCopy copies the database once a day. It has an hourly loop of its
 // own, so that the other jobs don't wait for it.
 func startDailyCopy(ctx context.Context, cfg *config.ServerConfig, d *Database, log *logger.Logger) {
-	c := &dailyCopy{db: d, adopted: filepath.Join(cfg.GetAgentDataDir(), ConsoleDBFile+".adopted"), now: time.Now}
+	c := &dailyCopy{db: d, adopted: filepath.Join(cfg.GetAgentDataDir(), ConsoleDBFile), now: time.Now}
 	startHourlyMaintenance(ctx, log, hourlyJob{name: "database copy", run: c.run, atMost: copyTimeout})
 }
 
 type dailyCopy struct {
 	db *Database
-	// adopted is what an older release's database was renamed to. The first
-	// copy takes its place.
+	// adopted is the database of an older release that was taken over and
+	// renamed. The first copy takes its place.
 	adopted string
 	now     func() time.Time
 	failed  time.Time
@@ -196,11 +196,5 @@ func (c *dailyCopy) run(ctx context.Context) error {
 		}
 		return err
 	}
-	var errs []error
-	for _, side := range []string{"-wal", "-shm", "-journal", ""} {
-		if err := os.Remove(c.adopted + side); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
+	return localdb.RemoveAdopted(c.adopted)
 }

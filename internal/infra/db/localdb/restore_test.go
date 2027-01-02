@@ -379,7 +379,7 @@ func TestFinish(t *testing.T) {
 func TestRemoveLeavesNothing(t *testing.T) {
 	dir := t.TempDir()
 	path := withCopies(t, dir)
-	for _, name := range []string{"", ".copy-1", ".copy-2", ".restore", ".restore-by-hand", ".replaced-17", ".before-connect", ".broken", ".broken-17", ".broken-18", ".adopted", ".rehearsal", ".copied"} {
+	for _, name := range []string{"", ".copy-1", ".copy-2", ".restore", ".restore-by-hand", ".replaced-17", ".before-connect", ".before-connect-2", ".broken", ".broken-17", ".broken-18", ".adopted", ".adopted-2", ".setting-aside", ".rehearsal", ".copied"} {
 		for _, side := range []string{"", "-wal", "-shm", "-journal"} {
 			ok(t, os.WriteFile(path+name+side, []byte("x"), 0o600))
 		}
@@ -512,4 +512,89 @@ func TestEveryCredentialTableIsKnown(t *testing.T) {
 	if seen < 12 {
 		t.Errorf("only %d tables were looked at", seen)
 	}
+}
+
+// Somebody deletes a database that was set aside, but not its -wal. The next
+// one must not be put beside that: SQLite would read the old -wal into it.
+func TestALeftoverNeverJoinsWhatIsSetAside(t *testing.T) {
+	leftovers := func(t *testing.T, pattern string) []string {
+		var left []string
+		for _, f := range matching(t, pattern) {
+			if strings.HasSuffix(f, "-wal") {
+				left = append(left, f)
+			} else {
+				ok(t, os.Remove(f))
+			}
+		}
+		if len(left) != 1 {
+			t.Fatalf("leftovers: %v", left)
+		}
+		return left
+	}
+	check := func(t *testing.T, pattern string, left []string) {
+		t.Helper()
+		var whole []string
+		for _, f := range matching(t, pattern) {
+			if !strings.HasSuffix(f, "-wal") {
+				whole = append(whole, f)
+			}
+		}
+		if len(whole) != 1 || reads(t, whole[0], "second") != dataRows || reads(t, whole[0], "first") != 0 {
+			t.Errorf("set aside: %v, not as it was", whole)
+		}
+		if !there(left[0]) {
+			t.Error("the leftover was deleted")
+		}
+	}
+	for name, k := range map[string]kind{"by hand": byHand, "automatic": automatic} {
+		t.Run(name, func(t *testing.T) {
+			path := withCopies(t, t.TempDir())
+			again := func(mark string, inWAL bool) {
+				makeDB(t, path, inWAL, func(c *sql.DB) { seed(t, c, recoveryProvider, mark) })
+				_, err := restore(context.Background(), path, k, nil, nil)
+				ok(t, err)
+			}
+			again("first", true)
+			left := leftovers(t, path+k.aside+"*")
+			files, err := SetAside(path)
+			ok(t, err)
+			if len(files) != 1 || files[0].Path != left[0] {
+				t.Errorf("listed: %+v", files)
+			}
+			ok(t, os.Remove(path))
+			again("second", false) // with its own -wal it would hide the mistake
+			check(t, path+k.aside+"*", left)
+		})
+	}
+	for _, suffix := range []string{".before-connect", ".adopted"} {
+		t.Run(suffix, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "x.sqlite")
+			again := func(mark string, inWAL bool) {
+				makeDB(t, path, inWAL, func(c *sql.DB) { seed(t, c, recoveryProvider, mark) })
+				_, err := setAside(path, path+suffix)
+				ok(t, err)
+			}
+			again("first", true)
+			left := leftovers(t, path+suffix+"*")
+			again("second", false) // with its own -wal it would hide the mistake
+			check(t, path+suffix+"*", left)
+		})
+	}
+}
+
+// A crash left a -wal under the new name, and then the database was used
+// again. That -wal is not what it has now.
+func TestSetAsideStartsAnewOnceTheDatabaseWasUsed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.sqlite")
+	populated(t, path, "x")
+	ok(t, os.WriteFile(path+".setting-aside", []byte("x.sqlite.replaced-17"), 0o600))
+	ok(t, os.WriteFile(path+".replaced-17-wal", []byte("old"), 0o600))
+	openedWith(t, path, connected(""), "x")
+	noFile(t, path+".setting-aside")
+	to, err := setAsideAs(path, byHand)
+	ok(t, err)
+	if to == path+".replaced-17" || !there(path+".replaced-17-wal") || reads(t, to, "x") != dataRows {
+		t.Errorf("set aside as %s", to)
+	}
+	noFile(t, path+".setting-aside")
 }

@@ -34,6 +34,7 @@ type copyRequest struct {
 	Database string `json:"database"` // all without links
 	CertDir  string `json:"cert_dir"`
 	ServerID string `json:"server_id"`
+	HasKey   bool   `json:"has_key"` // an encryption key is in the settings
 }
 
 // readCopyRequest answers nil for an empty one.
@@ -68,7 +69,7 @@ func checkCopyRequest(request, dataDir string, d *bootstrap.Database) error {
 	if !samePath(r.Database, d.Path) {
 		return fmt.Errorf("Winterflow runs with the database %s, but its settings file names %s: the settings were changed since it started. Restart Winterflow, if they are right", finalPath(d.Path), r.Database)
 	}
-	return tryFiles(dataDir, r.CertDir, r.ServerID)
+	return tryFiles(dataDir, r.CertDir, r.ServerID, r.HasKey)
 }
 
 // answerCopyRequests copies the database whenever another program asks for it

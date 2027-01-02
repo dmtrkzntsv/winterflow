@@ -272,3 +272,33 @@ func TestOpenRegular(t *testing.T) {
 		}
 	}
 }
+
+// What a killed check left goes with the next one, and nothing that is like it.
+func TestCheckWritableRemovesWhatWasLeft(t *testing.T) {
+	dir := t.TempDir()
+	for name, content := range map[string]string{".check-123": "", ".check-45": "x", ".check-a1": "", ".check-": "", "check-1": ""} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(dir, ".check-7"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("nowhere", filepath.Join(dir, ".check-8")); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckWritable(dir); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	for _, e := range entries {
+		left = append(left, e.Name())
+	}
+	if want := []string{".check-", ".check-45", ".check-7", ".check-8", ".check-a1", "check-1"}; !slices.Equal(left, want) {
+		t.Errorf("left: %q, want %q", left, want)
+	}
+}

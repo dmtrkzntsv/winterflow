@@ -214,6 +214,36 @@ func TestDisconnectChecksAgainAfterTheQuestions(t *testing.T) {
 	}
 }
 
+// So are the files that the later steps need.
+func TestDisconnectTriesTheFilesAgainAfterTheQuestions(t *testing.T) {
+	l := connectedWith(t, nil)
+	hooked(t, &rehearsed, func(*bootstrap.Database) { write(t, filepath.Join(l.data(), config.EncryptionKeyFile), "") })
+	answering(t, "y\n"+theAccount, true)
+	code, stdout, stderr := disconnecting(Winterflow)
+	if code != 1 || !strings.Contains(stderr, config.EncryptionKeyFile) || !strings.Contains(stderr, "Nothing was changed.") || l.left() != nil {
+		t.Errorf("exit code %d: %s%s", code, stdout, stderr)
+	}
+}
+
+// The file isn't read when the settings have a key.
+func TestDisconnectWithAKeyInTheSettings(t *testing.T) {
+	for _, running := range []bool{false, true} {
+		l := connectedWith(t, nil)
+		l.setting("ENCRYPTION_KEY=made-up-key")
+		write(t, filepath.Join(l.data(), config.EncryptionKeyFile), "")
+		stop := func() {}
+		if running {
+			_, stop = l.runs(Winterflow)
+			l.until("the local UI", l.answers)
+		}
+		answering(t, "y\n"+theAccount, true)
+		if code, stdout, stderr := disconnecting(Winterflow); code != 0 || l.left() == nil {
+			t.Errorf("running %v: exit code %d: %s%s", running, code, stdout, stderr)
+		}
+		stop()
+	}
+}
+
 // What the rehearsal tries on the copy, one by one.
 func TestRehearsalTriesTheSignInAndTheCertificate(t *testing.T) {
 	l := connectedWith(t, nil)
@@ -263,7 +293,7 @@ func TestRehearsalTriesTheSignInAndTheCertificate(t *testing.T) {
 func TestCheckFilesOfAnotherUser(t *testing.T) {
 	me := os.Getuid()
 	other := me + 54321
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "above")
 	data, certs := filepath.Join(dir, "data"), filepath.Join(dir, "certs")
 	key, lock := filepath.Join(certs, cert.AgentKeyFile), filepath.Join(data, recoverykeys.LockFile)
 	write(t, key, "x")
@@ -276,23 +306,36 @@ func TestCheckFilesOfAnotherUser(t *testing.T) {
 			}
 		}
 	}
+	// t.TempDir's own parent is closed.
+	if err := os.Chmod(filepath.Dir(filepath.Dir(dir)), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	modes(0o700, 0o600)
-	if err := checkFilesOf(me, data, certs, data); err != nil {
+	if err := checkFilesOf(me, data, certs, data, false); err != nil {
 		t.Errorf("their owner: %v", err)
 	}
 	if uid, err := serviceUser(data, certs); uid != me || err != nil {
 		t.Errorf("the service's user: %d, %v", uid, err)
 	}
-	if err := checkFilesOf(other, data, certs, data); err == nil || !strings.Contains(err.Error(), "can't write to the folder "+certs) {
+	if err := checkFilesOf(other, data, certs, data, false); err == nil || !strings.Contains(err.Error(), "can't write to the folder "+certs) {
 		t.Errorf("closed folders: %v", err)
 	}
 	modes(0o777, 0o600)
-	if err := checkFilesOf(other, data, certs, data); err == nil || !strings.Contains(err.Error(), "can't read "+key) {
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkFilesOf(other, data, certs, data, false); err == nil || !strings.Contains(err.Error(), "can't enter the folder "+dir) {
+		t.Errorf("a closed folder above: %v", err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkFilesOf(other, data, certs, data, false); err == nil || !strings.Contains(err.Error(), "can't read "+key) {
 		t.Errorf("closed files: %v", err)
 	}
 	// What the command writes would be the key's owner's alone.
 	modes(0o777, 0o644)
-	if err := checkFilesOf(other, data, certs, data); err == nil || !strings.Contains(err.Error(), "its owner") {
+	if err := checkFilesOf(other, data, certs, data, false); err == nil || !strings.Contains(err.Error(), "its owner") {
 		t.Errorf("another's key: %v", err)
 	}
 	if got, want := emptyFileCommand(filepath.Join(data, "w.sqlite"), other), fmt.Sprintf("sudo -u '#%d' touch %s", other, filepath.Join(data, "w.sqlite")); got != want {

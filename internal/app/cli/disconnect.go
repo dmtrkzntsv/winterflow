@@ -405,14 +405,14 @@ func (l *leaving) decide(ctx context.Context, ask *asker, yes bool) (*serverstat
 // checkFiles looks whether the service can do what comes after the copy. When it
 // didn't try that itself, the owners and modes have to say so.
 func (l *leaving) checkFiles() error {
-	if err := tryFiles(l.dataDir(), l.certDir(), l.serverID); err != nil || l.tried {
+	if err := tryFiles(l.dataDir(), l.certDir(), l.serverID, l.hasKey()); err != nil || l.tried {
 		return err
 	}
 	uid, err := serviceUser(l.dataDir(), l.certDir())
 	if err != nil || uid == os.Geteuid() {
 		return err
 	}
-	if err := checkFilesOf(uid, l.dataDir(), l.certDir(), filepath.Dir(l.db)); err != nil {
+	if err := checkFilesOf(uid, l.dataDir(), l.certDir(), filepath.Dir(l.db), l.hasKey()); err != nil {
 		return fmt.Errorf("%s If that is wrong, %s and run this again: then it tries that itself", sentence(err.Error()), l.s.start())
 	}
 	return nil
@@ -647,7 +647,7 @@ func (l *leaving) request() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(copyRequest{Database: l.db, CertDir: certDir, ServerID: l.serverID})
+	return json.Marshal(copyRequest{Database: l.db, CertDir: certDir, ServerID: l.serverID, HasKey: l.hasKey()})
 }
 
 // copyFromService asks the service for a copy and takes it.

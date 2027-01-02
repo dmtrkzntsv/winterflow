@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"syscall"
 )
 
@@ -86,14 +87,31 @@ func writeAtomic(path string, data []byte, perm os.FileMode, pattern string, own
 	return nil
 }
 
-// CheckWritable reports why no file can be made in dir, nil when one can.
+// checkFile are the names that CheckWritable makes.
+var checkFile = regexp.MustCompile(`^\.check-[0-9]+$`)
+
+// CheckWritable reports why no file can be made in dir, nil when one can. It also
+// removes the empty file that one which was killed left.
 func CheckWritable(dir string) error {
 	f, err := os.CreateTemp(dir, ".check-*")
 	if err != nil {
 		return err
 	}
 	_ = f.Close()
-	return os.Remove(f.Name())
+	// Another check at the same time may have taken it for a left one.
+	if err := os.Remove(f.Name()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if !checkFile.MatchString(e.Name()) {
+			continue
+		}
+		if fi, err := e.Info(); err == nil && fi.Mode().IsRegular() && fi.Size() == 0 {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+	return nil
 }
 
 // Variables for the tests: what MoveNew tries, in this order.

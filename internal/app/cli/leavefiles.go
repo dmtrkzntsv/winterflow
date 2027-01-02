@@ -26,8 +26,9 @@ import (
 
 // tryFiles does, as the user this runs as, what shows that those steps can be
 // done: it makes files in the folders, which it removes again, and takes the
-// recovery keys' lock. The database's folder has the copy for that.
-func tryFiles(dataDir, certDir, serverID string) error {
+// recovery keys' lock. The database's folder has the copy for that. hasKey: the
+// settings have an encryption key, so that the file with one is never read.
+func tryFiles(dataDir, certDir, serverID string, hasKey bool) error {
 	for _, dir := range []string{certDir, dataDir} {
 		if err := fsutil.CheckWritable(dir); err != nil {
 			return cantWrite(dir, err)
@@ -35,6 +36,9 @@ func tryFiles(dataDir, certDir, serverID string) error {
 	}
 	if err := recoverykeys.New(dataDir, recoverykeys.Of(serverID)).CheckClear(); err != nil {
 		return fmt.Errorf("the recovery keys couldn't be removed afterwards: %w", err)
+	}
+	if hasKey {
+		return nil
 	}
 	return checkEncryptionKey(dataDir)
 }
@@ -89,18 +93,24 @@ func ownerOf(fi fs.FileInfo) (uid, gid int) {
 
 // checkFilesOf looks at the owners and modes of what the later steps use, for a
 // service that doesn't run and has another user than this command.
-func checkFilesOf(uid int, dataDir, certDir, dbDir string) error {
+func checkFilesOf(uid int, dataDir, certDir, dbDir string, hasKey bool) error {
 	groups := groupsOf(uid)
 	for _, dir := range []string{certDir, dataDir, dbDir} {
+		for up := finalPath(dir); up != filepath.Dir(up); {
+			up = filepath.Dir(up)
+			if err := allows(up, uid, groups, 1); err != nil {
+				return fmt.Errorf("Winterflow can't enter the folder %s: %w", up, err)
+			}
+		}
 		if err := allows(dir, uid, groups, 3); err != nil {
 			return cantWrite(dir, err)
 		}
 	}
-	for _, file := range []string{
-		filepath.Join(certDir, cert.AgentKeyFile),
-		filepath.Join(dataDir, recoverykeys.LockFile),
-		filepath.Join(dataDir, config.EncryptionKeyFile),
-	} {
+	files := []string{filepath.Join(certDir, cert.AgentKeyFile), filepath.Join(dataDir, recoverykeys.LockFile)}
+	if !hasKey {
+		files = append(files, filepath.Join(dataDir, config.EncryptionKeyFile))
+	}
+	for _, file := range files {
 		if err := allows(file, uid, groups, 4); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("Winterflow can't read %s: %w", file, err)
 		}
@@ -242,6 +252,11 @@ func (c *conversion) whatToDo(step int) string {
 // keysInTheWay is err, with the way out that always works.
 func keysInTheWay(dataDir string, err error) error {
 	return fmt.Errorf("the recovery keys can't be removed: %s Removing %s by hand does it too", sentence(err.Error()), filepath.Join(finalPath(dataDir), recoverykeys.File))
+}
+
+// hasKey: an encryption key is in the settings, which goes before the file's.
+func (l *leaving) hasKey() bool {
+	return l.s.env[config.EncryptionKeyEnv] != "" || l.s.env[config.LegacyEncryptionKeyEnv] != ""
 }
 
 func (l *leaving) certDir() string { return cmp.Or(l.cfg.GetHubCertDir(), ".") }

@@ -389,6 +389,80 @@ func TestRulesNotTakenAreSentAgain(t *testing.T) {
 	e.wantSent(t, "behind again", alertsSrv)
 }
 
+// A push that nobody answers counts as one not taken after a while: the
+// dispatcher forgets it without a word, and the server would stay behind.
+func TestRulesWithoutAnAnswerAreSentAgain(t *testing.T) {
+	e := newAlertsEnv(t)
+	var at []time.Duration
+	for ; e.ahead <= time.Hour; e.ahead += 30 * time.Second {
+		e.s.revision(dbtest.Ctx(t), alertsSrv, 0)
+		if len(e.sent(t)) > 0 {
+			at = append(at, e.ahead/time.Minute)
+		}
+	}
+	// Each pause comes after the minute an answer is waited for.
+	if want := []time.Duration{0, 2, 5, 10, 19, 30, 41, 52}; !slices.Equal(at, want) {
+		t.Errorf("sent at minutes %d, want %d", at, want)
+	}
+}
+
+// Nor does a push at connect or after a change keep a server behind, when it is
+// the one that got lost.
+func TestLostPushAtConnectOrAfterAChange(t *testing.T) {
+	for name, push := range map[string]func(t *testing.T, e *alertsEnv){
+		"connect": func(_ *testing.T, e *alertsEnv) { e.s.online(alertsSrv) },
+		"change": func(t *testing.T, e *alertsEnv) {
+			e.rule(t, alert.Rule{TargetKind: alert.TargetServer, Metric: alert.MetricCPU, Threshold: 90})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newAlertsEnv(t)
+			ctx := dbtest.Ctx(t)
+			e.s.revision(ctx, alertsSrv, 0) // lost too
+			e.ahead = alertsAnswerWait / 2
+			push(t, e)
+			e.forget()
+			for ; e.ahead <= alertsAnswerWait+alertsRetryMin; e.ahead += 30 * time.Second {
+				e.s.revision(ctx, alertsSrv, 0)
+			}
+			e.wantSent(t, "reports after it", alertsSrv)
+		})
+	}
+}
+
+// The answer to a push that was given up says nothing of the one after it.
+func TestLateAnswerIsNotTheNextPushs(t *testing.T) {
+	for name, res := range map[string]port.CommandResult{"taken": {Success: true}, "refused": {Error: "no space left on device"}} {
+		t.Run(name, func(t *testing.T) {
+			e := newAlertsEnv(t)
+			ctx := dbtest.Ctx(t)
+			e.s.revision(ctx, alertsSrv, 0)
+			late := e.disp.sent[0].OnResult
+			e.forget()
+			e.ahead = alertsAnswerWait
+			e.s.revision(ctx, alertsSrv, 0)
+			e.wantSent(t, "given up, in the pause")
+			e.ahead += alertsRetryMin
+			late(res) // before the next push: the pause is no longer for it
+			e.s.revision(ctx, alertsSrv, 0)
+			e.wantSent(t, "after the pause", alertsSrv)
+			late(res) // after it
+			e.ahead += alertsAnswerWait - time.Second
+			e.s.revision(ctx, alertsSrv, 0)
+			e.wantSent(t, "while the second is waited for")
+			if got := e.s.pushed[alertsSrv]; got.rev == 0 || got.pause != alertsRetryMin {
+				t.Errorf("the late answer changed the second push: %+v", got)
+			}
+			// Once the server has the rules, it makes nothing of it.
+			e.s.revision(ctx, alertsSrv, e.revision(t))
+			late(res)
+			if got, ok := e.s.pushed[alertsSrv]; ok {
+				t.Errorf("a server that is not behind has %+v", got)
+			}
+		})
+	}
+}
+
 // Rules that were there before the revision reach a server whose first sync was
 // lost: it reports 0, and no organization has that.
 func TestAlertsSyncOfUntouchedRules(t *testing.T) {

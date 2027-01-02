@@ -90,7 +90,12 @@ out_reenroll="$(PATH="$root/stubs:$PATH" WF_INSTALL_ROOT="$root" bash "$SCRIPT" 
 assert_contains "reenroll dry-run: the certificate stays until there is a new one" "$out_reenroll" "until then the earlier one stays"
 assert_contains "reenroll dry-run: the key stays" "$out_reenroll" "agent.key stays"
 assert_contains "reenroll dry-run: says the recovery keys go" "$out_reenroll" "recovery keys"
-assert_contains "reenroll dry-run: says the local UI's database goes" "$out_reenroll" "console.sqlite"
+assert_contains "reenroll dry-run: says the history stays" "$out_reenroll" "agent.key stays, and the history"
+assert_not_contains "reenroll dry-run: no new owner" "$out_reenroll" "--new-owner"
+out_owner="$(PATH="$root/stubs:$PATH" WF_INSTALL_ROOT="$root" bash "$SCRIPT" --dry-run --reenroll --new-owner 2>&1)" || fail "--reenroll --new-owner dry-run exits 0" "exit $?"
+assert_contains "new-owner dry-run: passed on" "$out_owner" "--reenroll --new-owner"
+assert_contains "new-owner dry-run: says that the history goes" "$out_owner" "the history of the earlier owner"
+dry --new-owner >/dev/null 2>&1 && fail "--new-owner without --reenroll rejected" "exit 0" || pass "--new-owner without --reenroll rejected"
 assert_not_contains "reenroll dry-run: no new key" "$out_reenroll" "--new-key"
 out_newkey="$(PATH="$root/stubs:$PATH" WF_INSTALL_ROOT="$root" bash "$SCRIPT" --dry-run --reenroll --new-key 2>&1)" || fail "--reenroll --new-key dry-run exits 0" "exit $?"
 assert_contains "new-key dry-run: passed on" "$out_newkey" "--reenroll --new-key --yes"
@@ -221,7 +226,7 @@ STUB
 [ "\$1" = enroll ] || exit 9
 echo "agent \$*" >> "$r/calls"
 if [ "\$2" = --help ]; then
-    { echo "Usage of enroll:"; echo "  -cert-dir string"; [ -f "$r/old-release" ] || echo "  -new-key"; } >&2
+    { echo "Usage of enroll:"; echo "  -cert-dir string"; [ -f "$r/old-release" ] || echo "  -new-key"; [ -f "$r/no-owner" ] || echo "  -new-owner"; } >&2
     exit 1
 fi
 while [ \$# -gt 0 ]; do case "\$1" in --env-out) out="\$2"; shift 2 ;; --cert-dir) dir="\$2"; shift 2 ;; --data-dir) data="\$2"; shift 2 ;; *) shift ;; esac; done
@@ -287,7 +292,7 @@ STUB
     [ "$RUN_STATUS" -eq 0 ] && pass "reenroll: installer succeeds" || fail "reenroll: installer succeeds" "status $RUN_STATUS: $RUN_OUT"
     assert_contains "reenroll: a new code is shown" "$RUN_OUT" "CODE: ABC123"
     left="$(cd "$r2/var/lib/winterflow" && ls -d recovery-keys.json console.sqlite* winterflow.sqlite 2>/dev/null)"
-    [ "$left" = winterflow.sqlite ] && pass "reenroll: the old recovery keys and local UI index are gone" || fail "reenroll: the old recovery keys and local UI index are gone" "$left"
+    [ "$(tr '\n' ' ' <<<"$left")" = "console.sqlite console.sqlite-wal winterflow.sqlite " ] && pass "reenroll: the recovery keys are gone, the history stays" || fail "reenroll: the recovery keys are gone, the history stays" "$left"
     calls2="$(cat "$r2/calls")"
     first="$(grep -m1 -E 'disable --now winterflow|restart winterflow' <<<"$calls2")"
     [ "$first" = "systemctl disable --now winterflow-agent" ] && pass "reenroll: unit stopped before enrolling" || fail "reenroll: unit stopped before enrolling" "$calls2"
@@ -330,10 +335,34 @@ STUB
     for f in recovery-keys.json console.sqlite console.sqlite-wal winterflow.sqlite; do echo old > "$d/$f"; done
     run_install "$r" 2 "$good"
     left="$(cd "$d" && ls -d recovery-keys.json console.sqlite* winterflow.sqlite 2>/dev/null)"
-    [ "$left" = winterflow.sqlite ] && pass "no certificate: the old recovery keys and local UI index are gone" || fail "no certificate: the old recovery keys and local UI index are gone" "$left"
+    [ "$(tr '\n' ' ' <<<"$left")" = "console.sqlite console.sqlite-wal winterflow.sqlite " ] && pass "no certificate: the recovery keys are gone, the history stays" || fail "no certificate: the recovery keys are gone, the history stays" "$left"
+    assert_not_contains "no certificate: no new owner" "$(cat "$r/calls")" "--new-owner"
     first="$(grep -m1 -E 'disable --now winterflow|agent enroll --url' "$r/calls")"
     [ "$first" = "systemctl disable --now winterflow-agent" ] && pass "no certificate: unit stopped before enrolling" || fail "no certificate: unit stopped before enrolling" "$(cat "$r/calls")"
     rm -rf "$r"
+
+    # --reenroll --new-owner: enroll deletes the history, in the file that the
+    # settings name, and not the installer. A release that can't, or settings
+    # that don't say which file it is, change nothing.
+    run_install "$r2" 0 "$good" --reenroll --new-owner
+    [ "$RUN_STATUS" -eq 0 ] && pass "reenroll --new-owner: succeeds" || fail "reenroll --new-owner: succeeds" "status $RUN_STATUS: $RUN_OUT"
+    assert_contains "reenroll --new-owner: passed on, with the database" "$(grep 'agent enroll --url' "$r2/calls")" " --reenroll --new-owner --database $r2/var/lib/winterflow/winterflow.sqlite"
+    first="$(grep -m1 -E 'disable --now winterflow|agent enroll --url' "$r2/calls")"
+    [ "$first" = "systemctl disable --now winterflow-agent" ] && pass "reenroll --new-owner: unit stopped first" || fail "reenroll --new-owner: unit stopped first" "$(cat "$r2/calls")"
+    for url in "sqlite:///srv/wf.db /srv/wf.db" "\"sqlite://own.db\" $r2/var/lib/winterflow/own.db" "postgres://x/y $r2/var/lib/winterflow/winterflow.sqlite"; do
+        sed -i '/^DATABASE_URL=/d' "$r2/etc/winterflow/agent.env"; echo "DATABASE_URL=${url% *}" >> "$r2/etc/winterflow/agent.env"
+        run_install "$r2" 0 "$good" --reenroll --new-owner
+        assert_contains "reenroll --new-owner: DATABASE_URL=${url% *}" "$(grep 'agent enroll --url' "$r2/calls")" " --database ${url##* } "
+    done
+    sed -i '/^DATABASE_URL=/d' "$r2/etc/winterflow/agent.env"
+    for why in no-owner unclear; do
+        if [ "$why" = unclear ]; then echo "DATABASE_URL=sqlite://$r2/var/lib/winterflow" >> "$r2/etc/winterflow/agent.env"; else : > "$r2/no-owner"; fi
+        run_install "$r2" 0 "$good" --reenroll --new-owner
+        [ "$RUN_STATUS" -eq 1 ] && ! grep -qE 'disable|enroll --url' "$r2/calls" && grep -q "Nothing was changed" <<<"$RUN_OUT" \
+            && pass "reenroll --new-owner, ${why}: refused, nothing changed" || fail "reenroll --new-owner, ${why}: refused, nothing changed" "$RUN_STATUS $RUN_OUT"
+        rm -f "$r2/no-owner"
+    done
+    sed -i '/^DATABASE_URL=/d' "$r2/etc/winterflow/agent.env"
 
     # --reenroll --new-key: enroll makes the new key and keeps the old one.
     # It has no terminal to ask on, so the installer asks, or needs --yes.
@@ -703,7 +732,7 @@ STUB
 echo "new $*" >> "$T/calls"
 case "$1" in
     help) echo "  winterflow <command> [flags]"; exit 0 ;;
-    connect) ;;
+    connect) [ "$2" != --help ] || { echo "  -new-owner" >&2; exit 1; } ;;
     *) exit 9 ;;
 esac
 while [ $# -gt 0 ]; do [ "$1" != --env-file ] || env="$2"; shift; done
@@ -1000,7 +1029,7 @@ STUB
     clear_root; wf --binary "$mv_tmp/new" --user "$me"; BEFORE="$(tree)"; piped --version v0.1.0; refused "downgrade of a server an earlier release can't run" "older than the one installed"
 
     # --reenroll finds either name. The earlier connection stays until the new
-    # one is there; the recovery keys and the web UI's database go first.
+    # one is there; the recovery keys go first, and the history stays.
     for from in new old; do
         seed; [ "$from" = old ] || move
         for f in recovery-keys.json console.sqlite console.sqlite-wal winterflow.sqlite; do echo x > "$lib/$f"; done
@@ -1009,7 +1038,7 @@ STUB
         move --reenroll --url https://api.example.com; DATA="$(data_sum)"; moved "reenroll from the $from name"
         assert_contains "reenroll from the $from name: asked again, with the same key" "$M_CALLS" "--url https://api.example.com --reenroll"
         check "reenroll from the $from name: new certificate, same key" "$(cat "$lib/certs/agent.crt" "$lib/certs/agent.key" | tr '\n' ' ')" "new-crt key "
-        check "reenroll from the $from name: keys and database gone" "$(cd "$lib" && ls -d recovery-keys.json console.sqlite* winterflow.sqlite tunnel/* 2>/dev/null | tr '\n' ' ')" "tunnel/tunnel.json winterflow.sqlite "
+        check "reenroll from the $from name: keys gone, history there" "$(cd "$lib" && ls -d recovery-keys.json console.sqlite* winterflow.sqlite tunnel/* 2>/dev/null | tr '\n' ' ')" "console.sqlite console.sqlite-wal tunnel/tunnel.json winterflow.sqlite "
         assert_contains "reenroll from the $from name: says the keys go" "$M_OUT" "recovery keys"
         assert_contains "reenroll from the $from name: connector removed" "$M_CALLS" "docker rm -f abc123"
         assert_not_contains "reenroll from the $from name: the old id is gone" "$(cat "$etc/winterflow.env")" "AGENT_ID"
@@ -1021,6 +1050,14 @@ STUB
     assert_not_contains "reenroll, no code: the connector stays" "$M_CALLS" "docker rm"
     first="$(grep -m1 -nE 'disable --now winterflow' <<<"$M_CALLS" | cut -d: -f1)"; conn="$(grep -n '^new connect' <<<"$M_CALLS" | cut -d: -f1)"
     [ "${first:-99}" -lt "${conn:-0}" ] && pass "reenroll: stopped first" || fail "reenroll: stopped first" "$M_CALLS"
+    seed; move; rm "$lib/certs/agent.crt"; echo x > "$lib/winterflow.sqlite"; move --url https://api.example.com
+    [ "$M_STATUS" = 0 ] && [ -f "$lib/winterflow.sqlite" ] && ! grep -q -- "--new-owner" <<<"$M_CALLS" && pass "a missing certificate keeps the database" || fail "a missing certificate keeps the database" "$M_STATUS $M_OUT"
+    for crt in there missing; do
+        seed; move; [ "$crt" = there ] || rm "$lib/certs/agent.crt"
+        move --reenroll --new-owner --new-key; assert_contains "reenroll --new-owner, certificate ${crt}: passed on" "$M_CALLS" "--reenroll --new-owner --new-key --yes"
+        first="$(grep -m1 -E 'disable --now winterflow|^new connect --env-file' <<<"$M_CALLS")"
+        assert_contains "reenroll --new-owner, certificate ${crt}: stopped first" "$first" "disable --now winterflow"
+    done
     seed; move --reenroll --new-key; assert_contains "reenroll --new-key: passed on" "$M_CALLS" "--reenroll --new-key --yes"
 
     # A certificate and no word of a hub.

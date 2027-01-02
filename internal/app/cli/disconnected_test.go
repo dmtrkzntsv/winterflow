@@ -1340,7 +1340,7 @@ func TestAlertRulesBelongToWhoeverRunsTheServer(t *testing.T) {
 		return cookies[0].Name + "=" + cookies[0].Value
 	}
 	session := ""
-	l.serveUntil(t, Winterflow, []string{"serve"}, func() bool {
+	code := l.serveUntil(t, Winterflow, []string{"serve"}, func() bool {
 		if session == "" {
 			if !l.answers() {
 				return false
@@ -1360,8 +1360,11 @@ func TestAlertRulesBelongToWhoeverRunsTheServer(t *testing.T) {
 		}
 		return true
 	})
+	if code != 0 {
+		t.Errorf("connected: exit code %d", code)
+	}
 	l.leave()
-	l.serveUntil(t, Winterflow, []string{"serve"}, func() bool {
+	code = l.serveUntil(t, Winterflow, []string{"serve"}, func() bool {
 		if !l.answers() {
 			return false
 		}
@@ -1382,4 +1385,11 @@ func TestAlertRulesBelongToWhoeverRunsTheServer(t *testing.T) {
 		}
 		return true
 	})
+	if code != 0 {
+		t.Errorf("disconnected: exit code %d", code)
+	}
+	// Its start took back what its agent doesn't do any more.
+	if n := recorded(t, l.db(), "server_features WHERE is_enabled AND name IN ('alerts_sync', 'history')"); n != 0 {
+		t.Errorf("%d features of a connected server are left", n)
+	}
 }

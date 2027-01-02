@@ -67,7 +67,7 @@ export function stateFromDetail(
     color?: string;
     files?: { filename: string; is_encrypted?: boolean }[];
     variables?: { name: string; is_encrypted?: boolean }[];
-  } = {};
+  };
   try {
     cfg = JSON.parse(cfgRaw);
   } catch {
@@ -189,7 +189,7 @@ const REDIRECT_CODES = new Set([301, 302, 307, 308]);
 // is the security boundary; this is faster feedback.
 function redirectTargetError(r: IngressRedirect): string {
   const to = r.to.trim();
-  let target: URL | null = null;
+  let target: URL | null;
   try {
     target = new URL(r.to);
   } catch {

@@ -18,13 +18,13 @@ outputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-go@v5
+    - uses: actions/setup-go@v7
       id: go
       with:
         go-version-file: go.mod
         cache: false
 
-    - uses: actions/cache/restore@v4
+    - uses: actions/cache/restore@v6
       id: restore
       if: inputs.cache != ''
       with:

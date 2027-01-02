@@ -76,12 +76,14 @@ func Private(ip net.IP) bool {
 var reviewedSchemes = map[string]string{
 	"matrix": "logs in from Initialize: built directly, our client set first",
 	"logger": "no network",
-	"smtp":   "dialer", "mqtt": "dialer", "mqtts": "dialer", "xmpp": "dialer", "xmpps": "dialer",
-	"bark": "client", "discord": "client", "generic": "client", "googlechat": "client", "gotify": "client",
-	"hangouts": "client", "homeassistant": "client", "ifttt": "client", "join": "client", "lark": "client",
+	"smtp":   "dialer; client for the OAuth2 token request (tokenurl)",
+	"mqtt":   "dialer, over WebSocket (websocketpath) too", "mqtts": "dialer, over WebSocket (websocketpath) too",
+	"xmpp": "dialer", "xmpps": "dialer",
+	"bark": "client", "discord": "client", "fluxer": "client", "generic": "client", "googlechat": "client",
+	"gotify": "client", "hangouts": "client", "healthchecks": "client", "homeassistant": "client", "ifttt": "client", "join": "client", "lark": "client",
 	"mattermost": "client", "notifiarr": "client", "ntfy": "client", "opsgenie": "client", "pagerduty": "client",
 	"pushbullet": "client", "pushover": "client", "rocketchat": "client", "signal": "client", "signalgrid": "client",
-	"slack": "client", "teams": "client", "telegram": "client", "twilio": "client", "wecom": "client", "zulip": "client",
+	"slack": "client", "teams": "client", "telegram": "client", "twilio": "client", "watchgoose": "client", "wecom": "client", "zulip": "client",
 }
 
 // refuseHook, when set, replaces refusedAddress, so tests can refuse a

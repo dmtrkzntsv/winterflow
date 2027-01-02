@@ -110,19 +110,27 @@ func connCounter(t *testing.T) (string, *atomic.Int32) {
 // addr (services with a fixed public host cannot be aimed anywhere).
 func loopbackURLs(addr string) map[string]string {
 	return map[string]string{
-		"bark":       "bark://:devicekey@" + addr + "/?scheme=http",
-		"generic":    "generic://" + addr + "/hook?disabletls=yes",
-		"gotify":     "gotify://" + addr + "/Aaaaaaaaaaaaaaa?disabletls=yes",
-		"matrix":     "matrix://user:pass@" + addr + "/?rooms=!r:x&disableTLS=yes",
-		"mattermost": "mattermost://" + addr + "/abcdefghijklmnopqrstuvwxyz?disabletls=yes",
-		"ntfy":       "ntfy://" + addr + "/topic?scheme=http",
-		"rocketchat": "rocketchat://" + addr + "/tokenA/tokenB",
-		"signal":     "signal://" + addr + "/+1234567890/+1234567891?disabletls=yes",
-		"opsgenie":   "opsgenie://" + addr + "/apikey",
-		"googlechat": "googlechat://" + addr + "/v1/spaces/foo/messages?key=k&token=t",
-		"smtp":       "smtp://u:p@" + addr + "/?fromaddress=a@b.c&toaddresses=d@e.f&encryption=None&usestarttls=no",
-		"mqtt":       "mqtt://" + addr + "/topic?disabletls=yes",
-		"xmpp":       "xmpp://u@x.y:p@" + addr + "/?to=a@b.c",
+		"bark":         "bark://:devicekey@" + addr + "/?scheme=http",
+		"generic":      "generic://" + addr + "/hook?disabletls=yes",
+		"gotify":       "gotify://" + addr + "/Aaaaaaaaaaaaaaa?disabletls=yes",
+		"matrix":       "matrix://user:pass@" + addr + "/?rooms=!r:x&disableTLS=yes",
+		"mattermost":   "mattermost://" + addr + "/abcdefghijklmnopqrstuvwxyz?disabletls=yes",
+		"ntfy":         "ntfy://" + addr + "/topic?scheme=http",
+		"rocketchat":   "rocketchat://" + addr + "/tokenA/tokenB",
+		"signal":       "signal://" + addr + "/+1234567890/+1234567891?disabletls=yes",
+		"opsgenie":     "opsgenie://" + addr + "/apikey",
+		"googlechat":   "googlechat://" + addr + "/v1/spaces/foo/messages?key=k&token=t",
+		"smtp":         "smtp://u:p@" + addr + "/?fromaddress=a@b.c&toaddresses=d@e.f&encryption=None&usestarttls=no",
+		"mqtt":         "mqtt://" + addr + "/topic?disabletls=yes",
+		"xmpp":         "xmpp://u@x.y:p@" + addr + "/?to=a@b.c",
+		"fluxer":       "fluxer://" + addr + "/api/webhooks/1447000000000000000/TOKEN?disabletls=yes",
+		"pagerduty":    "pagerduty://" + addr + "/eb243592faa24ba2a5511afdf565c889",
+		"healthchecks": "healthchecks://" + addr + "/ping/5f0e5c1a-7c0e-4d0b-9a54-0d1f2b3c4d5e?disabletls=yes",
+		// Options that name a second target beside the URL's host.
+		"telegram apiurl": "telegram://110201543:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw@telegram?chats=1&apiurl=http://" + addr,
+		"smtp tokenurl": "smtp://u@192.0.2.1:25/?fromaddress=a@b.c&toaddresses=d@e.f&auth=OAuth2&clientid=c&clientsecret=s" +
+			"&refreshtoken=r&tokenurl=http://" + addr + "/token",
+		"mqtt websocketpath": "mqtt://" + addr + "/topic?disabletls=yes&websocketpath=/mqtt",
 	}
 }
 

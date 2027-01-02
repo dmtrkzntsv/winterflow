@@ -261,7 +261,12 @@ func open(ctx context.Context, path string, o Options, copied bool) (_ *db.DB, e
 var errSoundCopy = errors.New("there is a sound copy")
 
 // accountTables are what a sign-in reads.
-var accountTables = []string{"users", "user_connected_accounts", "organizations", "organization_users", "servers"}
+var accountTables = []string{"users", "user_credentials", "user_connected_accounts", "organizations", "organization_users", "servers"}
+
+// newestSession reads where the next sign-in adds its session, without which it
+// fails. An old session on a damaged page is no reason to keep everybody out, so
+// access_tokens isn't read whole.
+const newestSession = `SELECT * FROM access_tokens NOT INDEXED ORDER BY rowid DESC LIMIT 1`
 
 // openDamaged opens a damaged database whose accounts can be read, unless a
 // copy is sound, or may be.
@@ -286,14 +291,18 @@ func openDamaged(ctx context.Context, path string) (_ *sql.DB, err error) {
 	} else if n == 0 {
 		return nil, errors.New("it has no account")
 	}
+	// Each row, since a count may be read from an index.
+	reads := map[string]string{"access_tokens": newestSession}
 	for _, table := range accountTables {
+		reads[table] = `SELECT * FROM ` + table + ` NOT INDEXED`
+	}
+	for table, query := range reads {
 		if has, err := hasTable(ctx, conn, table); err != nil {
 			return nil, err
 		} else if !has {
 			continue
 		}
-		// Each row, since a count may be read from an index.
-		rows, err := conn.QueryContext(ctx, `SELECT * FROM `+table+` NOT INDEXED`)
+		rows, err := conn.QueryContext(ctx, query)
 		if err != nil {
 			return nil, err
 		}

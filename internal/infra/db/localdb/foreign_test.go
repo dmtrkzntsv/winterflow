@@ -94,6 +94,8 @@ func TestDamagedGoesOn(t *testing.T) {
 			truncate(t, p+".copy-1")
 		}, false},
 		"no account":     {func(t *testing.T, p string) { makeDB(t, p, false, nil); flipPage(t, p) }, false},
+		"passwords":      {func(t *testing.T, p string) { populated(t, p, "x"); flipTable(t, p, "user_credentials") }, false},
+		"sessions":       {func(t *testing.T, p string) { populated(t, p, "x"); flipTable(t, p, "access_tokens") }, false},
 		"not a database": {func(t *testing.T, p string) { garbage(t, p) }, false},
 	} {
 		t.Run(name, func(t *testing.T) {

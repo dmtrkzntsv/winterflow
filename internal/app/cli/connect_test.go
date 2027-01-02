@@ -25,6 +25,7 @@ import (
 	"winterflow/internal/app/agent/enroll"
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/dbtest"
+	"winterflow/internal/infra/serverstate"
 	"winterflow/pkg/cert"
 	"winterflow/pkg/config"
 	"winterflow/pkg/fsutil"
@@ -356,7 +357,23 @@ func TestConnectRefuses(t *testing.T) {
 			setup: func(t *testing.T, a, _ string) { write(t, a+"/data", "") }},
 		"no AGENT_DATA_DIR": {setup: without("AGENT_DATA_DIR"), want: "Add a line AGENT_DATA_DIR=..."},
 		"no HUB_CERT_DIR":   {setup: without("HUB_CERT_DIR"), want: "Add a line HUB_CERT_DIR=..."},
-		"no DATABASE_URL":   {setup: without("DATABASE_URL"), want: "Add a line DATABASE_URL=..."},
+		"a DATABASE_URL only one of the two reads": {want: "DATABASE_URL='...'", setup: func(t *testing.T, a, _ string) {
+			write(t, systemEnvFile, strings.ReplaceAll(serverSettings(a), "DATABASE_URL=", "DATABASE_URL= #"))
+		}},
+		"no DATABASE_URL, and a user in the service's own": {want: inUseText, setup: func(t *testing.T, a, b string) {
+			without("DATABASE_URL")(t, a, b)
+			addUser(t, filepath.Join(serviceDir, "winterflow.sqlite"))
+		}},
+		"no DATABASE_URL, and another in the process": {want: "DATABASE_URL is set to something else", setup: func(t *testing.T, a, b string) {
+			without("DATABASE_URL")(t, a, b)
+			t.Setenv("DATABASE_URL", "sqlite://"+b+"/wf.sqlite")
+		}},
+		"an owner whose database is missing": {want: inUseText,
+			setup: func(t *testing.T, a, _ string) { mark(t, a, serverstate.Owned) }},
+		"a first account that may be lost": {want: "may have an account",
+			setup: func(t *testing.T, a, _ string) { mark(t, a, serverstate.Claiming) }},
+		"a mark that can't be read": {want: "can't be checked",
+			setup: func(t *testing.T, a, _ string) { write(t, a+"/certs/database.mark", "x") }},
 		"a data folder the service reads differently": {want: "AGENT_DATA_DIR='...'", setup: func(t *testing.T, a, _ string) {
 			write(t, systemEnvFile, "NAME="+secret+"\nHUB_CERT_DIR="+a+"/certs\nAGENT_DATA_DIR="+a+"/$NAME\nDATABASE_URL=sqlite://"+a+"/wf.sqlite\n")
 		}},
@@ -434,10 +451,19 @@ func TestConnectRefuses(t *testing.T) {
 			if got := stderr.String(); code != 1 || strings.Contains(got, secret) || !strings.Contains(got, tt.want) || tt.want == inUseText && got != inUseText {
 				t.Errorf("exit code %d, stderr %q, want %q", code, got, tt.want)
 			}
-			if after := files(t, a, b, filepath.Dir(systemEnvFile)); !maps.Equal(before, after) {
+			after := files(t, a, b, filepath.Dir(systemEnvFile))
+			delete(after, a+"/data/disconnect.lock") // stays for good
+			if !maps.Equal(before, after) {
 				t.Errorf("changed:\n%q\n%q", before, after)
 			}
 		})
+	}
+}
+
+func mark(t *testing.T, dir, state string) {
+	t.Helper()
+	if err := serverstate.WriteMark(dir+"/certs", serverstate.Mark{State: state}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -731,5 +757,328 @@ func TestConnectARemovedServer(t *testing.T) {
 	}
 	if out := enroll("--reenroll"); !strings.Contains(out, earlier) || !strings.Contains(out, "restart") {
 		t.Errorf("another time:\n%s", out)
+	}
+}
+
+// whenAsked is url's control plane behind one that first runs f at the request
+// for a code.
+func whenAsked(t *testing.T, url string, f func()) string {
+	t.Helper()
+	api, err := neturl.Parse(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(api)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/agent/enroll" {
+			f()
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// Somebody can register while the code is typed, on a Winterflow of an older
+// release that runs unnoticed. Then the server is theirs, and stays as it is.
+func TestConnectLooksAgainBeforeTheSettings(t *testing.T) {
+	cleanEnv(t)
+	t.Chdir(t.TempDir())
+	dir := t.TempDir()
+	write(t, systemEnvFile, serverSettings(dir))
+	url := whenAsked(t, claimedAPI(t), func() { addUser(t, dir+"/wf.sqlite") })
+	code, stdout, stderr := connectAt(url)
+	if code != 1 || !strings.Contains(stderr, "already in use") || !strings.Contains(stderr, "This server was not connected. Remove it in Winterflow") {
+		t.Errorf("exit code %d: %s%s", code, stdout, stderr)
+	}
+	if raw, _ := os.ReadFile(systemEnvFile); string(raw) != serverSettings(dir) {
+		t.Errorf("settings:\n%s", raw)
+	}
+	for _, file := range []string{"data/hub.json", "certs/agent.crt"} {
+		if _, err := os.Lstat(filepath.Join(dir, file)); err == nil {
+			t.Errorf("%s was written", file)
+		}
+	}
+}
+
+// Without DATABASE_URL the standalone's database is in the folder the service
+// works in, and a connected server's in the data folder. So the line is written,
+// wherever connect runs, and the next start opens the same file.
+func TestConnectKeepsTheStandalonesFile(t *testing.T) {
+	for name, folder := range map[string]string{"plain": "wf", "odd": "my files #1 $HOME"} {
+		t.Run(name, func(t *testing.T) {
+			cleanEnv(t)
+			t.Chdir(t.TempDir())
+			serviceDir = filepath.Join(serviceDir, folder)
+			path := filepath.Join(serviceDir, "winterflow.sqlite")
+			d, err := db.Open(dbtest.Log, "sqlite://"+path)
+			if name == "odd" { // no database can have such a name
+				if err == nil {
+					t.Fatal("opened")
+				}
+				write(t, path, "")
+			} else if err != nil {
+				t.Fatal(err)
+			} else if err := d.Shutdown(); err != nil {
+				t.Fatal(err)
+			}
+			write(t, systemEnvFile, "AGENT_DATA_DIR=data\nHUB_CERT_DIR=certs\n")
+			code, stdout, stderr := connectAt(claimedAPI(t))
+			if name == "odd" {
+				if code != 1 || stderr == "" {
+					t.Errorf("exit code %d: %s%s", code, stdout, stderr)
+				}
+				return
+			}
+			if code != 0 {
+				t.Fatalf("exit code %d: %s%s", code, stdout, stderr)
+			}
+			env, err := godotenv.Read(systemEnvFile)
+			if err != nil || env["DATABASE_URL"] != "sqlite://"+path || env["CLOUD_CONNECTED"] != "true" {
+				t.Errorf("settings %v, %v", env, err)
+			}
+			for name, value := range env {
+				t.Setenv(name, value)
+			}
+			if got := config.NewServerConfig("connected").DatabasePath(); got != path {
+				t.Errorf("the connected server opens %s, want %s", got, path)
+			}
+		})
+	}
+}
+
+// A path that isn't plain is quoted so that both readers see it as it is.
+func TestConnectQuotesTheDatabase(t *testing.T) {
+	cleanEnv(t)
+	base := filepath.Join(t.TempDir(), "my files")
+	write(t, filepath.Join(base, "winterflow.sqlite"), "")
+	s := &settings{path: "x.env", base: base, env: map[string]string{}}
+	if err := s.findDatabase(false, base, ""); err != nil {
+		t.Fatal(err)
+	}
+	if want := "DATABASE_URL='sqlite://" + base + "/winterflow.sqlite'"; s.database != want {
+		t.Errorf("line %q, want %q", s.database, want)
+	}
+	out, err := withLines([]string{s.database})([]byte("A=1\n"))
+	if env, perr := godotenv.UnmarshalBytes(out); err != nil || perr != nil || env["DATABASE_URL"] != "sqlite://"+base+"/winterflow.sqlite" {
+		t.Errorf("%q, %v, %v", out, err, perr)
+	}
+}
+
+func TestTwoConnectsAtOnce(t *testing.T) {
+	cleanEnv(t)
+	t.Chdir(t.TempDir())
+	dir := t.TempDir()
+	write(t, systemEnvFile, serverSettings(dir))
+	var second int
+	var said string
+	url := claimedAPI(t)
+	first := whenAsked(t, url, func() {
+		var stdout, stderr bytes.Buffer
+		second = Main(Agent, []string{"enroll", "--url", url, "--cert-dir", t.TempDir(), "--data-dir", dir + "/data", "--env-out", filepath.Join(t.TempDir(), "env")}, &stdout, &stderr)
+		said = stderr.String()
+	})
+	if code, stdout, stderr := connectAt(first); code != 0 {
+		t.Errorf("the first: exit code %d: %s%s", code, stdout, stderr)
+	}
+	if second != 1 || !strings.Contains(said, "another command") || !strings.Contains(said, "Wait for it to end") {
+		t.Errorf("the second: exit code %d: %s", second, said)
+	}
+	if id, _ := cert.AgentIdentityID(dir + "/certs"); id != "srv-1" {
+		t.Errorf("server %q", id)
+	}
+}
+
+// running holds the lock that the Winterflow of a data folder has.
+func running(t *testing.T, dataDir string) (stop func()) {
+	t.Helper()
+	release, err := serverstate.Lock(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	return release
+}
+
+func TestConnectNeedsTheStandaloneStopped(t *testing.T) {
+	cleanEnv(t)
+	t.Chdir(t.TempDir())
+	dir := t.TempDir()
+	write(t, systemEnvFile, serverSettings(dir))
+	stop := running(t, dir+"/data")
+	before := files(t, dir, filepath.Dir(systemEnvFile))
+	url, held := claimedAPI(t), false
+	url = whenAsked(t, url, func() { _, held, _ = serverstate.Running(dir + "/data") })
+	code, _, stderr := connectAt(url)
+	if code != 1 || !strings.Contains(stderr, "Winterflow is running on this server") || !strings.Contains(stderr, "sudo systemctl stop winterflow") || held {
+		t.Errorf("exit code %d, asked for a code: %v: %s", code, held, stderr)
+	}
+	if after := files(t, dir, filepath.Dir(systemEnvFile)); !maps.Equal(before, after) {
+		t.Errorf("changed:\n%q\n%q", before, after)
+	}
+	stop()
+	if code, stdout, stderr := connectAt(url); code != 0 || !held {
+		t.Errorf("stopped: exit code %d, kept from starting: %v: %s%s", code, held, stdout, stderr)
+	}
+	if _, yes, _ := serverstate.Running(dir + "/data"); yes {
+		t.Error("it can't be started afterwards")
+	}
+}
+
+// serverWithHistory is a connected one in dir with a database at path that has a user.
+func serverWithHistory(t *testing.T, dir, path string) {
+	t.Helper()
+	cleanEnv(t)
+	t.Chdir(t.TempDir())
+	write(t, systemEnvFile, fmt.Sprintf("AGENT_DATA_DIR=%[1]s/data\nHUB_CERT_DIR=%[1]s/certs\nDATABASE_URL=sqlite://%[2]s\nCLOUD_CONNECTED=true\n", dir, path))
+	addUser(t, path)
+	write(t, dir+"/data/exec/a1/r1.json", "{}")
+	write(t, dir+"/data/console.sqlite", "old")
+}
+
+func TestNewOwnerNeedsTheServiceStopped(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/wf.sqlite"
+	serverWithHistory(t, dir, path)
+	stop := running(t, dir+"/data")
+	asked := false
+	url := whenAsked(t, claimedAPI(t), func() { asked = true })
+	agent := []string{"enroll", "--url", url, "--cert-dir", t.TempDir(), "--data-dir", dir + "/data", "--env-out", filepath.Join(t.TempDir(), "env"),
+		"--reenroll", "--new-owner", "--database", path}
+	var out, errs bytes.Buffer
+	for name, run := range map[string]func() int{
+		"winterflow": func() int {
+			return Main(Winterflow, []string{"connect", "--url", url, "--reenroll", "--new-owner"}, &out, &errs)
+		},
+		"agent": func() int { return Main(Agent, agent, &out, &errs) },
+	} {
+		errs.Reset()
+		if code := run(); code != 1 || asked || !strings.Contains(errs.String(), "is running on this server") || !strings.Contains(errs.String(), "systemctl stop") {
+			t.Errorf("%s: exit code %d, asked for a code: %v: %s", name, code, asked, &errs)
+		}
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("the database: %v", err)
+	}
+	// Without the flag it may run: nothing of it is removed.
+	if code, stdout, stderr := connectAt(url, "--reenroll"); code != 0 {
+		t.Errorf("without the flag: exit code %d: %s%s", code, stdout, stderr)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("without the flag the database went: %v", err)
+	}
+	stop()
+	if code := Main(Agent, agent, &out, &errs); code != 0 {
+		t.Errorf("stopped: exit code %d: %s", code, &errs)
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Error("the database is still there")
+	}
+}
+
+// The database goes wherever the settings say it is.
+func TestNewOwnerRemovesADatabaseElsewhere(t *testing.T) {
+	dir, elsewhere := t.TempDir(), t.TempDir()
+	path := filepath.Join(elsewhere, "history.db")
+	serverWithHistory(t, dir, path)
+	write(t, path+".copy-1", "x")
+	write(t, filepath.Join(elsewhere, "mine"), "x")
+	if code, stdout, stderr := connectAt(claimedAPI(t), "--reenroll", "--new-owner"); code != 0 {
+		t.Fatalf("exit code %d: %s%s", code, stdout, stderr)
+	}
+	for _, file := range []string{path, path + ".copy-1", dir + "/data/console.sqlite", dir + "/data/exec"} {
+		if _, err := os.Lstat(file); err == nil {
+			t.Errorf("%s is still there", file)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(elsewhere, "mine")); err != nil {
+		t.Error(err)
+	}
+}
+
+// In the data folder of a server that early releases put beside a standalone is
+// the standalone's database, which settings without DATABASE_URL don't name.
+func TestNewOwnerLeavesAStandalonesDatabase(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/data/winterflow.sqlite"
+	if err := os.MkdirAll(dir+"/data", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	serverWithHistory(t, dir, path)
+	folders := fmt.Sprintf("AGENT_DATA_DIR=%[1]s/data\nHUB_CERT_DIR=%[1]s/certs\nCLOUD_CONNECTED=true\n", dir)
+	write(t, systemEnvFile, folders)
+	asked := false
+	url := whenAsked(t, claimedAPI(t), func() { asked = true })
+	before := files(t, dir)
+	code, _, stderr := connectAt(url, "--reenroll", "--new-owner")
+	if code != 1 || asked || !strings.Contains(stderr, path) || !strings.Contains(stderr, "DATABASE_URL=sqlite://") {
+		t.Errorf("exit code %d, asked for a code: %v: %s", code, asked, stderr)
+	}
+	if after := files(t, dir); !maps.Equal(before, after) {
+		t.Error("something was changed")
+	}
+	// Named, it is this server's.
+	write(t, systemEnvFile, folders+"DATABASE_URL=sqlite://"+path+"\n")
+	if code, _, stderr := connectAt(url, "--reenroll", "--new-owner"); code != 0 {
+		t.Errorf("named: exit code %d: %s", code, stderr)
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Error("named: the database is still there")
+	}
+}
+
+// Settings that name a file that isn't there, as after their line was cut, don't
+// say that the one that is there is somebody else's.
+func TestNewOwnerWithAnotherDatabase(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/data/winterflow.sqlite"
+	if err := os.MkdirAll(dir+"/data", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	serverWithHistory(t, dir, path)
+	folders := fmt.Sprintf("AGENT_DATA_DIR=%[1]s/data\nHUB_CERT_DIR=%[1]s/certs\nCLOUD_CONNECTED=true\n", dir)
+	write(t, systemEnvFile, folders+"DATABASE_URL=sqlite://"+dir+"/data/winterfl\n")
+	asked := false
+	url := whenAsked(t, claimedAPI(t), func() { asked = true })
+	before := files(t, dir)
+	code, _, stderr := connectAt(url, "--reenroll", "--new-owner")
+	if code != 1 || asked || !strings.Contains(stderr, path) || !strings.Contains(stderr, "can't tell which history") {
+		t.Errorf("exit code %d, asked for a code: %v: %s", code, asked, stderr)
+	}
+	if !maps.Equal(before, files(t, dir)) {
+		t.Error("something was changed")
+	}
+	// The service went on with that name: both are there.
+	history, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir+"/data/winterfl", string(history))
+	code, _, stderr = connectAt(url, "--reenroll", "--new-owner")
+	if code != 0 || !strings.Contains(stderr, path+" stays") {
+		t.Errorf("both there: exit code %d: %s", code, stderr)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestNewOwnerWithoutSettingsIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	serverWithHistory(t, dir, dir+"/wf.sqlite")
+	if err := os.Remove(systemEnvFile); err != nil {
+		t.Fatal(err)
+	}
+	asked := false
+	url := whenAsked(t, claimedAPI(t), func() { asked = true })
+	if code, _, stderr := connectAt(url, "--reenroll", "--new-owner"); code != 1 || asked || !strings.Contains(stderr, "no settings file") {
+		t.Errorf("exit code %d, %v: %s", code, asked, stderr)
+	}
+	code, stderr := connecting(t, Agent, "--cert-dir", dir+"/certs", "--data-dir", dir+"/data", "--reenroll", "--new-owner")
+	if code != 1 || !strings.Contains(stderr, "--database") {
+		t.Errorf("agent: exit code %d: %s", code, stderr)
+	}
+	if _, err := os.Stat(dir + "/wf.sqlite"); err != nil {
+		t.Error(err)
 	}
 }

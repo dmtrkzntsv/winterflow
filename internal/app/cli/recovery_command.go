@@ -49,19 +49,23 @@ func recoveryEnvFiles(p Program) []string {
 	return files
 }
 
-// sudoRecoveryKey is the start of a command line that runs recovery-key as root.
-func sudoRecoveryKey(p Program) []string {
+// withRoot is the start of a command line that runs a command of p as root.
+func withRoot(p Program, command string) []string {
 	exe, err := executable()
 	if err != nil {
 		exe = ""
 	}
-	return []string{"sudo", shellWord(cmp.Or(exe, p.Name)), "recovery-key"}
+	return []string{"sudo", shellWord(cmp.Or(exe, p.Name)), command}
 }
 
 // makeKeyCommand is the one that makes a key for the server with envFile, or,
 // when that is "", with the file recovery-key finds.
 func makeKeyCommand(p Program, envFile string) string {
-	out := sudoRecoveryKey(p)
+	return commandWith(p, "recovery-key", envFile)
+}
+
+func commandWith(p Program, command, envFile string) string {
+	out := withRoot(p, command)
 	if envFile != "" {
 		out = append(out, "--env-file", shellWord(envFile))
 	}
@@ -75,24 +79,33 @@ func makeKeyCommand(p Program, envFile string) string {
 // for the units of the installers and of ship. Where it would find another
 // server's, the command asks for the file.
 func recoveryCommand(p Program, named, loaded string, given bool) string {
+	return serverCommand(p, "recovery-key", named, loaded, given)
+}
+
+// restoreCommand is the same for what restores this server's database.
+func restoreCommand(p Program, named, loaded string, given bool) string {
+	return serverCommand(p, restoreName, named, loaded, given)
+}
+
+func serverCommand(p Program, command, named, loaded string, given bool) string {
 	file := named
 	if file == "" && !given && loaded == ownEnvFile {
 		file = loaded
 	}
 	if file == "" && findsAnotherServer(p) {
-		return makeKeyCommand(p, "SETTINGS_FILE")
+		return commandWith(p, command, "SETTINGS_FILE")
 	}
 	if file == "" {
-		return makeKeyCommand(p, "")
+		return commandWith(p, command, "")
 	}
 	full, err := filepath.Abs(file)
 	if err != nil {
-		return makeKeyCommand(p, "")
+		return commandWith(p, command, "")
 	}
 	for _, found := range recoveryEnvFiles(p) {
 		if _, err := os.Lstat(found); err == nil {
 			if samePath(found, full) {
-				return makeKeyCommand(p, "")
+				return commandWith(p, command, "")
 			}
 			break
 		}
@@ -100,9 +113,9 @@ func recoveryCommand(p Program, named, loaded string, given bool) string {
 	// Relative paths in a file of this folder count from here, for recovery-key
 	// too, but only when it runs here.
 	if here, err := os.Getwd(); err == nil && filepath.Dir(full) == here {
-		return "cd " + shellWord(here) + " && " + makeKeyCommand(p, filepath.Base(full))
+		return "cd " + shellWord(here) + " && " + commandWith(p, command, filepath.Base(full))
 	}
-	return makeKeyCommand(p, full)
+	return commandWith(p, command, full)
 }
 
 // findsAnotherServer reports whether the settings file recovery-key finds is

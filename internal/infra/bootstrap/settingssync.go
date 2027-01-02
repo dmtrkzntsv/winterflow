@@ -169,7 +169,9 @@ func (w *settingsWatch) event(_ context.Context, serverID string, ev command.Age
 // after they were stored, and whether storing them removed the server's
 // problems. Without settings_server the server is forgotten; with it and
 // nothing announced yet, one read starts at once, since the agent's first
-// event is sent before its stream exists.
+// event is sent before its stream exists. What was announced and not handled is
+// looked at again: an answer that came before the features were stored could not
+// be applied.
 func (w *settingsWatch) connected(ctx context.Context, serverID string, features map[string]bool, removedProblems bool) {
 	if !features[command.FeatureSettingsServer] {
 		w.downgraded(ctx, serverID, removedProblems)
@@ -178,8 +180,13 @@ func (w *settingsWatch) connected(ctx context.Context, serverID string, features
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	st := w.stateLocked(serverID)
-	if st.announced == "" {
+	switch st.announced {
+	case "":
 		w.readLocked(serverID, st, true)
+	case st.handledRev:
+	default:
+		st.check = true
+		w.workLocked(serverID, st)
 	}
 }
 

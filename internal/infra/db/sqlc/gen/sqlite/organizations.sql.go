@@ -43,6 +43,17 @@ func (q *Queries) GetPrimaryOrganizationID(ctx context.Context, userID string) (
 	return organization_id, err
 }
 
+const getServerOrganizationID = `-- name: GetServerOrganizationID :one
+SELECT organization_id FROM servers WHERE server_id = ?
+`
+
+func (q *Queries) GetServerOrganizationID(ctx context.Context, serverID string) (string, error) {
+	row := q.db.QueryRowContext(ctx, getServerOrganizationID, serverID)
+	var organization_id string
+	err := row.Scan(&organization_id)
+	return organization_id, err
+}
+
 const insertOrganization = `-- name: InsertOrganization :exec
 
 INSERT INTO organizations (organization_id, name, created_at)

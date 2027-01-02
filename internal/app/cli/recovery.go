@@ -96,6 +96,11 @@ func recoveryKey(p Program, args []string, stdout, stderr io.Writer) int {
 	if err == nil {
 		err = run(cfg, recoverykeys.New(cfg.GetAgentDataDir(), appagent.KeyOwner(cfg)))
 	}
+	return ended(p, flags, words, err, stderr)
+}
+
+// ended says why a command failed, if it did, and answers its exit code.
+func ended(p Program, flags *flag.FlagSet, words []string, err error, stderr io.Writer) int {
 	switch {
 	case err == nil:
 		return 0
@@ -113,8 +118,13 @@ func recoveryKey(p Program, args []string, stdout, stderr io.Writer) int {
 
 // withSudo is the command that was typed, for root to run.
 func withSudo(p Program, flags *flag.FlagSet, words []string) string {
-	out := sudoRecoveryKey(p)
-	flags.Visit(func(f *flag.Flag) { out = append(out, "--"+f.Name, shellWord(f.Value.String())) })
+	out := withRoot(p, flags.Name())
+	flags.Visit(func(f *flag.Flag) {
+		out = append(out, "--"+f.Name)
+		if b, ok := f.Value.(interface{ IsBoolFlag() bool }); !ok || !b.IsBoolFlag() {
+			out = append(out, shellWord(f.Value.String()))
+		}
+	})
 	for _, w := range words {
 		if strings.HasPrefix(w, "-") {
 			out = append(out, "--")
@@ -140,24 +150,9 @@ func shellWord(s string) string {
 // folder is not asked: nothing says that it is this server's. As with connect,
 // which server that is comes from the file alone.
 func recoveryConfig(p Program, files []string) (*config.ServerConfig, error) {
-	var s *settings
-	var file string
-	for _, name := range files {
-		if _, err := os.Lstat(name); errors.Is(err, fs.ErrNotExist) {
-			if err := fsutil.Absent(name); err != nil {
-				return nil, unreadable(name, err)
-			}
-			continue
-		}
-		var err error
-		if s, err = findSettings(name); err != nil {
-			return nil, err
-		}
-		file = name
-		break
-	}
-	if s == nil {
-		return nil, fmt.Errorf("This server's settings are not there: %s. Name the file with --env-file.", strings.Join(files, ", "))
+	s, file, err := firstSettings(files)
+	if err != nil {
+		return nil, err
 	}
 	here, err := os.Getwd()
 	if err != nil {
@@ -168,7 +163,6 @@ func recoveryConfig(p Program, files []string) (*config.ServerConfig, error) {
 		return nil, err
 	}
 	cfg := config.NewServerConfig("connected")
-	dataDir := cfg.GetAgentDataDir()
 	// An agent's file is a connected server's, also when this is winterflow.
 	p.Connected = p.Connected || samePath(file, agentEnvFile)
 	switch isConnected, err := connected(p, cfg); {
@@ -184,12 +178,35 @@ func recoveryConfig(p Program, files []string) (*config.ServerConfig, error) {
 		return nil, fmt.Errorf("This server is not connected to Winterflow cloud (settings: %s), so it has no recovery keys. Sign in to it with your password.%s", file, other)
 	}
 	// Never made here: a wrong path would get a key that opens nothing.
-	if fi, err := os.Stat(dataDir); errors.Is(err, fs.ErrNotExist) || err == nil && !fi.IsDir() {
-		return nil, fmt.Errorf("The server's data folder %s (settings: %s) is not there.", dataDir, file)
-	} else if err != nil {
+	if err := folderThere("data", cfg.GetAgentDataDir(), file); err != nil {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+// firstSettings reads the first of files that is there, and answers its name.
+func firstSettings(files []string) (*settings, string, error) {
+	for _, name := range files {
+		if _, err := os.Lstat(name); errors.Is(err, fs.ErrNotExist) {
+			if err := fsutil.Absent(name); err != nil {
+				return nil, "", unreadable(name, err)
+			}
+			continue
+		}
+		s, err := findSettings(name)
+		return s, name, err
+	}
+	return nil, "", fmt.Errorf("This server's settings are not there: %s. Name the file with --env-file.", strings.Join(files, ", "))
+}
+
+// folderThere refuses a folder of the server that is not there. file is where
+// its name is from.
+func folderThere(what, dir, file string) error {
+	fi, err := os.Stat(dir)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && !fi.IsDir() {
+		return fmt.Errorf("The server's %s folder %s (settings: %s) is not there.", what, dir, file)
+	}
+	return err
 }
 
 // useServiceFolder sets the folder that the service counts relative paths from,

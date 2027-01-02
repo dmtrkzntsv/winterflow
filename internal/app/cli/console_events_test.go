@@ -173,15 +173,17 @@ func TestConsoleWithoutTheCloud(t *testing.T) {
 	}
 }
 
-// WEB_PORT=0: the cloud gets the events as if there were no local UI at all.
+// WEB_PORT=0: the cloud gets the events as with a local UI, and the recording
+// beside it gets them too.
 func TestNoConsoleLeavesTheCloudItsEvents(t *testing.T) {
 	e := newConsoleEnv(t, map[string]string{"WEB_PORT": "0"})
 	e.dockerWorks()
 	e.start()
 	e.rt.Run(e.ctx)
 	e.sendsState()
-	if e.current() != nil {
-		t.Error("there is a local API")
+	e.waitFor("the status in the history's API", func() bool { return reported(e.current()) })
+	if e.info().Enabled {
+		t.Error("the local UI says that it is on")
 	}
 }
 

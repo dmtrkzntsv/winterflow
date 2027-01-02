@@ -95,6 +95,8 @@ It changes nothing in these cases, and the message says what to do:
 - **A backup is being restored.** Run the installer again when that is done.
 - **The settings file of a connected server is missing, empty or cut** and it
   isn't certain where its files are. Put the file back.
+- **The settings file ends within its `DATABASE_URL` line** and it isn't certain
+  which file the server's database is. Complete the line.
 - **A drop-in names the old program or settings file**, or comes from somewhere
   other than `/etc/systemd/system`. Change or remove it.
 - **A folder from the settings isn't there**, for example because its disk is
@@ -108,9 +110,27 @@ connected server, since its service is called `winterflow` too: remove it with
 `install-agent.sh --uninstall`. `--purge` of either script deletes nothing when
 the settings file is missing or empty, or when the files don't agree on whether
 the server is connected. It says what it found and which folders you can delete
-by hand. It also stops when
+by hand. `install-agent.sh --purge` deletes the server's database and its copies
+when the settings name that file (`DATABASE_URL`, a line the installer writes);
+any other `winterflow.sqlite` may be a standalone's, so it stops. A
+`winterflow-agent` that updated itself doesn't have the line: run the installer
+once, then purge. It also stops when
 another service on the machine uses the same folders or user, because it would
 delete what is that one's; `--uninstall` keeps all files.
+
+## What changes on a standalone
+
+- **Its SQLite database is locked while Winterflow runs.** Other programs get
+  "database is locked", also a nightly `sqlite3 winterflow.sqlite .backup`. Back
+  up `winterflow.sqlite.copy-1` beside it instead, which Winterflow makes every
+  day.
+- **The database is checked at every start.** If it is damaged, Winterflow goes
+  on with it as before, but reports it in the Inbox and makes no copies of it.
+  If there is a good copy, the web UI stays off until you decide, and the log
+  names the command.
+- **Without its database** (missing, locked, a Postgres that is down) Winterflow
+  no longer ends. The apps, their ingress, backups and source updates go on, the
+  web UI stays off, the log says why, and it is tried again by itself.
 
 ## Going back
 

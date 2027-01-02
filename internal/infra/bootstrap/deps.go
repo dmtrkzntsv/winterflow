@@ -37,6 +37,9 @@ type Deps struct {
 	// Background is the context the core runs under (appuc.Deps.Background).
 	Background context.Context
 
+	// Database is the server's own database, nil for one in Postgres.
+	Database *Database
+
 	UserService port.UserService
 	// Authn issues, authenticates and revokes access tokens (sessions,
 	// PATs, OAuth access tokens).

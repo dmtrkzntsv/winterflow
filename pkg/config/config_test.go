@@ -53,12 +53,24 @@ func TestConnected(t *testing.T) {
 	if !c.GetRedisTLS() {
 		t.Error("Redis without TLS")
 	}
-	t.Setenv("DATABASE_URL", "sqlite://winterflow.sqlite")
-	if got := c.GetDbURL(); got != "" {
-		t.Errorf("GetDbURL() = %q: a standalone's database", got)
+	t.Setenv("AGENT_DATA_DIR", "/srv/agent")
+	for url, want := range map[string]string{
+		"sqlite:///srv/wf.sqlite":    "/srv/wf.sqlite", // the standalone's it was
+		"sqlite://winterflow.sqlite": "winterflow.sqlite",
+		"":                           "/srv/agent/winterflow.sqlite",
+		"postgres://u:p@h/db":        "/srv/agent/winterflow.sqlite", // not the local UI's
+	} {
+		t.Setenv("DATABASE_URL", url)
+		if got := c.DatabasePath(); got != want || c.GetDbURL() != "sqlite://"+want {
+			t.Errorf("%q: DatabasePath() = %q, GetDbURL() = %q, want %q", url, got, c.GetDbURL(), want)
+		}
+		if err := c.ValidateDatabaseURL(); err != nil {
+			t.Errorf("%q: %v", url, err)
+		}
 	}
-	if c.ValidateDatabaseURL() == nil {
-		t.Error("ValidateDatabaseURL() accepts a connected server")
+	t.Setenv("DATABASE_URL", "postgres://u:p@h/db")
+	if got := NewServerConfig("standalone").DatabasePath(); got != "" {
+		t.Errorf("a standalone on Postgres: DatabasePath() = %q", got)
 	}
 }
 

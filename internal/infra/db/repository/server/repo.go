@@ -315,6 +315,12 @@ func (r *Repo) SaveCapabilities(ctx context.Context, serverID string, capabiliti
 	return removedProblems, nil
 }
 
+// SetPublicKey records the server's public key alone, without what else its
+// agent reports.
+func (r *Repo) SetPublicKey(ctx context.Context, serverID, key string) error {
+	return r.q.UpsertCapability(ctx, r.tx.Querier(ctx), capabilityParams{ServerID: serverID, Name: "public_key", Value: key, UpdatedAt: types.NewDateTime()})
+}
+
 // GetCapability returns one capability value; ok is false when the server
 // has none recorded under name.
 func (r *Repo) GetCapability(ctx context.Context, serverID, name string) (string, bool, error) {

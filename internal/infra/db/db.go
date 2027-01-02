@@ -64,6 +64,12 @@ func Open(log *logger.Logger, url string, opts ...sqlite.Option) (*DB, error) {
 		return nil, fmt.Errorf("unsupported database type in connection string: %s", redactURL(url))
 	}
 
+	return Migrated(ctx, log, sqldb, driver)
+}
+
+// Migrated is the second half of Open, for a pool that is open already: it
+// applies pending migrations. The pool is closed on an error.
+func Migrated(ctx context.Context, log *logger.Logger, sqldb *sql.DB, driver string) (*DB, error) {
 	if err := migrate.Migrate(ctx, sqldb, driver); err != nil {
 		_ = sqldb.Close()
 		return nil, fmt.Errorf("failed to run migrations: %w", err)

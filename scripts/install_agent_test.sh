@@ -94,7 +94,12 @@ out_reenroll="$(PATH="$root/stubs:$PATH" WF_INSTALL_ROOT="$root" bash "$SCRIPT" 
 assert_contains "reenroll dry-run: the certificate stays until there is a new one" "$out_reenroll" "until then the earlier one stays"
 assert_contains "reenroll dry-run: the key stays" "$out_reenroll" "agent.key stays"
 assert_contains "reenroll dry-run: says the recovery keys go" "$out_reenroll" "recovery keys"
-assert_contains "reenroll dry-run: says the local UI's database goes" "$out_reenroll" "console.sqlite"
+assert_contains "reenroll dry-run: says the history stays" "$out_reenroll" "agent.key stays, and the history"
+assert_not_contains "reenroll dry-run: no new owner" "$out_reenroll" "--new-owner"
+out_owner="$(PATH="$root/stubs:$PATH" WF_INSTALL_ROOT="$root" bash "$SCRIPT" --dry-run --reenroll --new-owner 2>&1)" || fail "--reenroll --new-owner dry-run exits 0" "exit $?"
+assert_contains "new-owner dry-run: passed on" "$out_owner" "--reenroll --new-owner"
+assert_contains "new-owner dry-run: says that the history goes" "$out_owner" "the history of the earlier owner"
+dry --new-owner >/dev/null 2>&1 && fail "--new-owner without --reenroll rejected" "exit 0" || pass "--new-owner without --reenroll rejected"
 assert_not_contains "reenroll dry-run: no new key" "$out_reenroll" "--new-key"
 out_newkey="$(PATH="$root/stubs:$PATH" WF_INSTALL_ROOT="$root" bash "$SCRIPT" --dry-run --reenroll --new-key 2>&1)" || fail "--reenroll --new-key dry-run exits 0" "exit $?"
 assert_contains "new-key dry-run: passed on" "$out_newkey" "--reenroll --new-key --yes"
@@ -225,7 +230,7 @@ STUB
 [ "\$1" = enroll ] || exit 9
 echo "agent \$*" >> "$r/calls"
 if [ "\$2" = --help ]; then
-    { echo "Usage of enroll:"; echo "  -cert-dir string"; [ -f "$r/old-release" ] || echo "  -new-key"; } >&2
+    { echo "Usage of enroll:"; echo "  -cert-dir string"; [ -f "$r/old-release" ] || echo "  -new-key"; [ -f "$r/no-owner" ] || echo "  -new-owner"; } >&2
     exit 1
 fi
 while [ \$# -gt 0 ]; do case "\$1" in --env-out) out="\$2"; shift 2 ;; --cert-dir) dir="\$2"; shift 2 ;; --data-dir) data="\$2"; shift 2 ;; *) shift ;; esac; done
@@ -291,7 +296,7 @@ STUB
     [ "$RUN_STATUS" -eq 0 ] && pass "reenroll: installer succeeds" || fail "reenroll: installer succeeds" "status $RUN_STATUS: $RUN_OUT"
     assert_contains "reenroll: a new code is shown" "$RUN_OUT" "CODE: ABC123"
     left="$(cd "$r2/var/lib/winterflow" && ls -d recovery-keys.json console.sqlite* winterflow.sqlite 2>/dev/null)"
-    [ "$left" = winterflow.sqlite ] && pass "reenroll: the old recovery keys and local UI index are gone" || fail "reenroll: the old recovery keys and local UI index are gone" "$left"
+    [ "$(tr '\n' ' ' <<<"$left")" = "console.sqlite console.sqlite-wal winterflow.sqlite " ] && pass "reenroll: the recovery keys are gone, the history stays" || fail "reenroll: the recovery keys are gone, the history stays" "$left"
     calls2="$(cat "$r2/calls")"
     first="$(grep -m1 -E 'disable --now winterflow|restart winterflow' <<<"$calls2")"
     [ "$first" = "systemctl disable --now winterflow-agent" ] && pass "reenroll: unit stopped before enrolling" || fail "reenroll: unit stopped before enrolling" "$calls2"
@@ -334,10 +339,39 @@ STUB
     for f in recovery-keys.json console.sqlite console.sqlite-wal winterflow.sqlite; do echo old > "$d/$f"; done
     run_install "$r" 2 "$good"
     left="$(cd "$d" && ls -d recovery-keys.json console.sqlite* winterflow.sqlite 2>/dev/null)"
-    [ "$left" = winterflow.sqlite ] && pass "no certificate: the old recovery keys and local UI index are gone" || fail "no certificate: the old recovery keys and local UI index are gone" "$left"
+    [ "$(tr '\n' ' ' <<<"$left")" = "console.sqlite console.sqlite-wal winterflow.sqlite " ] && pass "no certificate: the recovery keys are gone, the history stays" || fail "no certificate: the recovery keys are gone, the history stays" "$left"
+    assert_not_contains "no certificate: no new owner" "$(cat "$r/calls")" "--new-owner"
     first="$(grep -m1 -E 'disable --now winterflow|agent enroll --url' "$r/calls")"
     [ "$first" = "systemctl disable --now winterflow-agent" ] && pass "no certificate: unit stopped before enrolling" || fail "no certificate: unit stopped before enrolling" "$(cat "$r/calls")"
     rm -rf "$r"
+
+    # --reenroll --new-owner: enroll deletes the history, in the file that the
+    # settings name, and not the installer. A release that can't, or settings
+    # that don't say which file it is, change nothing.
+    run_install "$r2" 0 "$good" --reenroll --new-owner
+    [ "$RUN_STATUS" -eq 0 ] && pass "reenroll --new-owner: succeeds" || fail "reenroll --new-owner: succeeds" "status $RUN_STATUS: $RUN_OUT"
+    assert_contains "reenroll --new-owner: passed on, with the database" "$(grep 'agent enroll --url' "$r2/calls")" " --reenroll --new-owner --database $r2/var/lib/winterflow/winterflow.sqlite"
+    first="$(grep -m1 -E 'disable --now winterflow|agent enroll --url' "$r2/calls")"
+    [ "$first" = "systemctl disable --now winterflow-agent" ] && pass "reenroll --new-owner: unit stopped first" || fail "reenroll --new-owner: unit stopped first" "$(cat "$r2/calls")"
+    mkdir -p "$r2/srv"; for f in srv/wf.db var/lib/winterflow/own.db var/lib/winterflow/winterflow.sqlite; do echo db > "$r2/$f"; done
+    for url in "sqlite://$r2/srv/wf.db $r2/srv/wf.db" "\"sqlite://own.db\" $r2/var/lib/winterflow/own.db" "postgres://x/y $r2/var/lib/winterflow/winterflow.sqlite"; do
+        sed -i '/^DATABASE_URL=/d' "$r2/etc/winterflow/agent.env"; echo "DATABASE_URL=${url% *}" >> "$r2/etc/winterflow/agent.env"
+        run_install "$r2" 0 "$good" --reenroll --new-owner
+        assert_contains "reenroll --new-owner: DATABASE_URL=${url% *}" "$(grep 'agent enroll --url' "$r2/calls")" " --database ${url##* } "
+        case "$url" in postgres*) ;; *) assert_contains "reenroll --new-owner, two databases: says which stays" "$RUN_OUT" "$r2/var/lib/winterflow/winterflow.sqlite stays" ;; esac
+    done
+    sed -i '/^DATABASE_URL=/d' "$r2/etc/winterflow/agent.env"
+    rm -r "$r2/srv" "$r2/var/lib/winterflow/own.db"
+    for why in no-owner gone unclear; do
+        sed -i '/^DATABASE_URL=/d' "$r2/etc/winterflow/agent.env"
+        if [ "$why" = gone ]; then echo "DATABASE_URL=sqlite://$r2/srv/wf.db" >> "$r2/etc/winterflow/agent.env"
+        elif [ "$why" = unclear ]; then echo "DATABASE_URL=sqlite://$r2/var/lib/winterflow" >> "$r2/etc/winterflow/agent.env"; else : > "$r2/no-owner"; fi
+        run_install "$r2" 0 "$good" --reenroll --new-owner
+        [ "$RUN_STATUS" -eq 1 ] && ! grep -qE 'disable|enroll --url' "$r2/calls" && grep -q "Nothing was changed" <<<"$RUN_OUT" \
+            && pass "reenroll --new-owner, ${why}: refused, nothing changed" || fail "reenroll --new-owner, ${why}: refused, nothing changed" "$RUN_STATUS $RUN_OUT"
+        rm -f "$r2/no-owner"
+    done
+    sed -i '/^DATABASE_URL=/d' "$r2/etc/winterflow/agent.env"
 
     # --reenroll --new-key: enroll makes the new key and keeps the old one.
     # It has no terminal to ask on, so the installer asks, or needs --yes.
@@ -623,7 +657,7 @@ STUB
     for c in mv cp ln mkdir; do stub "$c" <<<"exec $(command -v "$c") \"\$@\""; done
     real_rm="$(command -v rm)"
     stub rm <<STUB
-for a in "\$@"; do case "\$a" in -*|"$mv_tmp"/*) ;; *) echo "rm outside: \$a" >> "$mv_tmp/calls"; exit 0 ;; esac; done
+for a in "\$@"; do case "\$a" in -*|"$mv_tmp"/*) continue ;; */*) ;; *) case "\$(pwd -P)/" in "$(realpath "$mv_tmp")"/*) continue ;; esac ;; esac; echo "rm outside: \$a" >> "$mv_tmp/calls"; exit 0; done
 exec "$real_rm" "\$@"
 STUB
     stub install <<STUB
@@ -709,10 +743,11 @@ STUB
 echo "new $*" >> "$T/calls"
 case "$1" in
     help) echo "  winterflow <command> [flags]"; exit 0 ;;
-    connect) ;;
+    connect) [ "$2" != --help ] || { echo "  -new-owner" >&2; exit 1; } ;;
     *) exit 9 ;;
 esac
-while [ $# -gt 0 ]; do [ "$1" != --env-file ] || env="$2"; shift; done
+owner=0
+while [ $# -gt 0 ]; do [ "$1" != --env-file ] || env="$2"; [ "$1" != --new-owner ] || owner=1; shift; done
 cp "$env" "$T/connect.env"
 grep -q '^AGENT_ID=' "$env" && { echo "AGENT_ID in $env"; exit 1; }
 for k in AGENT_DATA_DIR HUB_CERT_DIR DATABASE_URL; do grep -q "^$k=" "$env" || { echo "no $k in $env"; exit 1; }; done
@@ -731,6 +766,8 @@ wait_for_signal() {
 code="$(cat "$T/enroll" 2>/dev/null || echo 0)"
 if [ "$code" = 0 ]; then
     dir="$(sed -n 's/^HUB_CERT_DIR=//p' "$env")"; data="$(sed -n 's/^AGENT_DATA_DIR=//p' "$env")"
+    db="$(sed -n 's#^DATABASE_URL=sqlite://##p' "$env")"; [ "$owner" = 0 ] || rm -f "$db" "$db"[-.]*
+    [ ! -f "$T/no-cert" ] || exit 1
     [ -f "$dir/agent.key" ] || echo new-key > "$dir/agent.key"
     echo new-crt > "$dir/agent.crt"; echo '{"host":"new-hub"}' > "$data/hub.json"
 fi
@@ -760,7 +797,7 @@ STUB
     }
     move() { wf --binary "$mv_tmp/new" --port 1 "$@"; }
     clear_root() {
-        zap root sd fail connect.env enroll ui-dead disk-full stop-fails enable-fails connector ips hang
+        zap root sd fail connect.env no-cert enroll ui-dead disk-full stop-fails enable-fails connector ips hang
         fake_users_reset
         mkdir -p "$sd"/{enabled,active,failed} "$mv_tmp/fail" "$units" "$prog" "$etc" "$lib/certs"
         echo '"log-opts"' > "$mv_tmp/daemon.json"
@@ -801,6 +838,9 @@ STUB
         else fail "$1: refused, nothing changed" "status $M_STATUS: $(diff <(echo "$BEFORE") <(tree)) $(tail -n 3 <<<"$M_OUT")"; fi
         assert_contains "$1: says why" "$M_OUT" "$2"
     }
+    # own_database FOLDER: a server's database and what lies around it.
+    own_database() { local f; for f in winterflow.sqlite winterflow.sqlite-wal winterflow.sqlite.copy-1 winterflow.sqlite.copy-2 winterflow.sqlite.copied winterflow.sqlite.before-connect winterflow.sqlite.broken-1798761600 serve.lock disconnect.lock; do echo "$f" > "$1/$f"; done; }
+    history_sum() { (cd "$lib" && find . \( -name 'winterflow.sqlite*' -o -name '*.lock' -o -name database.mark \) -exec sha256sum {} + | sort -k 2); }
     # standalone_unit, connected or not, is what install.sh writes.
     new_unit() { printf '[Service]\nExecStart=%s serve\n' "$prog/winterflow" > "$units/winterflow.service"; }
 
@@ -890,6 +930,14 @@ STUB
     moved "relative folders: moved"
     assert_contains "relative folders: full path, data" "$(cat "$etc/winterflow.env")" "AGENT_DATA_DIR=$lib/."
     assert_contains "relative folders: full path, certificate" "$(cat "$etc/winterflow.env")" "HUB_CERT_DIR=$lib/certs"
+    # The database is where the agent has it: in its data folder, wherever that is.
+    for d in "$R/mnt/ssd/agent" "$R/mnt/my disk/agent"; do
+        seed; mkdir -p "$d/apps-data"; sed -i "s|^AGENT_DATA_DIR=.*|AGENT_DATA_DIR=\"$d\"|" "$etc/agent.env"; DATA="$(data_sum)"; move; moved "data folder $(basename "$(dirname "$d")"): moved"
+        check "data folder $(basename "$(dirname "$d")"): the database is in it" "$(sed -n 's/^DATABASE_URL=//p' "$etc/winterflow.env" | tr -d '"')" "sqlite://$d/winterflow.sqlite"
+        case "$d" in *" "*) assert_contains "data folder with a blank: quoted" "$(cat "$etc/winterflow.env")" "DATABASE_URL=\"sqlite://$d/winterflow.sqlite\"" ;; esac
+        sed -i '/^DATABASE_URL=/d' "$etc/winterflow.env"; move --reenroll --url https://api.example.com
+        check "data folder $(basename "$(dirname "$d")"), reenroll: the database is in it" "$(sed -n 's/^DATABASE_URL=//p' "$etc/winterflow.env" | tr -d '"')" "sqlite://$d/winterflow.sqlite"
+    done
     seed; mv "$etc/agent.env" "$R/mine.env"; ln -s "$R/mine.env" "$etc/agent.env"; was="$(cat "$R/mine.env")"; move; moved "settings file is a link: moved"
     [ -f "$etc/winterflow.env" ] && [ ! -L "$etc/winterflow.env" ] && [ "$(cat "$R/mine.env")" = "$was" ] && pass "settings file is a link: its content is copied, the file stays" || fail "settings file is a link: its content is copied, the file stays" "$(ls -l "$etc")"
     assert_contains "settings file is a link: says so" "$M_OUT" "is a link"
@@ -1096,7 +1144,7 @@ $was"
     clear_root; wf --binary "$mv_tmp/new" --user "$me"; BEFORE="$(tree)"; piped --version v0.1.0; refused "downgrade of a server an earlier release can't run" "older than the one installed"
 
     # --reenroll finds either name. The earlier connection stays until the new
-    # one is there; the recovery keys and the web UI's database go first.
+    # one is there; the recovery keys go first, and the history stays.
     for from in new old; do
         seed; [ "$from" = old ] || move
         for f in recovery-keys.json console.sqlite console.sqlite-wal winterflow.sqlite; do echo x > "$lib/$f"; done
@@ -1105,7 +1153,7 @@ $was"
         move --reenroll --url https://api.example.com; DATA="$(data_sum)"; moved "reenroll from the $from name"
         assert_contains "reenroll from the $from name: asked again, with the same key" "$M_CALLS" "--url https://api.example.com --reenroll"
         check "reenroll from the $from name: new certificate, same key" "$(cat "$lib/certs/agent.crt" "$lib/certs/agent.key" | tr '\n' ' ')" "new-crt key "
-        check "reenroll from the $from name: keys and database gone" "$(cd "$lib" && ls -d recovery-keys.json console.sqlite* winterflow.sqlite tunnel/* 2>/dev/null | tr '\n' ' ')" "tunnel/tunnel.json winterflow.sqlite "
+        check "reenroll from the $from name: keys gone, history there" "$(cd "$lib" && ls -d recovery-keys.json console.sqlite* winterflow.sqlite tunnel/* 2>/dev/null | tr '\n' ' ')" "console.sqlite console.sqlite-wal tunnel/tunnel.json winterflow.sqlite "
         assert_contains "reenroll from the $from name: says the keys go" "$M_OUT" "recovery keys"
         assert_contains "reenroll from the $from name: connector removed" "$M_CALLS" "docker rm -f abc123"
         assert_not_contains "reenroll from the $from name: the old id is gone" "$(cat "$etc/winterflow.env")" "AGENT_ID"
@@ -1117,6 +1165,15 @@ $was"
     assert_not_contains "reenroll, no code: the connector stays" "$M_CALLS" "docker rm"
     first="$(grep -m1 -nE 'disable --now winterflow' <<<"$M_CALLS" | cut -d: -f1)"; conn="$(grep -n '^new connect' <<<"$M_CALLS" | cut -d: -f1)"
     [ "${first:-99}" -lt "${conn:-0}" ] && pass "reenroll: stopped first" || fail "reenroll: stopped first" "$M_CALLS"
+    seed; move; rm "$lib/certs/agent.crt"; echo x > "$lib/winterflow.sqlite"; move --url https://api.example.com
+    [ "$M_STATUS" = 0 ] && [ -f "$lib/winterflow.sqlite" ] && ! grep -q -- "--new-owner" <<<"$M_CALLS" && pass "a missing certificate keeps the database" || fail "a missing certificate keeps the database" "$M_STATUS $M_OUT"
+    for crt in there missing "there, under the old name"; do
+        seed; case "$crt" in *old*) ;; *) move ;; esac
+        [ "$crt" != missing ] || rm "$lib/certs/agent.crt"
+        move --reenroll --new-owner --new-key; assert_contains "reenroll --new-owner, certificate ${crt}: passed on" "$M_CALLS" "--reenroll --new-owner --new-key --yes"
+        first="$(grep -m1 -E 'disable --now winterflow$|^new connect --env-file' <<<"$M_CALLS")"
+        assert_contains "reenroll --new-owner, certificate ${crt}: stopped first" "$first" "disable --now winterflow"
+    done
     seed; move --reenroll --new-key; assert_contains "reenroll --new-key: passed on" "$M_CALLS" "--reenroll --new-key --yes"
 
     # Cut short while it connects again: the earlier connection goes on, or the
@@ -1147,6 +1204,28 @@ $was"
         clear_root; echo "$sig after" > "$mv_tmp/hang"; wf --binary "$mv_tmp/new" --user "$me"
         [ "$M_STATUS" -gt 128 ] && [ "$(state)" = "$on_new" ] && pass "new machine, $sig after the code: it runs" || fail "new machine, $sig after the code: it runs" "$M_STATUS $(state) $M_OUT"
     done
+    # The history, with its copies and marks, through the same: what was not
+    # connected again has all of it, and its settings still name it. With
+    # --new-owner it is gone exactly when the new certificate is there.
+    for owner in "" --new-owner; do for how in "no code" "TERM before" "TERM after"; do
+        seed; move; own_database "$lib"; echo '{"server_id":"srv-1","state":"owned"}' > "$lib/certs/database.mark"; was="$(history_sum)"
+        if [ "$how" = "no code" ]; then echo 2 > "$mv_tmp/enroll"; else echo "$how" > "$mv_tmp/hang"; fi
+        wf --binary "$mv_tmp/new" --reenroll $owner; want="$was"
+        [ "$how,$owner" != "TERM after,--new-owner" ] || want="$(grep -v 'winterflow\.sqlite' <<<"$was")"
+        what="reenroll $owner, $how"
+        [ "$M_STATUS" != 0 ] && [ "$(state)" = "$on_new" ] && [ "$(history_sum)" = "$want" ] && [ "$(grep '^DATABASE_URL=' "$etc/winterflow.env")" = "DATABASE_URL=sqlite://$lib/winterflow.sqlite" ] \
+            && pass "$what: the history is as it should be" || fail "$what: the history is as it should be" "$M_STATUS $(state) $(diff <(echo "$want") <(history_sum)) $(tail -n 4 <<<"$M_OUT")"
+    done; done
+    # The history is gone and the certificate not there: that is said.
+    for first in reenroll move; do for had in 1 0; do
+        seed; if [ "$first" = move ]; then sed -i '/^HUB_HOST/d' "$etc/agent.env"; else move; fi # no hub known: connected before the old service goes
+        [ "$had" = 0 ] || echo db > "$lib/winterflow.sqlite"
+        echo x > "$mv_tmp/no-cert"; move --reenroll --new-owner
+        on="$on_new"; [ "$first" = reenroll ] || on="$on_old"
+        [ "$M_STATUS" = 1 ] && [ "$(state)" = "$on" ] && [ "$(grep -c "has deleted this server's history already ($lib/winterflow.sqlite" <<<"$M_OUT")" = "$had" ] \
+            && pass "$first --new-owner, no certificate, history $had: says what is gone" || fail "$first --new-owner, no certificate, history $had: says what is gone" "$M_STATUS $(state) $M_OUT"
+    done; done
+    assert_not_contains "reenroll --new-owner, no code: the history is not said to be gone" "$(seed; move; echo db > "$lib/winterflow.sqlite"; echo 2 > "$mv_tmp/enroll"; move --reenroll --new-owner; echo "$M_OUT")" "deleted this server's history already"
     # Between the start of connect and the note of its process id.
     seed; move; sed 's#^    CONNECT_PID=\$!$#    while [ -e "$T/hang" ]; do :; done; kill -TERM $$\n&#' "$SCRIPT" > "$mv_tmp/window.sh"; echo "0 before" > "$mv_tmp/hang"
     was="$SCRIPT"; SCRIPT="$mv_tmp/window.sh"; wf --binary "$mv_tmp/new" --reenroll; SCRIPT="$was"
@@ -1218,6 +1297,22 @@ $was"
         wf --purge
         [ "$M_STATUS" = 0 ] && [ "$(state)" = "enabled: active: " ] && [ -z "$(tree)" ] && [ ! -d "$lib" ] && pass "--purge of the $from name: nothing left" || fail "--purge of the $from name: nothing left" "$M_STATUS $(state) $(tree)"
     done
+    # A connected server has a database, which goes with it when its settings name it.
+    for from in old new; do
+        seed; [ "$from" = old ] || move
+        own_database "$lib"; echo '{}' > "$lib/certs/database.mark"; echo '{}' > "$lib/hub.json"
+        if [ "$from" = old ]; then
+            BEFORE="$(tree)"; wf --purge; refused "--purge, a database the settings don't name" "DATABASE_URL"
+            printf '\nDATABASE_URL="sqlite://winterflow.sqlite"\n' >> "$etc/agent.env"
+        fi
+        cp "$etc"/*.env "$mv_tmp/"; echo theirs > "$lib/certs/winterflow.sqlite.copy-1"; BEFORE="$(tree)"; wf --purge; refused "--purge of the $from name, copies of another database" "$lib/certs/winterflow.sqlite.copy-1"
+        rm "$lib/certs/winterflow.sqlite.copy-1"; mkdir -p "$lib/data/hub-certs"; echo '{}' > "$lib/data/hub-certs/database.mark"; BEFORE="$(tree)"; wf --purge; refused "--purge of the $from name, a standalone's mark" "$lib/data/hub-certs/database.mark"
+        rm -r "$lib/data"; wf --purge
+        [ "$M_STATUS" = 0 ] && [ -z "$(tree)" ] && [ ! -d "$lib" ] && pass "--purge of the $from name with its database: nothing left" || fail "--purge of the $from name with its database: nothing left" "$M_STATUS $(tree) $M_OUT"
+    done
+    seed; move; sed -i "s#^DATABASE_URL=.*#DATABASE_URL=sqlite://$R/srv/wf.db#" "$etc/winterflow.env"; mkdir "$R/srv"; echo db > "$R/srv/wf.db"; wf --purge
+    [ "$M_STATUS" = 0 ] && [ -f "$R/srv/wf.db" ] && pass "--purge, a database elsewhere: kept" || fail "--purge, a database elsewhere: kept" "$M_STATUS $M_OUT"
+    assert_contains "--purge, a database elsewhere: says so" "$M_OUT" "$R/srv/wf.db is outside"
     # A standalone beside it keeps its own.
     seed; printf 'ENCRYPTION_KEY=x\nAGENT_DATA_DIR=%s/data\nHUB_CERT_DIR=%s/data/hub-certs\n' "$lib" "$lib" > "$etc/winterflow.env"; new_unit; echo standalone > "$prog/winterflow"; : > "$sd/enabled/winterflow"
     mkdir -p "$lib/data"; for f in recovery-keys.json recovery-keys.lock console.sqlite console.sqlite-shm hub.json winterflow.sqlite data/mine; do echo x > "$lib/$f"; done
@@ -1225,6 +1320,67 @@ $was"
     check "--purge beside a standalone: its files stay" "$(cd "$lib" && ls -d ./* data/* | LC_ALL=C sort | tr '\n' ' ')" "./apps-data ./data ./winterflow.sqlite data/mine "
     [ "$M_STATUS" = 0 ] && [ -f "$etc/winterflow.env" ] && [ ! -e "$etc/agent.env" ] && [ -f "$units/winterflow.service" ] && [ "$(cat "$prog/winterflow")" = standalone ] && [ "$(state)" = "enabled: winterflow active: " ] && pass "--purge beside a standalone: only the agent goes" || fail "--purge beside a standalone: only the agent goes" "$M_STATUS $(state) $(tree)"
     BEFORE="$(tree)"; wf --purge; refused "--purge with only a standalone" "install.sh --uninstall"
+    # Nor do its database, copies, locks and mark make it a connected one; an
+    # earlier release's console.sqlite does.
+    clear_root; zap "$rl/certs"; new_unit; printf 'ENCRYPTION_KEY=x\nAGENT_DATA_DIR=%s/data\nHUB_CERT_DIR=%s/data/hub-certs\n' "$lib" "$lib" > "$etc/winterflow.env"
+    put_certs self "$lib/data/hub-certs"; own_database "$lib"; own_database "$lib/data"; echo '{}' > "$lib/data/hub-certs/database.mark"
+    for a in --uninstall --purge; do BEFORE="$(tree)"; wf $a; refused "$a of a standalone with its database and marks" "only a standalone winterflow is installed here"; done
+    echo x > "$lib/data/console.sqlite.adopted"; BEFORE="$(tree)"; wf --purge; refused "--purge of a standalone with a console.sqlite" "console.sqlite.adopted"
+    # What an agent's settings name beside a standalone: a cut name, a copy of
+    # the standalone's and a link to it are not the agent's to delete.
+    for own in winterflow.sqlite agent.sqlite winterflow winterflow.sqlite.copy-1 link agent; do
+        seed; printf '\nDATABASE_URL=sqlite://%s\n' "$lib/$own" >> "$etc/agent.env"; printf 'ENCRYPTION_KEY=x\nDATABASE_URL=sqlite://%s/winterflow.sqlite\nAGENT_DATA_DIR=%s/data\n' "$lib" "$lib" > "$etc/winterflow.env"; new_unit
+        own_database "$lib"; echo db > "$lib/.winterflow.sqlite-1.tmp"; for f in "" -wal .copy-1 .copy-2-journal .conf .sqlite.copy-of-mine; do echo db > "$lib/agent.sqlite$f"; done; echo db > "$lib/.agent.sqlite.copy-1-7.tmp"; ln -s winterflow.sqlite "$lib/link"; theirs="$(ls -A "$lib" | grep -E '^\.?winterflow|^link')"
+        [ "$own" != winterflow ] || echo db > "$lib/winterflow"
+        wf --purge; left="$(ls -A "$lib" | grep -E 'agent\.sqlite' | tr '\n' ' ')"; want=".agent.sqlite.copy-1-7.tmp agent.sqlite agent.sqlite-wal agent.sqlite.conf agent.sqlite.copy-1 agent.sqlite.copy-2-journal agent.sqlite.sqlite.copy-of-mine "
+        [ "$own" != agent.sqlite ] || want="agent.sqlite.conf agent.sqlite.sqlite.copy-of-mine "
+        check "--purge beside a standalone, the agent's database is $own: the agent's files" "$M_STATUS $(LC_ALL=C; echo $left | tr ' ' '\n' | sort | tr '\n' ' ')" "0 $(LC_ALL=C; echo $want | tr ' ' '\n' | sort | tr '\n' ' ')"
+        check "--purge beside a standalone, the agent's database is $own: the standalone's files" "$(ls -A "$lib" | grep -E '^\.?winterflow|^link')" "$theirs"
+        check "--purge beside a standalone, the agent's database is $own: its locks" "$(ls "$lib" | grep -c 'lock$')" 0
+    done
+    # The service's user can write in the data folder: no link there leads
+    # root's rm anywhere else, whatever its target is called.
+    for how in file folder newline newline-end side; do
+        for at in "$lib/agent.sqlite" "$lib/sub/agent.sqlite"; do
+            seed; o="$R/outside"; rm -rf "$o"; mkdir -p "$o/dir" "$lib/sub"; for f in agent.sqlite agent.sqlite.copy-1 victim dir/x; do echo theirs > "$o/$f"; done; rm -f "$lib/sub/agent.sqlite"*
+            case "$how" in
+                file)    ln -s "$o/victim" "$at" ;;
+                folder)  if [ "${at%/*}" = "$lib" ]; then ln -s "$o/dir" "$at"; else rmdir "$lib/sub"; ln -s "$o" "$lib/sub"; fi ;;
+                newline) mkdir -p "$o/a"$'\n'"$o"; cp "$o/agent.sqlite" "$o/a"$'\n'"$o/agent.sqlite"; echo theirs > "$o/a"$'\n'"$o/victim"
+                         if [ "${at%/*}" = "$lib" ]; then ln -s "$o/a"$'\n'"$o/victim" "$at"; else rmdir "$lib/sub"; ln -s "$o/a"$'\n'"$o" "$lib/sub"; fi ;;
+                newline-end) [ "${at%/*}" != "$lib" ] || continue; mkdir "$lib/sub"$'\n'; echo theirs > "$lib/sub"$'\n'"/agent.sqlite"; rmdir "$lib/sub"; ln -s "sub"$'\n' "$lib/sub" ;;
+                side)    echo db > "$at"; ln -s "$o/victim" "$at-wal"; ln -s "$o/dir" "$at.copy-1"; ln -s "$o/dir" "${at%/*}/.agent.sqlite-7.tmp"; ln -s "$o/none" "$at.copied"; mkdir "${at%/*}/.agent.sqlite-8.tmp"; echo db > "${at%/*}/.agent.sqlite-8.tmp/db" ;;
+            esac
+            printf '\nDATABASE_URL=sqlite://%s\n' "$at" >> "$etc/agent.env"; printf 'ENCRYPTION_KEY=x\nDATABASE_URL=sqlite://%s/winterflow.sqlite\nAGENT_DATA_DIR=%s/data\n' "$lib" "$lib" > "$etc/winterflow.env"; new_unit
+            own_database "$lib"; was="$(find "$o" "$lib"/sub*/ -type f -path '*' ! -path "$lib/sub/*" -print0 | sort -z | xargs -0 sha256sum)"; what="--purge beside a standalone, $how, ${at#"$lib"/}"
+            wf --purge
+            check "$what: nothing outside goes" "$(find "$o" "$lib"/sub*/ -type f ! -path "$lib/sub/*" -print0 2>/dev/null | sort -z | xargs -0 sha256sum)" "$was"
+            if [ "$how" = side ]; then check "$what: its own files and links go" "$M_STATUS $(ls -A "${at%/*}" | grep -c 'agent\.sqlite')" "0 0"
+            else check "$what: the link stays" "$M_STATUS $([ -L "$at" ] || [ -L "$lib/sub" ] && echo link)" "0 link"; assert_contains "$what: says so" "$M_OUT" "$at, which the agent's settings named as its database, is a link or in a folder behind one"; fi
+        done
+    done
+    # The agent's folder itself.
+    seed; o="$R/outside"; rm -rf "$o"; mkdir "$o"; for f in hub.json serve.lock console.sqlite recovery-keys.json; do echo theirs > "$o/$f"; done; ln -s "$o" "$lib/agent"
+    sed -i "s#^AGENT_DATA_DIR=.*#AGENT_DATA_DIR=$lib/agent#" "$etc/agent.env"; grep -q ^AGENT_DATA_DIR "$etc/agent.env" || printf '\nAGENT_DATA_DIR=%s/agent\n' "$lib" >> "$etc/agent.env"
+    printf 'ENCRYPTION_KEY=x\nAGENT_DATA_DIR=%s/data\n' "$lib" > "$etc/winterflow.env"; new_unit; wf --purge
+    check "--purge beside a standalone, the agent's folder is a link: nothing behind it goes" "$M_STATUS $(ls "$o" | tr '\n' ' ')" "0 console.sqlite hub.json recovery-keys.json serve.lock "
+    assert_contains "--purge beside a standalone, the agent's folder is a link: says so" "$M_OUT" "$lib/agent, or it is a link"
+    # A standalone on Postgres has no file, and one without the line has its
+    # default: the agent's own is not that one. The default file of one on
+    # Postgres may be from its time on SQLite, and stays.
+    for url in "DATABASE_URL=postgres://u:p@db/wf" "DATABASE_URL='postgresql://db/wf'" "DATABASE_URL=" LOG_LEVEL=info; do
+        seed; mkdir -p "$lib/agent"; own_database "$lib/agent"; own_database "$lib"; sed -i "s#^AGENT_DATA_DIR=.*#AGENT_DATA_DIR=$lib/agent#" "$etc/agent.env"; printf '\nDATABASE_URL=sqlite://%s/agent/winterflow.sqlite\n' "$lib" >> "$etc/agent.env"
+        printf 'ENCRYPTION_KEY=x\nAGENT_DATA_DIR=%s/data\n%s\n' "$lib" "$url" > "$etc/winterflow.env"; new_unit; was="$(cd "$lib" && ls winterflow.sqlite*)"; wf --purge
+        check "--purge beside a standalone with $url: the agent's database goes" "$M_STATUS $(ls -A "$lib/agent" | tr '\n' ' ')" "0 "
+        check "--purge beside a standalone with $url: its own files stay" "$(cd "$lib" && ls winterflow.sqlite*)" "$was"
+        seed; own_database "$lib"; printf '\nDATABASE_URL=sqlite://%s/winterflow.sqlite\n' "$lib" >> "$etc/agent.env"; printf 'ENCRYPTION_KEY=x\nAGENT_DATA_DIR=%s/data\n%s\n' "$lib" "$url" > "$etc/winterflow.env"; new_unit; wf --purge
+        check "--purge beside a standalone with $url: the file both could have stays" "$M_STATUS $(cd "$lib" && ls winterflow.sqlite* | tr '\n' ' ')" "0 $(echo $was) "
+    done
+    seed; sed -i "s#^AGENT_DATA_DIR=.*#AGENT_DATA_DIR=$lib/gone#" "$etc/agent.env"; printf 'ENCRYPTION_KEY=x\nAGENT_DATA_DIR=%s/data\n' "$lib" > "$etc/winterflow.env"; new_unit; wf --purge
+    check "--purge beside a standalone, the agent's folder isn't there" "$M_STATUS" 0; assert_not_contains "--purge beside a standalone, the agent's folder isn't there: no warning" "$M_OUT" "could not delete"
+    # The list of a database's files is the program's own.
+    gofile="$(dirname "$SCRIPT")/../internal/infra/db/localdb/files.go"
+    check "a database's files: the same list as localdb's" "$(sed -n "s/^DB_BESIDE='\(.*\)'\$/\1/p" "$SCRIPT")" "$(grep '^var besideKinds' "$gofile" | grep -o '`[^`]*`' | tr -d '`' | paste -sd '|')"
 
     # A connected server whose settings file is gone is this script's to remove
     # (install.sh says so), and no standalone.
@@ -1269,7 +1425,7 @@ CASES
     # deletes only what reads as a connected server's in everything there is,
     # and sends nobody to install.sh who has a trace of a connection.
     bad=""; n=0
-    for settings in standalone empty missing agent line-and-key; do
+    for settings in standalone empty missing agent agent-db line-and-key; do
         for certs in none self key-only signed cloud; do for folder in data/hub-certs certs; do for hub in "" data/hub.json hub.json; do
             [ "$certs" != none ] || [ "$folder" = certs ] || continue
             n=$((n + 1)); clear_root; zap "$rl/certs"; new_unit; echo p > "$prog/winterflow"
@@ -1279,6 +1435,7 @@ CASES
                 empty)        : > "$etc/winterflow.env" ;;
                 missing)      ;;
                 agent)        printf 'CLOUD_CONNECTED=true\nAGENT_DATA_DIR=%s\nHUB_CERT_DIR=%s\n' "$dir" "$lib/$folder" > "$etc/winterflow.env" ;;
+                agent-db)     printf 'CLOUD_CONNECTED=true\nAGENT_DATA_DIR=%s\nHUB_CERT_DIR=%s\nDATABASE_URL=sqlite://%s\n' "$dir" "$lib/$folder" "$dir/winterflow.sqlite" > "$etc/winterflow.env"; mkdir -p "$dir"; own_database "$dir" ;;
                 line-and-key) printf 'ENCRYPTION_KEY=x\nCLOUD_CONNECTED=true\nAGENT_DATA_DIR=%s\nHUB_CERT_DIR=%s\n' "$lib/data" "$lib/$folder" > "$etc/winterflow.env"; mkdir -p "$lib"; echo db > "$lib/winterflow.sqlite" ;;
             esac
             put_certs "$certs" "$lib/$folder"; mkdir -p "$lib/data/apps-data/app"; echo x > "$lib/data/apps-data/app/compose.yml"; [ -z "$hub" ] || echo '{}' > "$lib/$hub"
@@ -1286,7 +1443,7 @@ CASES
             want=1
             case "$settings,$certs,$hub" in
                 *,self,*) ;;
-                agent,*|line-and-key,signed,*|line-and-key,cloud,*|line-and-key,*hub.json|standalone,signed,data/hub.json|standalone,cloud,data/hub.json) want=0 ;;
+                agent,*|agent-db,signed,*|agent-db,cloud,*|agent-db,*hub.json|line-and-key,signed,*|line-and-key,cloud,*|line-and-key,*hub.json|standalone,signed,data/hub.json|standalone,cloud,data/hub.json) want=0 ;;
             esac
             wf --purge --dry-run; what="$settings/$certs/$folder/$hub"
             [ "$M_STATUS" = "$want" ] || bad="$bad; --purge $what: $M_STATUS"
@@ -1310,6 +1467,69 @@ CASES
             && [ "$(realpath -m "$(sed -n 's/^AGENT_DATA_DIR=//p' "$etc/winterflow.env")") $(sed -n 's/^HUB_CERT_DIR=//p' "$etc/winterflow.env")" = "$(realpath -m "$lib/$a") $lib/$c" ] \
             && pass "settings file gone, server in $c: keeps its folders and connection" || fail "settings file gone, server in $c: keeps its folders and connection" "$M_STATUS $(state) $(cat "$etc/winterflow.env") $M_OUT"
     done
+    # lost_seed NAME DATA CERTS: a server, connected and running.
+    lost_seed() {
+        clear_root; zap "$rl/certs"; f="$etc/winterflow.env"; [ "$1" = winterflow ] || f="$etc/agent.env"
+        printf '[Service]\nUser=%s\nEnvironmentFile=%s\nExecStart=%s serve\n' "$me" "$f" "$prog/$1" > "$units/$1.service"; echo 1 > "$sd/active/$1"; : > "$sd/enabled/$1"
+        put_certs cloud "$lib/$3"; mkdir -p "$lib/$2"; echo '{}' > "$lib/$2/hub.json"; echo keys > "$lib/$2/recovery-keys.json"; was="$(cat "$lib/$3/agent.crt")"
+    }
+    # So does its history: a standalone that was connected has it in the folder
+    # above. A cut line doesn't name another file.
+    for dirs in "data data/hub-certs ." "data data/hub-certs data" ". certs ."; do for how in gone cut; do
+        read -r a c h <<<"$dirs"; lost_seed winterflow "$a" "$c"; own_database "$lib/$h"
+        if [ "$how" = gone ]; then rm -f "$f"; else printf 'LOG_LEVEL=debug\nDATABASE_URL=sqlite://%s/winterfl' "$lib" > "$f"; fi
+        wf --binary "$mv_tmp/new"; got="$(sed -n 's#^DATABASE_URL=sqlite://##p' "$etc/winterflow.env")"
+        check "settings $how, database in $h of $c: it is found" "$M_STATUS $(realpath -m "$got")" "0 $(realpath -m "$lib/$h/winterflow.sqlite")"
+        [ "$how" = gone ] || check "settings cut, database in $h of $c: an update, then a purge" "$(wf --purge --dry-run; echo "$M_STATUS")" 0
+    done; done
+    # Cut in that line alone, with both folders named before it: repaired when
+    # it was the installer's line and its file is there, else refused.
+    own_line="DATABASE_URL=sqlite://$lib/winterflow.sqlite"
+    for from in new old; do
+        for piece in D DATABASE_U DATABASE_URL DATABASE_URL= DATABASE_URL=sql "DATABASE_URL=sqlite://$lib/winterfl" "DATABASE_URL=\"sqlite://$lib/winterfl" "DATABASE_URL=\"sqlite://$lib/winterflow.sqlite" "$own_line"; do
+            seed; f="$etc/agent.env"; if [ "$from" = new ]; then move; f="$etc/winterflow.env"; fi
+            own_database "$lib"; was="$(history_sum)"; grep -v -e '^DATABASE_URL' -e "^# This server's database" "$f" > "$mv_tmp/whole.env"; cat "$mv_tmp/whole.env" > "$f"
+            printf "# This server's database, with its history.\n%s" "$piece" >> "$f"
+            wf --binary "$mv_tmp/new"; e="$etc/winterflow.env"
+            [ "$M_STATUS" = 0 ] && [ "$(grep -c "DATABASE_U" "$e")" = 1 ] && grep -qxF "$own_line" "$e" && [ "$(grep -cxF "# This server's database, with its history." "$e")" = 1 ] && ! grep -qx D "$e" && [ "$(history_sum)" = "$was" ] \
+                && pass "$from settings cut at ${piece//"$lib"/LIB}: its database is named again" || fail "$from settings cut at ${piece//"$lib"/LIB}: its database is named again" "$M_STATUS $(cat "$e") $M_OUT"
+        done
+        for piece in "DATABASE_URL=sqlite:///srv/wf" "DATABASE_URL='sqlite:///srv/wf.db" "DATABASE_URL=sqlite://$lib/mine" nothing-there; do
+            seed; f="$etc/agent.env"; if [ "$from" = new ]; then move; f="$etc/winterflow.env"; fi
+            sed -i '/^DATABASE_URL/d' "$f"; own_database "$lib"
+            if [ "$piece" = nothing-there ]; then rm "$lib"/winterflow.sqlite*; piece="DATABASE_URL=sqlite://$lib/winterfl"; fi
+            [ -z "$(tail -c 1 "$f")" ] || echo >> "$f"
+            printf '%s' "$piece" >> "$f"; BEFORE="$(tree)"
+            for a in "" "--reenroll --new-owner" --dry-run; do wf --binary "$mv_tmp/new" $a; refused "$from settings cut at ${piece//"$lib"/LIB}, $a" "DATABASE_URL"; done
+        done
+    done
+    seed; move; sed -i '/^DATABASE_URL/d' "$etc/winterflow.env"; printf 'DATABASE_URL=postgres://x/y' >> "$etc/winterflow.env"; wf --binary "$mv_tmp/new"; check "a last line with another database: as it was" "$M_STATUS $(grep ^DATABASE_URL "$etc/winterflow.env")" "0 DATABASE_URL=postgres://x/y"
+    # A piece that fits more than one file, or may have named one that is
+    # somewhere else, says nothing.
+    for what in "custom|DATABASE_URL=sqlite://$lib/|#" "custom|DATABASE_URL=sqlite://$lib/|" "longer|DATABASE_URL=sqlite://$lib/winterfl|#" "two|DATABASE_URL=sqlite://$lib/|#" "two|D|#" "one|DATABASE_URL=sqlite://$lib/|" "one|DATABASE_URL=sql|" "one|DATABASE_URL=sqlite://$lib/|#"; do
+        IFS='|' read -r which piece note <<<"$what"; seed; move; f="$etc/winterflow.env"; own_database "$lib"
+        case "$which" in
+            custom) printf 'SQLite format 3\0' > "$lib/history.db" ;;
+            longer) printf 'SQLite format 3\0' > "$lib/winterflow-2.db" ;;
+            two)    mkdir -p "$lib/data"; echo db > "$lib/data/winterflow.sqlite" ;;
+        esac
+        printf 'SQLite format 3\0' > "$lib/history.db.copy-1"; printf 'SQLite format 3\0' > "$lib/console.sqlite"; printf 'SQLite format 3\0' > "$lib/apps-data/app1/app.db"
+        sed -i -e '/^DATABASE_URL/d' -e "/^# This server's database/d" "$f"; [ -z "$note" ] || echo "# This server's database, with its history." >> "$f"; printf '%s' "$piece" >> "$f"; BEFORE="$(tree)"; wf --binary "$mv_tmp/new"; name="settings cut at ${piece//"$lib"/LIB}, $which file${note:+, under our comment}"
+        case "$what" in
+            "one|DATABASE_URL=sqlite"*) check "$name: repaired" "$M_STATUS $(grep ^DATABASE_URL "$f")" "0 $own_line" ;;
+            *) refused "$name" "DATABASE_URL" ;;
+        esac
+    done
+    # --new-owner with a name that is whole, and no file of that name.
+    seed; move; own_database "$lib"; sed -i "s#^DATABASE_URL=.*#DATABASE_URL=sqlite://$lib/winterfl#" "$etc/winterflow.env"; BEFORE="$(tree)"; wf --binary "$mv_tmp/new" --reenroll --new-owner; refused "--new-owner, the named database isn't there" "can't tell which history"
+    # What the installer wrote above the line before is no longer true. What a
+    # person wrote stays.
+    for from in new old; do
+        seed; f="$etc/agent.env"; if [ "$from" = new ]; then move; f="$etc/winterflow.env"; fi
+        sed -i -e '/^DATABASE_URL/d' -e "/^# This server's database/d" "$f"
+        printf "\n# Not used while the server is connected. 'winterflow connect' needs the line.\n%s\n# Not used while the server is connected. Mine.\n" "$own_line" >> "$f"; wf --binary "$mv_tmp/new"; e="$etc/winterflow.env"
+        check "$from settings with the earlier comment: it is right now" "$M_STATUS $(grep -B1 -A1 '^DATABASE_URL' "$e" | tr '\n' '|')" "0 # This server's database, with its history.|$own_line|# Not used while the server is connected. Mine.|"
+    done
     for what in hub-only two-certs elsewhere; do
         clear_root; zap "$rl/certs"; new_unit; mkdir -p "$lib/data"; echo '{}' > "$lib/data/hub.json"
         case "$what" in
@@ -1319,12 +1539,7 @@ CASES
         for a in "" --reenroll; do BEFORE="$(tree)"; wf --binary "$mv_tmp/new" $a; refused "settings file gone, $what $a" "winterflow.env"; done
     done
     # An empty or cut settings file is as good as none, whatever hub.json says.
-    # lost_seed NAME DATA CERTS: such a server, connected and running.
-    lost_seed() {
-        clear_root; zap "$rl/certs"; f="$etc/winterflow.env"; [ "$1" = winterflow ] || f="$etc/agent.env"
-        printf '[Service]\nUser=%s\nEnvironmentFile=%s\nExecStart=%s serve\n' "$me" "$f" "$prog/$1" > "$units/$1.service"; echo 1 > "$sd/active/$1"; : > "$sd/enabled/$1"
-        put_certs cloud "$lib/$3"; mkdir -p "$lib/$2"; echo '{}' > "$lib/$2/hub.json"; echo keys > "$lib/$2/recovery-keys.json"; was="$(cat "$lib/$3/agent.crt")"
-    }
+    # kept_it NAME DATA CERTS: it runs on with its folders and connection.
     kept_it() {
         [ "$M_STATUS" = 0 ] && [ "$(state)" = "$on_new" ] && [ "$(cat "$lib/$3/agent.crt")" = "$was" ] && [ -f "$lib/$2/recovery-keys.json" ] && ! grep -q "new connect" <<<"$M_CALLS" \
             && [ "$(realpath -m "$(sed -n 's/^AGENT_DATA_DIR=//p' "$etc/winterflow.env" | tail -n 1)") $(realpath -m "$(sed -n 's/^HUB_CERT_DIR=//p' "$etc/winterflow.env" | tail -n 1)")" = "$(realpath -m "$lib/$2") $lib/$3" ] \

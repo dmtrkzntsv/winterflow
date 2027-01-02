@@ -1,12 +1,14 @@
 package config
 
 import (
+	"cmp"
 	"crypto/tls"
 	"fmt"
 	"net"
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +17,8 @@ import (
 type ServerConfig struct {
 	mode         string
 	releaseAsset string
+	// restoreCommand is what SetRestoreCommand was given.
+	restoreCommand string
 }
 
 // NewServerConfig is the configuration of one mode: "standalone",
@@ -29,6 +33,14 @@ func NewServerConfig(mode string) *ServerConfig {
 func (c *ServerConfig) SetReleaseAsset(name string) { c.releaseAsset = name }
 
 func (c *ServerConfig) GetReleaseAsset() string { return c.releaseAsset }
+
+// SetRestoreCommand says what people are told to type to restore this server's
+// database from a copy.
+func (c *ServerConfig) SetRestoreCommand(command string) { c.restoreCommand = command }
+
+func (c *ServerConfig) GetRestoreCommand() string {
+	return cmp.Or(c.restoreCommand, "sudo winterflow restore-database")
+}
 
 func (c *ServerConfig) GetLogLevel() string {
 	return os.Getenv("LOG_LEVEL")
@@ -128,18 +140,40 @@ func (c *ServerConfig) GetSecureCookies() bool {
 	return strings.HasPrefix(os.Getenv("WEB_URL"), "https://")
 }
 
+const sqliteScheme = "sqlite://"
+
 // GetDbURL is DATABASE_URL. Standalone defaults to a local SQLite file;
 // the distributed API has no default (Postgres is required). A connected
-// server has none: DATABASE_URL may still name its standalone's.
+// server goes on with the SQLite file it had as a standalone; without one, or
+// with a Postgres URL, its database is in the agent's data folder.
 func (c *ServerConfig) GetDbURL() string {
-	if c.IsConnected() {
-		return ""
-	}
 	v := os.Getenv("DATABASE_URL")
+	if c.IsConnected() && !strings.HasPrefix(v, sqliteScheme) {
+		return sqliteScheme + filepath.Join(c.GetAgentDataDir(), DatabaseFile)
+	}
 	if v == "" && c.IsStandalone() {
-		return "sqlite://winterflow.sqlite"
+		return sqliteScheme + DatabaseFile
 	}
 	return v
+}
+
+// DatabaseNamed reports whether DATABASE_URL names a SQLite file, rather than
+// GetDbURL its default.
+func (c *ServerConfig) DatabaseNamed() bool {
+	return strings.HasPrefix(os.Getenv("DATABASE_URL"), sqliteScheme)
+}
+
+// DatabaseFile is the name of a server's own database where DATABASE_URL names
+// none.
+const DatabaseFile = "winterflow.sqlite"
+
+// DatabasePath is the file of the SQLite database, "" for another one.
+func (c *ServerConfig) DatabasePath() string {
+	path, ok := strings.CutPrefix(c.GetDbURL(), sqliteScheme)
+	if !ok {
+		return ""
+	}
+	return path
 }
 
 // ValidateDatabaseURL checks the DATABASE_URL scheme against the topology:

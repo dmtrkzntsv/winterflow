@@ -54,6 +54,10 @@ func TestRecoveryCommand(t *testing.T) {
 			if got := recoveryCommand(tt.program, fill(tt.named), fill(tt.loaded), tt.given); got != fill(tt.want) {
 				t.Errorf("got  %s\nwant %s", got, fill(tt.want))
 			}
+			want := strings.ReplaceAll(fill(tt.want), "recovery-key", "restore-database")
+			if got := restoreCommand(tt.program, fill(tt.named), fill(tt.loaded), tt.given); got != want {
+				t.Errorf("got  %s\nwant %s", got, want)
+			}
 		})
 	}
 	t.Run("the program's path isn't known", func(t *testing.T) {

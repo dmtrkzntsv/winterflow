@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1072,5 +1073,30 @@ func TestProblemSurvivesRestartWithoutNewEntry(t *testing.T) {
 	}
 	if n := dbtest.QueryString(t, d, `SELECT CAST(COUNT(*) AS TEXT) FROM server_problems`); n != "1" {
 		t.Fatalf("problems = %s", n)
+	}
+}
+
+// On a fresh database the settings can arrive before the server's features,
+// without which its problems are not stored. They are as soon as the features
+// are there, and not only with the next minute's event.
+func TestAnswerBeforeTheFeaturesIsAppliedOnConnect(t *testing.T) {
+	h := newSettingsHarness(t, newSettingsDB(t), time.Minute)
+	var known atomic.Bool
+	reconcile := h.w.reconcile
+	h.w.reconcile = func(ctx context.Context, serverID string, answer command.SettingsResponse) (bool, error) {
+		if !known.Load() {
+			return false, nil
+		}
+		return reconcile(ctx, serverID, answer)
+	}
+	h.agent.set("r1", "")
+	h.event("r1")
+	h.settle()
+	h.want(1, 0)
+	known.Store(true)
+	for range 2 { // the second one finds it handled
+		h.w.connected(dbtest.Ctx(t), ssSrv, map[string]bool{command.FeatureSettingsServer: true}, false)
+		h.settle()
+		h.want(1, 1)
 	}
 }

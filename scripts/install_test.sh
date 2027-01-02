@@ -826,10 +826,21 @@ STUB
     done
     [ -z "$bad" ] && pass "real: --purge and --uninstall over $n kinds of server" || fail "real: --purge and --uninstall over $n kinds of server" "$(tr ';' '\n' <<<"$bad" | wc -l) wrong$(cut -c1-1500 <<<"$bad")"
     # Further traces, each alone beside a whole standalone.
-    for f in etc/winterflow/winterflow.env.old-20270101T000000Z var/lib/winterflow/data/recovery-keys.json var/lib/winterflow/data/console.sqlite var/lib/winterflow/data/hub-certs/enroll.env var/lib/winterflow/data/hub-certs/agent.crt.old-20270101T000000Z etc/systemd/system/winterflow.service.d/x.conf; do
+    for f in etc/winterflow/winterflow.env.old-20270101T000000Z var/lib/winterflow/data/recovery-keys.json var/lib/winterflow/data/console.sqlite var/lib/winterflow/data/console.sqlite.adopted var/lib/winterflow/data/hub-certs/enroll.env var/lib/winterflow/data/hub-certs/agent.crt.old-20270101T000000Z etc/systemd/system/winterflow.service.d/x.conf; do
         empty_data; mkdir -p "$d/data" "$unitf.d"; put_certs self "$d/data/hub-certs"; cp "$web_tmp/env.was" "$envf"
         printf '[Service]\nEnvironment=CLOUD_CONNECTED=true\n' > "$root/$f"
         kept "--purge with ${f##*/}" "${f##*/}" --purge; rm -f "${root:?}/${f:?}"; rmdir "$unitf.d"
+    done
+    # No trace: the database with its copies, locks and mark, there or not.
+    for how in standalone no-database; do
+        empty_data; put_certs self "$d/data/hub-certs"; cp "$web_tmp/env.was" "$envf"; echo '{}' > "$d/data/hub-certs/database.mark"
+        for f in .copy-1 .copy-2 .copied .restore .restore-by-hand .rehearsal .before-connect .broken-1798761600; do echo x > "$d/winterflow.sqlite$f"; done
+        for f in serve.lock disconnect.lock database-copy.request database-copy.answer; do echo x > "$d/data/$f"; done
+        [ "$how" = no-database ] || echo x > "$d/winterflow.sqlite"
+        for args in --purge --uninstall; do
+            real $args --dry-run
+            [ "$R_STATUS" -eq 0 ] && pass "real: $args, $how with copies and marks" || fail "real: $args, $how with copies and marks" "$R_OUT"
+        done
     done
     # A folder that the settings name somewhere else.
     { cat "$web_tmp/env.was"; echo "AGENT_DATA_DIR=$root/srv"; } > "$envf"; mkdir "$root/srv"; echo '{}' > "$root/srv/hub.json"; kept "--purge with hub.json in another folder" "$root/srv/hub.json" --purge; rm "$root/srv/hub.json"; rmdir "$root/srv"

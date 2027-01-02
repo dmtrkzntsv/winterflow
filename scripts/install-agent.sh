@@ -77,12 +77,17 @@
 #                    user (winterflow) and URL unless --user/--url say otherwise.
 #   --reenroll       Connect an already connected machine again, after the
 #                    server was removed in Winterflow: stops the service,
-#                    deletes its recovery keys and its own web UI's database
-#                    (sign-ins and charts), even when no code is entered
-#                    afterwards, and enrolls again with the same key, so the
-#                    secrets stored on this machine still open. The old server
-#                    is never reactivated. Its Cloudflare Tunnel connector
-#                    container and token are removed.
+#                    deletes its recovery keys, and with them every sign-in to
+#                    its own web UI, even when no code is entered afterwards,
+#                    and enrolls again with the same key, so the secrets stored
+#                    on this machine still open. Its history stays. The old
+#                    server is never reactivated. Its Cloudflare Tunnel
+#                    connector container and token are removed.
+#   --new-owner      With --reenroll, for a machine that somebody else takes
+#                    over: once the code is entered, also delete the server's
+#                    history: its database with every copy, and the output of
+#                    the commands run in its apps. The apps, their files and
+#                    their secrets stay.
 #   --new-key        With --reenroll: make a new key. The secrets stored on
 #                    this machine can't be read any more and have to be
 #                    entered again. The old key is kept as
@@ -167,6 +172,9 @@ UNINSTALL=0
 PURGE=0
 REENROLL=0
 NEW_KEY=0
+NEW_OWNER=0
+# The database --new-owner has enroll delete; connect finds it by itself.
+OWNER_DB=""
 
 HAS_LOG_NAMESPACE=0
 sysd_ver=""
@@ -191,6 +199,7 @@ CONNECT_STARTS=0      # 1 while it may run and CONNECT_PID not say so yet
 CONNECT_BEFORE=""     # the process started in the background before it
 HAD_CERT=0            # whether it had a certificate before, and which
 CERT_BEFORE=""
+HISTORY_BEFORE=""     # the file with the server's history before --new-owner
 on_exit() {
     local status=$?
     # Nothing may cut this short: it may be what starts the old service again.
@@ -1105,6 +1114,115 @@ release_keeps_key() {
     case "$help" in *-new-key*) ;; *) return 1 ;; esac
 }
 
+release_forgets_owner() {
+    # Whether the program to install has --new-owner.
+    local help cmd=connect
+    [ "$LAYOUT" = new ] || cmd=enroll
+    help="$(timeout -k 5 20 "$BINARY_SRC" "$cmd" --help </dev/null 2>&1)" || true
+    case "$help" in *-new-owner*) ;; *) return 1 ;; esac
+}
+
+agent_database() {
+    # agent_database ENV_FILE -> the full path of a connected server's database,
+    # as the service finds it. Fails where that can't be told, and for a link to
+    # a folder, but with "link" after the file.
+    local v
+    v="$(env_file_value "$1" DATABASE_URL)"
+    v="${v#[\"\']}"; v="${v%[\"\']}"
+    case "$v" in
+        sqlite://?*) v="${v#sqlite://}"; case "$v" in /*) ;; *) v="${DATA_DIR}/${v}" ;; esac ;;
+        *) v="${AGENT_DIR}/winterflow.sqlite" ;;
+    esac
+    case "$v" in *[\"\'\\\$\#]*) return 1 ;; esac
+    [ ! -d "$v" ] || { [ "${2:-}" = link ] && [ -L "$v" ]; } || return 1
+    printf '%s' "$v"
+}
+
+named_database() {
+    # named_database ENV_FILE -> that path, only when the settings name the file.
+    # The default one may be a standalone's that was here before.
+    case "$(env_file_value "$1" DATABASE_URL)" in sqlite://?*|[\"\']sqlite://?*) agent_database "$@" ;; *) return 1 ;; esac
+}
+
+standalone_database() {
+    # standalone_database ENV_FILE -> the full path of a standalone's database,
+    # nothing for one on Postgres. Fails where that can't be told.
+    local v
+    v="$(env_file_value "$1" DATABASE_URL)"
+    v="${v#[\"\']}"; v="${v%[\"\']}"
+    case "$v" in
+        '') printf '%s/winterflow.sqlite' "$DATA_DIR" ;;
+        postgres://?*|postgresql://?*) ;;
+        sqlite://?*) agent_database "$1" ;;
+        *) return 1 ;;
+    esac
+}
+
+# What a database's files have after its name. The same list, in the same order,
+# as besideKinds in internal/infra/db/localdb/files.go: change both.
+DB_BESIDE='\.restore(-by-hand)?|\.replaced-[0-9]+|\.copy-[0-9]+|\.before-connect(-[0-9]+)?|\.broken(-[0-9]+)?|\.adopted(-[0-9]+)?|\.setting-aside|\.rehearsal|\.copied'
+
+database_names() {
+    # database_names NAME -> the files in the current folder of the database
+    # NAME that are there, each ended by a NUL, and no other's whose name goes on
+    # from its name; what localdb.Remove removes, in its order: the database
+    # last, so that no copy can take its place.
+    local f
+    for f in ".$1"*; do
+        [[ ! "${f#".$1"}" =~ ^($DB_BESIDE)?-[0-9]+\.tmp(-wal|-shm|-journal)?$ ]] || ! there "./$f" || printf '%s\0' "$f"
+    done
+    for f in "$1"*; do
+        [[ ! "${f#"$1"}" =~ ^($DB_BESIDE)(-wal|-shm|-journal)?$ ]] || ! there "./$f" || printf '%s\0' "$f"
+    done
+    for f in "$1-wal" "$1-shm" "$1-journal" "$1"; do ! there "./$f" || printf '%s\0' "$f"; done
+}
+
+there() { [ -e "$1" ] || [ -L "$1" ]; }
+
+enter_folder() {
+    # enter_folder FOLDER, in a subshell: goes there, and fails when a folder on
+    # the way, from the data folder on, is a link. The service's user can write
+    # there, and could lead root's rm to any place. Asked of the folder it is in
+    # by then, which no later link can change. rm by name alone follows none.
+    local want data
+    want="$(realpath -ms "$1")"; data="$(realpath -ms "$DATA_DIR")"
+    case "$want/" in "$data/"*) want="$(realpath -m "$data")${want#"$data"}" ;; esac
+    cd -P -- "$1" 2>/dev/null && [ "$(env pwd -P; echo .)" = "$want"$'\n.' ]
+}
+
+purge_database() (
+    # purge_database DB STANDALONE: deletes the agent's database beside a
+    # standalone, whose database STANDALONE is, empty for one on Postgres.
+    name="${1##*/}"
+    if ! there "$1"; then
+        warn "${1}, which the agent's settings named as its database, isn't there. If the agent has one, delete it by hand."
+        return 0
+    fi
+    if ! enter_folder "${1%/*}/" || [ -L "./$name" ]; then
+        warn "${1}, which the agent's settings named as its database, is a link or in a folder behind one; nothing of it was deleted. Delete it by hand if it is the agent's."
+        return 0
+    fi
+    # Only when none of its files is the standalone's: a name that was cut or
+    # written by hand may be the beginning of that one's, or a copy of it. The
+    # default file counts for one on Postgres too: from its time on SQLite it
+    # may hold the only copy of its accounts.
+    for f in ${2:+"$2"} "${DATA_DIR}/winterflow.sqlite"; do
+        f="$(realpath -m "$f")"
+        while IFS= read -r -d '' theirs; do
+            while IFS= read -r -d '' own; do
+                [ ! "./$own" -ef "${f%/*}/$theirs" ] || { database_stays; return 0; }
+            done < <(database_names "$name")
+        done < <(cd -P -- "${f%/*}/" 2>/dev/null && database_names "${f##*/}")
+    done
+    while IFS= read -r -d '' f; do
+        # A temporary one is a folder with a copy in it; all others are files.
+        case "$f" in "$name") r="" ;; ".$name"*.tmp) r=r ;; *) r="" ;; esac
+        rm -f$r -- "$f" || { warn "could not delete ${f} of the agent's database ${1}; delete them by hand"; break; }
+    done < <(database_names "$name")
+)
+
+database_stays() { log "The agent's database, if it has one, stays: it may be the standalone's."; }
+
 # --- What is installed -------------------------------------------------------
 
 install_kind() {
@@ -1447,11 +1565,23 @@ set_web_options() {
 
 # --- Renderers (shared by install and --dry-run) ------------------------------
 
+DB_COMMENT="# This server's database, with its history."
+# What the installer wrote there when a connected server had no use for it.
+OLD_DB_COMMENT="# Not used while the server is connected. 'winterflow connect' needs the line."
+
+default_database() {
+    # The file that settings without DATABASE_URL get.
+    local dir="$AGENT_DIR"
+    # Settings are lost: one that was a standalone first has it a folder up.
+    if { [ "$FOUND" -eq 1 ] || [ ! -s "$(env_of "${FROM:-$SERVICE_NAME}")" ]; } && [ "$dir" = "${DATA_DIR}/data" ] && [ ! -s "${dir}/winterflow.sqlite" ] && [ -s "${DATA_DIR}/winterflow.sqlite" ]; then dir="$DATA_DIR"; fi
+    printf '%s/winterflow.sqlite' "$dir"
+}
+
 render_database_line() {
     # winterflow connect asks which server a settings file is about, and this
     # is one of the three lines that say it.
-    echo "# Not used while the server is connected. 'winterflow connect' needs the line."
-    echo "DATABASE_URL=sqlite://${DATA_DIR}/winterflow.sqlite"
+    echo "$DB_COMMENT"
+    env_folder_line DATABASE_URL "sqlite://$(default_database)"
 }
 
 render_env_file() {
@@ -1666,15 +1796,17 @@ write_env_file() {
 
 edit_env_file() {
     # edit_env_file REPLACED LINES -> the new settings file.
+    local cut=0
     if [ -f "$ENV_FILE" ]; then
         [ "$FOUND" -eq 0 ] || set -- "${1}|AGENT_DATA_DIR|HUB_CERT_DIR" "$2"
-        sed -E "/^[[:space:]]*(${1})[[:space:]]*=/d" "$ENV_FILE" || return 1
+        if database_cut "$ENV_FILE"; then set -- "${1}|DATABASE_URL" "$2"; cut=1; fi
+        database_comment "$cut" < "$ENV_FILE" | sed -E "/^[[:space:]]*(${1})[[:space:]]*=/d" || return 1
         end_line "$ENV_FILE"
         # The service has no default for its certificate's folder.
         if [ "$FOUND" -eq 1 ] || [ -z "$(env_file_value "$ENV_FILE" AGENT_DATA_DIR)" ]; then env_folder_line AGENT_DATA_DIR "$AGENT_DIR" || return 1; fi
         if [ "$FOUND" -eq 1 ] || [ -z "$(env_file_value "$ENV_FILE" HUB_CERT_DIR)" ]; then env_folder_line HUB_CERT_DIR "$CERT_DIR" || return 1; fi
         echo "CLOUD_CONNECTED=true" || return 1
-        if [ "$LAYOUT" = new ] && [ -z "$(env_file_value "$ENV_FILE" DATABASE_URL)" ]; then render_database_line || return 1; fi
+        if [ "$LAYOUT" = new ] && { [ "$cut" -eq 1 ] || [ -z "$(env_file_value "$ENV_FILE" DATABASE_URL)" ]; }; then render_database_line || return 1; fi
     else
         render_env_file || return 1
     fi
@@ -1691,11 +1823,105 @@ env_folder_line() {
     case "$2" in *[!A-Za-z0-9_./@:+-]*) printf '%s="%s"\n' "$1" "$2" ;; *) printf '%s=%s\n' "$1" "$2" ;; esac
 }
 
+other_database() {
+    # other_database PIECE FILE: whether PIECE, the beginning of a database's address,
+    # may have named another file than the usual one: one that it fits is there,
+    # or it is too short to say in which folder the file was, and the line isn't
+    # under this script's own comment.
+    local f default
+    default="$(default_database)"
+    while IFS= read -r -d '' f; do
+        [[ "sqlite://$f" == "$1"* ]] && ! [[ "$f" =~ ($DB_BESIDE)(-wal|-shm|-journal)?$ ]] && [ ! "$f" -ef "$default" ] || continue
+        case "${f##*/}" in winterflow.sqlite) return 0 ;; console.sqlite) continue ;; esac
+        [ "$(head -c 15 "$f" 2>/dev/null | tr -d '\0')" != "SQLite format 3" ] || return 0
+    done < <(find "$DATA_DIR" "$AGENT_DIR" -maxdepth 2 \( -name apps-data -o -name apps \) -prune -o -type f -size +0 -print0 2>/dev/null)
+    [[ "$1" != "sqlite://${DATA_DIR}/"* ]] || return 1
+    case "$(tail -n 2 "$2" | head -n 1)" in "$DB_COMMENT"|"$OLD_DB_COMMENT") return 1 ;; esac
+}
+
+database_line() {
+    # database_line FILE -> whole; cut: the file ends within the line for the
+    # database, and it was the one this script writes; or unsure: it ends there,
+    # and what is left may have named any file.
+    local line value full usual path
+    full="sqlite://$(default_database)"; usual="$full"
+    if [ ! -s "$1" ] || [ -z "$(tail -c 1 "$1")" ]; then echo whole; return 0; fi
+    line="$(tail -n 1 "$1")"; line="${line#"${line%%[![:space:]]*}"}"
+    if [[ "$line" =~ ^DATABASE_URL[[:space:]]*=[[:space:]]*(.*)$ ]]; then
+        value="${BASH_REMATCH[1]}"; value="${value%"${value##*[![:space:]]}"}"
+        case "$value" in
+            \"?*\"|\'?*\') value="${value:1:${#value}-2}"; line=closed ;;
+            \"*|\'*) value="${value:1}"; line=open ;;
+        esac
+        # Settings are lost, and the piece is of the other usual place, which has none.
+        if [ "$FOUND" -eq 1 ] && [ ! -s "${DATA_DIR}/winterflow.sqlite" ] && [[ "sqlite://${DATA_DIR}/winterflow.sqlite" == "$value"* ]]; then usual="sqlite://${DATA_DIR}/winterflow.sqlite"; fi
+        if [ "$line" != open ]; then
+            # Postgres, for one, is not for a connected server, which goes by its default.
+            case "$value" in sqlite://?*) ;; *) [[ -z "$value" || "sqlite://" == "$value"* ]] || { echo whole; return 0; } ;; esac
+            # A service that was started with a piece of the name has made a file there.
+            path="$(named_database "$1")" || path=""
+            if [ "$value" = "$full" ] || { [ -n "$path" ] && [ -e "$path" ] && [[ "$usual" != "$value"* || ! -s "${full#sqlite://}" ]]; }; then echo whole; return 0; fi
+        fi
+    elif [ -n "$line" ] && [[ "DATABASE_URL" == "$line"* ]]; then
+        value=""
+    else
+        echo whole; return 0
+    fi
+    # An earlier release's history is in console.sqlite until it is taken over.
+    if [[ "$usual" == "$value"* ]] && { [ -s "${full#sqlite://}" ] || [ -s "${AGENT_DIR}/console.sqlite" ]; } && ! other_database "$value" "$1"; then echo cut; else echo unsure; fi
+}
+
+database_cut() {
+    # database_cut FILE: whether its line for the database has to be written again.
+    [ "$LAYOUT" = new ] && [ "$(database_line "$1")" = cut ]
+}
+
+database_comment() {
+    # database_comment CUT: filters a settings file. The comment an earlier
+    # installer wrote is no longer true. With CUT the line goes, and is written
+    # again with its comment; so does what is left of its name. Only whole lines
+    # of the installer's own are touched.
+    if [ "$1" -eq 1 ]; then sed -E -e "/^(${DB_COMMENT//./\\.}|${OLD_DB_COMMENT//./\\.})\$/d" -e '${/^[[:space:]]*[A-Z_]+$/d;}'
+    elif [ "$LAYOUT" = new ]; then sed "s/^${OLD_DB_COMMENT//./\\.}\$/${DB_COMMENT}/"
+    else cat; fi
+}
+
+check_database_line() {
+    # Stops, with nothing changed, where a cut line doesn't say which file the
+    # database is: the server would go on with a new, empty one.
+    local env state
+    env="$(env_of "${FROM:-$SERVICE_NAME}")"
+    if [ "$LAYOUT" = old ] && [ "$NEW_OWNER" -eq 0 ]; then return 0; fi
+    state="$(database_line "$env")"
+    [ "$state" != whole ] || return 0
+    if [ "$LAYOUT" = new ] && [ "$state" = cut ]; then
+        log "${env} ends within its line DATABASE_URL; this server's database is $(default_database)"
+        return 0
+    fi
+    die "${env} ends within its line DATABASE_URL, or names a file there that doesn't exist, so which file is this server's database, with its history, can't be told. Nothing was changed. Complete that line with sqlite:// and the file's full path, end it with a line break, and rerun."
+}
+
+check_owner_database() {
+    # --new-owner deletes the history in the file that the settings name. One
+    # that isn't there is no history, when there is another that may be it.
+    local env db f
+    env="$(env_of "${FROM:-$SERVICE_NAME}")"
+    [ "$(database_line "$env")" = whole ] && db="$(named_database "$env")" || return 0
+    for f in "${AGENT_DIR}/winterflow.sqlite" "${DATA_DIR}/winterflow.sqlite"; do
+        [ -s "$f" ] && [ "$(realpath -m "$f")" != "$(realpath -m "$db")" ] || continue
+        [ -s "$db" ] || die "${env} (DATABASE_URL) names ${db}, which isn't there, but there is ${f}. So --new-owner can't tell which history is this server's. Nothing was changed. Correct that line, then rerun."
+        # connect says it by itself.
+        [ "$LAYOUT" = new ] || warn "--new-owner deletes the history in ${db}, which the settings name. ${f} stays: if that is this server's too, delete it by hand."
+        return 0
+    done
+}
+
 moved_env_file() {
     # moved_env_file OLD -> the settings of the service moved from, for the one
     # moved to: everything stays, and the folders get their full paths.
-    local key folder value
-    sed -E "/^[[:space:]]*CLOUD_CONNECTED[[:space:]]*=/d; s/^(# WinterFlow) agent configuration\.\$/\1 configuration of a server connected to a control plane./" "$1" \
+    local key folder value drop=CLOUD_CONNECTED cut=0
+    if database_cut "$1"; then drop="CLOUD_CONNECTED|DATABASE_URL"; cut=1; fi
+    database_comment "$cut" < "$1" | sed -E "/^[[:space:]]*(${drop})[[:space:]]*=/d; s/^(# WinterFlow) agent configuration\.\$/\1 configuration of a server connected to a control plane./" \
         | while IFS= read -r line || [ -n "$line" ]; do
             for key in AGENT_DATA_DIR HUB_CERT_DIR; do
                 [[ "$line" =~ ^[[:space:]]*${key}[[:space:]]*= ]] || continue
@@ -1713,7 +1939,7 @@ moved_env_file() {
         case "$value" in /*|\"/*|\'/*) ;; *) env_folder_line "$key" "$folder" || return 1 ;; esac
     done
     [ "$LAYOUT" = new ] || return 0
-    [ -n "$(env_file_value "$1" DATABASE_URL)" ] || render_database_line || return 1
+    { [ "$cut" -eq 0 ] && [ -n "$(env_file_value "$1" DATABASE_URL)" ]; } || render_database_line || return 1
     if ! grep -qE '^[[:space:]]*#?[[:space:]]*WEB_PORT[[:space:]]*=' "$1"; then echo; render_web_help; fi
 }
 
@@ -1944,7 +2170,8 @@ connect_server() {
     # the settings file. Its output (the code and instructions) goes straight
     # to the terminal: not captured, so it shows live, piped or not.
     local status=0 args=()
-    ! agent_enrolled || args+=(--reenroll)
+    if agent_enrolled || [ "$NEW_OWNER" -eq 1 ]; then args+=(--reenroll); fi
+    [ "$NEW_OWNER" -eq 0 ] || args+=(--new-owner)
     [ "$NEW_KEY" -eq 0 ] || args+=(--new-key --yes)
     echo
     log "Connecting this machine with ${API_URL}"
@@ -1997,10 +2224,10 @@ connect_new() {
     [ -n "$MOVE" ] || stop_unit
     if [ "$HAD_CERT" -eq 1 ]; then
         log "Connecting again: ${SERVICE_NAME} is stopped; agent.key stays, and the certificate until there is a new one"
-        log "The server's recovery keys and its own web UI's database are deleted"
+        log "The server's recovery keys are deleted, so nobody is signed in to its own web UI any more"
     fi
     if [ "$HAD_CERT" -eq 1 ] || [ -z "$MOVE" ]; then
-        forget_local_ui || die "could not remove the recovery keys and the web UI's database of the earlier connection from ${AGENT_DIR}"
+        forget_keys || die "could not remove the recovery keys of the earlier connection from ${AGENT_DIR}"
     fi
     # What an earlier enrollment left would stand against the new one.
     if grep -qE '^[[:space:]]*(HUB_HOST|HUB_PORT|AGENT_ID|WINTERFLOW_API_URL)[[:space:]]*=' "$ENV_FILE"; then
@@ -2010,6 +2237,9 @@ connect_new() {
             || die "could not copy ${ENV_FILE}"
         ENV_BACKUP="$old"
         write_env_file drop || die "could not write ${ENV_FILE}"
+    fi
+    if [ "$NEW_OWNER" -eq 1 ]; then
+        for old in "${AGENT_DIR}/console.sqlite" "$(agent_database "$ENV_FILE")"; do [ ! -s "$old" ] || HISTORY_BEFORE="$old"; done
     fi
     connect_server || status=$?
     if [ "$status" -eq 0 ]; then
@@ -2056,7 +2286,13 @@ end_connect() {
         fi
         systemctl restart "$SERVICE_NAME"
         say_running "this server got its new certificate before this installer ended, so it is connected: ${SERVICE_NAME} is enabled and runs with the new connection. Rerun this installer to finish"
-    elif [ -n "$MOVE" ]; then
+        return 0
+    fi
+    # Before a service runs again, which makes a new one.
+    if [ -n "$HISTORY_BEFORE" ] && [ ! -e "$HISTORY_BEFORE" ]; then
+        warn "the code was entered, so --new-owner has deleted this server's history already (${HISTORY_BEFORE} and its copies): it is gone, and the server goes on without it"
+    fi
+    if [ -n "$MOVE" ]; then
         return 0 # undo_move brings the old service back
     elif [ "$HAD_CERT" -eq 1 ]; then
         settings_back
@@ -2092,15 +2328,16 @@ enroll_agent() {
     # it into agent.env is a separate step (write_env_file). It also writes
     # ${AGENT_DIR}/hub.json (the hub and the hub certificates the API trusts).
     # The key that is there stays, unless --new-key (the installer has asked).
-    local status=0 new_key=()
-    [ "$NEW_KEY" -eq 0 ] || new_key=(--new-key --yes)
+    local status=0 more=()
+    [ "$NEW_KEY" -eq 0 ] || more=(--new-key --yes)
+    [ "$NEW_OWNER" -eq 0 ] || more+=(--reenroll --new-owner --database "$OWNER_DB")
     ENROLL_ENV="${CERT_DIR}/enroll.env"
     rm -f "$ENROLL_ENV"
     echo
     log "Enrolling this machine with ${API_URL}"
     run_as_service_user "$BINARY_DEST" enroll \
         --url "$API_URL" --cert-dir "$CERT_DIR" --env-out "$ENROLL_ENV" \
-        --data-dir "$AGENT_DIR" ${new_key[@]+"${new_key[@]}"} \
+        --data-dir "$AGENT_DIR" ${more[@]+"${more[@]}"} \
         --hostname "$(hostname 2>/dev/null || echo winterflow-agent)" </dev/null || status=$?
     return "$status"
 }
@@ -2109,10 +2346,10 @@ stop_unit() {
     systemctl disable --now "$SERVICE_NAME" 2>/dev/null || true
 }
 
-forget_local_ui() {
-    # The recovery keys and the local UI's index are the old connection's.
-    # Enrolling removes them too, but not in earlier releases (--version).
-    rm -f "${AGENT_DIR}/recovery-keys.json" "${AGENT_DIR}"/console.sqlite*
+forget_keys() {
+    # The recovery keys are the old connection's, and without one no sign-in
+    # works. Enrolling removes them too, but not in earlier releases (--version).
+    rm -f "${AGENT_DIR}/recovery-keys.json"
 }
 
 set_aside_enrollment() {
@@ -2127,10 +2364,10 @@ set_aside_enrollment() {
     local ts f
     ts="$(date -u +%Y%m%dT%H%M%SZ)" || return 1
     log "Re-enrolling: stopping ${SERVICE_NAME}; the old enrollment is kept as *.old-${ts}, agent.key stays"
-    log "The server's recovery keys and its local UI's database are deleted"
+    log "The server's recovery keys are deleted, so nobody is signed in to its local UI any more"
     stop_unit
     forget_tunnel
-    forget_local_ui || return 1
+    forget_keys || return 1
     for f in agent.crt ca.crt; do
         if [ -e "${CERT_DIR}/${f}" ]; then
             mv -f "${CERT_DIR}/${f}" "${CERT_DIR}/${f}.old-${ts}" || return 1
@@ -2157,7 +2394,7 @@ enroll_old() {
     elif ! agent_enrolled; then
         # Without its certificate an agent may still run, and have keys.
         stop_unit
-        forget_local_ui || die "could not remove the recovery keys and the local UI's database of the earlier connection from ${AGENT_DIR}; ${SERVICE_NAME} is installed but disabled and stopped"
+        forget_keys || die "could not remove the recovery keys of the earlier connection from ${AGENT_DIR}; ${SERVICE_NAME} is installed but disabled and stopped"
     fi
     if ! have_privdrop; then
         stop_unit
@@ -2197,7 +2434,7 @@ refuse_unsure_purge() {
     # refuse_unsure_purge OURS BESIDE UNSURE: --purge deletes data only when
     # everything there is says that it is a connected server's. What a
     # standalone may have left is not this script's to delete.
-    local env found="" real=0 why="" f
+    local env found="" real=0 why="" f n db own=$'\n'
     env="$(env_of winterflow)"
     if [ "$3" -eq 1 ]; then
         why="${env} doesn't say that winterflow is connected, but there is $(some_of "$(connection_traces "$env")")"
@@ -2220,14 +2457,24 @@ refuse_unsure_purge() {
         why="$(env_of winterflow-agent) is missing or empty"
     fi
     if [ -z "$why" ]; then
-        # A server that was a standalone first has its database still, unused.
+        for n in $1; do
+            # Connected under either name; "winterflow" alone may be a standalone.
+            if [ "$n" = winterflow ] && [ "$real" -eq 0 ]; then continue; fi
+            db="$(named_database "$(env_of "$n")")" && own="${own}$(realpath -m "$db")"$'\n'
+        done
         while IFS= read -r f; do
             case "${f##*/}" in
                 '') ;;
                 agent.crt) ! self_made "$f" || why="${f} is a standalone's" ;;
-                *) if [ "$real" -eq 0 ] || [ -z "$(env_file_value "$env" ENCRYPTION_KEY)$(env_file_value "$env" JWT_SECRET)" ]; then why="${f} is a standalone's database"; fi ;;
+                database.mark) [ "${f%/*}" = "${CERT_DIR%/}" ] || why="${f} is a standalone's" ;;
+                *)
+                    # With its copies. One that was a standalone first has its key.
+                    db="$(realpath -m "${f%/*}")/winterflow.sqlite"
+                    if [[ "$own" != *$'\n'"$db"$'\n'* ]] && { [ "$real" -eq 0 ] || [ -z "$(env_file_value "$env" ENCRYPTION_KEY)$(env_file_value "$env" JWT_SECRET)" ]; }; then
+                        why="${f} may be a standalone's database: the settings (DATABASE_URL) don't name it as this server's"
+                    fi ;;
             esac
-        done <<<"$(find "${DATA_DIR}/" -maxdepth 4 \( -name apps-data -o -name apps \) -prune -o \( -name agent.crt -o -name winterflow.sqlite -size +0 \) -print 2>/dev/null)"
+        done <<<"$(find "${DATA_DIR}/" -maxdepth 4 \( -name apps-data -o -name apps \) -prune -o \( -name agent.crt -o -name database.mark -o -name 'winterflow.sqlite*' -size +0 \) -print 2>/dev/null)"
     fi
     [ -z "$why" ] || die "${why}. So this script can't tell whether the data is a connected server's or a standalone's. Nothing was removed. --uninstall removes the service and keeps all files. If you don't need them, delete ${CONFIG_DIR} and ${DATA_DIR} by hand."
 }
@@ -2235,7 +2482,7 @@ refuse_unsure_purge() {
 uninstall() {
     # Removes this script's services under either name. A standalone server on
     # the machine is install.sh's and stays.
-    local n unit ours="" foreign="" beside=0 kept="" f="" bins="" connector=0 unsure=0 user=()
+    local n unit ours="" foreign="" beside=0 kept="" f="" bins="" connector=0 unsure=0 db="" standalone="" user=()
     KIND_NEW="$(install_kind winterflow)"; KIND_OLD="$(install_kind winterflow-agent)"
     for n in winterflow winterflow-agent; do
         case "$([ "$n" = winterflow ] && echo "$KIND_NEW" || echo "$KIND_OLD")" in
@@ -2320,28 +2567,31 @@ uninstall() {
         log "To remove them too, rerun with --purge."
         exit 0
     fi
+    for n in $ours; do db="$(named_database "$(env_of "$n")" link)" && break || db=""; done
     for n in ${ours:-winterflow winterflow-agent}; do rm -f "$(env_of "$n")" "$(env_of "$n")".old-*; done
     # A run that was killed leaves the settings it was writing.
     rm -f "$UNCLAIMED_KEY" "$CONFIG_DIR"/.winterflow-settings.[0-9]*.??????
     if [ "$beside" -eq 1 ]; then
         # A standalone install shares these directories: leave its
         # config, data and user alone, remove only the agent's files.
-        warn "$(env_of winterflow) exists (standalone install): keeping ${DATA_DIR} and the '${SERVICE_USER}' user, removing only the agent's certificate, recovery keys and web UI database"
+        warn "$(env_of winterflow) exists (standalone install): keeping ${DATA_DIR} and the '${SERVICE_USER}' user, removing only the agent's certificate, recovery keys and, where its settings name one of its own, database"
         if [ "$CERT_DIR" = "$(env_path "$(env_of winterflow)" HUB_CERT_DIR data/hub-certs)" ]; then
             warn "keeping ${CERT_DIR}: the standalone's key is there too"
         else
             rm -rf "$CERT_DIR"
         fi
-        if [ "$AGENT_DIR" != "$(env_path "$(env_of winterflow)" AGENT_DATA_DIR data)" ]; then
-            rm -f "${AGENT_DIR}/recovery-keys.json" "${AGENT_DIR}/recovery-keys.lock" "${AGENT_DIR}"/console.sqlite* "${AGENT_DIR}/hub.json" "${AGENT_DIR}"/hub.json.old-*
+        if there "$AGENT_DIR" && [ "$AGENT_DIR" != "$(env_path "$(env_of winterflow)" AGENT_DATA_DIR data)" ]; then
+            (enter_folder "$AGENT_DIR" && rm -f recovery-keys.json recovery-keys.lock console.sqlite* hub.json hub.json.old-* serve.lock disconnect.lock) \
+                || warn "could not delete the agent's recovery keys, hub.json and locks in ${AGENT_DIR}, or it is a link or in a folder behind one. Delete them by hand if they are the agent's."
         fi
+        if [ -n "$db" ] && standalone="$(standalone_database "$(env_of winterflow)")"; then purge_database "$db" "$standalone"; else database_stays; fi
         log "Purged the agent's config and certificate."
         exit 0
     fi
     rmdir "$CONFIG_DIR" 2>/dev/null || true
     rm -rf "$DATA_DIR"
-    for f in "$AGENT_DIR" "$CERT_DIR"; do
-        [ ! -d "$f" ] || warn "${f} is outside ${DATA_DIR} and was kept; remove it by hand"
+    for f in "$AGENT_DIR" "$CERT_DIR" ${db:+"$db"}; do
+        [ ! -e "$f" ] || warn "${f} is outside ${DATA_DIR} and was kept; remove it by hand"
     done
     if user_goes "$SERVICE_USER"; then
         userdel "$SERVICE_USER" 2>/dev/null || warn "could not delete user '${SERVICE_USER}'; remove it manually"
@@ -2371,7 +2621,7 @@ keep_user() {
 
 print_plan() {
     # The --dry-run output: what a run with these options would write and do.
-    local new_key="" plan_env="$ENV_FILE" cmd
+    local new_key="" new_owner="" plan_env="$ENV_FILE" cmd
     log "Dry run: printing generated files, changing nothing."
     echo
     echo "### ${ENV_FILE}"
@@ -2417,12 +2667,14 @@ print_plan() {
     echo
     echo "### enrollment"
     [ "$NEW_KEY" -eq 0 ] || new_key=" --new-key --yes"
+    [ "$NEW_OWNER" -eq 0 ] || new_owner=" --new-owner"
     if [ "$LAYOUT" = new ]; then
         cmd="winterflow connect --env-file ${ENV_FILE} --url ${API_URL}"
         if agent_enrolled && [ "$REENROLL" -eq 1 ]; then
-            echo "re-enroll: ${SERVICE_NAME} is stopped; agent.key stays; the recovery keys (recovery-keys.json) and"
-            echo "the web UI's database (console.sqlite) in ${AGENT_DIR} are deleted, then:"
-            echo "${cmd} --reenroll${new_key}"
+            echo "re-enroll: ${SERVICE_NAME} is stopped; agent.key stays, and the history; the recovery keys"
+            echo "(${AGENT_DIR}/recovery-keys.json) are deleted, then:"
+            echo "${cmd} --reenroll${new_owner}${new_key}"
+            [ -z "$new_owner" ] || echo "once the code is entered, the history of the earlier owner (the database and its copies) is deleted"
             echo "the certificate is replaced once the code is entered; until then the earlier one stays, and"
             echo "${SERVICE_NAME} is started with it again when no code is entered"
             if remove_connector; then
@@ -2434,10 +2686,10 @@ print_plan() {
             echo "to enroll again (after removing the server in Winterflow), rerun with --reenroll"
         else
             if [ -e "${AGENT_DIR}/recovery-keys.json" ]; then
-                echo "${SERVICE_NAME} is stopped; the recovery keys (recovery-keys.json) and the web UI's"
-                echo "database (console.sqlite) in ${AGENT_DIR} are deleted, then:"
+                echo "${SERVICE_NAME} is stopped; the recovery keys (${AGENT_DIR}/recovery-keys.json) are deleted, then:"
             fi
-            echo "${cmd}"
+            [ -z "$new_owner" ] || new_owner=" --reenroll${new_owner}"
+            echo "${cmd}${new_owner}"
             echo "on success ${SERVICE_NAME} is enabled and started as '${SERVICE_USER}'"
         fi
         echo
@@ -2450,11 +2702,11 @@ print_plan() {
         return 0
     fi
     cmd="winterflow-agent enroll --url ${API_URL} --cert-dir ${CERT_DIR} --env-out <temp file> --data-dir ${AGENT_DIR}${new_key}"
+    [ -z "$new_owner" ] || cmd="${cmd} --reenroll --new-owner --database $(agent_database "$plan_env" || echo "<not known>")"
     if agent_enrolled && [ "$REENROLL" -eq 1 ]; then
         echo "re-enroll: ${SERVICE_NAME} is stopped; agent.key stays; agent.crt, ca.crt, hub.json and the"
         echo "HUB_HOST/HUB_PORT/AGENT_ID/WINTERFLOW_API_URL lines of ${ENV_FILE} are"
-        echo "set aside as *.old-<timestamp>; the recovery keys (recovery-keys.json) and the local UI's"
-        echo "database (console.sqlite) in ${AGENT_DIR} are deleted, then:"
+        echo "set aside as *.old-<timestamp>; the recovery keys (${AGENT_DIR}/recovery-keys.json) are deleted, then:"
         if remove_connector; then
             echo "delete the old tunnel token (${AGENT_DIR}/tunnel/token), then:"
         fi
@@ -2466,8 +2718,7 @@ print_plan() {
         echo "to enroll again (after removing the server in Winterflow), rerun with --reenroll"
     else
         if [ -e "${AGENT_DIR}/recovery-keys.json" ]; then
-            echo "${SERVICE_NAME} is stopped; the recovery keys (recovery-keys.json) and the local UI's"
-            echo "database (console.sqlite) in ${AGENT_DIR} are deleted, then:"
+            echo "${SERVICE_NAME} is stopped; the recovery keys (${AGENT_DIR}/recovery-keys.json) are deleted, then:"
         fi
         echo "$cmd"
         echo "run as '${SERVICE_USER}'; on success ${SERVICE_NAME} is enabled and started"
@@ -2488,6 +2739,7 @@ plan_install() {
         || die "$(env_of "${FROM:-$SERVICE_NAME}") is empty or cut, and this older release can't do without what it said. Nothing was changed. Put that file back as it was, or install a newer release."
     [ -z "$FROM" ] || check_move
     check_folders
+    check_database_line
     keep_user "${FROM:-$SERVICE_NAME}"
     if [ "$LAYOUT" = old ] && [ -n "${WEB_PORT}${WEB_LISTEN_ADDR}" ]; then
         die "--port and --listen are for the server's own web UI, which this release doesn't have under the name winterflow-agent. Nothing was changed. Rerun without them, or install a newer release."
@@ -2518,12 +2770,14 @@ main() {
             --purge)      UNINSTALL=1; PURGE=1; shift ;;
             --reenroll)   REENROLL=1; shift ;;
             --new-key)    NEW_KEY=1; shift ;;
+            --new-owner)  NEW_OWNER=1; shift ;;
             -h|--help)    usage; exit 0 ;;
             *) die "unknown option: $1 (see --help)" ;;
         esac
     done
 
     [ "$NEW_KEY" -eq 0 ] || [ "$REENROLL" -eq 1 ] || die "--new-key goes with --reenroll"
+    [ "$NEW_OWNER" -eq 0 ] || [ "$REENROLL" -eq 1 ] || die "--new-owner goes with --reenroll"
     validate_user_name "$SERVICE_USER"
     resolve_group
     is_valid_api_url "$API_URL" || die "--url must be an https:// URL (http:// only for localhost), got: ${API_URL}"
@@ -2607,6 +2861,12 @@ main() {
         if [ -n "$RELEASE_VERSION" ]; then this="$RELEASE_VERSION"; fi
         if [ -z "$WORK_DIR" ]; then this="this binary, ${BINARY_SRC}"; fi
         die "this release of the agent replaces the key in ${CERT_DIR} when it enrolls, and the secrets stored on this machine could not be read any more. Nothing was changed. Enrolling this machine needs a newer release than ${this}"
+    fi
+    if [ "$NEW_OWNER" -eq 1 ]; then
+        release_forgets_owner || die "this release can't delete the history of a server's earlier owner. Nothing was changed. --new-owner needs a newer release"
+        [ "$LAYOUT" = new ] || OWNER_DB="$(agent_database "$(env_of "${FROM:-$SERVICE_NAME}")")" \
+            || die "$(env_of "${FROM:-$SERVICE_NAME}") (DATABASE_URL) doesn't say which file the server's database is, so --new-owner can't delete it. Nothing was changed. Correct that line, then rerun"
+        check_owner_database
     fi
     if [ "$LAYOUT" = new ] && ! needs_enrollment && ! knows_hub "$(env_of "${FROM:-$SERVICE_NAME}")"; then
         die "this server has a certificate, but neither $(env_of "${FROM:-$SERVICE_NAME}") (HUB_HOST) nor ${AGENT_DIR}/hub.json says where its hub is. Nothing was changed. To connect it again, rerun this installer with --reenroll"

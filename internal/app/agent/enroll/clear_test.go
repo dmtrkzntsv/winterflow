@@ -9,25 +9,45 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"winterflow/internal/infra/db/sqlite"
 	"winterflow/internal/infra/recoverykeys"
 	"winterflow/pkg/crypto/cryptotest"
 )
 
-// localUI are the files of the local UI that an earlier connection leaves.
-var localUI = []string{"recovery-keys.json", ".recovery-keys-1.tmp", "console.sqlite", "console.sqlite-wal", "console.sqlite-shm",
-	"console.sqlite.broken", "console.sqlite.broken-wal"}
+// localUI are the files that open the local UI for the people of an earlier
+// connection.
+var localUI = []string{"recovery-keys.json", ".recovery-keys-1.tmp"}
+
+// history are the files with what the server recorded, which stay with it.
+var history = []string{"winterflow.sqlite", "winterflow.sqlite-wal", "winterflow.sqlite.copy-1", "winterflow.sqlite.copy-2", "winterflow.sqlite.broken-17",
+	"winterflow.sqlite.adopted", "winterflow.sqlite.rehearsal", "winterflow.sqlite.copied", "winterflow.sqlite.before-connect", "winterflow.sqlite.restore",
+	"console.sqlite", "console.sqlite-wal", "console.sqlite.broken", "console.sqlite.adopted", "exec/app/run-1.json"}
+
+// missingOf are the files of names that dir lacks.
+func missingOf(dir string, names []string) (gone []string) {
+	for _, name := range names {
+		if _, err := os.Lstat(filepath.Join(dir, name)); err != nil {
+			gone = append(gone, name)
+		}
+	}
+	return gone
+}
 
 // connectedBefore fills dir with them and a neighbour, and answers which are
 // still there.
 func connectedBefore(t *testing.T, dir string) (left func() []string) {
 	t.Helper()
-	for _, name := range append([]string{"winterflow.sqlite"}, localUI[1:]...) {
+	if err := os.MkdirAll(filepath.Join(dir, "exec", "app"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range append(localUI[1:], history...) {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("old"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -94,8 +114,8 @@ func testOldKeysGoFirst(t *testing.T, reenroll bool) {
 		if got := left(); len(got) != 0 {
 			t.Errorf("failed at write %d: %v is left", failAt, got)
 		}
-		if _, err := os.Stat(filepath.Join(dir, "winterflow.sqlite")); err != nil {
-			t.Error("the standalone's database went too")
+		if gone := missingOf(dir, history); len(gone) != 0 {
+			t.Errorf("history that went too: %v", gone)
 		}
 		crt, certErr := os.ReadFile(filepath.Join(dir, "agent.crt"))
 		if err != nil && reenroll {
@@ -131,7 +151,7 @@ func testOldKeysGoFirst(t *testing.T, reenroll bool) {
 // When the old keys can't be removed, nothing new is written and it says what
 // to do.
 func TestStopsWhenOldKeysStay(t *testing.T) {
-	for _, name := range []string{"recovery-keys.json", "console.sqlite", "console.sqlite-wal"} {
+	for _, name := range []string{"recovery-keys.json", "console.sqlite-wal", "winterflow.sqlite.copy-1"} {
 		t.Run(name, func(t *testing.T) {
 			s := &script{t: t, statuses: []string{"claimed"}}
 			srv := httptest.NewServer(s.handler())
@@ -140,7 +160,11 @@ func TestStopsWhenOldKeysStay(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(dir, name, "x"), 0o700); err != nil { // can't be removed
 				t.Fatal(err)
 			}
-			code, err := run(context.Background(), opts(srv.URL, dir, &bytes.Buffer{}))
+			o := opts(srv.URL, dir, &bytes.Buffer{})
+			if name != "recovery-keys.json" {
+				o.newOwner, o.database = true, filepath.Join(dir, "winterflow.sqlite")
+			}
+			code, err := run(context.Background(), o)
 			if code != ExitError || err == nil {
 				t.Fatalf("code = %d, err = %v", code, err)
 			}
@@ -350,4 +374,157 @@ func TestKeysInUse(t *testing.T) {
 func addSecret(t *testing.T, dir string, key *ecdsa.PublicKey) {
 	t.Helper()
 	storedSecrets["a storage"](t, dir, cryptotest.Encrypt(t, key, "secret"))
+}
+
+// A new owner gets nothing of what the server recorded for the earlier one, in
+// whatever file. The neighbours and the apps stay.
+func TestNewOwnerLeavesNothing(t *testing.T) {
+	dir := t.TempDir()
+	enrolled(t, dir)
+	left := connectedBefore(t, dir)
+	for name, content := range map[string]string{"winterflow.sqlite": "SQLite format 3\x00", "winterflow.sqlite.mine": "", "settings.json": "{}", "apps-data/a1/compose.yml": ""} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &script{t: t, statuses: []string{"pending", "claimed"}}
+	srv := httptest.NewServer(s.handler())
+	defer srv.Close()
+	o := opts(srv.URL, dir, &bytes.Buffer{})
+	o.reenroll, o.newOwner, o.database = true, true, filepath.Join(dir, "winterflow.sqlite")
+	o.sleep = func(context.Context, time.Duration) {
+		gone := missingOf(dir, history)
+		// Looking whether a program has a database open writes its -wal back.
+		gone = slices.DeleteFunc(gone, func(name string) bool { return strings.HasSuffix(name, "-wal") })
+		if len(gone) != 0 {
+			t.Errorf("removed before the code was entered: %v", gone)
+		}
+	}
+	if code, err := run(context.Background(), o); code != ExitOK {
+		t.Fatal(err)
+	}
+	if got := left(); len(got) != 0 {
+		t.Errorf("left: %v", got)
+	}
+	if gone := missingOf(dir, history); len(gone) != len(history) {
+		t.Errorf("only these went: %v", gone)
+	}
+	if gone := missingOf(dir, []string{"winterflow.sqlite.mine", "settings.json", "apps-data/a1/compose.yml", "agent.key"}); len(gone) != 0 {
+		t.Errorf("went too: %v", gone)
+	}
+}
+
+// The path may be anywhere, but has to be a database's. That is found out
+// before a code is asked for.
+func TestNewOwnerChecksTheDatabase(t *testing.T) {
+	for name, tt := range map[string]struct {
+		database func(t *testing.T, dir string) string
+		ok       bool
+	}{
+		"not known":       {func(*testing.T, string) string { return "" }, false},
+		"a relative path": {func(*testing.T, string) string { return "winterflow.sqlite" }, false},
+		"another file":    {func(_ *testing.T, dir string) string { return filepath.Join(dir, "agent.key") }, false},
+		"a folder":        {func(_ *testing.T, dir string) string { return dir }, false},
+		"a link to nothing": {func(t *testing.T, dir string) string {
+			if err := os.Symlink(filepath.Join(dir, "gone"), filepath.Join(dir, "link")); err != nil {
+				t.Fatal(err)
+			}
+			return filepath.Join(dir, "link")
+		}, false},
+		"missing": {func(_ *testing.T, dir string) string { return filepath.Join(dir, "gone.sqlite") }, true},
+		"empty": {func(t *testing.T, dir string) string {
+			if err := os.WriteFile(filepath.Join(dir, "empty"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return filepath.Join(dir, "empty")
+		}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			enrolled(t, dir)
+			s := &script{t: t, statuses: []string{"claimed"}}
+			srv := httptest.NewServer(s.handler())
+			defer srv.Close()
+			o := opts(srv.URL, dir, &bytes.Buffer{})
+			o.reenroll, o.newOwner, o.database = true, true, tt.database(t, dir)
+			code, err := run(context.Background(), o)
+			if asked := atomic.LoadInt32(&s.starts) == 1; (code == ExitOK) != tt.ok || asked != tt.ok {
+				t.Errorf("code %d, asked for a code: %v, %v", code, asked, err)
+			}
+		})
+	}
+}
+
+// An older release that still runs takes no lock, and would go on writing to the
+// files that were removed.
+func TestNewOwnerNoticesAnOpenDatabase(t *testing.T) {
+	for _, name := range []string{"winterflow.sqlite", "console.sqlite"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			enrolled(t, dir)
+			open, err := sqlite.Open(t.Context(), sqlite.Scheme+filepath.Join(dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer open.Close()
+			if _, err := open.Exec(`CREATE TABLE t (x)`); err != nil {
+				t.Fatal(err)
+			}
+			s := &script{t: t, statuses: []string{"claimed"}}
+			srv := httptest.NewServer(s.handler())
+			defer srv.Close()
+			o := opts(srv.URL, dir, &bytes.Buffer{})
+			o.reenroll, o.newOwner, o.database = true, true, filepath.Join(dir, "winterflow.sqlite")
+			code, err := run(context.Background(), o)
+			if code != ExitError || err == nil || !strings.Contains(err.Error(), filepath.Join(dir, name)+" open") || atomic.LoadInt32(&s.starts) != 0 {
+				t.Errorf("code %d, %v, asked %d times for a code", code, err, atomic.LoadInt32(&s.starts))
+			}
+			if _, err := open.Exec(`INSERT INTO t VALUES (1)`); err != nil {
+				t.Errorf("the one that has it open: %v", err)
+			}
+		})
+	}
+}
+
+// What is checked at the last moment can still refuse, and nothing is changed.
+func TestBeforeRefuses(t *testing.T) {
+	dir := t.TempDir()
+	left := connectedBefore(t, dir)
+	s := &script{t: t, statuses: []string{"claimed"}}
+	srv := httptest.NewServer(s.handler())
+	defer srv.Close()
+	o := opts(srv.URL, dir, &bytes.Buffer{})
+	o.before = func() error { return errors.New("Somebody registered.") }
+	code, err := run(context.Background(), o)
+	if code != ExitError || err == nil || !strings.HasPrefix(err.Error(), "Somebody registered. This server was not connected.") {
+		t.Errorf("code %d, %v", code, err)
+	}
+	if got := left(); len(got) != len(localUI) || len(missingOf(dir, history)) != 0 || len(missingOf(dir, []string{"hub.json", "ca.crt", "agent.crt"})) != 3 {
+		t.Errorf("something was changed: %v", contents(t, dir))
+	}
+}
+
+func TestParseNewOwner(t *testing.T) {
+	folders := []string{"--cert-dir", "/c", "--data-dir", "/d", "--env-out", "/e"}
+	for name, tt := range map[string]struct {
+		args         []string
+		fromSettings bool
+		want         string
+	}{
+		"without --reenroll":             {append(folders, "--new-owner", "--database", "/d/wf.sqlite"), false, "--reenroll"},
+		"without --database":             {append(folders, "--new-owner", "--reenroll"), false, "--database"},
+		"all":                            {append(folders, "--new-owner", "--reenroll", "--database", "/d/wf.sqlite"), false, ""},
+		"settings, without --reenroll":   {[]string{"--new-owner"}, true, "--reenroll"},
+		"settings":                       {[]string{"--new-owner", "--reenroll"}, true, ""},
+		"settings don't take a database": {[]string{"--new-owner", "--reenroll", "--database", "/x"}, true, "not defined"},
+	} {
+		var stderr bytes.Buffer
+		c, err := Parse(tt.args, tt.fromSettings, &stderr)
+		if (err == nil) != (tt.want == "") || !strings.Contains(stderr.String(), tt.want) || err == nil && !(c.NewOwner && c.Reenroll) {
+			t.Errorf("%s: %v, %s", name, err, &stderr)
+		}
+	}
 }

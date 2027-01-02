@@ -1,6 +1,7 @@
 package user
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"sync"
@@ -809,5 +810,59 @@ func TestAddPassword(t *testing.T) {
 	}
 	if m := mustMembers(t, r, mustPrimaryOrg(t, r, ida.ID)); len(m) != 1 || m[0].Provider != "local" || m[0].Email != "ida@example.test" {
 		t.Fatalf("members = %+v", m)
+	}
+}
+
+// Every way to make the first account goes through OnNewAccount, which can
+// refuse it.
+func TestOnNewAccount(t *testing.T) {
+	for name, create := range map[string]func(*Repo) error{
+		"first password": func(r *Repo) error {
+			_, err := r.BootstrapLocalAdmin(dbtest.Ctx(t), "Ann", "ann@example.com", "password-1")
+			return err
+		},
+		"registration": func(r *Repo) error {
+			_, err := r.RegisterLocalUser(dbtest.Ctx(t), "Ann", "ann@example.com", "password-1")
+			return err
+		},
+		"sign-in provider": func(r *Repo) error {
+			_, err := r.CreateProviderUser(dbtest.Ctx(t), "Ann", model.Identity{Provider: "google", Subject: "1", Email: "ann@example.com"}, true)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, _ := newRepo(t)
+			refused, calls := errors.New("no"), 0
+			r.OnNewAccount(func(context.Context, func() error) error { calls++; return refused })
+			if err := create(r); !errors.Is(err, refused) {
+				t.Errorf("error = %v, want the refusal", err)
+			}
+			if n, err := r.CountUsers(dbtest.Ctx(t)); n != 0 || err != nil {
+				t.Errorf("%d users, %v; want none", n, err)
+			}
+			r.OnNewAccount(func(_ context.Context, create func() error) error { calls++; return create() })
+			if err := create(r); err != nil {
+				t.Fatal(err)
+			}
+			if n, _ := r.CountUsers(dbtest.Ctx(t)); n != 1 || calls != 2 {
+				t.Errorf("%d users after %d calls, want 1 and 2", n, calls)
+			}
+		})
+	}
+}
+
+func TestJoinOrganizationOf(t *testing.T) {
+	r, d := newRepo(t)
+	// Nobody needs to be in it.
+	dbtest.SeedServer(t, d, dbtest.ID(1), dbtest.ID(11))
+	key := mustCreateUser(t, r, dto.UserDTO{Name: "Key", Provider: "recovery-key", AccountID: "srv-1"})
+	if err := r.JoinOrganizationOf(dbtest.Ctx(t), key.ID, dbtest.ID(12)); err == nil {
+		t.Error("joined the organization of a server that does not exist")
+	}
+	if err := r.JoinOrganizationOf(dbtest.Ctx(t), key.ID, dbtest.ID(11)); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustPrimaryOrg(t, r, key.ID); got != dbtest.ID(1) {
+		t.Errorf("organization %s, want the server's", got)
 	}
 }

@@ -58,6 +58,9 @@ const (
 // board and is tried again. The API stays when only its listener broke. After a
 // panic it goes as a whole, since what was half done stays so, and the next
 // attempt makes a new one. The commands it sent to the agent go on.
+//
+// The API records the server's history, so it runs before there is a
+// certificate or a port, and with WEB_PORT=0, which leaves out only those.
 type console struct {
 	cfg *config.ServerConfig
 	rt  *agentruntime.Runtime
@@ -68,8 +71,15 @@ type console struct {
 	agent           appagent.CommandRunner // takes the commands
 	cloud           func() model.CloudState
 	command         string // makes a recovery key on this server
+	// lock makes sure that no other process runs this server, until the function
+	// it answers; nil when that is known. Without it the database stays closed.
+	lock    func() (release func(), err error)
+	release func() // what lock answered, or nil
+	// closing is closed once the database of an API that was dropped is.
+	closing <-chan struct{}
 
 	mu     sync.Mutex
+	failed string        // why there is no API, for people
 	api    *consoleAPI   // nil until it is wired; only run's goroutine sets it
 	on     bool          // it is listening
 	holder *cert.Console // nil without TLS, or before there is a certificate
@@ -105,17 +115,12 @@ func (c *console) event(kind bus.EventKind, payload []byte) error {
 	return b.Publish(ctx, c.cfg.GetBusEventsQueue(), bus.EventMessage{ServerID: serverID, Kind: kind, Payload: payload})
 }
 
-// start runs the local UI until ctx is done, unless WEB_PORT=0 switches it off,
-// and closes the channel it answers once it has ended.
+// start runs the local UI until ctx is done, and closes the channel it answers
+// once it has ended.
 func (c *console) start(ctx context.Context) <-chan struct{} {
 	c.reportEnv()
 	c.rt.SetConsole(c.info)
 	done := make(chan struct{})
-	if c.cfg.GetWebPort().Port == 0 {
-		c.log.Info("WEB_PORT=0 switches the local UI off.")
-		close(done)
-		return done
-	}
 	go func() {
 		defer close(done)
 		c.run(ctx)
@@ -193,7 +198,12 @@ func (c *console) bug(p any, stack []byte) {
 }
 
 func (c *console) run(ctx context.Context) {
-	defer c.drop(nil)
+	defer func() {
+		c.drop(nil)
+		if c.release != nil {
+			c.release()
+		}
+	}()
 	wait := c.retry
 	for {
 		started := time.Now()
@@ -201,6 +211,9 @@ func (c *console) run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		c.mu.Lock()
+		c.failed = err.Error()
+		c.mu.Unlock()
 		// The text stays the same between attempts, so it is logged once.
 		c.rt.Board.Set(consoleSource, command.Problem{
 			ID: problemConsole, Section: fileSection, Severity: command.SeverityError, Message: err.Error(),
@@ -211,25 +224,41 @@ func (c *console) run(ctx context.Context) {
 		if steady(time.Since(started), err) {
 			wait = c.retry
 		}
+		var broken <-chan struct{} // the API, which goes on recording meanwhile
+		if c.api != nil {
+			broken = c.api.ctx.Done()
+		}
 		select {
 		case <-ctx.Done():
 			return
+		case <-broken:
 		case <-time.After(wait):
 		}
 		wait = min(wait*2, c.retryMax)
 	}
 }
 
+// database is the server's database, or why it is not open.
+func (c *console) database() (*bootstrap.Database, string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.api != nil && c.api.ctx.Err() == nil {
+		return c.api.deps.Database, ""
+	}
+	return nil, cmp.Or(c.failed, "Winterflow is still opening this server's database.")
+}
+
 // drop ends the API with every connection to it, and waits for its database to
-// be closed, for a while: the next one opens the same file.
+// be closed, for a while: the next one opens the same file, and only then.
 func (c *console) drop(cause error) {
 	if c.api == nil {
 		return
 	}
 	c.api.cancel(cause)
 	_ = c.api.srv.Close()
+	c.closing = c.api.deps.Console.Closed
 	select {
-	case <-c.api.deps.Console.Closed:
+	case <-c.closing:
 	case <-time.After(consoleClose):
 	}
 	c.mu.Lock()
@@ -250,6 +279,17 @@ func (c *console) attempt(ctx context.Context) (err error) {
 	if serverID == "" {
 		return errors.New("The local UI isn't running: this server's id is missing from its settings, from its certificate and from hub.json in the agent's data folder. Connect the server to Winterflow cloud again.")
 	}
+	if c.api != nil && c.api.ctx.Err() != nil { // since the last attempt
+		return errConsoleBug
+	}
+	if c.api == nil {
+		if err := c.open(ctx, serverID); err != nil {
+			return err
+		}
+	}
+	if c.cfg.GetWebPort().Port == 0 {
+		return c.record(ctx)
+	}
 	if c.cfg.WebTLS() && c.holder == nil {
 		if err := c.loadCert(); err != nil {
 			return fmt.Errorf("The local UI isn't running: its certificate can't be used: %s", certText(err))
@@ -260,15 +300,47 @@ func (c *console) attempt(ctx context.Context) (err error) {
 		return errors.New(c.listenFailure(err))
 	}
 	defer ln.Close()
-	if c.api == nil {
-		if err := c.wire(ctx, serverID); errors.Is(err, errConsoleBug) {
-			return err
-		} else if err != nil {
-			return fmt.Errorf("The local UI isn't running: its database can't be used: %s If this stays, remove %s from the agent's data folder. Only local sign-ins and charts are lost.",
-				sentence(command.ExternalText(err.Error())), bootstrap.ConsoleDBFile)
+	return c.serve(ctx, ln)
+}
+
+// open wires the API with the server's database, once nobody else has it.
+func (c *console) open(ctx context.Context, serverID string) error {
+	what := "The local UI isn't running"
+	if c.cfg.GetWebPort().Port == 0 {
+		what = "This server's history isn't recorded"
+	}
+	if c.closing != nil {
+		select {
+		case <-c.closing:
+			c.closing = nil
+		default:
+			return fmt.Errorf("%s: its database is still being closed after an error in Winterflow. It is tried again by itself.", what)
 		}
 	}
-	return c.serve(ctx, ln)
+	if c.lock != nil {
+		release, err := c.lock()
+		if err != nil {
+			return fmt.Errorf("%s: whether another Winterflow uses its database can't be checked: %s", what, sentence(err.Error()))
+		}
+		c.lock, c.release = nil, release
+	}
+	err := c.wire(ctx, serverID)
+	if err != nil && !errors.Is(err, errConsoleBug) {
+		// Whole: it says which files there are and what to do.
+		return fmt.Errorf("%s: its database can't be used: %s", what, sentence(err.Error()))
+	}
+	return err
+}
+
+// record is serve for WEB_PORT=0: nothing listens.
+func (c *console) record(ctx context.Context) error {
+	c.rt.Board.Clear(consoleSource, problemConsole)
+	c.log.Info("WEB_PORT=0 switches the local UI off. This server's history is still recorded.")
+	<-c.api.ctx.Done()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return context.Cause(c.api.ctx)
 }
 
 // loadCert gets the certificate. Trouble with one that can still be served is
@@ -362,9 +434,6 @@ func (c *console) wire(ctx context.Context, serverID string) (err error) {
 		return err
 	}
 	srv := web.NewConsoleServer(ctx, deps)
-	if c.holder != nil {
-		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: c.holder.GetCertificate}
-	}
 	if err := bootstrap.PublishCapabilities(ctx, b, c.cfg, serverID, c.rt); err != nil {
 		return err
 	}
@@ -386,6 +455,7 @@ func (c *console) serve(ctx context.Context, ln net.Listener) error {
 		ticker := time.NewTicker(cert.ConsoleLook)
 		defer ticker.Stop()
 		look = ticker.C
+		api.srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: c.holder.GetCertificate}
 		guard.Go(api.ctx, func() { ended <- api.srv.ServeTLS(ln, "", "") })
 	} else {
 		guard.Go(api.ctx, func() { ended <- api.srv.Serve(ln) })

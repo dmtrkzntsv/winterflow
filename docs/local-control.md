@@ -23,20 +23,22 @@ Winterflow was installed:
 
 | Installed with | Command |
 |---|---|
-| `install-agent.sh` | `sudo winterflow-agent recovery-key` |
-| `install.sh`, then `winterflow connect` | `sudo winterflow recovery-key` |
+| `install-agent.sh`, or `install.sh` and then `winterflow connect` | `sudo winterflow recovery-key` |
 | ship | `sudo /opt/<service>/winterflow-agent recovery-key` (`/opt/<service>/winterflow` if you connected a standalone) |
 
 It makes a key and prints it. With `list` after it, it lists the keys, and with
 `delete <id>` it deletes one:
 
 ```sh
-sudo winterflow-agent recovery-key list
-sudo winterflow-agent recovery-key delete <id>
+sudo winterflow recovery-key list
+sudo winterflow recovery-key delete <id>
 ```
 
 If you wrote the service yourself and its settings are in another file, name
-that file: `recovery-key --env-file <file>`.
+that file: `recovery-key --env-file <file>`. When the page shows
+`--env-file SETTINGS_FILE`, another Winterflow on the machine has its settings in
+`/etc/winterflow`: put this server's file there, or you would make a key for the
+other one.
 
 - A key signs in **once**, the last one too. The browser stays signed in
   afterwards.
@@ -62,7 +64,8 @@ address, use a firewall or `WEB_LISTEN_ADDR` if you don't want that.
 This is also so for a server you connected earlier: updating Winterflow to a
 release with the local UI is enough to open port 7443 on all its addresses. To
 limit it, set `WEB_LISTEN_ADDR` to one address, or `WEB_PORT=0` for no local UI,
-before you update.
+before you update. The installer has `--listen` and `--port` for it, see
+[upgrading-local-control.md](upgrading-local-control.md).
 
 Your browser warns about the certificate the first time, since the server made
 it itself. Compare the fingerprint the browser shows with the one on the
@@ -71,11 +74,10 @@ are the same. It changes about every two years, when the certificate is
 renewed.
 
 These lines in the server's settings file change it. The file is
-`/etc/winterflow/winterflow.env`, `/etc/winterflow/agent.env` for the agent
-installer, or with ship `/etc/<service>/agent.env` (`winterflow.env` for a
-standalone you connected). Restart the service afterwards
-(`sudo systemctl restart winterflow` or `winterflow-agent`, or `sudo ship
-restart` with the name you installed):
+`/etc/winterflow/winterflow.env`, or with ship `/etc/<service>/agent.env`
+(`winterflow.env` for a standalone you connected). Restart the service
+afterwards (`sudo systemctl restart winterflow`, or `sudo ship restart` with the
+name you installed):
 
 | Line | What it does |
 |---|---|
@@ -83,9 +85,9 @@ restart` with the name you installed):
 | `WEB_LISTEN_ADDR=192.0.2.10` | Listen on this address only. Empty: on all. |
 | `WEB_TLS=off` | Plain HTTP, for your own proxy in front (see below). |
 
-With `WEB_PORT=0` nothing listens and no local database is opened. The cloud
-manages the server as before, and the recovery keys are kept for when you turn
-it on again.
+With `WEB_PORT=0` nothing listens. The cloud manages the server as before, the
+server still records its history, and the recovery keys are kept for when you
+turn the local UI on again.
 
 ## What works there
 
@@ -131,6 +133,26 @@ sent afterwards for what happened meanwhile. Three things to know:
 - Charts keep the last hour by the minute and older times in longer steps, in
   the cloud and on the server alike.
 
+## The server's history
+
+Charts, the history of the commands you ran and what the local UI lists are in
+one database file on the server, connected to the cloud or not. A server that
+was a standalone before you connected it goes on with the same file.
+
+It is the file in the `DATABASE_URL` line of the settings file
+(`sqlite://<path>`), or `winterflow.sqlite` in the agent's data folder without
+one. A connected server doesn't use Postgres: with a Postgres address in that
+line it uses the file in the data folder.
+
+Winterflow makes a copy beside it every day and before an update changes the
+database. It keeps the newest two, `.copy-1` and `.copy-2`, and skips a copy
+when the disk has no room for it; the log says so. They protect you from a
+damaged file, not from a broken disk. A connected server takes one by itself
+when the file is damaged. On a server that isn't connected you do it, see
+[database.md](database.md).
+
+The `console.sqlite` of an older release is taken over once.
+
 ## A proxy in front
 
 Set `WEB_TLS=off` if your own reverse proxy handles HTTPS. Then:
@@ -153,14 +175,54 @@ says "Winterflow cloud no longer accepts this server". The server can't tell a
 removal from a mistake, so the message names both and what to do in each case.
 
 To connect it again, run the installer with `--reenroll` (the Remove dialog
-shows the command), or `sudo winterflow connect --reenroll`, and restart the
-service:
+shows the command), or the command below and then restart the service:
+
+| Installed with | Command |
+|---|---|
+| `install-agent.sh`, or `install.sh` and then `winterflow connect` | `sudo winterflow connect --reenroll` |
+| ship, a standalone you connected | `sudo /opt/<service>/winterflow connect --reenroll --env-file /etc/<service>/winterflow.env` |
+| ship, `winterflow/agent` | `cd /var/lib/<service> && sudo /opt/<service>/winterflow-agent connect --reenroll --cert-dir agent/certs --data-dir agent --env-out agent/enroll.env` |
+
+The first two refuse a settings file with an `AGENT_ID` line, because that is
+the old server: delete the lines `AGENT_ID`, `HUB_HOST` and `HUB_PORT` first. In
+the third, put the lines of `agent/enroll.env` into `/etc/<service>/agent.env`
+afterwards, in place of the old ones. With a control plane of your own, add
+`--url <its address>`.
+
+Then:
 
 - Your apps, their data and their stored secrets stay. The server keeps its
   key file, `agent.key`. Only `--new-key` makes another one, and then you have
   to enter every secret again.
 - All recovery keys and local sign-ins are removed. Make a new key. If you made
   one before restarting the service, the sign-in page asks you to restart it.
+- The server's history stays, under its new id.
+
+### When somebody else takes the server over
+
+Add `--new-owner` to `--reenroll`. Once the code is entered, this also deletes
+the history: the database, every copy of it and the output of the commands that
+were run. **The apps, their files and their stored secrets stay on the server.**
+Delete the apps first if the new owner must not have them.
+
+Winterflow has to be stopped for this. The installer does that by itself:
+
+```sh
+curl -fsSL https://get.winterflow.dev/agent | sudo bash -s -- --reenroll --new-owner
+```
+
+With a command from the table above, stop the service first and start it
+afterwards:
+
+```sh
+sudo systemctl stop winterflow
+sudo winterflow connect --reenroll --new-owner
+sudo systemctl start winterflow
+```
+
+With ship's `winterflow/agent`, also name the database:
+`--database /var/lib/<service>/agent/winterflow.sqlite`, or the file in
+`DATABASE_URL` if `/etc/<service>/agent.env` has that line.
 
 ## When something is wrong
 
@@ -170,11 +232,22 @@ They are listed in Settings → Server → Agent and in the log.
 - **"The local UI isn't running: port ... is already taken"**: free the port or
   set another `WEB_PORT`. Winterflow tries again by itself, at the latest after
   ten minutes.
-- **The local database is damaged**: Winterflow puts it aside as
-  `console.sqlite.broken` and makes a new one. Everybody has to sign in again,
-  and the local charts start over. Nothing else is in it.
-- **Opening `console.sqlite` with another program fails ("database is
-  locked")**: the running UI holds it. Stop the service first.
+- **The server's database is damaged or missing**: Winterflow goes on with the
+  newest copy that is good and keeps the damaged file beside it, with `.broken-`
+  and the time in its name. Everybody has to sign in again, and what was
+  recorded since the copy is missing. Without a good copy the message says which
+  files there are and what to do. The apps and the connection to the cloud go on
+  meanwhile.
+- **Opening the database with another program fails ("database is locked")**:
+  the running service holds it. Stop the service first.
+- **"... is the database of another Winterflow on this machine"**: early
+  installers could put a standalone beside a connected server, in the same
+  folders. The connected one leaves the standalone's database alone, so it has
+  no local UI. Remove one of the two, or give the connected one a file of its
+  own with a `DATABASE_URL=sqlite://<full path>` line in its settings.
+- **"Winterflow is running on this server"** when you connect a server or use
+  `--new-owner`: stop the service, run the command again, and start the service
+  when it has finished.
 - **"The apps folder is missing; check that its disk is mounted."**: Winterflow
   found no apps where there were some, for example an empty disk or an empty
   folder where the disk should be mounted. It changes nothing and keeps the

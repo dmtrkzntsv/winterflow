@@ -20,8 +20,14 @@ import (
 	appagent "winterflow/internal/app/agent"
 	"winterflow/internal/app/web/middleware/authn"
 	"winterflow/internal/domain/model"
+	authnuc "winterflow/internal/domain/usecase/authn"
 	"winterflow/internal/domain/usecase/sharedvars"
 	"winterflow/internal/infra/bootstrap"
+	"winterflow/internal/infra/db"
+	"winterflow/internal/infra/db/dbtest"
+	tokenrepo "winterflow/internal/infra/db/repository/accesstoken"
+	userrepo "winterflow/internal/infra/db/repository/user"
+	"winterflow/internal/infra/db/sqlite"
 	dockercompose "winterflow/internal/infra/orchestrator/docker_compose"
 	"winterflow/internal/infra/recoverykeys"
 	membus "winterflow/internal/infra/transport/mem/bus"
@@ -56,6 +62,7 @@ func newConsoleLogging(t *testing.T, prepare func(certs string), log *logger.Log
 	data, certs := t.TempDir(), t.TempDir()
 	t.Setenv("AGENT_DATA_DIR", data)
 	t.Setenv("HUB_CERT_DIR", certs)
+	t.Setenv("DATABASE_URL", "")
 	if prepare != nil {
 		prepare(certs)
 	}
@@ -242,7 +249,7 @@ func TestConnectedNeverClaimable(t *testing.T) {
 	} {
 		t.Setenv(name, value)
 	}
-	database := func() string { return filepath.Join(os.Getenv("AGENT_DATA_DIR"), bootstrap.ConsoleDBFile) }
+	database := func() string { return filepath.Join(os.Getenv("AGENT_DATA_DIR"), config.DatabaseFile) }
 	var old map[string]string // tokens of the database before, by name
 	for name, prepare := range map[string]func(string){
 		"good certificate": func(dir string) {
@@ -262,6 +269,11 @@ func TestConnectedNeverClaimable(t *testing.T) {
 			}
 		},
 		"old tokens": func(string) { old = oldTokens(t) },
+		// Somebody could sign in to it with the password tried below.
+		"a former standalone's database": func(string) {
+			old = formerStandalone(t, database())
+			t.Setenv("DATABASE_URL", "sqlite://"+database()) // as connect writes it
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			old = nil
@@ -281,8 +293,16 @@ func TestConnectedNeverClaimable(t *testing.T) {
 				credentials[name] = http.Header{"Cookie": {authn.CookieName + "=" + raw}}
 				credentials[name+" as Bearer"] = http.Header{"Authorization": {"Bearer " + raw}}
 			}
-			if name == "old tokens" && len(old) != 3 {
-				t.Fatalf("%d old tokens", len(old))
+			accounts := 1
+			switch name {
+			case "old tokens":
+				if len(old) != 3 {
+					t.Fatalf("%d old tokens", len(old))
+				}
+			case "a former standalone's database":
+				if accounts = 2; len(old) != 3 {
+					t.Fatalf("%d old tokens", len(old))
+				}
 			}
 			// The only routes that answer without a session.
 			open := map[string]bool{"GET /_/health": true, "GET /api/v1/auth/state": true}
@@ -332,8 +352,8 @@ func TestConnectedNeverClaimable(t *testing.T) {
 					}
 				}
 			}
-			if after := users(); after != before || after != 1 {
-				t.Errorf("%d users, were %d, want 1", after, before)
+			if after := users(); after != before || after != accounts {
+				t.Errorf("%d users, were %d, want %d", after, before, accounts)
 			}
 			if code, waiting, err := c.deps.ServerRepository.PendingRegistrationCode(context.Background()); waiting || err != nil {
 				t.Errorf("a server waits to be claimed: %q, %v", code, err)
@@ -400,6 +420,40 @@ func oldTokens(t *testing.T) map[string]string {
 	cancel()
 	<-deps.Console.Closed
 	return map[string]string{"revoked session": session, "PAT": pat, "OAuth token": oauth}
+}
+
+// formerStandalone leaves a standalone's database at path, with a server, its
+// owner and credentials that worked there, and answers those.
+func formerStandalone(t *testing.T, path string) map[string]string {
+	t.Helper()
+	log := logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error"})
+	d, err := db.Open(log, sqlite.Scheme+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := d.Shutdown(); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	dbtest.SeedServer(t, d, dbtest.ID(1), dbtest.ID(11))
+	users, err1 := userrepo.New(d.Tx, d.Driver, log)
+	store, err2 := tokenrepo.New(d.Tx, d.Driver)
+	if err := errors.Join(err1, err2); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := users.BootstrapLocalAdmin(t.Context(), "Eve", "eve@example.com", "correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens := authnuc.New(store, time.Now)
+	session, err1 := tokens.IssueSession(t.Context(), owner.ID, "test")
+	_, pat, err2 := tokens.CreatePAT(t.Context(), owner.ID, "ci", nil)
+	oauth, err3 := tokens.IssueOAuthAccess(t.Context(), owner.ID, "", time.Hour)
+	if err := errors.Join(err1, err2, err3); err != nil {
+		t.Fatal(err)
+	}
+	return map[string]string{"session": session, "PAT": pat, "OAuth token": oauth}
 }
 
 // The session cookie is the only credential.

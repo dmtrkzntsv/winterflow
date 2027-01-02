@@ -13,6 +13,9 @@ import (
 // MetricsInterval is the fixed sampling period of the metrics reporter.
 const MetricsInterval = 60 * time.Second
 
+// SampleEvery is MetricsInterval. A variable for the tests of whole programs.
+var SampleEvery = MetricsInterval
+
 // StatusSnapshot wraps the status source the status reporter polls every
 // 30 s and remembers its last good answer, so the metrics reporter learns
 // each app's containers without running `docker ps` a second time.

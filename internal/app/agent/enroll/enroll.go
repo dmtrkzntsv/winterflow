@@ -27,6 +27,8 @@ import (
 	"golang.org/x/term"
 
 	"winterflow/internal/infra/bootstrap"
+	"winterflow/internal/infra/db/localdb"
+	"winterflow/internal/infra/execrun"
 	"winterflow/internal/infra/hubfile"
 	"winterflow/internal/infra/recoverykeys"
 	grpcagent "winterflow/internal/infra/transport/grpc/agent"
@@ -63,8 +65,10 @@ type options struct {
 	// reenroll goes on although the server is enrolled. What is there stays in
 	// use until the new certificate is renamed over the old one.
 	reenroll bool
-	// connected: see Command.
-	connected bool
+	// connected, newOwner, database and before: see Command.
+	connected, newOwner bool
+	database            string
+	before              func() error
 	// in is where the answer to a question is read, if it is a terminal.
 	in        io.Reader
 	terminal  bool
@@ -83,6 +87,16 @@ type Command struct {
 	// Connected says that this is a connected server, which does not get
 	// another identity unasked.
 	Connected bool
+	// Reenroll connects a server again that is connected already.
+	Reenroll bool
+	// NewOwner removes what the server knows of its earlier owner: Database,
+	// the full path of its database, every copy of it, and the commands that
+	// were run. Nothing may have the database open.
+	NewOwner bool
+	Database string
+	// Before is called once the code was entered, before anything of the server
+	// is changed; nil for nothing. Its error leaves the server as it was.
+	Before func() error
 
 	o options
 }
@@ -96,6 +110,9 @@ func Parse(args []string, fromSettings bool, stderr io.Writer) (Command, error) 
 	fs.SetOutput(stderr)
 	host, _ := os.Hostname()
 	folder, envOut := " (required)", " (required)"
+	if !fromSettings {
+		fs.StringVar(&c.Database, "database", "", "the agent's database `file`, which --new-owner removes (required with it)")
+	}
 	if fromSettings {
 		folder, envOut = " (default, and only choice: the one in the settings file)", ""
 		fs.Func("env-file", "the settings `file` of the service to connect (default: the installed service's, or ./.env)", func(v string) error {
@@ -111,7 +128,8 @@ func Parse(args []string, fromSettings bool, stderr io.Writer) (Command, error) 
 	fs.StringVar(&c.DataDir, "data-dir", "", "the agent's data directory (AGENT_DATA_DIR), receiving hub.json"+folder)
 	fs.StringVar(&c.o.envOut, "env-out", "", "file receiving the agent's environment lines"+envOut)
 	fs.StringVar(&c.o.hostname, "hostname", host, "name shown next to the code")
-	fs.BoolVar(&c.o.reenroll, "reenroll", false, "connect a server again that was removed in Winterflow: once the code is entered it gets a new certificate, and its recovery keys and the sign-ins to its local UI are removed; agent.key stays")
+	fs.BoolVar(&c.Reenroll, "reenroll", false, "connect a server again that was removed in Winterflow: once the code is entered it gets a new certificate, and its recovery keys and the sign-ins to its local UI are removed; its history and agent.key stay")
+	fs.BoolVar(&c.NewOwner, "new-owner", false, "with --reenroll, for a server that somebody else takes over: also remove its database with all its history and copies, and the output of its commands; the service has to be stopped; the apps, their files and their secrets stay")
 	fs.BoolVar(&c.o.newKey, "new-key", false, "make a new agent.key: the secrets stored on this server can't be read any more; the old key is kept as agent.key.old-<time>")
 	fs.BoolVar(&c.o.yes, "yes", false, "don't ask before --new-key makes the new key")
 	err := fs.Parse(args)
@@ -123,6 +141,10 @@ func Parse(args []string, fromSettings bool, stderr io.Writer) (Command, error) 
 		err = fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	case !fromSettings && (c.CertDir == "" || c.DataDir == "" || c.o.envOut == ""):
 		err = errors.New("--cert-dir, --data-dir and --env-out are required")
+	case c.NewOwner && !c.Reenroll:
+		err = errors.New("--new-owner removes what the earlier owner of a connected server left, so it needs --reenroll too")
+	case !fromSettings && c.NewOwner && c.Database == "":
+		err = errors.New("--new-owner needs --database with the full path of the agent's database: the file in DATABASE_URL, or else winterflow.sqlite in the agent's data directory")
 	default:
 		c.URL, err = checkURL(c.URL)
 	}
@@ -136,7 +158,8 @@ func Parse(args []string, fromSettings bool, stderr io.Writer) (Command, error) 
 func (c Command) Run(stdout, stderr io.Writer) int {
 	o := c.o
 	o.url, o.certDir, o.dataDir = c.URL, c.CertDir, c.DataDir
-	o.connected = c.Connected
+	o.connected, o.reenroll = c.Connected, c.Reenroll
+	o.newOwner, o.database, o.before = c.NewOwner, c.Database, c.Before
 	o.out, o.in, o.terminal = stdout, os.Stdin, term.IsTerminal(int(os.Stdin.Fd()))
 	o.pollEvery = PollEvery
 	o.sleep = ctxSleep
@@ -333,7 +356,71 @@ func checkFolders(o options) error {
 	if err := fsutil.CheckWritable(o.certDir); err != nil {
 		return err
 	}
+	if o.newOwner {
+		if err := checkDatabase(o.database); err != nil {
+			return fmt.Errorf("%w. Without the right file, the earlier owner's history can't be removed, so nothing was changed", err)
+		}
+		if err := checkClosed(o); err != nil {
+			return err
+		}
+	}
 	return recoverykeys.New(o.dataDir, recoverykeys.Of("")).CheckClear()
+}
+
+// checkClosed refuses databases that a program has open: one that runs goes on
+// writing to a file that was removed. Releases that take no lock are noticed by
+// nothing else.
+func checkClosed(o options) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	for _, path := range []string{o.database, filepath.Join(o.dataDir, bootstrap.ConsoleDBFile)} {
+		used, err := localdb.InUse(ctx, path)
+		if err != nil {
+			return fmt.Errorf("Whether a program uses the database %s can't be checked, so nothing was changed: %w", path, err)
+		}
+		if used {
+			return fmt.Errorf("Another program has the database %s open, maybe a Winterflow of an older release that is still running. Nothing was changed. Stop it, then run this again.", path)
+		}
+	}
+	return nil
+}
+
+// checkDatabase refuses a path that is not the database's, or whose folder can't
+// be written: the file is removed once the code is entered.
+func checkDatabase(path string) error {
+	if !filepath.IsAbs(path) {
+		return errors.New("the full path of this server's database isn't known")
+	}
+	if err := fsutil.Absent(path); err != nil {
+		return err
+	}
+	if dir, err := os.Stat(path); err == nil && dir.IsDir() {
+		return fmt.Errorf("%s is a folder and not a database", path)
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Stat(filepath.Dir(path)); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fsutil.CheckWritable(filepath.Dir(path)) // copies of it may be there
+	}
+	if err != nil {
+		return err
+	}
+	f, err := fsutil.OpenRegular(real)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	const magic = "SQLite format 3\x00"
+	head := make([]byte, len(magic))
+	// A damaged one may have lost its head, but has another owner's rows.
+	if n, err := io.ReadFull(f, head); n > 0 && string(head[:n]) != magic[:n] {
+		return fmt.Errorf("%s is not a database of Winterflow, or a damaged one. If it is this server's, remove it yourself and run this again", path)
+	} else if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return err
+	}
+	return fsutil.CheckWritable(filepath.Dir(real))
 }
 
 func store(o options, st statusResult, key agentKey) error {
@@ -368,14 +455,24 @@ func store(o options, st statusResult, key agentKey) error {
 			return fmt.Errorf("invalid hub certificate fingerprint %q", fp)
 		}
 	}
+	if o.before != nil {
+		if err := o.before(); err != nil {
+			return fmt.Errorf("%s. This server was not connected. Remove it in Winterflow and run this again", strings.TrimSuffix(err.Error(), "."))
+		}
+	}
 	// What opened the server for the people of an earlier connection goes
 	// before anything of the new one is there, wherever a crash cuts this. Not
 	// earlier: until the code is entered the old connection is the only one.
-	switch err := forgetLocalUI(o.dataDir); {
+	switch err := recoverykeys.New(o.dataDir, recoverykeys.Of("")).Clear(); {
 	case errors.Is(err, recoverykeys.ErrBusy):
 		return errors.New("the recovery keys of an earlier connection are in use by another program, so they can't be removed and this server was not connected. Wait a moment, remove the server in Winterflow and run this again")
 	case err != nil:
-		return fmt.Errorf("the recovery keys and the local UI's database of an earlier connection can't be removed, so this server was not connected: %s. Remove recovery-keys.json and console.sqlite from %s yourself, remove the server in Winterflow and run this again", strings.TrimSuffix(err.Error(), "."), o.dataDir)
+		return fmt.Errorf("the recovery keys of an earlier connection can't be removed, so this server was not connected: %s. Remove recovery-keys.json from %s yourself, remove the server in Winterflow and run this again", strings.TrimSuffix(err.Error(), "."), o.dataDir)
+	}
+	if o.newOwner {
+		if err := forgetOwner(o); err != nil {
+			return fmt.Errorf("the earlier owner's history can't be removed, so this server was not connected: %s. Remove that file yourself, remove the server in Winterflow and run this again", strings.TrimSuffix(err.Error(), "."))
+		}
 	}
 	err = storeNew(o, st, key, host, port)
 	if err != nil && o.reenroll { // the old certificate would stop a plain run
@@ -418,13 +515,16 @@ func storeNew(o options, st statusResult, key agentKey, host, port string) error
 	return writeFile(filepath.Join(o.certDir, "agent.crt"), []byte(st.Certificate), 0o644)
 }
 
-// forgetLocalUI removes the recovery keys, without which no session opens
-// anything, and then the local UI's database, which is only an index.
-func forgetLocalUI(dataDir string) error {
-	if err := recoverykeys.New(dataDir, recoverykeys.Of("")).Clear(); err != nil {
-		return err
+// forgetOwner removes what this server recorded for its earlier owner: the
+// database, the local UI's of an older release, every copy of both and the
+// commands' output.
+func forgetOwner(o options) error {
+	for _, path := range []string{o.database, filepath.Join(o.dataDir, bootstrap.ConsoleDBFile)} {
+		if err := localdb.Remove(path); err != nil {
+			return err
+		}
 	}
-	return bootstrap.RemoveConsoleDB(dataDir)
+	return os.RemoveAll(filepath.Join(o.dataDir, execrun.Dir))
 }
 
 // verifyChain checks the agent certificate chains to the returned CA for

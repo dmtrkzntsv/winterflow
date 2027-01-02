@@ -63,6 +63,10 @@ type Option int
 // some day. The one connection has the database for itself until it is closed.
 const Hardy Option = 1
 
+// Unchecked, with Hardy, leaves the check out: for a file that is known to be
+// damaged and is used all the same.
+const Unchecked Option = 2
+
 // dsn builds the modernc.org/sqlite connection string for a (cleaned)
 // database file path: a file: URI (the path's '%', and defensively '?' and
 // '#', escaped, so none of them is taken for an escape, the query or a
@@ -115,8 +119,8 @@ func Open(ctx context.Context, url string, opts ...Option) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("failed to open SQLite database: %w", err)
 	}
-	if hardy {
-		if err := check(ctx, db); err != nil {
+	if hardy && !slices.Contains(opts, Unchecked) {
+		if err := Check(ctx, db); err != nil {
 			_ = db.Close()
 			return nil, fmt.Errorf("failed to check the SQLite database: %w", err)
 		}
@@ -124,16 +128,17 @@ func Open(ctx context.Context, url string, opts ...Option) (*sql.DB, error) {
 	return db, nil
 }
 
-// errDamaged: quick_check found something.
-var errDamaged = errors.New("the database is damaged")
+// ErrDamaged: quick_check found something. Corrupt is true for it.
+var ErrDamaged = errors.New("the database is damaged")
 
-func check(ctx context.Context, db *sql.DB) error {
+// Check reads the whole database and reports damage.
+func Check(ctx context.Context, db *sql.DB) error {
 	var found string
 	if err := db.QueryRowContext(ctx, "PRAGMA quick_check(1)").Scan(&found); err != nil {
 		return err
 	}
 	if found != "ok" {
-		return fmt.Errorf("%w: %s", errDamaged, found)
+		return fmt.Errorf("%w: %s", ErrDamaged, found)
 	}
 	return nil
 }
@@ -143,6 +148,13 @@ func check(ctx context.Context, db *sql.DB) error {
 // one owned by root would lock the service out. Call done when finished.
 // Without the database the error is fs.ErrNotExist.
 func OpenReadOnly(ctx context.Context, rawURL string) (db *sql.DB, done func(), err error) {
+	return OpenReadOnlyIn(ctx, rawURL, "")
+}
+
+// OpenReadOnlyIn is OpenReadOnly, with the folder in which a copy of the
+// database is made where one is needed: the system's own for temporary files
+// may be small.
+func OpenReadOnlyIn(ctx context.Context, rawURL, tmp string) (db *sql.DB, done func(), err error) {
 	path, err := filePath(rawURL)
 	if err != nil {
 		return nil, nil, err
@@ -161,7 +173,7 @@ func OpenReadOnly(ctx context.Context, rawURL string) (db *sql.DB, done func(), 
 		return nil, nil, err
 	}
 	if err == nil && wal.Size() > 0 {
-		dir, err := os.MkdirTemp("", "winterflow-db-*") // 0700
+		dir, err := os.MkdirTemp(tmp, "winterflow-db-*") // 0700
 		if err != nil {
 			return nil, nil, err
 		}
@@ -183,6 +195,25 @@ func OpenReadOnly(ctx context.Context, rawURL string) (db *sql.DB, done func(), 
 		return nil, nil, fmt.Errorf("failed to open SQLite database: %w", err)
 	}
 	return db, func() { _ = db.Close(); remove() }, nil
+}
+
+// OpenAlone opens the file of a database without its -wal, which may hold newer
+// rows, and makes no file anywhere. While somebody writes to the database, what
+// it reads may look damaged.
+func OpenAlone(ctx context.Context, rawURL string) (*sql.DB, error) {
+	path, err := filePath(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", uri(path, url.Values{"mode": {"ro"}, "immutable": {"1"}}))
+	if err != nil {
+		return nil, err
+	}
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("failed to open SQLite database: %w", err)
+	}
+	return db, nil
 }
 
 // Absent is nil when the database a sqlite:// URL names isn't there and nothing
@@ -289,7 +320,7 @@ func copyFile(ctx context.Context, from, to string) error {
 // Corrupt reports whether err says that the file is damaged or not a database
 // at all, rather than that it can't be opened or written right now.
 func Corrupt(err error) bool {
-	if errors.Is(err, errDamaged) {
+	if errors.Is(err, ErrDamaged) {
 		return true
 	}
 	var e *sqlite.Error
@@ -298,6 +329,22 @@ func Corrupt(err error) bool {
 	}
 	code := e.Code() & 0xff // the rest only says more about it
 	return code == sqlite3.SQLITE_CORRUPT || code == sqlite3.SQLITE_NOTADB
+}
+
+// Locked reports whether err says that somebody else has the database open.
+func Locked(err error) bool {
+	var e *sqlite.Error
+	if !errors.As(err, &e) {
+		return false
+	}
+	code := e.Code() & 0xff
+	return code == sqlite3.SQLITE_BUSY || code == sqlite3.SQLITE_LOCKED
+}
+
+// Unreadable reports whether err says that the disk failed to read or write.
+func Unreadable(err error) bool {
+	var e *sqlite.Error
+	return errors.As(err, &e) && e.Code()&0xff == sqlite3.SQLITE_IOERR
 }
 
 // filePath is the (cleaned) file a sqlite:// URL names.

@@ -95,6 +95,10 @@ func (pgsqlQuerier) InsertOrganizationUser(ctx context.Context, db backend.DBTX,
 	return pgsqlgen.New(db).InsertOrganizationUser(ctx, pgsqlgen.InsertOrganizationUserParams(p))
 }
 
+func (pgsqlQuerier) GetServerOrganizationID(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
+	return pgsqlgen.New(db).GetServerOrganizationID(ctx, serverID)
+}
+
 func (pgsqlQuerier) GetPrimaryOrganizationID(ctx context.Context, db backend.DBTX, userID string) (string, error) {
 	return pgsqlgen.New(db).GetPrimaryOrganizationID(ctx, userID)
 }

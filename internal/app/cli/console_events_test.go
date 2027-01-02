@@ -121,34 +121,61 @@ func TestConsoleGetsTheState(t *testing.T) {
 	})
 }
 
-// The cloud can read the history whenever there is a local UI, a new one too.
+// history is what the cloud gets when it asks for the samples, or why it gets
+// none.
+func (e *consoleEnv) history() (command.HistoryResponse, string) {
+	e.t.Helper()
+	resp := e.rt.Dispatcher.Dispatch(e.ctx, &proto.RequestEnvelope{Base: &proto.BaseMessage{AgentId: "srv-1"},
+		Type: string(command.TypeHistoryList), Payload: []byte(`{"kind":"metrics"}`)})
+	var out command.HistoryResponse
+	if resp.Base.ResponseCode != proto.ResponseCode_RESPONSE_CODE_SUCCESS {
+		return out, resp.Base.Detail
+	}
+	if err := json.Unmarshal(resp.Payload, &out); err != nil {
+		e.t.Fatal(err)
+	}
+	return out, ""
+}
+
+// answersHistory puts a sample into the open database and has the cloud ask for
+// it: the newest two minutes are not answered yet.
+func (e *consoleEnv) answersHistory() {
+	e.t.Helper()
+	if _, err := e.current().deps.MetricRepository.InsertSample(e.ctx, "srv-1", time.Now().Add(-5*time.Minute), metrics.Values{"cpu": 7}, nil); err != nil {
+		e.t.Fatal(err)
+	}
+	if out, refusal := e.history(); refusal != "" || len(out.Rows) == 0 || string(out.Rows[0].Data) != `{"cpu":7}` {
+		e.t.Errorf("history = %+v, %q", out, refusal)
+	}
+}
+
+// The cloud can read the history whenever the database is open, with a local UI
+// and without, and never from one that is closed.
 func TestCloudReadsTheLocalHistory(t *testing.T) {
-	e := newConsoleEnv(t, map[string]string{"WEB_TLS": "off"})
-	ask := func() (command.HistoryResponse, string) {
-		resp := e.rt.Dispatcher.Dispatch(e.ctx, &proto.RequestEnvelope{Base: &proto.BaseMessage{AgentId: "srv-1"},
-			Type: string(command.TypeHistoryList), Payload: []byte(`{"kind":"metrics"}`)})
-		var out command.HistoryResponse
-		if resp.Base.ResponseCode != proto.ResponseCode_RESPONSE_CODE_SUCCESS {
-			return out, resp.Base.Detail
-		}
-		if err := json.Unmarshal(resp.Payload, &out); err != nil {
-			t.Fatal(err)
-		}
-		return out, ""
-	}
-	if _, refusal := ask(); refusal != "This server's history can't be read at the moment." {
-		t.Errorf("without a database: %q", refusal)
-	}
-	e.start()
-	e.waitFor("the local UI", func() bool { return e.current() != nil })
-	a := e.current()
-	if _, err := a.deps.MetricRepository.InsertSample(e.ctx, "srv-1", time.Now().Add(-5*time.Minute), metrics.Values{"cpu": 7}, nil); err != nil {
-		t.Fatal(err)
-	}
-	guard.Go(a.ctx, func() { panic("bug") })
-	e.waitFor("a new local UI", func() bool { b := e.current(); return b != nil && b != a })
-	if out, refusal := ask(); refusal != "" || len(out.Rows) == 0 || string(out.Rows[0].Data) != `{"cpu":7}` {
-		t.Errorf("history = %+v, %q", out, refusal)
+	for name, env := range map[string]map[string]string{"with the UI": {"WEB_TLS": "off"}, "port 0": {"WEB_PORT": "0"}} {
+		t.Run(name, func(t *testing.T) {
+			const none = "This server's history can't be read at the moment."
+			e := newConsoleEnv(t, env)
+			if _, refusal := e.history(); refusal != none {
+				t.Errorf("without a database: %q", refusal)
+			}
+			e.start()
+			e.waitFor("the database", func() bool { return e.current() != nil })
+			e.answersHistory()
+			for range 2 {
+				a := e.current()
+				guard.Go(a.ctx, func() { panic("bug") })
+				<-a.deps.Console.Closed
+				// Between the two, or the next one's, but not the closed one's.
+				if out, refusal := e.history(); refusal != none && (refusal != "" || len(out.Rows) == 0) {
+					t.Errorf("after the database was closed: %+v, %q", out, refusal)
+				}
+				e.waitFor("a new database", func() bool { b := e.current(); return b != nil && b != a })
+				if out, refusal := e.history(); refusal != "" || len(out.Rows) == 0 {
+					t.Errorf("history = %+v, %q", out, refusal)
+				}
+			}
+		})
 	}
 }
 
@@ -205,15 +232,17 @@ func TestConsoleWithoutTheCloud(t *testing.T) {
 	}
 }
 
-// WEB_PORT=0: the cloud gets the events as if there were no local UI at all.
+// WEB_PORT=0: the cloud gets the events as with a local UI, and the recording
+// beside it gets them too.
 func TestNoConsoleLeavesTheCloudItsEvents(t *testing.T) {
 	e := newConsoleEnv(t, map[string]string{"WEB_PORT": "0"})
 	e.dockerWorks()
 	e.start()
 	e.rt.Run(e.ctx)
 	e.sendsState()
-	if e.current() != nil {
-		t.Error("there is a local API")
+	e.waitFor("the status in the history's API", func() bool { return reported(e.current()) })
+	if e.info().Enabled {
+		t.Error("the local UI says that it is on")
 	}
 }
 

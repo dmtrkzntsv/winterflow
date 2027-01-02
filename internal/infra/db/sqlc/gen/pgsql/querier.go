@@ -243,6 +243,7 @@ type Querier interface {
 	// The hub the server was assigned to (NULL: none; no row: no server).
 	GetServerHub(ctx context.Context, serverID string) (*string, error)
 	GetServerIndexRev(ctx context.Context, serverID string) (ServerIndexRev, error)
+	GetServerOrganizationID(ctx context.Context, serverID string) (string, error)
 	GetServerSettings(ctx context.Context, serverID string) (ServerSetting, error)
 	GetServerSharedVariableByName(ctx context.Context, arg GetServerSharedVariableByNameParams) (SharedVariable, error)
 	GetServerVarsInfo(ctx context.Context, serverID string) (GetServerVarsInfoRow, error)

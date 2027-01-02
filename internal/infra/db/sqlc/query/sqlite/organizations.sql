@@ -15,6 +15,9 @@ WHERE organization_id = ?;
 INSERT INTO organization_users (organization_id, user_id, role, created_at)
 VALUES (?, ?, ?, ?);
 
+-- name: GetServerOrganizationID :one
+SELECT organization_id FROM servers WHERE server_id = ?;
+
 -- name: GetPrimaryOrganizationID :one
 SELECT organization_id FROM organization_users
 WHERE user_id = ?

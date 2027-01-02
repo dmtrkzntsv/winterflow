@@ -85,6 +85,10 @@ func wireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 		return nil, nil, fmt.Errorf("wire repositories: %w", err)
 	}
 
+	if o.onNewAccount != nil {
+		r.user.OnNewAccount(o.onNewAccount)
+	}
+
 	nm := notificationsvc.NewNotificationManager(log)
 	router := hubs.SingleQueue(cfg)
 	var picker *hubs.Picker

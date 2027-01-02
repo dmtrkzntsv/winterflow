@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"cmp"
 	"context"
 	"time"
 
@@ -25,13 +26,15 @@ const (
 type hourlyJob struct {
 	name string
 	run  func(ctx context.Context) error
+	// atMost bounds one run where hourlyJobTimeout is too short.
+	atMost time.Duration
 }
 
-// hourlyTick runs each job in turn, each bounded by hourlyJobTimeout; a
+// hourlyTick runs each job in turn, each bounded; a
 // failure is logged and the next job still runs.
 func hourlyTick(ctx context.Context, jobs []hourlyJob, log *logger.Logger) {
 	for _, job := range jobs {
-		jctx, cancel := context.WithTimeout(ctx, hourlyJobTimeout)
+		jctx, cancel := context.WithTimeout(ctx, cmp.Or(job.atMost, hourlyJobTimeout))
 		if err := job.run(jctx); err != nil {
 			log.Warn(job.name+" failed", "error", err)
 		}

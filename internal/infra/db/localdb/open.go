@@ -266,16 +266,10 @@ var accountTables = []string{"users", "user_connected_accounts", "organizations"
 // openDamaged opens a damaged database whose accounts can be read, unless a
 // copy is sound, or may be.
 func openDamaged(ctx context.Context, path string) (_ *sql.DB, err error) {
-	all, err := copies(path)
-	if err != nil {
+	if sound, err := SoundCopy(ctx, path); sound {
+		return nil, errSoundCopy
+	} else if err != nil {
 		return nil, err
-	}
-	for _, c := range all {
-		if sound, err := isSound(ctx, c.Path, path); err != nil {
-			return nil, err
-		} else if sound {
-			return nil, errSoundCopy
-		}
 	}
 	conn, err := sqlite.Open(ctx, sqlite.Scheme+path, sqlite.Hardy, sqlite.Unchecked)
 	if err != nil {

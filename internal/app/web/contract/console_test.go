@@ -114,7 +114,7 @@ func TestConsoleRecover(t *testing.T) {
 	req.Header.Set(authn.CSRFHeader, "1")
 	rec := httptest.NewRecorder()
 	record(e.handler).ServeHTTP(rec, req) // for the coverage guard
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"data":{"keys_left":1}`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"data":{"keys_left":0}`) {
 		t.Errorf("sign-in = %d %s", rec.Code, rec.Body)
 	}
 }

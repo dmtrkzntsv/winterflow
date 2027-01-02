@@ -227,41 +227,53 @@ func TestTwoSignInsOneKey(t *testing.T) {
 	}
 }
 
-func TestLastKeyStaysUsableUntilAnotherExists(t *testing.T) {
+// The server's last key works once too.
+func TestLastKeyWorksOnce(t *testing.T) {
 	s := New(t.TempDir(), Of("srv-1"))
 	add(t, s, 0)
 	first, left, err := open(s, 0)
-	if err != nil || left != 1 {
+	if err != nil || left != 0 {
 		t.Fatalf("use: %d, %v", left, err)
 	}
-	second, left, err := open(s, 0)
-	if err != nil || left != 1 || second.Gen != first.Gen {
-		t.Fatalf("again: %d, %v", left, err)
-	}
-	if k := list(t, s)[0]; k.UsedAt != nil || k.HeldAt == nil {
-		t.Fatalf("the last key counts as used: %+v", k)
-	}
-	// Forgetting never takes the key that still opens the server.
-	s.now = func() time.Time { return time.Now().Add(24 * time.Hour) }
-	if err := s.Forget(noSessions); err != nil || len(list(t, s)) != 1 {
-		t.Fatalf("forgot the last key: %v", err)
-	}
-	add(t, s, 1)
-	if k := list(t, s)[0]; k.UsedAt == nil || k.HeldAt != nil {
-		t.Errorf("another key exists and the old one is not used: %+v", k)
-	}
 	if _, _, err := open(s, 0); !errors.Is(err, ErrNoKey) {
-		t.Errorf("the old key: %v", err)
+		t.Errorf("again: %v", err)
+	}
+	if k := list(t, s)[0]; k.UsedAt == nil {
+		t.Errorf("not used: %+v", k)
 	}
 	if !exists(t, s, first.Gen) {
-		t.Error("the open sessions ended")
+		t.Error("its session ended")
 	}
-	// It stays used when the new key goes again.
-	if err := s.Delete("k1"); err != nil {
+}
+
+// Earlier builds kept the last key working, with held_at. Here it is used.
+func TestKeyHeldOpenByAnEarlierBuildIsUsed(t *testing.T) {
+	s := New(t.TempDir(), Of("srv-1"))
+	add(t, s, 0)
+	k, _, err := open(s, 0)
+	if err != nil {
 		t.Fatal(err)
 	}
+	raw, err := os.ReadFile(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := strings.ReplaceAll(string(raw), `"used_at"`, `"held_at"`)
+	if held == string(raw) {
+		t.Fatal("the file has no used_at")
+	}
+	if err := os.WriteFile(s.path, []byte(held), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.dropCache()
 	if _, _, err := open(s, 0); !errors.Is(err, ErrNoKey) {
-		t.Errorf("the old key came back: %v", err)
+		t.Errorf("use: %v", err)
+	}
+	if ok, err := s.Usable(); ok || err != nil {
+		t.Errorf("usable = %v, %v", ok, err)
+	}
+	if got := list(t, s)[0]; got.UsedAt == nil || got.HeldAt != nil || !exists(t, s, k.Gen) {
+		t.Errorf("key = %+v", got)
 	}
 }
 
@@ -340,25 +352,20 @@ func TestRecreatedIDIsAnotherKey(t *testing.T) {
 	}
 }
 
-func TestFailedSessionKeepsOrWastesKey(t *testing.T) {
+func TestFailedSessionWastesKey(t *testing.T) {
 	s := New(t.TempDir(), Of("srv-1"))
 	add(t, s, 0)
 	add(t, s, 1)
 	boom := errors.New("no session")
 	fail := func(Key) error { return boom }
-	// A key that is not the last is wasted: marked before the session.
-	if _, err := s.Use(context.Background(), hashOf(0), fail); !errors.Is(err, boom) {
-		t.Fatalf("use: %v", err)
-	}
-	if _, _, err := open(s, 0); !errors.Is(err, ErrNoKey) {
-		t.Errorf("the wasted key: %v", err)
-	}
-	// The last one is kept.
-	if _, err := s.Use(context.Background(), hashOf(1), fail); !errors.Is(err, boom) {
-		t.Fatalf("use: %v", err)
-	}
-	if _, _, err := open(s, 1); err != nil {
-		t.Errorf("the last key: %v", err)
+	// It is marked before the session, the last one too.
+	for n := range 2 {
+		if _, err := s.Use(context.Background(), hashOf(n), fail); !errors.Is(err, boom) {
+			t.Fatalf("use: %v", err)
+		}
+		if _, _, err := open(s, n); !errors.Is(err, ErrNoKey) {
+			t.Errorf("the wasted key %d: %v", n, err)
+		}
 	}
 }
 
@@ -423,11 +430,6 @@ func TestUsable(t *testing.T) {
 	add(t, s, 0)
 	want(true, "a new key")
 	if _, _, err := open(s, 0); err != nil {
-		t.Fatal(err)
-	}
-	want(true, "the last key, signed in with")
-	add(t, s, 1)
-	if err := s.Delete("k1"); err != nil {
 		t.Fatal(err)
 	}
 	want(false, "only a used key")
@@ -745,16 +747,16 @@ func TestKeysOfAnotherServerID(t *testing.T) {
 	}
 	nothing("another id")
 
-	// Neither their number, ids and hashes nor the last one's use concern it.
+	// Their number, ids and hashes don't concern it.
 	add(t, after, 1)
-	if k, left, err := open(after, 1); err != nil || left != 1 || k.HeldAt == nil || k.UsedAt != nil {
+	if k, left, err := open(after, 1); err != nil || left != 0 || k.UsedAt == nil {
 		t.Errorf("the only key of its own: %+v, %d, %v", k, left, err)
-	}
-	if err := after.Forget(noSessions); err != nil {
-		t.Fatal(err)
 	}
 	if err := after.Delete("k1"); err != nil {
 		t.Errorf("delete = %v", err)
+	}
+	if err := after.Forget(noSessions); err != nil {
+		t.Fatal(err)
 	}
 	if got := len(list(t, before)); got != MaxUsable || !exists(t, before, old.Gen) {
 		t.Errorf("the earlier id has %d keys left, its session: %v", got, exists(t, before, old.Gen))

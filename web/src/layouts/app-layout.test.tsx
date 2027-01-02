@@ -238,15 +238,16 @@ describe("AppLayout", () => {
     });
 
     it.each([
-      [3, "3 recovery keys left."],
-      [1, "1 recovery key left."],
-    ])("says after the sign-in that %i are left and offers another", async (left, text) => {
+      [3, "3 recovery keys left.", "Make another"],
+      [1, "1 recovery key left.", "Make another"],
+      [0, "No recovery keys left. Make one before you sign out.", "Make a key"],
+    ])("says after the sign-in that %i are left and offers another", async (left, text, link) => {
       connectInstance();
       auth.keysLeft = left;
       renderAt("/server/s1/apps");
       const line = screen.getByTestId("keys-left");
       expect(line).toHaveTextContent(text);
-      expect(within(line).getByRole("link", { name: "Make another" })).toHaveAttribute("href", "/server/s1/settings/recovery-keys");
+      expect(within(line).getByRole("link", { name: link })).toHaveAttribute("href", "/server/s1/settings/recovery-keys");
       await userEvent.setup().click(within(line).getByRole("button", { name: "Dismiss" }));
       expect(auth.dismissKeysLeft).toHaveBeenCalled();
     });

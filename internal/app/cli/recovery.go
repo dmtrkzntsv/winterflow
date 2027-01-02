@@ -278,9 +278,6 @@ func listKeys(cfg *config.ServerConfig, keys *recoverykeys.Store, makeOne string
 			state := "not used"
 			if info.UsedAt != nil {
 				state = "used " + localTime(*info.UsedAt)
-				if info.StillOpens {
-					state += ", still works until you make another"
-				}
 			}
 			fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", printable(info.ID), printable(info.Label), printable(info.MadeBy), localTime(info.CreatedAt), state)
 		}

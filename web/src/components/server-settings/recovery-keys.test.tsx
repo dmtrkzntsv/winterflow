@@ -79,19 +79,17 @@ describe("RecoveryKeysSettings", () => {
           s1: [
             recoveryKey(),
             recoveryKey({ id: "k2", label: "", made_by: "cli", used_at: "2026-12-30T12:00:00Z", still_opens: false }),
-            recoveryKey({ id: "k3", label: "Last", used_at: "2026-12-30T12:00:00Z" }),
           ],
         },
       }),
     );
-    const [safe, cli, last] = await rows();
+    const [safe, cli] = await rows();
     expect(safe).toHaveTextContent("Safe");
     expect(safe).toHaveTextContent("Made by ann@example.test");
     expect(safe).toHaveTextContent("Not used");
     expect(cli).toHaveTextContent("No label");
     expect(cli).toHaveTextContent("Made on the server");
     expect(cli).toHaveTextContent("Used, browsers signed in with it stay signed in");
-    expect(last).toHaveTextContent("Used, still signs in until there is another key");
     expect(screen.getByRole("link", { name: "https://192.0.2.7:7443" })).toHaveAttribute("href", "https://192.0.2.7:7443");
     expect(screen.getByText("AB:CD:EF:01")).toBeInTheDocument();
     expect(screen.queryByText(/has no recovery key/)).not.toBeInTheDocument();

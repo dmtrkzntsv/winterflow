@@ -105,7 +105,7 @@ func TestRecoveryKeyListAndDelete(t *testing.T) {
 		t.Errorf("the free key: %s", l)
 	}
 	use("b") // the last one
-	if l := line("free-key-2"); !strings.Contains(l, "still works until you make another") {
+	if l := line("free-key-2"); strings.Contains(l, "not used") || !strings.Contains(l, "used") {
 		t.Errorf("the last key: %s", l)
 	}
 

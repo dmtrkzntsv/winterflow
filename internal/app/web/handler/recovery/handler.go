@@ -78,8 +78,7 @@ type RecoverRequest struct {
 
 // RecoverResponse is the data of POST /api/v1/auth/recover.
 type RecoverResponse struct {
-	// KeysLeft is how many keys still open the server, the one just used
-	// included when it is the last.
+	// KeysLeft is how many keys still open the server.
 	KeysLeft int `json:"keys_left"`
 }
 

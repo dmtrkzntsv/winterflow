@@ -75,7 +75,7 @@ func TestKeySessionsWithABusyDatabase(t *testing.T) {
 		}
 		return err
 	}
-	if err := signIn("b"); errors.Is(err, ErrKeySpent) || errors.Is(err, recoverykeys.ErrNoKey) {
+	if err := signIn("b"); !errors.Is(err, ErrKeySpent) {
 		t.Errorf("the last key: %v", err)
 	}
 	add("c")

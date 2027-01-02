@@ -14,6 +14,11 @@ export function KeysLeftLine() {
   return connected ? <Line /> : null;
 }
 
+function leftText(left: number): string {
+  if (left === 0) return "No recovery keys left. Make one before you sign out.";
+  return left === 1 ? "1 recovery key left." : `${left} recovery keys left.`;
+}
+
 function Line() {
   const { keysLeft, dismissKeysLeft } = useAuth();
   const { activeServerId } = useServers();
@@ -22,10 +27,10 @@ function Line() {
     <div data-testid="keys-left" className="flex items-center gap-3 rounded-xl border px-4 py-2 text-sm">
       <KeyRound className="size-4 shrink-0 text-muted-foreground" aria-hidden />
       <p className="min-w-0 flex-1">
-        {keysLeft === 1 ? "1 recovery key left." : keysLeft + " recovery keys left."}{" "}
+        {leftText(keysLeft)}{" "}
         {activeServerId ? (
           <Link to={serverSettingsPath(activeServerId, "recovery-keys")} className="font-medium underline underline-offset-2">
-            Make another
+            {keysLeft === 0 ? "Make a key" : "Make another"}
           </Link>
         ) : null}
       </p>

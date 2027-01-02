@@ -69,7 +69,7 @@ export function RecoverySignIn({ onSubmit }: { onSubmit: (key: string) => Promis
         ) : null}
         {recovery && !recovery.usableKeys ? (
           <FieldDescription data-testid="no-keys" className="text-sm">
-            This server has no recovery key. Make one in Winterflow cloud, or run{" "}
+            This server has no unused recovery key. Make one in Winterflow cloud, or run{" "}
             <KeyCommand command={recovery.command} /> on the server.
           </FieldDescription>
         ) : null}

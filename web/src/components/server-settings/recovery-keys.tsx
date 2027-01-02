@@ -230,8 +230,7 @@ export function RecoveryKeysSettings({ server, online }: { server: Server; onlin
 const nameOf = (key: RecoveryKey) => key.label || NO_LABEL;
 
 function usedText(key: RecoveryKey): string {
-  if (!key.used_at) return "Not used";
-  return key.still_opens ? "Used, still signs in until there is another key" : "Used, browsers signed in with it stay signed in";
+  return key.used_at ? "Used, browsers signed in with it stay signed in" : "Not used";
 }
 
 // ConsoleFacts is what a key is used with: the addresses of the server's

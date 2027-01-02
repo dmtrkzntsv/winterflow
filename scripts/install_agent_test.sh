@@ -839,7 +839,7 @@ STUB
         assert_contains "$1: says why" "$M_OUT" "$2"
     }
     # own_database FOLDER: a server's database and what lies around it.
-    own_database() { local f; for f in winterflow.sqlite winterflow.sqlite-wal winterflow.sqlite.copy-1 winterflow.sqlite.copy-2 winterflow.sqlite.copied winterflow.sqlite.before-connect winterflow.sqlite.broken-20270101T000000Z serve.lock disconnect.lock; do echo "$f" > "$1/$f"; done; }
+    own_database() { local f; for f in winterflow.sqlite winterflow.sqlite-wal winterflow.sqlite.copy-1 winterflow.sqlite.copy-2 winterflow.sqlite.copied winterflow.sqlite.before-connect winterflow.sqlite.broken-1798761600 serve.lock disconnect.lock; do echo "$f" > "$1/$f"; done; }
     history_sum() { (cd "$lib" && find . \( -name 'winterflow.sqlite*' -o -name '*.lock' -o -name database.mark \) -exec sha256sum {} + | sort -k 2); }
     # standalone_unit, connected or not, is what install.sh writes.
     new_unit() { printf '[Service]\nExecStart=%s serve\n' "$prog/winterflow" > "$units/winterflow.service"; }
@@ -1365,6 +1365,19 @@ $was"
     printf 'ENCRYPTION_KEY=x\nAGENT_DATA_DIR=%s/data\n' "$lib" > "$etc/winterflow.env"; new_unit; wf --purge
     check "--purge beside a standalone, the agent's folder is a link: nothing behind it goes" "$M_STATUS $(ls "$o" | tr '\n' ' ')" "0 console.sqlite hub.json recovery-keys.json serve.lock "
     assert_contains "--purge beside a standalone, the agent's folder is a link: says so" "$M_OUT" "$lib/agent, or it is a link"
+    # A standalone on Postgres has no file, and one without the line has its
+    # default: the agent's own is not that one. The default file of one on
+    # Postgres may be from its time on SQLite, and stays.
+    for url in "DATABASE_URL=postgres://u:p@db/wf" "DATABASE_URL='postgresql://db/wf'" "DATABASE_URL=" LOG_LEVEL=info; do
+        seed; mkdir -p "$lib/agent"; own_database "$lib/agent"; own_database "$lib"; sed -i "s#^AGENT_DATA_DIR=.*#AGENT_DATA_DIR=$lib/agent#" "$etc/agent.env"; printf '\nDATABASE_URL=sqlite://%s/agent/winterflow.sqlite\n' "$lib" >> "$etc/agent.env"
+        printf 'ENCRYPTION_KEY=x\nAGENT_DATA_DIR=%s/data\n%s\n' "$lib" "$url" > "$etc/winterflow.env"; new_unit; was="$(cd "$lib" && ls winterflow.sqlite*)"; wf --purge
+        check "--purge beside a standalone with $url: the agent's database goes" "$M_STATUS $(ls -A "$lib/agent" | tr '\n' ' ')" "0 "
+        check "--purge beside a standalone with $url: its own files stay" "$(cd "$lib" && ls winterflow.sqlite*)" "$was"
+        seed; own_database "$lib"; printf '\nDATABASE_URL=sqlite://%s/winterflow.sqlite\n' "$lib" >> "$etc/agent.env"; printf 'ENCRYPTION_KEY=x\nAGENT_DATA_DIR=%s/data\n%s\n' "$lib" "$url" > "$etc/winterflow.env"; new_unit; wf --purge
+        check "--purge beside a standalone with $url: the file both could have stays" "$M_STATUS $(cd "$lib" && ls winterflow.sqlite* | tr '\n' ' ')" "0 $(echo $was) "
+    done
+    seed; sed -i "s#^AGENT_DATA_DIR=.*#AGENT_DATA_DIR=$lib/gone#" "$etc/agent.env"; printf 'ENCRYPTION_KEY=x\nAGENT_DATA_DIR=%s/data\n' "$lib" > "$etc/winterflow.env"; new_unit; wf --purge
+    check "--purge beside a standalone, the agent's folder isn't there" "$M_STATUS" 0; assert_not_contains "--purge beside a standalone, the agent's folder isn't there: no warning" "$M_OUT" "could not delete"
     # The list of a database's files is the program's own.
     gofile="$(dirname "$SCRIPT")/../internal/infra/db/localdb/files.go"
     check "a database's files: the same list as localdb's" "$(sed -n "s/^DB_BESIDE='\(.*\)'\$/\1/p" "$SCRIPT")" "$(grep '^var besideKinds' "$gofile" | grep -o '`[^`]*`' | tr -d '`' | paste -sd '|')"
@@ -1491,6 +1504,22 @@ CASES
         done
     done
     seed; move; sed -i '/^DATABASE_URL/d' "$etc/winterflow.env"; printf 'DATABASE_URL=postgres://x/y' >> "$etc/winterflow.env"; wf --binary "$mv_tmp/new"; check "a last line with another database: as it was" "$M_STATUS $(grep ^DATABASE_URL "$etc/winterflow.env")" "0 DATABASE_URL=postgres://x/y"
+    # A piece that fits more than one file, or may have named one that is
+    # somewhere else, says nothing.
+    for what in "custom|DATABASE_URL=sqlite://$lib/|#" "custom|DATABASE_URL=sqlite://$lib/|" "longer|DATABASE_URL=sqlite://$lib/winterfl|#" "two|DATABASE_URL=sqlite://$lib/|#" "two|D|#" "one|DATABASE_URL=sqlite://$lib/|" "one|DATABASE_URL=sql|" "one|DATABASE_URL=sqlite://$lib/|#"; do
+        IFS='|' read -r which piece note <<<"$what"; seed; move; f="$etc/winterflow.env"; own_database "$lib"
+        case "$which" in
+            custom) printf 'SQLite format 3\0' > "$lib/history.db" ;;
+            longer) printf 'SQLite format 3\0' > "$lib/winterflow-2.db" ;;
+            two)    mkdir -p "$lib/data"; echo db > "$lib/data/winterflow.sqlite" ;;
+        esac
+        printf 'SQLite format 3\0' > "$lib/history.db.copy-1"; printf 'SQLite format 3\0' > "$lib/console.sqlite"; printf 'SQLite format 3\0' > "$lib/apps-data/app1/app.db"
+        sed -i -e '/^DATABASE_URL/d' -e "/^# This server's database/d" "$f"; [ -z "$note" ] || echo "# This server's database, with its history." >> "$f"; printf '%s' "$piece" >> "$f"; BEFORE="$(tree)"; wf --binary "$mv_tmp/new"; name="settings cut at ${piece//"$lib"/LIB}, $which file${note:+, under our comment}"
+        case "$what" in
+            "one|DATABASE_URL=sqlite"*) check "$name: repaired" "$M_STATUS $(grep ^DATABASE_URL "$f")" "0 $own_line" ;;
+            *) refused "$name" "DATABASE_URL" ;;
+        esac
+    done
     # --new-owner with a name that is whole, and no file of that name.
     seed; move; own_database "$lib"; sed -i "s#^DATABASE_URL=.*#DATABASE_URL=sqlite://$lib/winterfl#" "$etc/winterflow.env"; BEFORE="$(tree)"; wf --binary "$mv_tmp/new" --reenroll --new-owner; refused "--new-owner, the named database isn't there" "can't tell which history"
     # What the installer wrote above the line before is no longer true. What a

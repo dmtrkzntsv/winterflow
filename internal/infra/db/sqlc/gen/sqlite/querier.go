@@ -59,6 +59,10 @@ type Querier interface {
 	// Single use: the DELETE is the read, so two callbacks presenting one state
 	// cannot both get the row.
 	ConsumeOAuthLoginState(ctx context.Context, stateHash string) (OauthLoginState, error)
+	// Every column of organizations but the id.
+	CopyOrganizationRow(ctx context.Context, arg CopyOrganizationRowParams) error
+	// Every column of servers but the id.
+	CopyServerRow(ctx context.Context, arg CopyServerRowParams) error
 	// CountActiveAlertEvents counts an org's active (not archived) events the
 	// history lists, every server's: the Inbox's badge.
 	CountActiveAlertEvents(ctx context.Context, organizationID string) (int64, error)
@@ -136,6 +140,14 @@ type Querier interface {
 	// reports reads disabled.
 	DisableServerFeatures(ctx context.Context, serverID string) error
 	DispatchSecretRequest(ctx context.Context, arg DispatchSecretRequestParams) (int64, error)
+	DropEveryAccessToken(ctx context.Context) error
+	DropEveryOauthCode(ctx context.Context) error
+	DropEveryOauthGrant(ctx context.Context) error
+	DropOrganizationRow(ctx context.Context, organizationID string) error
+	DropServerCertificates(ctx context.Context, serverID string) error
+	DropServerEnrollments(ctx context.Context, serverID *string) error
+	DropServerRegistrations(ctx context.Context, serverID string) error
+	DropServerRow(ctx context.Context, serverID string) error
 	// Whether an account already answers to this (normalized, lower-case)
 	// address: a password account's email, or the email a linked sign-in
 	// provider vouched for. Compared case-insensitively.
@@ -429,6 +441,7 @@ type Querier interface {
 	// one connection and serializes transactions already, so this is a no-op.
 	LockHubCertificates(ctx context.Context, hubID string) error
 	LockOrgCloudflareTunnels(ctx context.Context, orgID string) ([]CloudflareTunnel, error)
+	LockOrganizationForRekey(ctx context.Context, organizationID string) (string, error)
 	// LockOrganizationMember re-reads the caller's membership inside
 	// RemoveMember's transaction. SQLite has no row locks (its writers are
 	// serialized), so this is a plain SELECT; Postgres adds FOR UPDATE.
@@ -443,6 +456,12 @@ type Querier interface {
 	// capabilities save: whether the server still exists (Postgres also holds
 	// its row). No row: the server is gone.
 	LockServerForProblems(ctx context.Context, serverID string) (string, error)
+	// A server's or an organization's rows move to another id. There is one
+	// statement for every column that holds such an id, listed by column name in
+	// repository/identity; its tests say which one a new column needs.
+	// Nobody can add rows to the server until the transaction ends: they would
+	// be deleted with the old row (SQLite has one writer anyway).
+	LockServerForRekey(ctx context.Context, serverID string) (string, error)
 	// The history of app command runs (command_runs).
 	// LockServerForRuns locks the server's row on Postgres; SQLite has no row
 	// locks.
@@ -507,9 +526,55 @@ type Querier interface {
 	// Replaces a verified legacy hash only while it is still the stored one, so a
 	// password changed meanwhile is never overwritten with the old one.
 	RehashPassword(ctx context.Context, arg RehashPasswordParams) (int64, error)
+	RekeyAlertEventsOrganization(ctx context.Context, arg RekeyAlertEventsOrganizationParams) error
+	RekeyAlertEventsServer(ctx context.Context, arg RekeyAlertEventsServerParams) error
+	RekeyAlertOverridesServer(ctx context.Context, arg RekeyAlertOverridesServerParams) error
+	RekeyAlertRulesOrganization(ctx context.Context, arg RekeyAlertRulesOrganizationParams) error
+	RekeyAlertStatesServer(ctx context.Context, arg RekeyAlertStatesServerParams) error
+	RekeyAppDomainsServer(ctx context.Context, arg RekeyAppDomainsServerParams) error
+	RekeyAppsServer(ctx context.Context, arg RekeyAppsServerParams) error
+	RekeyCloudflareConnectionsOrganization(ctx context.Context, arg RekeyCloudflareConnectionsOrganizationParams) error
+	RekeyCloudflareGrantsOrganization(ctx context.Context, arg RekeyCloudflareGrantsOrganizationParams) error
+	RekeyCloudflareHostnamesOrganization(ctx context.Context, arg RekeyCloudflareHostnamesOrganizationParams) error
+	RekeyCloudflareHostnamesServer(ctx context.Context, arg RekeyCloudflareHostnamesServerParams) error
+	RekeyCloudflareOauthFlowsOrganization(ctx context.Context, arg RekeyCloudflareOauthFlowsOrganizationParams) error
+	RekeyCloudflareTunnelsOrganization(ctx context.Context, arg RekeyCloudflareTunnelsOrganizationParams) error
+	RekeyCloudflareTunnelsServer(ctx context.Context, arg RekeyCloudflareTunnelsServerParams) error
+	RekeyCommandResultsOrganization(ctx context.Context, arg RekeyCommandResultsOrganizationParams) error
+	RekeyCommandResultsServer(ctx context.Context, arg RekeyCommandResultsServerParams) error
+	RekeyCommandRunsServer(ctx context.Context, arg RekeyCommandRunsServerParams) error
 	// Moves a legacy row (Google accounts linked by the previous auth library
 	// were keyed by the SHA-1 of the subject) to the subject itself.
 	RekeyIdentity(ctx context.Context, arg RekeyIdentityParams) (int64, error)
+	RekeyMetricSamplesServer(ctx context.Context, arg RekeyMetricSamplesServerParams) error
+	RekeyNotificationChannelsOrganization(ctx context.Context, arg RekeyNotificationChannelsOrganizationParams) error
+	RekeyOrganizationUsersOrganization(ctx context.Context, arg RekeyOrganizationUsersOrganizationParams) error
+	// The account behind the recovery keys is known by the server's id.
+	RekeyRecoveryAccount(ctx context.Context, arg RekeyRecoveryAccountParams) error
+	// The organization alone (vars_reload), or before a template's id
+	// (model.UpgradeScopeKey).
+	RekeyRolloutScopeKeysOrganization(ctx context.Context, arg RekeyRolloutScopeKeysOrganizationParams) error
+	// A reload's scope (model.ReloadScope, JSON) names servers in its lists and as
+	// keys. The quotes make it whole strings only.
+	RekeyRolloutScopesServer(ctx context.Context, arg RekeyRolloutScopesServerParams) error
+	RekeyRolloutsOrganization(ctx context.Context, arg RekeyRolloutsOrganizationParams) error
+	RekeyRolloutsServer(ctx context.Context, arg RekeyRolloutsServerParams) error
+	RekeySecretRequestsOrganization(ctx context.Context, arg RekeySecretRequestsOrganizationParams) error
+	RekeySecretRequestsServer(ctx context.Context, arg RekeySecretRequestsServerParams) error
+	RekeyServerCapabilitiesServer(ctx context.Context, arg RekeyServerCapabilitiesServerParams) error
+	RekeyServerDomainsServer(ctx context.Context, arg RekeyServerDomainsServerParams) error
+	RekeyServerFeaturesServer(ctx context.Context, arg RekeyServerFeaturesServerParams) error
+	RekeyServerIndexRevsServer(ctx context.Context, arg RekeyServerIndexRevsServerParams) error
+	RekeyServerProblemsServer(ctx context.Context, arg RekeyServerProblemsServerParams) error
+	RekeyServerSettingsServer(ctx context.Context, arg RekeyServerSettingsServerParams) error
+	RekeyServerStoragesServer(ctx context.Context, arg RekeyServerStoragesServerParams) error
+	RekeyServersOrganization(ctx context.Context, arg RekeyServersOrganizationParams) error
+	RekeySharedSecretCiphertextsServer(ctx context.Context, arg RekeySharedSecretCiphertextsServerParams) error
+	RekeySharedVariablesOrganization(ctx context.Context, arg RekeySharedVariablesOrganizationParams) error
+	RekeySharedVariablesServer(ctx context.Context, arg RekeySharedVariablesServerParams) error
+	RekeyTemplateInstancesOrganization(ctx context.Context, arg RekeyTemplateInstancesOrganizationParams) error
+	RekeyTemplateInstancesServer(ctx context.Context, arg RekeyTemplateInstancesServerParams) error
+	RekeyTemplatesOrganization(ctx context.Context, arg RekeyTemplatesOrganizationParams) error
 	ReleaseCloudflareGrant(ctx context.Context, arg ReleaseCloudflareGrantParams) error
 	// Gives the lease back: lease_until NULL (a graceful shutdown) is claimable
 	// at once; a time parks a rollout that waits on a server until the next poll

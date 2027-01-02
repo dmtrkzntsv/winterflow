@@ -1,0 +1,181 @@
+-- A server's or an organization's rows move to another id. There is one
+-- statement for every column that holds such an id, listed by column name in
+-- repository/identity; its tests say which one a new column needs.
+
+-- name: LockServerForRekey :one
+-- Nobody can add rows to the server until the transaction ends: they would
+-- be deleted with the old row (SQLite has one writer anyway).
+SELECT server_id FROM servers WHERE server_id = sqlc.arg(server_id)
+FOR UPDATE;
+
+-- name: LockOrganizationForRekey :one
+SELECT organization_id FROM organizations WHERE organization_id = sqlc.arg(organization_id)
+FOR UPDATE;
+
+-- name: CopyServerRow :exec
+-- Every column of servers but the id.
+INSERT INTO servers (server_id, organization_id, name, created_at, last_seen, vars_revision, hub_id)
+SELECT sqlc.arg(to_id)::uuid, old.organization_id, old.name, old.created_at, old.last_seen, old.vars_revision, old.hub_id
+FROM servers AS old WHERE old.server_id = sqlc.arg(from_id);
+
+-- name: CopyOrganizationRow :exec
+-- Every column of organizations but the id.
+INSERT INTO organizations (organization_id, name, created_at, icon, color, alert_defaults_seeded)
+SELECT sqlc.arg(to_id)::uuid, old.name, old.created_at, old.icon, old.color, old.alert_defaults_seeded
+FROM organizations AS old WHERE old.organization_id = sqlc.arg(from_id);
+
+-- name: RekeyAppsServer :exec
+UPDATE apps SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);
+
+-- name: RekeyAppDomainsServer :exec
+UPDATE app_domains SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);
+
+-- name: RekeyAlertEventsServer :exec
+UPDATE alert_events SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);
+
+-- name: RekeyAlertOverridesServer :exec
+UPDATE alert_overrides SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);
+
+-- name: RekeyAlertStatesServer :exec
+UPDATE alert_states SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);
+
+-- name: RekeyCloudflareHostnamesServer :exec
+UPDATE cloudflare_hostnames SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);
+
+-- name: RekeyCloudflareTunnelsServer :exec
+UPDATE cloudflare_tunnels SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);
+
+-- name: RekeyCommandResultsServer :exec
+UPDATE command_results SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);
+
+-- name: RekeyCommandRunsServer :exec
+UPDATE command_runs SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);
+
+-- name: RekeyMetricSamplesServer :exec
+UPDATE metric_samples SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);
+
+-- name: RekeySecretRequestsServer :exec
+UPDATE secret_requests SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);
+
+-- name: RekeyServerCapabilitiesServer :exec
+UPDATE server_capabilities SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);
+
+-- name: RekeyServerDomainsServer :exec
+UPDATE server_domains SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);
+
+-- name: RekeyServerFeaturesServer :exec
+UPDATE server_features SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);
+
+-- name: RekeyServerIndexRevsServer :exec
+UPDATE server_index_revs SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);
+
+-- name: RekeyServerProblemsServer :exec
+UPDATE server_problems SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);
+
+-- name: RekeyServerSettingsServer :exec
+UPDATE server_settings SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);
+
+-- name: RekeyServerStoragesServer :exec
+UPDATE server_storages SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);
+
+-- name: RekeySharedSecretCiphertextsServer :exec
+UPDATE shared_secret_ciphertexts SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);
+
+-- name: RekeySharedVariablesServer :exec
+UPDATE shared_variables SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);
+
+-- name: RekeyTemplateInstancesServer :exec
+UPDATE template_instances SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);
+
+-- name: RekeyRolloutsServer :exec
+UPDATE rollouts SET current_server_id = sqlc.arg(to_id) WHERE current_server_id = sqlc.arg(from_id);
+
+-- name: RekeyRolloutScopesServer :exec
+-- A reload's scope (model.ReloadScope, JSON) names servers in its lists and as
+-- keys. The quotes make it whole strings only.
+UPDATE rollouts
+SET scope = replace(scope, '"' || sqlc.arg(from_id)::text || '"', '"' || sqlc.arg(to_id)::text || '"')
+WHERE kind = 'vars_reload';
+
+-- name: RekeyRecoveryAccount :exec
+-- The account behind the recovery keys is known by the server's id.
+UPDATE user_connected_accounts SET external_id = sqlc.arg(to_id)
+WHERE provider = sqlc.arg(provider) AND external_id = sqlc.arg(from_id);
+
+-- name: DropServerCertificates :exec
+DELETE FROM server_certificates WHERE server_id = sqlc.arg(server_id);
+
+-- name: DropServerRegistrations :exec
+DELETE FROM server_registrations WHERE server_id = sqlc.arg(server_id);
+
+-- name: DropServerEnrollments :exec
+DELETE FROM agent_enrollments WHERE server_id = sqlc.arg(server_id);
+
+-- name: DropEveryAccessToken :exec
+DELETE FROM access_tokens;
+
+-- name: DropEveryOauthCode :exec
+DELETE FROM oauth_codes;
+
+-- name: DropEveryOauthGrant :exec
+DELETE FROM oauth_grants;
+
+-- name: DropServerRow :exec
+DELETE FROM servers WHERE server_id = sqlc.arg(server_id);
+
+-- name: RekeyServersOrganization :exec
+UPDATE servers SET organization_id = sqlc.arg(to_id) WHERE organization_id = sqlc.arg(from_id);
+
+-- name: RekeyAlertEventsOrganization :exec
+UPDATE alert_events SET organization_id = sqlc.arg(to_id) WHERE organization_id = sqlc.arg(from_id);
+
+-- name: RekeyAlertRulesOrganization :exec
+UPDATE alert_rules SET organization_id = sqlc.arg(to_id) WHERE organization_id = sqlc.arg(from_id);
+
+-- name: RekeyNotificationChannelsOrganization :exec
+UPDATE notification_channels SET organization_id = sqlc.arg(to_id) WHERE organization_id = sqlc.arg(from_id);
+
+-- name: RekeyOrganizationUsersOrganization :exec
+UPDATE organization_users SET organization_id = sqlc.arg(to_id) WHERE organization_id = sqlc.arg(from_id);
+
+-- name: RekeyCloudflareConnectionsOrganization :exec
+UPDATE cloudflare_connections SET org_id = sqlc.arg(to_id) WHERE org_id = sqlc.arg(from_id);
+
+-- name: RekeyCloudflareGrantsOrganization :exec
+UPDATE cloudflare_grants SET org_id = sqlc.arg(to_id) WHERE org_id = sqlc.arg(from_id);
+
+-- name: RekeyCloudflareHostnamesOrganization :exec
+UPDATE cloudflare_hostnames SET org_id = sqlc.arg(to_id) WHERE org_id = sqlc.arg(from_id);
+
+-- name: RekeyCloudflareOauthFlowsOrganization :exec
+UPDATE cloudflare_oauth_flows SET org_id = sqlc.arg(to_id) WHERE org_id = sqlc.arg(from_id);
+
+-- name: RekeyCloudflareTunnelsOrganization :exec
+UPDATE cloudflare_tunnels SET org_id = sqlc.arg(to_id) WHERE org_id = sqlc.arg(from_id);
+
+-- name: RekeyCommandResultsOrganization :exec
+UPDATE command_results SET org_id = sqlc.arg(to_id) WHERE org_id = sqlc.arg(from_id);
+
+-- name: RekeyRolloutsOrganization :exec
+UPDATE rollouts SET org_id = sqlc.arg(to_id) WHERE org_id = sqlc.arg(from_id);
+
+-- name: RekeySecretRequestsOrganization :exec
+UPDATE secret_requests SET org_id = sqlc.arg(to_id) WHERE org_id = sqlc.arg(from_id);
+
+-- name: RekeySharedVariablesOrganization :exec
+UPDATE shared_variables SET org_id = sqlc.arg(to_id) WHERE org_id = sqlc.arg(from_id);
+
+-- name: RekeyTemplateInstancesOrganization :exec
+UPDATE template_instances SET org_id = sqlc.arg(to_id) WHERE org_id = sqlc.arg(from_id);
+
+-- name: RekeyTemplatesOrganization :exec
+UPDATE templates SET org_id = sqlc.arg(to_id) WHERE org_id = sqlc.arg(from_id);
+
+-- name: RekeyRolloutScopeKeysOrganization :exec
+-- The organization alone (vars_reload), or before a template's id
+-- (model.UpgradeScopeKey).
+UPDATE rollouts SET scope_key = replace(scope_key, sqlc.arg(from_id)::text, sqlc.arg(to_id)::text)
+WHERE scope_key = sqlc.arg(from_id)::text OR scope_key LIKE sqlc.arg(from_id)::text || ':%';
+
+-- name: DropOrganizationRow :exec
+DELETE FROM organizations WHERE organization_id = sqlc.arg(organization_id);

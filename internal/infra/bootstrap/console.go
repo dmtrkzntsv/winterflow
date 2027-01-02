@@ -19,6 +19,7 @@ import (
 	"winterflow/internal/domain/port"
 	"winterflow/internal/domain/usecase/sharedvars"
 	"winterflow/internal/infra/db"
+	"winterflow/internal/infra/db/repository/identity"
 	serverrepo "winterflow/internal/infra/db/repository/server"
 	userrepo "winterflow/internal/infra/db/repository/user"
 	"winterflow/internal/infra/db/sqlite"
@@ -43,9 +44,9 @@ const (
 	// consoleUserName is the one account of a connected server's local UI:
 	// whoever signs in with a recovery key.
 	consoleUserName = "Recovery key"
-	// consoleProvider is no sign-in provider's name, so nobody signs in to
-	// that account as somebody else.
-	consoleProvider = "recovery-key"
+	// consoleProvider is that account's; its external id is the server's id,
+	// which moves with the server (identity.RekeyServer).
+	consoleProvider = identity.RecoveryProvider
 
 	// consolePrepareTimeout bounds what is written at a start.
 	consolePrepareTimeout = time.Minute

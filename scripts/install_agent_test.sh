@@ -866,6 +866,39 @@ STUB
     check "WEB_PORT set already: kept" "$(grep -E '^WEB_' "$etc/winterflow.env" | tr '\n' ' ')" "WEB_PORT=9 WEB_LISTEN_ADDR=127.0.0.2 "
     assert_contains "WEB_PORT set already: --port is not applied" "$M_OUT" "--port 1 is not applied"
 
+    # The address the web UI is asked at is the one the settings give it: a
+    # wrong one would put the old service back on every server that limits it.
+    asked() {
+        moved "$1: moved"
+        check "$1: the web UI is asked at its address" "$(grep '^ui ' <<<"$M_CALLS" | sort -u)" "${2:+ui $2/api/v1/auth/state}"
+    }
+    # Port 1 and 127.0.0.9, since the check for a taken port is a real one.
+    upd() { wf --binary "$mv_tmp/new" "$@"; }
+    seed; upd --port 0; asked "move --port 0" ""
+    assert_contains "move --port 0: written" "$(cat "$etc/winterflow.env")" $'\nWEB_PORT=0'
+    assert_not_contains "move --port 0: opens nothing" "$M_OUT" "not open before"
+    seed; upd --port 1 --listen 127.0.0.1; asked "move --listen 127.0.0.1" "https://127.0.0.1:1"
+    seed; upd --port 1 --listen 127.0.0.9; asked "move --listen 127.0.0.9" "https://127.0.0.9:1"
+    seed; upd --port 1 --listen ::1; asked "move --listen ::1" "https://[::1]:1"
+    while read -r lines url; do
+        seed; printf '\nWEB_PORT=1\n%b\n' "$lines" >> "$etc/agent.env"; upd; asked "agent.env with $lines" "$url"
+    done <<'CASES'
+WEB_LISTEN_ADDR=127.0.0.9 https://127.0.0.9:1
+WEB_LISTEN_ADDR=0.0.0.0 https://127.0.0.1:1
+WEB_LISTEN_ADDR=:: https://[::1]:1
+WEB_TLS=off http://127.0.0.1:1
+WEB_TLS=off\nWEB_LISTEN_ADDR=127.0.0.9 http://127.0.0.9:1
+WEB_PORT=0
+CASES
+    # A move is when a port newly opens, so the notice matters here most.
+    seed; echo "10.0.0.5 8.8.4.4" > "$mv_tmp/ips"; upd
+    assert_contains "move, public address: says the internet reaches it" "$M_OUT" "This server has a public address (8.8.4.4)"
+    seed; echo "10.0.0.5 8.8.4.4" > "$mv_tmp/ips"; upd --listen 127.0.0.1
+    assert_not_contains "move, public address, --listen 127.0.0.1: no word of it" "$M_OUT" "public address"
+    # Only the installer's own half-written files are swept.
+    seed; echo mine > "$etc/.env.backup"; echo mine > "$etc/.env.secret"; echo x > "$etc/.winterflow-settings.abcdef"; upd
+    check "files of somebody else's in the settings folder stay" "$(cd "$etc" && ls -A | tr '\n' ' ')" ".env.backup .env.secret winterflow.env "
+
     # Drop-ins go along; those that can't stop the run.
     d="$units/winterflow-agent.service.d"
     seed; mkdir "$d"; printf '[Service]\nReadWritePaths=/srv\nUser=%s\n' "$me" > "$d/paths.conf"; was="$(cat "$d/paths.conf")"; move; moved "drop-in: moved"
@@ -931,7 +964,7 @@ STUB
             fi
             grep -q 'TWO SERVICES' "$mv_tmp/calls" && bad="$bad; $where: two services ran"
             # The rerun is the same for every cut that leaves the same files.
-            sum="$({ state; tree | sed 's/\.\(winterflow\|env\)\.[A-Za-z0-9]\{6\}$/.tmp/'; } | cksum | tr ' ' -)"
+            sum="$({ state; tree | sed 's/\.\(winterflow\|winterflow-settings\)\.[A-Za-z0-9]\{6\}$/.tmp/'; } | cksum | tr ' ' -)"
             at=$((at + 1))
             case "$seen" in *" $sum "*) continue ;; esac
             seen="$seen$sum "

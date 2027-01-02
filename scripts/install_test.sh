@@ -19,6 +19,11 @@ assert_not_contains() {
     if grep -qF -- "$3" <<<"$2"; then fail "$1" "unexpected: $3"; else pass "$1"; fi
 }
 
+# A dry run reads the installed server: an empty root, not this machine's.
+empty="$(mktemp -d)"
+trap 'rm -rf "$empty"' EXIT
+dry() { WF_INSTALL_ROOT="$empty" bash "$INSTALL_SH" --dry-run "$@"; }
+
 # --- Basics -------------------------------------------------------------------
 
 bash -n "$INSTALL_SH" && pass "syntax check" || fail "syntax check" "bash -n failed"
@@ -42,7 +47,7 @@ assert_not_contains "piped runs never read /dev/tty (hangs under sudo use_pty)" 
 assert_contains "piped install announces non-interactive defaults" "$src" "using defaults, no questions"
 assert_contains "piped --purge refuses to default to yes" "$src" "refusing to purge without a terminal to confirm on"
 
-out_pipe="$(cat "$INSTALL_SH" | bash -s -- --dry-run 2>&1)" || fail "piped dry-run exits 0" "exit $?"
+out_pipe="$(cat "$INSTALL_SH" | WF_INSTALL_ROOT="$empty" bash -s -- --dry-run 2>&1)" || fail "piped dry-run exits 0" "exit $?"
 assert_contains "piped: env file rendered" "$out_pipe" "WEB_PORT=8080"
 assert_contains "piped: unit rendered" "$out_pipe" "User=winterflow"
 
@@ -66,9 +71,9 @@ assert_not_contains "no stale CLI claim in the closing message" "$src" "winterfl
 
 # --- Validation ---------------------------------------------------------------
 
-bash "$INSTALL_SH" --dry-run --port abc >/dev/null 2>&1 && fail "non-numeric port rejected" "exit 0" || pass "non-numeric port rejected"
-bash "$INSTALL_SH" --dry-run --port 70000 >/dev/null 2>&1 && fail "out-of-range port rejected" "exit 0" || pass "out-of-range port rejected"
-bash "$INSTALL_SH" --dry-run --cpu-quota abc >/dev/null 2>&1 && fail "non-numeric cpu quota rejected" "exit 0" || pass "non-numeric cpu quota rejected"
+dry --port abc >/dev/null 2>&1 && fail "non-numeric port rejected" "exit 0" || pass "non-numeric port rejected"
+dry --port 70000 >/dev/null 2>&1 && fail "out-of-range port rejected" "exit 0" || pass "out-of-range port rejected"
+dry --cpu-quota abc >/dev/null 2>&1 && fail "non-numeric cpu quota rejected" "exit 0" || pass "non-numeric cpu quota rejected"
 
 # --- Docker prerequisites -----------------------------------------------------
 
@@ -85,14 +90,14 @@ assert_not_contains "docker install script is never piped straight to a shell" "
 
 # --- Service user -------------------------------------------------------------
 
-bash "$INSTALL_SH" --dry-run --user root >/dev/null 2>&1 \
+dry --user root >/dev/null 2>&1 \
     && fail "--user root rejected" "exit 0" || pass "--user root rejected"
-bash "$INSTALL_SH" --dry-run --user 'bad name' >/dev/null 2>&1 \
+dry --user 'bad name' >/dev/null 2>&1 \
     && fail "--user with invalid characters rejected" "exit 0" || pass "--user with invalid characters rejected"
-bash "$INSTALL_SH" --dry-run --user '' >/dev/null 2>&1 \
+dry --user '' >/dev/null 2>&1 \
     && fail "empty --user rejected" "exit 0" || pass "empty --user rejected"
 
-out_user="$(bash "$INSTALL_SH" --dry-run --user winterflow-svc 2>&1)" || fail "--user dry-run exits 0" "exit $?"
+out_user="$(dry --user winterflow-svc 2>&1)" || fail "--user dry-run exits 0" "exit $?"
 assert_contains "unit: --user applied" "$out_user" "User=winterflow-svc"
 assert_contains "unit: group defaults to the user name" "$out_user" "Group=winterflow-svc"
 
@@ -100,7 +105,7 @@ assert_contains "unit: group defaults to the user name" "$out_user" "Group=winte
 # convention, not a rule) so the data dir is chgrp-able.
 me="$(id -un)"
 if [ "$me" != "root" ]; then
-    out_me="$(bash "$INSTALL_SH" --dry-run --user "$me" 2>&1)" || fail "--user <existing> dry-run exits 0" "exit $?"
+    out_me="$(dry --user "$me" 2>&1)" || fail "--user <existing> dry-run exits 0" "exit $?"
     assert_contains "unit: existing user applied" "$out_me" "User=${me}"
     assert_contains "unit: existing user's primary group resolved" "$out_me" "Group=$(id -gn)"
 fi
@@ -109,11 +114,11 @@ assert_contains "--help documents the service user prompt" "$(bash "$INSTALL_SH"
 
 # --- Dry run: generated env file ---------------------------------------------
 
-out="$(bash "$INSTALL_SH" --dry-run --port 9090 --cpu-quota 250 --memory-max 1G 2>&1)" \
+out="$(dry --port 9090 --cpu-quota 250 --memory-max 1G 2>&1)" \
     || fail "dry-run exits 0" "exit $?"
 
 assert_contains "env: web port applied" "$out" "WEB_PORT=9090"
-assert_contains "env: sqlite database" "$out" "DATABASE_URL=sqlite:///var/lib/winterflow/winterflow.sqlite"
+assert_contains "env: sqlite database" "$out" "DATABASE_URL=sqlite://${empty}/var/lib/winterflow/winterflow.sqlite"
 assert_contains "env: encryption key placeholder (not generated in dry-run)" "$out" "ENCRYPTION_KEY=<generated-at-install-time>"
 assert_not_contains "env: no legacy JWT_SECRET" "$out" "JWT_SECRET"
 assert_contains "env: ingress http port documented" "$out" "#INGRESS_HTTP_PORT=80"
@@ -125,7 +130,7 @@ for moved in INGRESS_ENABLED INGRESS_ACME_EMAIL INGRESS_RATE_LIMIT_RPS INGRESS_R
     INGRESS_TRUSTED_PROXIES BACKUP_RETENTION_DAYS EXPOSE_PORT_RANGE METRICS_ENABLED METRICS_DISK_INTERVAL; do
     assert_not_contains "env: moved option $moved not listed" "$out" "$moved"
 done
-assert_contains "env: agent identity directory" "$out" "HUB_CERT_DIR=/var/lib/winterflow/data/hub-certs"
+assert_contains "env: agent identity directory" "$out" "HUB_CERT_DIR=${empty}/var/lib/winterflow/data/hub-certs"
 assert_not_contains "env: no legacy CA subject" "$out" "HUB_CA_SUBJECT"
 assert_not_contains "env: no legacy server subject" "$out" "HUB_SERVER_SUBJECT"
 assert_not_contains "env: no legacy extensions file" "$out" "HUB_CERT_EXT_PATH"
@@ -155,14 +160,14 @@ assert_contains "unit: fd limit" "$out" "LimitNOFILE="
 
 # --- Dry run: unit — hardening survives the rework ----------------------------
 
-assert_contains "unit: starts via the serve subcommand" "$out" "ExecStart=/usr/local/bin/winterflow serve"
+assert_contains "unit: starts via the serve subcommand" "$out" "ExecStart=${empty}/usr/local/bin/winterflow serve"
 assert_contains "unit: runs as service user" "$out" "User=winterflow"
 assert_contains "unit: strict protect system" "$out" "ProtectSystem=strict"
 assert_contains "unit: no new privileges" "$out" "NoNewPrivileges=true"
 assert_contains "unit: bind 80/443 capability" "$out" "AmbientCapabilities=CAP_NET_BIND_SERVICE"
 assert_contains "unit: capability bounding set" "$out" "CapabilityBoundingSet=CAP_NET_BIND_SERVICE"
 assert_not_contains "unit: no CAP_SYS_PTRACE (disk I/O comes from cgroup io.stat)" "$out" "CAP_SYS_PTRACE"
-assert_contains "unit: data dir writable" "$out" "ReadWritePaths=/var/lib/winterflow"
+assert_contains "unit: data dir writable" "$out" "ReadWritePaths=${empty}/var/lib/winterflow"
 assert_contains "unit: docker socket writable" "$out" "ReadWritePaths=-/run/docker.sock"
 assert_contains "unit: /mnt writable for local storages" "$out" "ReadWritePaths=-/mnt"
 assert_contains "unit: /media writable for local storages" "$out" "ReadWritePaths=-/media"
@@ -170,7 +175,7 @@ assert_not_contains "unit: never runs as root" "$out" "User=root"
 
 # --- Dry run defaults ---------------------------------------------------------
 
-out_default="$(bash "$INSTALL_SH" --dry-run 2>&1)" || fail "default dry-run exits 0" "exit $?"
+out_default="$(dry 2>&1)" || fail "default dry-run exits 0" "exit $?"
 assert_contains "default port 8080" "$out_default" "WEB_PORT=8080"
 assert_not_contains "default: no old port name" "$out_default" "API_PORT"
 assert_not_contains "default: every interface, no address line" "$out_default" "LISTEN_ADDR"
@@ -194,7 +199,7 @@ assert_contains "default cpu quota from core count" "$out_default" "CPUQuota=${w
 
 # Releases before the rename sign sessions with JWT_SECRET (an empty one is
 # accepted), so a pinned install writes it too, with the key's value.
-out_pin="$(bash "$INSTALL_SH" --dry-run --version v260823.1 2>&1)" || fail "pinned dry-run exits 0" "exit $?"
+out_pin="$(dry --version v260823.1 2>&1)" || fail "pinned dry-run exits 0" "exit $?"
 assert_contains "pinned: encryption key" "$out_pin" "ENCRYPTION_KEY=<generated-at-install-time>"
 assert_contains "pinned: compat JWT_SECRET with the same value" "$out_pin" "JWT_SECRET=<generated-at-install-time>"
 assert_contains "pinned: compat line explained" "$out_pin" "# read only by releases before the ENCRYPTION_KEY rename; safe to remove after upgrading"
@@ -267,14 +272,14 @@ assert_contains "--help documents --listen" "$help_out" "--listen ADDR"
 assert_contains "--help: --listen defaults to all interfaces" "$help_out" "all interfaces"
 
 for a in 127.0.0.1 0.0.0.0 192.168.1.10 255.255.255.255 :: ::1 fe80::1 2001:DB8::a:1 1:2:3:4:5:6:7:8 1:2:3:4:5:6:7:: ::ffff:10.0.0.1; do
-    o="$(bash "$INSTALL_SH" --dry-run --listen "$a" 2>&1)" || fail "--listen $a accepted" "exit $?: $o"
+    o="$(dry --listen "$a" 2>&1)" || fail "--listen $a accepted" "exit $?: $o"
     [ "$(grep -xF "WEB_LISTEN_ADDR=$a" <<<"$o")" ] && pass "--listen $a written" || fail "--listen $a written" "$(grep LISTEN <<<"$o")"
     assert_not_contains "--listen $a: no old name" "$o" "API_LISTEN_ADDR"
 done
 for a in "" localhost example.com 256.1.1.1 999.9.9.9 1.2.3 1.2.3.4.5 01.2.3.4 1.2.3.4:80 '[::1]' 127.0.0.1/8 ' 127.0.0.1' '127.0.0.1 ' \
     : ::: 1::2::3 :1:2:3:4:5:6:7 1:2:3:4:5:6:7: 1:2:3:4:5:6:7 1:2:3:4:5:6:7:8:9 1:2:3:4:5:6:7::8 12345::1 fe80::1%eth0 ::1.2.3 1.2.3.4::1 \
     ::g $'127.0.0.1\nLD_PRELOAD=/x' $'::1\nLD_PRELOAD=/x' '$(id)' '*'; do
-    o="$(bash "$INSTALL_SH" --dry-run --listen "$a" 2>&1)" && fail "--listen $(printf %q "$a") refused" "exit 0" || pass "--listen $(printf %q "$a") refused"
+    o="$(dry --listen "$a" 2>&1)" && fail "--listen $(printf %q "$a") refused" "exit 0" || pass "--listen $(printf %q "$a") refused"
     assert_contains "--listen $(printf %q "$a"): says why" "$o" "--listen needs"
     assert_not_contains "--listen $(printf %q "$a"): nothing rendered" "$o" "###"
 done
@@ -284,7 +289,7 @@ done
 # gets both. A dry run without a program shows the new ones.
 port_comment="# read only by releases before the WEB_PORT rename; safe to remove after upgrading"
 listen_comment="# read only by releases before the WEB_LISTEN_ADDR rename; safe to remove after upgrading"
-o="$(bash "$INSTALL_SH" --dry-run --version v0.1.0 --listen 127.0.0.1 2>&1)"
+o="$(dry --version v0.1.0 --listen 127.0.0.1 2>&1)"
 assert_not_contains "dry run, pinned: no old port name" "$o" "API_PORT"
 assert_not_contains "dry run, pinned: no old address name" "$o" "API_LISTEN_ADDR"
 
@@ -293,11 +298,11 @@ printf '#!/bin/sh\n# API_PORT API_LISTEN_ADDR\n\0\377\n' > "$web_tmp/old-bin"
 printf '#!/bin/sh\n# API_PORT\n\0\377\n' > "$web_tmp/deaf-bin"
 printf '#!/bin/sh\n\0\377xWEB_PORTx API_PORT WEB_LISTEN_ADDR\n' > "$web_tmp/new-bin"
 chmod +x "$web_tmp"/*-bin
-o="$(bash "$INSTALL_SH" --dry-run --binary "$web_tmp/old-bin" --port 9090 --listen 127.0.0.1 2>&1)"
+o="$(dry --binary "$web_tmp/old-bin" --port 9090 --listen 127.0.0.1 2>&1)"
 [[ "$o" == *$'\nWEB_PORT=9090\n'"$port_comment"$'\nAPI_PORT=9090\nWEB_LISTEN_ADDR=127.0.0.1\n'"$listen_comment"$'\nAPI_LISTEN_ADDR=127.0.0.1\n'* ]] \
     && pass "dry run, old program: both names, same values" || fail "dry run, old program: both names, same values" "$o"
-assert_not_contains "dry run, old program: no address line without --listen" "$(bash "$INSTALL_SH" --dry-run --binary "$web_tmp/old-bin" 2>&1)" "LISTEN_ADDR"
-assert_not_contains "dry run, new program: no old name" "$(bash "$INSTALL_SH" --dry-run --binary "$web_tmp/new-bin" 2>&1)" "API_PORT"
+assert_not_contains "dry run, old program: no address line without --listen" "$(dry --binary "$web_tmp/old-bin" 2>&1)" "LISTEN_ADDR"
+assert_not_contains "dry run, new program: no old name" "$(dry --binary "$web_tmp/new-bin" 2>&1)" "API_PORT"
 
 # A rerun renames the lines of a kept file. On its own, as above; real
 # reruns are further down.

@@ -1091,8 +1091,11 @@ ui_here() {
 }
 
 ui_taken() {
-    # ui_taken ENV_FILE: whether something answers on the UI's port already.
-    (exec 3<>"/dev/tcp/$(ui_here "$1")/$(ui_port "$1")") 2>/dev/null
+    # ui_taken ENV_FILE: whether something answers on the UI's port already. In
+    # a move the service is stopped by now, and an address that isn't this
+    # machine's would keep the connection waiting for minutes.
+    # shellcheck disable=SC2016
+    timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$(ui_here "$1")" "$(ui_port "$1")" 2>/dev/null
 }
 
 ui_answers() {
@@ -1393,7 +1396,7 @@ write_env_file() {
         ''|drop) ;;
         *) lines="$(checked_enroll_lines "$enroll_env")" || return 1 ;;
     esac
-    tmp="$(mktemp "${CONFIG_DIR}/.env.XXXXXX")" || return 1
+    tmp="$(mktemp "${CONFIG_DIR}/.winterflow-settings.XXXXXX")" || return 1
     if edit_env_file "$replaced" "$lines" > "$tmp" && set_web_options "$tmp" "$ENV_FILE" && place_env "$tmp" "$ENV_FILE"; then return 0; fi
     rm -f "$tmp"
     return 1
@@ -1488,7 +1491,7 @@ drop_halves() {
     # is written under such a name first and then takes the place of the real one.
     [ "$DRY_RUN" -eq 0 ] || return 0
     rm -f "${BINARY_DEST%/*}"/.winterflow.?????? "${BINARY_DEST%/*}"/.winterflow-agent.* \
-        "${UNIT_FILE%/*}"/.winterflow.?????? "$CONFIG_DIR"/.env.?????? 2>/dev/null
+        "${UNIT_FILE%/*}"/.winterflow.?????? "$CONFIG_DIR"/.winterflow-settings.?????? 2>/dev/null
 }
 
 put_link() {
@@ -1519,7 +1522,7 @@ stage_move() {
     old_env="$(env_of "$FROM")"; old_d="$(unit_of "$FROM").d"
     MOVE=staged
     [ ! -L "$old_env" ] || log "${old_env} is a link: its content goes into ${ENV_FILE}, and the file it names stays"
-    tmp="$(mktemp "${CONFIG_DIR}/.env.XXXXXX")" || die "cannot write to ${CONFIG_DIR}. ${full}"
+    tmp="$(mktemp "${CONFIG_DIR}/.winterflow-settings.XXXXXX")" || die "cannot write to ${CONFIG_DIR}. ${full}"
     if ! { moved_env_file "$old_env" > "$tmp" && set_web_options "$tmp" "$old_env" && place_env "$tmp" "$ENV_FILE"; }; then
         rm -f "$tmp"
         die "could not write ${ENV_FILE}. ${full}"

@@ -188,7 +188,12 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   }, [fetchServers]);
 
   // A server's settings changed (ingress turned on or off changes its
-  // features): read the list again, quietly, one read at a time.
+  // features): read the list again, quietly, one read at a time. The API
+  // tells only the browsers of its own process, so a server disconnected
+  // through another one is found by reading again: when the page is looked at
+  // again, when the stream comes back, and when a server goes quiet, which
+  // every process notices by itself.
+  const reread = useRef<(() => Promise<void>) | null>(null);
   useEffect(() => {
     if (!isAuthenticated) return;
     // A read still queued when the user logs out never starts.
@@ -196,14 +201,31 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     const read = oneAtATime(async () => {
       if (live) await fetchServers({ quiet: true });
     });
+    reread.current = read;
     const unsubscribe = subscribe((n) => {
-      if (n.type === SETTINGS_NOTIFICATION) void read();
+      const quiet = n.type === "server_status" && (n.payload as { liveness?: ServerLiveness } | undefined)?.liveness === "unknown";
+      if (n.type === SETTINGS_NOTIFICATION || quiet) void read();
     });
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void read();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       live = false;
+      reread.current = null;
       unsubscribe();
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [isAuthenticated, subscribe, fetchServers]);
+
+  // The stream's first connection follows the read on mount, which is enough.
+  const wasConnected = useRef(connected);
+  const wasUp = useRef(connected);
+  useEffect(() => {
+    if (connected && !wasConnected.current && wasUp.current) void reread.current?.();
+    wasConnected.current = connected;
+    wasUp.current ||= connected;
+  }, [connected]);
 
   // Seed liveness on login and re-seed when the SSE stream (re)connects — a
   // dropped stream can miss a server_status transition. Steady-state updates

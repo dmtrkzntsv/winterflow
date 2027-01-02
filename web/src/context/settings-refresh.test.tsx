@@ -26,7 +26,7 @@ const problem = {
 
 // What the API answers now; the test changes it as another API process
 // would, then sends only server_settings.
-let api: { ingress: boolean; events: unknown[]; active: unknown[] };
+let api: { ingress: boolean; left?: string; events: unknown[]; active: unknown[] };
 let calls: string[] = [];
 // hold keeps every answer back until release.
 let hold: Promise<void> | null = null;
@@ -34,7 +34,7 @@ let release: () => void = () => {};
 
 function answer(path: string): unknown {
   if (path.endsWith("/get-servers")) {
-    return { success: true, data: { servers: [{ id: "s1", organization_id: "o", name: "homelab", created_at: "", last_seen_at: null, features: { ingress: api.ingress } }] } };
+    return { success: true, data: { servers: [{ id: "s1", organization_id: "o", name: "homelab", created_at: "", last_seen_at: null, disconnected_at: api.left, features: { ingress: api.ingress } }] } };
   }
   if (path.endsWith("/get-servers-status")) return { data: { servers: [] } };
   if (path.endsWith("/get-events")) return { data: { events: api.events, next_cursor: "", active: api.events.length } };
@@ -49,6 +49,7 @@ function Probe() {
   const { count } = useInboxUnread();
   return (
     <div>
+      <span data-testid="left">{servers[0]?.disconnectedAt ?? "-"}</span>
       <span data-testid="ingress">{String(!!servers[0]?.features?.ingress)}</span>
       <span data-testid="events">{events.length}</span>
       <span data-testid="active">{active.length}</span>
@@ -68,9 +69,9 @@ function renderShell() {
     waitFor: vi.fn(),
   } as unknown as NotificationsContextValue;
   const profile = { profile: { user_id: "u1", name: "Ann", email: "", must_change_password: false }, loading: false, refresh: async () => {} } as ProfileContextValue;
-  render(
+  const tree = (connected: boolean) => (
     <MemoryRouter>
-      <NotificationsContext.Provider value={notifications}>
+      <NotificationsContext.Provider value={{ ...notifications, connected }}>
         <ProfileContext.Provider value={profile}>
           <ServersProvider>
             <InboxUnreadProvider>
@@ -79,9 +80,11 @@ function renderShell() {
           </ServersProvider>
         </ProfileContext.Provider>
       </NotificationsContext.Provider>
-    </MemoryRouter>,
+    </MemoryRouter>
   );
-  return (n: Notification) => act(() => handlers.forEach((h) => h(n)));
+  const { rerender } = render(tree(true));
+  const emit = (n: Notification) => act(() => handlers.forEach((h) => h(n)));
+  return Object.assign(emit, { stream: (up: boolean) => rerender(tree(up)) });
 }
 
 const shown = (id: string) => screen.getByTestId(id).textContent;
@@ -154,5 +157,24 @@ describe("a server_settings event", () => {
     // Two readers of the history: the Inbox's list and the unread count.
     expect(count("/get-events") - before.events).toBeLessThanOrEqual(4);
     expect(count("/get-active") - before.active).toBeLessThanOrEqual(2);
+  });
+
+  // The notice of a disconnect goes only to the browsers of the API process
+  // that handled it; a page on another one finds out by reading again.
+  it.each([
+    ["the page becomes visible", () => act(() => void document.dispatchEvent(new Event("visibilitychange")))],
+    ["the stream comes back", (shell: ReturnType<typeof renderShell>) => {
+      shell.stream(false);
+      shell.stream(true);
+    }],
+    ["the server goes quiet", (shell: ReturnType<typeof renderShell>) =>
+      shell({ type: "server_status", ref: "", payload: { server_id: "s1", liveness: "unknown" } })],
+  ])("shows a server disconnected elsewhere once %s", async (_, happen) => {
+    const shell = renderShell();
+    await waitFor(() => expect(count("/get-servers")).toBe(1));
+    api = { ...api, left: "2027-01-01T00:00:00Z" };
+    happen(shell);
+    await waitFor(() => expect(shown("left")).toBe("2027-01-01T00:00:00Z"));
+    expect(count("/get-servers")).toBe(2);
   });
 });

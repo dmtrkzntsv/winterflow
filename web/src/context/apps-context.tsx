@@ -97,7 +97,9 @@ const toApp = (a: AppResponse): App => ({
 
 export function AppsProvider({ children }: { children: ReactNode }) {
   const { isAuthenticated } = useAuth();
-  const { activeServerId } = useServers();
+  const { activeServerId, activeServer } = useServers();
+  // Nothing is asked of a server that was disconnected from the cloud.
+  const left = Boolean(activeServer?.disconnectedAt);
   const { subscribe, waitFor, connected } = useNotifications();
   const [apps, setApps] = useState<App[]>([]);
   const [statusByApp, setStatusByApp] = useState<Record<string, number>>({});
@@ -240,9 +242,10 @@ export function AppsProvider({ children }: { children: ReactNode }) {
   // refresh does the two-stage load: instant DB read, then dispatch an agent
   // reconcile (apps.list). The reconcile result returns over SSE; when it
   // arrives we re-read the now-synced DB list (handled by the subscription).
+  // A disconnected server's list stays as it was last stored.
   const refresh = useCallback(async () => {
     await loadApps();
-    if (!isAuthenticated || !activeServerId) return;
+    if (!isAuthenticated || !activeServerId || left) return;
     try {
       const res = await apiFetch(
         `${base}/api/v1/app/refresh-apps?server_id=${encodeURIComponent(activeServerId)}`,
@@ -255,7 +258,7 @@ export function AppsProvider({ children }: { children: ReactNode }) {
     } catch {
       // Best-effort reconcile; the DB read above already populated the UI.
     }
-  }, [loadApps, isAuthenticated, activeServerId]);
+  }, [loadApps, isAuthenticated, activeServerId, left]);
 
   useEffect(() => {
     void refresh();

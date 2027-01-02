@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"golang.org/x/term"
 )
@@ -38,7 +39,7 @@ func newAsker(out io.Writer) *asker {
 // line asks for one line, and on a terminal shows what for. io.EOF says that
 // nobody answers.
 func (a *asker) line(ctx context.Context, prompt string) (string, error) {
-	return a.ask(ctx, prompt, func() (string, error) {
+	return a.ask(ctx, prompt, nil, func() (string, error) {
 		line, err := a.in.ReadString('\n')
 		if line != "" {
 			err = nil // the last line need not end
@@ -57,7 +58,12 @@ func (a *asker) secret(ctx context.Context, prompt string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	answer, err := a.ask(ctx, prompt, func() (string, error) {
+	// What is typed while the echo is still on is shown.
+	echoOff := func() bool {
+		now, err := term.GetState(fd)
+		return err != nil || *now != *before
+	}
+	answer, err := a.ask(ctx, prompt, echoOff, func() (string, error) {
 		raw, err := term.ReadPassword(fd)
 		return string(raw), err
 	})
@@ -69,12 +75,10 @@ func (a *asker) secret(ctx context.Context, prompt string) (string, error) {
 }
 
 // ask waits for read or ctx: a read can't be interrupted, and Ctrl-C must work.
-func (a *asker) ask(ctx context.Context, prompt string, read func() (string, error)) (string, error) {
+// The prompt is shown once read is ready for the answer; nil is always.
+func (a *asker) ask(ctx context.Context, prompt string, ready func() bool, read func() (string, error)) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
-	}
-	if a.terminal {
-		fmt.Fprint(a.out, prompt)
 	}
 	type answer struct {
 		text string
@@ -85,6 +89,13 @@ func (a *asker) ask(ctx context.Context, prompt string, read func() (string, err
 		text, err := read()
 		got <- answer{text, err}
 	}()
+	// Not for ever: a terminal that never echoes looks the same before and after.
+	for end := time.Now().Add(time.Second); ready != nil && !ready() && len(got) == 0 && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
+	if a.terminal {
+		fmt.Fprint(a.out, prompt)
+	}
 	select {
 	case <-ctx.Done():
 		fmt.Fprintln(a.out)

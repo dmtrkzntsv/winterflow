@@ -100,8 +100,50 @@ func TestPasswordIsNotEchoed(t *testing.T) {
 	if _, err := a.secret(ctx, "Password: "); !errors.Is(err, context.Canceled) {
 		t.Errorf("interrupted: %v", err)
 	}
-	if state, err := unix.IoctlGetTermios(int(tty.Fd()), unix.TCGETS); err != nil || state.Lflag&unix.ECHO == 0 {
-		t.Errorf("the echo is off afterwards: %v", err)
+	state, err := unix.IoctlGetTermios(int(tty.Fd()), unix.TCGETS)
+	if err != nil || state.Lflag&unix.ECHO == 0 {
+		t.Fatalf("the echo is off afterwards: %v", err)
 	}
-	fmt.Fprint(keys, "\n") // ends the read
+	// The read goes on, and sets the echo of its file number when it ends: wait
+	// for that, or it does so to another test's terminal.
+	state.Lflag &^= unix.ECHO
+	if err := unix.IoctlSetTermios(int(tty.Fd()), unix.TCSETS, state); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprint(keys, "\n")
+	for end := time.Now().Add(10 * time.Second); state.Lflag&unix.ECHO == 0; time.Sleep(time.Millisecond) {
+		if state, err = unix.IoctlGetTermios(int(tty.Fd()), unix.TCGETS); err != nil || time.Now().After(end) {
+			t.Fatalf("the read did not end: %v", err)
+		}
+	}
 }
+
+// A program types at once when it sees the prompt.
+func TestPasswordPromptComesAfterTheEchoIsOff(t *testing.T) {
+	tty, keys, _ := terminal(t)
+	hooked(t, &askOn, func() (io.Reader, bool) { return tty, true })
+	echo := true
+	a := newAsker(writerFunc(func(p []byte) (int, error) {
+		if strings.Contains(string(p), "Password: ") {
+			state, err := unix.IoctlGetTermios(int(tty.Fd()), unix.TCGETS)
+			if err != nil {
+				t.Error(err)
+			} else {
+				echo = state.Lflag&unix.ECHO != 0
+			}
+			fmt.Fprint(keys, leaverPass+"\n")
+		}
+		return len(p), nil
+	}))
+	got, err := a.secret(context.Background(), "Password: ")
+	if err != nil || got != leaverPass {
+		t.Errorf("read %t, %v", got == leaverPass, err)
+	}
+	if echo {
+		t.Error("the echo was on when the prompt was shown")
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }

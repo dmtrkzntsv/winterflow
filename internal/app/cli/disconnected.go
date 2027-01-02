@@ -13,6 +13,7 @@ import (
 	"runtime/debug"
 	"time"
 
+	"winterflow/internal/domain/command"
 	"winterflow/internal/infra/bootstrap"
 	"winterflow/internal/infra/db/localdb"
 	"winterflow/internal/infra/hubfile"
@@ -287,29 +288,46 @@ func (c *conversion) try(ctx context.Context, take func() error) (err error) {
 func (c *conversion) convert(ctx context.Context, db *bootstrap.Database, d *serverstate.Disconnected) error {
 	ctx, cancel := context.WithTimeout(ctx, convertAtMost)
 	defer cancel()
-	key, err := crypto.PublicKeyPointFromKeyPath(c.cfg.GetAgentKeyPath())
-	if err != nil {
-		return fmt.Errorf("the agent's key can't be used: %w", err)
-	}
-	in := bootstrap.Conversion{ID: d.ID, ServerID: d.ServerID, Email: d.Email, PasswordHash: d.PasswordHash, PublicKey: key}
 	has, err := localdb.DisconnectOf(ctx, db.Conn.SQL)
 	if err != nil {
 		return err
 	}
-	if has != d.ID {
-		// Without them apps would be rendered without their variables later.
-		snapshot, present, err := vars.NewStore(filepath.Join(c.cfg.GetAgentDataDir(), "vars")).ReadFile()
-		if err == nil && present && snapshot.ServerID == d.ServerID {
-			err = snapshot.Validate()
-		}
-		if err != nil {
-			return fmt.Errorf("the shared variables from Winterflow cloud can't be read: %w", err)
-		}
-		if present {
-			in.Snapshot = &snapshot
-		}
+	in, err := conversionInput(c.cfg, d, has != d.ID)
+	if err != nil {
+		return err
 	}
 	return bootstrap.ConvertDatabase(ctx, db.Conn, in)
+}
+
+// conversionInput is what a database is converted with. variables: also with
+// those the cloud sent, which one that was converted has already.
+func conversionInput(cfg *config.ServerConfig, d *serverstate.Disconnected, variables bool) (bootstrap.Conversion, error) {
+	in := bootstrap.Conversion{ID: d.ID, ServerID: d.ServerID, Email: d.Email, PasswordHash: d.PasswordHash}
+	var err error
+	if in.PublicKey, err = crypto.PublicKeyPointFromKeyPath(cfg.GetAgentKeyPath()); err != nil {
+		return in, fmt.Errorf("the agent's key can't be used: %w", err)
+	}
+	if variables {
+		in.Snapshot, err = cloudVariables(cfg, d.ServerID)
+	}
+	return in, err
+}
+
+// cloudVariables is what the cloud last sent this server, nil for nothing.
+// Without it apps would be rendered without their variables later, so what can't
+// be read is an error.
+func cloudVariables(cfg *config.ServerConfig, serverID string) (*command.SyncVarsRequest, error) {
+	snapshot, present, err := vars.NewStore(filepath.Join(cfg.GetAgentDataDir(), "vars")).ReadFile()
+	if err == nil && present && snapshot.ServerID == serverID {
+		err = snapshot.Validate()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the shared variables from Winterflow cloud can't be read: %w", err)
+	}
+	if !present || snapshot.ServerID != serverID {
+		return nil, nil
+	}
+	return &snapshot, nil
 }
 
 // copy makes a copy of the converted database and removes those from before,

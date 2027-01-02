@@ -40,20 +40,36 @@ type Conversion struct {
 // one is replaced by its newest sound copy by itself: nobody can sign in to it
 // yet whom an older copy could bring back.
 func OpenToConvert(ctx context.Context, cfg *config.ServerConfig, serverID, id string, log *logger.Logger) (*Database, error) {
-	path := cfg.DatabasePath()
+	return openToConvert(ctx, cfg, cfg.DatabasePath(), id, localdb.Options{
+		Log: log, AdoptFrom: filepath.Join(cfg.GetAgentDataDir(), ConsoleDBFile), ServerID: serverID, AutoRestore: true,
+	})
+}
+
+// OpenRehearsal is OpenToConvert for a copy of that server's database at path,
+// and of the local UI's database of an older release at adoptFrom, before the
+// server is disconnected. Damage is an error here: with an empty database in its
+// place everything would succeed.
+func OpenRehearsal(ctx context.Context, cfg *config.ServerConfig, path, adoptFrom, serverID string) (*Database, error) {
+	return openToConvert(ctx, cfg, path, "", localdb.Options{Log: quietLog(), AdoptFrom: adoptFrom, ServerID: serverID})
+}
+
+func openToConvert(ctx context.Context, cfg *config.ServerConfig, path, id string, o localdb.Options) (*Database, error) {
 	if !cfg.DatabaseNamed() {
 		// Once converted it looks like the one of another standalone.
-		if ours, err := localdb.Converted(ctx, path, id); err != nil {
-			return nil, err
-		} else if !ours {
+		ours := false
+		if id != "" {
+			var err error
+			if ours, err = localdb.Converted(ctx, path, id); err != nil {
+				return nil, err
+			}
+		}
+		if !ours {
 			if err := checkOwn(ctx, path); err != nil {
 				return nil, err
 			}
 		}
 	}
-	conn, err := localdb.Open(ctx, path, localdb.Options{
-		Log: log, AdoptFrom: filepath.Join(cfg.GetAgentDataDir(), ConsoleDBFile), ServerID: serverID, AutoRestore: true,
-	})
+	conn, err := localdb.Open(ctx, path, o)
 	if err != nil {
 		return nil, err
 	}

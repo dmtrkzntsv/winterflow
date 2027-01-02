@@ -15,7 +15,6 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { isStandalone } from "@/config";
 import { useApps } from "@/context/use-apps";
 import { useCommandPalette } from "@/context/use-palette";
 import { useServers } from "@/context/use-servers";
@@ -31,6 +30,7 @@ import {
   type PaletteGroup,
   type PaletteNavEntry,
 } from "@/lib/palette";
+import { useInstance } from "@/lib/instance";
 import { appStatus } from "@/lib/status";
 import { THEME_OPTIONS } from "@/lib/theme-options";
 
@@ -90,21 +90,22 @@ export function CommandPalette({ onAddServer }: { onAddServer?: () => void }) {
   const { servers, activeServerId, selectServer } = useServers();
   const { apps, statusByApp, deployFailures } = useApps();
   const settings = useSettingsSections();
+  const { connected, oneServer } = useInstance();
   const templatesApi = useTemplatesApi();
   const [templates, setTemplates] = useState<Awaited<ReturnType<typeof templatesApi.listTemplates>>>([]);
   const looks = useTemplateLooks(templatesApi, templates);
   useEffect(() => {
-    if (!open) return;
+    if (!open || connected) return;
     let current = true;
     templatesApi.listTemplates().then((list) => { if (current) setTemplates(list); }, () => {});
     return () => { current = false; };
-  }, [open, templatesApi]);
+  }, [open, connected, templatesApi]);
   const [, setTheme] = useThemePreference();
   const [query, setQuery] = useState("");
 
   const entries = useMemo(
-    () => paletteNavEntries({ serverId: activeServerId, apps, servers, settings, standalone: isStandalone, templates, templateSummaries: Object.fromEntries(Object.entries(looks).map(([id, look]) => [id, look.summary])) }),
-    [activeServerId, apps, servers, settings, templates, looks],
+    () => paletteNavEntries({ serverId: activeServerId, apps, servers, settings, standalone: oneServer, connected, templates, templateSummaries: Object.fromEntries(Object.entries(looks).map(([id, look]) => [id, look.summary])) }),
+    [activeServerId, apps, servers, settings, oneServer, connected, templates, looks],
   );
   // Read again on every open: another tab may have added to the list.
   const recent = useMemo(() => (open ? visibleRecent(readRecent(), entries) : []), [open, entries]);

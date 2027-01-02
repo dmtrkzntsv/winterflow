@@ -26,7 +26,7 @@ export type AddressTLS = "https" | "proxy" | null;
 export type AppAddress = { host: string; url: string; tls: AddressTLS; service?: string; via?: typeof TUNNEL };
 
 // Published is a read of where Cloudflare addresses stand (usePublications).
-export type Published = Pick<PublicationsRead, "answer" | "error">;
+export type Published = Pick<PublicationsRead, "answer" | "error" | "off">;
 
 // LEADS: with these a Cloudflare address leads to the app, or did and will
 // again (offline). With any other it leads nowhere or elsewhere, or that
@@ -39,7 +39,7 @@ const LEADS = new Set<PublicationState>(["live", "offline"]);
 export function opensApp(a: AppAddress, published?: Published, appId?: string): boolean | "pending" {
   if (a.url === "") return false;
   if (a.via !== TUNNEL) return true;
-  if (!published) return false;
+  if (!published || published.off) return false;
   if (!published.answer) return published.error === "" ? "pending" : false;
   const p = published.answer.publications.find((x) => x.hostname === a.host && (!appId || x.app_id === appId));
   return p !== undefined && LEADS.has(p.status);

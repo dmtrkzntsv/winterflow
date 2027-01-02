@@ -17,6 +17,7 @@ import { trackActivity } from "@/lib/backup-activity";
 import { dnsRecord, publication, publications } from "@/test/cloudflare";
 import { fakeAPI } from "@/test/fake-api";
 import { flushPending } from "@/test/flush";
+import { connectInstance } from "@/test/instance";
 
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
@@ -1241,5 +1242,97 @@ describe("AppDetailsPage: Save as template", () => {
     await user.click(await screen.findByRole("button", { name: "Save as template" }));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Couldn't read the app", { description: "agent offline" }));
     expect(screen.getByRole("button", { name: "Save as template" })).toBeEnabled();
+  });
+});
+
+describe("AppDetailsPage on a connected server", () => {
+  const TEMPLATE = "This app was made from a template. Change it in Winterflow cloud.";
+  const TUNNEL_APP = "This app has a Cloudflare address. Roll it back or delete it in Winterflow cloud.";
+  const BLOG = { domain: "blog.example.com", ssl: true, kind: "route" as const, via: "cloudflare" };
+  const OLDER = {
+    current: "b",
+    deployed: "b",
+    revisions: [
+      { hash: "b", subject: "save Shop", timestamp: 1_790_000_000 },
+      { hash: "a", subject: "create", timestamp: 1_780_000_000 },
+    ],
+  };
+  const ctx = { getRevisions: vi.fn(async () => OLDER) };
+  let api: ReturnType<typeof fakeAPI>;
+  beforeEach(() => {
+    connectInstance();
+    api = fakeAPI({});
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const menu = async () => {
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    return (await screen.findAllByRole("menuitem")).map((i) => i.textContent);
+  };
+
+  it("a template app starts, stops, restarts and backs up; what the cloud owns isn't offered", async () => {
+    renderPage("/app/a1", {}, { app: { templateId: "t1" }, ctx });
+    await flushPending();
+    expect(await menu()).toEqual(["Stop", "Back up now"]);
+    expect(screen.getByRole("button", { name: "Restart" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /Pull latest images/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Shop: Restart" })).toBeInTheDocument();
+    // Its template is only in the cloud: nothing asks for it.
+    expect(api.calls).toEqual([]);
+  });
+
+  it("a template app's Configuration and Settings say where it is changed", async () => {
+    const view = renderPage("/app/a1?tab=configuration", {}, { app: { templateId: "t1" }, ctx });
+    expect(await screen.findByText(TEMPLATE)).toBeInTheDocument();
+    expect(screen.queryByText("the plain editor")).not.toBeInTheDocument();
+    view.unmount();
+    renderPage("/app/a1?tab=settings", {}, { app: { templateId: "t1" }, ctx });
+    expect(await screen.findByText(TEMPLATE)).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "App name" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Delete app|Save as template|Detach/ })).not.toBeInTheDocument();
+  });
+
+  it("a template app's history has no Roll back, and says why", async () => {
+    renderPage("/app/a1?history=1", {}, { app: { templateId: "t1" }, ctx });
+    const sheet = await screen.findByRole("dialog", { name: "History" });
+    expect(await within(sheet).findByText(/2 versions/)).toHaveTextContent(TEMPLATE);
+    expect(within(sheet).queryByRole("button", { name: /Roll back/ })).not.toBeInTheDocument();
+  });
+
+  it("a template app's failed deploy doesn't point at a configuration it can't change", async () => {
+    renderPage("/app/a1", {}, { app: { templateId: "t1" }, ctx: { ...ctx, deployFailures: { a1: "no such image" } } });
+    expect(await screen.findByRole("alert")).toHaveTextContent("no such image");
+    expect(screen.queryByRole("button", { name: /configuration/i })).not.toBeInTheDocument();
+  });
+
+  it("a tunnel app is edited, renamed and updated here, but not rolled back or deleted", async () => {
+    const view = renderPage("/app/a1?tab=settings", {}, { app: { domains: [BLOG] }, ctx });
+    expect(await screen.findByRole("textbox", { name: "App name" })).toBeEnabled();
+    expect(screen.getByText(TUNNEL_APP)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Delete app|Save as template/ })).not.toBeInTheDocument();
+    expect(await menu()).toEqual(["Stop", "Pull latest images", "Back up now"]);
+    view.unmount();
+    renderPage("/app/a1?tab=configuration&history=1", {}, { app: { domains: [BLOG] }, ctx });
+    expect(await screen.findByText("the plain editor")).toBeInTheDocument();
+    const sheet = await screen.findByRole("dialog", { name: "History" });
+    expect(await within(sheet).findByText(/2 versions/)).toHaveTextContent(TUNNEL_APP);
+    expect(within(sheet).queryByRole("button", { name: /Roll back/ })).not.toBeInTheDocument();
+  });
+
+  it("a tunnel address's state isn't known here: no Open waits for it, and nothing asks Cloudflare", async () => {
+    renderPage("/app/a1", {}, { app: { domains: [BLOG] }, ctx });
+    await flushPending();
+    expect(screen.queryByRole("button", { name: "Open" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Restart" })).toBeEnabled();
+    expect(api.calls).toEqual([]);
+  });
+
+  it("any other app is the server's own: changed, rolled back and deleted here, but no template is made of it", async () => {
+    renderPage("/app/a1?history=1", {}, { ctx });
+    const sheet = await screen.findByRole("dialog", { name: "History" });
+    expect(await within(sheet).findByRole("button", { name: /Roll back/ })).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(await menu()).toEqual(["Stop", "Pull latest images", "Back up now", "Delete…"]);
   });
 });

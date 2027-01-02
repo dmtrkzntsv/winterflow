@@ -9,6 +9,7 @@ import { SidebarContext, type SidebarContextProps } from "@/components/ui/use-si
 import { AuthContext, type AuthContextValue } from "@/context/auth-context-base";
 import { UserContext, type UserContextValue } from "@/context/user-context-base";
 import { THEME_KEY, setThemePreference } from "@/lib/theme";
+import { connectInstance } from "@/test/instance";
 
 function renderNav() {
   const sidebar = { isMobile: false, state: "expanded" } as SidebarContextProps;
@@ -100,5 +101,18 @@ describe("NavUser", () => {
     await user.click(screen.getByRole("button", { name: /Ann/ }));
     const item = await screen.findByRole("menuitem", { name: "Account settings" });
     expect(item).toHaveAttribute("href", "/settings/password");
+  });
+
+  it("on a connected server says how the browser signed in and offers the theme and Sign out", async () => {
+    connectInstance();
+    const user = userEvent.setup();
+    const { logout } = renderNav();
+    await user.click(screen.getByRole("button", { name: /Recovery key/ }));
+    await screen.findByRole("menu");
+    expect(screen.queryByRole("menuitem", { name: "Account settings" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Sign out everywhere" })).not.toBeInTheDocument();
+    expect(screen.getByRole("menuitemradio", { name: "Dark" })).toBeInTheDocument();
+    await user.click(screen.getByRole("menuitem", { name: "Sign out" }));
+    expect(logout).toHaveBeenCalled();
   });
 });

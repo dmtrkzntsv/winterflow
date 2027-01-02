@@ -4,10 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NotificationsProvider } from "@/context/notifications-context";
 import { WAIT_TIMEOUT, WaitTimeoutError, type NotificationsContextValue } from "@/context/notifications-context-base";
 import { useNotifications } from "@/context/use-notifications";
+import { connectInstance } from "@/test/instance";
 
-vi.mock("@/context/use-auth", () => ({ useAuth: () => ({ isAuthenticated: true }) }));
+const recheck = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("@/context/use-auth", () => ({ useAuth: () => ({ isAuthenticated: true, recheck }) }));
 
-type Stream = { onopen?: () => void; onerror?: () => void; onmessage?: (e: { data: string }) => void };
+type Stream = { readyState?: number; onopen?: () => void; onerror?: () => void; onmessage?: (e: { data: string }) => void };
 let streams: Stream[];
 
 beforeEach(() => {
@@ -108,5 +110,55 @@ describe("NotificationsProvider", () => {
     vi.advanceTimersByTime(1000);
     await expect(pending).rejects.toThrow(WAIT_TIMEOUT);
     await expect(pending).rejects.toBeInstanceOf(WaitTimeoutError);
+  });
+
+  // A browser's EventSource gives up for good when a reconnect is answered
+  // with an HTTP error, such as a busy connected server's 503.
+  describe("when the browser gave the stream up", () => {
+    const drop = (i: number, readyState: number) =>
+      act(() => {
+        streams[i].readyState = readyState;
+        streams[i].onerror?.();
+      });
+    beforeEach(() => {
+      vi.useFakeTimers();
+      recheck.mockClear();
+    });
+
+    it("opens it again on a connected server, later each time, and checks the session", async () => {
+      connectInstance();
+      const { latest } = mount();
+      act(() => streams[0].onopen?.());
+      drop(0, 2);
+      expect(latest().connected).toBe(false);
+      expect(recheck).toHaveBeenCalledTimes(1);
+      expect(streams).toHaveLength(1);
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      expect(streams).toHaveLength(2);
+      drop(1, 2);
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      expect(streams).toHaveLength(2);
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      expect(streams).toHaveLength(3);
+      act(() => streams[2].onopen?.());
+      expect(latest().connected).toBe(true);
+    });
+
+    it("leaves a stream the browser is reconnecting alone", async () => {
+      connectInstance();
+      mount();
+      drop(0, 0);
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(streams).toHaveLength(1);
+      expect(recheck).not.toHaveBeenCalled();
+    });
+
+    it("does nothing new elsewhere", async () => {
+      mount();
+      drop(0, 2);
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(streams).toHaveLength(1);
+      expect(recheck).not.toHaveBeenCalled();
+    });
   });
 });

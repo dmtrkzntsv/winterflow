@@ -44,6 +44,7 @@ import { canRunCommands } from "@/lib/app-commands";
 import { hasRunningContainers } from "@/lib/app-status";
 import { portAddresses } from "@/lib/app-summary";
 import { hasActiveBackup, needsAttention, runnableBackups } from "@/lib/backups";
+import { APP_LIMITS, useInstance } from "@/lib/instance";
 import { appLabel } from "@/lib/kpi";
 import { LEGACY_APP_TABS, type AppTab } from "@/lib/routes";
 import type { TemplateView } from "@/lib/templates";
@@ -116,6 +117,9 @@ export default function AppDetailsPage() {
     ? { ...lookup, instance: lookup.instance?.app_id === app.id ? lookup.instance : null }
     : null;
   const inst = ownership?.instance ?? null;
+  // limit is what a connected server leaves to the cloud, null otherwise.
+  const { connected, appLimit } = useInstance();
+  const limit = app ? appLimit(app) : null;
   const latest = ownership?.current?.latest_revision ?? 0;
   const behind = inst !== null && latest > inst.revision;
   // historyChanges counts the roll backs and draft deploys done in History;
@@ -209,14 +213,18 @@ export default function AppDetailsPage() {
         running
           ? { id: "app.stop", label: "Stop", icon: Square, disabled: busy, run: () => void runControl("stop") }
           : { id: "app.start", label: "Start", icon: Play, disabled: busy, run: () => void runControl("start") },
-        {
-          id: "app.update",
-          label: "Pull latest images",
-          icon: ArrowUpCircle,
-          disabled: busy,
-          keywords: ["update", "upgrade", "images"],
-          run: () => void runControl("update"),
-        },
+        ...(limit === "template"
+          ? []
+          : [
+              {
+                id: "app.update",
+                label: "Pull latest images",
+                icon: ArrowUpCircle,
+                disabled: busy,
+                keywords: ["update", "upgrade", "images"],
+                run: () => void runControl("update"),
+              },
+            ]),
         { id: "app.logs", label: "View logs", icon: ScrollText, run: () => setTab("logs") },
         // Only for an app with a backup Back up now runs (on, with a
         // storage, not custom; until the app is read, one the agent reports
@@ -271,17 +279,18 @@ export default function AppDetailsPage() {
         backUpBusy={backUpNow.busy}
         progress={progress}
         onBackUpNow={() => void backUpNow.run()}
-        canSaveAsTemplate={ownership === null}
+        canSaveAsTemplate={ownership === null && !connected}
         savingTemplate={saveAsTemplate.busy}
         onSaveAsTemplate={() => void saveAsTemplate.run()}
         onDelete={() => setDeleteOpen(true)}
+        limit={limit}
       />
 
       {failure ? (
         <DeployFailedBanner
           key={`failed-${app.id}`}
           error={failure}
-          onOpenConfiguration={tab === "configuration" ? undefined : () => setTab("configuration")}
+          onOpenConfiguration={tab === "configuration" || limit === "template" ? undefined : () => setTab("configuration")}
         />
       ) : null}
       <StaleVarsBadge key={`vars-${app.id}`} appId={app.id} />
@@ -359,16 +368,20 @@ export default function AppDetailsPage() {
           <AppLogsTab key={app.id} appId={app.id} />
         </TabsContent>
         <TabsContent value="configuration" className="mt-0">
-          <ConfigurationTab
-            key={app.id}
-            appId={app.id}
-            ownership={ownership}
-            onSaved={reloadManaged}
-            onOpenHistory={() => setHistoryOpen(true)}
-            historyChanges={historyChanges}
-            onDirtyChange={setConfigDirty}
-            onUpgrade={() => void openUpgrade()}
-          />
+          {limit === "template" ? (
+            <p className="mt-6 text-sm text-muted-foreground">{APP_LIMITS.template}</p>
+          ) : (
+            <ConfigurationTab
+              key={app.id}
+              appId={app.id}
+              ownership={ownership}
+              onSaved={reloadManaged}
+              onOpenHistory={() => setHistoryOpen(true)}
+              historyChanges={historyChanges}
+              onDirtyChange={setConfigDirty}
+              onUpgrade={() => void openUpgrade()}
+            />
+          )}
         </TabsContent>
         <TabsContent value="commands" className="mt-6">
           <AppCommandsTab
@@ -404,6 +417,7 @@ export default function AppDetailsPage() {
         key={`history-${app.id}`}
         appId={app.id}
         ownership={ownership}
+        limit={limit}
         open={historyOpen}
         onOpenChange={setHistoryOpen}
         onChanged={() => setHistoryChanges((n) => n + 1)}

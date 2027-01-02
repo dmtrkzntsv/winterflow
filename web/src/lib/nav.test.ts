@@ -49,4 +49,8 @@ describe("isNavActive", () => {
     expect(isNavActive("/server/s1/settings/x", "/server/s1/settings")).toBe(true);
     expect(isNavActive("/server/s1/settingsx", "/server/s1/settings")).toBe(false);
   });
+
+  it("has no Inbox and no Templates on a connected server", () => {
+    expect(sidebarNav("s1", { connected: true }).pages.map((p) => p.title)).toEqual(["Monitoring", "Runs"]);
+  });
 });

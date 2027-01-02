@@ -36,6 +36,9 @@ export type ResponsiveDialogProps = {
   // wider screen (the caller adds sm:mr-auto), above Cancel on a phone.
   aside?: ReactNode;
   className?: string;
+  // locked keeps it open until the caller closes it: no Escape, no outside
+  // click, no swipe and no close button (a value shown only once).
+  locked?: boolean;
   // Focus hooks of the content: where focus goes when it opens (default:
   // its first field) and back to when it closes (default: what was focused
   // before it opened) — for a dialog opened from a row that may be gone.
@@ -55,15 +58,19 @@ export function ResponsiveDialog({
   footer,
   aside,
   className,
+  locked = false,
   onOpenAutoFocus,
   onCloseAutoFocus,
 }: ResponsiveDialogProps) {
   const phone = useMediaQuery(PHONE_QUERY);
+  const change = (next: boolean) => {
+    if (next || !locked) onOpenChange(next);
+  };
   const describedBy = description ? {} : { "aria-describedby": undefined };
 
   if (phone) {
     return (
-      <Drawer open={open} onOpenChange={onOpenChange} shouldScaleBackground={false}>
+      <Drawer open={open} onOpenChange={change} dismissible={!locked} shouldScaleBackground={false}>
         <DrawerContent
           className={cn("max-h-[90svh]", className)}
           onOpenAutoFocus={onOpenAutoFocus}
@@ -82,11 +89,11 @@ export function ResponsiveDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={change}>
       <DialogContent
         // A long body scrolls between the header and the footer, which
         // stays in view.
-        className={cn("flex max-h-[90svh] flex-col", className)}
+        className={cn("flex max-h-[90svh] flex-col", locked && "[&>[data-dialog-close]]:hidden", className)}
         onOpenAutoFocus={onOpenAutoFocus}
         onCloseAutoFocus={onCloseAutoFocus}
         {...describedBy}

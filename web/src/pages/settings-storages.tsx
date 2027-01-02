@@ -23,6 +23,7 @@ import { useBackups } from "@/context/use-backups";
 import type { Docker } from "@/context/use-docker";
 import { useConfirmTarget } from "@/hooks/use-confirm-target";
 import { returnFocusTo } from "@/lib/focus";
+import { useInstance } from "@/lib/instance";
 import { STORAGE_TYPES, type Storage, type StorageSaved } from "@/lib/storages";
 
 const byName = (a: Storage, b: Storage) => a.name.localeCompare(b.name);
@@ -44,6 +45,7 @@ export function StoragesSettings({ docker }: { docker: Docker }) {
   const [dialogKey, setDialogKey] = useState(0);
   const removal = useConfirmTarget<Storage>();
   // The storage whose backups of deleted apps are shown.
+  const { connected } = useInstance();
   const [orphansOf, setOrphansOf] = useState<string | null>(null);
   // The dialogs have no trigger of their own: focus goes back to what
   // opened them, or to Add storage when that left with its row.
@@ -173,9 +175,10 @@ export function StoragesSettings({ docker }: { docker: Docker }) {
           })}
         </RowList>
       )}
-      {items !== null && items.length > 0 ? (
+      {items !== null && items.length > 0 && !connected ? (
         // Copies of deleted apps stay in their storage: this link below the
-        // list is the one way in. With several storages it asks which one.
+        // list is the one way in. With several storages it asks which one. A
+        // connected server doesn't list them: it may not know every app.
         items.length === 1 ? (
           <Button
             ref={orphansLink}

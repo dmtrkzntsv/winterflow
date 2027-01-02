@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ServerSwitcher, WINTERFLOW_CLOUD_URL } from "@/components/server-switcher";
 import { SidebarContext, type SidebarContextProps } from "@/components/ui/use-sidebar";
 import type { Server, ServerLiveness } from "@/context/servers-context-base";
+import { connectInstance } from "@/test/instance";
 
 let standalone = false;
 vi.mock("@/config", async (importOriginal) => ({
@@ -139,5 +140,15 @@ describe("ServerSwitcher", () => {
     expect(cloud).toHaveAttribute("href", WINTERFLOW_CLOUD_URL);
     expect(cloud).toHaveAttribute("target", "_blank");
     expect(onAddServer).not.toHaveBeenCalled();
+  });
+
+  it("only names the server on a connected one: nothing to switch to, no offer of the cloud", () => {
+    standalone = true;
+    connectInstance();
+    renderSwitcher();
+    const row = screen.getByText("Alpha");
+    expect(row).toBeInTheDocument();
+    expect(screen.getByText("This server")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Alpha/ })).not.toBeInTheDocument();
   });
 });

@@ -7,13 +7,20 @@ import { afterEach } from "vitest";
 import { forgetAppDetails } from "@/hooks/use-app-detail";
 import { resetHeldCreates } from "@/lib/held-creates";
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
   // A create a test left held (it outlived its wait) must not claim its
   // name in the next test.
   resetHeldCreates();
   // Nor may an app read a test shared serve the next one.
   forgetAppDetails();
+  // Nor may the next test run on a connected server. Imported here and not
+  // above: a module this file loads first keeps the real @/config, whatever
+  // a test mocks.
+  const { recordInstance } = await import("@/lib/instance");
+  const { resetCloudState } = await import("@/lib/cloud-state");
+  recordInstance(null);
+  resetCloudState();
 });
 
 // findBy*/waitFor default to 1 s, which a loaded runner with coverage on can

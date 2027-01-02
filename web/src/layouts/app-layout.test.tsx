@@ -8,6 +8,9 @@ import { useSidebar } from "@/components/ui/use-sidebar";
 import { useCommandPalette } from "@/context/use-palette";
 import { AppLayout } from "@/layouts/app-layout";
 import { useHeadingInView, usePageTitle } from "@/layouts/use-page-title";
+import { readCloudState, type CloudState } from "@/lib/cloud-state";
+import { fakeAPI } from "@/test/fake-api";
+import { connectInstance } from "@/test/instance";
 import { stubViewport } from "@/test/media";
 
 let mustChange = false;
@@ -16,8 +19,16 @@ vi.mock("@/context/use-profile", () => ({
     profile: { user_id: "u1", name: "Ann", email: "ann@example.test", must_change_password: mustChange },
   }),
 }));
+const auth = vi.hoisted(() => ({
+  keysLeft: null as number | null,
+  dismissKeysLeft: vi.fn(),
+  recheck: vi.fn(async () => {}),
+}));
+vi.mock("@/context/use-auth", () => ({ useAuth: () => auth }));
+const stream = vi.hoisted(() => ({ connected: false, subscribe: () => () => {}, waitFor: vi.fn() }));
+vi.mock("@/context/use-notifications", () => ({ useNotifications: () => stream }));
 vi.mock("@/context/use-servers", () => ({
-  useServers: () => ({ servers: [], refresh: vi.fn(), selectServer: vi.fn() }),
+  useServers: () => ({ servers: [], activeServerId: "s1", refresh: vi.fn(), selectServer: vi.fn() }),
 }));
 // The sidebar has its own tests; this stand-in shows whether the phone
 // sheet is open.
@@ -174,5 +185,70 @@ describe("AppLayout", () => {
     mustChange = true;
     renderAt("/settings/members");
     expect(screen.getByText("Password body")).toBeInTheDocument();
+  });
+
+  describe("on a connected server", () => {
+    const cloudSays = async (over: Partial<CloudState>) => {
+      fakeAPI({ "/api/v1/console/get-cloud-state": { state: "connected", since: "2027-01-01T00:00:00Z", reason: "", ...over } });
+      await act(() => readCloudState().then(() => {}));
+    };
+    const bar = () => screen.queryByTestId("cloud-state");
+    afterEach(() => {
+      auth.keysLeft = null;
+      auth.dismissKeysLeft.mockClear();
+      auth.recheck.mockClear();
+      vi.useRealTimers();
+    });
+
+    it("says that there is no connection to the cloud, and nothing while there is one", async () => {
+      connectInstance();
+      await cloudSays({});
+      renderAt("/server/s1/apps");
+      expect(bar()).not.toBeInTheDocument();
+      await cloudSays({ state: "connecting" });
+      expect(bar()).toHaveTextContent("Not connected to Winterflow cloud.");
+    });
+
+    it.each(["refused", "off"] as const)("shows the server's reason as it is when the state is %s", async (state) => {
+      connectInstance();
+      renderAt("/server/s1/apps");
+      await cloudSays({ state, reason: "The cloud no longer knows this server." });
+      expect(bar()).toHaveTextContent("The cloud no longer knows this server.");
+    });
+
+    it("asks for the state again every 30 seconds while the page is visible", async () => {
+      vi.useFakeTimers();
+      connectInstance();
+      await cloudSays({});
+      renderAt("/server/s1/apps");
+      await act(() => vi.advanceTimersByTimeAsync(61_000));
+      expect(auth.recheck).toHaveBeenCalledTimes(2);
+      vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      await act(() => vi.advanceTimersByTimeAsync(61_000));
+      expect(auth.recheck).toHaveBeenCalledTimes(2);
+      vi.restoreAllMocks();
+    });
+
+    it("asks nothing and shows nothing elsewhere", async () => {
+      vi.useFakeTimers();
+      renderAt("/server/s1/apps");
+      await act(() => vi.advanceTimersByTimeAsync(61_000));
+      expect(auth.recheck).not.toHaveBeenCalled();
+      expect(bar()).not.toBeInTheDocument();
+    });
+
+    it.each([
+      [3, "3 recovery keys left."],
+      [1, "1 recovery key left."],
+    ])("says after the sign-in that %i are left and offers another", async (left, text) => {
+      connectInstance();
+      auth.keysLeft = left;
+      renderAt("/server/s1/apps");
+      const line = screen.getByTestId("keys-left");
+      expect(line).toHaveTextContent(text);
+      expect(within(line).getByRole("link", { name: "Make another" })).toHaveAttribute("href", "/server/s1/settings/recovery-keys");
+      await userEvent.setup().click(within(line).getByRole("button", { name: "Dismiss" }));
+      expect(auth.dismissKeysLeft).toHaveBeenCalled();
+    });
   });
 });

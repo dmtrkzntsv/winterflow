@@ -5,7 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthProvider } from "@/context/auth-context";
 import { LoginError } from "@/context/auth-context-base";
 import { useAuth } from "@/context/use-auth";
+import { ApiError } from "@/lib/api";
+import { resetAuthStateCache } from "@/lib/auth-state";
+import { useCloudState } from "@/lib/cloud-state";
 import { fakeAPI } from "@/test/fake-api";
+import { CONNECTED_STATE } from "@/test/instance";
 
 // ref holds the latest context value (set in an effect, not in render).
 const ref: { current: ReturnType<typeof useAuth> | null } = { current: null };
@@ -33,6 +37,7 @@ const headerOf = (api: ReturnType<typeof fakeAPI>, path: string) => {
 };
 
 afterEach(() => {
+  resetAuthStateCache();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -103,5 +108,112 @@ describe("AuthProvider", () => {
     await waitFor(() => expect(screen.getByTestId("state")).toHaveTextContent("checked out"));
     act(() => ctx.signedIn());
     expect(screen.getByTestId("state")).toHaveTextContent("in");
+  });
+
+  describe("on a server connected to the cloud", () => {
+    const CLOUD = { state: "connected", since: "2027-01-01T00:00:00Z", reason: "" };
+    const refused = (status: number) => Object.assign(new Error("no"), { status });
+    afterEach(() => vi.useRealTimers());
+
+    it("asks for the cloud state, never for a profile", async () => {
+      const api = fakeAPI({ "/api/v1/auth/state": CONNECTED_STATE, "/api/v1/console/get-cloud-state": CLOUD });
+      renderAuth();
+      await waitFor(() => expect(screen.getByTestId("state")).toHaveTextContent("checked in"));
+      expect(api.calls.map((c) => c.path)).toEqual(["/api/v1/auth/state", "/api/v1/console/get-cloud-state"]);
+    });
+
+    it("is signed out on a 401 only, and tries again on a 503", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let answer: unknown = refused(503);
+      fakeAPI({ "/api/v1/auth/state": CONNECTED_STATE, "/api/v1/console/get-cloud-state": () => answer });
+      renderAuth();
+      await waitFor(() => expect(ctx.retrying).toBe(true));
+      expect(screen.getByTestId("state")).toHaveTextContent("unknown");
+      answer = CLOUD;
+      await act(() => vi.advanceTimersByTimeAsync(1_500));
+      await waitFor(() => expect(screen.getByTestId("state")).toHaveTextContent("checked in"));
+      expect(ctx.retrying).toBe(false);
+
+      answer = refused(503);
+      await act(() => ctx.recheck!());
+      expect(screen.getByTestId("state")).toHaveTextContent("checked in");
+      answer = refused(401);
+      await act(() => ctx.recheck!());
+      expect(screen.getByTestId("state")).toHaveTextContent("checked out");
+    });
+
+    it("finds out that the server is connected when the first read of its state failed", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      let state: unknown = refused(503);
+      fakeAPI({ "/api/v1/auth/state": () => state, "/api/v1/console/get-cloud-state": CLOUD });
+      renderAuth();
+      await waitFor(() => expect(screen.getByTestId("state")).toHaveTextContent("checked out"));
+      state = CONNECTED_STATE;
+      await act(() => vi.advanceTimersByTimeAsync(1_500));
+      await waitFor(() => expect(screen.getByTestId("state")).toHaveTextContent("checked in"));
+    });
+
+    it("signs in with a recovery key and remembers how many are left, in memory only", async () => {
+      const api = fakeAPI({
+        "/api/v1/auth/state": CONNECTED_STATE,
+        "/api/v1/console/get-cloud-state": refused(401),
+        "/api/v1/auth/recover": { keys_left: 2 },
+      });
+      const stored = vi.spyOn(Storage.prototype, "setItem");
+      renderAuth();
+      await waitFor(() => expect(screen.getByTestId("state")).toHaveTextContent("checked out"));
+      await act(() => ctx.recover!("wfr 0011"));
+      expect(api.posted("/api/v1/auth/recover")).toEqual([{ key: "wfr 0011" }]);
+      expect(headerOf(api, "/api/v1/auth/recover")).toBe("1");
+      expect(screen.getByTestId("state")).toHaveTextContent("checked in");
+      expect(ctx.keysLeft).toBe(2);
+      expect(stored).not.toHaveBeenCalled();
+      act(() => ctx.dismissKeysLeft!());
+      expect(ctx.keysLeft).toBeNull();
+    });
+
+    it("throws a refused key with the server's words and status", async () => {
+      fakeAPI({
+        "/api/v1/auth/state": CONNECTED_STATE,
+        "/api/v1/console/get-cloud-state": refused(401),
+        "/api/v1/auth/recover": Object.assign(new Error("This recovery key does not work."), { status: 401 }),
+      });
+      renderAuth();
+      await waitFor(() => expect(screen.getByTestId("state")).toHaveTextContent("checked out"));
+      const err = await ctx.recover!("x").catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ApiError);
+      expect(err).toMatchObject({ status: 401, message: "This recovery key does not work." });
+    });
+
+    // The session would still be there: saying "signed out" would be wrong.
+    it("stays signed in when signing out did not go through", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      fakeAPI({
+        "/api/v1/auth/state": CONNECTED_STATE,
+        "/api/v1/console/get-cloud-state": CLOUD,
+        "/api/v1/auth/logout": refused(503),
+      });
+      renderAuth();
+      await waitFor(() => expect(screen.getByTestId("state")).toHaveTextContent("checked in"));
+      await act(() => ctx.logout());
+      expect(screen.getByTestId("state")).toHaveTextContent("in");
+    });
+
+    it("hands the cloud state on", async () => {
+      fakeAPI({
+        "/api/v1/auth/state": CONNECTED_STATE,
+        "/api/v1/console/get-cloud-state": { ...CLOUD, state: "refused", reason: "The cloud no longer knows this server." },
+      });
+      function Cloud() {
+        return <p data-testid="cloud">{useCloudState()?.reason}</p>;
+      }
+      render(
+        <AuthProvider>
+          <Cloud />
+        </AuthProvider>,
+      );
+      expect(await screen.findByText("The cloud no longer knows this server.")).toBeInTheDocument();
+    });
   });
 });

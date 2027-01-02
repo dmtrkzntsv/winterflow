@@ -42,6 +42,7 @@ export function paletteNavEntries({
   servers,
   settings,
   standalone,
+  connected = false,
   templates = [],
   templateSummaries = {},
 }: {
@@ -51,6 +52,8 @@ export function paletteNavEntries({
   servers: { id: string; name: string }[];
   settings: SettingsSection[];
   standalone: boolean;
+  // connected: the local UI of a server the cloud manages (lib/instance).
+  connected?: boolean;
   templates?: TemplateSummary[];
   templateSummaries?: Record<string, string>;
 }): PaletteNavEntry[] {
@@ -65,10 +68,12 @@ export function paletteNavEntries({
       { id: "page:monitoring", group: "Pages", label: "Monitoring", to: monitoringPath(serverId), keywords: ["metrics", "cpu", "memory", "disk"], icon: Activity },
     );
   }
-  entries.push(
-    { id: "page:inbox", group: "Pages", label: "Inbox", to: INBOX_PATH, keywords: ["alerts", "notifications"], icon: Inbox },
-    { id: "page:templates", group: "Pages", label: "Templates", to: TEMPLATES_PATH, keywords: ["stack"], icon: LayoutTemplate },
-  );
+  if (!connected) {
+    entries.push(
+      { id: "page:inbox", group: "Pages", label: "Inbox", to: INBOX_PATH, keywords: ["alerts", "notifications"], icon: Inbox },
+      { id: "page:templates", group: "Pages", label: "Templates", to: TEMPLATES_PATH, keywords: ["stack"], icon: LayoutTemplate },
+    );
+  }
   for (const template of templates) {
     if (template.source === "catalog" && template.withdrawn_at) continue;
     entries.push({

@@ -3,7 +3,8 @@ import { Switch } from "@/components/ui/switch";
 import { CopyField } from "@/components/copy-field";
 import { FieldMessage } from "@/components/form-field";
 import { invalidAttrs, type FieldErrors } from "@/lib/field-errors";
-import type { AppEditorState, ExposedPort } from "@/types/app-config";
+import { useInstance } from "@/lib/instance";
+import { exposeTarget, TUNNEL, type AppEditorState, type ExposedPort } from "@/types/app-config";
 
 type Props = {
   state: AppEditorState;
@@ -19,11 +20,16 @@ type Props = {
 // each (allocated on the first save), where it listens (localhost: only the
 // built-in proxy reaches an http entry; LAN: a tcp/udp entry listens on
 // every interface, with its address to copy), and Pin port, which keeps a
-// port of the user's choice.
+// port of the user's choice. On a connected server the port a Cloudflare
+// address leads to stays: the cloud's tunnel sends the address there.
 export function PortsPanel({ state, onChange, serverIp, errors = {} }: Props) {
+  const { connected } = useInstance();
   const entries = state.expose ?? [];
   if (entries.length === 0) return null;
   const ports = state.config.ports ?? {};
+  const tunneled = new Set(
+    connected ? (state.config.ingress?.domains ?? []).filter((d) => d.via === TUNNEL).map((d) => d.expose) : [],
+  );
   const setPin = (e: ExposedPort, pin: { host: number | ""; pinned: boolean }) =>
     onChange({ ...state, config: { ...state.config, ports: { ...ports, [e.id]: pin } } });
   return (
@@ -33,6 +39,7 @@ export function PortsPanel({ state, onChange, serverIp, errors = {} }: Props) {
         const pinned = pin?.pinned ?? false;
         const host = pinned ? pin.host : e.host_port;
         const lan = e.protocol !== "http";
+        const kept = !lan && tunneled.has(exposeTarget(e));
         const pinId = `pin-${e.id}`;
         const error = errors[`pin:${e.id}`];
         return (
@@ -52,6 +59,7 @@ export function PortsPanel({ state, onChange, serverIp, errors = {} }: Props) {
                 <Switch
                   aria-label={`Pin port of ${e.id}`}
                   checked={pinned}
+                  disabled={kept}
                   onCheckedChange={(on) => setPin(e, { host: host || "", pinned: on })}
                 />
                 Pin port
@@ -64,11 +72,15 @@ export function PortsPanel({ state, onChange, serverIp, errors = {} }: Props) {
                 inputMode="numeric"
                 aria-label={`Pinned port of ${e.id}`}
                 value={pin.host}
+                disabled={kept}
                 {...invalidAttrs(pinId, error, "h-8 w-32")}
                 onChange={(ev) => setPin(e, { host: ev.target.value === "" ? "" : Number(ev.target.value), pinned: true })}
               />
             ) : null}
             <FieldMessage id={pinId} message={error} />
+            {kept ? (
+              <p className="text-xs text-muted-foreground">A Cloudflare address leads to this port. Change it in Winterflow cloud.</p>
+            ) : null}
             {lan && serverIp && e.host_port ? <CopyField label={`Address of ${e.id}`} value={`${serverIp}:${e.host_port}`} /> : null}
           </li>
         );

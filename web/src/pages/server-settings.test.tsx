@@ -6,7 +6,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { apiBase } from "@/config";
 import { fakeAPI } from "@/test/fake-api";
-import { ServerAgentPage, ServerDockerPage, ServerDomainsPage, ServerGeneralPage, ServerStoragesPage } from "@/pages/server-settings";
+import { ServerAgentPage, ServerDockerPage, ServerDomainsPage, ServerGeneralPage, ServerRecoveryKeysPage, ServerStoragesPage } from "@/pages/server-settings";
+import { connectInstance } from "@/test/instance";
 
 type FakeServer = {
   id: string;
@@ -86,6 +87,11 @@ vi.mock("@/components/server-settings/monitoring-settings", () => ({
 vi.mock("@/components/server-settings/ports-settings", () => ({ PortsSettings: (p: never) => <p>{section("ports")(p)}</p> }));
 vi.mock("@/components/server-settings/ingress-settings", () => ({
   IngressSettingsSection: (p: never) => <p>{section("ingress")(p)}</p>,
+}));
+
+vi.mock("@/components/server-settings/recovery-keys", () => ({
+  RecoveryKeysSettings: (p: { server: { id: string }; online: boolean }) => <p>{"recovery keys of " + p.server.id + ": " + (p.online ? "online" : "offline")}</p>,
+  RecoveryKeyReminder: (p: { server: { id: string }; online: boolean }) => <p>{"key reminder of " + p.server.id + ": " + (p.online ? "online" : "offline")}</p>,
 }));
 
 function renderPage(page: ReactElement) {
@@ -338,5 +344,50 @@ describe("server settings pages", () => {
     mode.standalone = true;
     renderPage(<ServerGeneralPage />);
     expect(screen.queryByRole("button", { name: "Remove server" })).not.toBeInTheDocument();
+  });
+});
+
+describe("the server's Overview on a connected server", () => {
+  it("shows the facts and the version, without an update or a removal", () => {
+    state.server = ALPHA;
+    state.online = true;
+    connectInstance();
+    renderPage(<ServerGeneralPage />);
+    expect(screen.getByText("Alpha")).toBeInTheDocument();
+    expect(screen.getByText(/Running v1\.2\.3/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Remove server|Advanced|Update/ })).not.toBeInTheDocument();
+    expect(screen.getByText("Update the agent in Winterflow cloud.")).toBeInTheDocument();
+  });
+
+  it("is always online for its own settings", () => {
+    state.server = { ...ALPHA, features: { settings_server: true } };
+    state.online = false;
+    connectInstance();
+    renderPage(<ServerAgentPage />);
+    expect(screen.getByText("backups settings of s1: online, supported")).toBeInTheDocument();
+  });
+});
+
+describe("recovery keys", () => {
+  beforeEach(() => {
+    mode.standalone = false;
+  });
+
+  it("are on their own page, with a reminder on the Overview", () => {
+    state.server = ALPHA;
+    state.online = false;
+    const page = renderPage(<ServerRecoveryKeysPage />);
+    expect(screen.getByText("recovery keys of s1: offline")).toBeInTheDocument();
+    page.unmount();
+    renderPage(<ServerGeneralPage />);
+    expect(screen.getByText("key reminder of s1: offline")).toBeInTheDocument();
+  });
+
+  it("are always within reach on the server's own UI", () => {
+    state.server = ALPHA;
+    state.online = false;
+    connectInstance();
+    renderPage(<ServerRecoveryKeysPage />);
+    expect(screen.getByText("recovery keys of s1: online")).toBeInTheDocument();
   });
 });

@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, Navigate, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 
 import { apiBase } from "@/config";
@@ -74,6 +74,9 @@ export default function RegisterPage() {
       </AuthScreen>
     );
   }
+
+  // A server connected to Winterflow cloud has no accounts.
+  if (state.recovery) return <Navigate to="/login" replace />;
 
   const bootstrap = state.bootstrap;
   if (!bootstrap && !state.registrationEnabled) {

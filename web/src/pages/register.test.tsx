@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@/lib/i18n";
 import RegisterPage from "@/pages/register";
 import { fakeAPI } from "@/test/fake-api";
+import { CONNECTED_STATE } from "@/test/instance";
 
 const auth = vi.hoisted(() => ({
   isAuthenticated: false,
@@ -117,5 +118,16 @@ describe("RegisterPage", () => {
     await user.click(screen.getByRole("button", { name: "Create account" }));
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("email already registered"));
     expect(auth.signedIn).not.toHaveBeenCalled();
+  });
+});
+
+describe("RegisterPage on a server connected to the cloud", () => {
+  // Also when the server calls itself unclaimed: the sign-in page sends a
+  // fresh instance here, so the two would send the visitor back and forth.
+  it.each([false, true])("goes to the sign-in page (bootstrap: %s)", async (bootstrap) => {
+    fakeAPI({ "/api/v1/auth/state": { ...CONNECTED_STATE, bootstrap } });
+    renderRegister();
+    expect(await screen.findByText("login page")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Email")).not.toBeInTheDocument();
   });
 });

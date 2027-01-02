@@ -9,6 +9,7 @@ import type { Storage, StorageDraft } from "@/lib/storages";
 import { StorageDialog } from "@/components/storage-dialog";
 import { stubViewport } from "@/test/media";
 import { StoragesSettings } from "@/pages/settings-storages";
+import { connectInstance } from "@/test/instance";
 
 // Links point into the active server's scope (/server/:id/...).
 vi.mock("@/context/use-servers", () => ({ useServers: () => ({ activeServerId: "srv-1" }) }));
@@ -768,5 +769,15 @@ describe("StorageDialog form", () => {
     await screen.findByRole("dialog");
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.getByRole("button", { name: "Actions for disk" })).toHaveFocus());
+  });
+});
+
+describe("StoragesSettings on a connected server", () => {
+  it("leaves out the backups of deleted apps, which the cloud lists", async () => {
+    connectInstance();
+    renderCard(fakeDocker());
+    expect(await screen.findByText("hetzner")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Actions for disk" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Backups of deleted apps/ })).not.toBeInTheDocument();
   });
 });

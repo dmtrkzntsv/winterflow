@@ -23,6 +23,7 @@ import { useSidebar } from "@/components/ui/use-sidebar";
 import { useServers } from "@/context/use-servers";
 import { useInboxUnread } from "@/hooks/use-inbox-unread";
 import { inboxBadge } from "@/lib/inbox";
+import { useInstance } from "@/lib/instance";
 import { shortcutLabel } from "@/lib/keyboard";
 import { navItemClass, sidebarNav, type NavItem } from "@/lib/nav";
 import { cn } from "@/lib/utils";
@@ -51,7 +52,8 @@ export function AppSidebar({ onAddServer }: { onAddServer?: () => void }) {
   const { activeServerId } = useServers();
   const { pathname } = useLocation();
   const { count } = useInboxUnread();
-  const nav = useMemo(() => sidebarNav(activeServerId), [activeServerId]);
+  const { connected } = useInstance();
+  const nav = useMemo(() => sidebarNav(activeServerId, { connected }), [activeServerId, connected]);
 
   const entry = (item: NavItem, extra?: ReactNode) => {
     const unread = item.badge === "inbox" ? count : 0;

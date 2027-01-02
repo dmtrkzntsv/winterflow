@@ -7,6 +7,7 @@ import { apiBase } from "@/config";
 import { useNotifications } from "@/context/use-notifications";
 import { usePageVisible } from "@/hooks/use-page-visible";
 import { createJsonClient, jsonPost } from "@/lib/api";
+import { useInstance } from "@/lib/instance";
 import { oneAtATime, READ_DEADLINE_MS, withDeadline } from "@/lib/one-at-a-time";
 import type { StatusInfo } from "@/lib/status";
 
@@ -346,11 +347,17 @@ export type PublicationsRead = {
   answer: PublicationsAnswer | null;
   error: string;
   reload: () => Promise<void>;
+  // off: there is no one to ask (a connected server's local UI), so no
+  // answer is under way either.
+  off?: boolean;
 };
 
 // usePublications is what a server (or one app on it) publishes through
 // Cloudflare, kept current. It reads nothing for serverId "".
 export function usePublications(serverId: string, appId?: string): PublicationsRead {
-  const key = serverId ? `${serverId}/${appId ?? ""}` : "";
-  return useCloudflareRead(key, serverId, (signal) => getPublications(serverId, appId, signal));
+  const { connected } = useInstance();
+  const off = connected && serverId !== "";
+  const key = serverId && !off ? `${serverId}/${appId ?? ""}` : "";
+  const read = useCloudflareRead(key, serverId, (signal) => getPublications(serverId, appId, signal));
+  return off ? { ...read, off } : read;
 }

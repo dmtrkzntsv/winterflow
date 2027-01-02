@@ -3,8 +3,10 @@ import type { ReactNode } from "react";
 import { TunnelAddress } from "@/components/cloudflare/tunnel-address";
 import { FieldMessage } from "@/components/form-field";
 import { NativeSelect } from "@/components/native-select";
+import { Badge } from "@/components/ui/badge";
 import { offersTunnel, useCloudflareAddresses } from "@/context/cloudflare-addresses";
 import { invalidAttrs } from "@/lib/field-errors";
+import { CHANGE_IN_CLOUD } from "@/lib/instance";
 import { TUNNEL, type AddressVia } from "@/types/app-config";
 
 type Props = {
@@ -82,6 +84,21 @@ export function AddressRow({ rowId, value, name, via, savedVia, onVia, onChange,
         ingress
       )}
       {footer}
+    </div>
+  );
+}
+
+// CloudAddress is a saved Cloudflare address on a connected server: the cloud
+// publishes it, and a save that moves it or leaves it out is refused.
+export function CloudAddress({ host, target }: { host: string; target: string }) {
+  return (
+    <div className="space-y-1 rounded-md border p-3">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+        <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{host}</span>
+        <Badge variant="secondary">Cloudflare Tunnel</Badge>
+        {target ? <code className="text-xs text-muted-foreground">{target}</code> : null}
+      </div>
+      <p className="text-xs text-muted-foreground">{CHANGE_IN_CLOUD}</p>
     </div>
   );
 }

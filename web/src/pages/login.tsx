@@ -4,9 +4,13 @@ import { useTranslation } from "react-i18next";
 
 import { AuthScreen } from "@/components/auth-screen";
 import { LoginForm } from "@/components/login-form";
+import { RecoverySignIn } from "@/components/recovery-sign-in";
+import { Spinner } from "@/components/ui/spinner";
+import { isStandalone } from "@/config";
 import { LoginError } from "@/context/auth-context-base";
 import { useAuth } from "@/context/use-auth";
 import { fetchAuthState, type SignInProvider } from "@/lib/auth-state";
+import { useInstance } from "@/lib/instance";
 import { returnTarget, type ReturnFrom } from "@/lib/return-path";
 import { signInErrorText } from "@/lib/sign-in";
 
@@ -17,9 +21,11 @@ type LoginState = { from?: ReturnFrom; email?: string } | undefined;
 // instance's state can't be read the form stays (and offers no sign-up and
 // no providers). A sign-in, with the password or a provider, goes on to
 // ?next= (a same-origin path; the guard sets it), else home. A provider
-// sign-in that failed comes back with ?error=<code>.
+// sign-in that failed comes back with ?error=<code>. A server connected to
+// Winterflow cloud takes a recovery key and nothing else.
 export default function LoginPage() {
-  const { login, isAuthenticated } = useAuth();
+  const { login, recover, isAuthenticated } = useAuth();
+  const { connected } = useInstance();
   const navigate = useNavigate();
   const location = useLocation();
   const [search] = useSearchParams();
@@ -31,6 +37,9 @@ export default function LoginPage() {
   });
   const [providers, setProviders] = useState<SignInProvider[]>([]);
   const [registerEnabled, setRegisterEnabled] = useState(false);
+  // The standalone bundle runs on connected servers too: until the server
+  // said which this is, neither form is shown.
+  const [asking, setAsking] = useState(isStandalone);
   const state = location.state as LoginState;
   const redirectTo = returnTarget(search, state?.from);
 
@@ -38,6 +47,9 @@ export default function LoginPage() {
     const ctl = new AbortController();
     fetchAuthState(ctl.signal).then(
       (s) => {
+        setAsking(false);
+        // Checked first: /register sends a connected server back here.
+        if (s.recovery) return;
         if (s.bootstrap) {
           navigate("/register", { replace: true });
           return;
@@ -47,6 +59,7 @@ export default function LoginPage() {
       },
       () => {
         // Unknown state: keep the form, without a sign-up link.
+        if (!ctl.signal.aborted) setAsking(false);
       },
     );
     return () => ctl.abort();
@@ -70,6 +83,28 @@ export default function LoginPage() {
       setIsSubmitting(false);
     }
   };
+
+  if (connected) {
+    return (
+      <AuthScreen>
+        <RecoverySignIn
+          onSubmit={async (key) => {
+            await recover?.(key);
+            navigate(redirectTo, { replace: true });
+          }}
+        />
+      </AuthScreen>
+    );
+  }
+  if (asking) {
+    return (
+      <AuthScreen>
+        <div className="flex min-h-64 items-center justify-center">
+          <Spinner />
+        </div>
+      </AuthScreen>
+    );
+  }
 
   return (
     <AuthScreen>

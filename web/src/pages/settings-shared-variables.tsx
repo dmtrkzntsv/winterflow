@@ -12,13 +12,13 @@ import { Row, RowList } from "@/components/section";
 import { SharedVariableDialog } from "@/components/shared-variable-dialog";
 import { StatusDot } from "@/components/status";
 import { Button } from "@/components/ui/button";
-import { isStandalone } from "@/config";
 import { useApps } from "@/context/use-apps";
 import { useServers } from "@/context/use-servers";
 import { useNow } from "@/hooks/use-now";
 import { useSharedVariablesSettings } from "@/hooks/use-shared-variables-settings";
 import { reloadableStaleCount } from "@/lib/app-status";
 import { returnFocusTo } from "@/lib/focus";
+import { useInstance } from "@/lib/instance";
 import type { RolloutsApi } from "@/lib/rollouts";
 import {
   coverageIncomplete,
@@ -41,7 +41,7 @@ function Notice({
 }: {
   label: string;
   tone: "warn" | "bad";
-  action: ReactNode;
+  action?: ReactNode;
   children: ReactNode;
 }) {
   return (
@@ -67,12 +67,14 @@ function Notice({
 // Advanced. With a single server (a standalone install, or an org with one)
 // the words and controls about several servers go: no "All servers", no
 // "Send to servers again", a plain Try again after a failed sync ("{server}
-// only" stays: it says the variable is the server's own). api, rollouts and
+// only" stays: it says the variable is the server's own). On a server the
+// cloud manages the page only shows them: the cloud holds the variables, and
+// this server a copy. api, rollouts and
 // standalone are for tests.
 export default function SharedVariablesSettingsPage({
   api: injected,
   rollouts,
-  standalone = isStandalone,
+  standalone,
 }: {
   api?: SharedVariablesApi;
   rollouts?: RolloutsApi;
@@ -81,9 +83,10 @@ export default function SharedVariablesSettingsPage({
   const api = useMemo(() => injected ?? createSharedVariablesApi(), [injected]);
   const { activeServer, statusByServer, servers, loaded } = useServers();
   // One server only once the servers are read (no flash of one-server words).
-  const single = standalone || (loaded && (servers ?? []).length <= 1);
+  const { oneServer, connected: readOnly } = useInstance();
+  const single = (standalone ?? oneServer) || (loaded && (servers ?? []).length <= 1);
   const { apps, staleVarsByApp, statusByApp } = useApps();
-  const page = useSharedVariablesSettings(api, activeServer?.id ?? null);
+  const page = useSharedVariablesSettings(api, activeServer?.id ?? null, readOnly);
   const serverName = activeServer?.name ?? "";
   const server = activeServer ? { id: activeServer.id, name: activeServer.name } : null;
 
@@ -139,7 +142,7 @@ export default function SharedVariablesSettingsPage({
       <PageHeader
         title="Shared variables"
         subtitle="Values every app can use as ${NAME}. An app's own variable with the same name wins."
-        actions={
+        actions={readOnly ? null : (
           <>
             <RowMenu
               label="More actions for shared variables"
@@ -162,10 +165,16 @@ export default function SharedVariablesSettingsPage({
               <Plus className="size-4" /> Add variable
             </Button>
           </>
-        }
+        )}
       />
-      <ReloadRolloutStrip api={rollouts} serverNames={page.serverNames} />
-      {unsynced.length > 0 ? (
+      {readOnly ? (
+        <p className="text-sm text-muted-foreground">
+          Variables are changed in Winterflow cloud. Apps here use the last values this server received.
+        </p>
+      ) : (
+        <ReloadRolloutStrip api={rollouts} serverNames={page.serverNames} />
+      )}
+      {unsynced.length > 0 && !readOnly ? (
         <Notice
           label="Sync"
           tone={failed.length > 0 ? "bad" : "warn"}
@@ -183,12 +192,15 @@ export default function SharedVariablesSettingsPage({
           label="Old values"
           tone="warn"
           action={
-            <Button size="sm" variant="outline" onClick={page.reloadStale}>
-              Reload
-            </Button>
+            readOnly ? null : (
+              <Button size="sm" variant="outline" onClick={page.reloadStale}>
+                Reload
+              </Button>
+            )
           }
         >
           {staleCount === 1 ? `1 app on ${serverName} uses old values.` : `${staleCount} apps on ${serverName} use old values.`}
+          {readOnly ? " A restart gives an app the new ones." : null}
         </Notice>
       ) : null}
       {firstMissing ? (
@@ -196,19 +208,22 @@ export default function SharedVariablesSettingsPage({
           label="Missing secrets"
           tone="warn"
           action={
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={(e) => {
-                from(e.currentTarget);
-                page.openDialog({ kind: "provide", variable: firstMissing });
-              }}
-            >
-              Provide value
-            </Button>
+            readOnly ? null : (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={(e) => {
+                  from(e.currentTarget);
+                  page.openDialog({ kind: "provide", variable: firstMissing });
+                }}
+              >
+                Provide value
+              </Button>
+            )
           }
         >
           {missing.length === 1 ? `1 secret isn't on ${serverName} yet.` : `${missing.length} secrets aren't on ${serverName} yet.`}
+          {readOnly ? " Give the values in Winterflow cloud." : null}
         </Notice>
       ) : null}
       {rows === null ? (
@@ -218,14 +233,14 @@ export default function SharedVariablesSettingsPage({
           onRetry={() => void page.load()}
         />
       ) : rows.length === 0 ? (
-        <EmptyState icon={Braces} title="No shared variables yet. Add one to use it in any app as ${NAME}." />
+        <EmptyState icon={Braces} title={readOnly ? "No shared variables." : "No shared variables yet. Add one to use it in any app as ${NAME}."} />
       ) : (
         <RowList label="Shared variables">
           {rows.map(({ variable: v, scopeLabel, overriddenHere }) => {
             const missingCopies = v.is_secret && v.missing_on.length > 0;
             // Where a secret has no copy: the org's coverage, or this server.
             const gap =
-              v.scope === "org"
+              v.scope === "org" && !readOnly
                 ? coverageIncomplete(v, page.keys)
                   ? coverageLabel(v, page.serverNames, page.keys)
                   : ""
@@ -258,7 +273,7 @@ export default function SharedVariablesSettingsPage({
                   </span>
                 }
                 meta={single && v.scope !== "server" ? undefined : scopeLabel}
-                actions={
+                actions={readOnly ? undefined : (
                   <>
                     {missingCopies ? (
                       <Button
@@ -296,7 +311,7 @@ export default function SharedVariablesSettingsPage({
                       ]}
                     />
                   </>
-                }
+                )}
               />
             );
           })}

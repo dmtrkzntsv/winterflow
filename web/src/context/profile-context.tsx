@@ -4,16 +4,20 @@ import { apiBaseUrl } from "@/config";
 import { useAuth } from "@/context/use-auth";
 import { ProfileContext, type Profile } from "./profile-context-base";
 import { apiFetch } from "@/lib/api";
+import { useInstance } from "@/lib/instance";
 
 const profileEndpoint = `${apiBaseUrl}/api/v1/user/get-profile`;
 
 export function ProfileProvider({ children }: { children: ReactNode }) {
   const { isAuthenticated } = useAuth();
+  // A connected server has no accounts to read: a recovery key signs in.
+  const { connected } = useInstance();
+  const hasAccount = isAuthenticated && !connected;
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(async () => {
-    if (!isAuthenticated) {
+    if (!hasAccount) {
       setProfile(null);
       setLoading(false);
       return;
@@ -30,7 +34,7 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
     } finally {
       setLoading(false);
     }
-  }, [isAuthenticated]);
+  }, [hasAccount]);
 
   useEffect(() => {
     void refresh();

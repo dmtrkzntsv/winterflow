@@ -4,14 +4,15 @@ import { Menu, Search } from "lucide-react"
 
 import { AlertToasts } from "@/components/alerts/alert-toasts"
 import { AppSidebar } from "@/components/app-sidebar"
+import { CloudStateLine } from "@/components/cloud-state"
 import { CommandPalette } from "@/components/command-palette"
+import { KeysLeftLine } from "@/components/keys-left"
 import { CreateOutcomes } from "@/components/new-app/create-outcomes"
 import { NewAppDialogProvider } from "@/components/new-app/new-app-dialog-provider"
 import { ServerSelectionDialog } from "@/components/server-creation-dialog"
 import { Button } from "@/components/ui/button"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { useSidebar } from "@/components/ui/use-sidebar"
-import { isStandalone } from "@/config"
 import { InboxUnreadProvider } from "@/context/inbox-unread-context"
 import { CommandPaletteProvider } from "@/context/palette-context"
 import { useCommandPalette } from "@/context/use-palette"
@@ -22,6 +23,7 @@ import { useServerShortcuts } from "@/hooks/use-server-shortcuts"
 import { PageTitleProvider } from "@/layouts/page-title"
 import type { ShellOutlet } from "@/layouts/shell-outlet"
 import { useTopBarTitle } from "@/layouts/use-page-title"
+import { useInstance } from "@/lib/instance"
 import { isWidePath, settingsPath } from "@/lib/routes"
 import { cn } from "@/lib/utils"
 
@@ -95,6 +97,8 @@ function AppMain({ onAddServer }: ShellOutlet) {
           !isWidePath(pathname) && "max-w-[1100px]",
         )}
       >
+        <CloudStateLine />
+        <KeysLeftLine />
         <Outlet context={{ onAddServer } satisfies ShellOutlet} />
       </div>
     </SidebarInset>
@@ -106,7 +110,8 @@ export function AppLayout() {
   const location = useLocation()
   const { refresh } = useServers()
   const [isServerDialogOpen, setIsServerDialogOpen] = useState(false)
-  useServerShortcuts(!isStandalone)
+  const { oneServer } = useInstance()
+  useServerShortcuts(!oneServer)
 
   // Users on a temporary password are forced to set their own before doing
   // anything else.
@@ -117,9 +122,9 @@ export function AppLayout() {
     return <Navigate to={settingsPath("password")} replace />
   }
 
-  // Adding servers is a cloud/distributed capability; the standalone build
-  // ships a single embedded server, so the trigger is omitted there.
-  const handleAddServer = isStandalone
+  // Adding servers is a cloud/distributed capability; a standalone
+  // install and a connected server are one server, so the trigger is omitted there.
+  const handleAddServer = oneServer
     ? undefined
     : () => setIsServerDialogOpen(true)
 
@@ -138,7 +143,7 @@ export function AppLayout() {
               <CommandPalette onAddServer={handleAddServer} />
               <AlertToasts />
               <CreateOutcomes />
-              {!isStandalone ? (
+              {!oneServer ? (
                 <ServerSelectionDialog
                   isOpen={isServerDialogOpen}
                   onClose={() => setIsServerDialogOpen(false)}

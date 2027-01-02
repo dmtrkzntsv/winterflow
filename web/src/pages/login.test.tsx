@@ -6,12 +6,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@/lib/i18n";
 import { LoginError } from "@/context/auth-context-base";
 import LoginPage from "@/pages/login";
+import { ApiError } from "@/lib/api";
 import { fakeAPI } from "@/test/fake-api";
+import { CONNECTED_STATE } from "@/test/instance";
 
 const auth = vi.hoisted(() => ({
   isAuthenticated: false,
   checked: true,
   login: vi.fn(),
+  recover: vi.fn(),
   signedIn: vi.fn(),
   logout: vi.fn(),
   logoutAll: vi.fn(),
@@ -45,6 +48,7 @@ async function signIn(user: ReturnType<typeof userEvent.setup>) {
 
 beforeEach(() => {
   auth.login.mockReset();
+  auth.recover.mockReset();
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 afterEach(() => {
@@ -259,5 +263,65 @@ describe("LoginPage", () => {
     fakeAPI({ "/api/v1/auth/state": { bootstrap: false, registration_enabled: false } });
     renderLogin(undefined, "?error=weird");
     expect(await screen.findByText("The sign-in didn't work. Try again.")).toBeInTheDocument();
+  });
+});
+
+describe("LoginPage on a server connected to the cloud", () => {
+  const connected = (usable: boolean) => ({
+    "/api/v1/auth/state": { ...CONNECTED_STATE, recovery: { usable_keys: usable, server_name: "homelab" } },
+  });
+
+  it("asks for a recovery key and nothing else", async () => {
+    fakeAPI(connected(true));
+    renderLogin();
+    expect(await screen.findByLabelText("Recovery key")).toBeInTheDocument();
+    expect(screen.getByText(/homelab/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Email")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("textbox")).toHaveLength(1);
+    expect(screen.queryByText(/winterflow recovery-key/)).not.toBeInTheDocument();
+  });
+
+  it("says where a key comes from when none can be used", async () => {
+    fakeAPI(connected(false));
+    renderLogin();
+    await screen.findByLabelText("Recovery key");
+    const hint = screen.getByTestId("no-keys");
+    expect(hint).toHaveTextContent("Make one in Winterflow cloud, or run sudo winterflow recovery-key on the server.");
+    expect(hint.querySelector("code")).toHaveTextContent("sudo winterflow recovery-key");
+  });
+
+  it("never goes to the setup screen, even when the server calls itself unclaimed", async () => {
+    fakeAPI({ "/api/v1/auth/state": { ...CONNECTED_STATE, bootstrap: true } });
+    renderLogin();
+    expect(await screen.findByLabelText("Recovery key")).toBeInTheDocument();
+  });
+
+  it("sends the key as it was typed and goes on to where the user was headed", async () => {
+    fakeAPI(connected(true));
+    auth.recover.mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    renderLogin(undefined, "?next=%2Fserver%2Fs1%2Fapp%2Fa1");
+    await user.type(await screen.findByLabelText("Recovery key"), "wfr-0011 abcd");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(auth.recover).toHaveBeenCalledWith("wfr-0011 abcd");
+    expect(await screen.findByTestId("where")).toHaveTextContent("/server/s1/app/a1");
+  });
+
+  it.each([
+    ["the server's words on a refusal", new ApiError("This recovery key does not work.", 401), "This recovery key does not work."],
+    ["the server's words when it is busy", new ApiError("You can't be signed in at the moment.", 503), "You can't be signed in at the moment."],
+    ["a sentence when it can't be reached", new TypeError("Failed to fetch"), "The server can't be reached. Try again in a moment."],
+  ])("shows %s and keeps the key in the field", async (_name, err, text) => {
+    fakeAPI(connected(true));
+    auth.recover.mockRejectedValue(err);
+    const user = userEvent.setup();
+    renderLogin();
+    await user.type(await screen.findByLabelText("Recovery key"), "WFR-1");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(screen.getByLabelText("Recovery key")).toHaveValue("WFR-1");
+    // The key must not reach the browser's console either.
+    expect(vi.mocked(console.error)).not.toHaveBeenCalled();
   });
 });

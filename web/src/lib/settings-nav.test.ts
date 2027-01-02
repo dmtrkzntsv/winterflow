@@ -64,4 +64,28 @@ describe("settingsSections, account", () => {
       ["Connected apps", "/settings/connected-apps"],
     ]);
   });
+
+  it("on a connected server keeps the server's sections and the shared variables", () => {
+    expect(
+      flat(settingsSections({ server: { id: "s1", name: "homelab" }, hasPassword: false, hasProviders: true, oauthServer: true, connected: true })),
+    ).toEqual([
+      [
+        "Server · homelab",
+        [
+          ["Overview", "/server/s1/settings/general"],
+          ["Agent", "/server/s1/settings/agent"],
+          ["Domains", "/server/s1/settings/domains"],
+          ["Storage", "/server/s1/settings/storages"],
+          ["Docker", "/server/s1/settings/docker"],
+          ["Recovery keys", "/server/s1/settings/recovery-keys"],
+        ],
+      ],
+      ["Winterflow cloud", [["Shared variables", "/settings/variables"]]],
+    ]);
+  });
+
+  it("in the cloud offers recovery keys for a server that has them", () => {
+    const [server] = settingsSections({ server: { id: "s1", name: "homelab", recoveryKeys: true }, hasPassword: true });
+    expect(server.items.map((i) => i.label)).toContain("Recovery keys");
+  });
 });

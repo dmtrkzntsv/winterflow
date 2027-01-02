@@ -3,7 +3,7 @@ import { Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { AddressRow } from "@/components/address-row";
+import { AddressRow, CloudAddress } from "@/components/address-row";
 import { FieldMessage } from "@/components/form-field";
 import { NativeSelect } from "@/components/native-select";
 import { HostnameField } from "@/components/hostname-field";
@@ -12,6 +12,7 @@ import { defaultVia, useCloudflareAddresses } from "@/context/cloudflare-address
 import { newAddressRow } from "@/lib/app-editor-io";
 import type { RegisteredDomain } from "@/lib/domains";
 import { invalidAttrs, type FieldErrors } from "@/lib/field-errors";
+import { useInstance } from "@/lib/instance";
 import {
   exposeTarget,
   localId,
@@ -56,7 +57,8 @@ function ingressOf(state: AppEditorState): AppIngress {
 // compose file publishes. Through the server's ingress, hostnames must
 // sit under a domain registered on the server; HTTPS follows that
 // registration (shown under the row). Through Cloudflare Tunnel, they sit on
-// a domain of the connected account (see CloudflareAddresses, around it).
+// a domain of the connected account (see CloudflareAddresses, around it). On
+// a server the cloud manages, the saved ones of those are only shown.
 export function AddressRows({
   state,
   onChange,
@@ -69,6 +71,7 @@ export function AddressRows({
   emptyNote = "Add an address to send web traffic to this app.",
 }: IngressRowsProps) {
   const cf = useCloudflareAddresses();
+  const { connected } = useInstance();
   const ing = ingressOf(state);
   const setIngress = (next: AppIngress) => onChange({ ...state, config: { ...state.config, ingress: next } });
   const savedRow = (id: string) => cf.saved.find((d) => d.id === id);
@@ -119,6 +122,8 @@ export function AddressRows({
         const portError = errors[`port:${d.id}`];
         const via = viaOf(d);
         const saved = savedRow(d.id);
+        if (connected && saved?.via === TUNNEL)
+          return <CloudAddress key={d.id} host={d.domain} target={d.expose || (d.upstream_port ? `port ${d.upstream_port}` : "")} />;
         const old = dropped.find((x) => x.id === d.id);
         const target = (
           <>

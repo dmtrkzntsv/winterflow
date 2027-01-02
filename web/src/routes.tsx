@@ -1,5 +1,6 @@
 import type { RouteObject } from "react-router-dom";
 
+import { CloudOnly, CloudOnlyScreen } from "@/components/cloud-managed";
 import { LegacyRedirect } from "@/components/legacy-redirect";
 import { RequireAuth } from "@/components/require-auth";
 import { NotFound } from "@/components/not-found";
@@ -30,6 +31,7 @@ import {
   ServerDockerPage,
   ServerDomainsPage,
   ServerGeneralPage,
+  ServerRecoveryKeysPage,
   ServerStoragesPage,
 } from "@/pages/server-settings";
 import SettingsCloudflarePage from "@/pages/settings-cloudflare";
@@ -46,6 +48,7 @@ import UserTokensPage from "@/pages/user-tokens";
 // appRoutes is everything inside the signed-in shell (AppLayout): the
 // route table of the UX rebuild (spec §2), then every pre-rebuild URL sent
 // to its new place, so bookmarks, alert e-mails and open tabs keep working.
+// CloudOnly marks the pages a server connected to the cloud doesn't have.
 export const appRoutes: RouteObject[] = [
   { path: "/", element: <DefaultServer fallback={<HomePage />} /> },
   {
@@ -53,7 +56,14 @@ export const appRoutes: RouteObject[] = [
     element: <ServerScope />,
     children: [
       { index: true, element: <HomePage /> },
-      { path: "new", element: <NewAppPage /> },
+      {
+        path: "new",
+        element: (
+          <CloudOnly title="New app from a template" when={(search) => search.get("from") === "template"}>
+            <NewAppPage />
+          </CloudOnly>
+        ),
+      },
       { path: "app/:appId", element: <AppDetailsPage /> },
       { path: "monitoring", element: <MonitoringPage /> },
       {
@@ -74,6 +84,7 @@ export const appRoutes: RouteObject[] = [
           { path: "domains", element: <ServerDomainsPage /> },
           { path: "storages", element: <ServerStoragesPage /> },
           { path: "docker", element: <ServerDockerPage /> },
+          { path: "recovery-keys", element: <ServerRecoveryKeysPage /> },
         ],
       },
       // Before the rebuild: Add app and From template.
@@ -84,25 +95,25 @@ export const appRoutes: RouteObject[] = [
       },
     ],
   },
-  { path: INBOX_PATH, element: <InboxPage /> },
+  { path: INBOX_PATH, element: <CloudOnly title="Inbox"><InboxPage /></CloudOnly> },
   { path: RUNS_PATH, element: <RunsPage /> },
-  { path: TEMPLATES_PATH, element: <OrgTemplatesPage /> },
-  { path: NEW_TEMPLATE_PATH, element: <TemplatePage /> },
-  { path: `${TEMPLATES_PATH}/:templateId`, element: <TemplatePage /> },
+  { path: TEMPLATES_PATH, element: <CloudOnly title="Templates"><OrgTemplatesPage /></CloudOnly> },
+  { path: NEW_TEMPLATE_PATH, element: <CloudOnly title="Templates"><TemplatePage /></CloudOnly> },
+  { path: `${TEMPLATES_PATH}/:templateId`, element: <CloudOnly title="Templates"><TemplatePage /></CloudOnly> },
   {
     path: SETTINGS_PATH,
     element: <SettingsLayout />,
     children: [
       { index: true, element: <SettingsIndex /> },
-      { path: "organization", element: <OrgMembersPage section="organization" /> },
-      { path: "members", element: <OrgMembersPage section="members" /> },
+      { path: "organization", element: <CloudOnly title="Organization"><OrgMembersPage section="organization" /></CloudOnly> },
+      { path: "members", element: <CloudOnly title="Members"><OrgMembersPage section="members" /></CloudOnly> },
       { path: "variables", element: <SharedVariablesSettingsPage /> },
-      { path: "cloudflare", element: <SettingsCloudflarePage /> },
-      { path: "notifications", element: <NotificationsSettingsPage /> },
-      { path: "password", element: <UserPasswordPage /> },
-      { path: "tokens", element: <UserTokensPage /> },
-      { path: "identities", element: <UserIdentitiesPage /> },
-      { path: "connected-apps", element: <UserConnectedAppsPage /> },
+      { path: "cloudflare", element: <CloudOnly title="Cloudflare"><SettingsCloudflarePage /></CloudOnly> },
+      { path: "notifications", element: <CloudOnly title="Notifications"><NotificationsSettingsPage /></CloudOnly> },
+      { path: "password", element: <CloudOnly title="Password"><UserPasswordPage /></CloudOnly> },
+      { path: "tokens", element: <CloudOnly title="API tokens"><UserTokensPage /></CloudOnly> },
+      { path: "identities", element: <CloudOnly title="Sign-in methods"><UserIdentitiesPage /></CloudOnly> },
+      { path: "connected-apps", element: <CloudOnly title="Connected apps"><UserConnectedAppsPage /></CloudOnly> },
     ],
   },
   // Before the rebuild: the organization's and the user's pages.
@@ -135,7 +146,9 @@ export const fullPageRoutes: RouteObject[] = [
     path: "/oauth/authorize",
     element: (
       <RequireAuth>
-        <OAuthAuthorizePage />
+        <CloudOnlyScreen>
+          <OAuthAuthorizePage />
+        </CloudOnlyScreen>
       </RequireAuth>
     ),
   },
@@ -143,7 +156,9 @@ export const fullPageRoutes: RouteObject[] = [
     path: "/secrets/:token",
     element: (
       <RequireAuth>
-        <SecretRequestPage />
+        <CloudOnlyScreen>
+          <SecretRequestPage />
+        </CloudOnlyScreen>
       </RequireAuth>
     ),
   },

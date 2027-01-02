@@ -13,14 +13,18 @@ type RequireAuthProps = {
 // destination also survives a provider sign-in's round trip (an MCP
 // client's /oauth/authorize?… consent link, an app deep link).
 export function RequireAuth({ children }: RequireAuthProps) {
-  const { isAuthenticated, checked } = useAuth()
+  const { isAuthenticated, checked, retrying } = useAuth()
   const location = useLocation()
 
   // Until the auth probe resolves the state is unknown — redirecting now
   // would bounce deep links (e.g. a reload on /app/:id) through /login and
   // lose the destination.
   if (!checked) {
-    return null
+    return retrying ? (
+      <p role="status" className="flex min-h-svh items-center justify-center p-6 text-center text-sm text-muted-foreground">
+        The server can't be reached. Trying again.
+      </p>
+    ) : null
   }
 
   if (!isAuthenticated) {

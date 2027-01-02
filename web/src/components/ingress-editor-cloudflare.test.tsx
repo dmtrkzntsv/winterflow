@@ -13,6 +13,7 @@ import { connection, dnsRecord, notConnected, publication, publications } from "
 import { fakeAPI } from "@/test/fake-api";
 import { quietNotifications } from "@/test/notifications";
 import type { AppEditorState, ExposedPort, IngressDomain } from "@/types/app-config";
+import { connectInstance } from "@/test/instance";
 
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
@@ -336,5 +337,32 @@ describe("address rows: a published address", () => {
     // Offered on its own row only.
     expect(screen.getAllByRole("combobox", THROUGH)).toHaveLength(1);
     expect(through()).toHaveDisplayValue("Cloudflare Tunnel");
+  });
+});
+
+describe("address rows on a connected server", () => {
+  const MINE: IngressDomain = { ...SHOP };
+  beforeEach(() => connectInstance());
+
+  it("shows a saved Cloudflare address, which only the cloud changes", async () => {
+    const { api } = setup({ saved: [BLOG, MINE] });
+    await act(async () => {});
+    const row = screen.getByText("blog.example.com").closest("div.rounded-md") as HTMLElement;
+    expect(row).toHaveTextContent("Cloudflare Tunnel");
+    expect(row).toHaveTextContent("web:8080");
+    expect(row).toHaveTextContent("Change this in Winterflow cloud.");
+    for (const role of ["textbox", "combobox", "spinbutton", "button"]) expect(within(row).queryByRole(role)).not.toBeInTheDocument();
+    // The other address is this server's own.
+    expect(screen.getByRole("button", { name: "Remove shop.example.com" })).toBeInTheDocument();
+    expect(api.calls.filter((c) => c.path.startsWith(CF))).toEqual([]);
+  });
+
+  it("offers no tunnel for a new address", async () => {
+    const { api, user } = setup({ ingressOn: false });
+    await user.click(screen.getByRole("button", { name: "Add address" }));
+    expect(screen.getByRole("textbox", { name: "Hostname" })).toBeInTheDocument();
+    expect(screen.queryByRole("combobox", THROUGH)).not.toBeInTheDocument();
+    expect(domains()[0].via ?? "").toBe("");
+    expect(api.calls.filter((c) => c.path.startsWith(CF))).toEqual([]);
   });
 });

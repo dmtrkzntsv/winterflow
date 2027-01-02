@@ -17,7 +17,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { isStandalone } from "@/config";
 import { WaitTimeoutError } from "@/context/notifications-context-base";
 import { useApps } from "@/context/use-apps";
 import { useNotifications } from "@/context/use-notifications";
@@ -48,6 +47,7 @@ import {
   type RunRequest,
 } from "@/lib/app-commands";
 import { splitArgv } from "@/lib/argv";
+import { useInstance } from "@/lib/instance";
 import { getSettings, type ExecSettings } from "@/lib/server-settings";
 import {
   commandRows,
@@ -151,7 +151,8 @@ export function AppCommandsTab({
   // hasEnv: the agent reports its runs (the history) and takes variables.
   const hasEnv = !!server?.features?.exec_env;
   const hint = commandsHint({ hasExec, running });
-  const online = isStandalone || statusByServer?.[serverId] === "online";
+  const { oneServer } = useInstance();
+  const online = oneServer || statusByServer?.[serverId] === "online";
 
   const [cached, setCached] = useState<ExecSettings | null>(null);
   const [list, setList] = useState<RunList | null>(null);

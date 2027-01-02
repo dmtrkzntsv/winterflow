@@ -86,8 +86,31 @@ func RenewAgentIdentity(dir, serverID string) error {
 	return err
 }
 
+// TryAgentIdentity makes what RenewAgentIdentity would write, in memory only.
+func TryAgentIdentity(dir, serverID string) error {
+	path := filepath.Join(dir, AgentKeyFile)
+	key, err := loadECPrivateKey(path)
+	if err != nil {
+		return fmt.Errorf("agent identity: %s can't be used: %w", path, err)
+	}
+	_, err = newSelfSigned(serverID, key)
+	return err
+}
+
 // selfSign writes dir's agent.crt for key and answers its PEM.
 func selfSign(dir, serverID string, key *ecdsa.PrivateKey) ([]byte, error) {
+	certPEM, err := newSelfSigned(serverID, key)
+	if err != nil {
+		return nil, err
+	}
+	if err := fsutil.WriteFileOwned(filepath.Join(dir, AgentCertFile), certPEM, 0o600, "."+AgentCertFile+".tmp*"); err != nil {
+		return nil, err
+	}
+	return certPEM, nil
+}
+
+// newSelfSigned is the PEM of a certificate for key, signed with it.
+func newSelfSigned(serverID string, key *ecdsa.PrivateKey) ([]byte, error) {
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
 		return nil, fmt.Errorf("generate serial number: %w", err)
@@ -105,12 +128,7 @@ func selfSign(dir, serverID string, key *ecdsa.PrivateKey) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create agent certificate: %w", err)
 	}
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-
-	if err := fsutil.WriteFileOwned(filepath.Join(dir, AgentCertFile), certPEM, 0o600, "."+AgentCertFile+".tmp*"); err != nil {
-		return nil, err
-	}
-	return certPEM, nil
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), nil
 }
 
 // ensureAgentKey reads the key at path, and makes it only where nothing is.

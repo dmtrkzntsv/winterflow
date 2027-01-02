@@ -378,3 +378,27 @@ func TestRenewAgentIdentityNeedsTheKey(t *testing.T) {
 		t.Error("no id: no error")
 	}
 }
+
+func TestTryAgentIdentity(t *testing.T) {
+	dir := t.TempDir()
+	if _, _, err := EnsureAgentIdentity(dir, "srv-1"); err != nil {
+		t.Fatal(err)
+	}
+	signedElsewhere(t, dir, "srv-1")
+	before, err := os.ReadFile(filepath.Join(dir, AgentCertFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := TryAgentIdentity(dir, "srv-1"); err != nil {
+		t.Error(err)
+	}
+	if after, err := os.ReadFile(filepath.Join(dir, AgentCertFile)); err != nil || string(after) != string(before) {
+		t.Errorf("the certificate changed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, AgentKeyFile), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if TryAgentIdentity(dir, "srv-1") == nil {
+		t.Error("a damaged key was used")
+	}
+}

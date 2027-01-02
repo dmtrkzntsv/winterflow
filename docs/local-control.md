@@ -140,6 +140,8 @@ They are listed in Settings → Server → Agent and in the log.
 - **You emptied the apps folder on purpose**: delete `apps-folder.mark` in the
   server's certificate folder (`HUB_CERT_DIR` in the settings file) and restart
   the service. The server then starts with no apps.
-- **The certificate is missing**: the local UI still takes recovery keys when
-  the settings file has the server's id (`AGENT_ID`, which the agent installer
-  writes). Otherwise it stays off until you connect the server again.
+- **The certificate is missing**: the server can't reach Winterflow cloud until
+  you connect it again, but the local UI still takes recovery keys. It knows the
+  server's id from `hub.json` in the agent's data folder, or from `AGENT_ID` in
+  the settings file. A server connected by an older release may have neither;
+  its local UI then stays off until you connect it again.

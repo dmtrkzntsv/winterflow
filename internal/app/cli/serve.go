@@ -124,8 +124,8 @@ func runWithoutWeb(ctx context.Context, cfg *config.ServerConfig, log *logger.Lo
 // the exit code once ctx is done, and not before: without the cloud, for
 // however long, the apps, the backups and the local UI go on.
 func runConnected(ctx context.Context, cfg *config.ServerConfig, log *logger.Logger) int {
-	// Without an id there is no certificate either: the agent doesn't connect
-	// then and says why.
+	// Without an id there is no certificate either, and without a certificate
+	// the agent doesn't connect and says why.
 	agentID := appagent.ConnectedServerID(cfg)
 
 	agent := grpcagent.NewAgent(log, cfg, agentID)

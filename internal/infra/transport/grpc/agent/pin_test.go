@@ -602,7 +602,7 @@ func TestHubStorePinnedSticky(t *testing.T) {
 		t.Fatal("a stored set from before the flag is not pinned")
 	}
 	// Reset (enrollment) starts over.
-	if err := NewHubStore(dir).Reset("h", "1", nil); err != nil {
+	if err := NewHubStore(dir).Reset("h", "1", "srv-1", nil); err != nil {
 		t.Fatal(err)
 	}
 	if r := NewHubStore(dir); r.Pinned() || !r.RefreshedAt().IsZero() {

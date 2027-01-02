@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -112,5 +113,65 @@ func TestKeyOwner(t *testing.T) {
 	}
 	if got := late(); got != "srv-2" {
 		t.Errorf("known late: %q, want srv-2", got)
+	}
+}
+
+// Enrolling keeps the id in hub.json, which is there when the certificate is
+// lost and no settings line has it. Everything else goes before it.
+func TestIDFromHubFile(t *testing.T) {
+	cfg := identityEnv(t)
+	hubFile := func(id string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(cfg.GetAgentDataDir(), "hub.json"), []byte(`{"host":"h","port":"1","server_id":`+id+`}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(what, connected, owner string) {
+		t.Helper()
+		if got := ConnectedServerID(cfg); got != connected {
+			t.Errorf("%s: the server is %q, want %q", what, got, connected)
+		}
+		if got := KeyOwner(cfg)(); got != owner {
+			t.Errorf("%s: the keys' server is %q, want %q", what, got, owner)
+		}
+	}
+	for _, odd := range []string{`""`, `"a b"`, `"srv\n1"`, `"../x"`, `7`, `null`, `{}`} {
+		hubFile(odd)
+		want(odd, "", "")
+	}
+	hubFile(`"srv-hub"`)
+	want("hub.json alone", "srv-hub", "srv-hub")
+	if CertifiedOwner(cfg, KeyOwner(cfg)) {
+		t.Error("hub.json proves as little as AGENT_ID: no keys may be dropped by it")
+	}
+	// Cut off between hub.json and the certificate, over the one of an earlier
+	// connection.
+	writeAgentCert(t, cfg, "srv-crt")
+	want("with a certificate", "srv-crt", "srv-crt")
+	t.Setenv("AGENT_ID", "srv-env")
+	want("with both", "srv-env", "srv-crt")
+	if err := os.Remove(cfg.GetAgentCertPath()); err != nil {
+		t.Fatal(err)
+	}
+	want("with AGENT_ID", "srv-env", "srv-env")
+}
+
+// A hub.json that can't be read, or that is none, gives no id and holds nothing
+// up.
+func TestNoIDFromABrokenHubFile(t *testing.T) {
+	for name, make := range map[string]func(path string) error{
+		"not JSON": func(path string) error { return os.WriteFile(path, []byte(`{"server_id":"srv-1"`), 0o600) },
+		"a folder": func(path string) error { return os.Mkdir(path, 0o700) },
+		"a pipe":   func(path string) error { return syscall.Mkfifo(path, 0o600) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := identityEnv(t)
+			if err := make(filepath.Join(cfg.GetAgentDataDir(), "hub.json")); err != nil {
+				t.Fatal(err)
+			}
+			if got, owner := ConnectedServerID(cfg), KeyOwner(cfg)(); got != "" || owner != "" {
+				t.Errorf("ids %q and %q, want none", got, owner)
+			}
+		})
 	}
 }

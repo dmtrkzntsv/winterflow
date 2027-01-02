@@ -176,8 +176,9 @@ func TestEnrollWritesHubJSON(t *testing.T) {
 		Host, Port   string
 		Fingerprints []string
 		Pinned       bool
+		ServerID     string `json:"server_id"`
 	}
-	if err := json.Unmarshal(raw, &f); err != nil || f.Host != "hub-01.winterflow.dev" || f.Port != "50051" || len(f.Fingerprints) != 1 || f.Fingerprints[0] != fp || !f.Pinned {
+	if err := json.Unmarshal(raw, &f); err != nil || f.ServerID != "srv-1" || f.Host != "hub-01.winterflow.dev" || f.Port != "50051" || len(f.Fingerprints) != 1 || f.Fingerprints[0] != fp || !f.Pinned {
 		t.Fatalf("hub.json = %s (%v)", raw, err)
 	}
 

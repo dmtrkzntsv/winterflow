@@ -27,6 +27,7 @@ import (
 	"golang.org/x/term"
 
 	"winterflow/internal/infra/bootstrap"
+	"winterflow/internal/infra/hubfile"
 	"winterflow/internal/infra/recoverykeys"
 	grpcagent "winterflow/internal/infra/transport/grpc/agent"
 	"winterflow/pkg/cert"
@@ -295,8 +296,7 @@ func printCode(w io.Writer, r codeResult) {
 }
 
 var (
-	hostRe     = regexp.MustCompile(`^[A-Za-z0-9.:-]+$`)
-	serverIDRe = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+	hostRe = regexp.MustCompile(`^[A-Za-z0-9.:-]+$`)
 	// fingerprintRe is a hub certificate fingerprint: hex SHA-256.
 	fingerprintRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
@@ -310,7 +310,7 @@ func checkServerValues(host, port, serverID string) error {
 	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || port != strconv.Itoa(n) {
 		return fmt.Errorf("invalid hub port %q", port)
 	}
-	if !serverIDRe.MatchString(serverID) {
+	if !hubfile.ValidServerID(serverID) {
 		return fmt.Errorf("invalid server id %q", serverID)
 	}
 	return nil
@@ -397,8 +397,11 @@ func storeNew(o options, st statusResult, key agentKey, host, port string) error
 	}
 	// The hub and the certificates the API trusts for it (atomic, 0600),
 	// replacing any state of an earlier enrollment: the agent is pinned
-	// (an empty set later trusts no hub) only when the set is not empty.
-	if err := grpcagent.NewHubStore(o.dataDir).Reset(host, port, st.HubFingerprints); err != nil {
+	// (an empty set later trusts no hub) only when the set is not empty. The
+	// server's id is there for when its certificate is lost. Cut off before the
+	// certificate below, the server has the new id, or with an old certificate
+	// still the old one, and no recovery key of either.
+	if err := grpcagent.NewHubStore(o.dataDir).Reset(host, port, st.ServerID, st.HubFingerprints); err != nil {
 		return err
 	}
 	if o.reenroll {

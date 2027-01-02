@@ -58,6 +58,7 @@ func TestOldKeysGoBeforeAnythingNew(t *testing.T) {
 func testOldKeysGoFirst(t *testing.T, reenroll bool) {
 	match := matchOwner
 	t.Cleanup(func() { matchOwner = match })
+	hub := reenroll // seen without a certificate
 	for failAt := 1; ; failAt++ {
 		s := &script{t: t, statuses: []string{"pending", "claimed"}}
 		srv := httptest.NewServer(s.handler())
@@ -107,6 +108,9 @@ func testOldKeysGoFirst(t *testing.T, reenroll bool) {
 			if string(crt) == old {
 				t.Error("the old certificate is still there")
 			}
+			if !hub {
+				t.Error("no failure between hub.json and the certificate was tried")
+			}
 			if code != ExitOK || certErr != nil || failAt < 4 {
 				t.Errorf("connected with code %d after %d writes, certificate: %v", code, writes, certErr)
 			}
@@ -114,6 +118,12 @@ func testOldKeysGoFirst(t *testing.T, reenroll bool) {
 		}
 		if certErr == nil {
 			t.Errorf("failed at write %d with a certificate", failAt)
+		}
+		// From hub.json on, a start finds the new server's id and no key.
+		if raw, err := os.ReadFile(filepath.Join(dir, "hub.json")); err == nil {
+			if hub = true; !strings.Contains(string(raw), `"server_id":"srv-1"`) {
+				t.Errorf("failed at write %d: hub.json = %s", failAt, raw)
+			}
 		}
 	}
 }

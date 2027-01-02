@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"winterflow/pkg/config"
 )
 
 // Variables for the tests.
@@ -104,8 +106,8 @@ func recoveryCommand(p Program, named, loaded string, given bool) string {
 }
 
 // findsAnotherServer reports whether the settings file recovery-key finds is
-// surely another server's: it can be read, and names another data folder than
-// this process has.
+// surely another server's: it can be read, and its data folder is another than
+// this process has. Both have the default one where nothing names it.
 func findsAnotherServer(p Program) bool {
 	here, err := os.Getwd()
 	if err != nil {
@@ -120,9 +122,9 @@ func findsAnotherServer(p Program) bool {
 			return false
 		}
 		s.useServiceFolder(p, here)
-		theirs, ok := fullPath(s.env["AGENT_DATA_DIR"], s.base)
-		mine, mineOK := fullPath(os.Getenv("AGENT_DATA_DIR"), here)
-		return ok && mineOK && theirs != "" && mine != "" && !samePath(theirs, mine)
+		theirs, ok := fullPath(cmp.Or(s.env["AGENT_DATA_DIR"], config.DefaultAgentDataDir), s.base)
+		mine, mineOK := fullPath(cmp.Or(os.Getenv("AGENT_DATA_DIR"), config.DefaultAgentDataDir), here)
+		return ok && mineOK && !samePath(theirs, mine)
 	}
 	return false
 }

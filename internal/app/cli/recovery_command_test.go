@@ -45,8 +45,10 @@ func TestRecoveryCommand(t *testing.T) {
 			here := t.TempDir()
 			t.Chdir(here)
 			fill := strings.NewReplacer("ROOT", shipRoot, "SYSTEM", systemEnvFile, "AGENT", agentEnvFile, "HERE", here).Replace
+			mine := t.TempDir()
+			t.Setenv("AGENT_DATA_DIR", mine)
 			for _, f := range tt.there {
-				write(t, fill(f), "")
+				write(t, fill(f), "AGENT_DATA_DIR="+mine+"\n")
 			}
 			runsAt(fill(tt.exe))
 			if got := recoveryCommand(tt.program, fill(tt.named), fill(tt.loaded), tt.given); got != fill(tt.want) {
@@ -95,7 +97,8 @@ func TestRecoveryCommandBesideAnotherServer(t *testing.T) {
 		"another server's":           {file: "AGENT_DATA_DIR=OTHER\n", want: plain + " --env-file SETTINGS_FILE"},
 		"another's, a relative path": {file: "AGENT_DATA_DIR=data\n", want: plain + " --env-file SETTINGS_FILE"},
 		"this server's":              {file: "AGENT_DATA_DIR=MINE\n", want: plain},
-		"it doesn't say whose":       {file: "CLOUD_CONNECTED=true\n", want: plain},
+		// recovery-key takes the default folder for such a file.
+		"another's, the default": {file: "CLOUD_CONNECTED=true\n", want: plain + " --env-file SETTINGS_FILE"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cleanEnv(t)
@@ -108,6 +111,16 @@ func TestRecoveryCommandBesideAnotherServer(t *testing.T) {
 			}
 		})
 	}
+	// This service has the default folder, which its environment doesn't name.
+	t.Run("this one in the default folder", func(t *testing.T) {
+		cleanEnv(t)
+		t.Chdir(t.TempDir())
+		t.Setenv("AGENT_DATA_DIR", "")
+		write(t, systemEnvFile, "AGENT_DATA_DIR="+t.TempDir()+"\n")
+		if got := recoveryCommand(Winterflow, "", systemEnvFile, true); got != plain+" --env-file SETTINGS_FILE" {
+			t.Errorf("got %s", got)
+		}
+	})
 	// Typed as it is, it says what is missing and makes no key.
 	t.Run("as it is", func(t *testing.T) {
 		cleanEnv(t)

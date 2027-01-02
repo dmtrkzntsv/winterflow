@@ -60,7 +60,8 @@
 #                    installing Docker if missing) and keep the default service
 #                    user (winterflow) unless --user says otherwise.
 #   --dry-run        Print the unit/config that would be written and exit
-#                    without changing anything. Does not require root.
+#                    without changing anything. Requires root only where
+#                    Winterflow is installed already.
 #   --uninstall      Stop and remove the service, binary, and unit file, and
 #                    the Cloudflare Tunnel connector container, if Winterflow
 #                    made one. Config and data are kept; remove them manually.
@@ -1171,6 +1172,14 @@ agent_installed() {
     [ -e "$AGENT_UNIT" ] || { [ -e "$AGENT_BINARY" ] && [ ! -L "$AGENT_BINARY" ]; }
 }
 
+refuse_unread() {
+    # refuse_unread TRACES: stops when all they say is that folders can't be
+    # read, which says nothing about a connection. A dry run may not be root.
+    [ -n "$1" ] || return 0
+    grep -qvF "(can't be read)" <<<"$1" \
+        || die "what is installed on this machine can't be told: $(some_of "$1"). Nothing was changed. Run this as root (sudo)."
+}
+
 refuse_agent() {
     # A server that belongs to Winterflow cloud is install-agent.sh's: this
     # script would put a second Winterflow beside it, or its own unit over it.
@@ -1179,6 +1188,7 @@ refuse_agent() {
     fi
     local found
     found="$(connection_traces "$ENV_FILE")"
+    refuse_unread "$found"
     [ -z "$found" ] || die "winterflow on this machine is, or was, connected to Winterflow cloud (found: $(some_of "$found")), so install-agent.sh updates it, as it does winterflow-agent, and not install.sh. Nothing was changed. Run: curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPO}/main/scripts/install-agent.sh | sudo bash"
 }
 
@@ -1188,6 +1198,7 @@ refuse_connected() {
     # certificate belong to Winterflow cloud.
     local found
     found="$(connection_traces "$ENV_FILE")"
+    refuse_unread "$found"
     [ -z "$found" ] || die "winterflow on this machine is, or was, connected to Winterflow cloud (found: $(some_of "$found")), so install.sh doesn't remove it. Nothing was removed. Remove the service with install-agent.sh --uninstall, which keeps all files. If you don't need them, delete ${CONFIG_DIR} and ${DATA_DIR} by hand."
 }
 

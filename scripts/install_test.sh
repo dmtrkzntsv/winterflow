@@ -833,6 +833,17 @@ STUB
     done
     # A folder that the settings name somewhere else.
     { cat "$web_tmp/env.was"; echo "AGENT_DATA_DIR=$root/srv"; } > "$envf"; mkdir "$root/srv"; echo '{}' > "$root/srv/hub.json"; kept "--purge with hub.json in another folder" "$root/srv/hub.json" --purge; rm "$root/srv/hub.json"; rmdir "$root/srv"
+    # Somebody who may not read the data is told so, not that it is the cloud's.
+    if [ "$(id -u)" -ne 0 ]; then
+        cp "$web_tmp/env.was" "$envf"; chmod 000 "$d"
+        for args in --dry-run "--uninstall --dry-run"; do
+            # shellcheck disable=SC2086 # two words
+            real $args
+            [ "$R_STATUS" -ne 0 ] && grep -qF "Run this as root" <<<"$R_OUT" && ! grep -qiF "connected to Winterflow cloud" <<<"$R_OUT" \
+                && pass "real: $args without the right to read" || fail "real: $args without the right to read" "status $R_STATUS: $R_OUT"
+        done
+        chmod 755 "$d"
+    fi
     # Removed first, purged later; and again when nothing is left.
     cp "$web_tmp/env.was" "$envf"; real --uninstall --yes; real --purge --yes
     [ "$R_STATUS" -eq 0 ] && [ ! -e "$d" ] && pass "real: --uninstall, then --purge" || fail "real: --uninstall, then --purge" "$R_OUT"

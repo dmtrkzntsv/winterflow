@@ -238,3 +238,27 @@ func TestDisconnectedServerRunsItsAlerts(t *testing.T) {
 		break
 	}
 }
+
+// The caller catches a panic and tries again, which needs the database closed.
+func TestBootstrapLocalClosesTheDatabaseAfterAPanic(t *testing.T) {
+	cfg, _ := testLeft(t)
+	if err := serverstate.Finish(cfg.GetAgentDataDir()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	boot := func(rt *agentruntime.Runtime) (deps *Deps, err error, panicked bool) {
+		defer func() { panicked = recover() != nil }()
+		deps, err = BootstrapLocal(ctx, rt, membus.NewBus(dbtest.Log), cfg, dbtest.Log)
+		return deps, err, false
+	}
+	if _, _, panicked := boot(&agentruntime.Runtime{}); !panicked { // has no board
+		t.Fatal("it did not panic")
+	}
+	deps, err, _ := boot(&agentruntime.Runtime{Board: agentsettings.NewBoard(dbtest.Log)})
+	if err != nil {
+		t.Fatalf("the next try: %v", err)
+	}
+	cancel()
+	deps.Database.Close()
+}

@@ -97,8 +97,9 @@ func openStandaloneDB(ctx context.Context, log *logger.Logger, cfg *config.Serve
 	if err != nil {
 		return nil, nil, err
 	}
+	done := false // also after a panic, which the caller may catch
 	defer func() {
-		if err != nil {
+		if !done {
 			shutdown(conn) // it is tried again
 		}
 	}()
@@ -134,6 +135,7 @@ func openStandaloneDB(ctx context.Context, log *logger.Logger, cfg *config.Serve
 	if err != nil {
 		return nil, nil, fmt.Errorf("the agent's newer shared variables can't be taken: %w", err)
 	}
+	done = true
 	return conn, o, nil
 }
 

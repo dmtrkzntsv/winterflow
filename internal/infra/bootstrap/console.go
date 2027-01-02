@@ -124,18 +124,22 @@ func BootstrapConsole(ctx context.Context, b bus.Bus, in ConsoleInput) (*Deps, e
 		return nil, err
 	}
 	conn := database.Conn
+	ctx, cancel := context.WithCancel(ctx)
+	done := false // also after a panic, which the caller may catch
+	defer func() {
+		if !done {
+			cancel()
+			shutdown(conn)
+		}
+	}()
 	alerts, err := alertrepo.New(conn.Tx, conn.Driver, in.Log, util.GenerateID)
 	if err != nil {
-		_ = conn.Shutdown()
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(ctx)
 	// Before the evaluator reads which alerts are firing.
 	followAlertRules(ctx, alerts, in.AlertRules, in.ServerID, in.Log)
 	deps, _, err := wireCore(ctx, b, conn, in.Cfg, in.Log, WithoutCloudOwned())
 	if err != nil {
-		cancel()
-		_ = conn.Shutdown()
 		return nil, err
 	}
 	unset := func() {}
@@ -150,6 +154,7 @@ func BootstrapConsole(ctx context.Context, b bus.Bus, in ConsoleInput) (*Deps, e
 		cancel()
 		database.Close()
 	})
+	done = true // ctx's end closes it from here on
 	sessions := &KeySessions{tokens: deps.Authn, keys: in.Keys, userID: userID, log: in.Log}
 	startHourlyMaintenance(ctx, in.Log, hourlyJob{name: "recovery keys: forget those whose sessions ended", run: sessions.Forget})
 	startDailyCopy(ctx, in.Cfg, database, in.Log)
@@ -177,9 +182,10 @@ func openConsoleDB(ctx context.Context, in ConsoleInput) (_ *Database, userID st
 	if err != nil {
 		return nil, "", err
 	}
+	done := false
 	defer func() {
-		if err != nil {
-			_ = conn.Shutdown()
+		if !done {
+			shutdown(conn)
 		}
 	}()
 	// The server left the cloud, which only its data folder says.
@@ -192,6 +198,7 @@ func openConsoleDB(ctx context.Context, in ConsoleInput) (_ *Database, userID st
 	if userID, err = prepareConsoleDB(ctx, conn, in); err != nil {
 		return nil, "", fmt.Errorf("prepare the database: %w", err)
 	}
+	done = true
 	return &Database{Conn: conn, Path: path}, userID, nil
 }
 

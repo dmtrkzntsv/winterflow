@@ -143,8 +143,9 @@ func BootstrapLocal(ctx context.Context, rt *agentruntime.Runtime, b bus.Bus, cf
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
+	done := false // also after a panic, which the caller may catch
 	defer func() {
-		if err != nil {
+		if !done {
 			cancel()
 			shutdown(dbconn)
 		}
@@ -180,6 +181,7 @@ func BootstrapLocal(ctx context.Context, rt *agentruntime.Runtime, b bus.Bus, cf
 			rt.Board.Set(databaseSource, damagedProblem(path, owner.damage))
 		}
 	}
+	done = true
 	return deps, nil
 }
 

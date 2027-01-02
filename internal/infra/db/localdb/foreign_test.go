@@ -229,3 +229,20 @@ func TestForeignWhenTheCopyFails(t *testing.T) {
 		}
 	}
 }
+
+// A start that is tried again doesn't read a big sound copy each time.
+func TestDamagedReadsTheCopiesOnce(t *testing.T) {
+	path := withCopies(t, t.TempDir())
+	flipPage(t, path)
+	old, n := checkCopy, 0
+	defer func() { checkCopy = old }()
+	checkCopy = func(ctx context.Context, c *sql.DB) error { n++; return old(ctx, c) }
+	for range 3 {
+		if _, err := Open(context.Background(), path, Options{Log: dbtest.Log, Damaged: func(error) {}}); !sqlite.Corrupt(err) {
+			t.Fatalf("error %v", err)
+		}
+	}
+	if n != 1 {
+		t.Errorf("read %d times", n)
+	}
+}

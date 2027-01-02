@@ -7,6 +7,8 @@ set -uo pipefail
 
 SCRIPT="$(cd "$(dirname "$0")" && pwd)/install-control-plane.sh"
 FAILURES=0
+# No test sees or changes the accounts of this machine.
+. "$(dirname "$0")/fake_users.sh"
 
 pass() { printf 'ok   %s\n' "$1"; }
 fail() { printf 'FAIL %s\n     %s\n' "$1" "$2"; FAILURES=$((FAILURES + 1)); }
@@ -30,7 +32,7 @@ export WINTERFLOW_R2_ACCESS_KEY_ID="key-id-123"
 export WINTERFLOW_R2_SECRET_ACCESS_KEY="$SECRET"
 
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+trap 'rm -rf "$tmp"; fake_users_remove' EXIT
 
 # new_root NAME OS_ID -> a scratch install root with /etc/os-release.
 new_root() {
@@ -778,6 +780,24 @@ STUB
     [ -f "$r1/var/lib/redis/winterflow/users.acl" ] && pass "uninstall: redis users kept" || fail "uninstall: redis users kept" "removed"
     assert_contains "uninstall: redis instance disabled" "$(cat "$r1/calls")" "systemctl disable --now redis-server@winterflow.service"
     [ ! -e "$r1/etc/systemd/system/redis-server@winterflow.service.d" ] && pass "uninstall: redis drop-in removed" || fail "uninstall: redis drop-in removed" "still there"
+
+    # An agent beside the control plane is fine, under its new name too, which is
+    # the standalone's: the control plane is installed, updated and removed.
+    r7="$tmp/real7"; mkdir -p "$r7"; make_stubs "$r7"; mkdir -p "$r7/etc/winterflow" "$r7/var/lib/winterflow"
+    printf 'CLOUD_CONNECTED=true\nAGENT_DATA_DIR=%s/var/lib/winterflow\n' "$r7" > "$r7/etc/winterflow/winterflow.env"
+    was="$(cat "$r7/etc/winterflow/winterflow.env")"
+    for args in "" "" "--uninstall"; do
+        # shellcheck disable=SC2086 # a word list
+        run_cp "$r7" $args
+        [ "$RUN_STATUS" -eq 0 ] && pass "beside an agent: '$args' works" || fail "beside an agent: '$args' works" "status $RUN_STATUS: $RUN_OUT"
+    done
+    [ "$(cat "$r7/etc/winterflow/winterflow.env")" = "$was" ] && pass "beside an agent: its settings stay" || fail "beside an agent: its settings stay" "$(cat "$r7/etc/winterflow/winterflow.env")"
+    # The server says so in hub.json too, in the folder its service runs in.
+    echo AGENT_DATA_DIR=. > "$r7/etc/winterflow/winterflow.env"; echo '{}' > "$r7/var/lib/winterflow/hub.json"; run_cp "$r7"
+    [ "$RUN_STATUS" -eq 0 ] && pass "beside an agent with hub.json: works" || fail "beside an agent with hub.json: works" "status $RUN_STATUS: $RUN_OUT"
+    r8="$tmp/real8"; mkdir -p "$r8"; make_stubs "$r8"; mkdir -p "$r8/etc/winterflow"; echo ENCRYPTION_KEY=x > "$r8/etc/winterflow/winterflow.env"; run_cp "$r8"
+    [ "$RUN_STATUS" -ne 0 ] && [ ! -e "$r8/usr/local/bin/winterflow-api" ] && pass "beside a standalone: refused" || fail "beside a standalone: refused" "status $RUN_STATUS"
+    assert_contains "beside a standalone: says why" "$RUN_OUT" "a standalone WinterFlow install exists"
 
     # A role that exists without a kept password is refused, not overwritten.
     r2="$tmp/real2"; mkdir -p "$r2"; make_stubs "$r2"; : > "$r2/role"

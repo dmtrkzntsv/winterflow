@@ -71,8 +71,8 @@ func (l *leftServer) setting(line string) {
 }
 
 // runs does what systemd does: it starts the server again whenever it ends with
-// an error. starts counts.
-func (l *leftServer) runs(p Program) (starts *atomic.Int32, stop func()) {
+// an error. starts counts, and between is called before each start but the first.
+func (l *leftServer) runs(p Program, between ...func()) (starts *atomic.Int32, stop func()) {
 	l.t.Helper()
 	// Between two starts nobody else takes the signal.
 	ignored := make(chan os.Signal, 1)
@@ -88,6 +88,9 @@ func (l *leftServer) runs(p Program) (starts *atomic.Int32, stop func()) {
 				return
 			}
 			time.Sleep(20 * time.Millisecond)
+			for _, f := range between {
+				f()
+			}
 		}
 	}()
 	ended := false
@@ -363,6 +366,11 @@ func TestDisconnectRehearsalFailureChangesNothing(t *testing.T) {
 			}
 			write(t, filepath.Join(l.certs(), cert.AgentCertFile), l.read(filepath.Join(other, cert.AgentCertFile)))
 		}, "agent.crt"},
+		"a server that left, without its data": {func(t *testing.T, l *leftServer) {
+			if err := serverstate.WriteMark(l.certs(), serverstate.Mark{ServerID: "srv-1", State: serverstate.Owned}); err != nil {
+				t.Fatal(err)
+			}
+		}, "is mounted"},
 		"a standalone's certificate": {func(t *testing.T, l *leftServer) {
 			if err := cert.RenewAgentIdentity(l.certs(), "srv-1"); err != nil {
 				t.Fatal(err)
@@ -651,6 +659,96 @@ func TestDisconnectServiceStopped(t *testing.T) {
 	}
 	if !l.finished() {
 		t.Error("it is not finished")
+	}
+}
+
+// The disk with the database is away when the service comes back: nothing is made
+// in its place, the command says so, and it all goes on once the disk is there.
+func TestDisconnectAndTheDatabasesDiskIsAway(t *testing.T) {
+	disk := filepath.Join(t.TempDir(), "disk")
+	path := filepath.Join(disk, "server.sqlite")
+	if err := os.Mkdir(disk, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	l := connectedWith(t, map[string]string{"DATABASE_URL": sqlite.Scheme + path})
+	l.setting("DATABASE_URL=" + sqlite.Scheme + path)
+	log := captureLog(t)
+	var away atomic.Bool
+	_, stop := l.runs(Winterflow, func() {
+		if away.CompareAndSwap(false, true) {
+			if err := os.Rename(disk, disk+".away"); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	l.until("the local UI", l.answers)
+	wait := disconnectWait
+	hooked(t, &disconnectWait, 2*time.Second)
+	answering(t, "y\n"+theAccount, true)
+	code, stdout, stderr := disconnecting(Winterflow)
+	if code != 1 || !strings.Contains(stderr, "isn't a standalone yet") || !strings.Contains(stderr, path+" is missing") || !strings.Contains(stderr, "mount it") {
+		t.Errorf("exit code %d: %s%s", code, stdout, stderr)
+	}
+	if !strings.Contains(stdout, path+" is missing") {
+		t.Errorf("it waits without saying why: %s", stdout)
+	}
+	if d := l.left(); d == nil || !d.HadDatabase || d.Finished || d.Converted {
+		t.Errorf("the decision: %+v", d)
+	}
+	if _, err := os.Lstat(disk); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("something was made in its place: %v", err)
+	}
+	if l.listens() {
+		t.Error("there is a UI")
+	}
+	if !strings.Contains(log(), path+" is missing") {
+		t.Error("the log doesn't say what it waits for")
+	}
+	// Stopped, and the settings file alone says where the database is.
+	stop()
+	os.Unsetenv("DATABASE_URL")
+	disconnectWait = wait
+	code, stdout, stderr = disconnecting(Winterflow)
+	if code != 0 || !strings.Contains(stdout, path+" is missing") || !strings.Contains(stdout, "sudo systemctl start winterflow") {
+		t.Errorf("stopped: exit code %d: %s%s", code, stdout, stderr)
+	}
+	t.Setenv("DATABASE_URL", sqlite.Scheme+path)
+	// Both are this process: the command must not come while the start reads the
+	// environment.
+	if err := os.WriteFile(l.calls, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, stop = l.runs(Winterflow)
+	l.until("the agent", l.reports)
+	if err := os.Rename(disk+".away", disk); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr = disconnecting(Winterflow)
+	if code != 0 || strings.Contains(stdout, "is missing") {
+		t.Errorf("with the disk: exit code %d: %s%s", code, stdout, stderr)
+	}
+	l.isStandalone()
+	stop()
+}
+
+// The file says whether there was a database, and the command, when there is
+// none, that there is nothing to keep.
+func TestDisconnectWithoutADatabase(t *testing.T) {
+	l := connectedWith(t, nil)
+	if err := os.Remove(l.db()); err != nil {
+		t.Fatal(err)
+	}
+	answering(t, theAccount, false)
+	code, stdout, stderr := disconnecting(Winterflow, "--yes")
+	if code != 0 || !strings.Contains(stdout, "There is no database at "+l.db()) || l.left() == nil || l.left().HadDatabase {
+		t.Errorf("exit code %d, %+v: %s%s", code, l.left(), stdout, stderr)
+	}
+	// It goes away while somebody types.
+	l = connectedWith(t, nil)
+	typing(t, func() (string, error) { return "y\n", os.Rename(l.db(), l.db()+".away") }, typed(leaverMail), typed(leaverPass), typed(leaverPass))
+	code, stdout, stderr = disconnecting(Winterflow)
+	if code != 1 || !strings.Contains(stderr, "is gone") || !strings.Contains(stderr, "Nothing was changed.") || l.left() != nil {
+		t.Errorf("gone meanwhile: exit code %d: %s%s", code, stdout, stderr)
 	}
 }
 

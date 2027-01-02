@@ -137,6 +137,7 @@ type leaving struct {
 	stdout, stderr io.Writer
 	db             string // the database's file, without links
 	serverID       string
+	hadDatabase    bool // when it was copied
 	use            dockercompose.CloudUse
 }
 
@@ -232,7 +233,10 @@ func findLeaving(p Program, files []string, stdout, stderr io.Writer) (*leaving,
 		return nil, nil, fmt.Errorf("whether this server was disconnected from Winterflow cloud can't be checked: %w", err)
 	}
 	if d != nil {
-		return l, d, nil
+		if !d.Finished { // its database may be what it waits for
+			err = s.useLocalDatabase(here)
+		}
+		return l, d, err
 	}
 	agent := p
 	agent.Connected = p.Connected || samePath(file, agentEnvFile)
@@ -252,18 +256,8 @@ func findLeaving(p Program, files []string, stdout, stderr io.Writer) (*leaving,
 	if err := folderThere("certificate", cfg.GetHubCertDir(), file); err != nil {
 		return nil, nil, err
 	}
-	// Where the line names no file, a server that was connected has its own in the
-	// data folder.
-	value := s.env[databaseName]
-	if !strings.HasPrefix(value, sqlite.Scheme) {
-		if value == "" && !readAlike(s.raw, databaseName) && len(settingLines(s.raw, databaseName)) > 0 {
-			return nil, nil, s.unset(databaseName)
-		}
-		_ = os.Unsetenv(databaseName)
-	} else if url, err := s.location(databaseName, value, here); err != nil {
+	if err := s.useLocalDatabase(here); err != nil {
 		return nil, nil, err
-	} else {
-		_ = os.Setenv(databaseName, url)
 	}
 	path := cfg.DatabasePath()
 	if path == "" {
@@ -276,6 +270,23 @@ func findLeaving(p Program, files []string, stdout, stderr io.Writer) (*leaving,
 		l.db, err = path, fsutil.Absent(path)
 	}
 	return l, nil, err
+}
+
+// useLocalDatabase makes the process see the database of a server that is or was
+// connected. Where the line names no file, it is the one in the data folder.
+func (s *settings) useLocalDatabase(here string) error {
+	value := s.env[databaseName]
+	if !strings.HasPrefix(value, sqlite.Scheme) {
+		if value == "" && !readAlike(s.raw, databaseName) && len(settingLines(s.raw, databaseName)) > 0 {
+			return s.unset(databaseName)
+		}
+		return os.Unsetenv(databaseName)
+	}
+	url, err := s.location(databaseName, value, here)
+	if err != nil {
+		return err
+	}
+	return os.Setenv(databaseName, url)
 }
 
 func (l *leaving) dataDir() string { return l.cfg.GetAgentDataDir() }
@@ -348,11 +359,28 @@ func (l *leaving) decide(ctx context.Context, ask *asker, yes bool) (*serverstat
 		return nil, fmt.Errorf("the copy of the database can't be removed: %w", err)
 	}
 	// The question may have been open for hours.
+	if d.HadDatabase, err = l.hasDatabase(); err != nil {
+		return nil, err
+	}
+	if l.hadDatabase && !d.HadDatabase {
+		return nil, fmt.Errorf("The database %s is gone since this was started. Check that its disk is mounted and run this again", l.cfg.DatabasePath())
+	}
 	return d, l.check()
+}
+
+func (l *leaving) hasDatabase() (bool, error) {
+	_, err := os.Stat(l.cfg.DatabasePath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // check looks at everything but the database.
 func (l *leaving) check() error {
+	if err := checkNotAway(l.dataDir(), l.cfg.GetHubCertDir()); err != nil {
+		return err
+	}
 	if recorded, err := dockercompose.RestoreRecorded(l.dataDir()); err != nil {
 		return fmt.Errorf("whether a backup is being restored can't be checked: %w", err)
 	} else if recorded {
@@ -446,6 +474,9 @@ func (l *leaving) rehearse(ctx context.Context) (_ *rehearsal, err error) {
 		return nil, err
 	}
 	if r.copied, err = l.copyTo(ctx, r.dir); err != nil {
+		return nil, err
+	}
+	if l.hadDatabase, err = l.hasDatabase(); err != nil {
 		return nil, err
 	}
 	if console != "" {
@@ -665,6 +696,9 @@ These end:
 A server with apps can't be connected to the cloud again yet.
 Don't install an older release afterwards: it doesn't know a disconnected server.
 `)
+	if !l.hadDatabase {
+		fmt.Fprintf(w, "There is no database at %s, so there are no charts and no history to keep. If this server had one, its disk may not be mounted: then don't go on.\n", l.cfg.DatabasePath())
+	}
 	if !consoleInfo(l.cfg).Enabled {
 		fmt.Fprintf(w, "%s To sign in to it afterwards, set a port in %s.\n", uiOff, l.s.path)
 	}
@@ -774,7 +808,7 @@ func (l *leaving) sayStart(email string) {
 func (l *leaving) wait(ctx context.Context, d *serverstate.Disconnected, fingerprint string, ran bool) error {
 	deadline := time.Now().Add(disconnectWait)
 	var down time.Time
-	done := false
+	done, away := false, ""
 	for {
 		now, err := serverstate.ReadDisconnected(l.dataDir())
 		switch {
@@ -783,9 +817,14 @@ func (l *leaving) wait(ctx context.Context, d *serverstate.Disconnected, fingerp
 			if g, err := serverstate.ReadGivenUp(l.dataDir()); err == nil && g != nil && g.ID == d.ID {
 				return fmt.Errorf("This server could not be made a standalone, so it stays connected to Winterflow cloud, as it was before: %s Once that is fixed, run this again.", printable(sentence(g.Reason)))
 			}
-			return fmt.Errorf("%s is gone, which says that this server was disconnected. Look at Winterflow's log%s.", filepath.Join(l.dataDir(), serverstate.DisconnectedFile), l.logCommand())
+			return fmt.Errorf("%s is gone, which says that this server was disconnected. Check that the disk with %s is mounted, and look at Winterflow's log%s.", filepath.Join(l.dataDir(), serverstate.DisconnectedFile), l.dataDir(), l.logCommand())
 		case now.Finished:
-			done = true
+			done, away = true, ""
+		default:
+			was := away
+			if away = l.databaseAway(now); away != "" && was == "" {
+				fmt.Fprintln(l.stdout, away)
+			}
 		}
 		if done && (!consoleInfo(l.cfg).Enabled || l.answers(ctx)) {
 			fmt.Fprintln(l.stdout, "\nThis server is a standalone now.")
@@ -808,12 +847,26 @@ func (l *leaving) wait(ctx context.Context, d *serverstate.Disconnected, fingerp
 			if done {
 				return fmt.Errorf("This server is a standalone now, but its sign-in page doesn't answer at %s. Look at Winterflow's log%s. You sign in as %s.", strings.Join(consoleURLs(l.cfg), " "), l.logCommand(), printable(d.Email))
 			}
+			if away != "" {
+				return fmt.Errorf("This server is disconnected from Winterflow cloud, but it isn't a standalone yet. %s", away)
+			}
 			return fmt.Errorf("This server is disconnected from Winterflow cloud, but it isn't a standalone yet. Winterflow goes on trying by itself, and its log says what holds it up%s. To wait for it again, run this again.", l.logCommand())
 		}
 		if pause(ctx) != nil {
 			return errors.New("This server is disconnected all the same: only the waiting was ended. Winterflow goes on making it a standalone. To see how that went, run this again.")
 		}
 	}
+}
+
+// databaseAway says that the service waits for a database that isn't there, ""
+// when it doesn't.
+func (l *leaving) databaseAway(d *serverstate.Disconnected) string {
+	path := l.cfg.DatabasePath()
+	gone, err := localdb.Gone(path)
+	if err != nil || !gone || !(&conversion{cfg: l.cfg}).hadDatabase(d) {
+		return ""
+	}
+	return fmt.Sprintf("The database %s is missing, and nothing is made in its place. If it is on another disk, mount it: a running Winterflow then goes on by itself. If it is gone for good, Winterflow's log names the command to go on without it%s.", path, l.logCommand())
 }
 
 // logCommand shows the service's log, which the installers put into a

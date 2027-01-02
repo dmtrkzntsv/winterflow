@@ -27,7 +27,8 @@ var errUnfit = errors.New("this copy can't be used")
 // Restore puts the newest sound copy in the place of the database at path,
 // which nobody may have open, and sets that one aside. accept may refuse a
 // copy, and the one before it is tried; clean changes what is put in place.
-// Nobody stays signed in: a copy's access tokens always go. Both may be nil.
+// Nobody stays signed in: the copy's credentialTables are always emptied. Both
+// may be nil.
 //
 // Once the prepared file has its name the restore is decided: a crash or an
 // error after that is made up for by the next Open.
@@ -93,7 +94,7 @@ func prepare(ctx context.Context, path, from string, accept, clean func(*sql.DB)
 		if err != nil {
 			return err
 		}
-		err = endSessions(ctx, c)
+		err = dropCredentials(ctx, c)
 		if err == nil && clean != nil {
 			err = clean(c)
 		}
@@ -105,10 +106,26 @@ func prepare(ctx context.Context, path, from string, accept, clean func(*sql.DB)
 	})
 }
 
-// endSessions deletes every access token. A copy made before migration 21 has
-// them in the table which that one moves over.
-func endSessions(ctx context.Context, c *sql.DB) error {
-	for _, table := range []string{"access_tokens", "user_tokens"} {
+// credentialTables are what somebody could sign in with, finish a sign-in with
+// or use once: a copy may bring back what was revoked or used since. Passwords
+// are not among them, nor cloudflare_grants, which is how the server publishes.
+var credentialTables = []string{
+	"access_tokens",
+	"user_tokens", // in a copy from before migration 21, which moves them over
+	"oauth_codes",
+	"oauth_refresh_tokens_spent",
+	"oauth_grants",
+	"oauth_login_states",
+	"cloudflare_oauth_flows",
+	"hub_join_tokens",
+	"agent_enrollments",
+	"server_registrations", // a start makes its own again
+	"secret_requests",
+}
+
+// dropCredentials empties credentialTables. A copy may be older than some.
+func dropCredentials(ctx context.Context, c *sql.DB) error {
+	for _, table := range credentialTables {
 		if has, err := hasTable(ctx, c, table); err != nil {
 			return err
 		} else if !has {

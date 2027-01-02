@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 
@@ -260,8 +261,10 @@ func removeTemps(path string) {
 	}
 }
 
-// Remove removes the database at path and everything this package made of it:
-// copies, a prepared one, those set aside and the adopted one. The database
+// Remove removes the database at path and every file this package can make
+// beside it, and no other: copies, a prepared one, those set aside, the adopted
+// one and temporary files. It is for both the database and the one that was
+// adopted, when a server goes to somebody else. The database
 // goes last, so that a crash in between never lets a copy take its place.
 func Remove(path string) error {
 	path, err := resolve(path)
@@ -278,9 +281,10 @@ func Remove(path string) error {
 	}
 	removeTemps(path)
 	// A prepared one first: it is what the next start would take.
-	for _, kind := range []string{".restore", ".copy-", ".before-connect", ".broken", ".adopted", ".rehearsal"} {
+	for _, kind := range []string{`\.restore`, `\.copy-[0-9]+`, `\.before-connect`, `\.broken(-[0-9]+)?`, `\.adopted`, `\.rehearsal`} {
+		made := regexp.MustCompile(`^` + regexp.QuoteMeta(filepath.Base(path)) + kind + `(-wal|-shm|-journal)?$`)
 		for _, e := range entries {
-			if strings.HasPrefix(e.Name(), filepath.Base(path)+kind) {
+			if made.MatchString(e.Name()) {
 				if err := remove(filepath.Join(dir, e.Name())); err != nil {
 					return err
 				}

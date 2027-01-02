@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -331,15 +332,24 @@ func TestOnlyTwoBrokenOnesAreKept(t *testing.T) {
 func TestRemoveLeavesNothing(t *testing.T) {
 	dir := t.TempDir()
 	path := withCopies(t, dir)
-	for _, s := range []string{"-wal", "-shm", ".restore", ".before-connect", ".before-connect-wal", ".broken", ".broken-17", ".broken-17-wal", ".adopted", ".adopted-wal", ".rehearsal"} {
-		ok(t, os.WriteFile(path+s, []byte("x"), 0o600))
+	for _, name := range []string{"", ".copy-1", ".copy-2", ".restore", ".before-connect", ".broken", ".broken-17", ".broken-18", ".adopted", ".rehearsal"} {
+		for _, side := range []string{"", "-wal", "-shm", "-journal"} {
+			ok(t, os.WriteFile(path+name+side, []byte("x"), 0o600))
+		}
 	}
-	ok(t, os.WriteFile(filepath.Join(dir, ".winterflow.sqlite-1.tmp"), nil, 0o600))
-	other := path + "3"
-	ok(t, os.WriteFile(other, nil, 0o600))
+	plant(t, dir, map[string][]byte{
+		".winterflow.sqlite-1.tmp": nil, ".winterflow.sqlite-1.tmp-wal": nil, ".winterflow.sqlite.rehearsal-2.tmp": nil,
+		".winterflow.sqlite-3.tmp/winterflow-db-4/copy.sqlite": nil,
+	})
+	neighbours := map[string][]byte{
+		"winterflow.sqlite3": nil, "winterflow.sqlite.copy-of-mine": nil, "my-winterflow.sqlite": nil,
+		"console.sqlite": nil, ".winterflow.sqlite3-1.tmp": nil, "settings.json": nil,
+	}
+	plant(t, dir, neighbours)
 	ok(t, Remove(path))
-	if files := tree(t, dir); len(files) != 1 || !there(other) {
-		t.Errorf("left: %v", matching(t, filepath.Join(dir, "*")))
+	sameTree(t, neighbours, tree(t, dir))
+	if m := matching(t, filepath.Join(dir, ".winterflow.sqlite-3.tmp")); len(m) > 0 {
+		t.Errorf("left: %v", m)
 	}
 	ok(t, Remove(path))
 	ok(t, Remove(filepath.Join(dir, "gone", "x.sqlite")))
@@ -373,5 +383,86 @@ func TestDecidedRestoreIsFinished(t *testing.T) {
 				t.Errorf("set aside: %v, not whole", m)
 			}
 		})
+	}
+}
+
+// Nothing anybody can sign in with, or finish a sign-in with, comes back.
+func TestRestoredCopyHasNoCredentials(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "winterflow.sqlite")
+	makeDB(t, path+".copy-1", false, func(c *sql.DB) {
+		seed(t, c, "local", "x") // with a session
+		for _, q := range []string{
+			`INSERT INTO oauth_clients (id, name, redirect_uris) VALUES ('c', 'c', '[]')`,
+			`INSERT INTO oauth_codes (code_hash, client_id, user_id, redirect_uri, code_challenge, resource, expires_at) VALUES ('h', 'c', 'u', '', '', '', '2099-01-01')`,
+			`INSERT INTO oauth_grants (id, user_id, client_id, refresh_token_hash, expires_at) VALUES ('g', 'u', 'c', 'h', '2099-01-01')`,
+			`INSERT INTO oauth_refresh_tokens_spent (token_hash, grant_id) VALUES ('h0', 'g')`,
+			`INSERT INTO oauth_login_states (state_hash, provider, nonce, intent, expires_at) VALUES ('h', 'google', '', 'login', '2099-01-01')`,
+			`INSERT INTO cloudflare_oauth_flows (state_hash, flow_hash, org_id, user_id, verifier, expires_at) VALUES ('h', 'h', 'o', 'u', '', '2099-01-01')`,
+			`INSERT INTO cloudflare_grants (grant_id, org_id, user_id, access_encrypted, refresh_encrypted, expires_at, created_at) VALUES ('g', 'o', 'u', '', '', '2099-01-01', '2027-01-01')`,
+			`INSERT INTO hub_join_tokens (token_hash, expires_at) VALUES ('h', '2099-01-01')`,
+			`INSERT INTO agent_enrollments (enrollment_id, poll_secret_hash, csr, hostname, code, codes_issued, state) VALUES ('e', 'h', '', '', '123456', 1, 'pending')`,
+			`INSERT INTO server_registrations (server_id, certificate_id, hostname, code, expires_at, certificate, certificate_expires_at) VALUES ('s2', 'c', '', '123456', '2099-01-01', '', '2099-01-01')`,
+			`INSERT INTO secret_requests (id, org_id, server_id, created_by, names, notes, message, token_hash, status, expires_at) VALUES ('r', 'o', '` + serverID + `', 'u', '[]', '{}', '', 'h', 'pending', '2099-01-01')`,
+			`INSERT INTO user_credentials (user_id, email, password_hash) VALUES ('u', 'a@example.com', 'h')`,
+		} {
+			exec(t, c, q)
+		}
+	})
+	// connected and standalone alike: without a clean of the caller's
+	_, err := Restore(context.Background(), path, nil, nil)
+	ok(t, err)
+	c, done, err := sqlite.OpenReadOnly(context.Background(), sqlite.Scheme+path)
+	ok(t, err)
+	defer done()
+	for _, table := range credentialTables {
+		if has, err := hasTable(context.Background(), c, table); err != nil || !has {
+			if table != "user_tokens" {
+				t.Errorf("no table %s: %v", table, err)
+			}
+			continue
+		}
+		if n := query(t, c, `SELECT count(*) FROM `+table); n != 0 {
+			t.Errorf("%d rows in %s", n, table)
+		}
+	}
+	for _, table := range []string{"cloudflare_grants", "oauth_clients", "user_credentials", "users", "metric_samples"} {
+		if query(t, c, `SELECT count(*) FROM `+table) == 0 {
+			t.Errorf("%s was emptied", table)
+		}
+	}
+}
+
+// A new table with something like a credential has to be decided about.
+func TestEveryCredentialTableIsKnown(t *testing.T) {
+	kept := map[string]string{
+		"user_credentials":       "the passwords: accept shows whose they are",
+		"oauth_clients":          "a client alone signs nobody in",
+		"template_instances":     "request_hash is a request's",
+		"cloudflare_connections": "the publishing connection",
+		"cloudflare_tunnels":     "config_hash is a configuration's",
+		"cloudflare_grants":      "the publishing connection",
+		"app_domains":            "code is an HTTP status",
+	}
+	path := filepath.Join(t.TempDir(), "x.sqlite")
+	makeDB(t, path, false, nil)
+	c, done, err := sqlite.OpenReadOnly(context.Background(), sqlite.Scheme+path)
+	ok(t, err)
+	defer done()
+	rows, err := c.Query(`SELECT DISTINCT m.name FROM sqlite_master m, pragma_table_info(m.name) p WHERE m.type = 'table'
+		AND (p.name LIKE '%hash' OR p.name = 'code' OR p.name LIKE '%verifier' OR p.name LIKE '%token%' OR p.name LIKE '%password%')`)
+	ok(t, err)
+	defer rows.Close()
+	seen := 0
+	for rows.Next() {
+		var table string
+		ok(t, rows.Scan(&table))
+		seen++
+		if !slices.Contains(credentialTables, table) && kept[table] == "" {
+			t.Errorf("%s: should a restored copy keep it? Add it to credentialTables or to this test.", table)
+		}
+	}
+	ok(t, rows.Err())
+	if seen < 12 {
+		t.Errorf("only %d tables were looked at", seen)
 	}
 }

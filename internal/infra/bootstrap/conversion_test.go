@@ -254,6 +254,44 @@ func TestOldFileSetsNoPassword(t *testing.T) {
 	}
 }
 
+// Without its data folder the server reads as connected, and DATABASE_URL may
+// name the converted database on another disk.
+func TestConnectedStartLeavesTheOwnersDatabase(t *testing.T) {
+	in, path := testConsole(t, "srv-1")
+	t.Setenv("DATABASE_URL", "sqlite://"+path)
+	d, _, err := openConsoleDB(t.Context(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	convert(t, d.Conn, conversion("srv-1", nil))
+	want := dump(t, d.Conn)
+	d.Close()
+
+	if d, _, err := openConsoleDB(t.Context(), in); err == nil {
+		sameRows(t, "opened by a connected server", dump(t, d.Conn), want)
+		d.Close()
+		t.Fatal("it was opened")
+	} else if !strings.Contains(err.Error(), "disconnected.json") {
+		t.Errorf("the reason: %v", err)
+	}
+	conn, err := localdb.Open(t.Context(), path, localdb.Options{Log: dbtest.Log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameRows(t, "refused", dump(t, conn), want)
+	if err := conn.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Connected again it has another id, and its history goes on.
+	in.ServerID = "srv-2"
+	d, _, err = openConsoleDB(t.Context(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+}
+
 // Another disconnect, after the server was connected again, does count.
 func TestConversionAfterConnectingAgain(t *testing.T) {
 	conn, _, _ := openConnected(t, "srv-1")

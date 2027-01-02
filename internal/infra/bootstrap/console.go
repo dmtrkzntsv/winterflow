@@ -22,6 +22,7 @@ import (
 	serverrepo "winterflow/internal/infra/db/repository/server"
 	userrepo "winterflow/internal/infra/db/repository/user"
 	"winterflow/internal/infra/recoverykeys"
+	"winterflow/internal/infra/serverstate"
 	"winterflow/internal/infra/transport/bus"
 	"winterflow/pkg/cert"
 	"winterflow/pkg/config"
@@ -150,6 +151,13 @@ func openConsoleDB(ctx context.Context, in ConsoleInput) (_ *Database, userID st
 			_ = conn.Shutdown()
 		}
 	}()
+	// The server left the cloud, which only its data folder says.
+	if owned, err := converted(ctx, conn, in.ServerID, in.Log); err != nil {
+		return nil, "", fmt.Errorf("prepare the database: %w", err)
+	} else if owned {
+		data := in.Cfg.GetAgentDataDir()
+		return nil, "", fmt.Errorf("%s belongs to this server as a standalone: it was disconnected from Winterflow cloud. But %s, which says so, is not there, so the server started as a connected one. The database was left as it is. Check that the disk with %s is mounted, then restart Winterflow.", path, filepath.Join(data, serverstate.DisconnectedFile), data)
+	}
 	if userID, err = prepareConsoleDB(ctx, conn, in); err != nil {
 		return nil, "", fmt.Errorf("prepare the database: %w", err)
 	}

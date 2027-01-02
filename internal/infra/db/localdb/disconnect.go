@@ -68,6 +68,25 @@ func Converted(ctx context.Context, path, id string) (bool, error) {
 	return false, nil
 }
 
+// Gone reports whether nothing is left of the database at path, which was there
+// once: neither the file, nor a copy or one that is being replaced, which Open
+// goes on from.
+func Gone(path string) (bool, error) {
+	path, err := resolve(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, nil // what a link leads to
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, file := range []string{path, copyName(path, 1), copyName(path, 2), path + automatic.ready, path + byHand.ready, moving(path)} {
+		if has, err := exists(file); err != nil || has {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
 // KeepCopies removes the copies of the database at path but for the n newest.
 func KeepCopies(path string, n int) error {
 	path, err := resolve(path)

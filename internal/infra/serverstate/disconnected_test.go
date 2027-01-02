@@ -161,3 +161,73 @@ func TestUnreadableDisconnected(t *testing.T) {
 		}
 	}
 }
+
+// That there was a database is known until the end.
+func TestHadDatabaseIsKept(t *testing.T) {
+	dir, d := t.TempDir(), testDisconnected()
+	d.HadDatabase = true
+	if err := Commit(dir, d, dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []func(string) error{func(string) error { return nil }, MarkConverted} {
+		if err := step(dir); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := ReadDisconnected(dir); err != nil || !got.HadDatabase {
+			t.Errorf("read %+v, %v", got, err)
+		}
+	}
+	// A file without it says nothing.
+	if got, err := ReadDisconnected(commitTest(t)); err != nil || got.HadDatabase {
+		t.Errorf("without it: %+v, %v", got, err)
+	}
+}
+
+// A commit that was cut leaves the hash on a server that is still connected.
+func TestForgetCutCommit(t *testing.T) {
+	dir := t.TempDir()
+	cut := filepath.Join(dir, ".disconnected-123.tmp")
+	others := []string{".disconnected-.tmp", ".disconnected-1x.tmp", ".disconnected-1.tmp.old", "disconnected-1.tmp", DisconnectedFile, GivenUpFile}
+	for _, name := range append([]string{filepath.Base(cut)}, others...) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	folder := filepath.Join(dir, ".disconnected-7.tmp")
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// It is another command's while that runs.
+	release, err := ChangeLock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ForgetCutCommit(dir); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(cut); err != nil {
+		t.Errorf("a file that is being written was removed: %v", err)
+	}
+	release()
+	for range 2 {
+		if err := ForgetCutCommit(dir); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := os.Stat(cut); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("it is still there: %v", err)
+	}
+	for _, name := range append(others, filepath.Base(folder)) {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("another file was removed: %v", err)
+		}
+	}
+	// With nothing to remove it makes no lock file either.
+	empty := t.TempDir()
+	if err := ForgetCutCommit(empty); err != nil {
+		t.Error(err)
+	}
+	if left, _ := os.ReadDir(empty); len(left) != 0 {
+		t.Errorf("made %v", left)
+	}
+}

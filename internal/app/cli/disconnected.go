@@ -9,8 +9,11 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime/debug"
+	"strconv"
+	"syscall"
 	"time"
 
 	"winterflow/internal/infra/bootstrap"
@@ -73,7 +76,7 @@ func runDisconnected(ctx context.Context, cfg *config.ServerConfig, lock func() 
 	code := 0
 	c := &conversion{cfg: cfg, log: log, retry: consoleRetry, retryMax: consoleRetryMax}
 	ui.before = func(ctx context.Context) bool {
-		switch c.run(ctx, ui.take, ui.fail) {
+		switch c.run(ctx, ui.take, ui.refused) {
 		case converted:
 			return true
 		case givenUp:
@@ -141,6 +144,9 @@ const (
 // failure. A variable for the tests.
 var stepDone = func(step int) error { return nil }
 
+// disconnectID is a variable for the tests.
+var disconnectID = localdb.DisconnectID
+
 // stepError is a failure with its step, 0 for what comes before them.
 type stepError struct {
 	step int
@@ -152,7 +158,7 @@ func (e *stepError) Unwrap() error { return e.err }
 
 // run goes through the steps until they are done, ctx is, or the server has to
 // stay connected. take makes sure that nobody else runs this server, and failed
-// is told why it takes longer.
+// is told why it takes longer, and logs it when it changes.
 func (c *conversion) run(ctx context.Context, take func() error, failed func(why string)) outcome {
 	var said string
 	var logged time.Time
@@ -168,6 +174,8 @@ func (c *conversion) run(ctx context.Context, take func() error, failed func(why
 		var at *stepError
 		switch errors.As(err, &at); {
 		case at == nil || at.step == 0:
+		case errors.As(err, new(databaseGone)):
+			inRow = 0 // for its disk, however long
 		case at.step <= stepConvert:
 			inRow++
 		default:
@@ -175,7 +183,7 @@ func (c *conversion) run(ctx context.Context, take func() error, failed func(why
 		}
 		reason := sentence(err.Error())
 		if inRow >= giveUpAfter && c.mayGiveUp(ctx) {
-			gerr := serverstate.GiveUp(c.cfg.GetAgentDataDir(), reason)
+			gerr := c.giveUp(reason)
 			if gerr == nil {
 				c.log.Error("This server can't be made a standalone, so it stays connected to Winterflow cloud: " + reason + " It starts again as before.")
 				return givenUp
@@ -183,10 +191,14 @@ func (c *conversion) run(ctx context.Context, take func() error, failed func(why
 			reason += " It can't be connected again either: " + sentence(gerr.Error())
 		}
 		why := "This server was disconnected from Winterflow cloud and isn't a standalone yet, so there is no web UI: " + reason
+		why += " The apps, their ingress, backups and source updates go on. It is tried again by itself."
 		failed(why)
-		if why != said || time.Since(logged) >= refusalEvery {
-			c.log.Error(why + " The apps, their ingress, backups and source updates go on. It is tried again by itself.")
+		if why != said {
 			said, logged = why, time.Now()
+		} else if time.Since(logged) >= refusalEvery {
+			// Without the cloud only the log says it.
+			c.log.Error(why)
+			logged = time.Now()
 		}
 		select {
 		case <-ctx.Done():
@@ -199,18 +211,93 @@ func (c *conversion) run(ctx context.Context, take func() error, failed func(why
 // mayGiveUp reports whether the server can still be the connected one it was:
 // its database was not converted, which has to be certain, and the cloud was
 // never told.
-func (c *conversion) mayGiveUp(ctx context.Context) bool {
+func (c *conversion) mayGiveUp(ctx context.Context) (may bool) {
+	defer func() {
+		if p := recover(); p != nil {
+			c.bug(p)
+			may = false
+		}
+	}()
 	d, err := serverstate.ReadDisconnected(c.cfg.GetAgentDataDir())
 	if err != nil || d == nil || d.Converted || d.Finished {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(ctx, convertAtMost)
 	defer cancel()
-	id, err := localdb.DisconnectID(ctx, c.cfg.DatabasePath())
+	id, err := disconnectID(ctx, c.cfg.DatabasePath())
 	if errors.Is(err, fs.ErrNotExist) {
-		return true // none could be made
+		return !c.hadDatabase(d) // or none could be made
 	}
 	return err == nil && id != d.ID
+}
+
+// giveUp makes the server the connected one it was.
+func (c *conversion) giveUp(reason string) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = c.bug(p)
+		}
+	}()
+	return serverstate.GiveUp(c.cfg.GetAgentDataDir(), reason)
+}
+
+// bug logs a panic and answers what people are told.
+func (c *conversion) bug(p any) error {
+	c.log.Error("making this server a standalone panicked", "panic", p, "stack", string(debug.Stack()))
+	return errors.New("There is an error in Winterflow. The log has the details.")
+}
+
+// hadDatabase reports whether the server had a database when it was
+// disconnected, or got one since: the mark and Converted are written after that.
+func (c *conversion) hadDatabase(d *serverstate.Disconnected) bool {
+	if d.HadDatabase || d.Converted {
+		return true
+	}
+	mark, err := serverstate.ReadMark(c.certDir())
+	return err != nil || mark != nil && mark.State == serverstate.Owned
+}
+
+// databaseGone: the server's database is not where it was. The text names how to
+// go on.
+type databaseGone string
+
+func (e databaseGone) Error() string { return string(e) }
+
+// waitForDatabase refuses to go on without a database the server had. Its disk
+// may not be there: a new one in its place would get the owner, and nobody could
+// sign in to the real one any more. An empty file there is the user's word that
+// it is gone.
+func (c *conversion) waitForDatabase(d *serverstate.Disconnected) error {
+	path := c.cfg.DatabasePath()
+	gone, err := localdb.Gone(path)
+	if err != nil || !gone || !c.hadDatabase(d) {
+		return err
+	}
+	return databaseGone(fmt.Sprintf("The database %s is missing, and this server had one. If it is on another disk, mount it. If it is gone for good, make an empty file in its place, and the server starts without its history: %s", path, emptyFileCommand(path)))
+}
+
+// emptyFileCommand makes an empty file at path that the user this runs as can
+// write, in a folder it can write too.
+func emptyFileCommand(path string) string {
+	as, dir := "", filepath.Dir(path)
+	if uid := os.Geteuid(); uid != 0 {
+		name := fmt.Sprintf("#%d", uid)
+		if u, err := user.LookupId(strconv.Itoa(uid)); err == nil {
+			name = u.Username
+		}
+		as = shellWord(name)
+	}
+	command := "sudo touch " + shellWord(path)
+	if as != "" {
+		command = "sudo -u " + as + " touch " + shellWord(path)
+	}
+	if syscall.Access(dir, 2) == nil { // W_OK
+		return command
+	}
+	if as == "" {
+		return "sudo mkdir -p " + shellWord(dir) + " && " + command
+	}
+	return "sudo install -d -o " + as + " " + shellWord(dir) + " && " + command
 }
 
 // try goes through the steps once.
@@ -218,8 +305,7 @@ func (c *conversion) try(ctx context.Context, take func() error) (err error) {
 	step := 0
 	defer func() {
 		if p := recover(); p != nil {
-			c.log.Error("making this server a standalone panicked", "panic", p, "stack", string(debug.Stack()))
-			err = errors.New("There is an error in Winterflow. The log has the details.")
+			err = c.bug(p)
 		}
 		if err != nil {
 			err = &stepError{step, err}
@@ -251,6 +337,9 @@ func (c *conversion) try(ctx context.Context, take func() error) (err error) {
 		do   func() error
 	}{
 		{stepOpen, func() (err error) {
+			if err := c.waitForDatabase(d); err != nil {
+				return err
+			}
 			db, err = bootstrap.OpenToConvert(ctx, c.cfg, d.ServerID, d.ID, c.log)
 			return err
 		}},

@@ -1164,6 +1164,22 @@ STUB
     seed; sed -i '/^HUB_HOST/d' "$etc/agent.env"; BEFORE="$(tree)"; move; refused "no hub known" "rerun this installer with --reenroll"
     move --reenroll; DATA="$(data_sum)"; moved "no hub known: --reenroll moves and connects it"
 
+    # A disconnected server whose data disk isn't mounted reads as a connected
+    # one. Only the mark of its database, beside the certificate, is there.
+    for n in winterflow winterflow-agent; do
+        for o in "" --reenroll --dry-run; do
+            left_server "$n" CLOUD_CONNECTED=true; zap "$rl/disconnected.json"; echo '{"server_id":"srv-1","state":"owned"}' > "$lib/certs/database.mark"; BEFORE="$(tree)"
+            # shellcheck disable=SC2086
+            wf --binary "$mv_tmp/left-" $o
+            refused "disconnected $n without its data ${o:-}" "Check that the disk with"
+            assert_contains "disconnected $n without its data ${o:-}: the way out" "$M_OUT" "remove $lib/certs/database.mark and rerun with --reenroll"
+        done
+    done
+    left_server winterflow CLOUD_CONNECTED=true; echo '{"server_id":"srv-1","state":"owned"}' > "$lib/certs/database.mark"; BEFORE="$(tree)"; wf --binary "$mv_tmp/left-"
+    updated "disconnected server with its data and the mark" winterflow "$mv_tmp/left-"
+    # An enrolled server has none, or one of a registration that never ended.
+    seed; echo '{"server_id":"srv-1","state":"claiming"}' > "$lib/certs/database.mark"; DATA="$(data_sum)"; move; moved "connected server, a mark without an owner"
+
     # --uninstall and --purge, from either name.
     for from in old new; do
         seed; [ "$from" = old ] || move
@@ -1175,6 +1191,27 @@ STUB
         wf --purge
         [ "$M_STATUS" = 0 ] && [ "$(state)" = "enabled: active: " ] && [ -z "$(tree)" ] && [ ! -d "$lib" ] && pass "--purge of the $from name: nothing left" || fail "--purge of the $from name: nothing left" "$M_STATUS $(state) $(tree)"
     done
+    # Beside a standalone that has its own data folder and database, nothing of a
+    # server that was disconnected stays.
+    for db in sqlite:///var/lib/other/w.sqlite sqlite://data/winterflow.sqlite postgres://u@h/d; do
+        left_server winterflow-agent
+        printf 'ENCRYPTION_KEY=x\nAGENT_DATA_DIR=%s/data\nHUB_CERT_DIR=%s/data/hub-certs\nDATABASE_URL=%s\n' "$lib" "$lib" "$db" > "$etc/winterflow.env"
+        mkdir -p "$lib/data"
+        for f in disconnected.failed .disconnected-12.tmp encryption.key winterflow.sqlite winterflow.sqlite-wal winterflow.sqlite.copy-1 .winterflow.sqlite-3 winterflow.env.mine data/encryption.key data/disconnected.json data/winterflow.sqlite; do echo x > "$lib/$f"; done
+        wf --purge
+        check "--purge of a disconnected server beside a standalone ($db)" "$M_STATUS $(cd "$lib" && ls -dA ./* .[!.]* data/* 2>/dev/null | LC_ALL=C sort | tr '\n' ' ')" \
+            "0 ./apps-data ./data ./winterflow.env.mine data/disconnected.json data/encryption.key data/winterflow.sqlite "
+        assert_contains "--purge of a disconnected server ($db): the account goes" "$M_OUT" "The owner's account"
+    done
+    # A database on another disk is named, and stays.
+    for beside in no yes; do
+        left_server winterflow-agent "DATABASE_URL=sqlite://$R/mnt/w.sqlite"; mkdir -p "$R/mnt"; echo x > "$R/mnt/w.sqlite"
+        [ "$beside" = no ] || printf 'ENCRYPTION_KEY=x\nAGENT_DATA_DIR=%s/data\n' "$lib" > "$etc/winterflow.env"
+        wf --purge
+        [ "$M_STATUS" = 0 ] && [ -f "$R/mnt/w.sqlite" ] && pass "--purge, database elsewhere (beside: $beside): kept" || fail "--purge, database elsewhere (beside: $beside): kept" "$M_STATUS $M_OUT"
+        assert_contains "--purge, database elsewhere (beside: $beside): says so" "$M_OUT" "$R/mnt/w.sqlite"
+    done
+
     # A standalone beside it keeps its own.
     seed; printf 'ENCRYPTION_KEY=x\nAGENT_DATA_DIR=%s/data\nHUB_CERT_DIR=%s/data/hub-certs\n' "$lib" "$lib" > "$etc/winterflow.env"; new_unit; echo standalone > "$prog/winterflow"; : > "$sd/enabled/winterflow"
     mkdir -p "$lib/data"; for f in recovery-keys.json recovery-keys.lock console.sqlite console.sqlite-shm hub.json winterflow.sqlite data/mine; do echo x > "$lib/$f"; done

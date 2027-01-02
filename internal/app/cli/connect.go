@@ -329,6 +329,11 @@ func (s *settings) prepare(cmd *enroll.Command, stderr io.Writer) (release func(
 	if err != nil {
 		return release, unchecked(err)
 	}
+	if cmd.Connected {
+		if err := checkNotAway(cmd.DataDir, cmd.CertDir); err != nil {
+			return release, err
+		}
+	}
 	if s.env[databaseName] == "" {
 		if err := s.findDatabase(cmd.Connected, here, elsewhere); err != nil {
 			return release, err
@@ -440,6 +445,21 @@ func checkNotLeft(dataDir string) error {
 		return errInUse
 	}
 	return nil
+}
+
+// checkNotAway refuses a server that reads as connected although its certificate
+// folder says that its database has an owner: it left Winterflow cloud, and the
+// disk with its data, which says so, isn't there.
+func checkNotAway(dataDir, certDir string) error {
+	mark, err := serverstate.ReadMark(cmp.Or(certDir, "."))
+	if err != nil {
+		return fmt.Errorf("Whether this server was disconnected from Winterflow cloud can't be checked: %w.%s", err, sudoHint(err))
+	}
+	if mark == nil || mark.State != serverstate.Owned {
+		return nil
+	}
+	path := filepath.Join(certDir, serverstate.MarkFile)
+	return fmt.Errorf("This server was disconnected from Winterflow cloud and has an owner (%s), but %s is not there. Nothing was changed. Check that the disk with %s is mounted. If that disk is gone for good, remove %s and run this again.", path, filepath.Join(dataDir, serverstate.DisconnectedFile), dataDir, path)
 }
 
 // findDatabase is for settings without DATABASE_URL, which here and elsewhere,

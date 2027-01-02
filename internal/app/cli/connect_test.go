@@ -543,6 +543,30 @@ func TestConnectAgain(t *testing.T) {
 	}
 }
 
+// Without the disk with its data, a server that was disconnected reads as
+// connected. Connecting it would put a cloud's certificate beside a standalone.
+func TestConnectAsksForTheDataDisk(t *testing.T) {
+	cleanEnv(t)
+	t.Chdir(t.TempDir())
+	dir := t.TempDir()
+	write(t, systemEnvFile, serverSettings(dir)+"CLOUD_CONNECTED=true\n")
+	if _, _, err := cert.EnsureAgentIdentity(dir+"/certs", "srv-own"); err != nil {
+		t.Fatal(err)
+	}
+	mark(t, dir, serverstate.Owned)
+	code, stderr := connecting(t, Winterflow, "--reenroll")
+	if id, _ := cert.AgentIdentityID(dir + "/certs"); code != 1 || id != "srv-own" || !strings.Contains(stderr, "Check that the disk with "+dir+"/data is mounted.") {
+		t.Errorf("exit code %d, server %q: %s", code, id, stderr)
+	}
+	// As the message says for a disk that never comes back.
+	if err := os.Remove(filepath.Join(dir, "certs", serverstate.MarkFile)); err != nil {
+		t.Fatal(err)
+	}
+	if code, stderr := connecting(t, Winterflow, "--reenroll"); code != 0 {
+		t.Errorf("without the mark: exit code %d: %s", code, stderr)
+	}
+}
+
 // What says the same as the file is no other server.
 func TestConnectSameServer(t *testing.T) {
 	cleanEnv(t)

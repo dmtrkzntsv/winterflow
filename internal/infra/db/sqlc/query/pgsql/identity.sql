@@ -22,8 +22,8 @@ FROM servers AS old WHERE old.server_id = sqlc.arg(from_id);
 
 -- name: CopyOrganizationRow :exec
 -- Every column of organizations but the id.
-INSERT INTO organizations (organization_id, name, created_at, icon, color, alert_defaults_seeded)
-SELECT sqlc.arg(to_id)::uuid, old.name, old.created_at, old.icon, old.color, old.alert_defaults_seeded
+INSERT INTO organizations (organization_id, name, created_at, icon, color, alert_defaults_seeded, alerts_revision)
+SELECT sqlc.arg(to_id)::uuid, old.name, old.created_at, old.icon, old.color, old.alert_defaults_seeded, old.alerts_revision
 FROM organizations AS old WHERE old.organization_id = sqlc.arg(from_id);
 
 -- name: RekeyAppsServer :exec

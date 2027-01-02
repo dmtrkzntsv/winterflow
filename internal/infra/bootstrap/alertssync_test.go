@@ -1,0 +1,361 @@
+package bootstrap
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+	"math"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"winterflow/internal/domain/alert"
+	"winterflow/internal/domain/command"
+	"winterflow/internal/domain/port"
+	"winterflow/internal/domain/service/status"
+	"winterflow/internal/infra/db"
+	"winterflow/internal/infra/db/dbtest"
+	alertrepo "winterflow/internal/infra/db/repository/alert"
+	serverrepo "winterflow/internal/infra/db/repository/server"
+	"winterflow/internal/infra/transport/bus"
+	"winterflow/pkg/util"
+)
+
+var (
+	alertsOrg, alertsOrg2             = dbtest.ID(1), dbtest.ID(2)
+	alertsSrv, alertsOld, alertsOther = dbtest.ID(11), dbtest.ID(12), dbtest.ID(13) // alertsOld's agent has no alerts_sync
+	alertsForeign                     = dbtest.ID(14)                               // of alertsOrg2
+)
+
+type alertsEnv struct {
+	s    *alertsSync
+	repo *alertrepo.Repo
+	// rules is the repository the routes write through.
+	rules   port.AlertRepository
+	servers *serverrepo.Repo
+	disp    *varsDispatcher
+	db      *db.DB
+}
+
+func newAlertsEnv(t *testing.T) *alertsEnv {
+	t.Helper()
+	d := dbtest.Open(t)
+	dbtest.SeedServer(t, d, alertsOrg, alertsSrv)
+	dbtest.SeedServer(t, d, alertsOrg2, alertsForeign)
+	for _, id := range []string{alertsOld, alertsOther} {
+		dbtest.Exec(t, d, `INSERT INTO servers (server_id, organization_id, name, created_at) VALUES (?, ?, 'box', '2027-01-01 12:00:00')`, id, alertsOrg)
+	}
+	repo, err := alertrepo.New(d.Tx, d.Driver, dbtest.Log, util.GenerateID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	servers, err := serverrepo.New(d.Tx, d.Driver, dbtest.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &alertsEnv{repo: repo, servers: servers, disp: &varsDispatcher{}, db: d}
+	for _, id := range []string{alertsSrv, alertsOther, alertsForeign} {
+		e.features(t, id, map[string]bool{command.FeatureAlertsSync: true})
+	}
+	e.features(t, alertsOld, map[string]bool{command.FeatureExec: true})
+	e.s = newAlertsSync(context.Background(), e.disp, repo, servers.ServerHasFeature, dbtest.Log)
+	e.s.retryDelay = time.Hour
+	e.rules = syncedAlerts{AlertRepository: repo, sync: e.s}
+	return e
+}
+
+func (e *alertsEnv) features(t *testing.T, serverID string, f map[string]bool) {
+	t.Helper()
+	if _, err := e.servers.SaveCapabilities(dbtest.Ctx(t), serverID, nil, f); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (e *alertsEnv) rule(t *testing.T, r alert.Rule) alert.Rule {
+	t.Helper()
+	r.OrgID, r.Enabled, r.DurationMinutes = alertsOrg, true, 5
+	r, err := e.rules.CreateRule(dbtest.Ctx(t), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// sent are the snapshots sent since the last call, by server.
+func (e *alertsEnv) sent(t *testing.T) map[string]command.AlertsSyncRequest {
+	t.Helper()
+	e.disp.mu.Lock()
+	defer e.disp.mu.Unlock()
+	out := map[string]command.AlertsSyncRequest{}
+	for _, in := range e.disp.sent {
+		req, ok := in.Payload.(command.AlertsSyncRequest)
+		if !ok || in.Type != command.TypeAlertsSync || in.UserID != "" || req.ServerID != in.AgentID {
+			t.Fatalf("sent %+v", in)
+		}
+		if _, twice := out[in.AgentID]; twice {
+			t.Fatalf("%s was sent two snapshots", in.AgentID)
+		}
+		if err := req.Validate(); err != nil {
+			t.Fatalf("the agent refuses it: %v", err)
+		}
+		out[in.AgentID] = req
+	}
+	e.disp.sent = nil
+	return out
+}
+
+// forget drops what was sent so far.
+func (e *alertsEnv) forget() {
+	e.disp.mu.Lock()
+	defer e.disp.mu.Unlock()
+	e.disp.sent = nil
+}
+
+func (e *alertsEnv) wantSent(t *testing.T, what string, servers ...string) map[string]command.AlertsSyncRequest {
+	t.Helper()
+	got := e.sent(t)
+	slices.Sort(servers)
+	if ids := slices.Sorted(maps.Keys(got)); !slices.Equal(ids, servers) {
+		t.Fatalf("%s: sent to %v, want %v", what, ids, servers)
+	}
+	return got
+}
+
+func (e *alertsEnv) revision(t *testing.T) int64 {
+	t.Helper()
+	_, rev, err := e.repo.AlertsRevision(dbtest.Ctx(t), alertsSrv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rev
+}
+
+// The encoded payload of an organization with channels has neither their names
+// nor addresses, nor their ids, nor anything that says that there are any. What
+// a rule and an override hold is listed here: a new field is a decision.
+func TestAlertsSyncHoldsNoChannel(t *testing.T) {
+	e := newAlertsEnv(t)
+	ctx := dbtest.Ctx(t)
+	ch, err := e.repo.CreateChannel(ctx, alert.Channel{OrgID: alertsOrg, Name: "Night pager", Service: "telegram",
+		Fields: map[string]string{"chat": "chat-4711"}, URLEncrypted: "sealed-address", IsDefault: true, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := e.rule(t, alert.Rule{TargetKind: alert.TargetServer, Metric: alert.MetricCPU, Threshold: 90, ChannelIDs: []string{ch.ID}})
+	onlyRouted := e.rule(t, alert.Rule{TargetKind: alert.TargetServer, Metric: alert.MetricMemory, Threshold: 90})
+	threshold := 70.0
+	for _, o := range []alert.Override{
+		{RuleID: r.ID, ServerID: alertsSrv, Threshold: &threshold, ChannelIDs: []string{ch.ID}},
+		{RuleID: onlyRouted.ID, ServerID: alertsSrv, ChannelIDs: []string{ch.ID}}, // changes nothing but the channels
+	} {
+		if err := e.repo.SaveOverride(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.forget()
+	e.s.online(alertsSrv)
+	snap := e.wantSent(t, "online", alertsSrv)[alertsSrv]
+	if len(snap.Rules) != 2 || len(snap.Overrides) != 1 || *snap.Overrides[0].Threshold != threshold {
+		t.Fatalf("snapshot = %+v", snap)
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"channel", "Night pager", "telegram", "chat-4711", "sealed-address", ch.ID, alertsOrg} {
+		if strings.Contains(string(raw), secret) {
+			t.Errorf("the payload names %q: %s", secret, raw)
+		}
+	}
+	var fields struct{ Rules, Overrides []map[string]any }
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		of   map[string]any
+		want []string
+	}{
+		{fields.Rules[0], []string{"created_at", "duration_minutes", "enabled", "id", "metric", "target_kind", "threshold"}},
+		{fields.Overrides[0], []string{"app_id", "disabled", "duration_minutes", "rule_id", "threshold"}},
+	} {
+		if got := slices.Sorted(maps.Keys(c.of)); !slices.Equal(got, c.want) {
+			t.Errorf("fields %v, want %v", got, c.want)
+		}
+	}
+}
+
+// A server learns the organization's rules and its own overrides, not which
+// other servers and apps there are.
+func TestOnlyThisServersOverrides(t *testing.T) {
+	e := newAlertsEnv(t)
+	app, otherApp := dbtest.ID(21), dbtest.ID(22)
+	srvRule := e.rule(t, alert.Rule{TargetKind: alert.TargetServer, Metric: alert.MetricCPU, Threshold: 90})
+	appRule := e.rule(t, alert.Rule{TargetKind: alert.TargetApp, Metric: alert.MetricMemory, Threshold: 1 << 30})
+	minutes := 9
+	for _, o := range []alert.Override{
+		{RuleID: srvRule.ID, ServerID: alertsSrv, Disabled: true},
+		{RuleID: appRule.ID, ServerID: alertsSrv, AppID: app, DurationMinutes: &minutes},
+		{RuleID: srvRule.ID, ServerID: alertsOther, Disabled: true},
+		{RuleID: appRule.ID, ServerID: alertsOther, AppID: otherApp, Disabled: true},
+	} {
+		if err := e.repo.SaveOverride(dbtest.Ctx(t), o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.forget()
+	e.s.online(alertsSrv)
+	snap := e.wantSent(t, "online", alertsSrv)[alertsSrv]
+	if snap.Revision != e.revision(t) || len(snap.Rules) != 2 {
+		t.Fatalf("snapshot = %+v", snap)
+	}
+	byRule := map[string]command.AlertOverrideCopy{}
+	for _, o := range snap.Overrides {
+		byRule[o.RuleID] = o
+	}
+	if len(snap.Overrides) != 2 || !byRule[srvRule.ID].Disabled || byRule[srvRule.ID].AppID != "" ||
+		byRule[appRule.ID].AppID != app || *byRule[appRule.ID].DurationMinutes != minutes {
+		t.Fatalf("overrides = %+v", snap.Overrides)
+	}
+	raw, _ := json.Marshal(snap)
+	for _, foreign := range []string{alertsOther, otherApp, alertsOld, alertsForeign} {
+		if strings.Contains(string(raw), foreign) {
+			t.Errorf("the payload names %s", foreign)
+		}
+	}
+}
+
+// cancelAfterSave ends the request's context once its override is saved.
+type cancelAfterSave struct {
+	*alertrepo.Repo
+	cancel func()
+}
+
+func (r cancelAfterSave) SaveOverride(ctx context.Context, o alert.Override) error {
+	defer r.cancel()
+	return r.Repo.SaveOverride(ctx, o)
+}
+
+func TestAlertsSyncAfterChangeOnlineAndDrift(t *testing.T) {
+	e := newAlertsEnv(t)
+	ctx := dbtest.Ctx(t)
+
+	// Every change goes to all servers of the organization that can take it.
+	r := e.rule(t, alert.Rule{TargetKind: alert.TargetServer, Metric: alert.MetricCPU, Threshold: 90})
+	o := alert.Override{RuleID: r.ID, ServerID: alertsOther, Disabled: true}
+	last := e.wantSent(t, "create", alertsSrv, alertsOther)[alertsSrv].Revision
+	for _, c := range []struct {
+		what string
+		do   func() error
+	}{
+		{"update", func() error { r.Threshold = 80; return e.rules.UpdateRule(ctx, r) }},
+		{"save override", func() error { return e.rules.SaveOverride(ctx, o) }},
+		{"delete override", func() error { return e.rules.DeleteOverride(ctx, o.Key()) }},
+		{"delete", func() error { return e.rules.DeleteRule(ctx, alertsOrg, r.ID) }},
+	} {
+		if err := c.do(); err != nil {
+			t.Fatalf("%s: %v", c.what, err)
+		}
+		got := e.wantSent(t, c.what, alertsSrv, alertsOther)
+		if rev := got[alertsSrv].Revision; rev <= last || got[alertsOther].Revision != rev {
+			t.Fatalf("%s: revision %d after %d", c.what, rev, last)
+		}
+		last = got[alertsSrv].Revision
+	}
+	// A browser that went away after the save doesn't keep the change back.
+	gone, leave := context.WithCancel(ctx)
+	r = e.rule(t, alert.Rule{TargetKind: alert.TargetServer, Metric: alert.MetricCPU, Threshold: 90})
+	e.forget()
+	o.RuleID = r.ID
+	if err := (syncedAlerts{AlertRepository: cancelAfterSave{e.repo, leave}, sync: e.s}).SaveOverride(gone, o); err != nil {
+		t.Fatal(err)
+	}
+	e.wantSent(t, "save of a browser that left", alertsSrv, alertsOther)
+	if err := e.rules.DeleteRule(ctx, alertsOrg, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.forget()
+
+	// One that failed is no change.
+	if err := e.rules.DeleteRule(ctx, alertsOrg, r.ID); err == nil {
+		t.Fatal("deleted twice")
+	}
+	e.wantSent(t, "failed delete")
+
+	// Coming online: again once the agent's stream is there.
+	e.s.online(alertsSrv)
+	e.disp.mu.Lock()
+	first := e.disp.sent[0]
+	e.disp.mu.Unlock()
+	e.wantSent(t, "online", alertsSrv)
+	first.OnResult(port.CommandResult{Error: bus.ErrAgentNotConnected})
+	e.s.heartbeat(alertsSrv)
+	e.wantSent(t, "heartbeat", alertsSrv)
+
+	// A report with another revision: once per revision.
+	now := e.revision(t)
+	e.s.revision(ctx, alertsSrv, now)
+	e.wantSent(t, "the same revision")
+	e.s.revision(ctx, alertsSrv, 0)
+	e.s.revision(ctx, alertsSrv, 0)
+	e.wantSent(t, "behind", alertsSrv)
+	e.s.revision(ctx, alertsSrv, now) // it has them, and loses them again
+	e.s.revision(ctx, alertsSrv, 0)
+	e.wantSent(t, "behind again", alertsSrv)
+
+	// A publish that failed is tried again with the next report.
+	e.s.revision(ctx, alertsSrv, now)
+	e.disp.setFail(true)
+	e.s.revision(ctx, alertsSrv, 0)
+	e.disp.setFail(false)
+	e.s.revision(ctx, alertsSrv, 0)
+	e.wantSent(t, "after a failed publish", alertsSrv)
+
+	// A server ahead of a restored database would ignore what it is sent.
+	e.s.revision(ctx, alertsSrv, now+10)
+	if got := e.wantSent(t, "ahead", alertsSrv)[alertsSrv].Revision; got != now+11 || e.revision(t) != got {
+		t.Fatalf("raised to %d, stored %d, want %d", got, e.revision(t), now+11)
+	}
+	// One number no database gave out must not use the revisions up.
+	e.s.revision(ctx, alertsSrv, math.MaxInt64-1)
+	e.wantSent(t, "an impossible revision")
+	if got := e.revision(t); got != now+11 {
+		t.Fatalf("revision = %d", got)
+	}
+	e.s.revision(ctx, dbtest.ID(99), 0)
+	e.wantSent(t, "unknown server")
+}
+
+// Rules that were there before the revision reach a server whose first sync was
+// lost: it reports 0, and no organization has that.
+func TestAlertsSyncOfUntouchedRules(t *testing.T) {
+	e := newAlertsEnv(t)
+	e.s.revision(dbtest.Ctx(t), alertsSrv, 0)
+	e.wantSent(t, "first report", alertsSrv)
+}
+
+func TestOldAgentGetsNone(t *testing.T) {
+	e := newAlertsEnv(t)
+	e.s.online(alertsOld)
+	e.s.heartbeat(alertsOld)
+	e.wantSent(t, "online")
+	e.rule(t, alert.Rule{TargetKind: alert.TargetServer, Metric: alert.MetricCPU, Threshold: 90})
+	e.wantSent(t, "change", alertsSrv, alertsOther)
+
+	// Its reports say nothing of a revision.
+	sink, _ := newTestSink(&recorder{}, nil)
+	sink.cache = status.NewCache(time.Minute)
+	sink.rules = e.s
+	report := func(payload string) {
+		sink.handle(dbtest.Ctx(t), bus.EventMessage{ServerID: alertsOld, Kind: bus.EventAppsStatus, Payload: []byte(payload)})
+	}
+	report(`{"apps":[],"vars_revision":1}`)
+	e.wantSent(t, "old report")
+	report(`{"apps":[],"alerts_revision":0}`) // updated since
+	e.wantSent(t, "report", alertsOld)
+
+	// A downgraded agent has the feature no more.
+	e.features(t, alertsSrv, map[string]bool{command.FeatureExec: true})
+	e.s.online(alertsSrv)
+	e.wantSent(t, "downgraded")
+}

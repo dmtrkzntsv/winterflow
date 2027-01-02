@@ -317,6 +317,30 @@ func seedAlertData(t *testing.T, d *db.DB, orgID, ruleID, serverID, appID string
 		VALUES (?, ?, ?, ?, ?, 'app', 'cpu', 'fired', 't', 'm', '2026-10-11 12:00:00')`, appID, orgID, ruleID, serverID, appID)
 }
 
+// The overrides that go with an app change what its organization's servers were
+// sent; an app without any changes nothing.
+func TestDeleteAppRaisesTheAlertsRevision(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	for _, id := range []string{appA, appB} {
+		if err := repo.SaveApp(ctx, model.App{ID: id, ServerID: srv1, Name: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedAlertData(t, d, org1, dbtest.ID(40), srv1, appA)
+	rev := func() string {
+		return dbtest.QueryString(t, d, `SELECT CAST(alerts_revision AS TEXT) FROM organizations WHERE organization_id = ?`, org1)
+	}
+	for _, step := range []struct{ app, want string }{{appB, "1"}, {appA, "2"}} {
+		if err := repo.DeleteApp(ctx, srv1, step.app); err != nil {
+			t.Fatal(err)
+		}
+		if got := rev(); got != step.want {
+			t.Fatalf("revision after deleting %s = %s, want %s", step.app, got, step.want)
+		}
+	}
+}
+
 func TestDeleteAppRemovesItsAlertData(t *testing.T) {
 	repo, d := newRepo(t)
 	ctx := dbtest.Ctx(t)

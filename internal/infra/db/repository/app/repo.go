@@ -55,7 +55,8 @@ type querier interface {
 	DeleteApp(ctx context.Context, db backend.DBTX, p scopeParams) error
 	RenameApp(ctx context.Context, db backend.DBTX, p renameParams) error
 	DeleteMetricSamplesByApp(ctx context.Context, db backend.DBTX, p scopeParams) error
-	DeleteAlertOverridesByApp(ctx context.Context, db backend.DBTX, p scopeParams) error
+	DeleteAlertOverridesByApp(ctx context.Context, db backend.DBTX, p scopeParams) (int64, error)
+	BumpServerAlertsRevision(ctx context.Context, db backend.DBTX, serverID string) error
 	DeleteAlertStatesByApp(ctx context.Context, db backend.DBTX, p scopeParams) error
 	DeleteAlertEventsByApp(ctx context.Context, db backend.DBTX, p scopeParams) error
 }
@@ -204,7 +205,6 @@ func (r *Repo) deleteApp(ctx context.Context, serverID, appID string) (held stri
 	p := scopeParams{ServerID: serverID, AppID: held}
 	for _, del := range []func(context.Context, backend.DBTX, scopeParams) error{
 		r.q.DeleteMetricSamplesByApp,
-		r.q.DeleteAlertOverridesByApp,
 		r.q.DeleteAlertStatesByApp,
 		r.q.DeleteAlertEventsByApp,
 	} {
@@ -212,7 +212,15 @@ func (r *Repo) deleteApp(ctx context.Context, serverID, appID string) (held stri
 			return "", err
 		}
 	}
-	return held, r.q.DeleteApp(ctx, q, p)
+	overrides, err := r.q.DeleteAlertOverridesByApp(ctx, q, p)
+	if err != nil {
+		return "", err
+	}
+	if err := r.q.DeleteApp(ctx, q, p); err != nil || overrides == 0 {
+		return held, err
+	}
+	// The servers hold a copy of the overrides, by the organization's revision.
+	return held, r.q.BumpServerAlertsRevision(ctx, q, serverID)
 }
 
 // validID reports whether id can name a row: Postgres compares app and

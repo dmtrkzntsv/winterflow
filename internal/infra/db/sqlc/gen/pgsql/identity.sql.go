@@ -10,8 +10,8 @@ import (
 )
 
 const copyOrganizationRow = `-- name: CopyOrganizationRow :exec
-INSERT INTO organizations (organization_id, name, created_at, icon, color, alert_defaults_seeded)
-SELECT $1::uuid, old.name, old.created_at, old.icon, old.color, old.alert_defaults_seeded
+INSERT INTO organizations (organization_id, name, created_at, icon, color, alert_defaults_seeded, alerts_revision)
+SELECT $1::uuid, old.name, old.created_at, old.icon, old.color, old.alert_defaults_seeded, old.alerts_revision
 FROM organizations AS old WHERE old.organization_id = $2
 `
 

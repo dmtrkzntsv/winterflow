@@ -322,7 +322,7 @@ func TestConsoleCommandsSucceed(t *testing.T) {
 	if commands < 30 {
 		t.Errorf("only %d commands were answered", commands)
 	}
-	for _, typ := range []command.Type{command.TypeVarsSync, command.TypeVarsReload, command.TypeTunnelSet} {
+	for _, typ := range []command.Type{command.TypeVarsSync, command.TypeVarsReload, command.TypeTunnelSet, command.TypeAlertsSync} {
 		if n := len(e.agent.seen(typ)); n != 0 {
 			t.Errorf("%d %s sent from the local side", n, typ)
 		}

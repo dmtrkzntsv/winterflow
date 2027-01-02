@@ -23,11 +23,14 @@ type Querier interface {
 	// of one kind when kind is; like the history, it leaves out the events of an
 	// app its agent no longer reports.
 	ArchiveAlertEvents(ctx context.Context, arg ArchiveAlertEventsParams) (int64, error)
+	BumpAlertsRevision(ctx context.Context, organizationID string) error
 	// A catalog template's next revision from the base the sync read, its
 	// name and metadata, withdrawn_at cleared: 0 rows when another replica
 	// moved latest_revision, or a newer feed wrote the template.
 	BumpCatalogTemplate(ctx context.Context, arg BumpCatalogTemplateParams) (int64, error)
 	BumpCloudflareTunnel(ctx context.Context, serverID string) error
+	// BumpServerAlertsRevision raises it for the organization of a server.
+	BumpServerAlertsRevision(ctx context.Context, serverID string) error
 	BumpServerVarsRevision(ctx context.Context, serverID string) error
 	// An org template's next revision. Optimistic: 0 rows when latest_revision
 	// moved past the caller's base.
@@ -87,7 +90,7 @@ type Querier interface {
 	DeleteAlertEventsByApp(ctx context.Context, arg DeleteAlertEventsByAppParams) error
 	DeleteAlertEventsUpTo(ctx context.Context, arg DeleteAlertEventsUpToParams) (int64, error)
 	DeleteAlertOverride(ctx context.Context, arg DeleteAlertOverrideParams) (int64, error)
-	DeleteAlertOverridesByApp(ctx context.Context, arg DeleteAlertOverridesByAppParams) error
+	DeleteAlertOverridesByApp(ctx context.Context, arg DeleteAlertOverridesByAppParams) (int64, error)
 	DeleteAlertRule(ctx context.Context, arg DeleteAlertRuleParams) (int64, error)
 	DeleteAlertState(ctx context.Context, arg DeleteAlertStateParams) error
 	DeleteAlertStatesByApp(ctx context.Context, arg DeleteAlertStatesByAppParams) error
@@ -236,6 +239,7 @@ type Querier interface {
 	GetRollout(ctx context.Context, id string) (Rollout, error)
 	GetSecretRequest(ctx context.Context, arg GetSecretRequestParams) (SecretRequest, error)
 	GetSecretRequestByTokenHash(ctx context.Context, tokenHash string) (SecretRequest, error)
+	GetServerAlertsRevision(ctx context.Context, serverID string) (GetServerAlertsRevisionRow, error)
 	GetServerFeature(ctx context.Context, arg GetServerFeatureParams) (bool, error)
 	// server_history_sync: how far each server's history is complete here.
 	GetServerHistorySync(ctx context.Context, serverID string) (GetServerHistorySyncRow, error)
@@ -389,6 +393,7 @@ type Querier interface {
 	// name, newest first.
 	ListOrgServerProblems(ctx context.Context, organizationID string) ([]ListOrgServerProblemsRow, error)
 	ListOrgServers(ctx context.Context, organizationID string) ([]ListOrgServersRow, error)
+	ListOrgServersWithFeature(ctx context.Context, arg ListOrgServersWithFeatureParams) ([]string, error)
 	// Org- and server-level shared variables and their per-server ciphertexts.
 	ListOrgSharedVariables(ctx context.Context, orgID string) ([]SharedVariable, error)
 	// The ids of an organization's members (the audience of its rollout events).
@@ -402,6 +407,9 @@ type Querier interface {
 	// The active rollout first, then the ended ones newest first.
 	ListRolloutsForScope(ctx context.Context, arg ListRolloutsForScopeParams) ([]Rollout, error)
 	ListRolloutsOfKind(ctx context.Context, arg ListRolloutsOfKindParams) ([]Rollout, error)
+	// ListServerAlertOverrides lists the overrides for one server and its apps, of
+	// its own organization's rules.
+	ListServerAlertOverrides(ctx context.Context, serverID string) ([]AlertOverride, error)
 	ListServerAppMetricSamples(ctx context.Context, arg ListServerAppMetricSamplesParams) ([]MetricSample, error)
 	ListServerCloudflareHostnames(ctx context.Context, serverID string) ([]CloudflareHostname, error)
 	// The server_domains index (mirrors each agent's domain registrations).
@@ -517,6 +525,8 @@ type Querier interface {
 	// otherwise see neither, leaving both live). FOR NO KEY UPDATE leaves
 	// inserts that only reference the user (KEY SHARE) unblocked.
 	LockUserOAuthGrants(ctx context.Context, userID string) (string, error)
+	// MarkAlertDefaultsSeeded also raises the revision of the rules, for the
+	// defaults that the same transaction adds.
 	MarkAlertDefaultsSeeded(ctx context.Context, organizationID string) (int64, error)
 	MarkAppMissing(ctx context.Context, arg MarkAppMissingParams) error
 	MarkCloudflareAppRemoving(ctx context.Context, arg MarkCloudflareAppRemovingParams) (int64, error)
@@ -544,6 +554,9 @@ type Querier interface {
 	PurgeUnusedOAuthClients(ctx context.Context, createdAt types.DateTime) (int64, error)
 	// A row that stands for more samples than the stored one replaces it.
 	PutFullerMetricSample(ctx context.Context, arg PutFullerMetricSampleParams) (int64, error)
+	// RaiseAlertsRevision lifts it past one that a server reported and this
+	// database never gave out (it was restored); never lowers it.
+	RaiseAlertsRevision(ctx context.Context, arg RaiseAlertsRevisionParams) error
 	// Lifts vars_revision past an agent-reported revision the API never issued
 	// (the API database was restored); never lowers it.
 	RaiseServerVarsRevision(ctx context.Context, arg RaiseServerVarsRevisionParams) error

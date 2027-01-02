@@ -13,6 +13,7 @@ import (
 
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/port"
+	"winterflow/internal/infra/alertrules"
 	dockercompose "winterflow/internal/infra/orchestrator/docker_compose"
 	"winterflow/internal/infra/transport/codec"
 	"winterflow/internal/infra/transport/grpc/proto"
@@ -36,6 +37,8 @@ type Dispatcher struct {
 	reloadWait time.Duration
 	log        *logger.Logger
 	handlers   map[command.Type]handlerFunc
+
+	alertRules *alertrules.Store // nil: not connected to the cloud
 }
 
 type handlerFunc func(ctx context.Context, agentID string, req *proto.RequestEnvelope) *proto.ResponseEnvelope
@@ -342,6 +345,7 @@ func (d *Dispatcher) newHandlers() map[command.Type]handlerFunc {
 			return d.orch.SyncVars(ctx, in)
 		}),
 		command.TypeVarsReload: handle(d, d.reloadVars),
+		command.TypeAlertsSync: handle(d, d.syncAlerts),
 		command.TypeStorageList: handle(d, func(ctx context.Context, in command.ListStoragesRequest) (out command.ListStoragesResponse, err error) {
 			rev := d.orch.IndexRev()
 			out.IndexRev = &rev

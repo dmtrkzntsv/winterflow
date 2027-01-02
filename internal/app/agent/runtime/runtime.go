@@ -8,6 +8,7 @@ package runtime
 import (
 	"context"
 	"os"
+	"path/filepath"
 	goruntime "runtime"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"winterflow/internal/app/agent/backup"
 	"winterflow/internal/domain/command"
 	"winterflow/internal/infra/agentsettings"
+	"winterflow/internal/infra/alertrules"
 	ingresscaddy "winterflow/internal/infra/ingress/caddy"
 	dockercompose "winterflow/internal/infra/orchestrator/docker_compose"
 	"winterflow/internal/infra/recoverykeys"
@@ -39,6 +41,9 @@ type Runtime struct {
 	// cloud. Whoever reads or writes them in this process uses this store: it
 	// stays with the server id of the process's start.
 	RecoveryKeys *recoverykeys.Store
+	// AlertRules are the organization's, as the cloud last sent them; nil when
+	// the server isn't connected to it.
+	AlertRules *alertrules.Store
 	// SameConnection reports whether the server still has the connection to the
 	// cloud that the process started with, nil when it isn't connected.
 	SameConnection func() bool
@@ -101,7 +106,18 @@ func New(ctx context.Context, cfg *config.ServerConfig, sink appagent.EventSink,
 	// The snapshot carries each app's backup health too and lets the metrics
 	// reporter reuse the status reporter's `docker ps` instead of running its
 	// own.
-	status := appagent.NewStatusSnapshot(appagent.WithBackupHealth(orchestrator, backups))
+	source := appagent.WithBackupHealth(orchestrator, backups)
+	// A connected server keeps the organization's alert rules, and its reports
+	// say which.
+	var owner func() string
+	var alertRules *alertrules.Store
+	if cfg.IsConnected() {
+		owner = appagent.KeyOwner(cfg)
+		alertRules = alertrules.New(filepath.Join(cfg.GetAgentDataDir(), "alerts"))
+		dispatcher.SetAlertRules(alertRules)
+		source = appagent.WithAlertsRevision(source, alertRules, owner)
+	}
+	status := appagent.NewStatusSnapshot(source)
 	// The processes tab reads /proc on request; the snapshot names each
 	// container's app. Command lines of containers running a command given
 	// a secret are hidden.
@@ -129,7 +145,6 @@ func New(ctx context.Context, cfg *config.ServerConfig, sink appagent.EventSink,
 	var keys *recoverykeys.Store
 	var same func() bool
 	if cfg.IsConnected() {
-		owner := appagent.KeyOwner(cfg)
 		keys = recoverykeys.New(cfg.GetAgentDataDir(), owner)
 		recovery = appagent.NewRecoveryService(keys)
 		same = appagent.SameConnection(cfg, owner)
@@ -151,7 +166,7 @@ func New(ctx context.Context, cfg *config.ServerConfig, sink appagent.EventSink,
 	return &Runtime{
 		Dispatcher: dispatcher, Orchestrator: orchestrator, Board: board,
 		cfg: cfg, log: log, sink: sink,
-		ingress: ingressManager, backups: backups, status: status, settings: settings, tunnel: tunnel, recovery: recovery, RecoveryKeys: keys, SameConnection: same,
+		ingress: ingressManager, backups: backups, status: status, settings: settings, tunnel: tunnel, recovery: recovery, RecoveryKeys: keys, SameConnection: same, AlertRules: alertRules,
 		announce:       make(chan struct{}, 1),
 		ingressAtStart: ingressManager.Status().Running,
 	}
@@ -233,6 +248,9 @@ func (r *Runtime) Features() map[string]bool {
 	features := appagent.Features(r.ingressAtStart)
 	if r.recovery != nil {
 		features[command.FeatureRecoveryKeys] = true
+	}
+	if r.AlertRules != nil {
+		features[command.FeatureAlertsSync] = true
 	}
 	return features
 }

@@ -68,6 +68,7 @@ var localCommands = map[command.Type]bool{
 	// The cloud raises its revision past the agent's and sends its own set, so
 	// one from here would erase the cloud's variables.
 	command.TypeVarsSync:    false,
+	command.TypeAlertsSync:  false, // alike: the rules are the organization's
 	command.TypeVarsReload:  false,
 	command.TypeTunnelSet:   false,
 	command.TypeAgentUpdate: false,

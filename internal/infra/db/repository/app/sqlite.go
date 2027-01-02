@@ -59,7 +59,11 @@ func (sqliteQuerier) DeleteMetricSamplesByApp(ctx context.Context, db backend.DB
 	return sqlitegen.New(db).DeleteMetricSamplesByApp(ctx, sqlitegen.DeleteMetricSamplesByAppParams(p))
 }
 
-func (sqliteQuerier) DeleteAlertOverridesByApp(ctx context.Context, db backend.DBTX, p scopeParams) error {
+func (sqliteQuerier) BumpServerAlertsRevision(ctx context.Context, db backend.DBTX, serverID string) error {
+	return sqlitegen.New(db).BumpServerAlertsRevision(ctx, serverID)
+}
+
+func (sqliteQuerier) DeleteAlertOverridesByApp(ctx context.Context, db backend.DBTX, p scopeParams) (int64, error) {
 	return sqlitegen.New(db).DeleteAlertOverridesByApp(ctx, sqlitegen.DeleteAlertOverridesByAppParams(p))
 }
 

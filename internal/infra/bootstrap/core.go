@@ -147,6 +147,7 @@ func wireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 		al         alerts
 		observer   alertObserver
 		vars       varsDriver
+		rules      alertRulesDriver
 		publishing *cloudflare.UseCase
 		tunnels    tunnelEvents
 		instances  *templates.UseCase
@@ -183,11 +184,16 @@ func wireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 		publishing = newCloudflare(r, conn, dispatcher, nm, o, cfg, log)
 		tunnels = publishing
 	}
+	alertRules := port.AlertRepository(r.alert)
+	if !o.withoutCloudOwned {
+		rulesSync := newAlertsSync(ctx, dispatcher, r.alert, r.server.ServerHasFeature, log)
+		rules, alertRules = rulesSync, syncedAlerts{AlertRepository: r.alert, sync: rulesSync}
+	}
 	if err := startEventsSubscriber(ctx, b, statusCache, r.server, nm, cfg, log, indexSyncs{
 		newDomainSync(ctx, dispatcher, r.serverDomain, lists, log),
 		newStorageSync(ctx, dispatcher, r.serverStorage, lists, log),
 		newSettingsSync(ctx, dispatcher, settingsRepo, r.server.ServerHasFeature, log),
-	}, vars, ms, latest, observer, runs, lists, settings, tunnels); err != nil {
+	}, vars, rules, ms, latest, observer, runs, lists, settings, tunnels); err != nil {
 		return nil, nil, err
 	}
 
@@ -243,7 +249,7 @@ func wireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 		StatusCache:              statusCache,
 		MetricRepository:         r.metric,
 		LatestMetrics:            latest,
-		AlertRepository:          r.alert,
+		AlertRepository:          alertRules,
 		AlertNotifier:            al.notifier,
 		ChannelBox:               al.box,
 		HubPicker:                picker,

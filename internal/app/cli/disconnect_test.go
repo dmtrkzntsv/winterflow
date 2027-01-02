@@ -592,12 +592,15 @@ func TestDisconnectWithoutACopy(t *testing.T) {
 	l.unchanged(before, code, stdout, stderr, "ended")
 }
 
-// Without a UI the service opens no database, and there is no page to wait for.
+// Without a UI the service still has the database open, and there is no page to
+// wait for.
 func TestDisconnectWithoutAUI(t *testing.T) {
 	l := connectedWith(t, map[string]string{"WEB_PORT": "0"})
 	write(t, systemEnvFile, strings.Replace(l.read(systemEnvFile), "WEB_PORT="+l.port, "WEB_PORT=0", 1))
+	log := captureLog(t)
 	l.runs(Winterflow)
 	l.until("the agent", l.reports)
+	l.until("the database", func() bool { return strings.Contains(log(), "history is still recorded") })
 	answering(t, theAccount, false)
 	code, stdout, stderr := disconnecting(Winterflow, "--yes")
 	if code != 0 || !strings.Contains(stdout, "This server is a standalone now.") || !strings.Contains(stdout, "set a port in "+systemEnvFile) || !l.finished() {

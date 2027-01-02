@@ -1304,7 +1304,7 @@ $was"
         wf --binary "$mv_tmp/new" --reenroll $owner; want="$was"
         [ "$how,$owner" != "TERM after,--new-owner" ] || want="$(grep -v 'winterflow\.sqlite' <<<"$was")"
         what="reenroll $owner, $how"
-        [ "$M_STATUS" != 0 ] && grep -q 'enroll --url' <<<"$M_CALLS" && [ "$(state)" = "$on_new" ] && [ "$(history_sum)" = "$want" ] && [ "$(grep '^DATABASE_URL=' "$etc/winterflow.env")" = "DATABASE_URL=sqlite://$lib/winterflow.sqlite" ] \
+        [ "$M_STATUS" != 0 ] && grep -q 'new connect .*--reenroll' <<<"$M_CALLS" && [ "$(state)" = "$on_new" ] && [ "$(history_sum)" = "$want" ] && [ "$(grep '^DATABASE_URL=' "$etc/winterflow.env")" = "DATABASE_URL=sqlite://$lib/winterflow.sqlite" ] \
             && pass "$what: the history is as it should be" || fail "$what: the history is as it should be" "$M_STATUS $(state) $(diff <(echo "$want") <(history_sum)) $(tail -n 4 <<<"$M_OUT")"
     done; done
     # The history is gone and the certificate not there: that is said.

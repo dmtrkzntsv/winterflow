@@ -70,7 +70,7 @@ const (
 	historyMaxRunParts = 1000
 	// historySlots is how many pages the process decodes and stores at once,
 	// over all servers: after a restart all of them are asked. Nobody holds a
-	// slot while waiting for an agent. The worst page takes about 45 MB.
+	// slot while waiting for an agent. The worst page takes about 60 MB.
 	historySlots = 4
 	// historyMaxHeld bounds the pages that wait for a slot.
 	historyMaxHeld = 64 << 20

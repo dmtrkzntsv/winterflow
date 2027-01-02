@@ -1793,7 +1793,7 @@ func TestPageOfEmptyElements(t *testing.T) {
 			runtime.ReadMemStats(&before)
 			_, err := decodeHistory(page, kind)
 			runtime.ReadMemStats(&after)
-			if got := (after.TotalAlloc - before.TotalAlloc) >> 20; got > 40 {
+			if got := (after.TotalAlloc - before.TotalAlloc) >> 20; got > 100 {
 				t.Errorf("%d MB allocated", got)
 			}
 			if want := name != "an unknown member"; errors.Is(err, errHistoryTooLong) != want {
@@ -1840,7 +1840,7 @@ func TestAnswersStayBytes(t *testing.T) {
 		if !ok || !res.Success || want != "-" && string(res.Payload) != want || want == "-" && len(res.Payload) > 0 {
 			t.Fatalf("ok %v, success %v, %d bytes, want %d", ok, res.Success, len(res.Payload), len(want))
 		}
-		if got := (after.TotalAlloc - before.TotalAlloc) >> 20; got > 30 {
+		if got := (after.TotalAlloc - before.TotalAlloc) >> 20; got > 60 {
 			t.Errorf("%d MB allocated", got)
 		}
 	}

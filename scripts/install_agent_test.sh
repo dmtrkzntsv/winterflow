@@ -657,7 +657,7 @@ STUB
     for c in mv cp ln mkdir; do stub "$c" <<<"exec $(command -v "$c") \"\$@\""; done
     real_rm="$(command -v rm)"
     stub rm <<STUB
-for a in "\$@"; do case "\$a" in -*|"$mv_tmp"/*) ;; *) echo "rm outside: \$a" >> "$mv_tmp/calls"; exit 0 ;; esac; done
+for a in "\$@"; do case "\$a" in -*|"$mv_tmp"/*) continue ;; */*) ;; *) case "\$(pwd -P)/" in "$(realpath "$mv_tmp")"/*) continue ;; esac ;; esac; echo "rm outside: \$a" >> "$mv_tmp/calls"; exit 0; done
 exec "$real_rm" "\$@"
 STUB
     stub install <<STUB
@@ -1338,6 +1338,33 @@ $was"
         check "--purge beside a standalone, the agent's database is $own: the standalone's files" "$(ls -A "$lib" | grep -E '^\.?winterflow|^link')" "$theirs"
         check "--purge beside a standalone, the agent's database is $own: its locks" "$(ls "$lib" | grep -c 'lock$')" 0
     done
+    # The service's user can write in the data folder: no link there leads
+    # root's rm anywhere else, whatever its target is called.
+    for how in file folder newline newline-end side; do
+        for at in "$lib/agent.sqlite" "$lib/sub/agent.sqlite"; do
+            seed; o="$R/outside"; rm -rf "$o"; mkdir -p "$o/dir" "$lib/sub"; for f in agent.sqlite agent.sqlite.copy-1 victim dir/x; do echo theirs > "$o/$f"; done; rm -f "$lib/sub/agent.sqlite"*
+            case "$how" in
+                file)    ln -s "$o/victim" "$at" ;;
+                folder)  if [ "${at%/*}" = "$lib" ]; then ln -s "$o/dir" "$at"; else rmdir "$lib/sub"; ln -s "$o" "$lib/sub"; fi ;;
+                newline) mkdir -p "$o/a"$'\n'"$o"; cp "$o/agent.sqlite" "$o/a"$'\n'"$o/agent.sqlite"; echo theirs > "$o/a"$'\n'"$o/victim"
+                         if [ "${at%/*}" = "$lib" ]; then ln -s "$o/a"$'\n'"$o/victim" "$at"; else rmdir "$lib/sub"; ln -s "$o/a"$'\n'"$o" "$lib/sub"; fi ;;
+                newline-end) [ "${at%/*}" != "$lib" ] || continue; mkdir "$lib/sub"$'\n'; echo theirs > "$lib/sub"$'\n'"/agent.sqlite"; rmdir "$lib/sub"; ln -s "sub"$'\n' "$lib/sub" ;;
+                side)    echo db > "$at"; ln -s "$o/victim" "$at-wal"; ln -s "$o/dir" "$at.copy-1"; ln -s "$o/dir" "${at%/*}/.agent.sqlite-7.tmp"; ln -s "$o/none" "$at.copied"; mkdir "${at%/*}/.agent.sqlite-8.tmp"; echo db > "${at%/*}/.agent.sqlite-8.tmp/db" ;;
+            esac
+            printf '\nDATABASE_URL=sqlite://%s\n' "$at" >> "$etc/agent.env"; printf 'ENCRYPTION_KEY=x\nDATABASE_URL=sqlite://%s/winterflow.sqlite\nAGENT_DATA_DIR=%s/data\n' "$lib" "$lib" > "$etc/winterflow.env"; new_unit
+            own_database "$lib"; was="$(find "$o" "$lib"/sub*/ -type f -path '*' ! -path "$lib/sub/*" -print0 | sort -z | xargs -0 sha256sum)"; what="--purge beside a standalone, $how, ${at#"$lib"/}"
+            wf --purge
+            check "$what: nothing outside goes" "$(find "$o" "$lib"/sub*/ -type f ! -path "$lib/sub/*" -print0 2>/dev/null | sort -z | xargs -0 sha256sum)" "$was"
+            if [ "$how" = side ]; then check "$what: its own files and links go" "$M_STATUS $(ls -A "${at%/*}" | grep -c 'agent\.sqlite')" "0 0"
+            else check "$what: the link stays" "$M_STATUS $([ -L "$at" ] || [ -L "$lib/sub" ] && echo link)" "0 link"; assert_contains "$what: says so" "$M_OUT" "$at, which the agent's settings named as its database, is a link or in a folder behind one"; fi
+        done
+    done
+    # The agent's folder itself.
+    seed; o="$R/outside"; rm -rf "$o"; mkdir "$o"; for f in hub.json serve.lock console.sqlite recovery-keys.json; do echo theirs > "$o/$f"; done; ln -s "$o" "$lib/agent"
+    sed -i "s#^AGENT_DATA_DIR=.*#AGENT_DATA_DIR=$lib/agent#" "$etc/agent.env"; grep -q ^AGENT_DATA_DIR "$etc/agent.env" || printf '\nAGENT_DATA_DIR=%s/agent\n' "$lib" >> "$etc/agent.env"
+    printf 'ENCRYPTION_KEY=x\nAGENT_DATA_DIR=%s/data\n' "$lib" > "$etc/winterflow.env"; new_unit; wf --purge
+    check "--purge beside a standalone, the agent's folder is a link: nothing behind it goes" "$M_STATUS $(ls "$o" | tr '\n' ' ')" "0 console.sqlite hub.json recovery-keys.json serve.lock "
+    assert_contains "--purge beside a standalone, the agent's folder is a link: says so" "$M_OUT" "$lib/agent, or it is a link"
     # The list of a database's files is the program's own.
     gofile="$(dirname "$SCRIPT")/../internal/infra/db/localdb/files.go"
     check "a database's files: the same list as localdb's" "$(sed -n "s/^DB_BESIDE='\(.*\)'\$/\1/p" "$SCRIPT")" "$(grep '^var besideKinds' "$gofile" | grep -o '`[^`]*`' | tr -d '`' | paste -sd '|')"

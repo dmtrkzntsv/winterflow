@@ -398,7 +398,7 @@ func seal(ctx context.Context, file string) error {
 }
 
 // besideKinds is what the files this package makes beside a database have after
-// its name, in the order they are removed. database_files in
+// its name, in the order they are removed. database_names in
 // scripts/install-agent.sh has the same list, as DB_BESIDE: change both.
 var besideKinds = []string{`\.restore(-by-hand)?`, `\.replaced-[0-9]+`, `\.copy-[0-9]+`, `\.before-connect(-[0-9]+)?`, `\.broken(-[0-9]+)?`, `\.adopted(-[0-9]+)?`, `\.setting-aside`, `\.rehearsal`, `\.copied`}
 

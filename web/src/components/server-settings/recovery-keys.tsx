@@ -451,7 +451,7 @@ function NewKeyDialog({
           className="space-y-4"
           onSubmit={(e) => {
             e.preventDefault();
-            if (!busy) void create();
+            if (open && !busy) void create(); // closing, it still fades out
           }}
         >
           <div className="space-y-2">

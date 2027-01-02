@@ -60,6 +60,17 @@ describe("ServerSelectionDialog", () => {
     expect(toast.success).toHaveBeenCalledWith("Added nas");
   });
 
+  // The browser acts on a click with the type the button has after the
+  // handlers, so a button that turned into the submit button would submit.
+  it("doesn't turn the button to step 2 into the one that submits", async () => {
+    const user = setup();
+    renderDialog();
+    const next = screen.getByRole("button", { name: "Next: enter the code" });
+    await user.click(next);
+    expect(screen.getByRole("button", { name: "Add server" })).not.toBe(next);
+    expect(next).not.toHaveAttribute("type", "submit");
+  });
+
   it("explains a wrong or expired code in plain words and keeps it for a fix", async () => {
     const user = setup();
     fakeAPI({ "/api/v1/server/register": new Error("invalid registration code") });

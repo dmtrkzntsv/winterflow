@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect, useState } from "react";
 import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router-dom";
@@ -160,6 +160,10 @@ describe("RecoveryKeysSettings", () => {
     await user.click(saved);
     expect(within(dialog).getByRole("button", { name: "Create key" })).not.toBe(saved);
     expect(saved).toHaveAttribute("type", "button");
+    expect(agent.posted(CREATE)).toHaveLength(1);
+    // Nor does Enter in the form that fades out.
+    fireEvent.submit(dialog.querySelector("form")!);
+    await act(async () => {});
     expect(agent.posted(CREATE)).toHaveLength(1);
   });
 

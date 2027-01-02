@@ -530,12 +530,16 @@ func TestRunningServeWithAnUnreadableFile(t *testing.T) {
 	l := newLeftServer(t, nil)
 	log := captureLog(t)
 	wrote := false
+	var said time.Time
 	code := l.serveUntil(t, Winterflow, []string{"serve"}, func() bool {
 		if !wrote && l.listens() {
 			write(t, filepath.Join(l.data(), serverstate.DisconnectedFile), "{")
 			wrote = true
 		}
-		return strings.Contains(log(), "doesn't start before that is fixed")
+		if said.IsZero() && strings.Contains(log(), "doesn't start before that is fixed") {
+			said = time.Now()
+		}
+		return !said.IsZero() && time.Since(said) > 10*disconnectLook // it looks again meanwhile
 	})
 	if code != 0 {
 		t.Errorf("exit code %d", code)
@@ -590,6 +594,29 @@ func TestFailedConversionGoesBackToConnected(t *testing.T) {
 	}
 	if _, err := os.Stat(hubfile.Path(l.data())); err != nil || l.read(filepath.Join(l.certs(), cert.AgentKeyFile)) != l.agent {
 		t.Errorf("what the connection needs is gone: %v", err)
+	}
+}
+
+// A database that can't be read may have been converted, so the server doesn't
+// go back to connected, although the file doesn't say that it was.
+func TestUnknownDatabaseNeverGoesBack(t *testing.T) {
+	l := newLeftServer(t, nil)
+	l.leave()
+	if err := localdb.Remove(l.db()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(l.db(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	log := captureLog(t)
+	start := time.Now()
+	if code := l.serveUntil(t, Winterflow, []string{"serve"}, func() bool {
+		return strings.Contains(log(), "isn't a standalone yet") && time.Since(start) > 3*time.Second
+	}); code != 0 {
+		t.Errorf("exit code %d", code)
+	}
+	if d := l.left(); d == nil || d.Converted || d.Finished {
+		t.Errorf("the disconnect: %+v", d)
 	}
 }
 

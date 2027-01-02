@@ -61,13 +61,13 @@ Spec: section 1 (adopted once), section 2 (Copies; a connected server restores b
 
 **Interfaces — Produces:**
 - `localdb.Open(ctx context.Context, path string, o Options) (*db.DB, error)`; `Options{Log *logger.Logger; AdoptFrom string; ServerID string; AutoRestore bool; NeedAccount bool}` (`AutoRestore`: a connected server, or a conversion that isn't finished). Order: finish a prepared restore, adopt, `sqlite` open with `Hardy`, check, copy when migrations are pending, migrate.
-- `localdb.Copy(ctx context.Context, conn *db.DB, path string) error` (rotates `.copy-1`, `.copy-2`; `ErrNoRoom`), `localdb.Copies(path string) []CopyInfo{Path string; At time.Time}` newest first.
+- `localdb.CopyTo(ctx, conn *db.DB, dst string) error` (one checked, synced copy), `localdb.Copy(ctx context.Context, conn *db.DB, path string) error` (rotates `.copy-1`, `.copy-2`; `ErrNoRoom`), `localdb.Copies(path string) []CopyInfo{Path string; At time.Time}` newest first.
 - `localdb.Restore(ctx context.Context, path string, accept func(*sql.DB) error, clean func(*sql.DB) error) (CopyInfo, error)`; `ErrNoCopy`.
 - `localdb.Remove(path string) error`: the database, its copies, prepared, set-aside and `.adopted` files.
 - `localdb.ErrTwoDatabases`, `localdb.ErrMissing` (with `NeedAccount`).
 - Names: `<path>.copy-1|2`, `<path>.broken-<unix time>`, `<path>.before-connect`, `<path>.restore`; temporary files `.<base>-*.tmp`, removed at open.
 
-- [ ] Step 1: failing tests in `localdb`, with real SQLite files made by `dbtest` templates: `TestAdoptMovesRowsOfTheWAL` (rows only in the `-wal` are in the new file), `TestAdoptEveryCrashPoint` (a hook after each file operation ends the process' work; a second `Open` gives all rows, for each point), `TestAdoptSameFile` (path equal, symlink, hard link: untouched), `TestAdoptOverEmptyDatabase` (set aside whole), `TestAdoptRefusesTwoPopulated` (`ErrTwoDatabases`, both unchanged byte for byte), `TestCopyRotates`, `TestCopyNeedsRoom`, `TestCopyBeforeMigrating`, `TestDamagedIsRestoredFromNewestSoundCopy` (truncated file; flipped page; newest copy damaged too), `TestRestoreEveryCrashPoint`, `TestRestoredCopyHasNoTokens`, `TestStaleWALNeverJoinsTheRestoredFile`, `TestBusyOrFullIsNotDamage`, `TestStandaloneIsNotRestored`.
+- [ ] Step 1: failing tests in `localdb`, with real SQLite files made by `dbtest` templates: `TestAdoptMovesRowsOfTheWAL` (rows only in the `-wal` are in the new file), `TestAdoptEveryCrashPoint` (a hook after each file operation ends the process' work; a second `Open` gives all rows, for each point), `TestAdoptSameFile` (path equal, symlink, hard link: untouched), `TestAdoptOverEmptyDatabase` (set aside whole), `TestAdoptRefusesTwoPopulated` (`ErrTwoDatabases`, both unchanged byte for byte), `TestCopyRotates`, `TestCopyNeedsRoom`, `TestCopyBeforeMigrating`, `TestDamagedIsRestoredFromNewestSoundCopy` (file of no length; truncated file; flipped page; newest copy damaged too), `TestRestoreEveryCrashPoint`, `TestRestoredCopyHasNoTokens`, `TestStaleWALNeverJoinsTheRestoredFile`, `TestBusyOrFullIsNotDamage`, `TestStandaloneIsNotRestored`, `TestAdoptedThenOlderReleaseThenAgain` (a fresh `console.sqlite` beside the adopted file: renamed, the history stays).
 - [ ] Step 2: run `go test ./internal/infra/db/localdb/`; they fail to compile.
 - [ ] Step 3: implement. Free space through a variable `freeBytes func(dir string) (uint64, error)`; the crash hook is a package variable `step func(name string)`, nil outside tests.
 - [ ] Step 4: tests pass, also `go test ./internal/infra/db/...`.
@@ -81,18 +81,18 @@ Spec: section 1 (Another server id).
 
 **Interfaces — Produces:** `identity.Repo.RekeyServer(ctx, from, to string) error`, `RekeyOrganization(ctx, from, to string) error`, both in one transaction (nested ones use the caller's), a no-op when `from == to`, an error when `to` exists already.
 
-- [ ] Step 1: failing tests `TestRekeyServerMovesEveryRow` (a row in every table that names a server; counts equal, none with the old id), `TestRekeyKnowsEveryColumn` (reads every table's columns from `PRAGMA table_info` / `information_schema`, takes those named `server_id`, `current_server_id`, `org_id`, `organization_id`, and fails for one not in the package's list), `TestRekeyMovesTheRecoveryAccount` (`user_connected_accounts.external_id`), `TestRekeyEndsSessions`, `TestRekeyIsAllOrNothing`.
+- [ ] Step 1: failing tests `TestRekeyServerMovesEveryRow` (a row in every table that names a server; none with the old id; counts equal but for registrations, certificates and tokens, which are gone), `TestRekeyKnowsEveryColumn` (reads every table's columns from `PRAGMA table_info` / `information_schema`, takes those named `server_id`, `current_server_id`, `org_id`, `organization_id`, and fails for one not in the package's list), `TestRekeyMovesTheRecoveryAccount` (`user_connected_accounts.external_id`), `TestRekeyEndsSessions`, `TestRekeyIsAllOrNothing`.
 - [ ] Step 2: they fail. Step 3: implement, SQL per engine, `make sqlc`. Step 4: pass on SQLite; CI runs Postgres. Step 5: commit `feat: a server's rows move to its new id`.
 
 ### Task 3: one file in both modes
 
 **Files:** Modify `pkg/config/config.go` (`GetDbURL`), `internal/infra/bootstrap/{console,standalone}.go`, `internal/app/cli/{serve,console,connect}.go`, `internal/app/agent/enroll/enroll.go`, `scripts/install-agent.sh` and tests, `docs/local-control.md`, `.env.example`; Create `internal/infra/serverstate/{lock,mark}.go`.
 
-**Interfaces — Produces:** `serverstate.Lock(dataDir string) (release func(), err error)` with `ErrRunning{PID int}`; `serverstate.Running(dataDir string) (pid int, yes bool, err error)`; `serverstate.ChangeLock(dataDir string) (release func(), err error)` (`disconnect.lock`; `connect` and `enroll` hold it), `serverstate.Mark(certDir, serverID string) error`, `serverstate.Marked(certDir string) (serverID string, yes bool, err error)`; `EnrollOptions.NewOwner bool` and the flag `--new-owner` of `connect`, `enroll` and `install-agent.sh` (only with `--reenroll`).
+**Interfaces — Produces:** `serverstate.Lock(dataDir string) (release func(), err error)` with `ErrRunning{PID int}`; `serverstate.Running(dataDir string) (pid int, yes bool, err error)`; `serverstate.ChangeLock(dataDir string) (release func(), err error)` (`disconnect.lock`; `connect` and `enroll` hold it), `serverstate.WriteMark(certDir string, m Mark) error`, `serverstate.ReadMark(certDir string) (*Mark, error)` (nil when there is none), `Mark{ServerID, State string}` with `claiming` and `owned`; `EnrollOptions.NewOwner bool` and the flag `--new-owner` of `connect`, `enroll` and `install-agent.sh` (only with `--reenroll`).
 
-Behaviour: the spec's section 1 as a whole. `openConsoleDB` becomes `localdb.Open` plus `RekeyServer`; `RemoveConsoleDB` only for `--new-owner`, which also removes `exec/`. With `WEB_PORT=0` both modes wire everything but the listener (the console without `ln`; the standalone without `ListenAndServe`); the log lines about it change. While the database is open, `serve` looks every 5 s for `database-copy.request` and makes a copy. One daily job `database copy` in the hourly maintenance, which also removes `console.sqlite.adopted*`. A standalone opens with `Hardy` and writes the mark once it has an account (at start, and after the first sign-in's claim).
+Behaviour: the spec's section 1 as a whole. `openConsoleDB` becomes `localdb.Open` plus `RekeyServer`; `RemoveConsoleDB` only for `--new-owner`, which also removes `exec/`. With `WEB_PORT=0` both modes wire everything but the listener (the console without `ln`; the standalone without `ListenAndServe`); the log lines about it change. `serve` looks every 5 s for `database-copy.request` and answers as section 5 says, also with the reason while no database is open. One daily job `database copy` in the hourly maintenance, which also removes `console.sqlite.adopted*`. A standalone opens with `Hardy` and writes the mark `claiming` before the transaction that makes the first account (password and provider sign-up; a failure to write it refuses the registration) and `owned` after it, and at every start with an account. `connect` on a standalone needs `serve.lock` and holds it until the settings are written; its callers in the installers stop the unit first. `--new-owner` takes the database's path from the service's settings (`--env-file`, which the installer passes) and refuses when it can't tell. The agent's variables store compares revisions only within one server id.
 
-- [ ] Step 1: failing tests: `TestConnectedUsesTheStandalonesFile`, `TestConnectedWithPostgresURL`, `TestReenrollKeepsHistory` (new id, samples and runs there, no session works), `TestNewOwnerLeavesNothing`, `TestNewOwnerNeedsTheServiceStopped`, `TestPortZeroStillRecords` (both modes: a sample sent lands in the file, nothing listens), `TestMarkedStandaloneWithoutDatabaseIsNotClaimable`, `TestConnectLooksAgainBeforeTheSettings`, `TestConnectKeepsTheStandalonesFile` (no `DATABASE_URL`, another working directory: the line is written), `TestTwoConnectsAtOnce`, `TestCopyOnRequest` (the file appears, a new sound `.copy-1` within a tick, the request is gone), installer tests: a missing certificate keeps the database; `--reenroll --new-owner` passes the flag on.
+- [ ] Step 1: failing tests: `TestConnectedUsesTheStandalonesFile`, `TestConnectedWithPostgresURL`, `TestReenrollKeepsHistory` (new id, samples and runs there, no session works), `TestNewOwnerLeavesNothing`, `TestNewOwnerNeedsTheServiceStopped`, `TestPortZeroStillRecords` (both modes: a sample sent lands in the file, nothing listens), `TestMarkedStandaloneWithoutDatabaseIsNotClaimable`, `TestConnectLooksAgainBeforeTheSettings`, `TestConnectKeepsTheStandalonesFile` (no `DATABASE_URL`, another working directory: the line is written), `TestTwoConnectsAtOnce`, `TestConnectNeedsTheStandaloneStopped`, `TestDyingWhileClaiming` (after the mark, after the account, after the session: registrable only while there is no account), `TestNewOwnerRemovesADatabaseElsewhere`, `TestNewOwnerWithoutSettingsIsRefused`, `TestNewServersFirstSnapshotReplacesTheOld` (revision 50, then 1), `TestCopyOnRequest` (answered when open and when not), installer tests: a missing certificate keeps the database; `--reenroll --new-owner` passes the flag on.
 - [ ] Step 2: fail. Step 3: implement. Step 4: pass, plus the existing tests of the touched packages and every `scripts/*_test.sh`. Step 5: commit `feat: one database, connected or not`.
 
 ### Task 4: restoring a standalone, and variables newer than the database
@@ -103,7 +103,7 @@ Behaviour: the spec's section 1 as a whole. `openConsoleDB` becomes `localdb.Ope
 
 Before `WireCore` a standalone compares the snapshot file with its database (revision higher, or equal with other contents) and imports. No file: nothing.
 
-- [ ] Step 1: failing tests: `TestRestoreDatabaseAsksAndRestores`, `TestRestoreDatabaseNeedsTheServiceStopped`, `TestRestoreDatabaseRefusesACopyWithoutAccount`, `TestRestoredStandaloneTakesTheAgentsVariables` (secrets decrypt with `agent.key`; the following sync sends the same contents), `TestNoSnapshotFileErasesNothing`, `TestImportKeepsScopes`.
+- [ ] Step 1: failing tests: `TestRestoreDatabaseAsksAndRestores`, `TestRestoreDatabaseNeedsTheServiceStopped`, `TestRestoreDatabaseRefusesACopyWithoutAccount`, `TestRestoredStandaloneTakesTheAgentsVariables` (secrets decrypt with `agent.key`; the following sync sends the same contents), `TestNoSnapshotFileErasesNothing`, `TestImportKeepsScopes`, `TestAnotherServersSnapshotIsNotTaken`, `TestRestoredCopyHasNoGrantsOrPendingSignIns`.
 - [ ] Steps 2-5 as above; commit `feat: restore a standalone's database`.
 
 # PR 2: the cloud fills its gaps
@@ -115,18 +115,18 @@ Before `WireCore` a standalone compares the snapshot file with its database (rev
 **Interfaces — Produces:**
 ```go
 const TypeHistoryList = "history.list"; const FeatureHistory = "history"
-type HistoryRequest struct { Kind string; Since, NotBefore, Through int64; Cursor string } // unix seconds; Through 0 on the first page: the server sets now - 120
+type HistoryRequest struct { Kind string; Since, NotBefore, Through int64; Cursor string } // unix milliseconds; Through 0 on the first page: the server sets now - 2 min
 type HistoryRow struct { AppID string; Tier int; Start int64; Samples int; Data json.RawMessage }
-type HistoryResponse struct { Rows []HistoryRow; Runs []ExecRun; Through, Now int64; NextCursor string }
+type HistoryResponse struct { Rows []HistoryRow; Runs []Run; Through, Now int64; NextCursor string }
 ```
-JSON names snake_case. `HistorySource` interface in `appagent` (`Metrics(ctx, since, through time.Time, after HistoryKey, maxBytes int)`, `Runs(...)`), set by the local database once open and unset when it closes (`Dispatcher.SetHistory`); without one: "This server's history can't be read at the moment."
+JSON names snake_case. `HistorySource` interface in `appagent` (`Metrics(ctx, since, notBefore, through time.Time, after HistoryKey, maxBytes int)`, `Runs(...)` alike; every bound is in the SQL, never applied to a page afterwards), set by the local database once open and unset when it closes (`Dispatcher.SetHistory`); without one: "This server's history can't be read at the moment."
 
-- [ ] Step 1: failing tests: `TestHistoryPagesEverythingOnce` (rows of all tiers over several pages, no duplicate, no gap, at most 1 MiB encoded), `TestHistoryRunsRollupFirst`, `TestHistoryThroughIsFixed` (two minutes before the first page, the same on every later one), `TestHistoryLeavesOutBucketsFromBefore` (`NotBefore` inside an 8-hour bucket), `TestHistoryEndedRunsByEnd` (a run that started before `since` and ended after), `TestHistoryNotFromTheLocalUI`, `TestHistoryWithoutDatabase`, `TestHistoryRunHasNoSecret`.
+- [ ] Step 1: failing tests: `TestHistoryPagesEverythingOnce` (rows of all tiers over several pages, no duplicate, no gap, at most 1 MiB encoded), `TestHistoryRunsRollupFirst`, `TestHistoryThroughIsFixed` (two minutes before the first page, the same on every later one), `TestHistoryLeavesOutBucketsFromBefore` (`NotBefore` inside an 8-hour bucket), `TestHistoryEndedRunsByEnd` (a run that started before `since` and ended after), `TestHistoryRunsAroundTheEnrollment` (two runs within one second, one on each side), `TestHistoryNotFromTheLocalUI`, `TestHistoryWithoutDatabase`, `TestHistoryRunHasNoSecret`.
 - [ ] Steps 2-5; commit `feat: a server answers for its history`.
 
 ### Task 6: storing what was missed
 
-**Files:** Migration `server_history_sync (server_id pk fk cascade, metrics_synced_at, runs_synced_at integer unix seconds)`; Modify `internal/domain/port/metric.go`, `repository/metric/`; Create `repository/historysync/`.
+**Files:** Migration `server_history_sync (server_id pk fk cascade, metrics_synced_at, runs_synced_at integer unix milliseconds)`, also in Task 2's list of columns; Modify `internal/domain/port/metric.go`, `repository/metric/`; Create `repository/historysync/`.
 
 **Interfaces — Produces:** `MetricRepository.ImportSamples(ctx, serverID string, rows []metrics.ImportRow) (unknownApps []string, err error)`; `MetricRepository.Rebuild(ctx, serverID string, since, now time.Time) (int, error)`; `port.HistorySyncRepository{Get(ctx, serverID) (HistorySync, error); Advance(ctx, serverID, kind string, to time.Time) error}` (`Get` starts at the server's `created_at`; `Advance` never goes back).
 
@@ -143,16 +143,16 @@ Rules: spec section 3, "The cloud stores" and "Buckets built meanwhile". Tier 1 
 
 Triggers, delays, retries and the moving of both times: spec section 3, "When". Not in the console and not in standalone. A variable clock and delay for tests.
 
-- [ ] Step 1: failing tests: `TestOutagesMatchTwin` (real bus, fake clock; outages of 1 minute, 30 minutes, 5 hours, 3 days at awkward bucket offsets; every tier equals the twin's, and the same when the agent's answer arrives across a bucket's end), `TestOneHoleTriggers`, `TestSecondQuestionAfter15Minutes` (from the same `since`; the time moves only after it; a process that dies between the two leaves the old time), `TestTwoProcessesAgree`, `TestWrongClockImportsNothing`, `TestUnknownAppIsTriedAgain`, `TestRunsBeyondTwenty` (100 ended runs during an outage are all in the cloud), `TestOldAgentIsNotAsked`, `TestNothingOlderThanTheEnrollment`, `TestNoAlertAndNoHeartbeatFromHistory`.
+- [ ] Step 1: failing tests: `TestOutagesMatchTwin` (real bus, fake clock; outages of 1 minute, 30 minutes, 5 hours, 3 days at awkward bucket offsets; every tier equals the twin's, and the same when the agent's answer arrives across a bucket's end), `TestOneHoleTriggers`, `TestSecondQuestionAfter15Minutes` (from the same `since`; the time moves only after it; a process that dies between the two leaves the old time), `TestTwoProcessesAgree`, `TestWrongClockImportsNothing`, `TestUnknownAppIsTriedAgain`, `TestRunsBeyondTwenty` (100 ended runs during an outage are all in the cloud), `TestOldAgentIsNotAsked`, `TestOldAPIStillGetsRuns`, `TestNothingOlderThanTheEnrollment`, `TestNoAlertAndNoHeartbeatFromHistory`.
 - [ ] Steps 2-5; commit `feat: the cloud fills the gaps of an outage`.
 
 # PR 3: alerts on the server
 
 ### Task 8: the rules reach the server
 
-**Files:** Migration `organizations.alerts_revision`; Create `internal/domain/command/alertsync.go`, `internal/infra/alertrules/store.go`, `internal/infra/bootstrap/alertssync.go`; Modify the alert usecase (each change of a rule or override raises the revision in its transaction), `dispatcher.go`, `origin.go`, status report (`alerts_revision`), features, fake agent.
+**Files:** Migration `organizations.alerts_revision`; Create `internal/domain/command/alertsync.go`, `internal/infra/alertrules/store.go`, `internal/infra/bootstrap/alertssync.go`; Modify the alert usecase and `SeedDefaults` (each change of a rule or override, and seeding, raises the revision in its transaction), `dispatcher.go`, `origin.go`, status report (`alerts_revision`), features, fake agent.
 
-**Interfaces — Produces:** `TypeAlertsSync = "alerts.sync"`, `FeatureAlertsSync`, `AlertsSyncRequest{Revision int64; ServerID string; Rules []AlertRuleCopy; Overrides []AlertOverrideCopy}` (rule fields as `model.AlertRule` without channels), `alertrules.Store{Apply(AlertsSyncRequest) (bool, error); Read() (AlertsSyncRequest, bool, error)}` and `OnChange(func())`. Revision drift as `sharedvars.ObserveRevision`.
+**Interfaces — Produces:** `TypeAlertsSync = "alerts.sync"`, `FeatureAlertsSync`, `AlertsSyncRequest{Revision int64; ServerID string; Rules []AlertRuleCopy; Overrides []AlertOverrideCopy}` (rule fields as `alert.Rule` without channels), `alertrules.Store{Apply(AlertsSyncRequest) (bool, error); Read() (AlertsSyncRequest, bool, error)}` and `OnChange(func())`. Revision drift as `sharedvars.ObserveRevision`.
 
 - [ ] Step 1: failing tests: `TestAlertsSyncHoldsNoChannel` (the encoded payload of an organization with channels has neither their names nor addresses), `TestAlertsSyncAfterChangeOnlineAndDrift`, `TestOnlyThisServersOverrides`, `TestOlderSnapshotIsIgnoredOfTheSameServer`, `TestAlertsSyncNotFromTheLocalUI`, `TestOldAgentGetsNone`.
 - [ ] Steps 2-5; commit `feat: alert rules reach connected servers`.
@@ -161,9 +161,9 @@ Triggers, delays, retries and the moving of both times: spec section 3, "When". 
 
 **Files:** Modify `internal/infra/bootstrap/{core,alerts,console}.go`, alert repository (`ReplaceRules` in place), `internal/app/web/console.go` (routes: read alerts, events, archive, restore; no rule or channel writes), web pages Inbox, Monitoring, alert rules, navigation (`web/src/lib/instance.ts`), docs.
 
-Spec section 4. Problems are reconciled locally too.
+Spec section 4. Problems are reconciled locally too. The snapshot file is taken at every open of the database, a restored one included; rules of an absent file or another server's are removed.
 
-- [ ] Step 1: failing Go tests: `TestConsoleRaisesAlertWithoutTheCloud`, `TestConsoleSendsNoNotification` (a notifier that fails the test is never built), `TestRuleEditKeepsFiringState`, `TestConsoleHasNoDownAlert`, `TestConsoleRuleWritesAre404`; web tests: Inbox shown in the local UI with archive, rules say `Managed in Winterflow cloud.` without buttons, the line `Winterflow cloud sends the notifications. While it can't be reached, alerts only show here.`
+- [ ] Step 1: failing Go tests: `TestConsoleRaisesAlertWithoutTheCloud`, `TestConsoleSendsNoNotification` (a notifier that fails the test is never built), `TestRuleEditKeepsFiringState`, `TestAnotherServersRulesAreRemoved`, `TestRestoredDatabaseTakesTheRulesAgain`, `TestNoDefaultRulesEver` (an intentionally empty set stays empty, also once standalone), `TestConsoleHasNoDownAlert`, `TestConsoleRuleWritesAre404`; web tests: Inbox shown in the local UI with archive, rules say `Managed in Winterflow cloud.` without buttons, the line `Winterflow cloud sends the notifications. While it can't be reached, alerts only show here.`
 - [ ] Steps 2-5; typecheck; commit `feat: alerts in the local UI`.
 
 # PR 4: leaving the cloud
@@ -179,13 +179,13 @@ Spec section 4. Problems are reconciled locally too.
 
 ### Task 11: a disconnected server
 
-**Files:** Create `internal/infra/serverstate/disconnected.go`, `pkg/cert` (`RenewAgentIdentity`); Modify `internal/app/cli/{mode,serve,console,recovery,connect}.go`, `pkg/config/config.go`, `internal/app/web` (standalone routes on the console's listener), installers and ship files with tests.
+**Files:** Create `internal/infra/serverstate/disconnected.go`, `internal/infra/transport/leave/` (`Tell(ctx, cfg) error`, signed with `pkg/agentsig`'s new prefix; a 404 is no error), `pkg/cert` (`RenewAgentIdentity`); Modify `internal/app/cli/{mode,serve,console,recovery,connect}.go`, `pkg/config/config.go`, `internal/app/web` (standalone routes on the console's listener), installers and ship files with tests.
 
 **Interfaces — Produces:** `serverstate.Disconnected{ID, ServerID, Email, PasswordHash string; At time.Time; Finished bool}`, `ReadDisconnected(dataDir) (*Disconnected, error)` (nil when there is none), `Commit(dataDir, d, like string) error` (never replaces), `Finish(dataDir) error`; `cfg.IsDisconnected()`; `cert.RenewAgentIdentity(dir, serverID string) error` (fails without a key that parses); `bootstrap.BootstrapLocal(ctx, b bus.Bus, cfg, log) (*Deps, error)`: what `BootstrapStandalone` wires, answering errors instead of ending the process, used by both.
 
 Spec section 5, "Mode" and "`serve` with `finished: false`". `serve` looks for the file every 5 s while connected and returns exit code 1 with "This server was disconnected from Winterflow cloud. It starts again as a standalone." A disconnected server runs in `runConnected`'s shape without the grpc agent: runtime first, then the UI with the retry loop, TLS and limits of the console, the routes and sign-in of a standalone.
 
-- [ ] Step 1: failing tests: `TestConversionEveryCrashPoint` (after each of the 7 steps end, start again: finished, one owner, secrets readable, never a registration, no UI before the end), `TestDisconnectedWithoutItsDataStaysConnected`, `TestUnreadableFileStopsTheStart`, `TestAgentProgramBecomesStandalone`, `TestDisconnectedKeepsPortAndCertificate`, `TestRunningServeSeesTheFile`, `TestFailedConversionGoesBackToConnected` (step 2 fails five times: connected again, the cloud was never told, the keys work, no hash left on disk), `TestLaterFailureKeepsTheAgent`, `TestDamagedAfterConversionIsConvertedAgain` (the database is cut after step 2, only older copies there), `TestEncryptionKeyFile`, `TestTunnelIsRemovedAfterwards`, `TestConnectRefusesDisconnected`; installer: a rerun on a disconnected server updates the program and changes no settings, certificate or key.
+- [ ] Step 1: failing tests: `TestConversionEveryCrashPoint` (after each of the 7 steps end, start again: finished, one owner, secrets readable, never a registration, no UI before the end), `TestDisconnectedWithoutItsDataStaysConnected`, `TestUnreadableFileStopsTheStart`, `TestAgentProgramBecomesStandalone`, `TestDisconnectedKeepsPortAndCertificate`, `TestRunningServeSeesTheFile`, `TestFailedConversionGoesBackToConnected` (step 2 fails five times: connected again, the cloud was never told, the keys work, no hash left on disk), `TestLaterFailureKeepsTheAgent`, `TestDamagedAfterConversionIsConvertedAgain` (the database is cut after step 2, only older copies there), `TestRestoreNeedsTheDisconnectsID` (`restore-database` refuses a copy from before the disconnect), `TestTellingTwiceIsHarmless`, `TestEncryptionKeyFile`, `TestTunnelIsRemovedAfterwards`, `TestConnectRefusesDisconnected`; installer: a rerun on a disconnected server updates the program and changes no settings, certificate or key.
 - [ ] Steps 2-5 and every `scripts/*_test.sh`; commit `feat: a server can be a standalone again`.
 
 ### Task 12: the command
@@ -205,16 +205,17 @@ These end:
 - these Cloudflare addresses, until you connect Cloudflare here: <names>
 Web addresses are away for some seconds while Winterflow restarts.
 A server with apps can't be connected to the cloud again yet.
+Don't install an older release afterwards: it doesn't know a disconnected server.
 ```
 
-- [ ] Step 1: failing tests: `TestDisconnectWithTheCloudAway` (whole way: key sign-in before, password sign-in after, same address and certificate, app folders byte-equal), `TestDisconnectInterrupted` (ended at each prompt and right after the commit; run again), `TestDisconnectRehearsalFailureChangesNothing` (no room, two databases, damaged key, contradicting ids, connected by `hub.json` alone, missing snapshot or another server's with an app that needs it: every file unchanged), `TestTwoDisconnectsAtOnce`, `TestDisconnectWhileConnecting`, `TestDisconnectCopiesFromTheRunningService` (rows only in the `-wal` are in the rehearsal), `TestDisconnectServiceStopped`, `TestDisconnectOfAStandalone`, `TestPasswordIsNeverPrinted`.
+- [ ] Step 1: failing tests: `TestDisconnectWithTheCloudAway` (whole way: key sign-in before, password sign-in after, same address and certificate, app folders byte-equal), `TestDisconnectInterrupted` (ended at each prompt and right after the commit; run again), `TestDisconnectRehearsalFailureChangesNothing` (no room, two databases, damaged key, contradicting ids, connected by `hub.json` alone, missing snapshot or another server's with an app that needs it: every file unchanged, and the rehearsal's own removed), `TestTwoDisconnectsAtOnce`, `TestDisconnectWhileConnecting`, `TestDisconnectCopiesFromTheRunningService` (rows only in the `-wal` are in the rehearsal), `TestDisconnectServiceStopped`, `TestDisconnectOfAStandalone`, `TestPasswordIsNeverPrinted`.
 - [ ] Steps 2-5; commit `feat: winterflow disconnect`.
 
 ### Task 13: the cloud's side
 
-**Files:** Migration `servers.disconnected_at`; Create `internal/domain/usecase/agentleave/`, its handler and route `POST /api/v1/agent/disconnect` (`g.EnrollLimit`); Modify `pkg/agentsig` (own prefix), command dispatch, rollouts, alerts, Cloudflare reconciler, server list answer, web server list and pages.
+**Files:** Migration `servers.disconnected_at`; Create `internal/domain/usecase/agentleave/`, its handler and route `POST /api/v1/agent/disconnect` (`g.EnrollLimit`); Modify command dispatch, rollouts, alerts, Cloudflare reconciler, server list answer, web server list and pages.
 
-**Interfaces — Produces:** the route, 200 also when repeated within the clock skew with the then revoked certificate; `disconnected_at` in the server answers (null otherwise); the agent's `leave.Tell(ctx, cfg) error`, called by `serve` step 4.
+**Interfaces — Produces:** the route, 200 also when repeated within the clock skew with the then revoked certificate; `disconnected_at` in the server answers (null otherwise).
 
 - [ ] Step 1: failing tests: `TestHubSignatureDoesNotDisconnect`, `TestDisconnectRevokesAndKeepsHistory`, `TestDisconnectTwice`, `TestDisconnectedServerGetsNoCommand`, `TestDisconnectedServerLosesItsTunnel`, `TestDisconnectedServerRaisesNoDownAlert`, `TestRolloutSkipsDisconnected`, contract test, 401 for a foreign key; web: label "Disconnected", charts readable, Remove offered, no actions.
 - [ ] Steps 2-5; `make openapi`; commit `feat: the cloud shows a disconnected server`.
@@ -224,5 +225,5 @@ A server with apps can't be connected to the cloud again yet.
 **Files:** `docs/local-control.md`, `docs/database.md`, `README` where it names the modes, `CLAUDE.md` (Local control, Monitoring, commands), `.env.example`.
 
 - [ ] Step 1: docs for the operator: where the database is, copies and `restore-database`, what the cloud fills, offline alerts, `disconnect` step by step, what it ends, reconnecting.
-- [ ] Step 2: in the VM container used for the installers: an agent install and a ship layout, each connected to a loopback control plane, `disconnect` with the cloud there and away, a reboot in the middle; write down what was run and what not.
+- [ ] Step 2: in the VM container used for the installers: an agent install and a ship layout, each connected to a loopback control plane, `disconnect` with the cloud there and away, a reboot in the middle; for each pull request the release before it started on the new one's folders and the new one again (nothing claimable, history there); write down what was run and what not.
 - [ ] Step 3: commit `docs: one local database and leaving the cloud`.

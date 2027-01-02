@@ -185,6 +185,8 @@ ENV_BACKUP=""         # the settings file as it was before this run connected th
 # it is started again: see end_connect.
 CONNECTING=0
 CONNECT_PID=""        # the running `winterflow connect`
+CONNECT_STARTS=0      # 1 while it may run and CONNECT_PID not say so yet
+CONNECT_BEFORE=""     # the process started in the background before it
 HAD_CERT=0            # whether it had a certificate before, and which
 CERT_BEFORE=""
 on_exit() {
@@ -808,20 +810,120 @@ units_using() {
         done
     done
 }
+
+no_files() {
+    # no_files FOLDER: whether there is no file in it, or no such folder. One
+    # that can't be read through may have some.
+    local f
+    [ -d "$1" ] || return 0
+    f="$(find "$1/" ! -type d -print -quit 2>/dev/null)" && [ -z "$f" ]
+}
+
+user_goes() {
+    # user_goes USER: whether --purge deletes that user: only a service
+    # account, never the login account of a person. Then others may not use it.
+    local uid
+    uid="$(id -u "$1" 2>/dev/null)" || return 1
+    [ "$1" != "${SUDO_USER:-}" ] && [ "$uid" -lt 1000 ]
+}
 # --- end shared ---
 
 # --- shared: server ---
-server_connected() {
-    # server_connected FILE: env_connected for a server that may have lost that
-    # file: then what connecting leaves in the data folder tells, unless it is
-    # the winterflow-agent's of an earlier release.
-    local f data="${INSTALL_ROOT}/var/lib/winterflow"
-    if [ -f "$1" ]; then env_connected "$1"; return; fi
-    [ ! -e "${1%/*}/agent.env" ] || return 1
-    for f in hub.json data/hub.json certs/agent.crt; do
-        if [ -e "${data}/${f}" ]; then return 0; fi
+pem_hex() {
+    # pem_hex FILE -> the first PEM block in FILE, as hex digits.
+    awk '/-----BEGIN /{on=1; next} /-----END /{exit} on' "$1" 2>/dev/null | base64 -d 2>/dev/null | od -An -v -tx1 | tr -d ' \n'
+}
+
+der_item() {
+    # der_item HEX POS: where the content of the DER item at POS starts
+    # (DER_BODY) and ends (DER_END). Fails when that is not in HEX.
+    local len n
+    [ "${#1}" -ge $(($2 + 4)) ] || return 1
+    len=$((16#${1:$(($2 + 2)):2})); DER_BODY=$(($2 + 4))
+    if [ "$len" -ge 128 ]; then
+        n=$(((len - 128) * 2))
+        [ "$n" -ge 2 ] && [ "$n" -le 8 ] && [ "${#1}" -ge $((DER_BODY + n)) ] || return 1
+        len=$((16#${1:$DER_BODY:$n})); DER_BODY=$((DER_BODY + n))
+    fi
+    DER_END=$((DER_BODY + len * 2))
+    [ "$DER_END" -le "${#1}" ]
+}
+
+self_made() {
+    # self_made AGENT_CRT: whether a standalone made it, which signs its own.
+    # The one of a connected server comes from a CA. The machine may have no
+    # openssl, so this reads the issuer and the subject itself.
+    local hex pos issuer
+    hex="$(pem_hex "$1")" || return 1
+    der_item "$hex" 0 && der_item "$hex" "$DER_BODY" || return 1
+    pos="$DER_BODY"
+    if [ "${hex:$pos:2}" = a0 ]; then der_item "$hex" "$pos" || return 1; pos="$DER_END"; fi
+    der_item "$hex" "$pos" && der_item "$hex" "$DER_END" || return 1 # serial number, algorithm
+    pos="$DER_END"; der_item "$hex" "$pos" || return 1
+    issuer="${hex:$pos:$((DER_END - pos))}"
+    der_item "$hex" "$DER_END" || return 1 # validity
+    pos="$DER_END"; der_item "$hex" "$pos" || return 1
+    [ "$issuer" = "${hex:$pos:$((DER_END - pos))}" ]
+}
+
+own_ca() {
+    # own_ca FOLDER: whether its ca.crt is the one that ca.key beside it is
+    # for. Standalones of the first releases had a CA of their own. Connecting
+    # such a server puts another ca.crt there and leaves the key.
+    local key
+    [ -f "$1/ca.key" ] && [ -f "$1/ca.crt" ] || return 1
+    key="$(pem_hex "$1/ca.key")" || return 1
+    # The public key, 65 bytes that start with 04, ends the key file.
+    [ "${#key}" -gt 130 ] || return 1
+    key="${key: -130}"
+    [ "${key:0:2}" = 04 ] && [[ "$(pem_hex "$1/ca.crt")" == *"$key"* ]]
+}
+
+connection_traces() {
+    # connection_traces FILE -> every trace of a connection to Winterflow
+    # cloud of the server with that env file, one on a line. All are looked at,
+    # whatever the file says: any of them may be what is left. Those in the
+    # folders of a winterflow-agent of an earlier release are that one's.
+    local env="$1" data="${INSTALL_ROOT}/var/lib/winterflow" unit="${INSTALL_ROOT}/etc/systemd/system/winterflow.service"
+    local agent_env="${1%/*}/agent.env" theirs=" " key v f dir name found
+    for key in CLOUD_CONNECTED WINTERFLOW_API_URL AGENT_ID HUB_HOST; do
+        [ -f "$env" ] || break
+        v="$(env_file_value "$env" "$key" | tr -d "\"'[:space:]")"
+        case "$key,${v,,}" in *,|CLOUD_CONNECTED,0|CLOUD_CONNECTED,f|CLOUD_CONNECTED,false|HUB_HOST,localhost) ;; *) echo "${env} (${key})" ;; esac
     done
-    return 1
+    for f in "$unit" "${unit}.d"/*.conf; do
+        ! grep -qiE '^[[:space:]]*Environment[[:space:]]*=.*CLOUD_CONNECTED=(1|t|true)([^a-z]|$)' "$f" 2>/dev/null || echo "$f"
+    done
+    for f in "$env".old-*; do [ ! -e "$f" ] || echo "$f"; done
+    if [ -f "$agent_env" ]; then
+        theirs=" $(env_path "$agent_env" AGENT_DATA_DIR data) $(env_path "$agent_env" HUB_CERT_DIR "${data}/certs") "
+    fi
+    {
+        # Files of the apps can have any name.
+        if [ -d "$data" ]; then
+            find "${data}/" -maxdepth 4 \( -name apps-data -o -name apps \) -prune -o ! -type d -print 2>/dev/null || echo "${data} (can't be read)"
+        fi
+        for dir in "$(env_path "$env" AGENT_DATA_DIR data)" "$(env_path "$env" HUB_CERT_DIR data/hub-certs)"; do
+            case "$dir/" in "${data}/"*) continue ;; esac
+            [ ! -d "$dir" ] || find "${dir%/}/" -maxdepth 1 ! -type d -print 2>/dev/null || echo "${dir} (can't be read)"
+        done
+    } | while IFS= read -r f; do
+        dir="${f%/*}"; name="${f##*/}"; found=0
+        case "$name" in *"(can't be read)") echo "$f"; continue ;; esac
+        case "$theirs" in *" ${dir} "*) continue ;; esac
+        case "$name" in
+            hub.json|hub.json.old-*|recovery-keys.json|console.sqlite*|console.key|console.crt|enroll.env|agent.crt.old-*|agent.key.old-*|ca.crt.old-*) found=1 ;;
+            agent.crt) self_made "$f" || own_ca "$dir" || found=1 ;;
+            ca.crt) own_ca "$dir" || found=1 ;;
+            agent.key) [ -e "${dir}/agent.crt" ] || found=1 ;;
+        esac
+        [ "$found" -eq 0 ] || printf '%s\n' "$f"
+    done
+}
+
+some_of() {
+    # some_of LINES -> the first three of them, in one line.
+    awk 'NR <= 3 { printf "%s%s", (NR > 1 ? ", " : ""), $0 } END { if (NR > 3) printf " and %d more", NR - 3 }' <<<"$1"
 }
 
 unit_program() {
@@ -1005,8 +1107,9 @@ release_keeps_key() {
 
 install_kind() {
     # install_kind NAME -> none, agent (a server connected to a control plane:
-    # its service, or the settings --uninstall kept), standalone, foreign (a
-    # service this script didn't write) or unread.
+    # its service, or the settings --uninstall kept), standalone, unsure (its
+    # settings don't say that it is connected, but something else does), foreign
+    # (a service this script didn't write) or unread.
     local unit env
     unit="$(unit_of "$1")"; env="$(env_of "$1")"
     if [ -e "$unit" ] || [ -L "$unit" ]; then
@@ -1015,7 +1118,9 @@ install_kind() {
         echo none; return 0
     fi
     if [ -e "$env" ] && [ ! -r "$env" ]; then echo unread; return 0; fi
-    if [ "$1" = winterflow ] && ! server_connected "$env"; then echo standalone; else echo agent; fi
+    if [ "$1" != winterflow ] || env_connected "$env"; then echo agent
+    elif [ -n "$(connection_traces "$env")" ]; then echo unsure
+    else echo standalone; fi
 }
 
 use_folders() {
@@ -1023,6 +1128,55 @@ use_folders() {
     [ -f "$1" ] || return 0
     AGENT_DIR="$(env_path "$1" AGENT_DATA_DIR data)"
     CERT_DIR="$(env_path "$1" HUB_CERT_DIR "${DATA_DIR}/certs")"
+}
+
+found_folders() {
+    # Sets AGENT_DIR and CERT_DIR for a server whose settings file is gone,
+    # from where its certificate and hub.json are: this script's folders, or
+    # those of a standalone that was connected. Fails when that isn't certain.
+    local f dir hits=0 a="" c=""
+    [ ! -e "$(env_of winterflow)" ] || return 1
+    for dir in "$DATA_DIR" "${DATA_DIR}/data"; do
+        f="${dir}/certs"; [ "$dir" = "$DATA_DIR" ] || f="${dir}/hub-certs"
+        if [ -f "${dir}/hub.json" ] && [ -f "${f}/agent.key" ] && [ -f "${f}/agent.crt" ] && ! self_made "${f}/agent.crt"; then
+            hits=$((hits + 1)); a="$dir"; c="$f"
+        fi
+    done
+    [ "$hits" -eq 1 ] && ! traces_outside "$a" "$c" || return 1
+    AGENT_DIR="$a"; CERT_DIR="$c"
+}
+
+traces_outside() {
+    # traces_outside FOLDER FOLDER: whether there are traces anywhere else.
+    local f
+    while IFS= read -r f; do
+        case "${f%/*}" in ''|"$1"|"$2") ;; *) return 0 ;; esac
+    done <<<"$(connection_traces "$(env_of winterflow)")"
+    return 1
+}
+
+refuse_lost_settings() {
+    # A server whose settings are lost has its apps and certificate where they
+    # said. On other folders this run would connect a new server without them.
+    local env found
+    env="$(env_of winterflow)"
+    case "$KIND_NEW" in none|unsure) ;; *) return 0 ;; esac
+    if [ "$KIND_OLD" = none ] && [ ! -e "$env" ]; then
+        if found_folders; then
+            log "${env} is missing; this server's files are in ${AGENT_DIR} and ${CERT_DIR}"
+            [ "$KIND_NEW" = none ] || KIND_NEW=agent
+            return 0
+        fi
+        # Nothing, or all of it where a new settings file will say.
+        if ! traces_outside "$DATA_DIR" "${DATA_DIR}/certs"; then
+            [ "$KIND_NEW" = none ] || KIND_NEW=agent
+            return 0
+        fi
+    elif [ "$KIND_NEW" = none ]; then
+        return 0
+    fi
+    found="$(connection_traces "$env")"
+    die "this server is, or was, connected to Winterflow cloud (found: $(some_of "$found")), but ${env} is missing or doesn't say so. Nothing was changed. Put that file back as it was, with CLOUD_CONNECTED=true, AGENT_DATA_DIR and HUB_CERT_DIR in it, and rerun."
 }
 
 folders_of() {
@@ -1042,6 +1196,7 @@ refuse_others() {
             unread)  die "cannot read $(env_of "$n"), so what is installed here can't be told. Nothing was changed. Run this as root (sudo)." ;;
         esac
     done
+    refuse_lost_settings
     both="Both winterflow ($(env_of winterflow)) and winterflow-agent ($(env_of winterflow-agent)) are installed on this machine, and they are two servers. Nothing was changed."
     case "${KIND_NEW},${KIND_OLD}" in
         standalone,agent) die "${both} Keep one: remove the standalone winterflow with install.sh --uninstall and its settings file, or winterflow-agent with install-agent.sh --uninstall and its settings file, then rerun." ;;
@@ -1076,7 +1231,9 @@ settings_lines() {
 
 check_move() {
     # Everything that can stop a move, before anything is written.
-    local old_unit old_env dir f here
+    local old_unit old_env dir f here names='winterflow-agent|agent\.env'
+    # That name is also the user's, the log's and the data folder's.
+    [ "$FROM" = winterflow-agent ] || names='bin/winterflow([^A-Za-z0-9_.-]|$)|winterflow\.env'
     old_unit="$(unit_of "$FROM")"; old_env="$(env_of "$FROM")"
     [ -f "$old_env" ] || die "the service ${FROM} has no settings file ${old_env}, so it can't be moved to ${SERVICE_NAME}. Nothing was changed."
     if [ "$LAYOUT" = old ]; then
@@ -1097,8 +1254,8 @@ check_move() {
     for f in "${old_unit}.d"/*; do
         [ -e "$f" ] || [ -L "$f" ] || continue
         [ -f "$f" ] && [ -r "$f" ] || die "${f} can't be read, so it can't be carried over to ${here}. Nothing was changed. Remove it or fix it, and rerun."
-        ! settings_lines "$f" | grep -qE 'winterflow-agent|agent\.env' \
-            || die "${f} names winterflow-agent or agent.env, which are about to go. Nothing was changed. Change or remove those lines and rerun."
+        ! settings_lines "$f" | grep -qE "$names" \
+            || die "${f} names $(program_of "$FROM") or ${old_env}, which are about to go. Nothing was changed. Change or remove those lines and rerun."
         [ ! -e "${here}/${f##*/}" ] || cmp -s "$f" "${here}/${f##*/}" \
             || die "${here}/${f##*/} is there already and differs from ${f}. Nothing was changed. Keep one of the two and rerun."
     done
@@ -1744,6 +1901,7 @@ connect_server() {
     # In the background, since bash runs a trap only once the command in front
     # ended, and a code is waited for up to 100 minutes. A lost connection must
     # not cut it while it writes the certificate: end_connect ends it.
+    CONNECT_BEFORE="${!-}"; CONNECT_STARTS=1
     (
         trap '' HUP
         exec env -u AGENT_DATA_DIR -u HUB_CERT_DIR -u DATABASE_URL "$BINARY_DEST" connect --no-restart-hint \
@@ -1751,6 +1909,7 @@ connect_server() {
             --hostname "$(hostname 2>/dev/null || echo winterflow)"
     ) </dev/null &
     CONNECT_PID=$!
+    CONNECT_STARTS=0
     wait "$CONNECT_PID" || status=$?
     CONNECT_PID=""
     return "$status"
@@ -1821,6 +1980,7 @@ end_connect() {
     local i now keys
     [ "$CONNECTING" -eq 1 ] || return 0
     CONNECTING=0
+    if [ "$CONNECT_STARTS" -eq 1 ] && [ "${!-}" != "$CONNECT_BEFORE" ]; then CONNECT_PID="${!-}"; fi
     if [ -n "$CONNECT_PID" ]; then
         # It may be storing the certificate, so it gets the time for it.
         kill -TERM "$CONNECT_PID" 2>/dev/null
@@ -1849,7 +2009,7 @@ end_connect() {
     elif [ -n "$MOVE" ]; then
         return 0 # undo_move brings the old service back
     elif [ "$HAD_CERT" -eq 1 ]; then
-        [ -z "$ENV_BACKUP" ] || mv -fT "$ENV_BACKUP" "$ENV_FILE" || warn "could not put ${ENV_BACKUP} back as ${ENV_FILE}; do it by hand"
+        settings_back
         systemctl enable "$SERVICE_NAME" 2>/dev/null
         systemctl restart "$SERVICE_NAME"
         keys="without recovery keys; make one with: sudo ${BINARY_DEST} recovery-key"
@@ -1857,8 +2017,14 @@ end_connect() {
         say_running "this server was not connected again: ${SERVICE_NAME} runs again with its earlier connection, ${keys}"
         warn "rerun this installer with --reenroll to get a new code"
     else
+        settings_back
         warn "this server was not connected: ${SERVICE_NAME} is installed but disabled and stopped; rerun this installer to get a new code"
     fi
+}
+
+settings_back() {
+    # What they say about the earlier connection counts until there is a new one.
+    [ -z "$ENV_BACKUP" ] || mv -fT "$ENV_BACKUP" "$ENV_FILE" || warn "could not put ${ENV_BACKUP} back as ${ENV_FILE}; do it by hand"
 }
 
 say_running() {
@@ -1977,14 +2143,56 @@ enroll_old() {
     esac
 }
 
+refuse_unsure_purge() {
+    # refuse_unsure_purge OURS BESIDE UNSURE: --purge deletes data only when
+    # everything there is says that it is a connected server's. What a
+    # standalone may have left is not this script's to delete.
+    local env found="" real=0 why="" f
+    env="$(env_of winterflow)"
+    if [ "$3" -eq 1 ]; then
+        why="${env} doesn't say that winterflow is connected, but there is $(some_of "$(connection_traces "$env")")"
+    elif [ "$2" -eq 1 ] || no_files "$DATA_DIR"; then
+        return 0 # only the agent's own files go, or none are there
+    elif [ -z "$1" ]; then
+        why="no settings file says whose data is in ${DATA_DIR}"
+    fi
+    if [ -z "$why" ] && [[ " $1 " == *" winterflow "* ]]; then
+        found="$(connection_traces "$env")"
+        ! grep -qE '/(hub\.json|agent\.crt|ca\.crt)$' <<<"$found" || real=1
+        if [ ! -s "$env" ]; then
+            why="${env} is missing or empty, but there is $(some_of "$found")"
+        elif ! grep -qF "${env} (CLOUD_CONNECTED)" <<<"$found" && ! { grep -q '/hub\.json$' <<<"$found" && grep -q '/agent\.crt$' <<<"$found" && env_connected "$env"; }; then
+            why="${env} doesn't say that this server is connected, but there is $(some_of "$found")"
+        elif [ "$real" -eq 0 ] && [ -n "$(env_file_value "$env" ENCRYPTION_KEY)$(env_file_value "$env" JWT_SECRET)" ]; then
+            why="${env} says that this server is connected, but it has a standalone's ENCRYPTION_KEY, and there is no hub.json or certificate of a connection"
+        fi
+    elif [ -z "$why" ] && [ ! -s "$(env_of winterflow-agent)" ]; then
+        why="$(env_of winterflow-agent) is missing or empty"
+    fi
+    if [ -z "$why" ]; then
+        # A server that was a standalone first has its database still, unused.
+        while IFS= read -r f; do
+            case "${f##*/}" in
+                '') ;;
+                agent.crt) ! self_made "$f" || why="${f} is a standalone's" ;;
+                *) if [ "$real" -eq 0 ] || [ -z "$(env_file_value "$env" ENCRYPTION_KEY)$(env_file_value "$env" JWT_SECRET)" ]; then why="${f} is a standalone's database"; fi ;;
+            esac
+        done <<<"$(find "${DATA_DIR}/" -maxdepth 4 \( -name apps-data -o -name apps \) -prune -o \( -name agent.crt -o -name winterflow.sqlite -size +0 \) -print 2>/dev/null)"
+    fi
+    [ -z "$why" ] || die "${why}. So this script can't tell whether the data is a connected server's or a standalone's. Nothing was removed. --uninstall removes the service and keeps all files. If you don't need them, delete ${CONFIG_DIR} and ${DATA_DIR} by hand."
+}
+
 uninstall() {
     # Removes this script's services under either name. A standalone server on
     # the machine is install.sh's and stays.
-    local n unit ours="" foreign="" beside=0 kept="" purge_uid f="" bins="" connector=0
+    local n unit ours="" foreign="" beside=0 kept="" f="" bins="" connector=0 unsure=0 user=()
     KIND_NEW="$(install_kind winterflow)"; KIND_OLD="$(install_kind winterflow-agent)"
     for n in winterflow winterflow-agent; do
         case "$([ "$n" = winterflow ] && echo "$KIND_NEW" || echo "$KIND_OLD")" in
             agent)      ours="${ours:+${ours} }${n}" ;;
+            unsure)
+                # Beside the agent of an earlier release it is not this one's.
+                if [ "$KIND_OLD" = agent ]; then beside=1; unsure=1; else ours="${ours:+${ours} }${n}"; fi ;;
             standalone) beside=1 ;;
             foreign)    foreign="${foreign:+${foreign} and }${n}" ;;
             unread)     die "cannot read $(env_of "$n"), so what is installed here can't be told. Nothing was changed. Run this as root (sudo)." ;;
@@ -1998,6 +2206,7 @@ uninstall() {
     [ "$PURGE" -eq 0 ] || [ -z "$foreign" ] \
         || die "the service ${foreign} was not written by this installer, and may keep its data in the same folders: --purge could delete its database, keys and apps. Nothing was changed. Use --uninstall, which removes ${ours} and keeps all files, or remove ${foreign} first with what installed it (ship, for one)."
     for n in $ours; do use_folders "$(env_of "$n")"; done
+    if [ "$ours" = winterflow ]; then found_folders || true; fi
     if [ "$USER_EXPLICIT" -eq 0 ]; then
         for n in $ours; do
             kept="$(installed_user "$n" "$(unit_of "$n")")"
@@ -2006,9 +2215,11 @@ uninstall() {
         validate_user_name "$SERVICE_USER"
     fi
     if [ "$PURGE" -eq 1 ] && [ "$beside" -eq 0 ]; then
-        kept="$(units_using "winterflow winterflow-agent" "$DATA_DIR" "User=${SERVICE_USER}" | tr '\n' ' ')"
+        ! user_goes "$SERVICE_USER" || user=("User=${SERVICE_USER}")
+        kept="$(units_using "winterflow winterflow-agent" "$DATA_DIR" ${user[@]+"${user[@]}"} | tr '\n' ' ')"
         [ -z "$kept" ] || die "other services on this machine use ${DATA_DIR} or the user '${SERVICE_USER}': ${kept% }. --purge would delete what is theirs. Nothing was changed. Use --uninstall, which keeps all files, or remove those services first."
     fi
+    [ "$PURGE" -eq 0 ] || refuse_unsure_purge "$ours" "$beside" "$unsure"
     # There is one connector container on a machine. Beside another server it
     # may be that one's, unless this server has the token it runs with.
     if { [ "$beside" -eq 0 ] && [ -z "$foreign" ]; } || [ -e "${AGENT_DIR}/tunnel/token" ]; then connector=1; fi
@@ -2082,14 +2293,10 @@ uninstall() {
     for f in "$AGENT_DIR" "$CERT_DIR"; do
         [ ! -d "$f" ] || warn "${f} is outside ${DATA_DIR} and was kept; remove it by hand"
     done
-    if id "$SERVICE_USER" >/dev/null 2>&1; then
-        # Only reap a dedicated service account (see install.sh).
-        purge_uid="$(id -u "$SERVICE_USER")"
-        if [ "$SERVICE_USER" = "${SUDO_USER:-}" ] || [ "$purge_uid" -ge 1000 ]; then
-            warn "keeping user '${SERVICE_USER}' (uid ${purge_uid}): looks like a login account, not a dedicated service user"
-        else
-            userdel "$SERVICE_USER" 2>/dev/null || warn "could not delete user '${SERVICE_USER}'; remove it manually"
-        fi
+    if user_goes "$SERVICE_USER"; then
+        userdel "$SERVICE_USER" 2>/dev/null || warn "could not delete user '${SERVICE_USER}'; remove it manually"
+    elif id "$SERVICE_USER" >/dev/null 2>&1; then
+        warn "keeping user '${SERVICE_USER}' (uid $(id -u "$SERVICE_USER")): looks like a login account, not a dedicated service user"
     fi
     log "Purged the server's config, certificate, and data."
     exit 0

@@ -8,6 +8,8 @@ INSTALL_SH="$(cd "$(dirname "$0")" && pwd)/install.sh"
 FAILURES=0
 # No test sees or changes the accounts of this machine.
 . "$(dirname "$0")/fake_users.sh"
+# shellcheck source=scripts/fake_certs.sh
+. "$(dirname "$0")/fake_certs.sh"
 
 pass() { printf 'ok   %s\n' "$1"; }
 fail() { printf 'FAIL %s\n     %s\n' "$1" "$2"; FAILURES=$((FAILURES + 1)); }
@@ -23,7 +25,7 @@ assert_not_contains() {
 
 # A dry run reads the installed server: an empty root, not this machine's.
 empty="$(mktemp -d)"
-trap 'rm -rf "$empty"; fake_users_remove' EXIT
+trap 'rm -rf "$empty"; fake_users_remove; fake_certs_remove' EXIT
 dry() { WF_INSTALL_ROOT="$empty" bash "$INSTALL_SH" --dry-run "$@"; }
 
 # --- Basics -------------------------------------------------------------------
@@ -751,6 +753,11 @@ STUB
         printf '[Service]\n%s\nExecStart=/opt/x/x\n' "$l" > "$root/etc/systemd/system/apps.service"; kept "--purge beside a service with ${l%%=*}" "apps.service" --purge
     done
     rm "$root/etc/systemd/system/apps.service"
+    # A login account is never deleted, so others may run as it too.
+    echo "alice 1000 alice" >> "$FAKE_USERS/db"; printf '[Service]\nUser=alice\nExecStart=/opt/x/x\n' > "$root/etc/systemd/system/apps.service"
+    real --purge --dry-run --user alice
+    [ "$R_STATUS" -eq 0 ] && pass "real: --purge beside a service of the same login user" || fail "real: --purge beside a service of the same login user" "$R_OUT"
+    rm "$root/etc/systemd/system/apps.service"
     cp "$unitf" "$web_tmp/unit.was"; printf '[Service]\nWorkingDirectory=%s/var/lib/winterflow\nExecStart=/opt/winterflow/winterflow serve\n' "$root" > "$unitf"
     for a in --purge --uninstall --port=; do [ "$a" != --port= ] || a="--cpu-quota 100"
         # shellcheck disable=SC2086 # a word list
@@ -783,6 +790,54 @@ STUB
     real --uninstall --dry-run
     [ "$R_STATUS" -eq 0 ] && pass "real: --uninstall without settings, the certificate is winterflow-agent's" || fail "real: --uninstall without settings, the certificate is winterflow-agent's" "$R_OUT"
     rm -rf "$root/etc/winterflow/agent.env" "$d/certs" "$d/data/apps-data/app" "$root/usr/local/bin/winterflow-agent"; cp "$web_tmp/env.was" "$envf"
+
+    # --purge deletes only what reads as a standalone's in everything there is:
+    # every combination of settings, certificate and hub.json, in the folders
+    # of both installers. --uninstall keeps the data, but stops no server with
+    # a trace of a connection.
+    # empty_data: the scratch data folder, and only that, starts over.
+    empty_data() { rm -rf -- "${web_tmp:?}/root/var/lib/winterflow"; }
+    bad=""; n=0
+    for settings in standalone empty missing no-key line api-url; do
+        case "$settings" in
+            standalone) cp "$web_tmp/env.was" "$envf" ;;
+            empty)      : > "$envf" ;;
+            missing)    rm -f "$envf" ;;
+            no-key)     printf 'WEB_PORT=9000\n' > "$envf" ;;
+            line)       { cat "$web_tmp/env.was"; echo CLOUD_CONNECTED=true; } > "$envf" ;;
+            api-url)    { cat "$web_tmp/env.was"; echo WINTERFLOW_API_URL=https://api.example.com; } > "$envf" ;;
+        esac
+        for certs in none self own key-only signed ca-only cloud own-connected; do for folder in data/hub-certs certs; do for hub in "" data/hub.json hub.json; do
+            [ "$certs" != none ] || [ "$folder" = certs ] || continue
+            n=$((n + 1)); empty_data; mkdir -p "$d/data/apps-data/app"; echo theirs > "$d/data/apps-data/app/hub.json"
+            put_certs "$certs" "$d/$folder"; [ -z "$hub" ] || echo '{}' > "$d/$hub"
+            purge=1; uninstall=1
+            case "$settings,$certs,$hub" in
+                line,*|api-url,*|*,key-only,*|*,signed,*|*,ca-only,*|*,cloud,*|*,own-connected,*|*,*hub.json) ;;
+                standalone,*) purge=0; uninstall=0 ;;
+                *) uninstall=0 ;;
+            esac
+            real --purge --dry-run; o="$R_OUT"
+            [ "$R_STATUS" = "$purge" ] || bad="$bad; --purge $settings/$certs/$folder/$hub: $R_STATUS"
+            [ "$purge" = 0 ] || { grep -qF "$root/etc/winterflow" <<<"$o" && grep -qF "$d" <<<"$o" && grep -qF "Nothing was removed" <<<"$o"; } || bad="$bad; --purge $settings/$certs/$folder/$hub: folders not named"
+            real --uninstall --dry-run
+            [ "$R_STATUS" = "$uninstall" ] || bad="$bad; --uninstall $settings/$certs/$folder/$hub: $R_STATUS"
+        done; done; done
+    done
+    [ -z "$bad" ] && pass "real: --purge and --uninstall over $n kinds of server" || fail "real: --purge and --uninstall over $n kinds of server" "$(tr ';' '\n' <<<"$bad" | wc -l) wrong$(cut -c1-1500 <<<"$bad")"
+    # Further traces, each alone beside a whole standalone.
+    for f in etc/winterflow/winterflow.env.old-20270101T000000Z var/lib/winterflow/data/recovery-keys.json var/lib/winterflow/data/console.sqlite var/lib/winterflow/data/hub-certs/enroll.env var/lib/winterflow/data/hub-certs/agent.crt.old-20270101T000000Z etc/systemd/system/winterflow.service.d/x.conf; do
+        empty_data; mkdir -p "$d/data" "$unitf.d"; put_certs self "$d/data/hub-certs"; cp "$web_tmp/env.was" "$envf"
+        printf '[Service]\nEnvironment=CLOUD_CONNECTED=true\n' > "$root/$f"
+        kept "--purge with ${f##*/}" "${f##*/}" --purge; rm -f "${root:?}/${f:?}"; rmdir "$unitf.d"
+    done
+    # A folder that the settings name somewhere else.
+    { cat "$web_tmp/env.was"; echo "AGENT_DATA_DIR=$root/srv"; } > "$envf"; mkdir "$root/srv"; echo '{}' > "$root/srv/hub.json"; kept "--purge with hub.json in another folder" "$root/srv/hub.json" --purge; rm "$root/srv/hub.json"; rmdir "$root/srv"
+    # Removed first, purged later; and again when nothing is left.
+    cp "$web_tmp/env.was" "$envf"; real --uninstall --yes; real --purge --yes
+    [ "$R_STATUS" -eq 0 ] && [ ! -e "$d" ] && pass "real: --uninstall, then --purge" || fail "real: --uninstall, then --purge" "$R_OUT"
+    real --purge --yes; [ "$R_STATUS" -eq 0 ] && pass "real: --purge with nothing left" || fail "real: --purge with nothing left" "$R_OUT"
+    mkdir -p "$root/etc/winterflow" "$d" "$root/usr/local/bin"; cp "$web_tmp/env.was" "$envf"; cp "$web_tmp/unit.was" "$unitf"; echo x > "$root/usr/local/bin/winterflow"
 
     # A scratch root never costs this machine anything.
     mkdir -p "$root/var/log/journal/m.winterflow" "$root/run/log/journal/m.winterflow"

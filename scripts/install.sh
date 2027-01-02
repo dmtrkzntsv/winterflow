@@ -785,20 +785,120 @@ units_using() {
         done
     done
 }
+
+no_files() {
+    # no_files FOLDER: whether there is no file in it, or no such folder. One
+    # that can't be read through may have some.
+    local f
+    [ -d "$1" ] || return 0
+    f="$(find "$1/" ! -type d -print -quit 2>/dev/null)" && [ -z "$f" ]
+}
+
+user_goes() {
+    # user_goes USER: whether --purge deletes that user: only a service
+    # account, never the login account of a person. Then others may not use it.
+    local uid
+    uid="$(id -u "$1" 2>/dev/null)" || return 1
+    [ "$1" != "${SUDO_USER:-}" ] && [ "$uid" -lt 1000 ]
+}
 # --- end shared ---
 
 # --- shared: server ---
-server_connected() {
-    # server_connected FILE: env_connected for a server that may have lost that
-    # file: then what connecting leaves in the data folder tells, unless it is
-    # the winterflow-agent's of an earlier release.
-    local f data="${INSTALL_ROOT}/var/lib/winterflow"
-    if [ -f "$1" ]; then env_connected "$1"; return; fi
-    [ ! -e "${1%/*}/agent.env" ] || return 1
-    for f in hub.json data/hub.json certs/agent.crt; do
-        if [ -e "${data}/${f}" ]; then return 0; fi
+pem_hex() {
+    # pem_hex FILE -> the first PEM block in FILE, as hex digits.
+    awk '/-----BEGIN /{on=1; next} /-----END /{exit} on' "$1" 2>/dev/null | base64 -d 2>/dev/null | od -An -v -tx1 | tr -d ' \n'
+}
+
+der_item() {
+    # der_item HEX POS: where the content of the DER item at POS starts
+    # (DER_BODY) and ends (DER_END). Fails when that is not in HEX.
+    local len n
+    [ "${#1}" -ge $(($2 + 4)) ] || return 1
+    len=$((16#${1:$(($2 + 2)):2})); DER_BODY=$(($2 + 4))
+    if [ "$len" -ge 128 ]; then
+        n=$(((len - 128) * 2))
+        [ "$n" -ge 2 ] && [ "$n" -le 8 ] && [ "${#1}" -ge $((DER_BODY + n)) ] || return 1
+        len=$((16#${1:$DER_BODY:$n})); DER_BODY=$((DER_BODY + n))
+    fi
+    DER_END=$((DER_BODY + len * 2))
+    [ "$DER_END" -le "${#1}" ]
+}
+
+self_made() {
+    # self_made AGENT_CRT: whether a standalone made it, which signs its own.
+    # The one of a connected server comes from a CA. The machine may have no
+    # openssl, so this reads the issuer and the subject itself.
+    local hex pos issuer
+    hex="$(pem_hex "$1")" || return 1
+    der_item "$hex" 0 && der_item "$hex" "$DER_BODY" || return 1
+    pos="$DER_BODY"
+    if [ "${hex:$pos:2}" = a0 ]; then der_item "$hex" "$pos" || return 1; pos="$DER_END"; fi
+    der_item "$hex" "$pos" && der_item "$hex" "$DER_END" || return 1 # serial number, algorithm
+    pos="$DER_END"; der_item "$hex" "$pos" || return 1
+    issuer="${hex:$pos:$((DER_END - pos))}"
+    der_item "$hex" "$DER_END" || return 1 # validity
+    pos="$DER_END"; der_item "$hex" "$pos" || return 1
+    [ "$issuer" = "${hex:$pos:$((DER_END - pos))}" ]
+}
+
+own_ca() {
+    # own_ca FOLDER: whether its ca.crt is the one that ca.key beside it is
+    # for. Standalones of the first releases had a CA of their own. Connecting
+    # such a server puts another ca.crt there and leaves the key.
+    local key
+    [ -f "$1/ca.key" ] && [ -f "$1/ca.crt" ] || return 1
+    key="$(pem_hex "$1/ca.key")" || return 1
+    # The public key, 65 bytes that start with 04, ends the key file.
+    [ "${#key}" -gt 130 ] || return 1
+    key="${key: -130}"
+    [ "${key:0:2}" = 04 ] && [[ "$(pem_hex "$1/ca.crt")" == *"$key"* ]]
+}
+
+connection_traces() {
+    # connection_traces FILE -> every trace of a connection to Winterflow
+    # cloud of the server with that env file, one on a line. All are looked at,
+    # whatever the file says: any of them may be what is left. Those in the
+    # folders of a winterflow-agent of an earlier release are that one's.
+    local env="$1" data="${INSTALL_ROOT}/var/lib/winterflow" unit="${INSTALL_ROOT}/etc/systemd/system/winterflow.service"
+    local agent_env="${1%/*}/agent.env" theirs=" " key v f dir name found
+    for key in CLOUD_CONNECTED WINTERFLOW_API_URL AGENT_ID HUB_HOST; do
+        [ -f "$env" ] || break
+        v="$(env_file_value "$env" "$key" | tr -d "\"'[:space:]")"
+        case "$key,${v,,}" in *,|CLOUD_CONNECTED,0|CLOUD_CONNECTED,f|CLOUD_CONNECTED,false|HUB_HOST,localhost) ;; *) echo "${env} (${key})" ;; esac
     done
-    return 1
+    for f in "$unit" "${unit}.d"/*.conf; do
+        ! grep -qiE '^[[:space:]]*Environment[[:space:]]*=.*CLOUD_CONNECTED=(1|t|true)([^a-z]|$)' "$f" 2>/dev/null || echo "$f"
+    done
+    for f in "$env".old-*; do [ ! -e "$f" ] || echo "$f"; done
+    if [ -f "$agent_env" ]; then
+        theirs=" $(env_path "$agent_env" AGENT_DATA_DIR data) $(env_path "$agent_env" HUB_CERT_DIR "${data}/certs") "
+    fi
+    {
+        # Files of the apps can have any name.
+        if [ -d "$data" ]; then
+            find "${data}/" -maxdepth 4 \( -name apps-data -o -name apps \) -prune -o ! -type d -print 2>/dev/null || echo "${data} (can't be read)"
+        fi
+        for dir in "$(env_path "$env" AGENT_DATA_DIR data)" "$(env_path "$env" HUB_CERT_DIR data/hub-certs)"; do
+            case "$dir/" in "${data}/"*) continue ;; esac
+            [ ! -d "$dir" ] || find "${dir%/}/" -maxdepth 1 ! -type d -print 2>/dev/null || echo "${dir} (can't be read)"
+        done
+    } | while IFS= read -r f; do
+        dir="${f%/*}"; name="${f##*/}"; found=0
+        case "$name" in *"(can't be read)") echo "$f"; continue ;; esac
+        case "$theirs" in *" ${dir} "*) continue ;; esac
+        case "$name" in
+            hub.json|hub.json.old-*|recovery-keys.json|console.sqlite*|console.key|console.crt|enroll.env|agent.crt.old-*|agent.key.old-*|ca.crt.old-*) found=1 ;;
+            agent.crt) self_made "$f" || own_ca "$dir" || found=1 ;;
+            ca.crt) own_ca "$dir" || found=1 ;;
+            agent.key) [ -e "${dir}/agent.crt" ] || found=1 ;;
+        esac
+        [ "$found" -eq 0 ] || printf '%s\n' "$f"
+    done
+}
+
+some_of() {
+    # some_of LINES -> the first three of them, in one line.
+    awk 'NR <= 3 { printf "%s%s", (NR > 1 ? ", " : ""), $0 } END { if (NR > 3) printf " and %d more", NR - 3 }' <<<"$1"
 }
 
 unit_program() {
@@ -1077,17 +1177,18 @@ refuse_agent() {
     if agent_installed; then
         die "winterflow-agent is installed on this machine (${AGENT_UNIT}), which connects it to Winterflow cloud. A standalone winterflow beside it is not supported. Nothing was changed. Update the agent with install-agent.sh, or remove it first with: install-agent.sh --uninstall"
     fi
-    if server_connected "$ENV_FILE"; then
-        die "winterflow on this machine is connected to Winterflow cloud (${ENV_FILE} or ${DATA_DIR} says so), so install-agent.sh updates it, as it does winterflow-agent, and not install.sh. Nothing was changed. Run: curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPO}/main/scripts/install-agent.sh | sudo bash"
-    fi
+    local found
+    found="$(connection_traces "$ENV_FILE")"
+    [ -z "$found" ] || die "winterflow on this machine is, or was, connected to Winterflow cloud (found: $(some_of "$found")), so install-agent.sh updates it, as it does winterflow-agent, and not install.sh. Nothing was changed. Run: curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPO}/main/scripts/install-agent.sh | sudo bash"
 }
 
 refuse_connected() {
     # install-agent.sh moves the agent of earlier releases to this script's
     # names, so the service winterflow may be the one whose server, apps and
     # certificate belong to Winterflow cloud.
-    ! server_connected "$ENV_FILE" \
-        || die "winterflow on this machine is connected to Winterflow cloud (${ENV_FILE} or ${DATA_DIR} says so), and install.sh removes only a standalone server. Nothing was changed. To remove it, run: install-agent.sh --uninstall (with --purge its settings, certificate and apps go too)"
+    local found
+    found="$(connection_traces "$ENV_FILE")"
+    [ -z "$found" ] || die "winterflow on this machine is, or was, connected to Winterflow cloud (found: $(some_of "$found")), so install.sh doesn't remove it. Nothing was removed. Remove the service with install-agent.sh --uninstall, which keeps all files. If you don't need them, delete ${CONFIG_DIR} and ${DATA_DIR} by hand."
 }
 
 refuse_foreign() {
@@ -1100,15 +1201,30 @@ refuse_foreign() {
         || die "the service winterflow (${UNIT_FILE}) was not written by this installer: it starts ${program:-nothing it can read}. Nothing was changed. Update or remove it with what installed it (ship, for one)."
 }
 
+refuse_unsure_purge() {
+    # --purge deletes data only when it is known to be a standalone's. Called
+    # after refuse_connected, so nothing speaks for a connection; this asks
+    # what speaks for a standalone. Its settings file always has a key.
+    local why=""
+    ! no_files "$DATA_DIR" || return 0
+    if [ ! -f "$ENV_FILE" ]; then why="is missing"
+    elif [ ! -r "$ENV_FILE" ]; then why="can't be read"
+    elif [ ! -s "$ENV_FILE" ]; then why="is empty"
+    elif [ -z "$(env_file_value "$ENV_FILE" ENCRYPTION_KEY)$(env_file_value "$ENV_FILE" JWT_SECRET)" ]; then why="has no ENCRYPTION_KEY"
+    fi
+    [ -z "$why" ] || die "${ENV_FILE} ${why}, so this script can't tell whose data is in ${DATA_DIR}. Nothing was removed. --uninstall removes the service and keeps all files. If you don't need them, delete ${CONFIG_DIR} and ${DATA_DIR} by hand."
+}
+
 refuse_shared_purge() {
     # --purge takes the whole settings and data folders, the logs and the user.
-    local f others
+    local f others user=()
     ! agent_installed || die "winterflow-agent is installed on this machine too, and --purge would delete its apps and certificate in ${DATA_DIR} with the rest. Nothing was changed. Remove it first with: install-agent.sh --uninstall"
     for f in agent.env hub.env control-plane.env; do
         [ ! -e "${CONFIG_DIR}/${f}" ] \
             || die "${CONFIG_DIR}/${f} belongs to another part of Winterflow on this machine, and --purge would delete it. Nothing was changed. Use --uninstall, which keeps settings and data, or remove that part and its files first."
     done
-    others="$(units_using winterflow "$CONFIG_DIR" "$DATA_DIR" "User=${SERVICE_USER}" "LogNamespace=${JOURNAL_NAMESPACE}" | tr '\n' ' ')"
+    ! user_goes "$SERVICE_USER" || user=("User=${SERVICE_USER}")
+    others="$(units_using winterflow "$CONFIG_DIR" "$DATA_DIR" ${user[@]+"${user[@]}"} "LogNamespace=${JOURNAL_NAMESPACE}" | tr '\n' ' ')"
     [ -z "$others" ] || die "other services on this machine use ${CONFIG_DIR}, ${DATA_DIR}, the user '${SERVICE_USER}' or Winterflow's log: ${others% }. --purge would delete what is theirs. Nothing was changed. Use --uninstall, which keeps settings and data, or remove those services first."
 }
 
@@ -1123,7 +1239,7 @@ render_first_run() {
     # options. DECIDING names the drop-ins' files that set the port or address
     # (or could not be read): then no address is claimed.
     local port addr host
-    if server_connected "$1"; then
+    if env_connected "$1"; then
         echo "This server is managed in Winterflow cloud."
         return 0
     fi
@@ -1213,7 +1329,7 @@ main() {
     refuse_foreign
     if [ "$UNINSTALL" -eq 1 ]; then
         refuse_connected
-        [ "$PURGE" -eq 0 ] || refuse_shared_purge
+        if [ "$PURGE" -eq 1 ]; then refuse_shared_purge; refuse_unsure_purge; fi
         if [ "$DRY_RUN" -eq 1 ]; then
             log "Dry run: would stop and remove the ${SERVICE_NAME} service and binary, changing nothing now."
             [ "$PURGE" -eq 0 ] || echo "Would also delete ${CONFIG_DIR}, ${DATA_DIR}, the logs and the service user."
@@ -1247,16 +1363,11 @@ main() {
             on_host systemctl stop "systemd-journald@${JOURNAL_NAMESPACE}.service" 2>/dev/null || true
             rm -rf "${INSTALL_ROOT}/var/log/journal"/*."${JOURNAL_NAMESPACE}" "${INSTALL_ROOT}/run/log/journal"/*."${JOURNAL_NAMESPACE}"
             rm -rf "$CONFIG_DIR" "$DATA_DIR"
-            if [ -z "$INSTALL_ROOT" ] && id "$SERVICE_USER" >/dev/null 2>&1; then
-                # Only reap a dedicated service account. If the service was
-                # installed to run as a real login user (uid >= 1000, or the
-                # account running sudo), deleting it would take the human with it.
-                purge_uid="$(id -u "$SERVICE_USER")"
-                if [ "$SERVICE_USER" = "${SUDO_USER:-}" ] || [ "$purge_uid" -ge 1000 ]; then
-                    warn "keeping user '${SERVICE_USER}' (uid ${purge_uid}): looks like a login account, not a dedicated service user"
-                else
-                    userdel "$SERVICE_USER" 2>/dev/null || warn "could not delete user '${SERVICE_USER}'; remove it manually"
-                fi
+            if [ -n "$INSTALL_ROOT" ]; then :
+            elif user_goes "$SERVICE_USER"; then
+                userdel "$SERVICE_USER" 2>/dev/null || warn "could not delete user '${SERVICE_USER}'; remove it manually"
+            elif id "$SERVICE_USER" >/dev/null 2>&1; then
+                warn "keeping user '${SERVICE_USER}' (uid $(id -u "$SERVICE_USER")): looks like a login account, not a dedicated service user"
             fi
             log "Purged config, data, and logs."
         else

@@ -243,7 +243,7 @@ func TestDeleteDropPurgeAndCascade(t *testing.T) {
 }
 
 func TestServerInfoAndKeys(t *testing.T) {
-	r, _ := newRepo(t)
+	r, d := newRepo(t)
 	ctx := dbtest.Ctx(t)
 	info, err := r.ServerVarsInfo(ctx, srv1)
 	if err != nil || info.OrgID != org1 || info.Name != "alpha" || info.Revision != 0 {
@@ -259,6 +259,15 @@ func TestServerInfoAndKeys(t *testing.T) {
 	if len(keys) != 2 || keys[0].ServerID != srv1 || keys[0].PublicKey != "KEY-1" || keys[0].Name != "alpha" ||
 		keys[1].ServerID != srv2 || keys[1].PublicKey != "" {
 		t.Fatalf("keys = %+v", keys)
+	}
+
+	// One that left the cloud is known, but takes no variables.
+	dbtest.Exec(t, d, `UPDATE servers SET disconnected_at = ? WHERE server_id = ?`, types.NewDateTime(), srv1)
+	if info, err = r.ServerVarsInfo(ctx, srv1); err != nil || !info.Disconnected {
+		t.Fatalf("info = %+v, %v", info, err)
+	}
+	if keys, err = r.OrgServerKeys(ctx, org1); err != nil || len(keys) != 1 || keys[0].ServerID != srv2 {
+		t.Fatalf("keys = %+v, %v", keys, err)
 	}
 }
 

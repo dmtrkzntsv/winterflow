@@ -2,7 +2,6 @@ package bootstrap
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 	enrollmentrepo "winterflow/internal/infra/db/repository/enrollment"
@@ -11,7 +10,6 @@ import (
 
 	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/metrics"
-	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/domain/service/alerting"
 	notificationsvc "winterflow/internal/domain/service/notification"
@@ -254,15 +252,12 @@ func wireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 	}, r.server, nil
 }
 
-// serverExists answers whether a server is still there (deleted ones are
-// model.ErrNotFound).
+// serverExists answers whether a server is still there: not deleted, and not
+// gone from the cloud.
 func serverExists(l serverLookup) func(ctx context.Context, serverID string) (bool, error) {
 	return func(ctx context.Context, serverID string) (bool, error) {
 		_, err := l.ServerHub(ctx, serverID)
-		if errors.Is(err, model.ErrNotFound) {
-			return false, nil
-		}
-		return err == nil, err
+		return inCloud(err)
 	}
 }
 

@@ -18,11 +18,14 @@ import (
 	"winterflow/internal/domain/service/alerting"
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/dbtest"
+	alertrepo "winterflow/internal/infra/db/repository/alert"
+	serverrepo "winterflow/internal/infra/db/repository/server"
 	"winterflow/internal/infra/transport/bus"
 	membus "winterflow/internal/infra/transport/mem/bus"
 	"winterflow/pkg/config"
 	"winterflow/pkg/logger"
 	"winterflow/pkg/secretbox"
+	"winterflow/pkg/util"
 )
 
 // fakeObserver records what the sink tells the alert evaluator.
@@ -318,5 +321,44 @@ func TestChannelSealedUnderLegacyKeyOpensAfterRename(t *testing.T) {
 	got, err := wireCoreForTest(t, log).ChannelBox.Open(sealed)
 	if err != nil || got != "ntfy://ntfy.sh/topic" {
 		t.Fatalf("Open after rename = %q, %v", got, err)
+	}
+}
+
+// The evaluator judges silence by the database's list of servers, so one that
+// left the cloud is silent for good without an alert, and one that is only
+// silent still gets its own.
+func TestDisconnectedServerRaisesNoDownAlert(t *testing.T) {
+	d := dbtest.Open(t)
+	ctx := dbtest.Ctx(t)
+	org1, org2, left, silent := dbtest.ID(1), dbtest.ID(2), dbtest.ID(11), dbtest.ID(12)
+	dbtest.SeedServer(t, d, org1, left)
+	dbtest.SeedServer(t, d, org2, silent)
+	for i, org := range []string{org1, org2} {
+		dbtest.Exec(t, d, `INSERT INTO alert_rules (rule_id, organization_id, target_kind, metric, duration_minutes, created_at)
+			VALUES (?, ?, 'server', 'down', 5, '2026-01-01 00:00:00')`, dbtest.ID(60+i), org)
+	}
+	repo, err := alertrepo.New(d.Tx, d.Driver, dbtest.Log, util.GenerateID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	servers, err := serverrepo.New(d.Tx, d.Driver, dbtest.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	ev := alerting.NewEvaluator(alerting.Config{Store: repo, DownGrace: statusTTL, Log: dbtest.Log, Now: func() time.Time { return now }})
+	ev.ObserveHeartbeat(ctx, left)
+	ev.ObserveHeartbeat(ctx, silent)
+	if _, err := servers.DisconnectServer(ctx, left); err != nil {
+		t.Fatal(err)
+	}
+	for range 10 {
+		now = now.Add(time.Minute)
+		ev.Sweep(ctx)
+	}
+	for server, want := range map[string]string{left: "0", silent: "1"} {
+		if got := dbtest.QueryString(t, d, `SELECT CAST(count(*) AS TEXT) FROM alert_events WHERE server_id = ?`, server); got != want {
+			t.Errorf("%s has %s alerts, want %s", server, got, want)
+		}
 	}
 }

@@ -270,6 +270,9 @@ func (uc *UseCase) step(ctx context.Context, r model.Rollout) then {
 	if ctx.Err() != nil {
 		return end // the lease is gone or the process stops: the step is redone
 	}
+	if res.outcome == stepFailed && uc.left(ctx, p.serverID) {
+		res = skipped() // it left before or during the step
+	}
 	if res.outcome == stepFailed {
 		uc.finish(ctx, r, model.RolloutFailed, res.err, p.appID, p.serverID)
 		return end

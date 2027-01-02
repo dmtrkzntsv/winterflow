@@ -315,7 +315,7 @@ func (p *pass) load(ctx context.Context) error {
 	if p.conn, err = p.u.connection(ctx, p.t.OrgID); err != nil {
 		return stored(err)
 	}
-	if _, err = p.u.serverOrg(ctx, p.t.ServerID); errors.Is(err, model.ErrNotFound) {
+	if _, err = p.u.liveServer(ctx, p.t.ServerID); errors.Is(err, model.ErrNotFound) || errors.Is(err, model.ErrServerDisconnected) {
 		p.gone = true
 	} else if err != nil {
 		return stored(err)

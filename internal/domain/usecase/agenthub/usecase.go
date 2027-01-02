@@ -129,7 +129,7 @@ func (u *UseCase) verify(ctx context.Context, serverID string, ts int64, nonce, 
 func (u *UseCase) locate(ctx context.Context, serverID string) (string, bool, error) {
 	current, err := u.servers.ServerHub(ctx, serverID)
 	if err != nil {
-		if errors.Is(err, model.ErrNotFound) {
+		if errors.Is(err, model.ErrNotFound) || errors.Is(err, model.ErrServerDisconnected) {
 			return "", false, ErrUnauthorized
 		}
 		return "", false, fmt.Errorf("read hub: %w", err)
@@ -147,7 +147,7 @@ func (u *UseCase) locate(ctx context.Context, serverID string) (string, bool, er
 	}
 	got, err := u.servers.SetServerHub(ctx, serverID, current, pick.ID)
 	if err != nil {
-		if errors.Is(err, model.ErrNotFound) {
+		if errors.Is(err, model.ErrNotFound) || errors.Is(err, model.ErrServerDisconnected) {
 			return "", false, ErrUnauthorized
 		}
 		return "", false, fmt.Errorf("move server: %w", err)

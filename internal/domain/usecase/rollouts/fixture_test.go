@@ -12,6 +12,7 @@ import (
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/dbtest"
 	rolloutrepo "winterflow/internal/infra/db/repository/rollout"
+	serverrepo "winterflow/internal/infra/db/repository/server"
 	templaterepo "winterflow/internal/infra/db/repository/template"
 )
 
@@ -118,8 +119,12 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	servers, err := serverrepo.New(d.Tx, d.Driver, dbtest.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
 	e := &env{d: d, repo: repo, tpl: tpl, pub: &fakePublisher{}, reports: &fakeReports{reports: map[string]status.Report{}}}
-	e.deps = Deps{Repo: repo, Templates: tpl, Status: e.reports, Members: fakeMembers{}, Notifications: e.pub, Log: dbtest.Log, Timing: testTiming}
+	e.deps = Deps{Repo: repo, Templates: tpl, Status: e.reports, Servers: servers, Members: fakeMembers{}, Notifications: e.pub, Log: dbtest.Log, Timing: testTiming}
 	e.uc = e.newUseCase()
 	return e
 }

@@ -96,6 +96,6 @@ func newInstances(r repos, d port.CommandDispatcher, lists port.ServerLists, tun
 func newRollouts(r repos, instances *templates.UseCase, d port.CommandDispatcher, cache *status.Cache, nm port.NotificationManager, t rollouts.Timing, log *logger.Logger) *rollouts.UseCase {
 	return rollouts.New(rollouts.Deps{
 		Repo: r.rollout, Templates: r.template, Instances: instances, Dispatcher: d, Status: cache,
-		Apps: r.app, Members: r.server, Notifications: nm, Log: log, Timing: t,
+		Apps: r.app, Servers: r.server, Members: r.server, Notifications: nm, Log: log, Timing: t,
 	})
 }

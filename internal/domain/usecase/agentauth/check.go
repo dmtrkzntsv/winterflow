@@ -25,7 +25,8 @@ var _ store = port.ServerRepository(nil)
 
 // Check decides whether the certificate with the given fingerprint may
 // connect as serverID to the hub hubID: no such server is "unknown", a
-// fingerprint other than the server's active certificate is "revoked", a
+// fingerprint other than the server's active certificate is "revoked", as is
+// any of a server that left the cloud, a
 // server assigned to another hub (or to none) is "moved" (the agent asks the
 // API where to go), else "allowed". A repository error is returned: the
 // caller sends no reply and the hub fails the stream as unavailable instead
@@ -35,6 +36,9 @@ func Check(ctx context.Context, repo store, serverID, fingerprint, hubID string)
 	if err != nil {
 		if errors.Is(err, model.ErrNotFound) {
 			return bus.VerdictUnknown, "server not found", nil
+		}
+		if errors.Is(err, model.ErrServerDisconnected) {
+			return bus.VerdictRevoked, "server was disconnected", nil
 		}
 		return "", "", err
 	}

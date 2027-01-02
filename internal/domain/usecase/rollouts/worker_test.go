@@ -461,3 +461,67 @@ func TestServiceName(t *testing.T) {
 		}
 	}
 }
+
+// disconnect has srv1 leave the cloud, as its repository does.
+func (e *env) disconnect(t *testing.T) {
+	t.Helper()
+	dbtest.Exec(t, e.d, `UPDATE servers SET disconnected_at = '2027-01-01 00:00:00' WHERE server_id = ?`, srv1)
+}
+
+// A server that left the cloud is passed over by every kind of rollout: before
+// a step, and when it leaves in the middle of one, which then can't succeed.
+func TestRolloutSkipsDisconnected(t *testing.T) {
+	t.Run("upgrade", func(t *testing.T) {
+		e := newEnv(t)
+		a, tu := e.withAgent(t)
+		tpl, _ := e.shop(t, tu, "acme")
+		revise(t, tu, tpl, "^[a-z]+$")
+		v, err := e.uc.QueueUpgrade(dbtest.Ctx(t), "u1", org1, tpl.ID, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sent := len(a.commands())
+		e.disconnect(t)
+		e.uc.pass(dbtest.Ctx(t))
+		if r := e.get(t, v.ID); r.State != model.RolloutDone || r.Done != 0 || len(a.commands()) != sent {
+			t.Fatalf("rollout = %+v, commands %v", r, a.commands())
+		}
+	})
+	t.Run("reload", func(t *testing.T) {
+		e, a := reloadEnv(t, stale("a1", "SMTP_PASS"))
+		e.disconnect(t)
+		if err := e.uc.QueueReload(dbtest.Ctx(t), "u1", org1, smtpOnSrv1()); err != nil {
+			t.Fatal(err)
+		}
+		e.uc.pass(dbtest.Ctx(t))
+		if r := e.activeOrLast(t, org1); r.State != model.RolloutDone || r.Done != 0 || len(a.commands()) != 0 {
+			t.Fatalf("rollout = %+v, commands %v", r, a.commands())
+		}
+	})
+	t.Run("during the step", func(t *testing.T) {
+		e, a := reloadEnv(t, stale("a1", "SMTP_PASS"))
+		e.deps.Dispatcher = leaves{a, func() { e.disconnect(t) }}
+		a.mu.Lock()
+		a.fail["a1"] = "agent not connected"
+		a.mu.Unlock()
+		e.uc = e.newUseCase()
+		if err := e.uc.QueueReload(dbtest.Ctx(t), "u1", org1, smtpOnSrv1()); err != nil {
+			t.Fatal(err)
+		}
+		e.uc.pass(dbtest.Ctx(t))
+		if r := e.activeOrLast(t, org1); r.State != model.RolloutDone || r.Skipped != 1 || r.Error != "" {
+			t.Fatalf("rollout = %+v", r)
+		}
+	})
+}
+
+// leaves is an agent whose server leaves the cloud as a command reaches it.
+type leaves struct {
+	*fakeAgent
+	leave func()
+}
+
+func (l leaves) Dispatch(ctx context.Context, in port.DispatchInput) (string, error) {
+	l.leave()
+	return l.fakeAgent.Dispatch(ctx, in)
+}

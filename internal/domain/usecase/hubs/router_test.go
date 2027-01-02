@@ -58,3 +58,20 @@ func TestErrServerHasNoHubIsConflict(t *testing.T) {
 		t.Fatalf("class/message: %v", ErrServerHasNoHub)
 	}
 }
+
+// leftServer is a server that left the cloud; its hub is still on record.
+type leftServer struct{}
+
+func (leftServer) ServerHub(context.Context, string) (string, error) {
+	return "", model.ErrServerDisconnected
+}
+
+// Every command asks the router where to go, so this refuses them all; the
+// text is the whole answer.
+func TestRouterDisconnectedServer(t *testing.T) {
+	_, err := NewRouter(leftServer{}, config.NewServerConfig("distributed")).QueueFor(context.Background(), "srv-1")
+	if !errors.Is(err, model.ErrServerDisconnected) || !errors.Is(err, model.ErrConflict) ||
+		err.Error() != "This server was disconnected from Winterflow cloud." {
+		t.Fatalf("err = %v", err)
+	}
+}

@@ -436,3 +436,21 @@ func TestTunnelStateEventIsNoLivenessSignal(t *testing.T) {
 		t.Fatalf("%d notifications, liveness %v", rec.count(), got)
 	}
 }
+
+// What a server that left the cloud still sends is dropped like a deleted
+// one's, and nothing goes on asking it.
+func TestDisconnectedServerIsNotKnown(t *testing.T) {
+	l := leftLookup{}
+	if newKnownServers(l).known(context.Background(), "srv-1") {
+		t.Error("its events are taken")
+	}
+	if ok, err := serverExists(l)(context.Background(), "srv-1"); ok || err != nil {
+		t.Errorf("exists = %v, %v", ok, err)
+	}
+}
+
+type leftLookup struct{}
+
+func (leftLookup) ServerHub(context.Context, string) (string, error) {
+	return "", model.ErrServerDisconnected
+}

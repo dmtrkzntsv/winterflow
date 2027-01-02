@@ -21,4 +21,4 @@ var ErrServerHasNoHub = &classified{"server has no hub; reinstall the agent", Er
 
 // ErrServerDisconnected: the server left the cloud, so its agent no longer
 // answers and nothing may be sent to it (409).
-var ErrServerDisconnected = &classified{"this server was disconnected from Winterflow cloud", ErrConflict}
+var ErrServerDisconnected = &classified{"This server was disconnected from Winterflow cloud.", ErrConflict}

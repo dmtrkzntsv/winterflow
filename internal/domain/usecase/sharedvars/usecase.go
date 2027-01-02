@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -137,6 +138,9 @@ func (u *UseCase) SaveServer(ctx context.Context, userID, serverID string, in Sa
 	if err != nil {
 		return VariableView{}, err
 	}
+	if info.Disconnected {
+		return VariableView{}, model.ErrServerDisconnected
+	}
 	id := serverID
 	return u.save(ctx, userID, info.OrgID, &id, in)
 }
@@ -152,7 +156,7 @@ func (u *UseCase) save(ctx context.Context, userID, orgID string, serverID *stri
 	pub := pubKeys(keys)
 	for id := range in.Ciphertexts {
 		if _, ok := pub[id]; !ok {
-			return VariableView{}, ErrForbidden
+			return VariableView{}, u.unreachable(ctx, orgID, id)
 		}
 	}
 	existing, found, err := u.d.Repo.FindByName(ctx, orgID, serverID, in.Name)
@@ -390,18 +394,34 @@ func (u *UseCase) targets(ctx context.Context, orgID, serverID, variableID strin
 				return []string{serverID}, "", nil
 			}
 		}
-		return nil, "", ErrForbidden
+		return nil, "", u.unreachable(ctx, orgID, serverID)
 	case variableID != "":
 		v, err := u.lookup(ctx, orgID, variableID)
 		if err != nil {
 			return nil, "", err
 		}
 		if v.ServerID != nil {
+			if !slices.Contains(all, *v.ServerID) {
+				return nil, "", u.unreachable(ctx, orgID, *v.ServerID)
+			}
 			return []string{*v.ServerID}, v.Name, nil
 		}
 		return all, v.Name, nil
 	}
 	return all, "", nil
+}
+
+// unreachable says why serverID is none of the org's servers in the cloud:
+// it left (model.ErrServerDisconnected), or it isn't the org's.
+func (u *UseCase) unreachable(ctx context.Context, orgID, serverID string) error {
+	info, err := u.d.Repo.ServerVarsInfo(ctx, serverID)
+	switch {
+	case err == nil && info.OrgID == orgID && info.Disconnected:
+		return model.ErrServerDisconnected
+	case err != nil && !errors.Is(err, model.ErrServerNotFound):
+		return err
+	}
+	return ErrForbidden
 }
 
 // syncAll pushes the snapshot to each server, logging (not failing) a

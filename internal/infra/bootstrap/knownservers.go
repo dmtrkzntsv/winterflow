@@ -41,8 +41,19 @@ func newKnownServers(l serverLookup) *knownServers {
 	return &knownServers{lookup: l, ttl: knownServersTTL, now: time.Now, entries: map[string]knownEntry{}}
 }
 
-// known reports whether serverID exists. A lookup error is not cached and
-// lets the event through (a DB blip must not discard good samples).
+// inCloud reports whether a lookup found a server: one that is gone, or left
+// the cloud, is not there any more for whatever its agent still sends. Any
+// other error is returned.
+func inCloud(err error) (bool, error) {
+	if errors.Is(err, model.ErrNotFound) || errors.Is(err, model.ErrServerDisconnected) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// known reports whether serverID exists and is in the cloud. A lookup error is
+// not cached and lets the event through (a DB blip must not discard good
+// samples).
 func (k *knownServers) known(ctx context.Context, serverID string) bool {
 	now := k.now()
 	k.mu.Lock()
@@ -52,10 +63,10 @@ func (k *knownServers) known(ctx context.Context, serverID string) bool {
 		return e.exists
 	}
 	_, err := k.lookup.ServerHub(ctx, serverID)
-	if err != nil && !errors.Is(err, model.ErrNotFound) {
+	exists, err := inCloud(err)
+	if err != nil {
 		return true
 	}
-	exists := err == nil
 
 	k.mu.Lock()
 	defer k.mu.Unlock()

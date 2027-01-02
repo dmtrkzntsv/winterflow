@@ -2,6 +2,7 @@ package cloudflare
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -1275,5 +1276,45 @@ func TestRefusedWhileDisconnectBegins(t *testing.T) {
 	}
 	if !r.due(srv1) {
 		t.Error("nothing goes on with the disconnect")
+	}
+}
+
+// A server that left the cloud loses what Winterflow made for it at
+// Cloudflare, as a deleted one does, and nothing makes it again: neither a
+// late report nor a save. What was published stays readable.
+func TestDisconnectedServerLosesItsTunnel(t *testing.T) {
+	r := published(t)
+	check := r.foreign()
+	r.disconnectServer(srv1)
+	n := len(r.agents[srv1].seen())
+	r.settle()
+	r.wantNothing()
+	check()
+	if len(r.claims(org1)) != 0 || r.tunnelRow(srv1).OrgID != "" || len(r.agents[srv1].seen()) != n {
+		t.Errorf("claims %v, row %+v", r.claims(org1), r.tunnelRow(srv1))
+	}
+
+	r.uc.OnState(r.ctx(), srv1, command.TunnelState{Epoch: 9, Seq: 9, Apps: []command.TunnelApp{{AppID: appA, Routes: []command.TunnelRoute{to(blog, 20001)}}}})
+	for name, err := range map[string]error{
+		"check":   r.uc.CheckTunnel(r.ctx(), srv1, appA, []string{blog}),
+		"claim":   r.uc.ClaimTunnel(r.ctx(), srv1, appA, []string{blog}),
+		"retry":   r.uc.Retry(r.ctx(), org1, srv1),
+		"publish": r.uc.Publish(r.ctx(), org1, srv1, appA, blog),
+	} {
+		if !errors.Is(err, model.ErrServerDisconnected) {
+			t.Errorf("%s = %v", name, err)
+		}
+	}
+	// A claim that passed its check before the server left.
+	if _, err := r.repo.Claim(r.ctx(), model.CloudflareHostname{OrgID: org1, Hostname: blog, ServerID: srv1, AppID: appA}, r.clock()); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("a late claim = %v", err)
+	}
+	r.settle()
+	r.wantNothing()
+	if r.tunnelRow(srv1).OrgID != "" {
+		t.Errorf("a tunnel row came back: %+v", r.tunnelRow(srv1))
+	}
+	if v, err := r.uc.Publications(r.ctx(), org1, srv1, ""); err != nil || len(v.Publications) != 0 {
+		t.Errorf("publications = %+v, %v", v, err)
 	}
 }

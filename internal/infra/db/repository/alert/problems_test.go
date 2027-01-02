@@ -586,3 +586,35 @@ func TestReconcileAfterServerDelete(t *testing.T) {
 		t.Fatalf("problems left over = %s", n)
 	}
 }
+
+// A server that left the cloud is nobody's alert: not in the directory the
+// evaluator judges silence by, its late problems are not stored, and a late
+// firing of another process is not shown.
+func TestDisconnectedServerHasNoAlerts(t *testing.T) {
+	r, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	withSettings(t, d, srv1, true, "r1")
+	rule := cpuRule(t, r, org1)
+	dbtest.Exec(t, d, `UPDATE servers SET disconnected_at = '2027-01-01 00:00:00' WHERE server_id = ?`, srv1)
+
+	dir, err := r.Directory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := dir.Servers[srv1]; ok || len(dir.Servers) != 1 {
+		t.Errorf("directory = %+v", dir.Servers)
+	}
+	if _, applied, err := r.ReconcileProblems(ctx, srv1, "r1", []command.Problem{ingressDown("x.")}, t0); err != nil || applied {
+		t.Errorf("late problems: %v, %v", applied, err)
+	}
+	if _, err := r.Fire(ctx, alert.Key{RuleID: rule.ID, Target: alert.Target{ServerID: srv1}}, 93, 90,
+		event(r, org1, rule.ID, srv1, "", alert.EventFired, t0)); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := r.ListActive(ctx, org1); err != nil || len(active) != 0 {
+		t.Errorf("active = %+v, %v", active, err)
+	}
+	if counts, err := r.CountFiring(ctx); err != nil || counts[srv1] != 0 {
+		t.Errorf("counts = %v, %v", counts, err)
+	}
+}

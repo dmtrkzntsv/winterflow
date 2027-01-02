@@ -31,12 +31,12 @@ func (u *UseCase) OnState(ctx context.Context, serverID string, st command.Tunne
 	process := ctx // what is sent outlives this call, not the process
 	ctx, cancel := context.WithTimeout(ctx, stateTimeout)
 	defer cancel()
-	info, err := u.serverOrg(ctx, serverID)
-	if errors.Is(err, model.ErrNotFound) {
+	info, err := u.liveServer(ctx, serverID)
+	if errors.Is(err, model.ErrNotFound) || errors.Is(err, model.ErrServerDisconnected) {
 		u.mu.Lock()
 		delete(u.nudges, serverID)
 		u.mu.Unlock()
-		return // deleted meanwhile
+		return // deleted, or left the cloud, meanwhile
 	}
 	if err != nil {
 		u.d.Log.Error("cloudflare: a report's server", "error", err, "server_id", serverID)

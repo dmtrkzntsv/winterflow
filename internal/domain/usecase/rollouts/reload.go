@@ -88,8 +88,9 @@ type candidate struct {
 // next is the first stale running app the scope wants, by server and app
 // id, from the status cache. A server whose latest report predates the
 // change (its revision is behind the scope's) does not count yet: until
-// SettleBy the rollout waits for it, then leaves it out.
-func (k reloader) next(_ context.Context, r model.Rollout) (pick, error) {
+// SettleBy the rollout waits for it, then leaves it out. One that left the
+// cloud is left out at once.
+func (k reloader) next(ctx context.Context, r model.Rollout) (pick, error) {
 	s, err := reloadScope(r)
 	if err != nil {
 		return pick{}, err
@@ -98,6 +99,9 @@ func (k reloader) next(_ context.Context, r model.Rollout) (pick, error) {
 	waiting := false
 	var todo []candidate
 	for _, serverID := range s.Servers() {
+		if k.uc.left(ctx, serverID) {
+			continue // it reports no more: nothing to wait for
+		}
 		rep, ok := k.uc.d.Status.LatestReport(serverID, now)
 		if !ok || (rep.HasRevision && rep.VarsRevision < s.Revisions[serverID]) {
 			waiting = waiting || now.Before(s.SettleBy)

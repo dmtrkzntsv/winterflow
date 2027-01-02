@@ -368,19 +368,21 @@ func (w *historyWorld) store(samples ...metrics.Sample) {
 }
 
 // away is a long outage, without the cost of every minute of it: the server
-// samples once in every minutes, and its maintenance and the twin's run every
-// 50 minutes, which is within the minutes' retention.
+// samples once in every minutes, and its maintenance and the twin's run at most 50
+// minutes apart: what is not in a longer bucket after an hour is gone.
 func (w *historyWorld) away(minutes, every int) {
 	w.t.Helper()
 	w.disconnect()
 	w.turn.Lock()
 	defer w.turn.Unlock()
 	var samples []metrics.Sample
+	maintained := -10 // at the most, by the minutes before
 	for i := every; i <= minutes; i += every {
 		w.clk.add(time.Duration(every) * time.Minute)
 		w.minutes += every
 		samples = append(samples, w.sample())
-		if i%50 < every || i+every > minutes {
+		if i+every-maintained > 50 || i+every > minutes {
+			maintained = i
 			w.store(samples...)
 			samples = nil
 			w.maintain(w.twin, 1, 0)
@@ -559,6 +561,8 @@ func TestOutagesMatchTwin(t *testing.T) {
 		// Past the end of a bucket of each length.
 		{"5 hours, the answer comes after the buckets' end", 177, 300, 30, 2, 4},
 		{"3 days", 85, 3 * 24 * 60, 50, 5, 0},
+		// Its first day is left in the 480-minute rows only.
+		{"8 days", 85, 8 * 24 * 60, 50, 24, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newHistoryWorld(t)

@@ -239,8 +239,13 @@ func TestAlertRules(t *testing.T) {
 			if (err == nil) != connected {
 				t.Errorf("snapshot file: %v", err)
 			}
-			docker := "#!/bin/sh\nexit 0\n"
-			if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), "docker"), []byte(docker), 0o755); err != nil {
+			// Put in place by a rename: the runtime may be running the old one,
+			// and a program that runs can't be written to.
+			docker := filepath.Join(os.Getenv("PATH"), "docker")
+			if err := os.WriteFile(docker+".new", []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(docker+".new", docker); err != nil {
 				t.Fatal(err)
 			}
 			report, err := rt.status.StatusReport(ctx)

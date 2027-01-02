@@ -2,6 +2,7 @@ package localdb
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io/fs"
 	"os"
@@ -37,12 +38,27 @@ func Foreign(ctx context.Context, path string) (bool, error) {
 		return true, nil
 	}
 	foreign.Delete(path)
+	// First without what is only in the -wal, which is read from a copy: that
+	// needs free space and time, and neither may keep a server from its own file.
+	// Accounts are never removed from it, so a recovery key's settles it.
+	alone, recovery, aloneErr := 0, 0, error(nil)
+	if now != nil {
+		if alone, recovery, aloneErr = accountsAlone(ctx, path); aloneErr == nil && recovery > 0 {
+			return false, nil
+		}
+	}
 	for _, file := range []string{path, copyName(path, 1), copyName(path, 2)} {
 		accounts, recovery, err := accountsOf(ctx, file, path)
 		switch {
 		case errors.Is(err, fs.ErrNotExist) || sqlite.Corrupt(err):
 			continue
+		case err != nil && file == path && aloneErr == nil && alone > 0:
+			return true, nil // as far as it can be read; the next look may see more
 		case err != nil:
+			// Without an account in the file there may be one in the -wal. It can be
+			// this server's own or the first one of a standalone, which taking the
+			// file over would sign out for good, while a refusal is only tried
+			// again. The file is then still small, and so is the space it needs.
 			return false, err
 		case accounts == 0 && file == path && now.Size() == 0:
 			continue
@@ -63,6 +79,20 @@ func accountsOf(ctx context.Context, file, path string) (all, recovery int, err 
 		return 0, 0, err
 	}
 	defer done()
+	return countAccounts(ctx, conn)
+}
+
+// accountsAlone is accountsOf without what is only in the -wal.
+func accountsAlone(ctx context.Context, path string) (all, recovery int, err error) {
+	conn, err := sqlite.OpenAlone(ctx, sqlite.Scheme+path)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer conn.Close()
+	return countAccounts(ctx, conn)
+}
+
+func countAccounts(ctx context.Context, conn *sql.DB) (all, recovery int, err error) {
 	if all, err = count(ctx, conn, "users"); err != nil {
 		return 0, 0, err
 	}

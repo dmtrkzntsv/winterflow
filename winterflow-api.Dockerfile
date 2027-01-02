@@ -1,7 +1,7 @@
 # Distributed API image: one static Go binary serving the JSON API + the web
 # UI (embedded via go:embed from web/dist, built in the node stage below).
 
-FROM node:22-alpine AS webbuilder
+FROM node:26-alpine AS webbuilder
 
 WORKDIR /src/web
 

@@ -96,14 +96,16 @@ func (s *Store) loadLocked() {
 }
 
 // Apply stores snap unless it is older than the stored one, so a reconnect
-// sync racing a change push cannot roll values back. It reports whether
-// snap was stored.
+// sync racing a change push cannot roll values back. Each server id counts
+// its own revisions: one that was connected again starts over. It reports
+// whether snap was stored.
 func (s *Store) Apply(snap command.SyncVarsRequest) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.loadLocked()
 	snap = scrubSecrets(snap)
-	if snap.Revision < s.cur.Revision {
+	another := snap.ServerID != "" && s.cur.ServerID != "" && snap.ServerID != s.cur.ServerID
+	if snap.Revision < s.cur.Revision && !another {
 		return false, nil
 	}
 	raw, err := json.Marshal(snap)

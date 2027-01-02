@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -128,18 +129,34 @@ func (c *ServerConfig) GetSecureCookies() bool {
 	return strings.HasPrefix(os.Getenv("WEB_URL"), "https://")
 }
 
+const sqliteScheme = "sqlite://"
+
 // GetDbURL is DATABASE_URL. Standalone defaults to a local SQLite file;
 // the distributed API has no default (Postgres is required). A connected
-// server has none: DATABASE_URL may still name its standalone's.
+// server goes on with the SQLite file it had as a standalone; without one, or
+// with a Postgres URL, its database is in the agent's data folder.
 func (c *ServerConfig) GetDbURL() string {
-	if c.IsConnected() {
-		return ""
-	}
 	v := os.Getenv("DATABASE_URL")
+	if c.IsConnected() && !strings.HasPrefix(v, sqliteScheme) {
+		return sqliteScheme + filepath.Join(c.GetAgentDataDir(), DatabaseFile)
+	}
 	if v == "" && c.IsStandalone() {
-		return "sqlite://winterflow.sqlite"
+		return sqliteScheme + DatabaseFile
 	}
 	return v
+}
+
+// DatabaseFile is the name of a server's own database where DATABASE_URL names
+// none.
+const DatabaseFile = "winterflow.sqlite"
+
+// DatabasePath is the file of the SQLite database, "" for another one.
+func (c *ServerConfig) DatabasePath() string {
+	path, ok := strings.CutPrefix(c.GetDbURL(), sqliteScheme)
+	if !ok {
+		return ""
+	}
+	return path
 }
 
 // ValidateDatabaseURL checks the DATABASE_URL scheme against the topology:

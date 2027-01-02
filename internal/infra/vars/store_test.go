@@ -61,6 +61,28 @@ func TestStoreIgnoresOlderRevision(t *testing.T) {
 	}
 }
 
+// A server that is connected again has another id, and its variables' revisions
+// start over.
+func TestNewServersFirstSnapshotReplacesTheOld(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := NewStore(dir).Apply(command.SyncVarsRequest{Revision: 50, ServerID: "srv-1", Org: []command.SharedVar{{Name: "A", Value: "old"}}}); err != nil {
+		t.Fatal(err)
+	}
+	s := NewStore(dir)
+	if ok, err := s.Apply(command.SyncVarsRequest{Revision: 1, ServerID: "srv-2", Org: []command.SharedVar{{Name: "A", Value: "new"}}}); err != nil || !ok {
+		t.Fatalf("the new server's first snapshot: %v, %v", ok, err)
+	}
+	if got := NewStore(dir).Current(); got.Revision != 1 || got.ServerID != "srv-2" || got.Org[0].Value != "new" {
+		t.Errorf("stored %+v", got)
+	}
+	// Within one id an older one is still refused, as from a release that sent none.
+	for _, id := range []string{"srv-2", ""} {
+		if ok, err := s.Apply(command.SyncVarsRequest{Revision: 0, ServerID: id}); err != nil || ok {
+			t.Errorf("an older one of %q: %v, %v", id, ok, err)
+		}
+	}
+}
+
 func TestStoreTreatsCorruptFileAsEmpty(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "snapshot.json"), []byte("{not json"), 0o600); err != nil {

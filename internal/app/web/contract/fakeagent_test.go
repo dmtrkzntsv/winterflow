@@ -46,6 +46,8 @@ type fakeAgent struct {
 	domains map[string]map[string]command.Domain
 	// storages is each agent's storage registry, the same way for storage.*.
 	storages map[string]map[string]command.StorageInfo
+	// real, when set, runs every command instead.
+	real appagent.CommandRunner
 }
 
 func newFakeAgent() *fakeAgent {
@@ -199,7 +201,7 @@ func (a *fakeAgent) count() int {
 
 // Dispatch implements agent.CommandRunner (and the gRPC transport's
 // Dispatcher): decode nothing itself, answer through the real codec.
-func (a *fakeAgent) Dispatch(_ context.Context, req *proto.RequestEnvelope) *proto.ResponseEnvelope {
+func (a *fakeAgent) Dispatch(ctx context.Context, req *proto.RequestEnvelope) *proto.ResponseEnvelope {
 	typ := command.Type(req.Type)
 	agentID := ""
 	if req.Base != nil {
@@ -209,6 +211,9 @@ func (a *fakeAgent) Dispatch(_ context.Context, req *proto.RequestEnvelope) *pro
 	a.calls = append(a.calls, received{Type: typ, AgentID: agentID, Payload: append(json.RawMessage(nil), req.Payload...)})
 	s, ok := a.overrides[typ]
 	a.mu.Unlock()
+	if a.real != nil {
+		return a.real.Dispatch(ctx, req)
+	}
 	if !ok {
 		if ds, isDomain := a.domainScript(typ, agentID); isDomain {
 			s = ds

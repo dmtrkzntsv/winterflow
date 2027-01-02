@@ -169,6 +169,36 @@ func (e *consoleEnv) publish(t *testing.T, kind bus.EventKind, payload any) {
 	}
 }
 
+// answers listens from now on, and answers what waits for the result of a
+// command, by its request id.
+func (e *consoleEnv) answers(t *testing.T) func(requestID string) event {
+	t.Helper()
+	var mu sync.Mutex
+	results := map[string]event{}
+	ch := e.deps.NotificationManager.AddChannel(e.deps.Console.UserID)
+	t.Cleanup(func() { e.deps.NotificationManager.RemoveChannel(e.deps.Console.UserID, ch) })
+	go func() {
+		for raw := range ch {
+			var n event
+			if json.Unmarshal([]byte(raw), &n) == nil && n.Ref != "" {
+				mu.Lock()
+				results[n.Ref] = n
+				mu.Unlock()
+			}
+		}
+	}()
+	return func(requestID string) (n event) {
+		t.Helper()
+		eventually(t, func() (ok bool) {
+			mu.Lock()
+			defer mu.Unlock()
+			n, ok = results[requestID]
+			return ok
+		})
+		return n
+	}
+}
+
 // TestConsoleForeignServer: the local UI of a connected server answers 403 for
 // any other server on every route it has, before anything reaches the agent.
 func TestConsoleForeignServer(t *testing.T) {
@@ -215,20 +245,7 @@ func TestConsoleCommandsSucceed(t *testing.T) {
 	apps := command.ListAppsResponse{Apps: []model.App{{ID: anApp, Name: "shop"}}}
 	e.agent.on(command.TypeAppsList, func(json.RawMessage) reply { return reply{Payload: apps} })
 
-	var mu sync.Mutex
-	results := map[string]model.Notification{}
-	ch := e.deps.NotificationManager.AddChannel(e.deps.Console.UserID)
-	defer e.deps.NotificationManager.RemoveChannel(e.deps.Console.UserID, ch)
-	go func() {
-		for raw := range ch {
-			var n model.Notification
-			if json.Unmarshal([]byte(raw), &n) == nil && n.Ref != "" {
-				mu.Lock()
-				results[n.Ref] = n
-				mu.Unlock()
-			}
-		}
-	}()
+	answer := e.answers(t)
 	// run sends the probe of a route and waits for the agent's answer.
 	commands := 0
 	run := func(key string) {
@@ -252,15 +269,7 @@ func TestConsoleCommandsSucceed(t *testing.T) {
 			t.Fatalf("%s: no request id in %s", key, rec.Body)
 		}
 		commands++
-		var n model.Notification
-		eventually(t, func() bool {
-			mu.Lock()
-			defer mu.Unlock()
-			var ok bool
-			n, ok = results[out.Data.RequestID]
-			return ok
-		})
-		if n.Error != "" {
+		if n := answer(out.Data.RequestID); n.Error != "" {
 			t.Errorf("%s failed: %s", key, n.Error)
 		}
 	}

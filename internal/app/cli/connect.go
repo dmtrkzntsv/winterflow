@@ -134,6 +134,8 @@ type settings struct {
 	env  map[string]string
 	// database is the line for DATABASE_URL that the file needs, "" for none.
 	database string
+	// unit is the service's name where looking for it found one.
+	unit string
 }
 
 // findSettings reads the settings file named, or else the one that is there.
@@ -213,6 +215,9 @@ func (s *settings) restart() string {
 // service is the name of the systemd service with these settings, "" when it
 // isn't known.
 func (s *settings) service() string {
+	if s.unit != "" {
+		return s.unit
+	}
 	if s.installed {
 		return "winterflow"
 	}

@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"database/sql"
 	"errors"
@@ -19,8 +18,6 @@ import (
 	"winterflow/internal/infra/serverstate"
 	"winterflow/pkg/cert"
 	"winterflow/pkg/config"
-
-	"golang.org/x/term"
 )
 
 const restoreName = "restore-database"
@@ -35,10 +32,6 @@ Flags:
   --env-file PATH   this server's settings file (default: %[2]s)
   --yes             don't ask
 `
-
-// askOn is where an answer is read, and whether somebody can type one there. A
-// variable for the tests.
-var askOn = func() (io.Reader, bool) { return os.Stdin, term.IsTerminal(int(os.Stdin.Fd())) }
 
 // restoreDatabase restores the database of a standalone from a copy. The server
 // never does that by itself, since a copy can let somebody in who was removed
@@ -209,7 +202,7 @@ func restoreFromCopy(ctx context.Context, s *settings, cfg *config.ServerConfig,
 		if yes {
 			return nil
 		}
-		if no = confirm(ctx, stdout, "Restore this copy?"); no != nil {
+		if no = newAsker(stdout).confirm(ctx, "Restore this copy?"); no != nil {
 			cancel() // not the next copy either
 		}
 		return no
@@ -243,8 +236,6 @@ func restoreFromCopy(ctx context.Context, s *settings, cfg *config.ServerConfig,
 	fmt.Fprintf(stdout, "The database is restored from the copy of %s.\nNow %s. Everybody has to sign in again.\n", localTime(info.At), s.start())
 	return nil
 }
-
-var errUnchanged = errors.New("Nothing was changed.")
 
 // notFinished is the error of a restore that was decided.
 func notFinished(path string, err error) error {
@@ -287,27 +278,3 @@ of variables that was under way then is stopped.
 }
 
 func megabytes(n uint64) string { return fmt.Sprintf("%.1f MB", float64(n)/1e6) }
-
-// confirm asks a question and answers nil for yes.
-func confirm(ctx context.Context, stdout io.Writer, question string) error {
-	in, terminal := askOn()
-	if !terminal {
-		return errors.New("Nothing was changed: there is no terminal to ask on. To go on without being asked, add --yes.")
-	}
-	fmt.Fprint(stdout, question+" [y/N] ")
-	answer := make(chan string, 1)
-	go func() { // a read can't be interrupted, Ctrl-C must work
-		line, _ := bufio.NewReader(in).ReadString('\n')
-		answer <- line
-	}()
-	select {
-	case <-ctx.Done():
-		fmt.Fprintln(stdout)
-	case line := <-answer:
-		switch strings.ToLower(strings.TrimSpace(line)) {
-		case "y", "yes":
-			return nil
-		}
-	}
-	return errUnchanged
-}

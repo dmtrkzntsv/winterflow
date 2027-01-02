@@ -43,6 +43,18 @@ func (pgsqlQuerier) ListServerMetricSamplesInRange(ctx context.Context, db backe
 	return convert(pgsqlgen.New(db).ListServerMetricSamplesInRange(ctx, pgsqlgen.ListServerMetricSamplesInRangeParams(p)))
 }
 
+func (pgsqlQuerier) ListServerMetricSampleCounts(ctx context.Context, db backend.DBTX, p countParams) ([]countRow, error) {
+	rows, err := pgsqlgen.New(db).ListServerMetricSampleCounts(ctx, pgsqlgen.ListServerMetricSampleCountsParams(p))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]countRow, len(rows))
+	for i, row := range rows {
+		out[i] = countRow(row)
+	}
+	return out, nil
+}
+
 func (pgsqlQuerier) LockServerForRuns(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
 	return pgsqlgen.New(db).LockServerForRuns(ctx, serverID)
 }

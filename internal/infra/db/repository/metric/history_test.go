@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"winterflow/internal/domain/metrics"
+	"winterflow/internal/infra/db/backend"
 	"winterflow/internal/infra/db/dbtest"
 	"winterflow/pkg/logger"
 )
@@ -317,6 +319,102 @@ func TestRebuildTouchesOnlyThatServer(t *testing.T) {
 	}
 }
 
+// Rows that share no field must not add up to ever larger ones.
+func TestRebuildBoundsARow(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	now := t0.Add(50 * time.Minute)
+	at(repo, now)
+	var rows []metrics.ImportRow
+	for i := 0; i < 48; i++ {
+		v := metrics.Values{"cpu": 1}
+		for j := 0; j < 100; j++ {
+			v[fmt.Sprintf("%02d_%03d_%s", i, j, strings.Repeat("n", 100))] = 0.1
+		}
+		data, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, offer("", metrics.Tier1, t0.Add(time.Duration(i)*time.Minute), 1, string(data)))
+	}
+	mustImport(t, ctx, repo, srv1, rows...)
+	if n, err := repo.Rebuild(ctx, srv1, t0, now); err != nil || n != 6 {
+		t.Fatalf("Rebuild = %d, %v; want 6 rows", n, err)
+	}
+	if got := count(t, d, "length(data) > 65536"); got != "0" {
+		t.Errorf("%s rows are larger than 64 KiB", got)
+	}
+	for _, tier := range []metrics.Tier{metrics.Tier10, metrics.Tier20} {
+		for _, b := range series(t, ctx, repo, srv1, "", tier) {
+			if b.Data["cpu"] != 1 || b.Samples != int(tier) {
+				t.Errorf("tier %d: %d samples, cpu %v", tier, b.Samples, b.Data["cpu"])
+			}
+		}
+	}
+}
+
+// statements counts what is written, per transaction.
+type statements struct {
+	querier
+	puts []int
+}
+
+func (s *statements) LockServerForRuns(ctx context.Context, db backend.DBTX, serverID string) (string, error) {
+	s.puts = append(s.puts, 0)
+	return s.querier.LockServerForRuns(ctx, db, serverID)
+}
+
+func (s *statements) PutFullerMetricSample(ctx context.Context, db backend.DBTX, p fullerParams) (int64, error) {
+	s.puts[len(s.puts)-1]++
+	return s.querier.PutFullerMetricSample(ctx, db, p)
+}
+
+// The locks that keep the server's apps are held for some hundred rows only.
+func TestImportWritesInChunks(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	at(repo, t0.Add(40*time.Minute))
+	seen := &statements{querier: repo.q}
+	repo.q = seen
+	var rows []metrics.ImportRow
+	for i := 0; i < 2*chunkRows+50; i++ {
+		rows = append(rows, offer([]string{"", appA, appGone}[i%3], metrics.Tier1, t0.Add(time.Duration(i%30)*time.Minute), 1, `{"cpu":1}`))
+	}
+	unknown, err := repo.ImportSamples(ctx, srv1, rows)
+	if err != nil || !reflect.DeepEqual(unknown, []string{appGone}) {
+		t.Fatalf("ImportSamples = %v, %v", unknown, err)
+	}
+	if len(seen.puts) != 3 {
+		t.Errorf("rows per transaction = %v, want 3 transactions", seen.puts)
+	}
+	if got := count(t, d, "1 = 1"); got != "20" {
+		t.Errorf("%s rows, want 10 minutes of the server and of appA", got)
+	}
+}
+
+func TestRebuildWritesOnlyWhatChanged(t *testing.T) {
+	w := newTwin(t)
+	w.run(0, 45, func(i int) bool { return i < 15 || i >= 20 })
+	now := t0.Add(45 * time.Minute)
+	w.fill(now, metrics.Tier1)
+	seen := &statements{querier: w.q}
+	w.q = seen
+	// The two buckets with the hole, and the two that no rollup built yet.
+	for _, want := range []int{8, 0} {
+		seen.puts = nil
+		if n, err := w.Rebuild(w.ctx, srv1, t0, now); err != nil || n != want {
+			t.Fatalf("Rebuild = %d, %v; want %d", n, err, want)
+		}
+		total := 0
+		for _, n := range seen.puts {
+			total += n
+		}
+		if total != want || (want == 0 && len(seen.puts) != 0) {
+			t.Errorf("rows sent per transaction = %v, want %d in all", seen.puts, want)
+		}
+	}
+}
+
 func TestImportRefusesNonsense(t *testing.T) {
 	repo, d := newRepo(t)
 	ctx := dbtest.Ctx(t)
@@ -339,6 +437,9 @@ func TestImportRefusesNonsense(t *testing.T) {
 		"after now":               with(func(r *metrics.ImportRow) { r.Start = day.Add(40 * time.Minute) }),
 		"a bucket still open":     with(func(r *metrics.ImportRow) { r.Tier, r.Samples = metrics.Tier120, 30 }),
 		"older than retention":    with(func(r *metrics.ImportRow) { r.Start = day.Add(-12 * time.Hour) }),
+		"about to be pruned":      with(func(r *metrics.ImportRow) { r.Tier, r.Samples, r.Start = metrics.Tier1, 1, now.Add(-58*time.Minute) }),
+		"a null":                  with(func(r *metrics.ImportRow) { r.Data = json.RawMessage(`{"cpu":null}`) }),
+		"the chart's time":        with(func(r *metrics.ImportRow) { r.Data = json.RawMessage(`{"t":1}`) }),
 		"larger than 64 KiB":      with(func(r *metrics.ImportRow) { r.Data = json.RawMessage(`{"cpu":1` + strings.Repeat(" ", 64<<10) + `}`) }),
 		"no samples":              with(func(r *metrics.ImportRow) { r.Samples = 0 }),
 		"more samples than fit":   with(func(r *metrics.ImportRow) { r.Samples = 11 }),
@@ -372,6 +473,13 @@ func TestImportRefusesNonsense(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "secret") {
 		t.Errorf("the log quotes a row: %s", out.String())
+	}
+
+	// A row that is no longer kept is ordinary: an agent prunes once an hour.
+	out.Reset()
+	mustImport(t, ctx, repo, srv1, bad["older than retention"], bad["about to be pruned"])
+	if out.Len() != 0 {
+		t.Errorf("logged for expired rows: %s", out.String())
 	}
 
 	// An agent's clock may be ahead by as much as its live samples' may.

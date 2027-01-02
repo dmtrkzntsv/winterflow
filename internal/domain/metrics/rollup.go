@@ -32,6 +32,7 @@ const UnavailableField = "unavailable"
 // sample counts (over the rows that carry the field; UnavailableField over all rows) and field+"_max": the
 // largest of the rows' peaks, where a row without a peak (tier 1) counts its
 // value. Samples is the sum of the rows' counts.
+// Rows of different fields don't add up without end: see keptFields.
 func Rollup(start time.Time, rows []Bucket) Bucket {
 	type acc struct{ sum, weight, max float64 }
 	accs := map[string]*acc{}
@@ -61,7 +62,8 @@ func Rollup(start time.Time, rows []Bucket) Bucket {
 		}
 	}
 	out := Values{}
-	for k, a := range accs {
+	for _, k := range keptFields(accs) {
+		a := accs[k]
 		if k == UnavailableField {
 			a.weight = float64(total) // a flag: absent means 0
 		}

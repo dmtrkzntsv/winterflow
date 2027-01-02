@@ -50,6 +50,11 @@ WHERE server_id = sqlc.arg(server_id) AND tier = sqlc.arg(tier)
   AND bucket_start >= sqlc.arg(from_time) AND bucket_start < sqlc.arg(to_time)
 ORDER BY app_id ASC, bucket_start ASC;
 
+-- name: ListServerMetricSampleCounts :many
+SELECT app_id, bucket_start, samples FROM metric_samples
+WHERE server_id = sqlc.arg(server_id) AND tier = sqlc.arg(tier)
+  AND bucket_start >= sqlc.arg(from_time) AND bucket_start < sqlc.arg(to_time);
+
 -- name: DeleteMetricSamplesBefore :execrows
 DELETE FROM metric_samples WHERE tier = ? AND bucket_start < ?;
 

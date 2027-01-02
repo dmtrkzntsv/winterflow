@@ -200,6 +200,32 @@ func TestConsoleRaisesAlertWithoutTheCloud(t *testing.T) {
 	waitUntil(t, "the problem", func() bool { return len(c.active(t)) == 2 && len(c.events(t)) == 2 })
 }
 
+// An empty list may be what the cloud sent: only the file tells. One that
+// can't be read was sent, and one for another id was not for this server.
+func TestConsoleKnowsWhetherRulesWereSent(t *testing.T) {
+	in, _ := alertInput(t, dbtest.ID(1))
+	c := startAlertConsole(t, in)
+	if c.Console.AlertRulesSent() {
+		t.Error("sent, without a file")
+	}
+	if _, err := in.AlertRules.Apply(command.AlertsSyncRequest{Revision: 1, ServerID: dbtest.ID(2)}); err != nil {
+		t.Fatal(err)
+	}
+	if c.Console.AlertRulesSent() {
+		t.Error("sent, with the rules of another server id")
+	}
+	sendRules(t, in, 1)
+	if !c.Console.AlertRulesSent() {
+		t.Error("an empty list that was sent reads as not sent")
+	}
+	if err := os.WriteFile(filepath.Join(in.Cfg.GetAgentDataDir(), "alerts", "snapshot.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !c.Console.AlertRulesSent() {
+		t.Error("a file that can't be read reads as not sent")
+	}
+}
+
 // A notifier could send: here there is none, and nobody to make one.
 func TestConsoleSendsNoNotification(t *testing.T) {
 	t.Setenv("ENCRYPTION_KEY", "a-key")

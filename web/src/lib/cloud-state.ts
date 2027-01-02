@@ -6,10 +6,12 @@ import { ApiError, createJsonClient } from "@/lib/api";
 // CloudState is how a connected server stands with Winterflow cloud:
 // refused: the cloud turned it away and nothing is tried until a restart;
 // off: the server's own identity can't be used. reason is text for people.
+// alert_rules_sent: the cloud sent the server's alert rules, if only an empty list.
 export type CloudState = {
   state: "connected" | "connecting" | "refused" | "off";
   since: string;
   reason: string;
+  alert_rules_sent?: boolean;
 };
 
 let current: CloudState | null = null;

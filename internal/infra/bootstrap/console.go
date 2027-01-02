@@ -90,6 +90,9 @@ type Console struct {
 	Sessions   *KeySessions
 	Vars       func() (sharedvars.Snapshot, error)
 	CloudState func() model.CloudState
+	// AlertRulesSent reports whether the cloud ever sent this server's alert
+	// rules, which may be none.
+	AlertRulesSent func() bool
 	// Reconnected reports that the server was connected to the cloud again
 	// since the agent started: until it restarts, keys made since open nothing.
 	Reconnected func() bool
@@ -152,7 +155,8 @@ func BootstrapConsole(ctx context.Context, b bus.Bus, in ConsoleInput) (*Deps, e
 	deps.Database = database
 	hostname, _ := os.Hostname()
 	deps.Console = &Console{ServerID: in.ServerID, UserID: userID, Name: firstLabel(hostname), Keys: in.Keys, Command: in.Command, Sessions: sessions, Vars: in.Vars, CloudState: in.CloudState, Closed: closed,
-		Reconnected: func() bool { return in.SameConnection != nil && !in.SameConnection() }}
+		AlertRulesSent: func() bool { return alertRulesSent(in.AlertRules, in.ServerID) },
+		Reconnected:    func() bool { return in.SameConnection != nil && !in.SameConnection() }}
 	return deps, nil
 }
 

@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TargetAlertsCard } from "@/components/alerts/target-alerts-card";
 import type { Override, Rule } from "@/lib/alerts";
+import { readCloudState } from "@/lib/cloud-state";
+import { CLOUD_NOTIFIES } from "@/lib/instance";
 import { fakeAPI } from "@/test/fake-api";
 import { flushPending } from "@/test/flush";
 import { connectInstance } from "@/test/instance";
@@ -157,6 +159,7 @@ describe("TargetAlertsCard", () => {
     expect(within(rows[0]).getByText("Adjusted")).toBeInTheDocument();
     expect(await within(rows[0]).findByText("Firing")).toBeInTheDocument();
     expect(screen.getByText("Managed in Winterflow cloud.")).toBeInTheDocument();
+    expect(screen.getByText(CLOUD_NOTIFIES)).toBeInTheDocument();
     // This server can't tell that it is down itself.
     expect(rows[2]).toHaveTextContent("Down for 5 min");
     expect(within(rows[2]).getByText("Only Winterflow cloud watches for this.")).toBeInTheDocument();
@@ -177,6 +180,38 @@ describe("TargetAlertsCard", () => {
     renderCard({ appId: "a1" });
     await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Alert rules for this app" }));
     expect(await screen.findByTestId("target-rule")).toHaveTextContent(/^Down for 5 min$/);
+  });
+
+  // An empty list may be what the cloud sent, so the server says which it is.
+  it.each([
+    { sent: false, says: "Winterflow cloud hasn't sent this server's rules yet.", not: "No server rules yet." },
+    { sent: true, says: "No server rules yet.", not: "Winterflow cloud hasn't sent this server's rules yet." },
+  ])("without rules on a connected server, sent: $sent", async ({ sent, says, not }) => {
+    connectInstance();
+    fakeAPI({
+      "/api/v1/alerts/get-rules": [],
+      "/api/v1/alerts/get-overrides": [],
+      "/api/v1/alerts/get-active": [],
+      "/api/v1/console/get-cloud-state": { state: "connecting", since: now(), reason: "", alert_rules_sent: sent },
+    });
+    await readCloudState();
+    renderCard();
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Alert rules for this server" }));
+    expect(await screen.findByText(says)).toBeInTheDocument();
+    expect(screen.queryByText(not)).not.toBeInTheDocument();
+  });
+
+  it("keeps its own text in the cloud, and says nothing of who notifies", async () => {
+    fakeAPI({
+      "/api/v1/alerts/get-rules": [],
+      "/api/v1/alerts/get-overrides": [],
+      "/api/v1/alerts/get-channels": [],
+      "/api/v1/alerts/get-active": [],
+    });
+    renderCard();
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Alert rules for this server" }));
+    expect(await screen.findByText("No server rules yet.")).toBeInTheDocument();
+    expect(screen.queryByText(CLOUD_NOTIFIES)).not.toBeInTheDocument();
   });
 
   it("shows the rules that the cloud sent while it is open", async () => {

@@ -112,3 +112,13 @@ func alertRulesFor(store *alertrules.Store, serverID string) (command.AlertsSync
 	}
 	return snap, nil
 }
+
+// alertRulesSent reports whether the cloud ever sent rules for serverID, an
+// empty list included. A file that can't be read was sent.
+func alertRulesSent(store *alertrules.Store, serverID string) bool {
+	if store == nil {
+		return false
+	}
+	snap, ok, err := store.Read()
+	return err != nil || (ok && snap.ServerID == serverID)
+}

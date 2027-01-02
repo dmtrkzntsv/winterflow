@@ -11,7 +11,7 @@ import { alertsGet, useActiveAlerts } from "@/hooks/use-alerts";
 import {
   conditionText,
   effective,
-  formatAlertValue,
+  formatThreshold,
   hasThreshold,
   metricInfo,
   type Channel,
@@ -19,7 +19,8 @@ import {
   type Rule,
   type TargetKind,
 } from "@/lib/alerts";
-import { CLOUD_WATCHES, RULES_IN_CLOUD, useInstance } from "@/lib/instance";
+import { useCloudState } from "@/lib/cloud-state";
+import { CLOUD_NOTIFIES, CLOUD_WATCHES, RULES_IN_CLOUD, RULES_NOT_SENT, useInstance } from "@/lib/instance";
 import { settingsPath } from "@/lib/routes";
 import type { StatusInfo } from "@/lib/status";
 import { cn } from "@/lib/utils";
@@ -41,7 +42,7 @@ const FIRING: StatusInfo = { tone: "bad", label: "Firing" };
 function ruleName(r: Rule): string {
   const info = metricInfo(r.target_kind, r.metric);
   if (!hasThreshold(r.metric)) return `${r.target_kind === "app" ? "App" : "Server"} down`;
-  return `${info?.label ?? r.metric} above ${info ? formatAlertValue(info.unit, r.threshold) : r.threshold}`;
+  return `${info?.label ?? r.metric} above ${info ? formatThreshold(info.unit, r.threshold) : r.threshold}`;
 }
 
 // TargetAlertsCard is "Alert rules for this server/app", collapsed under a
@@ -89,6 +90,7 @@ function TargetRules({
   // Nothing here changes a cloud's rules, and nothing says that they changed:
   // they are read again with the firing alerts, each minute while it is open.
   const cloudRead = readOnly ? updatedAt : null;
+  const notSent = useCloudState()?.alert_rules_sent === false && readOnly;
   const firing = new Set(active.filter((a) => a.app_id === appId).map((a) => a.rule_id));
   const [rules, setRules] = useState<Rule[]>([]);
   const [overrides, setOverrides] = useState<Override[]>([]);
@@ -126,7 +128,12 @@ function TargetRules({
 
   return (
     <div className="space-y-2">
-      {readOnly ? <p className="text-sm text-muted-foreground">{RULES_IN_CLOUD}</p> : null}
+      {readOnly ? (
+        <div className="space-y-1 text-sm text-muted-foreground">
+          <p>{RULES_IN_CLOUD}</p>
+          <p>{CLOUD_NOTIFIES}</p>
+        </div>
+      ) : null}
       {error ? <p className="text-sm text-destructive">{error}</p> : null}
       <ul className="grid gap-1.5" aria-label="Rules">
         {rules.map((r) => {
@@ -165,7 +172,7 @@ function TargetRules({
           );
         })}
         {loaded && rules.length === 0 ? (
-          <li className="text-sm text-muted-foreground">No {kind} rules yet.</li>
+          <li className="text-sm text-muted-foreground">{notSent ? RULES_NOT_SENT : `No ${kind} rules yet.`}</li>
         ) : null}
       </ul>
 

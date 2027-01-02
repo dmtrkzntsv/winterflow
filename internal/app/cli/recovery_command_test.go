@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -97,5 +99,44 @@ func TestConsoleInfoHasTheCommand(t *testing.T) {
 	c := &console{command: "sudo x recovery-key"}
 	if got := c.info(); got.Command != c.command || got.Enabled {
 		t.Errorf("off: %+v", got)
+	}
+}
+
+// Only a settings file that serve really loaded may be named in the command.
+func TestServedRecoveryCommand(t *testing.T) {
+	for name, tt := range map[string]struct {
+		env  string // the folder's .env, if any
+		want string
+	}{
+		"no .env":                  {want: "sudo /opt/x/winterflow-agent recovery-key"},
+		"a .env that isn't loaded": {env: brokenEnv, want: "sudo /opt/x/winterflow-agent recovery-key"},
+		"a .env":                   {env: "LOG_LEVEL=error\n", want: "cd HERE && sudo /opt/x/winterflow-agent recovery-key --env-file .env"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			port := freePort(t)
+			e := newServeEnv(t, map[string]string{"AGENT_ID": "srv-1", "WEB_PORT": port, "WEB_LISTEN_ADDR": "127.0.0.1", "WEB_TLS": "off"})
+			runsAt("/opt/x/winterflow-agent")
+			here, err := os.Getwd()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.env != "" {
+				write(t, filepath.Join(here, ownEnvFile), tt.env)
+			}
+			var state struct {
+				Data struct{ Recovery struct{ Command string } }
+			}
+			code := e.serveUntil(t, Agent, []string{"serve"}, func() bool {
+				resp, err := http.Get("http://127.0.0.1:" + port + "/api/v1/auth/state")
+				if err != nil {
+					return false
+				}
+				defer resp.Body.Close()
+				return json.NewDecoder(resp.Body).Decode(&state) == nil && e.reports()
+			})
+			if want := strings.ReplaceAll(tt.want, "HERE", here); code != 0 || state.Data.Recovery.Command != want {
+				t.Errorf("exit code %d\ngot  %s\nwant %s", code, state.Data.Recovery.Command, want)
+			}
+		})
 	}
 }

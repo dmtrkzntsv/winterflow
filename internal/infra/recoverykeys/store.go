@@ -89,9 +89,9 @@ type file struct {
 
 // Store is the keys of one server id. The agent's process and the command line
 // each have their own on the same folder. The file may hold keys of an earlier
-// id too. To everything but Clear these are not there, but they are kept: a
-// process from before the server was connected again may still use them, and the
-// other way round its changes must not cost the new id its keys.
+// id too. To everything but Clear and DropOthers these are not there, but they
+// are kept: a process from before the server was connected again may still use
+// them, and the other way round its changes must not cost the new id its keys.
 type Store struct {
 	path     string
 	lockPath string
@@ -301,6 +301,27 @@ func (s *Store) Clear() error {
 	fsutil.SyncDir(dir)
 	s.dropCache()
 	return errors.Join(errs...)
+}
+
+// DropOthers removes the keys of every other server id. Call it at a start, when
+// it is certain which server this is: nobody uses them any more.
+func (s *Store) DropOthers() error {
+	server := s.serverID()
+	if server == "" {
+		return ErrNoServer
+	}
+	return s.locked(func() error {
+		keys, _, err := s.read()
+		if err != nil {
+			return err
+		}
+		n := len(keys)
+		keys = slices.DeleteFunc(keys, func(k Key) bool { return !k.of(server) })
+		if len(keys) == n {
+			return nil
+		}
+		return s.save(keys)
+	})
 }
 
 // tempFiles are the files write makes before it renames them.

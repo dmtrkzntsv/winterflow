@@ -53,6 +53,13 @@ func SameConnection(cfg *config.ServerConfig, owner func() string) func() bool {
 	}
 }
 
+// CertifiedOwner reports whether the certificate itself names the server id that
+// owner answers, which AGENT_ID alone, maybe a leftover, does not prove.
+func CertifiedOwner(cfg *config.ServerConfig, owner func() string) bool {
+	name := certCommonName(cfg.GetAgentCertPath())
+	return name != "" && name == owner()
+}
+
 // certCommonName reads the CommonName from a PEM certificate, "" on any
 // failure (missing file, unparseable, empty CN).
 func certCommonName(certPath string) string {

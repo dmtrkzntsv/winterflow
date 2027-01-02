@@ -144,13 +144,16 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 		recoveryState    func() hauth.RecoveryState
 		afterSignOut     func(context.Context)
 		cloudState       func() model.CloudState
+		reconnected      func() bool
 	)
 	if c := d.Console; c != nil {
-		recoverySessions, cloudState = c.Sessions, c.CloudState
+		recoverySessions, cloudState, reconnected = c.Sessions, c.CloudState, c.Reconnected
 		recoveryState = func() hauth.RecoveryState {
-			// When the keys can't be read, signing in says so.
+			// When the keys can't be read, signing in says so. So it does when
+			// the server was connected again: it may have keys that work once
+			// it is restarted.
 			usable, err := c.Keys.Usable()
-			return hauth.RecoveryState{UsableKeys: usable || err != nil, ServerName: c.Name}
+			return hauth.RecoveryState{UsableKeys: usable || err != nil || c.Reconnected(), ServerName: c.Name}
 		}
 		// A used key stays listed until its sessions have ended. This only
 		// saves the wait for the hourly job.
@@ -160,7 +163,7 @@ func routeTable(d *bootstrap.Deps, g api.Guards) []api.Route {
 			}
 		}
 	}
-	recoveryAPI := hrecovery.NewHandler(&hrecovery.Deps{Logger: d.Log, Cfg: d.Cfg, Sessions: recoverySessions})
+	recoveryAPI := hrecovery.NewHandler(&hrecovery.Deps{Logger: d.Log, Cfg: d.Cfg, Sessions: recoverySessions, Reconnected: reconnected})
 	authAPI := hauth.NewHandler(&hauth.Deps{
 		Logger: d.Log, Cfg: d.Cfg, Users: d.UserService, Sessions: d.Authn, AfterSignIn: afterSignIn,
 		AfterSignOut: afterSignOut, Recovery: recoveryState,

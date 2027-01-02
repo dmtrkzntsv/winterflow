@@ -22,6 +22,10 @@ const maxBody = 4 << 10
 // wrongKey answers every key that opens nothing, whatever the reason.
 const wrongKey = "This recovery key does not work. Check it, or use another one: each works once."
 
+// connectedAgain answers them while the process still has the server's earlier
+// connection: a key made since may be right and opens nothing yet.
+const connectedAgain = "This server was connected to Winterflow cloud again. Restart the Winterflow service on it, then sign in with a recovery key made since."
+
 // unavailable says nothing of the key.
 const unavailable = "You can't be signed in at the moment. Try again in a moment."
 
@@ -35,16 +39,29 @@ type Deps struct {
 	Logger   *logger.Logger
 	Cfg      *config.ServerConfig
 	Sessions Sessions
+	// Reconnected reports that the server was connected to the cloud again and
+	// not restarted since.
+	Reconnected func() bool
 }
 
 type Handler struct {
-	log      *logger.Logger
-	cfg      *config.ServerConfig
-	sessions Sessions
+	log         *logger.Logger
+	cfg         *config.ServerConfig
+	sessions    Sessions
+	reconnected func() bool
 }
 
 func NewHandler(d *Deps) *Handler {
-	return &Handler{log: d.Logger, cfg: d.Cfg, sessions: d.Sessions}
+	return &Handler{log: d.Logger, cfg: d.Cfg, sessions: d.Sessions, reconnected: d.Reconnected}
+}
+
+// refuse answers a key that opens nothing.
+func (h *Handler) refuse(w http.ResponseWriter) {
+	msg := wrongKey
+	if h.reconnected() {
+		msg = connectedAgain
+	}
+	webutil.ErrorStatus(w, http.StatusUnauthorized, msg)
 }
 
 // RecoverRequest is the body of POST /api/v1/auth/recover.
@@ -70,13 +87,13 @@ func (h *Handler) Recover(w http.ResponseWriter, r *http.Request) {
 	}
 	hash, ok := recoverykeys.Hash(req.Key)
 	if !ok {
-		webutil.ErrorStatus(w, http.StatusUnauthorized, wrongKey)
+		h.refuse(w)
 		return
 	}
 	raw, left, err := h.sessions.SignIn(r.Context(), hash, hauth.UserAgent(r))
 	switch {
 	case errors.Is(err, recoverykeys.ErrNoKey):
-		webutil.ErrorStatus(w, http.StatusUnauthorized, wrongKey)
+		h.refuse(w)
 		return
 	case err != nil:
 		h.log.Error("a sign-in with a recovery key failed", "error", err)

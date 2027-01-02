@@ -17,6 +17,7 @@ import (
 
 	appagent "winterflow/internal/app/agent"
 	"winterflow/internal/domain/command"
+	"winterflow/internal/infra/recoverykeys"
 	"winterflow/internal/infra/transport/bus"
 	"winterflow/internal/infra/transport/grpc/proto"
 	"winterflow/pkg/cert"
@@ -328,5 +329,51 @@ func TestAnnounceSendsTheStateAgain(t *testing.T) {
 	rt.Announce()
 	for _, kind := range kinds {
 		cloud.waitFor(t, kind)
+	}
+}
+
+// A start drops the keys of earlier server ids, when the certificate says which
+// one this is now. AGENT_ID alone may be a leftover. Nor does a file that can't
+// be read stop anything.
+func TestStartDropsKeysOfEarlierServerIDs(t *testing.T) {
+	for name, tt := range map[string]struct {
+		withCert, damaged bool
+		left              int
+	}{"certificate": {true, false, 0}, "AGENT_ID alone": {false, false, 1}, "damaged file": {true, true, 0}} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("AGENT_ID", "srv-2")
+			_, cfg, _, ctx := newTestRuntimeIn(t, "connected")
+			dir := cfg.GetAgentDataDir()
+			before, now := recoverykeys.New(dir, recoverykeys.Of("srv-1")), recoverykeys.New(dir, recoverykeys.Of("srv-2"))
+			for i, s := range []*recoverykeys.Store{before, now} {
+				if err := s.Create(recoverykeys.Key{ID: "k", Hash: strings.Repeat(string(rune('a'+i)), 64)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			file := filepath.Join(dir, "recovery-keys.json")
+			if tt.damaged {
+				if err := os.WriteFile(file, []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.withCert {
+				if _, _, err := cert.EnsureAgentIdentity(cfg.GetHubCertDir(), "srv-2"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			New(ctx, cfg, (&sentEvents{}).sink, logger.NewLogger(logger.LoggerConfiguration{LogLevel: "error"}))
+			if tt.damaged {
+				if raw, err := os.ReadFile(file); err != nil || string(raw) != "{" {
+					t.Errorf("the damaged file = %q, %v", raw, err)
+				}
+				return
+			}
+			if keys, err := before.List(); err != nil || len(keys) != tt.left {
+				t.Errorf("%d keys of the earlier id, %v, want %d", len(keys), err, tt.left)
+			}
+			if keys, err := now.List(); err != nil || len(keys) != 1 {
+				t.Errorf("%d keys of this id, %v, want 1", len(keys), err)
+			}
+		})
 	}
 }

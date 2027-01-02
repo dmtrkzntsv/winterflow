@@ -39,6 +39,9 @@ type Runtime struct {
 	// cloud. Whoever reads or writes them in this process uses this store: it
 	// stays with the server id of the process's start.
 	RecoveryKeys *recoverykeys.Store
+	// SameConnection reports whether the server still has the connection to the
+	// cloud that the process started with, nil when it isn't connected.
+	SameConnection func() bool
 
 	cfg      *config.ServerConfig
 	log      *logger.Logger
@@ -124,11 +127,18 @@ func New(ctx context.Context, cfg *config.ServerConfig, sink appagent.EventSink,
 	// with an account.
 	var recovery *appagent.RecoveryService
 	var keys *recoverykeys.Store
+	var same func() bool
 	if cfg.IsConnected() {
 		owner := appagent.KeyOwner(cfg)
 		keys = recoverykeys.New(cfg.GetAgentDataDir(), owner)
 		recovery = appagent.NewRecoveryService(keys)
-		recovery.SetCurrent(appagent.SameConnection(cfg, owner))
+		same = appagent.SameConnection(cfg, owner)
+		recovery.SetCurrent(same)
+		if appagent.CertifiedOwner(cfg, owner) {
+			if err := keys.DropOthers(); err != nil {
+				log.Warn("the recovery keys of this server's earlier connections could not be removed", "error", err)
+			}
+		}
 		dispatcher.SetRecovery(recovery)
 	}
 	// An apps folder that is back (its disk mounted late) is read again by
@@ -141,7 +151,7 @@ func New(ctx context.Context, cfg *config.ServerConfig, sink appagent.EventSink,
 	return &Runtime{
 		Dispatcher: dispatcher, Orchestrator: orchestrator, Board: board,
 		cfg: cfg, log: log, sink: sink,
-		ingress: ingressManager, backups: backups, status: status, settings: settings, tunnel: tunnel, recovery: recovery, RecoveryKeys: keys,
+		ingress: ingressManager, backups: backups, status: status, settings: settings, tunnel: tunnel, recovery: recovery, RecoveryKeys: keys, SameConnection: same,
 		announce:       make(chan struct{}, 1),
 		ingressAtStart: ingressManager.Status().Running,
 	}

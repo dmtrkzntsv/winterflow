@@ -11,8 +11,8 @@ export type AuthContextValue = {
   // has resolved. Until then the auth state is unknown and route guards
   // must not redirect.
   checked: boolean
-  // retrying: a connected server did not answer the probe; it is asked
-  // again until it does.
+  // retrying: the server, standalone or connected, did not answer the probe;
+  // it is asked again until it does.
   retrying?: boolean
   login: (payload: LoginPayload) => Promise<void>
   // signedIn records a session the server set some other way (register).

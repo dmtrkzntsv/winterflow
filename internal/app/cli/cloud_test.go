@@ -23,6 +23,7 @@ import (
 	"winterflow/internal/infra/recoverykeys"
 	"winterflow/internal/infra/transport/bus"
 	grpcagent "winterflow/internal/infra/transport/grpc/agent"
+	"winterflow/pkg/cert"
 	"winterflow/pkg/logger"
 )
 
@@ -338,6 +339,61 @@ func TestKeyOfTheEarlierConnection(t *testing.T) {
 		made = keyRE.FindString(out.String())
 		if code := signIn(made); code != http.StatusOK {
 			t.Errorf("the key made here = %d, want 200", code)
+		}
+		return true
+	})
+}
+
+// Connected again, the service goes on with its earlier connection until it is
+// restarted. A key that the command line makes meanwhile is for the new one, so
+// the refused sign-in says what is missing, not that the key is wrong.
+func TestKeyMadeBeforeTheRestart(t *testing.T) {
+	port := freePort(t)
+	e := newServeEnv(t, map[string]string{"CLOUD_CONNECTED": "true", "AGENT_ID": "srv-1", "WEB_PORT": port,
+		"WEB_LISTEN_ADDR": "127.0.0.1", "WEB_TLS": "off"})
+	newTestHub(t) // makes the certificate of srv-1
+	data, certs := filepath.Join(e.dir, "data"), filepath.Join(e.dir, "certs")
+	file := filepath.Join(t.TempDir(), "server.env")
+	write(t, file, "CLOUD_CONNECTED=true\nAGENT_ID=srv-1\nAGENT_DATA_DIR="+data+"\nHUB_CERT_DIR="+certs+"\n")
+	call := func(method, path string, body []byte) (int, string) {
+		req, err := http.NewRequest(method, "http://127.0.0.1:"+port+path, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Winterflow-Request", "1")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return 0, ""
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(raw)
+	}
+	signIn := func(key string) (int, string) {
+		body, _ := json.Marshal(map[string]string{"key": key})
+		return call("POST", "/api/v1/auth/recover", body)
+	}
+	const restart = "Restart the Winterflow service"
+	e.serveUntil(t, Agent, nil, func() bool {
+		if code, _ := call("GET", "/api/v1/auth/state", nil); code != http.StatusOK {
+			return false
+		}
+		if code, body := signIn("WFR-"); code != http.StatusUnauthorized || strings.Contains(body, restart) {
+			t.Errorf("a wrong key = %d %s", code, body)
+		}
+		if err := cert.IssueAgentCert(certs, certs, "srv-2"); err != nil {
+			t.Fatal(err)
+		}
+		var out, errs bytes.Buffer
+		if code := recoveryKey(Agent, []string{"--env-file", file}, &out, &errs); code != 0 {
+			t.Fatalf("recovery-key = %d %s", code, &errs)
+		}
+		if code, body := signIn(keyRE.FindString(out.String())); code != http.StatusUnauthorized || !strings.Contains(body, restart) {
+			t.Errorf("the new connection's key = %d %s, want 401 and %q", code, body, restart)
+		}
+		// Nor does the page say that the server has no key.
+		if _, body := call("GET", "/api/v1/auth/state", nil); !strings.Contains(body, `"usable_keys":true`) {
+			t.Errorf("auth/state = %s", body)
 		}
 		return true
 	})

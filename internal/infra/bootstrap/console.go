@@ -60,7 +60,10 @@ type ConsoleInput struct {
 	// Vars reads the shared variables the cloud last sent the agent.
 	Vars       func() (sharedvars.Snapshot, error)
 	CloudState func() model.CloudState
-	Log        *logger.Logger
+	// SameConnection reports whether the server still has the connection to the
+	// cloud that the agent started with; nil means yes.
+	SameConnection func() bool
+	Log            *logger.Logger
 }
 
 // Console is what the local UI of a connected server has beyond the other
@@ -78,6 +81,9 @@ type Console struct {
 	Sessions   *KeySessions
 	Vars       func() (sharedvars.Snapshot, error)
 	CloudState func() model.CloudState
+	// Reconnected reports that the server was connected to the cloud again
+	// since the agent started: until it restarts, keys made since open nothing.
+	Reconnected func() bool
 	// Closed is closed once the database is, after ctx's end. Until then it
 	// can't be opened again.
 	Closed <-chan struct{}
@@ -121,7 +127,8 @@ func BootstrapConsole(ctx context.Context, b bus.Bus, in ConsoleInput) (*Deps, e
 	sessions := &KeySessions{tokens: deps.Authn, keys: in.Keys, userID: userID, log: in.Log}
 	startHourlyMaintenance(ctx, in.Log, hourlyJob{name: "recovery keys: forget those whose sessions ended", run: sessions.Forget})
 	hostname, _ := os.Hostname()
-	deps.Console = &Console{ServerID: in.ServerID, UserID: userID, Name: firstLabel(hostname), Keys: in.Keys, Sessions: sessions, Vars: in.Vars, CloudState: in.CloudState, Closed: closed}
+	deps.Console = &Console{ServerID: in.ServerID, UserID: userID, Name: firstLabel(hostname), Keys: in.Keys, Sessions: sessions, Vars: in.Vars, CloudState: in.CloudState, Closed: closed,
+		Reconnected: func() bool { return in.SameConnection != nil && !in.SameConnection() }}
 	return deps, nil
 }
 

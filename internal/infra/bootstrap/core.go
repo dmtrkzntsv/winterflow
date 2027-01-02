@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"time"
 	enrollmentrepo "winterflow/internal/infra/db/repository/enrollment"
+	historysyncrepo "winterflow/internal/infra/db/repository/historysync"
 	hubcertrepo "winterflow/internal/infra/db/repository/hubcert"
 	hubtokenrepo "winterflow/internal/infra/db/repository/hubtoken"
 
-	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/metrics"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/domain/service/alerting"
@@ -117,6 +117,24 @@ func wireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 	// The app, domain and storage lists follow the revision the agents
 	// report; every usecase that changes one goes through it.
 	lists := newListSync(ctx, r.serverIndex, conn.Tx, dispatcher, newStatusFanout(r.server, nm, log), serverExists(r.server), log)
+	// What an outage left out of the samples and runs is asked for once the
+	// server is back. Not in a process that is a server's own.
+	var (
+		gaps    *historySync
+		samples historyEvents
+	)
+	if !cfg.IsStandalone() {
+		deps := historyDeps{
+			times: r.historySync, runs: r.commandRun, dispatch: dispatcher, fan: newStatusFanout(r.server, nm, log),
+			has: r.server.ServerHasFeature, exists: serverExists(r.server), log: log,
+		}
+		if cfg.StoresMetrics() {
+			deps.metrics = r.metric
+		}
+		gaps = newHistorySync(ctx, deps)
+		samples = gaps
+		lists.stored = gaps.listed
+	}
 	// Agent settings: the watch keeps the copy current from the agents'
 	// events and makes each current answer's problems Inbox entries. Every
 	// user of the copy writes through settingsRepo, so the watch sees each
@@ -124,24 +142,24 @@ func wireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 	var settingsRepo port.ServerSettingsRepository
 	settingsFan := newStatusFanout(r.server, nm, log)
 	reconcile := newProblemReconcile(ctx, r.alert, settingsFan, time.Now, log)
-	if o.withoutCloudOwned {
-		// The Inbox is the cloud's, and here nothing would prune it.
-		reconcile = func(context.Context, string, command.SettingsResponse) (bool, error) { return true, nil }
-	}
 	settings := newSettingsWatch(ctx, r.serverSettings,
 		newSettingsRead(dispatcher, func() port.ServerSettingsRepository { return settingsRepo }, settingsReadWait, log),
 		reconcile, settingsFan.serverSettings, log)
 	settings.exists = serverExists(r.server)
 	settingsRepo = watchedSettings{ServerSettingsRepository: r.serverSettings, watch: settings}
-	startHourlyMaintenance(ctx, log,
-		hourlyJob{name: "access tokens: prune", run: tokens.Prune},
-		hourlyJob{name: "command results: sweep", run: results.Sweep},
-		hourlyJob{name: "secret requests: sweep", run: secrets.Sweep},
-		hourlyJob{name: "command history: forget idle servers", run: runs.prune},
-		hourlyJob{name: "server lists: forget idle servers", run: lists.prune},
-		hourlyJob{name: "agent settings: forget idle servers", run: settings.prune},
-	)
-	// What only the owner of the accounts, alerts and shared variables runs.
+	jobs := []hourlyJob{
+		{name: "access tokens: prune", run: tokens.Prune},
+		{name: "command results: sweep", run: results.Sweep},
+		{name: "secret requests: sweep", run: secrets.Sweep},
+		{name: "command history: forget idle servers", run: runs.prune},
+		{name: "server lists: forget idle servers", run: lists.prune},
+		{name: "agent settings: forget idle servers", run: settings.prune},
+	}
+	if gaps != nil {
+		jobs = append(jobs, hourlyJob{name: "server history: forget idle servers", run: gaps.prune})
+	}
+	startHourlyMaintenance(ctx, log, jobs...)
+	// What only the owner of the accounts, alert rules and shared variables runs.
 	// The interfaces stay nil without it, never typed nils.
 	var (
 		authServer *authserver.UseCase
@@ -149,6 +167,7 @@ func wireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 		al         alerts
 		observer   alertObserver
 		vars       varsDriver
+		rules      alertRulesDriver
 		publishing *cloudflare.UseCase
 		tunnels    tunnelEvents
 		instances  *templates.UseCase
@@ -164,6 +183,8 @@ func wireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 		// liveness sweep); the notifier sends through the org's channels.
 		al = wireAlerts(ctx, r.alert, history, newStatusFanout(r.server, nm, log), cfg, log)
 		observer = al.evaluator
+	} else {
+		observer = wireLocalAlerts(ctx, r.alert, history, newStatusFanout(r.server, nm, log), log)
 	}
 
 	// After the alert warm start: the first rollup tick would otherwise
@@ -189,11 +210,21 @@ func wireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 	if !cfg.IsStandalone() {
 		known = newKnownServers(r.server)
 	}
-	if err := startEventsSubscriber(ctx, b, statusCache, r.server, nm, known, cfg, log, indexSyncs{
+	alertRules := port.AlertRepository(cloudRules{r.alert})
+	if !o.withoutCloudOwned {
+		rulesSync := newAlertsSync(ctx, dispatcher, r.alert, r.server.ServerHasFeature, log)
+		rules, alertRules = rulesSync, syncedAlerts{AlertRepository: r.alert, sync: rulesSync}
+	}
+	syncs := indexSyncs{
 		newDomainSync(ctx, dispatcher, r.serverDomain, lists, log),
 		newStorageSync(ctx, dispatcher, r.serverStorage, lists, log),
 		newSettingsSync(ctx, dispatcher, settingsRepo, r.server.ServerHasFeature, log),
-	}, vars, ms, latest, observer, runs, lists, settings, tunnels); err != nil {
+	}
+	if gaps != nil {
+		syncs = append(syncs, gaps)
+	}
+	if err := startEventsSubscriber(ctx, b, statusCache, r.server, nm, known, cfg, log, syncs,
+		vars, rules, ms, latest, observer, runs, lists, samples, settings, tunnels); err != nil {
 		return nil, nil, err
 	}
 
@@ -250,7 +281,7 @@ func wireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 		MetricRepository:         r.metric,
 		LatestMetrics:            latest,
 		knownServers:             known,
-		AlertRepository:          r.alert,
+		AlertRepository:          alertRules,
 		AlertNotifier:            al.notifier,
 		ChannelBox:               al.box,
 		HubPicker:                picker,
@@ -293,6 +324,7 @@ type repos struct {
 	hubCert        *hubcertrepo.Repo
 	cmdResult      *cmdresultrepo.Repo
 	commandRun     *commandrunrepo.Repo
+	historySync    *historysyncrepo.Repo
 	secretReq      *secretreqrepo.Repo
 	cloudflare     *cloudflarerepo.Repo
 }
@@ -363,6 +395,9 @@ func newRepos(conn *db.DB, log *logger.Logger) (repos, error) {
 		return r, err
 	}
 	if r.commandRun, err = commandrunrepo.New(conn.Tx, conn.Driver, log); err != nil {
+		return r, err
+	}
+	if r.historySync, err = historysyncrepo.New(conn.Tx, conn.Driver); err != nil {
 		return r, err
 	}
 	if r.cloudflare, err = cloudflarerepo.New(conn.Tx, conn.Driver, log); err != nil {

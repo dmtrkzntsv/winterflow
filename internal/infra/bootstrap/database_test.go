@@ -36,7 +36,7 @@ func addSample(t *testing.T, conn *db.DB, serverID string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.InsertSample(t.Context(), serverID, sampleAt, metrics.Values{"cpu": 1}, nil); err != nil {
+	if _, err := r.InsertSample(t.Context(), serverID, sampleAt, metrics.Values{"cpu": 1}, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -127,7 +127,7 @@ func TestConnectedUsesTheStandalonesFile(t *testing.T) {
 
 	in, own := testConsole(t, dbtest.ID(2))
 	t.Setenv("DATABASE_URL", url)
-	var log bytes.Buffer
+	var log syncBuffer // the core's goroutines write to it until they end
 	in.Log = &logger.Logger{Logger: slog.New(slog.NewTextHandler(&log, nil))}
 	deps, stop := startConsole(t, in)
 	if deps.Database.Path != path {
@@ -245,16 +245,16 @@ func TestAgentBesideAStandalone(t *testing.T) {
 	}
 }
 
-// spoilSamples damages the database where only the charts are, as a bad disk
-// does years before anybody notices.
-func spoilSamples(t *testing.T, path string) {
+// spoilTable damages the database where only this table is, as a bad disk does
+// years before anybody notices.
+func spoilTable(t *testing.T, path, table string) {
 	t.Helper()
 	c, done, err := sqlite.OpenReadOnly(t.Context(), sqlite.Scheme+path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var root int64
-	err = c.QueryRow(`SELECT rootpage FROM sqlite_master WHERE name = 'metric_samples'`).Scan(&root)
+	err = c.QueryRow(`SELECT rootpage FROM sqlite_master WHERE name = ?`, table).Scan(&root)
 	done()
 	if err != nil {
 		t.Fatal(err)
@@ -282,7 +282,7 @@ func TestDamagedStandalone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spoilSamples(t, path)
+	spoilTable(t, path, "metric_samples")
 	conn, o = openStandalone(t, cfg)
 	if n, err := o.users.CountUsers(t.Context()); n != 1 || err != nil || !sqlite.Corrupt(o.damage) {
 		t.Errorf("%d users, %v, damage %v", n, err, o.damage)

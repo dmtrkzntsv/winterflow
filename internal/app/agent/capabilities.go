@@ -36,8 +36,8 @@ func HostCapabilities(diskPath string) map[string]string {
 }
 
 // Features are the features every agent build reports, the standalone
-// binary's embedded agent included; recovery_keys, which only a connected
-// server has, is the runtime's to add. exec means the agent knows the exec
+// binary's embedded agent included; recovery_keys and alerts_sync, which only a
+// connected server has, are the runtime's to add. exec means the agent knows the exec
 // commands and the x-winterflow commands key, whatever its Docker endpoint:
 // on one it cannot use, the commands answer why. exec_env adds variables
 // and secrets for a run, exec.run events and exec.history. settings_server

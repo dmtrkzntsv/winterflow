@@ -76,7 +76,11 @@ func (pgsqlQuerier) DeleteMetricSamplesByApp(ctx context.Context, db backend.DBT
 	return pgsqlgen.New(db).DeleteMetricSamplesByApp(ctx, pgsqlgen.DeleteMetricSamplesByAppParams(p))
 }
 
-func (pgsqlQuerier) DeleteAlertOverridesByApp(ctx context.Context, db backend.DBTX, p scopeParams) error {
+func (pgsqlQuerier) BumpServerAlertsRevision(ctx context.Context, db backend.DBTX, serverID string) error {
+	return pgsqlgen.New(db).BumpServerAlertsRevision(ctx, serverID)
+}
+
+func (pgsqlQuerier) DeleteAlertOverridesByApp(ctx context.Context, db backend.DBTX, p scopeParams) (int64, error) {
 	return pgsqlgen.New(db).DeleteAlertOverridesByApp(ctx, pgsqlgen.DeleteAlertOverridesByAppParams(p))
 }
 

@@ -20,7 +20,8 @@ var (
 )
 
 // privateName is what the private folders of the database at path are called.
-func privateName(path string) string { return tempPrefix(path) + "-rehearsal-*.tmp" }
+// It is one of besideKinds, so a start and --purge remove it too.
+func privateName(path string) string { return tempPrefix(path) + ".rehearsal-*.tmp" }
 
 // PrivateFolder makes a folder for a copy of the database at path, beside it,
 // since the system's folder for temporary files may be small. One that is left
@@ -59,7 +60,9 @@ func RemovePrivateFolders(path string) error {
 	}
 	var errs []error
 	for _, e := range entries {
-		if ok, _ := filepath.Match(privateName(filepath.Base(path)), e.Name()); ok {
+		// The server's half-written copy for the command has such a name too, and
+		// is a file.
+		if ok, _ := filepath.Match(privateName(filepath.Base(path)), e.Name()); ok && e.IsDir() {
 			errs = append(errs, os.RemoveAll(filepath.Join(filepath.Dir(path), e.Name())))
 		}
 	}

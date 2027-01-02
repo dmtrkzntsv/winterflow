@@ -406,15 +406,12 @@ func TestStandaloneOnADamagedDatabase(t *testing.T) {
 		if _, err := os.Lstat(request); err == nil {
 			return false
 		}
-		if _, err := os.Lstat(answer); err != nil {
+		// An answer may be from before it was open, whatever is recorded by now.
+		if raw, _ := os.ReadFile(answer); !strings.Contains(string(raw), "it is damaged") {
+			write(t, request, "")
 			return false
 		}
-		if recorded(t, e.database(), "server_problems WHERE problem_id = 'database.damaged' AND severity = 'error'") == 0 {
-			write(t, request, "") // the first answers may be from before it was open
-			return false
-		}
-		raw, _ := os.ReadFile(answer)
-		return strings.Contains(string(raw), "it is damaged")
+		return recorded(t, e.database(), "server_problems WHERE problem_id = 'database.damaged' AND severity = 'error'") > 0
 	})
 	if got := log(); !strings.Contains(got, "there is no sound copy of it") {
 		t.Errorf("the log doesn't say so:\n%s", got)

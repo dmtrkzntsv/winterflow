@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"winterflow/internal/domain/metrics"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/usecase/sharedvars"
+	"winterflow/internal/infra/alertrules"
 	"winterflow/internal/infra/bootstrap"
 	"winterflow/internal/infra/db/localdb"
 	"winterflow/internal/infra/recoverykeys"
@@ -69,6 +71,7 @@ func startConsoleEnv(t *testing.T, cfg *config.ServerConfig, agent *fakeAgent, i
 		Cfg: cfg, ServerID: id, Keys: recoverykeys.New(cfg.GetAgentDataDir(), recoverykeys.Of(id)), Log: testLog,
 		Vars:       func() (sharedvars.Snapshot, error) { return sharedvars.Snapshot{}, nil },
 		CloudState: func() model.CloudState { return *cloud },
+		AlertRules: consoleAlertRules(cfg),
 	})
 	if err != nil {
 		cancel()
@@ -120,13 +123,17 @@ func TestConsoleRecover(t *testing.T) {
 	}
 }
 
+func consoleAlertRules(cfg *config.ServerConfig) *alertrules.Store {
+	return alertrules.New(filepath.Join(cfg.GetAgentDataDir(), "alerts"))
+}
+
 // TestConsoleCloudState is the contract of the other one.
 func TestConsoleCloudState(t *testing.T) {
 	e := newConsoleEnv(t)
 	since := time.Date(2027, 1, 2, 3, 4, 5, 0, time.FixedZone("", 3600))
 	for want, state := range map[string]model.CloudState{
-		`"data":{"state":"connected","since":"2027-01-02T02:04:05Z","reason":""}`:         {State: model.CloudConnected, Since: since},
-		`"data":{"state":"refused","since":"2027-01-02T02:04:05Z","reason":"It was so."}`: {State: model.CloudRefused, Since: since, Reason: "It was so."},
+		`"data":{"state":"connected","since":"2027-01-02T02:04:05Z","reason":"","alert_rules_sent":false}`:         {State: model.CloudConnected, Since: since},
+		`"data":{"state":"refused","since":"2027-01-02T02:04:05Z","reason":"It was so.","alert_rules_sent":false}`: {State: model.CloudRefused, Since: since, Reason: "It was so."},
 	} {
 		*e.cloud = state
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/get-cloud-state", nil)
@@ -141,6 +148,12 @@ func TestConsoleCloudState(t *testing.T) {
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
 			t.Errorf("= %d %s, want %s", rec.Code, rec.Body, want)
 		}
+	}
+	if _, err := consoleAlertRules(e.deps.Cfg).Apply(command.AlertsSyncRequest{Revision: 1, ServerID: e.deps.Console.ServerID}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := e.do(call{Method: http.MethodGet, Path: "/api/v1/console/get-cloud-state"}); !strings.Contains(rec.Body.String(), `"alert_rules_sent":true`) {
+		t.Errorf("after an empty list was sent: %s", rec.Body)
 	}
 }
 
@@ -323,7 +336,7 @@ func TestConsoleCommandsSucceed(t *testing.T) {
 	if commands < 30 {
 		t.Errorf("only %d commands were answered", commands)
 	}
-	for _, typ := range []command.Type{command.TypeVarsSync, command.TypeVarsReload, command.TypeTunnelSet} {
+	for _, typ := range []command.Type{command.TypeVarsSync, command.TypeVarsReload, command.TypeTunnelSet, command.TypeAlertsSync} {
 		if n := len(e.agent.seen(typ)); n != 0 {
 			t.Errorf("%d %s sent from the local side", n, typ)
 		}

@@ -1,5 +1,6 @@
 import {
   formatAlertValue,
+  formatThreshold,
   hasThreshold,
   isProblem,
   metricInfo,
@@ -54,7 +55,7 @@ export function alertTitle(kind: "fired" | "resolved", subject: AlertSubject, fa
   if (!hasThreshold(subject.metric)) return kind === "fired" ? `${name} is down` : `${name} is back up`;
   const word = metricWord(info.label);
   return kind === "fired"
-    ? `${name} ${word} above ${formatAlertValue(info.unit, subject.threshold)}`
+    ? `${name} ${word} above ${formatThreshold(info.unit, subject.threshold)}`
     : `${name} ${word} back to ${formatAlertValue(info.unit, subject.value)}`;
 }
 

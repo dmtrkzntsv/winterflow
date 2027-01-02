@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -30,6 +31,13 @@ type (
 	appsParams   = sqlitegen.ListServerAppMetricSamplesParams
 	pruneParams  = sqlitegen.DeleteMetricSamplesBeforeParams
 	rangeParams  = sqlitegen.ListMetricSamplesInRangeParams
+	liveParams   = sqlitegen.ListLiveMetricSamplesInRangeParams
+	fullerParams = sqlitegen.PutFullerMetricSampleParams
+
+	historyParams     = sqlitegen.ListServerMetricHistoryParams
+	targetRangeParams = sqlitegen.ListTargetMetricSamplesInRangeParams
+	countParams       = sqlitegen.ListServerMetricSampleCountsParams
+	countRow          = sqlitegen.ListServerMetricSampleCountsRow
 )
 
 type querier interface {
@@ -39,7 +47,14 @@ type querier interface {
 	ListServerAppMetricSamples(ctx context.Context, db backend.DBTX, p appsParams) ([]sampleRow, error)
 	DeleteMetricSamplesBefore(ctx context.Context, db backend.DBTX, p pruneParams) (int64, error)
 	ListMetricSamplesInRange(ctx context.Context, db backend.DBTX, p rangeParams) ([]sampleRow, error)
+	ListLiveMetricSamplesInRange(ctx context.Context, db backend.DBTX, p liveParams) ([]sampleRow, error)
 	ListAppIDsByServer(ctx context.Context, db backend.DBTX, serverID string) ([]string, error)
+	PutFullerMetricSample(ctx context.Context, db backend.DBTX, p fullerParams) (int64, error)
+	ListTargetMetricSamplesInRange(ctx context.Context, db backend.DBTX, p targetRangeParams) ([]sampleRow, error)
+	ListServerMetricHistory(ctx context.Context, db backend.DBTX, p historyParams) ([]sampleRow, error)
+	ListServerMetricSampleCounts(ctx context.Context, db backend.DBTX, p countParams) ([]countRow, error)
+	LockServerForRuns(ctx context.Context, db backend.DBTX, serverID string) (string, error)
+	LockAppsForSamples(ctx context.Context, db backend.DBTX, serverID string) ([]string, error)
 }
 
 // Repo is the metric_samples repository.
@@ -47,6 +62,8 @@ type Repo struct {
 	tx  *backend.TxManager
 	q   querier
 	log *logger.Logger
+	// now is what imported rows are checked against.
+	now func() time.Time
 }
 
 var _ port.MetricRepository = (*Repo)(nil)
@@ -55,20 +72,21 @@ var _ port.MetricRepository = (*Repo)(nil)
 func New(tx *backend.TxManager, driver string, log *logger.Logger) (*Repo, error) {
 	switch driver {
 	case backend.SQLite:
-		return &Repo{tx: tx, q: sqliteQuerier{}, log: log}, nil
+		return &Repo{tx: tx, q: sqliteQuerier{}, log: log, now: time.Now}, nil
 	case backend.Postgres:
-		return &Repo{tx: tx, q: pgsqlQuerier{}, log: log}, nil
+		return &Repo{tx: tx, q: pgsqlQuerier{}, log: log, now: time.Now}, nil
 	}
 	return nil, fmt.Errorf("metric repository: unknown database driver %q", driver)
 }
 
 // InsertSample writes the server row and the known apps' rows at tier 1. An
-// empty server map or an app with no values (a stopped one) gets no row. The
-// server's row is held, so nothing is written once it is gone or has left the
-// cloud: model.ErrNotFound.
-func (r *Repo) InsertSample(ctx context.Context, serverID string, at time.Time, server metrics.Values, apps map[string]metrics.Values) error {
+// empty server map or an app with no values (a stopped one) gets no row. It
+// answers the apps with values that the server does not have here, whose rows
+// are not stored. The server's row is held, so nothing is written once it is
+// gone or has left the cloud: model.ErrNotFound.
+func (r *Repo) InsertSample(ctx context.Context, serverID string, at time.Time, server metrics.Values, apps map[string]metrics.Values) (unknownApps []string, err error) {
 	bucket := types.DateTime(metrics.Tier1.BucketStart(at))
-	return r.tx.WithTx(ctx, func(ctx context.Context) error {
+	err = r.tx.WithTx(ctx, func(ctx context.Context) error {
 		q := r.tx.Querier(ctx)
 		if _, err := r.q.LockServerForProblems(ctx, q, serverID); errors.Is(err, sql.ErrNoRows) {
 			return model.ErrNotFound
@@ -94,6 +112,12 @@ func (r *Repo) InsertSample(ctx context.Context, serverID string, at time.Time, 
 			}
 		}
 		sort.Strings(ids)
+		for id, v := range apps {
+			if len(v) > 0 && !slices.Contains(known, id) {
+				unknownApps = append(unknownApps, id)
+			}
+		}
+		sort.Strings(unknownApps)
 		for _, id := range ids {
 			if err := r.insert(ctx, q, serverID, id, metrics.Tier1, bucket, 1, apps[id]); err != nil {
 				return err
@@ -101,6 +125,10 @@ func (r *Repo) InsertSample(ctx context.Context, serverID string, at time.Time, 
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return unknownApps, nil
 }
 
 func (r *Repo) insert(ctx context.Context, q backend.DBTX, serverID, appID string, tier metrics.Tier, bucket types.DateTime, samples int, v metrics.Values) error {
@@ -164,10 +192,10 @@ func (r *Repo) Prune(ctx context.Context, now time.Time) (int64, error) {
 	return total, nil
 }
 
-// Tier1Range returns every target's tier-1 rows in [from, to), ordered by
-// server, app and bucket.
+// Tier1Range returns every target's tier-1 rows in [from, to) that came in
+// live, ordered by server, app and bucket.
 func (r *Repo) Tier1Range(ctx context.Context, from, to time.Time) ([]metrics.TargetBucket, error) {
-	rows, err := r.q.ListMetricSamplesInRange(ctx, r.tx.Querier(ctx), rangeParams{
+	rows, err := r.q.ListLiveMetricSamplesInRange(ctx, r.tx.Querier(ctx), liveParams{
 		Tier: int64(metrics.Tier1), FromTime: types.DateTime(from.UTC()), ToTime: types.DateTime(to.UTC()),
 	})
 	if err != nil {

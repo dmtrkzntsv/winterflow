@@ -301,6 +301,10 @@ type GetAppsStatusResponse struct {
 	// RunsRev is the run registry's revision; with app commands off, an
 	// epoch without runs. Nil from agents without command history.
 	RunsRev *RunsRev `json:"runs_rev,omitempty"`
+	// AlertsRevision is the revision of the alert rules a connected server
+	// holds, 0 without any. Nil from every other agent: the API never sends
+	// those alerts.sync.
+	AlertsRevision *int64 `json:"alerts_revision,omitempty"`
 	// IndexRev is the revision of the agent's lists. Nil from agents that
 	// predate it.
 	IndexRev *IndexRev `json:"index_rev,omitempty"`

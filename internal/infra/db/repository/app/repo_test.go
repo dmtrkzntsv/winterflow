@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -315,6 +316,124 @@ func seedAlertData(t *testing.T, d *db.DB, orgID, ruleID, serverID, appID string
 		ruleID, serverID, appID)
 	dbtest.Exec(t, d, `INSERT INTO alert_events (event_id, organization_id, rule_id, server_id, app_id, target_kind, metric, kind, title, message, created_at)
 		VALUES (?, ?, ?, ?, ?, 'app', 'cpu', 'fired', 't', 'm', '2026-10-11 12:00:00')`, appID, orgID, ruleID, serverID, appID)
+}
+
+// The overrides that go with an app change what its organization's servers were
+// sent; an app without any changes nothing.
+func TestDeleteAppRaisesTheAlertsRevision(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	for _, id := range []string{appA, appB} {
+		if err := repo.SaveApp(ctx, model.App{ID: id, ServerID: srv1, Name: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedAlertData(t, d, org1, dbtest.ID(40), srv1, appA)
+	rev := func() string {
+		return dbtest.QueryString(t, d, `SELECT CAST(alerts_revision AS TEXT) FROM organizations WHERE organization_id = ?`, org1)
+	}
+	for _, step := range []struct{ app, want string }{{appB, "1"}, {appA, "2"}} {
+		if err := repo.DeleteApp(ctx, srv1, step.app); err != nil {
+			t.Fatal(err)
+		}
+		if got := rev(); got != step.want {
+			t.Fatalf("revision after deleting %s = %s, want %s", step.app, got, step.want)
+		}
+	}
+}
+
+// orderQuerier records the statements that lock an app's or the organization's
+// row, and fails the raise when told to.
+type orderQuerier struct {
+	querier
+	calls     []string
+	failRaise bool
+}
+
+func (q *orderQuerier) UpsertApp(ctx context.Context, db backend.DBTX, p upsertParams) (int64, error) {
+	q.calls = append(q.calls, "app")
+	return q.querier.UpsertApp(ctx, db, p)
+}
+
+func (q *orderQuerier) LockAppOnServer(ctx context.Context, db backend.DBTX, p lockParams) (string, error) {
+	q.calls = append(q.calls, "app")
+	return q.querier.LockAppOnServer(ctx, db, p)
+}
+
+func (q *orderQuerier) BumpServerAlertsRevision(ctx context.Context, db backend.DBTX, serverID string) error {
+	q.calls = append(q.calls, "raise")
+	if q.failRaise {
+		return errors.New("no raise")
+	}
+	return q.querier.BumpServerAlertsRevision(ctx, db, serverID)
+}
+
+// A list that removes an expired app and takes over a moved one, both with
+// overrides, raises the revision once and locks no app after the organization.
+// One whose raise fails changes nothing.
+func TestSyncAppsRaisesTheAlertsRevisionLast(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	dbtest.Exec(t, d, `INSERT INTO servers (server_id, organization_id, name, created_at) VALUES (?, ?, 'second', '2026-10-11 12:00:00')`, srv2, org1)
+	for _, a := range []model.App{{ID: appA, ServerID: srv1}, {ID: appB, ServerID: srv2}} {
+		a.Name = a.ID
+		if err := repo.SaveApp(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedAlertData(t, d, org1, dbtest.ID(40), srv1, appA)
+	seedAlertData(t, d, org1, dbtest.ID(41), srv2, appB)
+	dbtest.Exec(t, d, `UPDATE apps SET missing_since = '2026-01-01 12:00:00'`)
+	repo.now = func() time.Time { return time.Date(2026, 10, 11, 12, 0, 0, 0, time.UTC) }
+	state := func() string {
+		return dbtest.QueryString(t, d, `SELECT CAST((SELECT alerts_revision FROM organizations WHERE organization_id = ?) AS TEXT)
+			|| ' ' || CAST((SELECT COUNT(*) FROM alert_overrides) AS TEXT) || ' ' || CAST((SELECT COUNT(*) FROM apps) AS TEXT)`, org1)
+	}
+	q := &orderQuerier{querier: repo.q, failRaise: true}
+	repo.q = q
+	list := []model.App{{ID: appB, Name: "moved"}, {ID: appC, Name: "new"}}
+	before := state()
+	if err := repo.SyncApps(ctx, srv1, list, nil); err == nil {
+		t.Fatal("the raise failed and the list was stored")
+	}
+	if got := state(); got != before {
+		t.Fatalf("revision, overrides, apps = %s after a failed raise, want %s", got, before)
+	}
+	q.calls, q.failRaise = nil, false
+	if err := repo.SyncApps(ctx, srv1, list, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(q.calls); slices.Index(q.calls, "raise") != n-1 {
+		t.Errorf("statements = %v, want one raise, at the end", q.calls)
+	}
+	if got := state(); got != "2 0 2" {
+		t.Errorf("revision, overrides, apps = %s, want 2 0 2", got)
+	}
+	// Nothing went this time.
+	if err := repo.SyncApps(ctx, srv1, list, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := state(); got != "2 0 2" {
+		t.Errorf("the same list again: %s", got)
+	}
+}
+
+// An app whose overrides can't be counted in the revision is not deleted.
+func TestDeleteAppIsOneTransactionWithTheRaise(t *testing.T) {
+	repo, d := newRepo(t)
+	ctx := dbtest.Ctx(t)
+	if err := repo.SaveApp(ctx, model.App{ID: appA, ServerID: srv1, Name: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	seedAlertData(t, d, org1, dbtest.ID(40), srv1, appA)
+	repo.q = &orderQuerier{querier: repo.q, failRaise: true}
+	if err := repo.DeleteApp(ctx, srv1, appA); err == nil {
+		t.Fatal("deleted without the raise")
+	}
+	mustGet(t, ctx, repo, appA)
+	if n := dbtest.QueryString(t, d, `SELECT CAST(COUNT(*) AS TEXT) FROM alert_overrides`); n != "1" {
+		t.Fatalf("%s overrides left", n)
+	}
 }
 
 func TestDeleteAppRemovesItsAlertData(t *testing.T) {

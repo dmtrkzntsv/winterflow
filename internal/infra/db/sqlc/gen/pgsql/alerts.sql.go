@@ -51,6 +51,26 @@ func (q *Queries) ArchiveAlertEvents(ctx context.Context, arg ArchiveAlertEvents
 	return result.RowsAffected()
 }
 
+const bumpAlertsRevision = `-- name: BumpAlertsRevision :exec
+UPDATE organizations SET alerts_revision = alerts_revision + 1 WHERE organization_id = $1
+`
+
+func (q *Queries) BumpAlertsRevision(ctx context.Context, organizationID string) error {
+	_, err := q.db.ExecContext(ctx, bumpAlertsRevision, organizationID)
+	return err
+}
+
+const bumpServerAlertsRevision = `-- name: BumpServerAlertsRevision :exec
+UPDATE organizations SET alerts_revision = alerts_revision + 1
+WHERE organization_id = (SELECT s.organization_id FROM servers AS s WHERE s.server_id = $1)
+`
+
+// BumpServerAlertsRevision raises it for the organization of a server.
+func (q *Queries) BumpServerAlertsRevision(ctx context.Context, serverID string) error {
+	_, err := q.db.ExecContext(ctx, bumpServerAlertsRevision, serverID)
+	return err
+}
+
 const clearServerAlertStates = `-- name: ClearServerAlertStates :exec
 DELETE FROM alert_states
 WHERE alert_states.server_id = $1 AND alert_states.state = 'firing' AND alert_states.rule_id IN (
@@ -236,7 +256,7 @@ func (q *Queries) DeleteAlertOverride(ctx context.Context, arg DeleteAlertOverri
 	return result.RowsAffected()
 }
 
-const deleteAlertOverridesByApp = `-- name: DeleteAlertOverridesByApp :exec
+const deleteAlertOverridesByApp = `-- name: DeleteAlertOverridesByApp :execrows
 DELETE FROM alert_overrides WHERE server_id = $1 AND app_id = $2
 `
 
@@ -245,9 +265,12 @@ type DeleteAlertOverridesByAppParams struct {
 	AppID    string
 }
 
-func (q *Queries) DeleteAlertOverridesByApp(ctx context.Context, arg DeleteAlertOverridesByAppParams) error {
-	_, err := q.db.ExecContext(ctx, deleteAlertOverridesByApp, arg.ServerID, arg.AppID)
-	return err
+func (q *Queries) DeleteAlertOverridesByApp(ctx context.Context, arg DeleteAlertOverridesByAppParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteAlertOverridesByApp, arg.ServerID, arg.AppID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const deleteAlertRule = `-- name: DeleteAlertRule :execrows
@@ -455,6 +478,25 @@ func (q *Queries) GetNotificationChannel(ctx context.Context, arg GetNotificatio
 		&i.LastSentAt,
 		&i.CreatedAt,
 	)
+	return i, err
+}
+
+const getServerAlertsRevision = `-- name: GetServerAlertsRevision :one
+SELECT s.organization_id, o.alerts_revision
+FROM servers AS s
+JOIN organizations AS o ON o.organization_id = s.organization_id
+WHERE s.server_id = $1
+`
+
+type GetServerAlertsRevisionRow struct {
+	OrganizationID string
+	AlertsRevision int64
+}
+
+func (q *Queries) GetServerAlertsRevision(ctx context.Context, serverID string) (GetServerAlertsRevisionRow, error) {
+	row := q.db.QueryRowContext(ctx, getServerAlertsRevision, serverID)
+	var i GetServerAlertsRevisionRow
+	err := row.Scan(&i.OrganizationID, &i.AlertsRevision)
 	return i, err
 }
 
@@ -1038,6 +1080,42 @@ func (q *Queries) ListOrgServerProblems(ctx context.Context, organizationID stri
 	return items, nil
 }
 
+const listOrgServersWithFeature = `-- name: ListOrgServersWithFeature :many
+SELECT s.server_id
+FROM servers AS s
+JOIN server_features AS f ON f.server_id = s.server_id
+WHERE s.organization_id = $1 AND f.name = $2 AND f.is_enabled
+ORDER BY s.server_id ASC
+`
+
+type ListOrgServersWithFeatureParams struct {
+	OrganizationID string
+	Feature        string
+}
+
+func (q *Queries) ListOrgServersWithFeature(ctx context.Context, arg ListOrgServersWithFeatureParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listOrgServersWithFeature, arg.OrganizationID, arg.Feature)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var server_id string
+		if err := rows.Scan(&server_id); err != nil {
+			return nil, err
+		}
+		items = append(items, server_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOversizedAlertOrganizations = `-- name: ListOversizedAlertOrganizations :many
 SELECT organization_id FROM alert_events
 GROUP BY organization_id
@@ -1060,6 +1138,48 @@ func (q *Queries) ListOversizedAlertOrganizations(ctx context.Context) ([]string
 			return nil, err
 		}
 		items = append(items, organization_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listServerAlertOverrides = `-- name: ListServerAlertOverrides :many
+SELECT o.rule_id, o.server_id, o.app_id, o.disabled, o.threshold, o.duration_minutes, o.channel_ids
+FROM alert_overrides AS o
+JOIN alert_rules AS r ON r.rule_id = o.rule_id
+JOIN servers AS s ON s.server_id = o.server_id AND s.organization_id = r.organization_id
+WHERE o.server_id = $1
+ORDER BY o.rule_id ASC, o.app_id ASC
+`
+
+// ListServerAlertOverrides lists the overrides for one server and its apps, of
+// its own organization's rules.
+func (q *Queries) ListServerAlertOverrides(ctx context.Context, serverID string) ([]AlertOverride, error) {
+	rows, err := q.db.QueryContext(ctx, listServerAlertOverrides, serverID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AlertOverride{}
+	for rows.Next() {
+		var i AlertOverride
+		if err := rows.Scan(
+			&i.RuleID,
+			&i.ServerID,
+			&i.AppID,
+			&i.Disabled,
+			&i.Threshold,
+			&i.DurationMinutes,
+			&i.ChannelIds,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -1233,16 +1353,35 @@ func (q *Queries) LockServerProblems(ctx context.Context, arg LockServerProblems
 }
 
 const markAlertDefaultsSeeded = `-- name: MarkAlertDefaultsSeeded :execrows
-UPDATE organizations SET alert_defaults_seeded = TRUE
+UPDATE organizations SET alert_defaults_seeded = TRUE, alerts_revision = alerts_revision + 1
 WHERE organization_id = $1 AND alert_defaults_seeded = FALSE
 `
 
+// MarkAlertDefaultsSeeded also raises the revision of the rules, for the
+// defaults that the same transaction adds.
 func (q *Queries) MarkAlertDefaultsSeeded(ctx context.Context, organizationID string) (int64, error) {
 	result, err := q.db.ExecContext(ctx, markAlertDefaultsSeeded, organizationID)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const raiseAlertsRevision = `-- name: RaiseAlertsRevision :exec
+UPDATE organizations SET alerts_revision = $1
+WHERE organization_id = $2 AND alerts_revision < $1
+`
+
+type RaiseAlertsRevisionParams struct {
+	Revision       int64
+	OrganizationID string
+}
+
+// RaiseAlertsRevision lifts it past one that a server reported and this
+// database never gave out (it was restored); never lowers it.
+func (q *Queries) RaiseAlertsRevision(ctx context.Context, arg RaiseAlertsRevisionParams) error {
+	_, err := q.db.ExecContext(ctx, raiseAlertsRevision, arg.Revision, arg.OrganizationID)
+	return err
 }
 
 const recordChannelFailure = `-- name: RecordChannelFailure :exec

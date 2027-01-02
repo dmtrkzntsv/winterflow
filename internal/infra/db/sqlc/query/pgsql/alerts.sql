@@ -5,9 +5,38 @@ SELECT organization_id FROM organizations
 WHERE alert_defaults_seeded = FALSE
 ORDER BY organization_id ASC;
 
+-- MarkAlertDefaultsSeeded also raises the revision of the rules, for the
+-- defaults that the same transaction adds.
 -- name: MarkAlertDefaultsSeeded :execrows
-UPDATE organizations SET alert_defaults_seeded = TRUE
+UPDATE organizations SET alert_defaults_seeded = TRUE, alerts_revision = alerts_revision + 1
 WHERE organization_id = $1 AND alert_defaults_seeded = FALSE;
+
+-- name: BumpAlertsRevision :exec
+UPDATE organizations SET alerts_revision = alerts_revision + 1 WHERE organization_id = $1;
+
+-- BumpServerAlertsRevision raises it for the organization of a server.
+-- name: BumpServerAlertsRevision :exec
+UPDATE organizations SET alerts_revision = alerts_revision + 1
+WHERE organization_id = (SELECT s.organization_id FROM servers AS s WHERE s.server_id = $1);
+
+-- RaiseAlertsRevision lifts it past one that a server reported and this
+-- database never gave out (it was restored); never lowers it.
+-- name: RaiseAlertsRevision :exec
+UPDATE organizations SET alerts_revision = sqlc.arg(revision)
+WHERE organization_id = sqlc.arg(organization_id) AND alerts_revision < sqlc.arg(revision);
+
+-- name: GetServerAlertsRevision :one
+SELECT s.organization_id, o.alerts_revision
+FROM servers AS s
+JOIN organizations AS o ON o.organization_id = s.organization_id
+WHERE s.server_id = $1;
+
+-- name: ListOrgServersWithFeature :many
+SELECT s.server_id
+FROM servers AS s
+JOIN server_features AS f ON f.server_id = s.server_id
+WHERE s.organization_id = sqlc.arg(organization_id) AND f.name = sqlc.arg(feature) AND f.is_enabled
+ORDER BY s.server_id ASC;
 
 -- name: GetAlertServerOrganizationID :one
 SELECT organization_id FROM servers WHERE server_id = $1;
@@ -68,6 +97,16 @@ FROM alert_overrides AS o
 JOIN alert_rules AS r ON r.rule_id = o.rule_id
 WHERE r.organization_id = $1
 ORDER BY o.rule_id ASC, o.server_id ASC, o.app_id ASC;
+
+-- ListServerAlertOverrides lists the overrides for one server and its apps, of
+-- its own organization's rules.
+-- name: ListServerAlertOverrides :many
+SELECT o.rule_id, o.server_id, o.app_id, o.disabled, o.threshold, o.duration_minutes, o.channel_ids
+FROM alert_overrides AS o
+JOIN alert_rules AS r ON r.rule_id = o.rule_id
+JOIN servers AS s ON s.server_id = o.server_id AND s.organization_id = r.organization_id
+WHERE o.server_id = $1
+ORDER BY o.rule_id ASC, o.app_id ASC;
 
 -- name: ListTargetAlertOverrides :many
 SELECT * FROM alert_overrides
@@ -240,7 +279,7 @@ SELECT server_id, organization_id, name FROM servers WHERE disconnected_at IS NU
 -- name: ListAlertDirectoryApps :many
 SELECT app_id, server_id, name FROM apps WHERE missing_since IS NULL ORDER BY app_id ASC;
 
--- name: DeleteAlertOverridesByApp :exec
+-- name: DeleteAlertOverridesByApp :execrows
 DELETE FROM alert_overrides WHERE server_id = $1 AND app_id = $2;
 
 -- name: DeleteAlertStatesByApp :exec

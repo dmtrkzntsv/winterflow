@@ -18,6 +18,7 @@ import (
 
 	appagent "winterflow/internal/app/agent"
 	"winterflow/internal/domain/command"
+	"winterflow/internal/domain/metrics"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/usecase/sharedvars"
 	"winterflow/internal/infra/db/sqlite"
@@ -97,7 +98,7 @@ func TestConsoleAccountAndServer(t *testing.T) {
 			t.Errorf("a registration waits to be claimed: %v, %v", pending, err)
 		}
 		for name, missing := range map[string]bool{
-			"sign-in providers": deps.SignIns == nil, "OAuth server": deps.AuthServer == nil, "alerts": deps.AlertNotifier == nil,
+			"sign-in providers": deps.SignIns == nil, "OAuth server": deps.AuthServer == nil, "notifications": deps.AlertNotifier == nil,
 			"instances": deps.Instances == nil, "rollouts": deps.Rollouts == nil, "Cloudflare": deps.Cloudflare == nil,
 		} {
 			if !missing {
@@ -108,6 +109,35 @@ func TestConsoleAccountAndServer(t *testing.T) {
 	}
 	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Errorf("the database's mode: %v, %v; want 0600", fi.Mode(), err)
+	}
+}
+
+// The agent has the database to answer from until just before it closes.
+func TestConsoleGivesItsHistory(t *testing.T) {
+	in, _ := testConsole(t, "srv-1")
+	var source appagent.HistorySource
+	var atUnset error
+	in.SetHistory = func(s appagent.HistorySource) func() {
+		source = s
+		return func() {
+			_, _, atUnset = s.Runs(context.Background(), time.UnixMilli(0), time.UnixMilli(0), time.Now(), appagent.HistoryKey{}, 1000)
+			source = nil
+		}
+	}
+	deps, stop := startConsole(t, in)
+	at := time.Now().Add(-10 * time.Minute)
+	if _, err := deps.MetricRepository.InsertSample(context.Background(), "srv-1", at, metrics.Values{"cpu": 7}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// The start's rollup may have built longer buckets from it already.
+	rows, next, err := source.Metrics(context.Background(), at, time.UnixMilli(0), time.Now(), appagent.HistoryKey{}, 1000)
+	if err != nil || next != nil || len(rows) == 0 || rows[0].Tier != 1 || string(rows[0].Data) != `{"cpu":7}` {
+		t.Errorf("history = %+v, %v, %v", rows, next, err)
+	}
+	stop()
+	<-deps.Console.Closed
+	if source != nil || atUnset != nil {
+		t.Errorf("unset: %v; the database was closed before: %v", source == nil, atUnset)
 	}
 }
 
@@ -379,7 +409,7 @@ func TestConsoleGoroutinesAreGuarded(t *testing.T) {
 	// Files of parts a connected server does not have (WithoutCloudOwned).
 	// The in-memory bus's goroutine only waits and closes.
 	elsewhere := map[string]bool{
-		"alerts.go": true, "catalog.go": true, "rollouts.go": true, "cloudflare.go": true, "standalone.go": true,
+		"catalog.go": true, "rollouts.go": true, "cloudflare.go": true, "standalone.go": true,
 		"agentauth/responder.go": true, "cloudflare/worker.go": true, "cloudflare/pass.go": true,
 		"cloudflare/reports.go": true, "rollouts/worker.go": true, "mem/bus/bus.go": true,
 	}

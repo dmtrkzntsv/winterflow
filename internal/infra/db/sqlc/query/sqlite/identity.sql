@@ -20,8 +20,8 @@ FROM servers AS old WHERE old.server_id = sqlc.arg(from_id);
 
 -- name: CopyOrganizationRow :exec
 -- Every column of organizations but the id.
-INSERT INTO organizations (organization_id, name, created_at, icon, color, alert_defaults_seeded)
-SELECT CAST(sqlc.arg(to_id) AS TEXT), old.name, old.created_at, old.icon, old.color, old.alert_defaults_seeded
+INSERT INTO organizations (organization_id, name, created_at, icon, color, alert_defaults_seeded, alerts_revision)
+SELECT CAST(sqlc.arg(to_id) AS TEXT), old.name, old.created_at, old.icon, old.color, old.alert_defaults_seeded, old.alerts_revision
 FROM organizations AS old WHERE old.organization_id = sqlc.arg(from_id);
 
 -- name: RekeyAppsServer :exec
@@ -65,6 +65,9 @@ UPDATE server_domains SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg
 
 -- name: RekeyServerFeaturesServer :exec
 UPDATE server_features SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);
+
+-- name: RekeyServerHistorySyncServer :exec
+UPDATE server_history_sync SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);
 
 -- name: RekeyServerIndexRevsServer :exec
 UPDATE server_index_revs SET server_id = sqlc.arg(to_id) WHERE server_id = sqlc.arg(from_id);

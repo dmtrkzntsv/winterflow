@@ -94,7 +94,7 @@ turn the local UI on again.
 | Works | In Winterflow cloud only |
 |---|---|
 | Apps: create, edit, start, stop, restart, update, rename, roll back, delete | Templates, the catalog, upgrading all apps of a template |
-| Logs, commands and their history | Alerts and notifications |
+| Logs, commands and their history, the Inbox | Changing alert rules, notifications and their channels |
 | Domains, storages, backups and restores | Members, accounts, API tokens |
 | Registries, networks, volumes, processes | The Cloudflare connection |
 | Server settings, charts, recovery keys | MCP |
@@ -120,6 +120,34 @@ What you change locally appears in the cloud by itself, at once or when the
 server is connected again. If the same app was changed on the other side while
 you were editing, your save is refused with "This app was changed meanwhile.
 Reload and try again." Nothing is overwritten.
+
+While the cloud can't be reached, the server goes on recording its charts and
+the commands that were run. When it is connected again, the cloud asks for what
+it missed, so the charts there have no gap and all commands are listed. This
+takes about a minute, and up to 20 minutes for the last of it. Alerts are not
+sent afterwards for what happened meanwhile. This works with `WEB_PORT=0` too.
+Two things to know:
+
+- The server's clock must be right. If it is more than 5 minutes off, the cloud
+  takes nothing until it is corrected.
+- Charts keep the last hour by the minute and older times in longer steps, in
+  the cloud and on the server alike.
+
+## Alerts
+
+The server checks your organization's alert rules itself and lists its alerts
+and its settings problems in the local Inbox, also while the cloud can't be
+reached. The rules are the ones the cloud sent last, and you change them in the
+cloud.
+
+- **Only Winterflow cloud sends notifications.** While it can't be reached, no
+  e-mail or message goes out: an alert then only shows in the local UI.
+- There is no "server down" alert here. A server that is down can't say so, and
+  the cloud does.
+- The local Inbox and the one in the cloud are separate lists. Archiving an item
+  in one leaves it in the other.
+- Before the cloud has sent any rules, and with a Winterflow API too old to send
+  them, the Inbox lists the settings problems only.
 
 ## The server's history
 
@@ -176,6 +204,10 @@ the old server: delete the lines `AGENT_ID`, `HUB_HOST` and `HUB_PORT` first. In
 the third, put the lines of `agent/enroll.env` into `/etc/<service>/agent.env`
 afterwards, in place of the old ones. With a control plane of your own, add
 `--url <its address>`.
+
+If the installer is stopped while it waits for the code (Ctrl-C, a lost
+connection) or nobody enters the code, the server goes on with the connection
+it had, but without its recovery keys: make a new one.
 
 Then:
 

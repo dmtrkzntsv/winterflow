@@ -1,4 +1,8 @@
 GET /_/health
+GET /api/v1/alerts/get-active
+GET /api/v1/alerts/get-events
+GET /api/v1/alerts/get-overrides
+GET /api/v1/alerts/get-rules
 GET /api/v1/app/exec/get-history
 GET /api/v1/app/exec/get-runs
 GET /api/v1/app/get-app
@@ -30,6 +34,8 @@ GET /api/v1/sse
 GET /api/v1/storage/get-storages
 GET /api/v1/storage/list
 GET /api/v1/volume/list
+POST /api/v1/alerts/archive-events
+POST /api/v1/alerts/restore-events
 POST /api/v1/app/control-app
 POST /api/v1/app/delete-app
 POST /api/v1/app/delete-restore-point

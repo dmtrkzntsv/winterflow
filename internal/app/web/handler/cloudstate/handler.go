@@ -15,9 +15,16 @@ import (
 const Path = "/api/v1/console/get-cloud-state"
 
 // Handler reads the state; whoever runs the connection owns it.
-type Handler struct{ state func() model.CloudState }
+type Handler struct {
+	state     func() model.CloudState
+	rulesSent func() bool
+}
 
-func NewHandler(state func() model.CloudState) *Handler { return &Handler{state: state} }
+// NewHandler takes what tells of the connection, and whether the cloud sent the
+// server's alert rules; both nil where there is no connection.
+func NewHandler(state func() model.CloudState, rulesSent func() bool) *Handler {
+	return &Handler{state: state, rulesSent: rulesSent}
+}
 
 // CloudStateResponse is the data of GET /api/v1/console/get-cloud-state.
 type CloudStateResponse struct {
@@ -25,6 +32,8 @@ type CloudStateResponse struct {
 	Since time.Time `json:"since" description:"When the state last changed."`
 	// Reason is empty while the state needs nobody.
 	Reason string `json:"reason" description:"Why it is refused or off and what to do about it, for people; else empty."`
+	// AlertRulesSent tells an empty list of rules that was sent from none.
+	AlertRulesSent bool `json:"alert_rules_sent" description:"Whether Winterflow cloud ever sent this server's alert rules; the list it sent may be empty."`
 }
 
 func (h *Handler) Routes(api.Guards) []api.Route {
@@ -43,5 +52,6 @@ func (h *Handler) Get(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	s := h.state()
-	webutil.Success(w, "cloud state", CloudStateResponse{State: s.State, Since: s.Since.UTC(), Reason: s.Reason})
+	webutil.Success(w, "cloud state", CloudStateResponse{State: s.State, Since: s.Since.UTC(), Reason: s.Reason,
+		AlertRulesSent: h.rulesSent != nil && h.rulesSent()})
 }

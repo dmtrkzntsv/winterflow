@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -590,6 +591,35 @@ func TestListsStoredElsewhereAreAnnounced(t *testing.T) {
 	other.wg.Wait()
 	if rec.count() != 1 || h.agent.count(command.TypeAppsList) != 2 {
 		t.Fatalf("notices = %d, apps.list asked %d times", rec.count(), h.agent.count(command.TypeAppsList))
+	}
+}
+
+// Whoever waits for an app hears of lists that were stored, here or by another
+// process, and of nothing else.
+func TestStoredListsAreToldOn(t *testing.T) {
+	h := newListHarness(t)
+	other, _ := h.process(h.agent)
+	var here, there atomic.Int32
+	h.s.stored = func(id string) {
+		if id == lsSrv {
+			here.Add(1)
+		}
+	}
+	other.stored = func(string) { there.Add(1) }
+	look := func(rev command.IndexRev) {
+		h.agent.set(func(a *listAgent) { a.rev = rev })
+		h.report(rev)
+		other.report(lsSrv, &rev)
+		other.wg.Wait()
+	}
+	look(irev(5, 1))
+	look(irev(5, 1))
+	if here.Load() != 1 || there.Load() != 0 {
+		t.Fatalf("told %d and %d times, want once and never", here.Load(), there.Load())
+	}
+	look(irev(5, 2))
+	if here.Load() != 2 || there.Load() != 1 {
+		t.Fatalf("told %d and %d times after new lists, want 2 and 1", here.Load(), there.Load())
 	}
 }
 

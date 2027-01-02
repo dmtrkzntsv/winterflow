@@ -1,12 +1,10 @@
 import type { ReactNode } from "react";
-import { act, render, renderHook, screen } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { FiringBanner } from "@/components/alerts/firing-banner";
-import { TargetAlertsCard } from "@/components/alerts/target-alerts-card";
 import { NotificationsContext } from "@/context/notifications-context-base";
-import { useActiveAlerts } from "@/hooks/use-alerts";
+import { useAlertChannels } from "@/hooks/use-alert-channels";
 import { useAppInstance } from "@/hooks/use-app-instance";
 import { useCloudflareAccount } from "@/hooks/use-cloudflare-account";
 import { useTemplateCount } from "@/hooks/use-template-count";
@@ -35,21 +33,8 @@ describe("reads of what only the cloud has", () => {
     vi.unstubAllGlobals();
   });
 
-  it("alerts", () => {
-    expect(renderHook(() => useActiveAlerts("s1"), { wrapper }).result.current).toMatchObject({ data: [], loading: false, error: null });
-  });
-
-  it("the alert parts of a page", () => {
-    const { container } = render(
-      <>
-        <FiringBanner serverId="s1" />
-        <TargetAlertsCard serverId="s1" targetLabel="homelab" defaultOpen />
-      </>,
-      { wrapper },
-    );
-    // Only the banner's empty status line.
-    expect(container).toHaveTextContent(/^$/);
-    expect(screen.queryByText("Manage rules")).not.toBeInTheDocument();
+  it("notification channels", () => {
+    expect(renderHook(() => useAlertChannels(false), { wrapper }).result.current).toMatchObject({ channels: [], error: null });
   });
 
   it("the Cloudflare account and addresses", () => {

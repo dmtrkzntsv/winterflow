@@ -252,6 +252,39 @@ func TestComposeMessages(t *testing.T) {
 	}
 }
 
+// A threshold is what somebody typed: it is neither rounded nor padded.
+func TestThresholdIsShownAsSet(t *testing.T) {
+	for want, c := range map[string]struct {
+		kind      TargetKind
+		metric    Metric
+		threshold float64
+	}{
+		"92.5%":    {TargetServer, MetricDisk, 92.5},
+		"90%":      {TargetServer, MetricCPU, 90},
+		"4":        {TargetServer, MetricLoad1, 4},
+		"1.25":     {TargetServer, MetricLoad5, 1.25},
+		"50 GB":    {TargetApp, MetricDisk, 50},
+		"14.25 GB": {TargetApp, MetricDisk, 14.25},
+		"70.5 °C":  {TargetServer, MetricTemperature, 70.5},
+		"12 MB/s":  {TargetServer, MetricBandwidth, 12},
+	} {
+		info, ok := Lookup(c.kind, c.metric)
+		if !ok {
+			t.Fatalf("no metric %s", c.metric)
+		}
+		if got := FormatThreshold(info, c.threshold); got != want {
+			t.Errorf("%s %v = %q, want %q", c.metric, c.threshold, got, want)
+		}
+	}
+	disk, _ := Lookup(TargetServer, MetricDisk)
+	for _, kind := range []EventKind{EventFired, EventResolved} {
+		m := Compose(Transition{Kind: kind, Info: disk, Names: Names{Server: "prod-1"}, Value: 92.6, Threshold: 92.5, Duration: 10 * time.Minute})
+		if !strings.Contains(m.Body, "(threshold 92.5%)") || (kind == EventFired && !strings.Contains(m.Title, "93% > 92.5%")) {
+			t.Errorf("%s = %+v", kind, m)
+		}
+	}
+}
+
 func TestLink(t *testing.T) {
 	if got := Link("https://wf.example/", Target{ServerID: "s1"}); got != "https://wf.example/server/s1/monitoring" {
 		t.Errorf("server link = %q", got)

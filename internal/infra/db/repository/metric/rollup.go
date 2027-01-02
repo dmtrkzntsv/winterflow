@@ -29,14 +29,50 @@ func (r *Repo) Rollup(ctx context.Context, now time.Time) (int, error) {
 	return total, nil
 }
 
+// rollupWindow is where a step's destination buckets start: from the source
+// tier's retention to the last bucket closed for RollupGrace (excluded).
+func rollupWindow(p metrics.RollupPair, now time.Time) (lower, upper time.Time) {
+	return p.To.BucketStart(now.Add(-p.From.Retention())), p.To.BucketStart(now.Add(-metrics.RollupGrace))
+}
+
+// group sorts source rows, which are oldest first, into the buckets of tier
+// to, without those in skip. The buckets are ordered by server, app and time.
+func (r *Repo) group(src []sampleRow, to metrics.Tier, skip map[target]bool) ([]target, map[target][]metrics.Bucket) {
+	groups := map[target][]metrics.Bucket{}
+	for _, row := range src {
+		k := target{row.ServerID, row.AppID, to.BucketStart(row.BucketStart.Time())}
+		if skip[k] {
+			continue
+		}
+		if b, ok := r.hydrate(row); ok {
+			groups[k] = append(groups[k], b)
+		}
+	}
+
+	keys := make([]target, 0, len(groups))
+	for k := range groups {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := keys[i], keys[j]
+		if a.serverID != b.serverID {
+			return a.serverID < b.serverID
+		}
+		if a.appID != b.appID {
+			return a.appID < b.appID
+		}
+		return a.start.Before(b.start)
+	})
+	return keys, groups
+}
+
 // rollupPair writes every closed p.To bucket that has p.From rows and no
 // row of its own yet. The window starts at the source tier's retention
 // (older source rows are gone) and ends at the last bucket closed for
 // RollupGrace. It runs in one transaction; rows of apps deleted meanwhile
 // are not written.
 func (r *Repo) rollupPair(ctx context.Context, p metrics.RollupPair, now time.Time) (int, error) {
-	upper := p.To.BucketStart(now.Add(-metrics.RollupGrace))
-	lower := p.To.BucketStart(now.Add(-p.From.Retention()))
+	lower, upper := rollupWindow(p, now)
 	if !upper.After(lower) {
 		return 0, nil
 	}
@@ -60,31 +96,7 @@ func (r *Repo) rollupPair(ctx context.Context, p metrics.RollupPair, now time.Ti
 		if err != nil {
 			return err
 		}
-		groups := map[target][]metrics.Bucket{}
-		for _, row := range src {
-			k := target{row.ServerID, row.AppID, p.To.BucketStart(row.BucketStart.Time())}
-			if have[k] {
-				continue
-			}
-			if b, ok := r.hydrate(row); ok {
-				groups[k] = append(groups[k], b)
-			}
-		}
-
-		keys := make([]target, 0, len(groups))
-		for k := range groups {
-			keys = append(keys, k)
-		}
-		sort.Slice(keys, func(i, j int) bool {
-			a, b := keys[i], keys[j]
-			if a.serverID != b.serverID {
-				return a.serverID < b.serverID
-			}
-			if a.appID != b.appID {
-				return a.appID < b.appID
-			}
-			return a.start.Before(b.start)
-		})
+		keys, groups := r.group(src, p.To, have)
 
 		apps := map[string]map[string]bool{} // server -> existing app ids
 		for _, k := range keys {

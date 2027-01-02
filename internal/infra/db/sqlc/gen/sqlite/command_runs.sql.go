@@ -301,6 +301,89 @@ func (q *Queries) ListLiveCommandRuns(ctx context.Context, arg ListLiveCommandRu
 	return items, nil
 }
 
+const listServerEndedCommandRuns = `-- name: ListServerEndedCommandRuns :many
+SELECT r.server_id, r.app_id, r.run_id, r.command, r.service, r.argv, r.argv_truncated, r.run_user,
+       r.workdir, r.variables, r.status, r.exit_code, r.started_at, r.ended_at, r.timeout_seconds,
+       r.output_bytes, r.truncated, r.output_lost, r.error, r.started_by, r.started_by_user
+FROM command_runs AS r
+WHERE r.server_id = ?1 AND r.ended_at IS NOT NULL
+  AND r.ended_at >= CAST(?2 AS BIGINT) AND r.ended_at < CAST(?3 AS BIGINT)
+  AND r.started_at >= ?4
+  AND (r.ended_at, r.app_id, r.run_id) > (CAST(?5 AS BIGINT), CAST(?6 AS TEXT), CAST(?7 AS TEXT))
+  AND EXISTS (
+    SELECT 1 FROM apps AS a
+    WHERE a.app_id = r.app_id AND a.server_id = r.server_id AND a.missing_since IS NULL)
+ORDER BY r.ended_at ASC, r.app_id ASC, r.run_id ASC
+LIMIT ?8
+`
+
+type ListServerEndedCommandRunsParams struct {
+	ServerID  string
+	FromMs    int64
+	ToMs      int64
+	NotBefore int64
+	CEndedAt  int64
+	CAppID    string
+	CRunID    string
+	RowLimit  int64
+}
+
+// One server's ended runs by their end, app and run id, after the cursor, for
+// its API. Only of apps the server has, as ListServerMetricHistory.
+func (q *Queries) ListServerEndedCommandRuns(ctx context.Context, arg ListServerEndedCommandRunsParams) ([]CommandRun, error) {
+	rows, err := q.db.QueryContext(ctx, listServerEndedCommandRuns,
+		arg.ServerID,
+		arg.FromMs,
+		arg.ToMs,
+		arg.NotBefore,
+		arg.CEndedAt,
+		arg.CAppID,
+		arg.CRunID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CommandRun{}
+	for rows.Next() {
+		var i CommandRun
+		if err := rows.Scan(
+			&i.ServerID,
+			&i.AppID,
+			&i.RunID,
+			&i.Command,
+			&i.Service,
+			&i.Argv,
+			&i.ArgvTruncated,
+			&i.RunUser,
+			&i.Workdir,
+			&i.Variables,
+			&i.Status,
+			&i.ExitCode,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.TimeoutSeconds,
+			&i.OutputBytes,
+			&i.Truncated,
+			&i.OutputLost,
+			&i.Error,
+			&i.StartedBy,
+			&i.StartedByUser,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockAppOnServer = `-- name: LockAppOnServer :one
 SELECT app_id FROM apps WHERE app_id = ? AND server_id = ?
 `
@@ -440,7 +523,9 @@ SET command = excluded.command,
     started_by_user = excluded.started_by_user
 WHERE excluded.started_at > command_runs.started_at
    OR (excluded.started_at = command_runs.started_at
-       AND (excluded.ended_at IS NOT NULL OR command_runs.ended_at IS NULL))
+       AND (command_runs.ended_at IS NULL
+            OR (excluded.ended_at IS NOT NULL
+                AND (excluded.status <> 'lost' OR command_runs.status = 'lost'))))
 `
 
 type UpsertCommandRunParams struct {
@@ -467,9 +552,10 @@ type UpsertCommandRunParams struct {
 	StartedByUser  string
 }
 
-// A later start replaces the row; the same start is overwritten by an
-// ended record, and by a live one only while the row is live; an earlier
-// start changes nothing.
+// A later start replaces the row; an earlier one changes nothing. At the same
+// start a live row takes any record and an ended one only an ended record;
+// of two ends, one that was seen is never replaced by lost, which is only
+// concluded.
 func (q *Queries) UpsertCommandRun(ctx context.Context, arg UpsertCommandRunParams) error {
 	_, err := q.db.ExecContext(ctx, upsertCommandRun,
 		arg.ServerID,

@@ -417,7 +417,7 @@ func TestDisconnectRehearsalFailureChangesNothing(t *testing.T) {
 			typing(t, func() (string, error) { t.Error("it asks"); return "", io.EOF })
 			code, stdout, stderr := disconnecting(Winterflow)
 			l.unchanged(before, code, stdout, stderr, tt.want)
-			if strings.Contains(stderr, "-rehearsal-") {
+			if strings.Contains(stderr, ".rehearsal-") {
 				t.Errorf("it names its own files: %s", stderr)
 			}
 		})

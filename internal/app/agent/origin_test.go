@@ -84,7 +84,9 @@ func TestLocalRunnerRefusesCloudCommands(t *testing.T) {
 		command.TypeSettingsGet: "", command.TypeSettingsSave: "",
 		command.TypeRecoveryList: "", command.TypeRecoveryCreate: "", command.TypeRecoveryDelete: "",
 
-		command.TypeVarsSync: cloud, command.TypeVarsReload: cloud, command.TypeTunnelSet: cloud, command.TypeAgentUpdate: cloud,
+		command.TypeAlertsSync:  cloud,
+		command.TypeHistoryList: cloud,
+		command.TypeVarsSync:    cloud, command.TypeVarsReload: cloud, command.TypeTunnelSet: cloud, command.TypeAgentUpdate: cloud,
 		command.HubMove: unknown,
 	}
 	types := commandTypes(t)

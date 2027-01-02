@@ -36,6 +36,8 @@ read its output.
   `curl --aws-sigv4` (curl 7.75+) and verifies `SHA256SUMS`.
 - PostgreSQL and Redis are installed from distro packages after asking, if
   missing (`--yes` assumes yes).
+- No standalone Winterflow on the same machine. A server that is connected to
+  Winterflow (`install-agent.sh`) may be there.
 
 ## Running it
 

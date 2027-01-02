@@ -239,11 +239,18 @@ export function formatAlertValue(unit: AlertUnit, v: number): string {
   }
 }
 
+// formatThreshold renders a rule's threshold in the metric's unit as it is
+// set, neither rounded nor padded ("92.5%", "4", "50 GB").
+export function formatThreshold(unit: AlertUnit, v: number): string {
+  if (unit === "%") return `${v}%`;
+  return unit === "load" || !unit ? String(v) : `${v} ${unit}`;
+}
+
 // conditionText words a rule's condition: "above 90% for 10 min" /
 // "down for 5 min".
 export function conditionText(metric: AlertMetric, unit: AlertUnit, threshold: number, minutes: number): string {
   const span = `for ${minutes} min`;
-  return hasThreshold(metric) ? `above ${formatAlertValue(unit, threshold)} ${span}` : `down ${span}`;
+  return hasThreshold(metric) ? `above ${formatThreshold(unit, threshold)} ${span}` : `down ${span}`;
 }
 
 // ruleSummary is a one-line description: "CPU above 90% for 10 min".
@@ -583,7 +590,7 @@ export function sinceText(since: string, now: number): string {
 export function activeText(a: Pick<ActiveAlert, "target_kind" | "metric" | "value" | "threshold">): string {
   const info = metricInfo(a.target_kind, a.metric);
   if (!info || !hasThreshold(a.metric)) return "Down";
-  return `${info.label} ${formatAlertValue(info.unit, a.value)} > ${formatAlertValue(info.unit, a.threshold)}`;
+  return `${info.label} ${formatAlertValue(info.unit, a.value)} > ${formatThreshold(info.unit, a.threshold)}`;
 }
 
 // alertTargetPath is where an alert leads: an app's Metrics tab, or the

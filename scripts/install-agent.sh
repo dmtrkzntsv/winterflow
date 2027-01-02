@@ -2229,7 +2229,7 @@ main() {
     fi
     if [ "$NEW_OWNER" -eq 1 ]; then
         release_forgets_owner || die "this release can't delete the history of a server's earlier owner. Nothing was changed. --new-owner needs a newer release"
-        OWNER_DB="$(agent_database "$(env_of "${FROM:-$SERVICE_NAME}")")" \
+        [ "$LAYOUT" = new ] || OWNER_DB="$(agent_database "$(env_of "${FROM:-$SERVICE_NAME}")")" \
             || die "$(env_of "${FROM:-$SERVICE_NAME}") (DATABASE_URL) doesn't say which file the server's database is, so --new-owner can't delete it. Nothing was changed. Correct that line, then rerun"
     fi
     if [ "$LAYOUT" = new ] && ! needs_enrollment && ! knows_hub "$(env_of "${FROM:-$SERVICE_NAME}")"; then

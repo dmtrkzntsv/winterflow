@@ -1052,10 +1052,11 @@ STUB
     [ "${first:-99}" -lt "${conn:-0}" ] && pass "reenroll: stopped first" || fail "reenroll: stopped first" "$M_CALLS"
     seed; move; rm "$lib/certs/agent.crt"; echo x > "$lib/winterflow.sqlite"; move --url https://api.example.com
     [ "$M_STATUS" = 0 ] && [ -f "$lib/winterflow.sqlite" ] && ! grep -q -- "--new-owner" <<<"$M_CALLS" && pass "a missing certificate keeps the database" || fail "a missing certificate keeps the database" "$M_STATUS $M_OUT"
-    for crt in there missing; do
-        seed; move; [ "$crt" = there ] || rm "$lib/certs/agent.crt"
+    for crt in there missing "there, under the old name"; do
+        seed; case "$crt" in *old*) ;; *) move ;; esac
+        [ "$crt" != missing ] || rm "$lib/certs/agent.crt"
         move --reenroll --new-owner --new-key; assert_contains "reenroll --new-owner, certificate ${crt}: passed on" "$M_CALLS" "--reenroll --new-owner --new-key --yes"
-        first="$(grep -m1 -E 'disable --now winterflow|^new connect --env-file' <<<"$M_CALLS")"
+        first="$(grep -m1 -E 'disable --now winterflow$|^new connect --env-file' <<<"$M_CALLS")"
         assert_contains "reenroll --new-owner, certificate ${crt}: stopped first" "$first" "disable --now winterflow"
     done
     seed; move --reenroll --new-key; assert_contains "reenroll --new-key: passed on" "$M_CALLS" "--reenroll --new-key --yes"

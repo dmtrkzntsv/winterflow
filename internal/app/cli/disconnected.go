@@ -212,7 +212,8 @@ func (c *conversion) run(ctx context.Context, take func() error, failed func(why
 
 // mayGiveUp reports whether the server can still be the connected one it was:
 // its database was not converted, which has to be certain, and the cloud was
-// never told.
+// never told. Reading the database takes room beside it, so a full disk is
+// waited for.
 func (c *conversion) mayGiveUp(ctx context.Context) (may bool) {
 	defer func() {
 		if p := recover(); p != nil {

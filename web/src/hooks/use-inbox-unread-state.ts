@@ -5,9 +5,14 @@ import type { InboxUnread } from "@/context/inbox-unread-context-base";
 import { ProfileContext } from "@/context/profile-context-base";
 import { alertsGet } from "@/hooks/use-alerts";
 import { ALERT_NOTIFICATION, INBOX_NOTIFICATION, SETTINGS_NOTIFICATION } from "@/lib/alerts";
+import { useInstance } from "@/lib/instance";
 import { oneAtATime, READ_DEADLINE_MS, withDeadline } from "@/lib/one-at-a-time";
 
 type EventsPage = { active?: number };
+
+// LOCAL_USER is whoever is signed in on a connected server: there is no
+// profile, and everybody there has the same Inbox.
+const LOCAL_USER = "local";
 
 // useInboxUnreadState is the signed-in user's Inbox count: how many items
 // the organization's Inbox holds that nobody archived (the API's `active`,
@@ -21,7 +26,9 @@ type EventsPage = { active?: number };
 // calls it, once for the whole shell; everything else reads it with
 // useInboxUnread.
 export function useInboxUnreadState(): InboxUnread {
-  const userId = useContext(ProfileContext)?.profile?.user_id ?? null;
+  const local = useInstance().connected;
+  const profileId = useContext(ProfileContext)?.profile?.user_id ?? null;
+  const userId = local ? LOCAL_USER : profileId;
   // The count remembers whose it is: another user's is not shown while
   // this one's loads.
   const [loaded, setLoaded] = useState<{ userId: string; count: number } | null>(null);

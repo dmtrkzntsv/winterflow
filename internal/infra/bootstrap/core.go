@@ -9,7 +9,6 @@ import (
 	hubcertrepo "winterflow/internal/infra/db/repository/hubcert"
 	hubtokenrepo "winterflow/internal/infra/db/repository/hubtoken"
 
-	"winterflow/internal/domain/command"
 	"winterflow/internal/domain/metrics"
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
@@ -126,10 +125,6 @@ func wireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 	var settingsRepo port.ServerSettingsRepository
 	settingsFan := newStatusFanout(r.server, nm, log)
 	reconcile := newProblemReconcile(ctx, r.alert, settingsFan, time.Now, log)
-	if o.withoutCloudOwned {
-		// The Inbox is the cloud's, and here nothing would prune it.
-		reconcile = func(context.Context, string, command.SettingsResponse) (bool, error) { return true, nil }
-	}
 	settings := newSettingsWatch(ctx, r.serverSettings,
 		newSettingsRead(dispatcher, func() port.ServerSettingsRepository { return settingsRepo }, settingsReadWait, log),
 		reconcile, settingsFan.serverSettings, log)
@@ -143,7 +138,7 @@ func wireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 		hourlyJob{name: "server lists: forget idle servers", run: lists.prune},
 		hourlyJob{name: "agent settings: forget idle servers", run: settings.prune},
 	)
-	// What only the owner of the accounts, alerts and shared variables runs.
+	// What only the owner of the accounts, alert rules and shared variables runs.
 	// The interfaces stay nil without it, never typed nils.
 	var (
 		authServer *authserver.UseCase
@@ -167,6 +162,8 @@ func wireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 		// liveness sweep); the notifier sends through the org's channels.
 		al = wireAlerts(ctx, r.alert, history, newStatusFanout(r.server, nm, log), cfg, log)
 		observer = al.evaluator
+	} else {
+		observer = wireLocalAlerts(ctx, r.alert, history, newStatusFanout(r.server, nm, log), log)
 	}
 
 	// After the alert warm start: the first rollup tick would otherwise
@@ -188,7 +185,7 @@ func wireCore(ctx context.Context, b bus.Bus, conn *db.DB, cfg *config.ServerCon
 		publishing = newCloudflare(r, conn, dispatcher, nm, o, cfg, log)
 		tunnels = publishing
 	}
-	alertRules := port.AlertRepository(r.alert)
+	alertRules := port.AlertRepository(cloudRules{r.alert})
 	if !o.withoutCloudOwned {
 		rulesSync := newAlertsSync(ctx, dispatcher, r.alert, r.server.ServerHasFeature, log)
 		rules, alertRules = rulesSync, syncedAlerts{AlertRepository: r.alert, sync: rulesSync}

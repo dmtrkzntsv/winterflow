@@ -6,7 +6,9 @@ import type { Channel } from "@/lib/alerts";
 // useAlertChannels is the organization's notification channels, listed
 // once for the Notifications page: the channel rows and the rules' "notify"
 // lines read the same list, so a rename or delete shows in both at once.
-export function useAlertChannels() {
+// With read false it asks for nothing and stays loading: a connected server
+// has no channels.
+export function useAlertChannels(read = true) {
   const [channels, setChannels] = useState<Channel[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -23,8 +25,8 @@ export function useAlertChannels() {
   }, []);
 
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    if (read) void refresh();
+  }, [read, refresh]);
 
   return { channels, loading, error, refresh };
 }

@@ -7,6 +7,7 @@ import { TargetAlertsCard } from "@/components/alerts/target-alerts-card";
 import type { Override, Rule } from "@/lib/alerts";
 import { fakeAPI } from "@/test/fake-api";
 import { flushPending } from "@/test/flush";
+import { connectInstance } from "@/test/instance";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -138,5 +139,27 @@ describe("TargetAlertsCard", () => {
     expect(screen.getByLabelText(/Above/)).toHaveValue(95);
     await user.click(screen.getByRole("button", { name: "Reset to rule" }));
     expect(api.posted("/api/v1/alerts/delete-override")).toEqual([{ rule_id: "r1", server_id: "s1", app_id: "" }]);
+  });
+
+  it("only shows the rules on a connected server, and asks for no channels", async () => {
+    connectInstance();
+    const api = fakeAPI({
+      "/api/v1/alerts/get-rules": rules,
+      "/api/v1/alerts/get-overrides": overrides,
+      "/api/v1/alerts/get-active": [
+        { rule_id: "r1", target_kind: "server", metric: "cpu", server_id: "s1", app_id: "", since: now(), value: 97, threshold: 95, server_name: "prod-1", app_name: "" },
+      ],
+    });
+    renderCard();
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Alert rules for this server" }));
+    const rows = await screen.findAllByTestId("target-rule");
+    expect(rows[0]).toHaveTextContent("CPU above 95% for 10 min");
+    expect(within(rows[0]).getByText("Adjusted")).toBeInTheDocument();
+    expect(await within(rows[0]).findByText("Firing")).toBeInTheDocument();
+    expect(screen.getByText("Managed in Winterflow cloud.")).toBeInTheDocument();
+    // The one button opens the section.
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    expect(api.calls.map((c) => c.path)).not.toContain("/api/v1/alerts/get-channels");
   });
 });

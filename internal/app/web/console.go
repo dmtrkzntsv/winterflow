@@ -24,6 +24,14 @@ const inCloud = "This is managed in Winterflow cloud."
 // is off, so a new route is too until somebody decides that the agent owns what
 // it changes.
 var consoleRoutes = map[string]bool{
+	// The rules are for reading. The notification channels are not here at all.
+	"POST /api/v1/alerts/archive-events": true,
+	"GET /api/v1/alerts/get-active":      true,
+	"GET /api/v1/alerts/get-events":      true,
+	"GET /api/v1/alerts/get-overrides":   true,
+	"GET /api/v1/alerts/get-rules":       true,
+	"POST /api/v1/alerts/restore-events": true,
+
 	"POST /api/v1/app/control-app":          true,
 	"POST /api/v1/app/delete-app":           true,
 	"POST /api/v1/app/delete-restore-point": true,

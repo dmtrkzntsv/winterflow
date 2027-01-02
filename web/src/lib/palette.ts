@@ -68,11 +68,9 @@ export function paletteNavEntries({
       { id: "page:monitoring", group: "Pages", label: "Monitoring", to: monitoringPath(serverId), keywords: ["metrics", "cpu", "memory", "disk"], icon: Activity },
     );
   }
+  entries.push({ id: "page:inbox", group: "Pages", label: "Inbox", to: INBOX_PATH, keywords: ["alerts", "notifications"], icon: Inbox });
   if (!connected) {
-    entries.push(
-      { id: "page:inbox", group: "Pages", label: "Inbox", to: INBOX_PATH, keywords: ["alerts", "notifications"], icon: Inbox },
-      { id: "page:templates", group: "Pages", label: "Templates", to: TEMPLATES_PATH, keywords: ["stack"], icon: LayoutTemplate },
-    );
+    entries.push({ id: "page:templates", group: "Pages", label: "Templates", to: TEMPLATES_PATH, keywords: ["stack"], icon: LayoutTemplate });
   }
   for (const template of templates) {
     if (template.source === "catalog" && template.withdrawn_at) continue;

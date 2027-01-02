@@ -95,7 +95,7 @@ export const appRoutes: RouteObject[] = [
       },
     ],
   },
-  { path: INBOX_PATH, element: <CloudOnly title="Inbox"><InboxPage /></CloudOnly> },
+  { path: INBOX_PATH, element: <InboxPage /> },
   { path: RUNS_PATH, element: <RunsPage /> },
   { path: TEMPLATES_PATH, element: <CloudOnly title="Templates"><OrgTemplatesPage /></CloudOnly> },
   { path: NEW_TEMPLATE_PATH, element: <CloudOnly title="Templates"><TemplatePage /></CloudOnly> },

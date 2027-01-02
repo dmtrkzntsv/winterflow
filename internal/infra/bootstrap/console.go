@@ -16,8 +16,10 @@ import (
 	"winterflow/internal/domain/model"
 	"winterflow/internal/domain/port"
 	"winterflow/internal/domain/usecase/sharedvars"
+	"winterflow/internal/infra/alertrules"
 	"winterflow/internal/infra/db"
 	"winterflow/internal/infra/db/localdb"
+	alertrepo "winterflow/internal/infra/db/repository/alert"
 	"winterflow/internal/infra/db/repository/identity"
 	serverrepo "winterflow/internal/infra/db/repository/server"
 	userrepo "winterflow/internal/infra/db/repository/user"
@@ -54,7 +56,10 @@ type ConsoleInput struct {
 	ServerID string
 	Keys     *recoverykeys.Store
 	// Vars reads the shared variables the cloud last sent the agent.
-	Vars       func() (sharedvars.Snapshot, error)
+	Vars func() (sharedvars.Snapshot, error)
+	// AlertRules are the organization's alert rules, as the cloud last sent
+	// them to the agent; nil for none.
+	AlertRules *alertrules.Store
 	CloudState func() model.CloudState
 	// SameConnection reports whether the server still has the connection to the
 	// cloud that the agent started with; nil means yes.
@@ -111,7 +116,14 @@ func BootstrapConsole(ctx context.Context, b bus.Bus, in ConsoleInput) (*Deps, e
 		return nil, err
 	}
 	conn := database.Conn
+	alerts, err := alertrepo.New(conn.Tx, conn.Driver, in.Log, util.GenerateID)
+	if err != nil {
+		_ = conn.Shutdown()
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(ctx)
+	// Before the evaluator reads which alerts are firing.
+	followAlertRules(ctx, alerts, in.AlertRules, in.ServerID, in.Log)
 	deps, _, err := wireCore(ctx, b, conn, in.Cfg, in.Log, WithoutCloudOwned())
 	if err != nil {
 		cancel()

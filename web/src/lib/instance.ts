@@ -63,6 +63,12 @@ const INSTANCES: Record<InstanceMode, Instance> = {
 export const CLOUD_MANAGED = "This is managed in Winterflow cloud.";
 export const CHANGE_IN_CLOUD = "Change this in Winterflow cloud.";
 
+// RULES_IN_CLOUD is beside the alert rules that a connected server shows, and
+// CLOUD_NOTIFIES on its Inbox: the server raises alerts itself but sends nothing.
+export const RULES_IN_CLOUD = "Managed in Winterflow cloud.";
+export const CLOUD_NOTIFIES =
+  "Winterflow cloud sends the notifications. While it can't be reached, alerts only show here.";
+
 let recovery: Recovery | null = null;
 const listeners = new Set<() => void>();
 

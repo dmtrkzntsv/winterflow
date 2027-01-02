@@ -151,19 +151,23 @@ func (r *Repo) TargetOverrides(ctx context.Context, t alert.Target) ([]alert.Ove
 
 // SaveOverride creates or replaces a (rule, target) override.
 func (r *Repo) SaveOverride(ctx context.Context, o alert.Override) error {
+	return r.tx.WithTx(ctx, func(ctx context.Context) error {
+		if err := r.upsertOverride(ctx, o); err != nil {
+			return err
+		}
+		return r.q.BumpServerAlertsRevision(ctx, r.tx.Querier(ctx), o.ServerID)
+	})
+}
+
+func (r *Repo) upsertOverride(ctx context.Context, o alert.Override) error {
 	var dur *int64
 	if o.DurationMinutes != nil {
 		d := int64(*o.DurationMinutes)
 		dur = &d
 	}
-	return r.tx.WithTx(ctx, func(ctx context.Context) error {
-		if err := r.q.UpsertAlertOverride(ctx, r.tx.Querier(ctx), upsertOvrParams{
-			RuleID: o.RuleID, ServerID: o.ServerID, AppID: o.AppID, Disabled: o.Disabled,
-			Threshold: o.Threshold, DurationMinutes: dur, ChannelIds: encodeIDs(o.ChannelIDs),
-		}); err != nil {
-			return err
-		}
-		return r.q.BumpServerAlertsRevision(ctx, r.tx.Querier(ctx), o.ServerID)
+	return r.q.UpsertAlertOverride(ctx, r.tx.Querier(ctx), upsertOvrParams{
+		RuleID: o.RuleID, ServerID: o.ServerID, AppID: o.AppID, Disabled: o.Disabled,
+		Threshold: o.Threshold, DurationMinutes: dur, ChannelIds: encodeIDs(o.ChannelIDs),
 	})
 }
 

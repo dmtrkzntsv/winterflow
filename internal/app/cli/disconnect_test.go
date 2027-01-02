@@ -979,7 +979,8 @@ Don't install an older release afterwards: it doesn't know a disconnected server
 func TestPasswordIsNeverPrinted(t *testing.T) {
 	l := connectedWith(t, nil)
 	log := captureLog(t)
-	const wrong, short = "another-password", "qz9"
+	// Short enough to turn up in a key file by chance, but for the "#" and "~".
+	const wrong, short = "another-password", "#q~"
 	_, stop := l.runs(Winterflow)
 	l.until("the local UI", l.answers)
 	typing(t, typed("y"), typed("not an address"), typed(leaverMail), typed(short), typed(leaverPass), typed(wrong), typed(leaverPass), typed(leaverPass))
